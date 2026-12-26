@@ -1,30 +1,45 @@
 """The reads that decide an answer's set: the candidates its gate admits under the bound
 reach (the request's names, or the home namespace's default answer set when it names
-none), the audience's fleet gate, and the chat route that binds the reach. A name the
-caller cannot read reads as one that does not exist: counted, never named."""
+none), the audience's fleet gate, the chat route that binds the reach and records it on
+its row, and the run's reads an answer records. A name the caller cannot read reads as
+one that does not exist: counted, never named."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import inspect
+import json
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.assistant.app import answer_set, routes, runtime
+from server.assistant.app import answer_set, ledger_facts, routes, runtime
 from server.assistant.domain import outcomes
-from server.assistant.domain.answer_set import assemble
+from server.assistant.domain.answer_set import AnswerSet, assemble
 from server.auth import authz, reach
 from server.auth.context import set_current_auth
-from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
+from server.core import instances, request_work
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    OverloadedError,
+    ValidationError,
+)
 from server.identity.app import answer_defaults
+from server.knowledge.app.readable import readable_subset
+from server.memory.app import run_reads
 from server.settings import settings
 from tests.unit._fleet import heartbeats
 from tests.unit.test_assistant_authorization import HEADERS, NS, ORG, QUESTION, ROUTE, _caller
 from tests.unit.test_assistant_authorization import client as client  # the fixture
 from tests.unit.test_assistant_authorization import native_model as native_model  # the fixture
 from tests.unit.test_assistant_authorization import world as world  # the fixture
+from tests.unit.test_native_assistant_publication import _COMPLETION
+from tests.unit.test_run_reads_record import _CH, _bot
+from tests.unit.test_run_reads_record import store as store  # the fixture
 from tests.unit.test_token_mint import _caller as _login
 from tests.unit.test_token_mint import grants as grants  # the fixture
 
@@ -57,7 +72,7 @@ def _resolved(declared: list[str] | None, auth: Any = None) -> tuple[tuple[str, 
     async def run() -> tuple[tuple[str, ...], list[str]]:
         set_current_auth(asker)
         names = await answer_set.candidates(asker, ORG, NS, declared)
-        return names, await answer_set.readable(asker, ORG, names)
+        return names, await readable_subset(ORG, NS, list(names[1:]), auth=asker)
 
     return asyncio.run(run())
 
@@ -88,7 +103,8 @@ def test_the_personal_alias_is_counted_once_beside_its_own_name(
     own = personal_name(ORG, end_user.subject)
     READS.add(own)
     try:
-        names, readable = _resolved(["@me", own], end_user)
+        # Stripped first: ` @me ` resolves, and a name of spaces is dropped.
+        names, readable = _resolved([" @me ", own, "  "], end_user)
     finally:
         READS.discard(own)
     assert names == (NS, own) and readable == [NS, own]
@@ -103,6 +119,58 @@ def test_more_names_than_the_limit_are_refused_with_the_count(gate: list[str]) -
         _resolved([f"ns-{i}" for i in range(16)])
     assert over.value.extra == {"reason": "namespaces_over_limit", "count": 17, "limit": 16}
     assert "17 namespaces" in over.value.message and gate == []
+
+
+def test_a_list_past_the_wires_bound_is_refused_as_over_the_limit_on_the_chat_route(
+    client: Any, world: Any, native_model: list[str]
+) -> None:
+    """101 entries, though they repeat one name: refused before they are read, with the
+    reason `assistant.ask` gives the same list."""
+    http, rows = client
+    loom = {"namespaces": ["docs-public"] * 101}
+    r = http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION, "loom": loom})
+    assert r.status_code == 422, r.text
+    detail = r.json()["detail"]
+    assert (detail["reason"], detail["next_step"]) == (
+        "namespaces_over_limit",
+        "The request names too many namespaces.",
+    )
+    assert [row["error_code"] for row in rows] == ["VALIDATION_FAILED"] and native_model == []
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_the_chat_route_names_each_loom_key_it_does_not_read(
+    client: Any, world: Any, native_model: list[str], stream: bool
+) -> None:
+    """A misspelled option is served and named, as an op names an argument it does not
+    read; the keys the route reads are not named."""
+    http, _rows = client
+    loom = {"namespace": ["docs-public"], "namespaces": [], "audience": "", "café": 1}
+    body = {"messages": QUESTION, "loom": loom, "stream": stream}
+    r = http.post(ROUTE, headers=HEADERS, json=body)
+    assert r.status_code == 200, r.text
+    assert r.headers["X-Loom-Ignored-Args"] == "loom.caf%C3%A9,loom.namespace"
+    if not stream:
+        assert r.json()["ignored_args"] == ["loom.café", "loom.namespace"]
+    # Keys that cannot all be listed are refused before anything runs.
+    loom = {f"{i:03}" + "k" * 60: 1 for i in range(40)}
+    r = http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION, "loom": loom})
+    assert r.status_code == 422 and "too long to list" in r.json()["detail"]["message"]
+
+
+def test_the_wires_bound_is_the_ceiling_of_the_namespace_limit() -> None:
+    """The wire's bound on the list is the highest `assistant_max_namespaces` an operator
+    may set, so neither changes without the other."""
+    from server.assistant.api.models import AskOptions
+    from server.settings import Settings
+
+    [ceiling] = [
+        m.le
+        for m in Settings.model_fields["assistant_max_namespaces"].metadata
+        if getattr(m, "le", None) is not None
+    ]
+    [wire, _none] = AskOptions.model_json_schema()["properties"]["namespaces"]["anyOf"]
+    assert wire["maxItems"] == ceiling == 100
 
 
 @pytest.fixture
@@ -211,29 +279,29 @@ def test_the_chat_route_reads_the_default_set_when_it_names_no_namespaces(
 
 @pytest.fixture
 def fleet(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """The live fleet's heartbeats at the audience migration (`_fleet.heartbeats`)."""
-    monkeypatch.setattr(answer_set, "get_client", lambda: object())
+    """The live fleet's heartbeats at the audience migration (`_fleet.heartbeats`), read
+    through `instances.fleet_at_cached` when a reach is resolved."""
+    monkeypatch.setattr(instances, "get_client", lambda: object())
     return heartbeats(monkeypatch, reach.AUDIENCE_MIGRATION)
 
 
-@pytest.mark.parametrize("version", [0, -1])
-def test_an_audience_waits_for_every_replica_to_read_it(fleet: list[int], version: int) -> None:
-    fleet[0] = version
+def test_an_audience_waits_for_every_replica_to_read_it(fleet: list[int]) -> None:
+    """The reach read the fleet when it was resolved (`Reach.recorded`): an answer reads
+    no heartbeat of its own."""
     with pytest.raises(OverloadedError) as refused:
-        asyncio.run(answer_set.admit_audience(GROUP))
+        answer_set.admit_audience(GROUP)
     assert refused.value.extra["reason"] == "rollout_incomplete"
     assert refused.value.extra["retry_after_s"] == 30
+    answer_set.admit_audience(dataclasses.replace(GROUP, recorded=True))
+    assert fleet == [reach.AUDIENCE_MIGRATION], "no heartbeat was read"
 
 
-def test_no_audience_and_the_askers_own_read_no_fleet(fleet: list[int]) -> None:
+def test_no_audience_and_the_askers_own_wait_for_nothing() -> None:
     own = reach.Reach(
         org=ORG, person="alice", audience=reach.Audience("user", name="alice", sent="user:alice")
     )
     for unnarrowed in (None, reach.Reach(org=ORG), own):
-        asyncio.run(answer_set.admit_audience(unnarrowed))
-    assert fleet == [reach.AUDIENCE_MIGRATION], "no heartbeat was read"
-    asyncio.run(answer_set.admit_audience(GROUP))
-    assert len(fleet) == 2
+        answer_set.admit_audience(unnarrowed)
 
 
 def test_authorize_takes_no_audience_of_its_own() -> None:
@@ -249,7 +317,7 @@ def _groups(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sharing, "groups_with_members", groups_with_members)
 
 
-@pytest.mark.parametrize("bound", ["header", "claim", "body"])
+@pytest.mark.parametrize(("bound", "version"), [("header", 0), ("claim", 0), ("body", -1)])
 def test_the_chat_route_refuses_an_audience_until_every_replica_reads_it(
     client: Any,
     world: Any,
@@ -257,11 +325,13 @@ def test_the_chat_route_refuses_an_audience_until_every_replica_reads_it(
     fleet: list[int],
     monkeypatch: pytest.MonkeyPatch,
     bound: str,
+    version: int,
 ) -> None:
+    """A replica behind, or a fleet whose heartbeats cannot be read."""
     from unittest.mock import AsyncMock
 
     _groups(monkeypatch)
-    fleet[0] = 0
+    fleet[0] = version
     if bound == "claim":
         monkeypatch.setattr(
             routes,
@@ -283,6 +353,8 @@ def test_the_chat_route_refuses_an_audience_until_every_replica_reads_it(
     )
     assert native_model == [] and "minted" not in world.delegated
     assert [row["error_code"] for row in rows] == ["OVERLOADED"]
+    # The ledger records an audience only once every replica does (`Reach.recorded`).
+    assert rows[0]["turn"].audience == ""
 
 
 def test_the_chat_route_answers_for_the_audience_once_every_replica_reads_it(
@@ -302,11 +374,14 @@ def test_the_chat_route_answers_for_the_audience_once_every_replica_reads_it(
 
     monkeypatch.setattr(reach, "resolve", resolve)
     world.mirror_sources = [{"namespace": NS, "source_id": "source"}]
-    http, _rows = client
+    http, rows = client
     headers = {**HEADERS, "X-Loom-Audience": "Group:G"}
     r = http.post(ROUTE, headers=headers, json={"messages": QUESTION})
     assert r.status_code == 200, r.text
     assert resolved == [("", "Group:G")]
+    # The row, written once the answer ended, records the audience as an op's row does.
+    (row,) = rows
+    assert (row["turn"].audience, row["turn"].bot) == ("group:g", "")
     body = r.json()
     assert (body["audience"], body["namespaces_read"], body["namespaces_unread_count"]) == (
         "group:g",
@@ -317,6 +392,105 @@ def test_the_chat_route_answers_for_the_audience_once_every_replica_reads_it(
     assert world.minted.aud_principal == "group:g"
     assert world.delegated["answer_mirrors"] is False and world.source_queries == 0
     assert "mirrored" not in body
+
+
+def test_assistant_ask_answers_for_the_audience_through_the_op_gate(
+    world: Any,
+    native_model: list[str],
+    fleet: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The op gate binds a narrowed read scope for an audience (`gates.read_scope`): the
+    ask is admitted on the asker's own token scope, and the answer reads for the group."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.auth.jwt import mint_token
+    from server.core.errors import register_exception_handler
+    from server.transport import http as http_mod
+
+    async def group_reads(_org: str, _audience: reach.Audience) -> frozenset[str]:
+        return frozenset({NS})
+
+    _groups(monkeypatch)
+    monkeypatch.setattr(reach, "_namespaces", group_reads)
+    monkeypatch.setattr(http_mod, "_emit_event", lambda *_a, **_k: None)
+    app = FastAPI()
+    register_exception_handler(app)
+    app.include_router(http_mod.build_router())
+    token = mint_token(subject="alice", org=ORG, namespaces=[NS], roles=["viewer"])
+    r = TestClient(app).post(
+        "/v1/assistant.ask",
+        headers={"Authorization": f"Bearer {token}", "X-Loom-Audience": "group:g"},
+        json={"org": ORG, "namespace": NS, "question": "How many memories?"},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert (body["audience"], body["namespaces_read"], body["namespaces_unread_count"]) == (
+        "group:g",
+        [NS],
+        0,
+    )
+    assert world.minted.aud_principal == "group:g" and native_model == ["model", "stream"]
+
+
+@pytest.mark.parametrize(
+    ("claims", "admitted"),
+    [({}, True), ({"read_scope": "own_user", "read_user_id": "dana"}, False)],
+)
+def test_an_ask_for_an_audience_is_judged_on_the_tokens_own_read_scope(
+    world: Any, claims: dict[str, str], admitted: bool
+) -> None:
+    from server.core.errors import AuthInsufficientError
+    from server.identity.domain.read_scope import ReadFilters, bind_request_read_filters
+
+    asker = _caller(**claims)
+
+    async def ask() -> None:
+        with reach.bound(GROUP):
+            # The scope the op gate binds for an audience (`gates._audience_read_scope`).
+            bind_request_read_filters(asker, ReadFilters("own_user", "-", None))
+            await runtime.authorize(asker, ORG, NS)
+
+    if admitted:
+        asyncio.run(ask())
+        return
+    with pytest.raises(AuthInsufficientError) as refused:
+        asyncio.run(ask())
+    assert refused.value.extra["reason"] == "narrowed"
+
+
+def test_a_session_naming_every_namespace_holds_its_set_alone(
+    world: Any, grants: dict[tuple[str, str, str], Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `*` session's own claim admits `*` and every name: naming `*` reads no namespace
+    more. The answer token holds viewer on exactly the set, and `*` is counted."""
+    from unittest.mock import AsyncMock
+
+    from server.auth import delegation
+    from server.auth.jwt import verify_token
+    from server.operations.base import Role
+
+    async def admits(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(authz, "check_authorized", admits)
+    monkeypatch.setattr(authz, "may_be_restricted", AsyncMock(return_value=False))
+    monkeypatch.setattr(runtime, "delegate", delegation.delegate)
+    for name in (NS, "docs-public"):
+        grants[(ORG, name, "alice")] = Role.VIEWER
+    session = _login(org=ORG, namespaces=("*",), roles=(Role.VIEWER,))
+
+    async def opened() -> runtime.Ticket:
+        set_current_auth(session)
+        return await runtime.open_answer(session, ORG, NS, declared=["*", "docs-public"])
+
+    ticket = asyncio.run(opened())
+    ticket.release()
+    assert ticket.answer_set == AnswerSet(NS, (NS, "docs-public"), 1)
+    answer = verify_token(ticket.token)
+    assert set(answer.ns_roles) == {(NS, "viewer"), ("docs-public", "viewer")}
+    assert "*" not in answer.namespaces
 
 
 def test_ops_capabilities_reports_the_assistant_answers_under_an_audience() -> None:
@@ -353,15 +527,122 @@ def test_an_answer_token_from_a_consented_delegation_keeps_its_bot_consent_and_a
         org="o", mode="delegated", bot="sa:helpdesk", audience=GROUP.audience
     )
     names = ("a", "docs-public", "secret")
-    token, sets = asyncio.run(
+    token, read = asyncio.run(
         runtime.answer_token(parent, "o", names, list(names), answer_reach=answer_reach)
     )
     answer = verify_token(token)
     assert (answer.act, answer.delegation_id) == ("sa:helpdesk", consent)
     assert answer.aud_principal == "group:g" and not answer.answer_mirrors
     assert set(answer.ns_roles) == {("a", "viewer"), ("docs-public", "viewer")}
-    assert (sets.namespaces, sets.unread_count, sets.audience) == (
+    assert (read.namespaces, read.unread_count, read.audience) == (
         ("a", "docs-public"),
         1,
         "group:g",
     )
+
+
+@pytest.mark.parametrize("carried", [(), ("a",)], ids=["nothing", "another"])
+def test_a_home_the_delegation_cannot_carry_refuses_alike_whatever_else_it_carries(
+    grants: dict[tuple[str, str, str], Any], carried: tuple[str, ...]
+) -> None:
+    """The creator holds no grant on the home namespace: the refusal is the same whether
+    the delegation could carry another namespace of the set or nothing at all, so it
+    tells the asker nothing of the others."""
+    parent = _login(
+        namespaces=("a", "secret"),
+        creator="alice",
+        reads_as_creator=True,
+        ceiling_bound=True,
+        parents=("p" * 32,),
+        parent_subjects=("alice",),
+        parent_iats=(int(time.time()),),
+    )
+    names = ("secret", *carried)
+    with pytest.raises(AuthInsufficientError) as refused:
+        asyncio.run(runtime.answer_token(parent, "o", names, list(names)))
+    assert refused.value.extra["reason"] == "no_read"
+    assert refused.value.message == "the caller cannot read 'secret' in 'o'"
+
+
+def test_an_answers_ledger_facts_count_its_set_and_name_only_its_audience_kind() -> None:
+    read = AnswerSet(NS, (NS, "docs-public"), unread_count=2, audience="group:g")
+    ticket = runtime.Ticket(
+        ORG, NS, "t", 1, "viewer", read, reader_digest="reader", answer_reach=GROUP
+    )
+    facts = ledger_facts.facts(None, answer_set=read, audience=ticket.audience_kind)
+    assert (facts["namespaces_read"], facts["namespaces_skipped"], facts["audience"]) == (
+        "2",
+        "2",
+        "group",
+    )
+    assert "docs-public" not in json.dumps(facts) and "group:g" not in json.dumps(facts)
+    # An audience that names the asker, or none, reads as the asker alone.
+    own = reach.Reach(
+        org=ORG, person="alice", audience=reach.Audience("user", name="alice", sent="user:alice")
+    )
+    for unnarrowed in (own, None):
+        assert dataclasses.replace(ticket, answer_reach=unnarrowed).audience_kind == "self"
+
+
+def test_a_refusal_after_the_reach_resolved_records_its_bot_and_audience(
+    client: Any,
+    world: Any,
+    native_model: list[str],
+    fleet: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bot asks for a group over more namespaces than an answer reads: the refused
+    row records the bot and the audience, as an op's refused row does."""
+    from unittest.mock import AsyncMock
+
+    _groups(monkeypatch)
+    bot = _caller(subject="sa:helper", is_service_account=True)
+    monkeypatch.setattr(
+        routes, "verify_bearer_header", AsyncMock(side_effect=lambda *_a, **_k: bot)
+    )
+    http, rows = client
+    loom = {"namespaces": [f"ns-{i}" for i in range(16)], "audience": "group:g"}
+    r = http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION, "loom": loom})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["reason"] == "namespaces_over_limit"
+    (row,) = rows
+    assert row["error_code"] == "VALIDATION_FAILED"
+    assert (row["turn"].audience, row["turn"].bot) == ("group:g", "helper")
+    assert native_model == []
+
+
+def test_an_answer_records_each_namespace_of_its_set_as_its_runs_reads(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answer's tool calls note what they serve in requests of their own: the reply
+    records its whole set, so a write a bot makes of the answer is labelled from every
+    namespace the answer may quote, not from its home namespace alone."""
+    from server.assistant.api.models import AssistantAskInput
+    from server.assistant.app import service
+    from server.assistant.app.ask import handle_assistant_ask
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    read = AnswerSet("team", ("team", "docs-public"), unread_count=1)
+
+    async def ask(*_: Any, **__: Any) -> runtime.Answer:
+        return runtime.Answer(read, text=["an answer"], completion=_COMPLETION)
+
+    monkeypatch.setattr(runtime, "ask", ask)
+    monkeypatch.setattr(service, "current_definition", lambda: SimpleNamespace(model="m"))
+    asker = _bot()
+    inp = AssistantAskInput(
+        org=asker.org, namespace="team", question="q", namespaces=["docs-public"]
+    )
+
+    async def run() -> None:
+        set_current_auth(asker)
+        with request_work.collect_served() as served:
+            out = await handle_assistant_ask(inp)
+        assert served.namespaces == {"team", "docs-public"}
+        op = OPERATIONS_BY_NAME["assistant.ask"]
+        rec = await run_reads.recording(op, asker, asker.org, inp, "team")
+        assert rec is not None
+        await run_reads.record_reply(rec, op, "team", served, out)
+
+    asyncio.run(run())
+    assert sorted(r["namespace"] for r in store.rows()) == ["docs-public", "team"]

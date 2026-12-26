@@ -68,12 +68,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from bench._gate import DEFAULT_FAILURE_LIMIT, measurement_fields
+from bench._gate import DEFAULT_FAILURE_LIMIT, GoldProvenance, measurement_fields
 from bench._http import apost_json
 from bench.bench_namespaces import (
     erase_on_exit,
@@ -116,6 +116,9 @@ _DEFAULT_READER = os.environ.get("BENCH_READER_MODEL") or "gpt-4o-mini"
 _PINNED_JUDGE = "gpt-4o-2024-08-06"
 _DEFAULT_JUDGE = os.environ.get("BENCH_JUDGE_MODEL") or _PINNED_JUDGE
 _JUDGE_ATTEMPTS = 4  # per judge request, with backoff between them
+# BEAM's probing questions and rubrics were generated with a model and validated by people
+# (docs/benchmarks/methodology.md, Ground truth).
+GOLD: Final[GoldProvenance] = "person_verified"
 
 # BEAM's generator stamps every user turn with its plan coordinates.
 _MARKER_RE = re.compile(r"\s*->->\s*[\d,\s]+$")
@@ -534,12 +537,9 @@ async def _chat(
 ) -> str:
     """One user-turn completion through `achat`: a claude-* model on the Messages API,
     any other on the OpenAI-compatible endpoint."""
-    text, used = await achat(client, model, prompt, max_tokens=max_tokens, json_object=json_mode)
-    if usage is not None:
-        usage["tin"] += used["prompt_tokens"]
-        usage["tout"] += used["completion_tokens"]
-        usage["calls"] += 1
-    return text
+    return await achat(
+        client, model, prompt, max_tokens=max_tokens, json_object=json_mode, usage=usage
+    )
 
 
 async def _judge_chat(
@@ -573,8 +573,10 @@ async def score_answer(
     """BEAM's grade of one answer: the mean rubric score, one UNIFIED_JUDGE_PROMPT call
     per rubric item, and for event ordering (unless `order_alignment` is off) the
     Kendall-τ_b × F1 through ORDER_ALIGN_PROMPT. Each call retries a provider failure;
-    one that keeps failing raises, and `usage` (the caller's) still counts the calls
-    that answered. Returns (rubric score, {"rubric_n", "event_ordering", "usage"})."""
+    one that keeps failing raises. `usage` (the caller's) counts every reply the judge
+    was billed for as `achat` reads it, and one call per attempt that read one: an
+    attempt whose re-send failed counts its starved reply and its call. Returns (rubric
+    score, {"rubric_n", "event_ordering", "usage"})."""
     usage = {"tin": 0, "tout": 0, "calls": 0} if usage is None else usage
     verdicts: list[dict[str, Any] | None] = []
     for item in q.rubric:

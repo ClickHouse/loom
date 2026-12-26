@@ -34,7 +34,8 @@ checked, so further previews reach every namespace once.
 After the preview it prints the identifier search, a shell script over the forms that
 name the person, which writes rows.json; --add-rows reads that file, and each row found
 is read again and listed with the lines that name the person and what the erasure does
-with it. --skip-document NS/ADDRESS or NS/MEMORY_ID leaves an added row out too, and
+with it. --skip-document NS/ADDRESS or NS/MEMORY_ID leaves an added row out too, as its
+line ends (a token that names no added row is a usage error, with nothing saved), and
 --from-preview carries the saved preview's added rows and leave-outs.
 Needs admin on each namespace (an org admin for several, or for --all-namespaces).
 --json prints the server's answer and no lines. Exit 0 on an answer, 1 when the server
@@ -48,13 +49,14 @@ import asyncio
 import json
 import os
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final
 
 from loom import cli_erasure_export, cli_erasure_saga, cli_erasure_suppressions, cli_output
 from loom._address import server_shown
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_docs import _escaped
+from loom.cli_erasure_saga import DERIVED_NOUNS
 from loom.erasure import (
     CHAT_KIND,
     MAX_ADDED_PAGES,
@@ -86,7 +88,7 @@ _ITEM_NOUNS: Final[Mapping[str, tuple[str, str]]] = {
 }
 # How a matched account was found.
 _STEPS: Final[Mapping[str, str]] = {
-    "email": "stored beside the email",
+    "email": "found from the email (stored beside it, or in the participant's stored identity)",
     "slack_id": "found from the email by the workspace",
     "supplied": "given",
 }
@@ -101,6 +103,9 @@ _NO_DISPLAY_NAME: Final = (
     "id; give the name others mention them by as a --speaker-name"
 )
 _SEP: Final = "  "
+# The note of an answer that left out added rows behind a grant it could not read
+# (`degraded`, as the server words it).
+_ADDED_UNCHECKED: Final = "erasure: added_rows_unchecked"
 
 
 def _limit(value: str) -> int:
@@ -169,7 +174,8 @@ def add_parser(sub: Any) -> None:
         default=[],
         metavar="KIND:ID",
         help="the person's account in a source that names authors by account, as the source "
-        "writes it, such as the code-host login github:octo (repeatable)",
+        "writes it: a code-host login (github:octo) or a user id (github:id:<number>, "
+        "linear:<user id>, notion:<user id>) (repeatable)",
     )
     preview.add_argument(
         "--leave-out-slack-user-id",
@@ -243,7 +249,9 @@ def _earlier(answer: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]
 def _skip(token: str) -> tuple[str, str]:
     ns, sep, address = token.partition("/")
     if not sep or not ns or not address:
-        raise ValueError(f"--skip-document {token!r}: give NS/ADDRESS as a document line ends")
+        raise ValueError(
+            f"--skip-document {token!r}: give NS/ADDRESS or NS/MEMORY_ID as its line ends"
+        )
     return ns, address
 
 
@@ -263,7 +271,9 @@ def build_request(args: argparse.Namespace) -> dict[str, Any]:
     """The preview's body: a saved preview's, if any, with what the flags add. ValueError
     for a usage error. `unchecked_rest`: the namespaces the saved preview did not check
     and this one does not name, which its answer keeps as not checked, so later previews
-    reach each once; an org-wide preview finds its own."""
+    reach each once; an org-wide preview finds its own. `carried_notes`: the saved
+    answer's note that a grant left added rows out of its list, which no page carries,
+    repeated on the answer."""
     body: dict[str, Any] = {"namespaces": [], "identifiers": {}, "selection": {}}
     rest: list[str] = []
     if args.unchecked_from:
@@ -307,21 +317,61 @@ def build_request(args: argparse.Namespace) -> dict[str, Any]:
         )
     pages: list[dict[str, Any]] = []
     left_out: list[str] = []
+    answered: set[str] = set()
     if args.from_preview:
-        pages = _carried_pages(saved.get("answer") or {})
+        answer = saved.get("answer") or {}
+        answered = _answered(answer)
+        pages = _carried_pages(answer)
         left_out = list((saved.get("request") or {}).get("added_left_out") or [])
+        body["carried_notes"] = [
+            str(n) for n in answer.get("degraded") or [] if str(n).startswith(_ADDED_UNCHECKED)
+        ]
     if args.add_rows:
         pages += read_added_file(args.add_rows)
-    added = _added_keys(pages)
-    for token in args.skip_document:
-        ns, address = _skip(token)
-        if (ns, address) in added or ("", address) in added:
-            left_out = _added(left_out, [token])
-        else:
-            body["selection"].setdefault(ns, {})[address] = []
+    # The namespaces the preview searches, as far as they are known before its answer:
+    # those it names, or under ["*"] those the saved answer answered.
+    searched = answered if "*" in named else named
     body["added_rows"] = pages
-    body["added_left_out"] = left_out
+    body["added_left_out"], unselected = _skipped(args.skip_document, pages, searched, left_out)
+    body["selection"] = _unselected(body["selection"], unselected)
     return body
+
+
+def _skipped(
+    tokens: Sequence[str],
+    pages: Sequence[Mapping[str, Any]],
+    searched: Collection[str],
+    left_out: Sequence[str],
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """(`left_out` with each of `tokens` that names an added row, the documents of
+    `tokens` to leave out of the selection): each token that names a document, but for
+    an added document of a namespace `searched` does not hold."""
+    documents, memories = _added_keys(pages)
+    added_left_out = list(left_out)
+    unselected: list[tuple[str, str]] = []
+    for token in tokens:
+        ns, key = _skip(token)
+        added = (ns, key) in documents
+        if added or key in memories:
+            added_left_out = _added(added_left_out, [token])
+        # A document the preview finds itself and the search file also holds is listed as
+        # covered by its selection, which only a selection leave-out reaches: an added
+        # document of a namespace the preview searches is left out of both (`run` previews
+        # again with one only the answer shows covered). A selection naming a namespace
+        # the preview does not search is refused, and a memory id names no document.
+        if key not in memories and (not added or ns in searched):
+            unselected.append((ns, key))
+    return added_left_out, unselected
+
+
+def _unselected(
+    selection: Mapping[str, Mapping[str, list[str]]], documents: Iterable[tuple[str, str]]
+) -> dict[str, dict[str, list[str]]]:
+    """A copy of `selection` that leaves out each of `documents` (`[]` names it)."""
+    out = {ns: dict(d) for ns, d in selection.items()}
+    for ns, key in documents:
+        out.setdefault(ns, {})[key] = []
+    return out
 
 
 def _carried_pages(answer: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -335,13 +385,41 @@ def _carried_pages(answer: Mapping[str, Any]) -> list[dict[str, Any]]:
     return added_pages(documents, memories)
 
 
-def _added_keys(pages: Sequence[Mapping[str, Any]]) -> set[tuple[str, str]]:
-    """(namespace, key) of each added key; a memory id with no namespace under ''."""
-    out: set[tuple[str, str]] = set()
+def _added_keys(pages: Sequence[Mapping[str, Any]]) -> tuple[set[tuple[str, str]], set[str]]:
+    """(namespace, address) of each added document, and each added memory id: one id
+    names one memory whatever namespace a token gives it, which the answer then lists
+    under the namespace that holds it."""
+    documents: set[tuple[str, str]] = set()
+    memories: set[str] = set()
     for p in pages:
         ns = str(p.get("namespace") or "")
-        out.update((ns, str(k)) for k in [*(p.get("documents") or []), *(p.get("memories") or [])])
-    return out
+        documents.update((ns, str(a)) for a in p.get("documents") or [])
+        memories.update(str(m) for m in p.get("memories") or [])
+    return documents, memories
+
+
+def _answered(answer: Mapping[str, Any]) -> set[str]:
+    """The namespaces an answer searched: each of its blocks'."""
+    return {str(b.get("namespace")) for b in answer.get("namespaces") or []}
+
+
+def _covered_skips(
+    tokens: Sequence[str], body: Mapping[str, Any], answer: Mapping[str, Any]
+) -> list[tuple[str, str]]:
+    """The documents of `tokens` that the answer adds as covered by its selection, in a
+    namespace it searched, while the selection sent keeps them: a leave-out of such an
+    added row alone changes nothing."""
+    covered = {
+        (str(r.get("namespace")), str(r.get("key")))
+        for r in answer.get("added_rows") or []
+        if r.get("kind") == "document" and r.get("label") == "covered_by_selection"
+    }
+    searched, selection = _answered(answer), body.get("selection") or {}
+    return [
+        (ns, key)
+        for ns, key in map(_skip, tokens)
+        if (ns, key) in covered and ns in searched and key not in selection.get(ns, {})
+    ]
 
 
 # ============================================================
@@ -409,7 +487,7 @@ def _noun(docs: Sequence[Mapping[str, Any]], n: int) -> str:
     return one if n == 1 else many
 
 
-def _summary(block: Mapping[str, Any]) -> list[str]:
+def _summary(block: Mapping[str, Any], fate: str) -> list[str]:
     ns = _line(block.get("namespace"))
     docs = block.get("documents") or []
     by: dict[str, int] = {}
@@ -420,28 +498,40 @@ def _summary(block: Mapping[str, Any]) -> list[str]:
     found = _plural(len(docs), "document", "documents")
     parts = [f"{ns}: {found} ({how}), {_plural(turns, 'turn', 'turns')}"]
     listed = block.get("decisions_quoting") or []
-    quoting = [q for q in listed if not q.get("scrub_only")]
+    quoting = [q for q in listed if not q.get("scrub_only") and not q.get("kept")]
+    stays = sum(1 for q in listed if q.get("scrub_only"))
     if quoting:
         kept = sum(1 for q in quoting if q.get("frozen"))
         tail = f" ({kept} kept by a person)" if kept else ""
         parts.append(
             f"{_plural(len(quoting), 'decision quotes', 'decisions quote')} the person{tail}"
         )
-    if stays := len(listed) - len(quoting):
+    if stays:
         parts.append(
             f"{_plural(stays, 'decision stays', 'decisions stay')} (the person's words are "
             "removed from earlier versions and pending proposals)"
         )
+    # Another writer's decision whose current version quotes the person stays as written.
+    if as_written := len(listed) - len(quoting) - stays:
+        stay = _plural(
+            as_written, "decision recorded directly stays", "decisions recorded directly stay"
+        )
+        parts.append(
+            f"{stay} as written (the current version still quotes the person, whose words "
+            "are removed only from earlier versions and pending proposals)"
+        )
     naming = block.get("decisions_naming") or []
     if naming:
         linked = sum(1 for d in naming if d.get("by_field"))
-        unlinked = (
+        always = sum(1 for d in naming if d.get("kept"))
+        notes = (
             f", {linked:,} unlinked from the person as owner or decision maker" if linked else ""
         )
+        notes += f", {always:,} recorded directly and kept whatever is asked" if always else ""
         parts.append(
             f"{_plural(len(naming), 'decision names', 'decisions name')} the person without "
             "quoting them (kept unless asked to delete them too, the person's words removed "
-            f"from earlier versions and pending proposals{unlinked})"
+            f"from earlier versions and pending proposals{notes})"
         )
     if mentions := int(block.get("mentions") or 0):
         parts.append(
@@ -463,14 +553,62 @@ def _summary(block: Mapping[str, Any]) -> list[str]:
             "documents past the list that match by email or Slack ID, never from name-only ones."
         )
     if outside := int(block.get("decisions_outside_scope") or 0):
-        lines.append(
-            f"{_plural(outside, 'decision that quotes', 'decisions that quote')} or "
-            f"{'names' if outside == 1 else 'name'} this person {'is' if outside == 1 else 'are'} "
-            "in namespaces you don't administer: this erasure leaves "
-            f"{'it' if outside == 1 else 'them'} and records "
-            f"{'it' if outside == 1 else 'them'} for a later preview."
-        )
+        lines.append(_decisions_outside(outside, fate))
     return lines
+
+
+def _outside_fate(answer: Mapping[str, Any]) -> str:
+    """What a confirmation of the preview does with the decisions and derived rows
+    counted outside the caller's reach: `org`, an org-wide admin's reaches them;
+    `recorded`, a namespace admin's leaves those outside its namespaces and records each
+    it would erase; `older`, an answer from a server a release behind, which records
+    none."""
+    reach = answer.get("decisions_reach")
+    if reach == "org":
+        return "org"
+    return "recorded" if reach == "scope" and answer.get("outside_line") else "older"
+
+
+def _decisions_outside(n: int, fate: str) -> str:
+    """The line on `n` decisions in namespaces the caller doesn't administer."""
+    them = "it" if n == 1 else "them"
+    head = (
+        f"{_plural(n, 'decision that quotes', 'decisions that quote')} or "
+        f"{'names' if n == 1 else 'name'} this person {'is' if n == 1 else 'are'} "
+        "in namespaces you don't administer"
+    )
+    if fate == "org":
+        return f"{head}: as an org-wide admin, this erasure reaches {them} too."
+    if fate == "recorded":
+        return (
+            f"{head}: this erasure leaves {them} and records each it would erase for a later "
+            "preview."
+        )
+    return f"{head}: only an org admin's erasure can change {them}."
+
+
+def _derived_outside(n: int, fate: str) -> str:
+    """The line on `n` derived records the caller can't list: in namespaces it doesn't
+    administer, or shadow rows whose label holds a namespace it can't read."""
+    them = "it" if n == 1 else "them"
+    head = (
+        f"{_plural(n, 'derived record that quotes', 'derived records that quote')} or "
+        f"{'names' if n == 1 else 'name'} this person {'is' if n == 1 else 'are'}"
+    )
+    if fate == "org":
+        return (
+            f"{head} where you can't list {them}: as an org-wide admin, this erasure reaches "
+            f"{them} too."
+        )
+    if fate == "recorded":
+        return (
+            f"{head} where you can't list {them}: this erasure reaches any in its own "
+            "namespaces and leaves the rest, recording each it would erase for a later preview."
+        )
+    return (
+        f"{head} in namespaces this erasure does not reach: only an org admin's erasure can "
+        f"change {them}."
+    )
 
 
 def _suggestion_text(s: Mapping[str, Any]) -> str:
@@ -506,13 +644,15 @@ def _capped(lines: list[str], limit: int, noun: str) -> list[str]:
 _UNCHECKED_WHY = (
     "A namespace goes unchecked when the preview ran out of time, past the first 500 "
     "namespaces, past the first 200 mirrors whose copies it counts, when its chats store "
-    "more than 100 Slack member ids beside the emails, when more than 1,000 of its documents "
-    "wait for delivery to ClickHouse, or when the Slack member ids found for the emails "
-    "there, with those of the namespaces checked before it, would pass the 20 one erasure "
-    "takes. Documents waiting for delivery land in a moment: preview again then. One still "
-    "unchecked when previewed alone holds more member ids for the emails than one erasure "
-    "takes: preview it by --slack-user-id or --speaker-name without --email, which leaves "
-    "out what matches only by the email."
+    "more than 100 Slack member ids beside the emails, when more than 100 of its accounts "
+    "hold one of the emails (a shared address), when more than 1,000 of its documents wait "
+    "for delivery to ClickHouse, or when the Slack member ids or other accounts found for the "
+    "emails there, with those of the namespaces checked before it, would number more than 20 "
+    "of a kind, the most one erasure takes. Documents waiting for delivery land in a moment: "
+    "preview again then. One still unchecked when previewed alone holds more ids for the "
+    "emails than one erasure takes, or shares an email among more than 100 accounts: preview "
+    "it by --slack-user-id, --upstream-id or --speaker-name without --email, which leaves out "
+    "what matches only by the email."
 )
 
 
@@ -556,9 +696,10 @@ def render(answer: Mapping[str, Any], *, limit: int) -> list[str]:
     docs = ordered_documents(answer)
     if not docs and not any(b.get("code_rows") for b in blocks):
         lines.append(_no_match(blocks))
+    fate = _outside_fate(answer)
     for b in blocks:
         if b.get("documents"):
-            lines += _summary(b)
+            lines += _summary(b, fate)
     if docs:
         lines.append(
             "Documents (name-only matches first: they can be other people with the same name; "
@@ -580,9 +721,9 @@ def render(answer: Mapping[str, Any], *, limit: int) -> list[str]:
         lines += _code_lines(b, limit)
         lines += [_mirror_line(b, m) for m in b.get("mirrors") or []]
     for b in blocks:
-        lines += _derived_lines(b, limit)
+        lines += _derived_lines(b, limit, fate)
     if derived_line := answer.get("derived_line"):
-        lines.append(str(derived_line))
+        lines.append(_line(derived_line))
     lines += _outside_lines(answer, limit)
     lines += _added_lines(answer, limit)
     changes = [c for b in blocks for c in b.get("changes") or []]
@@ -634,8 +775,8 @@ def _added_lines(answer: Mapping[str, Any], limit: int) -> list[str]:
         listed.append(f"  {_SEP.join([*fields, token])}")
         kept = r.get("label") == "head_kept"
         listed += [f"    {_added_line(x, kind=kept)}" for x in r.get("lines") or []]
-        if gone := int(r.get("lines_gone") or 0):
-            listed.append(f"    {_plural(gone, 'line', 'lines')} no longer in its current text")
+        if gone := r.get("gone_line"):
+            listed.append(f"    {gone}")
         if r.get("not_searched") and answer.get("not_searched_line"):
             listed.append(f"    {answer['not_searched_line']}")
         if r.get("label") == "head_kept" and answer.get("follow_up_line"):
@@ -651,14 +792,7 @@ def _added_lines(answer: Mapping[str, Any], limit: int) -> list[str]:
     return out
 
 
-_DERIVED_NOUNS: Final = {
-    "document": ("document", "documents"),
-    "memory": ("memory", "memories"),
-    "shadow": ("shadow row", "shadow rows"),
-}
-
-
-def _derived_lines(block: Mapping[str, Any], limit: int) -> list[str]:
+def _derived_lines(block: Mapping[str, Any], limit: int, fate: str) -> list[str]:
     """The block's rows built from the person's items that quote or name them, each with
     its kind, address, basis and link, then those in the erasure's reach it does not list
     and those outside its reach, counted."""
@@ -668,14 +802,14 @@ def _derived_lines(block: Mapping[str, Any], limit: int) -> list[str]:
     if rows:
         kinds = [str(r.get("kind")) for r in rows]
         by_kind = ", ".join(
-            _plural(kinds.count(k), *nouns) for k, nouns in _DERIVED_NOUNS.items() if k in kinds
+            _plural(kinds.count(k), *nouns) for k, nouns in DERIVED_NOUNS.items() if k in kinds
         )
         lines.append(f"{ns}: derived records built from this person's items ({by_kind}):")
         listed = [
             "  "
             + " · ".join(
                 [
-                    _DERIVED_NOUNS.get(str(r.get("kind")), (str(r.get("kind")), ""))[0],
+                    DERIVED_NOUNS.get(str(r.get("kind")), (str(r.get("kind")), ""))[0],
                     f"{_line(r.get('namespace'))}/{_escaped(r.get('key'))}",
                     "quotes them" if r.get("basis") == "quotes" else "names them",
                     _escaped(r.get("path")),
@@ -695,14 +829,28 @@ def _derived_lines(block: Mapping[str, Any], limit: int) -> list[str]:
             f"you cannot read {them}); an erasure judges {them} too."
         )
     if outside := int(block.get("derived_outside_scope") or 0):
-        lines.append(
-            f"{_plural(outside, 'derived record that quotes', 'derived records that quote')} or "
-            f"{'names' if outside == 1 else 'name'} this person {'is' if outside == 1 else 'are'} "
-            "in namespaces this erasure does not reach: this erasure leaves "
-            f"{'it' if outside == 1 else 'them'} and records "
-            f"{'it' if outside == 1 else 'them'} for a later preview."
-        )
+        lines.append(_derived_outside(outside, fate))
     return lines
+
+
+# A row left outside, named as the dashboard names it: derived rows marked derived, as no
+# heading tells them from a source document beside the decisions.
+_OUTSIDE_NOUNS: Final = {
+    "decision": "decision",
+    "document": "derived document",
+    "memory": "derived memory",
+    "shadow": "shadow row",
+}
+
+
+def _outside_identity(row: Mapping[str, Any]) -> list[str]:
+    """A listed row's agent, user and session, each that is set: what tells two memories
+    of one key in a namespace apart."""
+    return [
+        f"{label} {_escaped(row.get(field))}"
+        for label, field in (("agent", "agent"), ("user", "user_id"), ("session", "session_id"))
+        if row.get(field) not in (None, "", "-")
+    ]
 
 
 def _outside_lines(answer: Mapping[str, Any], limit: int) -> list[str]:
@@ -718,10 +866,9 @@ def _outside_lines(answer: Mapping[str, Any], limit: int) -> list[str]:
             "  "
             + " · ".join(
                 [
-                    "decision"
-                    if r.get("kind") == "decision"
-                    else _DERIVED_NOUNS.get(str(r.get("kind")), (str(r.get("kind")), ""))[0],
+                    _OUTSIDE_NOUNS.get(str(r.get("kind")), str(r.get("kind"))),
                     f"{_line(r.get('namespace'))}/{_escaped(r.get('key'))}",
+                    *_outside_identity(r),
                     "quoted them" if r.get("basis") == "quotes" else "named them",
                 ]
             )
@@ -731,7 +878,8 @@ def _outside_lines(answer: Mapping[str, Any], limit: int) -> list[str]:
     if more:
         lines.append(
             f"{_plural(more, 'more record', 'more records')} left outside the reach of earlier "
-            "erasures, in namespaces you don't administer or past the 500 listed."
+            f"erasures, where you can't list {'it' if more == 1 else 'them'} or past the 500 "
+            "listed."
         )
     blocks = answer.get("namespaces") or []
     outside = (
@@ -743,14 +891,15 @@ def _outside_lines(answer: Mapping[str, Any], limit: int) -> list[str]:
         )
     )
     if outside and (line := answer.get("outside_line")):
-        lines.append(str(line))
+        lines.append(_line(line))
     return lines
 
 
 def _resolved_lines(blocks: Sequence[Mapping[str, Any]]) -> list[str]:
     """Each workspace's lookup of an email once: every block the chat member ids key
     repeats it. A line with no workspace holds ids only a stored chat holds beside the
-    email, which the account lines show with how they were found."""
+    email or on a participant whose stored identity holds its person key, which the
+    account lines show with how they were found."""
     out: list[str] = []
     for b in blocks:
         for r in b.get("resolved") or []:
@@ -846,8 +995,8 @@ def _mirror_line(block: Mapping[str, Any], m: Mapping[str, Any]) -> str:
     said: list[str] = []
     if kept:
         said.append(
-            f"keeps per-item copies of {', '.join(kept)}: a person erasure leaves them; "
-            "removing the source or erasing the namespace removes them."
+            f"keeps per-item copies of {', '.join(kept)}: a person erasure erases the "
+            "person's words there too, unless erase leaves the mirror (--leave-mirror)."
         )
     if retiring:
         which = "which is" if len(retiring) == 1 else "which are"
@@ -958,6 +1107,16 @@ def listed_left_out(left_out: Sequence[str], answer: Mapping[str, Any]) -> list[
     return [t for t in left_out if t in added]
 
 
+def _unlisted(token: str, answer: Mapping[str, Any]) -> str:
+    """Why a --skip-document token names no row the answer adds, with the rows it adds
+    under the same key: a memory id is listed under the namespace that holds it, whatever
+    namespace the token gave."""
+    key = token.partition("/")[2]
+    same = [_token(r) for r in answer.get("added_rows") or [] if str(r.get("key")) == key]
+    hint = f"; it added {', '.join(same)}" if same else ""
+    return _escaped(f"--skip-document {token} names no row this preview added{hint}")
+
+
 def _applied(answer: dict[str, Any], sent: Sequence[str]) -> dict[str, Any]:
     """`answer`, or NotAppliedError when it names a field of `sent` in `ignored_args`: a
     server a release behind previews afresh, taking no added row and adding to no
@@ -974,11 +1133,14 @@ async def _added_answer(
     rest: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     """The answer with the rest of the added pages sent to its record, MAX_ADDED_PAGES a
-    call, then every page of its added rows listed: the last call's hash covers them all.
-    NotAppliedError when a call to the record comes back as a fresh preview."""
+    call, then every page of its added rows listed: the hash of the call that added the
+    last pages covers them all (a call that only lists a page answers none), and every
+    call's `degraded` and `ignored_args` are kept for `print_notes`. NotAppliedError when
+    a call to the record comes back as a fresh preview."""
     preview_id = str(answer.get("preview_id") or "")
     unrecorded = list(answer.get("added_unrecorded") or [])
     last = answer
+    calls = [last]
     for i in range(0, len(rest), MAX_ADDED_PAGES):
         last = _applied(
             await client.speaker_preview(
@@ -986,7 +1148,9 @@ async def _added_answer(
             ),
             ["preview_id", "added_rows"],
         )
+        calls.append(last)
         unrecorded += last.get("added_unrecorded") or []
+    sha256 = last.get("preview_sha256", answer.get("preview_sha256"))
     rows = list(last.get("added_rows") or [])
     while nxt := last.get("added_next"):
         cursor = str((nxt.get("arguments") or {}).get("added_cursor") or "")
@@ -994,10 +1158,16 @@ async def _added_answer(
             await client.speaker_preview(**identifiers, preview_id=preview_id, added_cursor=cursor),
             ["preview_id", "added_cursor"],
         )
+        calls.append(last)
         rows += last.get("added_rows") or []
+    notes = {
+        key: list(dict.fromkeys(str(n) for call in calls for n in call.get(key) or []))
+        for key in ("degraded", "ignored_args")
+    }
     return {
         **answer,
-        "preview_sha256": last.get("preview_sha256", answer.get("preview_sha256")),
+        **{key: entries for key, entries in notes.items() if entries},
+        "preview_sha256": sha256,
         "added_rows": rows,
         "added_rows_total": last.get("added_rows_total", len(rows)),
         "added_next": None,
@@ -1028,19 +1198,40 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         return 2
     try:
         answer, server, org = asyncio.run(_call(args, base_url, body))
+        if covered := _covered_skips(args.skip_document, body, answer):
+            # Under ["*"] an answer is what shows the namespaces searched: the preview runs
+            # again with each document a token leaves out that it covers left out of its
+            # selection too.
+            body = {**body, "selection": _unselected(body["selection"], covered)}
+            answer, server, org = asyncio.run(_call(args, base_url, body))
     except NotAppliedError as e:
-        cli_output.report("erasure", e)
+        cli_output.report("erasure", e, args)
         return 1
     except LoomError as e:
         message = str(e.detail.get("message") or e)
         print(f"loom erasure: {e.code}: {_line(message)}", file=sys.stderr)
         return 1
     if left_out := body.get("added_left_out"):
-        body = {**body, "added_left_out": listed_left_out(left_out, answer)}
+        listed = listed_left_out(left_out, answer)
+        # A leave-out typed now that names neither an added row nor a document the
+        # selection leaves out would leave the row in unseen; one carried from
+        # --from-preview whose row is no longer added goes quietly.
+        reached = set(listed).union(
+            f"{b.get('namespace')}/{d.get('source_uri')}"
+            for b in answer.get("namespaces") or []
+            for d in b.get("documents") or []
+        )
+        if unlisted := [t for t in args.skip_document if t in left_out and t not in reached]:
+            for token in unlisted:
+                print(f"loom erasure: {_unlisted(token, answer)}", file=sys.stderr)
+            return 2
+        body = {**body, "added_left_out": listed}
     if rest := body.get("unchecked_rest"):
         # The namespaces this preview did not reach yet, after those it ran out of time for.
         left = [str(ns) for ns in answer.get("unchecked_namespaces") or []]
         answer = {**answer, "unchecked_namespaces": _added(left, rest)}
+    if notes := body.get("carried_notes"):
+        answer = {**answer, "degraded": _added(list(answer.get("degraded") or []), notes)}
     if args.save:
         save(args.save, server=server, org=org, body={**body, "org": org}, answer=answer)
     if args.json:

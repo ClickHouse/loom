@@ -17,6 +17,9 @@ Distinct agent names that have ever written into (org, namespace). agent + user_
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -36,8 +39,11 @@ Templated SQL aggregation over typed records in loom.memory.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -49,6 +55,7 @@ Templated SQL aggregation over typed records in loom.memory.
 | `group_by` | `list[str]` | *(computed)* | Up to 3 value JSON field names to group by; empty = one row over all matches. |
 | `filter` | `dict[str, str]` | *(computed)* | Equality filter on JSON-extracted string fields; the identity tuple is always ANDed in. |
 | `limit` | `int` | `100` | SQL also hardcodes a LIMIT 1000 floor |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -96,24 +103,26 @@ Append distinct episodic occurrences atomically on the Postgres authority.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `entries` | `list[_AppendBatchEntry]` | required |  |
+| `entries` | `list[_AppendBatchEntry]` | required | The occurrences to append, each a fresh key with its value. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `written` | `list[_BulkSetResult]` | One result per entry, in order: key, version (0 when not inserted) and verdict. |
-| `skipped_pinned` | `list[str]` | Keys whose live row is pinned: skipped (result version=0) rather than overwritten, since overwriting would also unpin (entries default pinned=False). |
+| `skipped_pinned` | `list[str]` | Keys a pinned row holds in the entry's scope, this writer's own or another agent's or session's: skipped (result version=0) rather than overwritten or contradicted, where memory.set would answer 409 PINNED_CONFLICT. |
+| `skipped_protected` | `list[str]` | Where only people change protected memories, for a batch that is not a person's own call: the keys of the entries that would change one (another text, an earlier end, another scope), or pin beside one. |
 | `skipped_locked` | `list[str]` | Keys whose live row is locked read_only: skipped (result version=0), where memory.set would answer 423 LOCKED. |
 | `skipped_blacklisted` | `list[str]` | Keys whose entry the blacklist refused or could not check in the request's budget: not written (result version=0), where memory.set would answer 422 BLACKLISTED. |
 | `skipped_checks_required` | `list[ChecksHeld]` | Entries whose text a required regression suite holds: not written (result version=0), where memory.set would answer 409 CHECKS_REQUIRED. |
-| `skipped_review_required` | `list[str]` | Where the namespace requires independent review, for a batch from a writer who is not a person: the keys that hold an accepted fact, whose entries are not written (result version=0), where memory.set would answer 409 KEY_HOLDS_FACT. |
+| `skipped_review_required` | `list[str]` | When the namespace requires proposals from this caller, the keys that hold an accepted fact. |
 | `proposed` | `list[str]` | The keys of the entries stored as a proposal (`status=proposed`), in entry order: under the same rule every other entry of such a batch, served once an admin accepts it. |
 | `merged` | `list[str]` | Conflict verdicts, the same four memory.set produces: canonical restatement of an existing row → not inserted, existing row reinforced; close to a pinned peer → not inserted; same fact in other words → inserted as status=duplicate… |
 | `value_updates_linked` | `int` | Older rows marked superseded by a value update in this batch. |
@@ -124,6 +133,7 @@ Append distinct episodic occurrences atomically on the Postgres authority.
 | `retyped` | `list[str]` | Entries declared procedural whose value is not a procedure body, stored as semantic tagged retyped_from:procedural. |
 | `identity_duplicates` | `dict[str, str]` | Entries not written because a live row in the same identity already carries the same content: entry key -> the keeper's key. |
 | `labels_applied` | `int` | memory.bulk_set: how many entries sent `labels` and had their label computed from them; 0 on memory.append_batch, whose entries take none. |
+| `types_resolved` | `int \| None` | Pairs of the entries' entity_types that resolved to an accepted type on a row that states its facts: the pairs the write stores as type rows, counted before it stores them, so a failed store (`entity_types_dropped` in the degradations)… |
 | `stage_ms` | `dict[str, float]` | Wall time per phase of the write (existing_lookup, prepare, embed, verdicts, insert, value_updates, projections, total) — Diagnostic; readers tolerate unknown keys. |
 
 ## `memory.apply`
@@ -158,7 +168,8 @@ One scope grammar for every write that can touch more than one row.
 | `matched` | `int` | Rows the target resolved to; a key with no live row is not counted. |
 | `applied` | `int` | rows written (0 under dry_run) |
 | `would_apply` | `int` | rows that would be written (dry_run) |
-| `refused` | `int` | locks, policy, preconditions |
+| `refused` | `int` | locks, policy, preconditions, protected memories |
+| `skipped_protected` | `int` | The refused rows a person pinned or verified, which only a person changes while the namespace's `memory_protection` is on (`detail` `memory_protected`). |
 | `noop` | `int` | Rows already in the asked state: nothing was written for them. |
 | `failed` | `int` | Rows whose write failed; each row's `detail` is the error's kind or a Loom error's code and message, never a driver's text. |
 | `truncated` | `bool` | more of the caller's rows may match than `limit` |
@@ -192,7 +203,7 @@ Make a memory kept for one session, branch or person apply everywhere, as a new 
 | `namespace` | `str` | The namespace that holds the memory; '' when not found. |
 | `scope_before` | `str` | Where the memory applied before the call (`fact_scope`); '' when not found. |
 | `scope_after` | `str` | Where it applies after the call; the same as `scope_before` when nothing was written. |
-| `fact_branch` | `str` | The branch of the branch scope the call removed or restored, or of the one the memory keeps when nothing was written; '' for any other scope. |
+| `fact_branch` | `str` | The branch of the branch scope the call removed or restored, or of the one the memory keeps when nothing was written, as memory.get serves it; '' for any other scope and when no `branch:` tag is a branch name in a line's form. |
 | `new_version` | `int \| None` | The written version; None when nothing was written. |
 | `content_sha256` | `str` | The SHA-256 of the written version's value; '' when nothing was written. |
 | `conflict_verdict` | `str \| None` | The conflict verdict of the written version, as memory.update_by_id answers it; None when nothing was written. |
@@ -206,7 +217,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -263,15 +274,17 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `recent_messages` | `list[_RecentMessage]` | *(computed)* | The turns the question sits in, supplied by the caller and never stored — rendered as a RECENT TURNS block above the evidence so "and what did she say about that?" resolves against the turn above it. |
 | `observation_date` | `str` | `''` | The question's own date (ISO yyyy-mm-dd), as memory.search takes it: "two months ago" resolves against it, for retrieval's date anchors and for the synthesizer's note. |
 | `gh_items_fallback` | `bool \| None` | `None` | Answer from loom's GitHub-items index when retrieval abstains on a question naming a PR/issue number. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `answer` | `str` | The synthesized answer; empty when the ask abstained or ran retrieval_only. |
+| `source_class` | `str` | `imported` or `external` when a record the answer, its consistency and premise notes or the entities it followed were built from was copied from outside Loom (a row that names no class counts as copied), so a reader treats that text as… |
 | `coverage` | `Coverage \| None` | What an answer for another time covers and what it may leave out; only on an answer to a request that sent a time field. |
 | `source` | `Literal['synthesized', 'retrieval_only', 'abstained', 'record', 'precedent']` | "record": answered from an exact record (the GitHub-items index or the tracker) instead of LLM synthesis. "precedent": the earlier synthesized answer to this question+shape, served because its evidence is byte-identical. |
 | `abstain` | `bool` | True when retrieval abstained and no record answered: `answer` is empty. |
-| `abstain_reason` | `str` | Carries the retrieval abstain reason, or "budget_capped" when synthesis was skipped because the namespace is over its cost cap. |
+| `abstain_reason` | `str` | Carries the retrieval abstain reason, "budget_capped" when synthesis was skipped because the namespace is over its cost cap, or "llm_disabled" when no server-side LLM job runs (LOOM_LLM_PROVIDER=none) and it answered retrieval_only. |
 | `memory_keys` | `list[str]` | Citations: the memory_keys the answer drew on (all recalled keys in retrieval_only mode). |
 | `memory_key_versions` | `list[str]` | The version of each key of `memory_keys`, in the same order, as decimal text: the version this answer's read receipt records for the row, which can differ from the `version` its hit in `results` prints. "0" when the answer holds no row… |
 | `upstream_changed_keys` | `list[str]` | The keys of `memory_keys` whose memory rests on another that changed after it was written or last confirmed (its hit in `results` has `upstream_changed`); the synthesis read them as such. |
@@ -303,7 +316,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `identifier_chase_added` | `int` | Memories the identifier-chase hops added to the window. |
 | `premise_conflict` | `str` | The question's premise checked against PINNED or human-VERIFIED memories in the window (LOOM_MEMORY_ASK_PREMISE_CHECK). |
 | `premise_note` | `str` | One line naming the presupposition and what the trusted memory records; empty when no conflict was found. |
-| `premise_verdict` | `str` | The synthesizer's premise verdict (supported / unsupported / ""). |
+| `premise_verdict` | `str` | The verdict on the question's premise (supported / unsupported / ""), written by the synthesis call whose answer is served. |
 | `attribution_note` | `str` | "fired" when the computed attribution note rode the synthesis call, "" otherwise. |
 | `depth` | `Literal['', 'excerpt', 'raw']` | Reading depth that produced the answer: "excerpt" = fact excerpts only, "raw" = the source turns behind the selected facts were opened too. |
 | `deep_fired` | `bool` | True when the deep-evidence pass ran (see `deep_reason`), even if it opened no source text. |
@@ -364,13 +377,17 @@ The memories Loom retired on its own (the conflict resolver, `newest_wins`), new
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `since` | `datetime \| None` | `None` | Only records written at or after this time; unset, the last 30 days. |
 | `limit` | `int` | `50` | Retired memories per page, 1 to 200 (default 50). |
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page; unset, the newest page. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -386,8 +403,11 @@ What points at one memory: its version chain, the digests whose lineage names it
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -396,6 +416,7 @@ What points at one memory: its version chain, the digests whose lineage names it
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | required | The memory whose inbound references are read. |
 | `limit` | `int` | `20` | At most this many entries in each returned list. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -420,7 +441,7 @@ A task or question to orient on.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -431,12 +452,14 @@ A task or question to orient on.
 | `query` | `str` | required | The task or question to orient on, passed to `memory.ask`. |
 | `top_k` | `int` | `15` | How many rows `memory.ask` retrieves; also caps `evidence`. |
 | `tags` | `list[str]` | *(computed)* | Tag filter passed to `memory.ask`; empty = no tag filter. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `query` | `str` | Echo of the request's query. |
 | `answer` | `str` | The answer `memory.ask` synthesised from the memories; '' when none. |
+| `source_class` | `str` | `memory.ask`'s `source_class` of the answer: `imported` or `external` when a record it was built from was copied from outside Loom, so a reader treats it as data; '' when every one was written in Loom, or there is no answer. |
 | `abstained` | `bool` | True when `memory.ask` abstained: the memories did not answer it. |
 | `grounding` | `str` | "memory" = every sentence from the memories; "mixed" = an inferred / bridged sentence was marked; "" = no synthesis. |
 | `evidence` | `list[BriefEvidence]` | The rows the answer cited (every retrieved row when it cited none), at most `top_k`. |
@@ -451,8 +474,11 @@ Fetch many memory entries by key in one CH round-trip.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -460,10 +486,11 @@ Fetch many memory entries by key in one CH round-trip.
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_keys` | `list[str]` | required | Keys to read under this identity; a `chunk:memory.set:<key>:<n>` id from a search reads its parent fact when no row is stored under that key, and the parent answers under the id it was asked by. |
-| `fields` | `list[str]` | *(computed)* | Whitelist of output field names applied to every entry in `results` (each keeps `found`, and `resolved_from` when set). |
+| `fields` | `list[str]` | *(computed)* | Whitelist of output field names applied to every entry in `results`, each of which also keeps what a memory.get answer keeps under `fields`. |
 | `known_as_of` | `datetime \| None` | `None` | Record time: answer as a read at that instant would have. |
 | `as_of` | `datetime \| None` | `None` | World time: answer what held on that date. |
 | `stated_dates_only` | `bool` | `False` | With a time field: withhold a version whose world start its writer did not state. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -476,11 +503,11 @@ Fetch many memory entries by key in one CH round-trip.
 
 Insert many memory entries in one batched CH insert.
 
-`POST /v1/memory.bulk_set` · not served over MCP · role `writer` · idempotent · stable
+`POST /v1/memory.bulk_set` · not served over MCP · role `writer` · idempotent · contract 2 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -490,16 +517,18 @@ Insert many memory entries in one batched CH insert.
 | `entries` | `list[_BulkSetEntry]` | required | The entries to write, each with its own key, value and per-entry fields; all share the caller's identity. |
 | `contextualize` | `bool` | `False` | Treat this call's entries as one document and prepend a model-written one-line context to what each entry EMBEDS and to its content_excerpt (value untouched). |
 | `detect_updates` | `bool \| None` | `None` | See MemorySetFromMessagesInput.detect_updates (same semantics). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `written` | `list[_BulkSetResult]` | One result per entry, in order: key, version (0 when not inserted) and verdict. |
-| `skipped_pinned` | `list[str]` | Keys whose live row is pinned: skipped (result version=0) rather than overwritten, since overwriting would also unpin (entries default pinned=False). |
+| `skipped_pinned` | `list[str]` | Keys a pinned row holds in the entry's scope, this writer's own or another agent's or session's: skipped (result version=0) rather than overwritten or contradicted, where memory.set would answer 409 PINNED_CONFLICT. |
+| `skipped_protected` | `list[str]` | Where only people change protected memories, for a batch that is not a person's own call: the keys of the entries that would change one (another text, an earlier end, another scope), or pin beside one. |
 | `skipped_locked` | `list[str]` | Keys whose live row is locked read_only: skipped (result version=0), where memory.set would answer 423 LOCKED. |
 | `skipped_blacklisted` | `list[str]` | Keys whose entry the blacklist refused or could not check in the request's budget: not written (result version=0), where memory.set would answer 422 BLACKLISTED. |
 | `skipped_checks_required` | `list[ChecksHeld]` | Entries whose text a required regression suite holds: not written (result version=0), where memory.set would answer 409 CHECKS_REQUIRED. |
-| `skipped_review_required` | `list[str]` | Where the namespace requires independent review, for a batch from a writer who is not a person: the keys that hold an accepted fact, whose entries are not written (result version=0), where memory.set would answer 409 KEY_HOLDS_FACT. |
+| `skipped_review_required` | `list[str]` | When the namespace requires proposals from this caller, the keys that hold an accepted fact. |
 | `proposed` | `list[str]` | The keys of the entries stored as a proposal (`status=proposed`), in entry order: under the same rule every other entry of such a batch, served once an admin accepts it. |
 | `merged` | `list[str]` | Conflict verdicts, the same four memory.set produces: canonical restatement of an existing row → not inserted, existing row reinforced; close to a pinned peer → not inserted; same fact in other words → inserted as status=duplicate… |
 | `value_updates_linked` | `int` | Older rows marked superseded by a value update in this batch. |
@@ -510,6 +539,7 @@ Insert many memory entries in one batched CH insert.
 | `retyped` | `list[str]` | Entries declared procedural whose value is not a procedure body, stored as semantic tagged retyped_from:procedural. |
 | `identity_duplicates` | `dict[str, str]` | Entries not written because a live row in the same identity already carries the same content: entry key -> the keeper's key. |
 | `labels_applied` | `int` | memory.bulk_set: how many entries sent `labels` and had their label computed from them; 0 on memory.append_batch, whose entries take none. |
+| `types_resolved` | `int \| None` | Pairs of the entries' entity_types that resolved to an accepted type on a row that states its facts: the pairs the write stores as type rows, counted before it stores them, so a failed store (`entity_types_dropped` in the degradations)… |
 | `stage_ms` | `dict[str, float]` | Wall time per phase of the write (existing_lookup, prepare, embed, verdicts, insert, value_updates, projections, total) — Diagnostic; readers tolerate unknown keys. |
 
 ## `memory.chain`
@@ -520,13 +550,14 @@ The rows a memory rests on and the evidence about it, or the rows resting on it.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `memory_key` | `str` | required | The key of the row to start from. |
 | `direction` | `Literal['why', 'impact', 'both']` | `'why'` | why: what it rests on and the evidence for and against it; impact: what rests on it; both walks each; default why. |
 | `depth` | `int` | `3` | How many edges to follow from the seed, 1 to 4; default 3. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -539,15 +570,66 @@ The rows a memory rests on and the evidence about it, or the rows resting on it.
 | `not_shown` | `int` | Keys reached that you cannot read, or that hold no live row; counted, never named. |
 | `cut` | `bool` | True when the walk stopped at 200 nodes a direction, or a hop held more edges than one read takes. |
 
+## `memory.change_request_decide`
+
+Accept or reject what an agent asked for.
+
+`POST /v1/memory.change_request_decide` · not served over MCP · role `writer` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `memory_id` | `str` | required |  |
+| `fingerprint` | `str` | required | The suggestion's `fingerprint`. |
+| `decision` | `Literal['accept', 'reject']` | required | `accept`, for a new text that is not `withheld`, or `reject`. |
+| `if_version` | `int \| str` | required | The memory's version on the card you read (`current.version_text`), as an integer or decimal text. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `decided` | `bool` | False when no such request waits: it was decided, or the memory settled it. |
+| `state` | `str` | The request's state now: `accepted`, `rejected` or `closed`; "" for one never asked. |
+
+## `memory.change_requests`
+
+What agents ask a person to change on the namespace's pinned and protected memories: one card a memory, the one asked about last first.
+
+`POST /v1/memory.change_requests` · MCP `loom_memory_change_requests` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `fresh` | `bool` | `False` | Read with sequential consistency, so a list asked right after a decision shows it on whichever replica answers (the dashboard sends it then); default false. |
+| `limit` | `int` | `20` | At most this many cards returned; default 20. |
+| `cursor` | `str` | `''` | The `next_cursor` of the answer before; "" (the default) reads the first page. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `cards` | `list[ChangeRequestCard]` |  |
+| `total` | `int` | The cards waiting whose memory the caller may read. |
+| `next_cursor` | `str` | Send it as `cursor` to read the next page; "" when the list ended. |
+
 ## `memory.changes`
 
-List the keys of a namespace that changed between two record times, how each changed and who wrote the change.
+List the keys of a namespace that changed between two record times and how each changed.
 
 `POST /v1/memory.changes` · MCP `loom_memory_changes` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `since` | `datetime` | required | Record time, exclusive: the state the changes are measured from. |
@@ -557,10 +639,12 @@ List the keys of a namespace that changed between two record times, how each cha
 | `session_id` | `str \| None` | `None` | Keep to one session's keys, `-` for keys of no session; unset or `*` reads every session the caller may read. |
 | `kinds` | `list[Literal['added', 'revised', 'retired', 'deleted', 'restored']]` | *(computed)* | Keep the page to these kinds. |
 | `limit` | `int` | `500` | At most this many changes a page, in key order. |
-| `cursor` | `str \| None` | `None` | `next_cursor` of the page before, sent with the same `since`, `until`, `agent`, `user_id`, `session_id` and `kinds`; `limit` may differ. |
+| `cursor` | `str \| None` | `None` | `next_cursor` of the page before, sent with the same `since`, `until`, `agent`, `user_id`, `session_id`, `kinds` and audience; `limit` may differ. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `since` | `datetime` | The two record times used; `until` is the first page's now when it was not sent. |
 | `until` | `datetime` |  |
 | `changes` | `list[MemoryChange]` | One entry a changed key, in key order. |
@@ -568,6 +652,37 @@ List the keys of a namespace that changed between two record times, how each cha
 | `truncated` | `bool` | True when more changes of the asked kinds follow this page. |
 | `next_cursor` | `str \| None` | Present exactly when `truncated`: send it back as `cursor`. |
 | `coverage` | `Coverage` | What the answer covers and every reason it may be incomplete. |
+
+## `memory.clean_up`
+
+The memories of a namespace to consider removing, and why; it changes nothing.
+
+`POST /v1/memory.clean_up` · MCP `loom_memory_clean_up` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `group` | `Literal['misleading', 'unused', 'not_served'] \| None` | `None` | The group whose rows to list; unset, the totals of all three and no rows. |
+| `limit` | `int` | `50` | Rows per page, 1 to 200 (default 50). |
+| `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page of the same group; unset, its first page. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `groups` | `list[CleanUpGroup]` | The groups asked for: the named one, or all three. |
+| `rows` | `list[CleanUpRow]` | One page of the named group, the strongest case first. |
+| `next_cursor` | `str \| None` | Send as `cursor` for the next page; null on the last. |
+| `may_expire` | `bool` | Whether a memory expired here can be restored: false in a namespace that removes memories by age, where lowering the confidence (`demote`) is what is left. |
+| `why_not` | `str` | Why `may_expire` is false; "" when it is true. |
+| `receipts_since` | `str \| None` | The UTC day since when Loom keeps the org's reads, when that is less than 90 days ago; "" when it keeps none, null when it keeps 90 days. |
+| `degraded` | `list[str]` | `memory.clean_up: <group>_unread` for each group that could not be read, which is then empty; ask again after a minute. |
 
 ## `memory.clear`
 
@@ -589,6 +704,7 @@ Bulk-tombstone memories in one scope.
 | `rows_affected` | `dict[str, int]` | {table_name: rows_tombstoned} |
 | `total` | `int` | sum across all tables |
 | `locked_skipped` | `int` | Live rows in scope that carried a lock in force and were left alone. |
+| `skipped_protected` | `int` | Live rows in scope that were left because a person pinned or verified them and the namespace's `memory_protection` lets only a person's own call delete one. |
 
 ## `memory.consolidate`
 
@@ -598,7 +714,7 @@ Periodic consolidation pass — merges fragmented memories about the same subjec
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -609,12 +725,14 @@ Periodic consolidation pass — merges fragmented memories about the same subjec
 | `similarity_threshold` | `float` | `0.85` | Cosine at which two rows may cluster; they also need a shared entity unless the cosine reaches max(threshold + 0.05, 0.92). |
 | `min_age_seconds` | `int` | `3600` | Skip memories newer than this — protects in-flight writes from being consolidated away before retrieval can use them. |
 | `dry_run` | `bool` | `False` | True previews: one model call per cluster, no memory written and no consolidation run recorded; a merging call asks the model again, so its merges can differ. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `consolidated` | `list[MemoryConsolidateResult]` | One entry per cluster merged (or that would be, under `dry_run`). |
-| `examined` | `int` | Eligible rows read: live, unpinned, unlocked, embedded, older than `min_age_seconds`, and neither labelled `high` nor reading as `high` (never sent to the merge model). |
+| `examined` | `int` | Eligible rows read: live, unpinned, unlocked, embedded, older than `min_age_seconds`, neither labelled `high` nor reading as `high` (never sent to the merge model), and none of `skipped_protected`. |
+| `skipped_protected` | `int` | Rows left out of the read: a person verified them, and the namespace's `memory_protection` lets only a person's own call merge one away. 0 when they could not be counted, which `degraded` names as `protected_uncounted`. |
 | `clusters_found` | `int` | Clusters of two or more rows found. |
 | `clusters_failed` | `int` | Clusters not merged: the merge LLM call failed or returned an unparseable or incomplete JSON object, the merge guard refused it, a merged row changed since the read, the summary's keys were taken, or the summary could not be embedded. |
 | `clusters_refused_lossy` | `int` | Of the failed clusters, those the merge guard refused because the merged text lost a date, quantity, identifier or name one source carried, or holds fewer of a negation than one source (every negation word counts as one "not", a form of… |
@@ -642,6 +760,7 @@ Write the clusters a `memory.consolidate` dry run previewed, with no model call.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `clusters` | `list[ConsolidateApplyResult]` | One entry for each cluster sent, in the order sent. |
+| `skipped_protected` | `int` | Members left as they are: a person verified them, and the namespace's `memory_protection` lets only a person's own call merge one away. |
 
 ## `memory.copy_rule.delete`
 
@@ -669,6 +788,9 @@ List the namespace's copy rules by id, or the one named.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `rule_id` | `str \| None` | `None` | Read this rule alone; an id the namespace does not hold answers an empty list. |
@@ -754,7 +876,7 @@ Write a live copy of a memory into another namespace now, with no review.
 | `to_namespace` | `str` | required | Target namespace. |
 | `target_key` | `str \| None` | `None` | Destination memory_key. |
 | `target_agent` | `str` | `'-'` | Attribution in the target; '-' reads as namespace-owned. |
-| `rationale` | `str` | `''` | Human-readable reason; the audit row keeps only its SHA-256 and length. |
+| `rationale` | `str` | `''` | Human-readable reason; the audit and ledger rows keep only its length. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -777,7 +899,7 @@ Cross-namespace promotion with provenance.
 | `to_namespace` | `str` | required | The namespace the copy is written into, in the same org; the caller needs ADMIN on it. |
 | `target_key` | `str \| None` | `None` | Override the destination memory_key. |
 | `target_agent` | `str` | `'-'` | Agent identity to attribute the target row to. |
-| `rationale` | `str` | `''` | Human-readable reason; the audit row keeps only its SHA-256 and length. |
+| `rationale` | `str` | `''` | Human-readable reason; the audit and ledger rows keep only its length. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -809,7 +931,7 @@ Collapse every duplicate pair of a namespace onto its canonical — no LLM, ever
 | `dry_run` | `bool` | Whether this was a count-only pass, echoed. |
 | `pairs` | `int` | Live `duplicate` rows naming a canonical (bounded by `limit`). |
 | `canonical_live` | `int` | ... whose canonical is a live active row. |
-| `orphans` | `int` | ... whose canonical is gone: memory.resolve_orphan_duplicates re-activates them. |
+| `orphans` | `int` | ... whose canonical is not a live active row: gone, conflicted or itself a duplicate. memory.resolve_orphan_duplicates re-activates those whose canonical is gone and those that name one another in a ring. |
 | `mirror_stale` | `int` | Mirror rows of live pairs still carrying a status other than `duplicate`. |
 | `restamped` | `int` | Mirror rows re-emitted as `duplicate` (0 under dry_run). |
 | `truncated` | `bool` | True when `limit` pairs were read, so more may remain: call again. |
@@ -865,11 +987,15 @@ Names whose current definitions differ; none is preferred, so show both or ask w
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `term` | `str \| None` | `None` | A definition's term or one of its aliases, compared as names are (case and spacing folded): only the dispute that holds it is returned. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -889,10 +1015,11 @@ The namespace's shared definitions and whether each is governed.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `known_as_of` | `datetime \| None` | `None` | A record time: the definitions the namespace shared then, each graded against its source as it stood then. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -904,7 +1031,7 @@ The namespace's shared definitions and whether each is governed.
 
 ## `memory.delete`
 
-WHAT: Tombstone a memory by key (14-day recovery in the dashboard).
+WHAT: Tombstone a memory by key (no undo: its value stays refused).
 
 `POST /v1/memory.delete` · MCP `loom_memory_delete` · role `writer` · idempotent · audited · stable
 
@@ -924,8 +1051,8 @@ WHAT: Tombstone a memory by key (14-day recovery in the dashboard).
 | `version` | `int` | Nanosecond version of the tombstone row; when nothing was found, a fresh number that no row carries. |
 | `found` | `bool` | False when no live row of this key exists for the caller's user under any agent or session (under the `*` agent with a session named, in that session) — already deleted, or never written. |
 | `next` | `str` | When nothing was deleted, why, and the user_id the key is live under when the call named no user (under the `*` agent with a session named, in that session); "" when a row was deleted. |
-| `dependents_tombstoned` | `int` | Consolidated summaries built from this row (tag `src:<key>`): retired when none of their sources survive, else downgraded to `conflicted`. |
-| `dependents_downgraded` | `int` | Summaries built from this row that keep a live source: set to `conflicted`. |
+| `dependents_tombstoned` | `int` | Consolidated summaries you can read built from this key (tag `src:<key>`): retired when none of their sources survive, else downgraded to `conflicted`. |
+| `dependents_downgraded` | `int` | Summaries you can read built from this key that keep a live source: set to `conflicted`. |
 
 ## `memory.delete_version`
 
@@ -943,6 +1070,7 @@ Tombstone one version of a key under this exact identity, or nothing when the ro
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | required | The key to delete, under this exact identity: another agent's row of it is never read. |
 | `version` | `int \| str` | required | The version to delete, as memory.get answered it. |
+| `withdraw_version` | `bool` | `False` | True withdraws the version: its tombstone, check, derived rows and removal record are written as for any delete, and no refusal is recorded, so the same text can be written again and the version restored. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -950,8 +1078,8 @@ Tombstone one version of a key under this exact identity, or nothing when the ro
 | `version` | `int` | Nanosecond version of the tombstone row; 0 when nothing was deleted. |
 | `found` | `bool` | False when no live row of this key exists under this identity. |
 | `reason` | `str` | "version_changed" when the live row no longer carries `version`, or moved on while the delete ran (its tombstone then stays in the key's history, under the newer row). |
-| `dependents_tombstoned` | `int` | Consolidated summaries built from this row (tag `src:<key>`): retired when none of their sources survive, else downgraded to `conflicted`. |
-| `dependents_downgraded` | `int` | Summaries built from this row that keep a live source: set to `conflicted`. |
+| `dependents_tombstoned` | `int` | Consolidated summaries you can read built from this key (tag `src:<key>`): retired when none of their sources survive, else downgraded to `conflicted`. |
+| `dependents_downgraded` | `int` | Summaries you can read built from this key that keep a live source: set to `conflicted`. |
 
 ## `memory.demonstrate`
 
@@ -961,7 +1089,7 @@ Test-time learning from memory: the nearest memories tagged as examples (default
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -969,28 +1097,31 @@ Test-time learning from memory: the nearest memories tagged as examples (default
 | `query` | `str` | required | The input to classify; the example memories nearest to it are retrieved. |
 | `k` | `int` | `8` | At most this many labelled examples feed the vote and the block, 1-50. |
 | `example_tag` | `str` | `'example'` | Only memories carrying this tag are examples. |
-| `label_prefix` | `str` | `'label:'` | The label rides as a second tag: "<label_prefix><label>". |
+| `label_prefix` | `str` | `'label:'` | The label rides as a second tag: "&lt;label_prefix>&lt;label>". |
 | `namespace_scope` | `Literal['this', 'all_mine']` | `'this'` | `this` searches `namespace`; `all_mine` also the caller's own namespaces (up to the fan-out cap), but labels are read from `namespace` only. |
 | `min_margin` | `float` | `0.0` | Below this normalised top-vote margin the prediction is reported but `abstain` is set, so a caller can fall back to its own reasoning. |
 | `max_block_chars` | `int` | `6000` | Character budget of `few_shot_block`; the nearest example is always included. |
+| `page` | `str` | `''` | A page an earlier answer's `cut.next` names: the examples a reply budget left out of it, each read again by key under the caller's access now, with no search. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `query` | `str` | The query, echoed. |
 | `demonstrations` | `list[DemonstrationRow]` | The labelled examples used, nearest first, at most `k`. |
-| `votes` | `dict[str, float]` | label -> normalised similarity-weighted vote (sums to 1 when any) |
-| `predicted_label` | `str` | The label with the largest vote; "" when no labelled example was found. |
+| `votes` | `dict[str, float]` | label -> normalised similarity-weighted vote (sums to 1 when any); empty on a page, whose examples were counted in the first answer's vote. |
+| `predicted_label` | `str` | The label with the largest vote; "" when no labelled example was found, and on a page. |
 | `margin` | `float` | The top vote minus the runner-up (votes sum to 1); 1.0 when only one label voted. |
-| `abstain` | `bool` | True when no labelled example was found or `margin` is below `min_margin`; the prediction is still returned. |
-| `abstain_reason` | `str` | `no_examples`, `no_labelled_examples` or `low_margin`; "" when not abstaining. |
-| `few_shot_block` | `str` | The examples as `Input:` / `Label:` pairs for a prompt, nearest first, within `max_block_chars`. |
+| `abstain` | `bool` | True when no labelled example was found, `margin` is below `min_margin` (the prediction is still returned), or a `page` is no longer available. |
+| `abstain_reason` | `str` | `no_examples`, `no_labelled_examples` or `low_margin`; on a page, `page_expired` when the page is unknown, not yet stored or expired: call again without `page`. "" when not abstaining. |
+| `few_shot_block` | `str` | The examples as `Input:` / `Label:` pairs for a prompt, nearest first, within `max_block_chars`; absent from a reply a reply budget cut, since it would show the examples the cut left out. |
+| `source_class` | `str` | The strictest copied class of the examples the vote counted, or a page serves: `imported` over `external`; '' when none was copied from outside Loom. |
 | `examined` | `int` | How many nearest memories were examined and how many carried a label. |
 | `labelled` | `int` | How many of them carried a label (the demonstrations used, at most `k`). |
 
 ## `memory.demote`
 
-Revert a shared memory back to private.
+Take a shared memory back to the namespace's own rows.
 
 `POST /v1/memory.demote` · MCP `loom_memory_demote` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 
@@ -1015,8 +1146,11 @@ List the session digests of a namespace.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1024,6 +1158,7 @@ List the session digests of a namespace.
 | `session_id` | `str` | `'*'` | One session's digests; "*" or "-" = every session. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `limit` | `int` | `200` | At most this many digests, oldest session first; `truncated` says more exist. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1039,8 +1174,11 @@ List the source turns a memory was extracted from, with the supporting span and 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1049,6 +1187,7 @@ List the source turns a memory was extracted from, with the supporting span and 
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | required | The memory whose evidence to list. |
 | `limit` | `int` | `50` | At most this many links (1–200), oldest first; `truncated` says more exist. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1060,6 +1199,7 @@ List the source turns a memory was extracted from, with the supporting span and 
 | `memory_key` | `str` | The requested key, echoed; empty when not found. |
 | `memory_id` | `str` | The resolved memory row's id. |
 | `value` | `str` | The memory's value as text, clipped to 2000 characters. |
+| `source_class` | `str` | `imported` or `external` when the memory's content was copied from outside Loom, `imported` for a row that names no class (`provenance.fenced_class`); "" for Loom's own text and when not found. |
 | `items` | `list[MemoryEvidenceItem]` | One item per live evidence link on this page, ordered by `observed_at`. |
 | `truncated` | `bool` | True when the memory has more live links than `limit`. |
 | `cited` | `int` | Counts by scope over ALL links (not just the returned page). |
@@ -1075,8 +1215,11 @@ The raw chunks and session digests behind a namespace's memories, as portable ro
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `kind` | `str` | `'chunks'` | `edges` pages the namespace's live operator_edges. |
@@ -1084,6 +1227,8 @@ The raw chunks and session digests behind a namespace's memories, as portable ro
 | `limit` | `int` | `500` | Rows per page (1–2000); `has_more` says whether another page follows. |
 | `cursor` | `str` | `''` | opaque keyset cursor from a previous page |
 | `include_high` | `bool` | `False` | Include high chunks and history-held digests. |
+| `own` | `bool` | `False` | With `kind: edges`: True lists only the links the caller holds a live row of (one its token's subject authored), each with that row's fields, and leaves out a link only other authors hold. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1094,6 +1239,7 @@ The raw chunks and session digests behind a namespace's memories, as portable ro
 | `has_more` | `bool` | True when more rows exist past this page. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; empty on the last page and always for digests. |
 | `held_high` | `int` | Chunks or digests of this page left out as 'high' (see `include_high`). |
+| `own` | `bool` | True when `edges` holds the caller's own rows alone, as `own` asked. |
 
 ## `memory.exposure_summary`
 
@@ -1142,6 +1288,9 @@ State of deferred set_from_messages batches.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'*'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1167,6 +1316,9 @@ Your deferred memory.set_from_messages batches, by the queue_id each call return
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `queue_ids` | `list[str]` | required | The ids deferred memory.set_from_messages calls returned. |
@@ -1186,12 +1338,15 @@ What Loom knows about ONE file, shaped for the moment before an edit: memories w
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `path` | `str` | required | The file's path from the repository's root ("src/Storages/MergeTreeData.cpp"); a path with no directory is the root's file of that name. |
-| `tags` | `list[str]` | *(computed)* | Optional tag filter (any-of), e.g. the "repo:<id>" tags the coding plugins send for a checkout with a remote. |
+| `tags` | `list[str]` | *(computed)* | Optional tag filter (any-of), e.g. the "repo:&lt;id>" tags the coding plugins send for a checkout with a remote. |
 | `top_k` | `int` | `8` | At most this many rows, across every namespace read but the taken-up ones. |
 | `token_budget` | `int` | `300` | Cap on the rendered block's rows other than decisions and constraints, which print whole outside it; the hook injects `rendered` verbatim. |
 | `include_conflicted` | `bool` | `True` | Conflicted rows are still live facts a reader should see; duplicates, superseded and rejected rows are not. |
@@ -1200,12 +1355,13 @@ What Loom knows about ONE file, shaped for the moment before an edit: memories w
 | `include_documents` | `bool` | `False` | Also answer the document sections that cover the file (`documents`), the symbols sections describe in it (`anchored_symbols`) and, for a repository's Markdown file, its open marks (`document_marks`), in the repository the request is about… |
 | `document_token_budget` | `int` | `300` | Cap in tokens on the documents part of `rendered` (0-2,000, default 300). 0 serves no `documents` and still serves `anchored_symbols`. |
 | `session_document_tokens` | `int` | `0` | Document tokens the calling plugin has printed in this session so far (sections and edit lines). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `path` | `str` | The path matched, normalised to repo-relative form. |
-| `total` | `int` | Number of `hits` returned (after the `top_k` cut, with the taken-up rows). |
+| `total` | `int` | Number of `hits` returned (after the `top_k` cut, with the taken-up rows and the private notes). |
 | `hits` | `list[_MemoryForFileHit]` | Matching rows: `constraint`-tagged first, then pinned, then by confidence, then newest; a row the conflict check linked to an older one of its namespace is placed above it (two typed decisions keep their order). |
 | `rendered` | `str` | Prompt-ready block: decisions and constraints whole, the other rows (a refuted or set-aside decision or constraint among them) cut at token_budget; a row the caller wrote in another of their namespaces on one capped line, in the room the… |
 | `tokens_estimate` | `int` | Size of `rendered` at 4 chars per token; 0 when it is empty. |
@@ -1215,8 +1371,8 @@ What Loom knows about ONE file, shaped for the moment before an edit: memories w
 | `in_instruction_file_dropped` | `int` | Rows left out because an instruction file of the request's repository (the `X-Loom-Repo` header) already carries them, at their current text, in a file the request's client loads. |
 | `namespaces_skipped` | `list[str]` | The memory namespaces the caller took up that `include_taken_up` left unread: the read stops at three. |
 | `documents` | `list[HookDocumentRow]` | The covering sections the documents part of `rendered` prints (at most three), nearest first. |
-| `documents_header` | `str` | `Docs covering <path> (Loom):` when `documents` is not empty. |
-| `documents_rendered` | `str` | The documents part as it ends `rendered`, after a blank line. |
+| `documents_header` | `str` | `Docs covering <path> (Loom):` when `documents` is not empty, after the line that says what the fence markers mean when a row printed fences its document. |
+| `documents_rendered` | `str` | The documents part as it ends `rendered` over HTTP, after a blank line. |
 | `documents_more` | `str` | `N more covering sections: loom_op knowledge.covering {...}`. |
 | `documents_tokens_estimate` | `int` | Size of `documents_rendered` at 4 chars per token. |
 | `document_marks` | `list[HookMarkRow]` | The open marks of the repository document read, in text order. |
@@ -1234,8 +1390,11 @@ WHAT: Fetch one memory by exact `memory_key`.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The agent whose row is tried first; none named ('-') tries the row written under no agent. |
@@ -1249,18 +1408,36 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `as_of` | `datetime \| None` | `None` | World time: answer what held on that date. |
 | `version` | `int \| str \| None` | `None` | That exact revision of the key, by its version stamp, whatever was written after it; not with `known_as_of` or `as_of` (422 AS_OF_AMBIGUOUS). |
 | `stated_dates_only` | `bool` | `False` | With a time field: withhold a version whose world start was not stated by its writer (the answer is `no_recorded_assertion` and the coverage counts it). |
-| `fields` | `list[str]` | *(computed)* | A whitelist of output field names (`value`, `tags`, `status`, `memory_type`, `recall_count`, `created_at`, …). |
+| `fields` | `list[str]` | *(computed)* | Output fields to keep (`value`, `tags`, `status`, …); the answer also keeps `found`, `unchanged` and `source_class`, and `resolved_from`, `next`, `searched`, `audience` and what marks a private note when set. |
 | `follow` | `bool` | `False` | Serve the live canonical a `status='duplicate'` row points to (its `duplicate_of`, same org and namespace, up to three hops) instead of the exact row; the response then carries `resolved_from` = the key asked for and `canonical_key` = the… |
 | `include_reviews` | `bool` | `False` | True also answers the decision's review records, oldest first, with a correction's text before and after; reject reasons and notes only to writers. |
 | `include_shared` | `bool` | `False` | True also answers `shared`. |
+| `include_embedding_models` | `bool` | `False` | True also answers `embedding_models`, from one keyed read of the row's vectors. |
+| `with_entity_types` | `bool` | `False` | True also answers `entity_types`: the served entity type of each entity of `entities` that has one; facts.list and facts.related serve a relation end's. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `private` | `bool` | True on a person's private note: that person, the agents that use their token and their organisation's admins can read it, and the team it is about cannot. |
+| `private_to` | `str` | The team's namespace the private note is about. |
 | `kind_state` | `KindState \| None` | The row's kind and state; left out for a row of no kind and for a decision that is not set aside (its stage is `stage`). |
+| `decision_maker` | `str \| None` | Who decided, a person or an agent, as DecisionRow's; '' when no one is known, left out for a row that is no decision. |
+| `decision_maker_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the decision maker is known: stated, field, asserted, reviewed or self. |
+| `decision_maker_address` | `str \| None` | The decision maker's person address for you, as DecisionRow's. |
+| `owner` | `str \| None` | Who carries the decision out, as stored; left out when no one is named. |
+| `owner_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the owner is known: stated, field, asserted or reviewed. |
+| `owner_address` | `str \| None` | The owner's person address for you, as DecisionRow's. |
+| `due` | `date \| None` | The date the owner committed to, as stated; left out when none is. |
+| `due_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the due date is known: stated, field, asserted or reviewed. |
 | `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, email, issue, document or recorded; left out for a row that is no decision. |
 | `confirmation` | `Confirmation \| None` | Whether a person stands behind a decision at its current content, as DecisionRow's; left out for a row that is no decision. |
 | `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision, left out for a row that is no decision. |
+| `dependencies_changed` | `list[DependencyChange]` | The functions, methods and constants that the memory's linked code calls or reads and that changed since the memory was written: at most 5, the last recorded first. |
+| `dependencies_changed_more` | `int` | How many more there are than `dependencies_changed` lists. |
+| `dependencies_note` | `str` | The same as one sentence, with what to do about it. |
+| `code_state` | `Literal['fresh', 'moved', 'changed', 'unresolved', 'missing'] \| Literal['']` | The state of the code this memory is linked to, as last indexed: the worst of its links in repositories the caller may read. |
+| `changed_since` | `str` | The first indexed commit at which that code was changed, not found again or gone. |
 | `verdict` | `Literal['value', 'no_recorded_assertion', 'not_retained', 'withdrawn', 'ended', 'redacted', 'pending'] \| None` | What the key answers at the instants asked: `value` (the version's fields are served), `redacted` (a version was held and its content has been removed), `no_recorded_assertion` (nothing was held), `not_retained` (history of that time is no… |
 | `recorded_at` | `datetime \| None` | When the version served was committed. |
 | `valid_from` | `datetime \| None` | When the version's content starts to hold; null when it held from an unknown time until its `valid_to` (no stated start, and its anchor and first write not before that end). |
@@ -1273,8 +1450,10 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `withheld` | `Literal['refused'] \| None` | `refused` when the version's text matches a deletion and is not served. |
 | `found` | `bool` | False when no live, unexpired row of this user holds the key. |
 | `next` | `str` | On a miss of a get that named no user, the user_id the key is live under and how to read it; left out of the response when empty. |
-| `coverage` | `Coverage \| None` | What an answer for another time covers and what it may leave out; only on an answer to a request that sent a time field. |
-| `unchanged` | `bool` | True when `if_version` matched the live row: version below, no body. |
+| `searched` | `str` | On `found: false`, one sentence that says where the read looked: the namespace asked and, for a caller who can have any, their private notes. |
+| `namespace` | `str` | The caller's own namespace, on a private note of theirs that answers for a key the namespace asked holds no row of; left out of any other answer. |
+| `coverage` | `Coverage \| None` | What the answer covers and what it may leave out: the past-time block on an answer to a request that sent a time field, else the memory read and what the request's audience withheld. |
+| `unchanged` | `bool` | True when `if_version` matched the live row: id, version, type, class, `updated_at` and `pinned` below, no body. |
 | `memory_id` | `str` | Stable row id, surfaced so a key-recalled row can record an outcome without a second lookup. |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool \| None` | The stored value as written (text, object, list or scalar). |
 | `memory_type` | `str \| None` | The row's memory type; None when not found. |
@@ -1292,8 +1471,10 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `temporal_confidence` | `float` | How precisely the source pinned `temporal_anchor`, 0..1; 0 = unscored. |
 | `pinned` | `bool` | True when the row was saved pinned (`pinned=true` or `memory.pin`): a write that does not pin never replaces it (409 PINNED_CONFLICT). |
 | `actor` | `str` | Who wrote the live version (`human:<subject>` / `process:<subject>`) and how the content entered memory (asserted \| extracted \| observed \| derived \| imported \| external). |
-| `source_class` | `str` | How the content entered memory: asserted \| extracted \| observed \| derived \| imported \| external; '' when not found. |
-| `source_trace` | `str` | The writer's provenance pointer, e.g. "conversation:<thread_id>"; '' when none. |
+| `source_class` | `str` | How the content entered memory: asserted \| extracted \| observed \| derived \| imported \| external; `imported` for a row that stores none or an unknown one; for a `chunk:` key its copied class, '' for Loom's own text; '' when not found. |
+| `evidence_class` | `str` | How the writer knows the fact: firsthand \| reported \| inferred; left out when the writer stated none. |
+| `label` | `LabelView \| None` | The row's label, to a reader of the row: the namespaces it is hidden from readers without, and the removals that lapsed. |
+| `source_trace` | `str` | The writer's provenance pointer, e.g. "conversation:&lt;thread_id>"; '' when none. |
 | `source_resource_id` | `str` | The resource the fact was lifted from (memory.provenance cites it); '' when none. |
 | `agent` | `str` | Writer agent of the resolved row. |
 | `user_id` | `str` | The resolved row's user and session: a write back to this row (restore, verify) names them, since a key repeats across users and sessions. |
@@ -1304,36 +1485,40 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `instruction_refs` | `list[InstructionRef]` | The repositories whose instruction files carry this memory, or whose review declined or kept its line: each ref's repository, file, commit, state and whether it is at the memory's current version. |
 | `upstream_changes` | `list[UpstreamChange]` | The upstream rows this memory rests on (`depends_on` and `derived_from` edges) that changed after it was written or last confirmed: at most 10, newest change first, one per edge, changed row and change. |
 | `upstream_changes_more` | `int` | How many more changes there are than `upstream_changes` lists. |
+| `names_replaced` | `list[NamesReplaced]` | What this memory names that a decision was about, when that decision was replaced or set aside after the memory was written or last confirmed: at most 3, newest first. |
+| `names_replaced_more` | `int` | How many more there are than `names_replaced` lists. |
 | `quote` | `QuoteOut \| None` | The outcome quote of a mined decision with its turn, speaker, offset and link; null for a recorded decision and one mined before quotes were recorded. |
 | `source_gone` | `bool` | True for a decision mined from a document that was removed, kept because a person stood behind it: its quotes can no longer be checked. |
 | `reviews` | `list[ReviewEntry] \| None` | A decision's review records, oldest first, with `include_reviews`; left out otherwise and for a row that is no decision. |
 | `review_actions` | `list[str] \| None` | The review actions you may take on a decision now (decision.review): confirm, withdraw (your own confirmation). |
 | `review_refusals` | `dict[str, str] \| None` | Each review action shown closed to you -> why: writer_required, not_participant, no_participant_emails or person_required. |
 | `review_refusal_text` | `dict[str, str] \| None` | For each action in review_refusals: the sentence to show beside it, written for you and for where the decision came from. |
-| `caller_participant` | `bool \| None` | True when one of your verified emails is among the recorded emails of the meeting's attendees or of the people in the Slack conversation the decision was mined from. |
+| `caller_participant` | `bool \| None` | True when one of your verified emails is among the recorded emails of the meeting's attendees or of the people of the chat, email thread or issue thread the decision was mined from. |
 | `caller_review` | `Literal['', 'confirm', 'correct', 'reject'] \| None` | Your own standing review of this decision: confirm, correct (your edit, which you confirmed) or reject (your mark); '' when none of yours stands. |
 | `use_guidance` | `UseGuidance \| None` | For a decision row, how to use it: follow, validate as a lead or recheck its source, with the reasons. |
 | `superseded_by` | `str` | For a `status='superseded'` row, the memory_id of the row that replaced it ('' otherwise) — the bundle turns it into a `supersedes` edge on the newer row. |
 | `duplicate_of` | `str` | The row this one duplicates (status='duplicate'), and the verdict the row shows on read, derived from `status` (active → clear, conflicted → conflict, duplicate, superseded). |
 | `conflict_verdict` | `str` | clear \| conflict \| duplicate \| superseded, as described above. |
-| `canonical_key` | `str \| None` | For a `status='duplicate'` row, the memory_key of the canonical that answers for it ("" when that row is no longer active — the orphan case `memory.resolve_orphan_duplicates` repairs). |
+| `canonical_key` | `str \| None` | For a `status='duplicate'` row, the memory_key of the canonical that answers for it ("" when that row is conflicted, itself a duplicate, or gone, the orphan case `memory.resolve_orphan_duplicates` repairs). |
 | `resolved_from` | `str \| None` | On an answer given by another row, the memory_key the caller asked for: a `follow: true` read that served a duplicate's canonical, or a memory.bulk_get chunk id answered by its parent fact. |
 | `tags` | `list[str]` | Surfaced so an in-place tag edit can preserve existing tags/entities rather than clobbering them. |
 | `entities` | `list[str]` | Entity names stored on the row (lowercased), internal sentinels left out. |
+| `files` | `list[str]` | The repo files this memory is about; left out when it names none. |
 | `content_sha256` | `str` | SHA-256 of the live value (canonical JSON); pass back as if_match_sha256 for a no-clobber update against the value THIS read saw. |
 | `char_limit` | `int \| None` | Server-enforced char cap on `value` (NULL = no cap). |
-| `recall_count` | `int` | Recall credits: reads by a credited reader (memory.search with auto_touch, from a client that posts outcomes), folded from loom.memory_usage_* into the ranking signal. |
+| `recall_count` | `int` | Recall credits: reads by a credited reader (memory.search with auto_touch, from a client that posts outcomes), folded from loom.memory_usage_*; no ranking reads it. |
 | `last_recalled_at` | `datetime \| None` | When a credited read last returned the row; None = no credit yet. |
 | `served_count` | `int \| None` | Agent reads that recalled the key, credited or not, never below recall_count; only with include_recall_breakdown=True, else None. |
 | `last_served_at` | `datetime \| None` | When an agent read last returned the key; None = none recorded, or not asked for. |
 | `verified_by` | `str` | Attestation (memory.verify). |
 | `verified_at` | `datetime \| None` | When the attestation in `verified_by` was made; None = never attested, or revoked. |
 | `verification` | `str` | human \| process: attested and unchanged since; stale: the content changed after the attestation; none. |
+| `protected` | `bool` | True where the namespace's `memory_protection` is `people` and a person pinned the row or verified its current text: only a person may change it. |
 | `said_by` | `Literal['', 'user', 'assistant', 'mixed']` | Who said it, from the row's `source_role:user` and `source_role:assistant` tags (memory_stage.said_by_of); "" for a row with neither. |
-| `stage` | `Literal['', 'decided', 'undecided']` | decided \| undecided \| "" (memory_stage.stage_of): undecided is an idea put forward and never decided, which session start leaves out; "" for a row outside coding captures and decisions. |
+| `stage` | `Literal['', 'decided', 'undecided']` | decided \| undecided \| "" (memory_stage.stage_of): undecided is an idea put forward and never decided, which automatic recall (session start, prompts, file edits, the stack) leaves out; "" for a row outside coding captures and decisions. |
 | `kept_tags` | `list[str]` | The tags to write in place of `tags` when a person decides this row, which reads undecided by its tags (memory_stage.adopted_tags(tags, ("user",))). [] for any other row. |
 | `fact_scope` | `Literal['everywhere', 'session', 'branch', 'person']` | Where the row applies, from its tags (`fact_scope`): `session`, `branch` or `person` for a row kept for one session, branch or person. |
-| `fact_branch` | `str` | The branch a branch row is kept for; left out on any other row. |
+| `fact_branch` | `str` | The branch a branch row is kept for: its first `branch:` tag, as stored, that is a branch name in the form a line names one (`fact_scope.wire_of`); left out on any other row and when no tag is in that form. |
 | `fact_scope_label` | `str` | Whose a person row is: `(applies to you)` for the caller's, `(applies to <writer>)` when its last writer is its person, else `(applies to one person)`; left out on any other row. |
 | `lock_mode` | `str` | Lock in force (memory.lock). '' = unlocked or lapsed. |
 | `lock_reason` | `str` | Why the lock was set, as the locker gave it; '' when unlocked. |
@@ -1342,6 +1527,8 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `recall_by_agent` | `list[_RecallByAgent]` | Agent reads of the key per named agent (last 30 days, credited or not); populated only when include_recall_breakdown=True. |
 | `sensitivity` | `str` | '' \| low \| medium \| high. |
 | `shared` | `bool \| None` | With include_shared: whether the namespace holds a live shared copy under the key (memory.promote's, from whichever agent's row), which memory.demote removes. |
+| `embedding_models` | `list[str] \| None` | With include_embedding_models: the embedding models holding a vector of this row's text, sorted; a search that serves the row ranks it by its query model's vector. |
+| `entity_types` | `dict[str, str] \| None` | With with_entity_types: entity -> type, the served type of each entity of `entities` that has one, as facts reads label it. |
 
 ## `memory.get_by_id`
 
@@ -1351,8 +1538,11 @@ Fetch a memory by its UUID (not memory_key).
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `memory_id` | `str` | required | UUID returned by memory.set |
 | `known_as_of` | `datetime \| None` | `None` | Record time: answer as a read at that instant would have. |
@@ -1360,14 +1550,28 @@ Fetch a memory by its UUID (not memory_key).
 | `stated_dates_only` | `bool` | `False` | With a time field: withhold a version whose world start its writer did not state. |
 | `omit_high_value` | `bool` | `False` | True answers a 'high' row without its value or hash, and audits no sensitive read. |
 | `include_reviews` | `bool` | `False` | True also answers the decision's review records, oldest first, with a correction's text before and after; reject reasons and notes only to writers. |
+| `with_entity_types` | `bool` | `False` | True also answers `entity_types`, as on memory.get. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `version` | `int \| None` | Nanosecond version. |
+| `version_text` | `str \| None` | The same version as decimal text for a client whose numbers can round it. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `kind_state` | `KindState \| None` | The row's kind and state; left out for a row of no kind and for a decision that is not set aside (its stage is `stage`). |
+| `decision_maker` | `str \| None` | Who decided, a person or an agent, as DecisionRow's; '' when no one is known, left out for a row that is no decision. |
+| `decision_maker_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the decision maker is known: stated, field, asserted, reviewed or self. |
+| `decision_maker_address` | `str \| None` | The decision maker's person address for you, as DecisionRow's. |
+| `owner` | `str \| None` | Who carries the decision out, as stored; left out when no one is named. |
+| `owner_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the owner is known: stated, field, asserted or reviewed. |
+| `owner_address` | `str \| None` | The owner's person address for you, as DecisionRow's. |
+| `due` | `date \| None` | The date the owner committed to, as stated; left out when none is. |
+| `due_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the due date is known: stated, field, asserted or reviewed. |
 | `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, email, issue, document or recorded; left out for a row that is no decision. |
 | `confirmation` | `Confirmation \| None` | Whether a person stands behind a decision at its current content, as DecisionRow's; left out for a row that is no decision. |
 | `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision, left out for a row that is no decision. |
+| `code_state` | `Literal['fresh', 'moved', 'changed', 'unresolved', 'missing'] \| Literal['']` | The state of the code this memory is linked to, as last indexed: the worst of its links in repositories the caller may read. |
+| `changed_since` | `str` | The first indexed commit at which that code was changed, not found again or gone. |
 | `verdict` | `Literal['value', 'no_recorded_assertion', 'not_retained', 'withdrawn', 'ended', 'redacted', 'pending'] \| None` | What the key answers at the instants asked: `value` (the version's fields are served), `redacted` (a version was held and its content has been removed), `no_recorded_assertion` (nothing was held), `not_retained` (history of that time is no… |
 | `recorded_at` | `datetime \| None` | When the version served was committed. |
 | `valid_from` | `datetime \| None` | When the version's content starts to hold; null when it held from an unknown time until its `valid_to` (no stated start, and its anchor and first write not before that end). |
@@ -1378,8 +1582,8 @@ Fetch a memory by its UUID (not memory_key).
 | `redacted_at` | `datetime \| None` | When the version's content was removed; set with `verdict: "redacted"`. |
 | `redaction_reason` | `str \| None` | Why the version's content was removed; set with `verdict: "redacted"`. |
 | `withheld` | `Literal['refused'] \| None` | `refused` when the version's text matches a deletion and is not served. |
-| `found` | `bool` | False when no live row carries this id in the org, the caller cannot read its namespace, or it can read more than one holding it (a restored namespace keeps the ids; use memory.get by key). |
-| `coverage` | `Coverage \| None` | What an answer for another time covers; only with a time field. |
+| `found` | `bool` | False when no live row carries this id in the org, its namespace is soft-deleted or the caller cannot read it, or the caller can read more than one holding it (a restored namespace keeps the ids; use memory.get by key). |
+| `coverage` | `Coverage \| None` | What the answer covers: the past-time block with a time field, else the memory read and what the request's audience withheld. |
 | `status` | `str \| None` | The lifecycle status of the version served; only with a time field. |
 | `memory_id` | `str` | The id asked for; '' when not found. |
 | `namespace` | `str` | The namespace the op reads or writes. |
@@ -1390,7 +1594,6 @@ Fetch a memory by its UUID (not memory_key).
 | `memory_type` | `str \| None` | The row's memory type; None when not found. |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool \| None` | The stored value as written (text, object, list or scalar). |
 | `confidence` | `float \| None` | The writer's confidence in the fact, 0..1. |
-| `version` | `int \| None` | Nanosecond version of the live row. |
 | `created_at` | `datetime \| None` | When the key was first written; kept across later versions. |
 | `expires_at` | `datetime \| None` | When the row expires; None = no expiry. |
 | `valid_at` | `datetime \| None` | Real-world time the fact became true; None when never supplied. |
@@ -1402,7 +1605,8 @@ Fetch a memory by its UUID (not memory_key).
 | `verification` | `str` | human \| process: attested and unchanged since; stale: the content changed after the attestation; none. |
 | `sensitivity` | `str` | '' \| low \| medium \| high. |
 | `actor` | `str` | Who wrote the live version and how it entered memory. |
-| `source_class` | `str` | How the content entered memory: asserted \| extracted \| observed \| derived \| imported \| external; '' when not found. |
+| `source_class` | `str` | How the content entered memory: asserted \| extracted \| observed \| derived \| imported \| external; `imported` for a row that stores no class or an unknown one (`provenance.fenced_class`); '' when not found. |
+| `label` | `LabelView \| None` | The row's label, to a reader of the row: the namespaces it is hidden from readers without, and the removals that lapsed. |
 | `lock_mode` | `str` | Lock in force and expiry post-action. |
 | `lock_reason` | `str` | Why the lock was set; '' when unlocked or lapsed. |
 | `lock_until` | `datetime \| None` | When the lock lapses; None = open-ended, or no lock. |
@@ -1412,15 +1616,18 @@ Fetch a memory by its UUID (not memory_key).
 | `instruction_refs` | `list[InstructionRef]` | The repositories whose instruction files carry this memory, or whose review declined or kept its line, as on memory.get. |
 | `upstream_changes` | `list[UpstreamChange]` | The upstream changes, as on memory.get. |
 | `upstream_changes_more` | `int` | How many more changes there are than `upstream_changes` lists. |
+| `names_replaced` | `list[NamesReplaced]` | What this memory names that a replaced or set-aside decision was about, as on memory.get. |
+| `names_replaced_more` | `int` | How many more there are than `names_replaced` lists. |
 | `quote` | `QuoteOut \| None` | The outcome quote of a mined decision with its turn, speaker, offset and link; null for a recorded decision and one mined before quotes were recorded. |
 | `source_gone` | `bool` | True for a decision mined from a document that was removed, kept because a person stood behind it: its quotes can no longer be checked. |
 | `reviews` | `list[ReviewEntry] \| None` | A decision's review records, oldest first, with `include_reviews`; left out otherwise and for a row that is no decision. |
 | `review_actions` | `list[str] \| None` | The review actions you may take on a decision now (decision.review): confirm, withdraw (your own confirmation). |
 | `review_refusals` | `dict[str, str] \| None` | Each review action shown closed to you -> why: writer_required, not_participant, no_participant_emails or person_required. |
 | `review_refusal_text` | `dict[str, str] \| None` | For each action in review_refusals: the sentence to show beside it, written for you and for where the decision came from. |
-| `caller_participant` | `bool \| None` | True when one of your verified emails is among the recorded emails of the meeting's attendees or of the people in the Slack conversation the decision was mined from. |
+| `caller_participant` | `bool \| None` | True when one of your verified emails is among the recorded emails of the meeting's attendees or of the people of the chat, email thread or issue thread the decision was mined from. |
 | `caller_review` | `Literal['', 'confirm', 'correct', 'reject'] \| None` | Your own standing review of this decision: confirm, correct (your edit, which you confirmed) or reject (your mark); '' when none of yours stands. |
 | `use_guidance` | `UseGuidance \| None` | For a decision row, how to use it: follow, validate as a lead or recheck its source, with the reasons. |
+| `entity_types` | `dict[str, str] \| None` | With with_entity_types: entity -> type for each of the row's entities that has one (the entities memory.get serves), as on memory.get; {} for a 'high' row answered without its value, whose entity names are withheld with it; null when the… |
 
 ## `memory.health`
 
@@ -1430,8 +1637,11 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1442,6 +1652,7 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 | `top_k` | `int` | `10` | How many entries `top_recalled` lists. |
 | `events_only` | `bool` | `False` | True skips the scan of the live rows: only `staleness.event_*`, `staleness.upstream_*` and `conflicted` are filled, and every other count is 0. |
 | `correction_weeks` | `int` | `12` | How many ISO weeks, this one included, `user_corrections` reports (1-12). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1458,7 +1669,7 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 | `top_recalled` | `list[MemoryHealthTopRow]` | The live rows with the most recall credits (then use count), at most `top_k`. |
 | `staleness` | `MemoryHealthStaleness` | Age buckets, validity-end, expiry and pin counts, and days since reinforced. |
 | `footprint` | `MemoryHealthFootprint` | Summed value length of the live rows and its chars/4 token estimate. |
-| `conflicted` | `int \| None` | Live conflicted rows in the caller's read scope, restatements of a replaced value included: the count the session primer's conflicts line reads, and `total` beside the Review queue's `open_conflicts`, cached per read scope for… |
+| `conflicted` | `int \| None` | Live conflicted rows in the caller's read scope, restatements of a replaced value included: the count the session primer's conflicts line reads, and `total` beside the Review queue's `open_conflicts`, cached per read scope, credential and… |
 | `store_writes` | `MemoryHealthStoreWrites \| None` | Where the coding agents saved, over the sessions closed in the last `silent_after_days` days (from 00:00 UTC): null with no counted session, with `events_only`, or when the totals could not be read. |
 | `user_corrections` | `UserCorrectionRate \| None` | The weekly user-correction rate over `correction_weeks`. |
 | `identity` | `MemoryHealthIdentity \| None` | The one-time identity pass in this namespace. |
@@ -1471,8 +1682,11 @@ Enumerate the version history of one memory_key.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1484,12 +1698,14 @@ Enumerate the version history of one memory_key.
 | `since` | `datetime \| None` | `None` | Record time, exclusive: only versions recorded after it are listed. |
 | `until` | `datetime \| None` | `None` | Record time, inclusive: only versions recorded at or before it are listed. |
 | `cursor` | `str \| None` | `None` | `next_cursor` of the page before, sent with the same identity, key, `since` and `until`; the page continues below the last version that page covered. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[_MemoryHistoryRow]` | Every recorded version of the key, newest first, tombstoned and redacted ones included; empty when the key was never written. |
 | `next_cursor` | `str \| None` | Present while older revisions remain: send it back as `cursor`, with the same identity, key, `since` and `until`. |
+| `coverage` | `Coverage \| None` | What the answer covers: the versions read and what the request's audience withheld. |
 
 ## `memory.import`
 
@@ -1505,7 +1721,7 @@ Import items another memory system distilled, through every check a write makes.
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `entries` | `list[_MemoryImportEntry]` | required | The items to import, 1 to 200: each one's text, and optionally its tags, the time the source first knew it, its source pointer, a category, a sensitivity tier and what it was derived from. |
+| `entries` | `list[_MemoryImportEntry]` | required | The items to import, 1 to 200: each one's text, and optionally its tags, the time the source first knew it, the time it stops being true, its source pointer, a category, a sensitivity tier and what it was derived from. |
 | `dry_run` | `bool` | `False` | Make every check and answer each entry's outcome; no memory, link or audit row is written. |
 
 | Output field | Type | Meaning |
@@ -1513,6 +1729,8 @@ Import items another memory system distilled, through every check a write makes.
 | `totals` | `_MemoryImportTotals` | How many entries ended each way. |
 | `results` | `list[_MemoryImportResult]` | One result per entry, in request order. |
 | `dry_run` | `bool` | True for a dry run: each outcome is what the import would do; no memory, link or audit row was written. |
+| `valid_to_written` | `int \| None` | Entries written with a `valid_to` (on a dry run, that would be). |
+| `skipped_protected` | `list[str]` | The keys of the entries refused with reason `memory_protected`: a person pinned or verified the memory they would change, and the namespace's `memory_protection` lets only a person change one. |
 | `labels_applied` | `int` | How many entries sent `labels` and had their label computed from them, on a dry run too; a server that does not take per-entry labels answers none. |
 
 ## `memory.import_curated`
@@ -1523,13 +1741,14 @@ Save each section of a curated markdown document as a memory, with a verdict per
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `content` | `str` | required | Raw markdown; caller fetches the doc (the server doesn't read the filesystem). |
 | `source_uri` | `str` | `''` | Stored in source_trace for lineage. |
 | `heading_level` | `int` | `2` | Heading depth to split on; h2 is the typical AGENTS.md / CLAUDE.md layout. |
 | `extra_tags` | `list[str]` | *(computed)* | Applied to every imported memory, on top of the auto source-kind + heading tags. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1537,8 +1756,9 @@ Save each section of a curated markdown document as a memory, with a verdict per
 | `rows` | `list[MemoryImportCuratedRow]` | One entry per heading section: its key, verdict and bytes written. |
 | `written` | `int` | Sections written as memories. |
 | `merged` | `int` | Sections the write marked as duplicates of an existing memory. |
-| `rejected` | `int` | Sections refused: their key holds a pinned memory, or a required regression suite holds their text. |
+| `rejected` | `int` | Sections refused: their key holds a pinned memory or one only a person changes, or a required regression suite holds their text. |
 | `skipped` | `int` | Sections not written: an empty body or another write error. |
+| `skipped_protected` | `list[str]` | The keys of the sections refused as `rejected_protected`. |
 
 ## `memory.import_evidence`
 
@@ -1554,7 +1774,7 @@ Write exported evidence chunks and digests into a namespace, re-embedded here an
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `chunks` | `list[EvidenceChunk]` | *(computed)* | Chunks to re-embed and insert (≤256); empty-content or session-less ones are skipped, one that reads as high is inserted without a vector, and a key cut between two calls' chunks is not found. |
 | `digests` | `list[EvidenceDigest]` | *(computed)* | Session digests to re-embed and insert (≤256); only exact extractive summaries with complete, currently eligible source proof are written. |
-| `source_trace` | `str` | `'okf-import'` | Stamped into memory_chunks.source_url when the chunk carries none. |
+| `source_trace` | `str` | `'okf:import'` | Stamped into memory_chunks.source_url when the chunk carries none. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1566,6 +1786,8 @@ Write exported evidence chunks and digests into a namespace, re-embedded here an
 | `edited` | `list[str]` | Chunks whose body did not hash to the content_sha256 they arrived with. |
 | `skipped` | `int` | Items not written: empty, unembeddable, refused, or missing eligible source proof. |
 | `unchecked` | `int` | Of the skipped, those the blacklist could not check: the request's values are too long for its regexes; sent in a smaller request they are checked, unless one is too long alone, which must be shortened. |
+| `forgotten_chunks` | `list[str]` | Chunks left out because they hold a text a previous deletion refuses, each as `session_id:chunk_index` and counted in `skipped`; two sent chunks can share an id, which is listed once for each one left out. |
+| `forgotten_digests` | `list[str]` | Digests left out because they hold a text a previous deletion refuses, each as its `session_id` and counted in `skipped`; two sent digests can share a session id, which is listed once for each one left out. |
 
 ## `memory.inspect`
 
@@ -1575,14 +1797,18 @@ Inspect one user, agent or session of a namespace, read-only.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `subject` | `Literal['user', 'agent', 'session']` | required | Which identity column `id` names: "user" (user_id), "agent" or "session" (session_id). |
 | `id` | `str` | required | The user_id, agent name or session_id to inspect; the unset sentinel "-" and "*" name no one and are refused. |
 | `sample_limit` | `int` | `10` | Newest rows listed per view, 0 to 50 (default 10). |
 | `window_seconds` | `int` | `604800` | Ledger window for the activity counts, in seconds (default 7 days, 1 hour to 90 days). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1606,13 +1832,13 @@ Plan the rules from Loom for one instruction file of a repository.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespaces` | `list[str]` | *(computed)* | 1–4 namespaces to read rules from. |
 | `optional_namespaces` | `list[str]` | *(computed)* | Namespaces read after `namespaces` while fewer than 4 are listed, and skipped when the token may not read them (the plugin sends the checkout's code namespace here). |
 | `include_taken_up` | `bool` | `True` | Also read the memory namespaces the caller took up, after the others, while fewer than 4 are listed. |
-| `repo` | `str` | required | The repository: its "repo:<10 hex>" tag, or a remote URL the tag is computed from. |
+| `repo` | `str` | required | The repository: its "repo:&lt;10 hex>" tag, or a remote URL the tag is computed from. |
 | `files` | `list[InstructionFile]` | *(computed)* | The repository's instruction files the client loads at session start, the target among them when it exists. |
 | `target_path` | `str` | `''` | The file to edit: one of `files[].path`, or a file that does not exist yet (the plan creates it). "" chooses: AGENTS.md or CLAUDE.md, as the client loads them. |
 | `client` | `str` | `''` | The client the file is for: "claude-code", "codex" or another; it decides which sent files count as loaded at session start. |
@@ -1625,7 +1851,7 @@ Plan the rules from Loom for one instruction file of a repository.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `repo` | `str` | The repository as "repo:<10 hex>". |
+| `repo` | `str` | The repository as "repo:&lt;10 hex>". |
 | `target_path` | `str` | The file the edit is for. |
 | `base_sha256` | `str` | sha256 of the target's text as received; "" for a file that does not exist yet. |
 | `edits` | `list[InstructionEdit]` | The edit as line edits of the received text. |
@@ -1637,6 +1863,7 @@ Plan the rules from Loom for one instruction file of a repository.
 | `already_stated` | `list[InstructionLine]` | Rules a loaded file already states: marked in place when the line is in the target. |
 | `close` | `list[InstructionLine]` | Rules left out as close to a file line: the same rule reworded, or a conflict. |
 | `refused` | `list[InstructionRefusal]` | Named memories that cannot become rules. |
+| `copied` | `list[InstructionCopied]` | Memories, named or found, left out because their text was copied from outside Loom, and those whose line keeps the file's text for that reason, each once. |
 | `reason` | `Literal['', 'no_namespace', 'not_readable', 'no_repo_tagged_memories', 'none_eligible', 'no_room', 'only_close', 'all_stated']` | Why nothing was added: no_namespace, not_readable, no_repo_tagged_memories, none_eligible, no_room (the 32 KiB Codex reads), only_close, all_stated. |
 | `refused_namespace` | `str` | With not_readable: the first named namespace the token cannot read. |
 | `scanned` | `InstructionsScanned` |  |
@@ -1653,7 +1880,7 @@ Record which memories a repository's instruction files carry at one default-bran
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `repo` | `str` | required | The repository: its "repo:<10 hex>" tag, or a remote URL the tag is computed from. |
+| `repo` | `str` | required | The repository: its "repo:&lt;10 hex>" tag, or a remote URL the tag is computed from. |
 | `repo_name` | `str` | `''` | The repository's "owner/name", shown beside a memory's refs; '' keeps the stored one. |
 | `commit` | `str` | `''` | The default-branch commit the markers were read at; '' when `markers` is empty. |
 | `committed_at` | `int` | `0` | The commit's time, in epoch seconds; with `commit`. |
@@ -1679,21 +1906,25 @@ Record which memories a repository's instruction files carry at one default-bran
 
 ## `memory.keys`
 
-Every live row's identity and key in one read: a set an exporter can check its paged listing against, since a row that moves while pages are read can be skipped.
+The identity and key of every row memory.list serves with `include_superseded` and `include_duplicates`, in one read: a set an exporter can check its paged listing against.
 
 `POST /v1/memory.keys` · not served over MCP · role `viewer` · read · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `100000` | The most keys to answer; `truncated` says when the namespace holds more. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `keys` | `list[MemoryKeyRef]` | Every live row's identity and key, read by one statement, so the set is the namespace at one moment (memory.list's pages are read one at a time). |
-| `truncated` | `bool` | True when the namespace holds more than `limit` live rows. |
+| `keys` | `list[MemoryKeyRef]` | The identity and key of every row memory.list serves with every identity at "*", `include_superseded` and `include_duplicates`, read by one statement, so the set is the namespace at one moment (memory.list reads a page at a time). |
+| `truncated` | `bool` | True when the namespace holds more than `limit` such rows. |
 
 ## `memory.lineage`
 
@@ -1703,8 +1934,11 @@ Assemble the provenance chain for a SHARED memory.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1714,6 +1948,7 @@ Assemble the provenance chain for a SHARED memory.
 | `memory_key` | `str` | required | The shared memory to trace; a key with no live shared row is read from `loom.memory` tags. |
 | `scope` | `Literal['shared']` | `'shared'` | Only `shared` is accepted. |
 | `candidate_match_window_s` | `int` | `300` | Window (s) each side of promoted_at for the best-effort learnings_queue match. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1726,10 +1961,11 @@ Assemble the provenance chain for a SHARED memory.
 | `rationale` | `str` | The promotion's rationale; for a memory-only import, `Imported via <source kind>`. |
 | `source_trace` | `str` | Direct source pointers when the row came from a conversation/document/import resource rather than a shared-memory promotion. |
 | `source_resource_id` | `str` | The source resource id stored on the memory row; empty for a shared-row walk. |
+| `source_class` | `str` | The memory row's class when it was copied from outside Loom (`imported` or `external`), so over MCP its trace, source and import note are fenced as data; '' otherwise, and for a shared-row walk, whose rationale its promoter wrote in Loom. |
 | `mechanism` | `Literal['auto', 'review', 'import', 'unknown']` | auto = auto-promote worker; review = learnings.review; unknown = unmatched. |
 | `supporters` | `list[_LineageSupporter]` | The identities the shared row was promoted from; empty for a memory-only row. |
 | `candidate` | `_LineageCandidate \| None` | None for mechanism='auto' (bypasses the queue), GC'd queue rows, or a missed timing window. |
-| `audit_chain` | `list[_LineageAuditEvent]` | Up to 100 audit rows carrying the promotion event as request id; empty without one. |
+| `audit_chain` | `list[_LineageAuditEvent]` | The audit rows of the memory's own organization and namespace that carry the promotion event as request id: of the first 100, those the caller's label scope admits; empty without one. |
 
 ## `memory.link`
 
@@ -1781,8 +2017,11 @@ List memory keys under this identity, optionally filtered.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1791,14 +2030,14 @@ List memory keys under this identity, optionally filtered.
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `prefix` | `str \| None` | `None` | Only keys that start with this string; None or '' = every key. |
 | `memory_type` | `str \| None` | `None` | Only rows of this memory type; None = every type. |
-| `source_trace` | `str \| None` | `None` | Exact-match on source_trace — e.g. "conversation:<thread_id>" to list the memories a given conversation produced. |
+| `source_trace` | `str \| None` | `None` | Exact-match on source_trace — e.g. "conversation:&lt;thread_id>" to list the memories a given conversation produced. |
 | `limit` | `int` | `100` | At most this many entries; `truncated` says when more exist. |
 | `offset` | `int` | `0` | Page offset for paginated browsing (recency sort). |
 | `count_only` | `bool` | `False` | The two counts (`total`, `today`) and the namespace version, no rows — for a caller that shows a number (the Setup page's namespace total). |
 | `preview_chars` | `int` | `2048` | The preview length the caller shows. |
-| `sort_by` | `Literal['recency', 'score']` | `'recency'` | `recency` (newest first) or `score` (evidence_count + 0.5 × recall_count, highest first). |
+| `sort_by` | `Literal['recency', 'score']` | `'recency'` | `recency` (newest first) or `score` (the most helpful first, by what readers reported: use, citations and evidence, less harm; then the newest). |
 | `quotas` | `dict[str, int] \| None` | `None` | With `sort_by: score`, the most entries per memory type (`{"principle": 5}`); a type not named, or at 0, is uncapped. |
-| `include_tombstoned` | `bool` | `False` | Also return tombstoned rows (within the 14d grace window) for recovery views. |
+| `include_tombstoned` | `bool` | `False` | Also return tombstoned rows; memory.restore brings one back within 14 days unless its value is refused. |
 | `include_duplicates` | `bool` | `False` | `status='duplicate'` rows are skipped (their canonical is in the same scan) unless asked for. |
 | `include_superseded` | `bool` | `False` | `status='superseded'` rows (a later write replaced them) are skipped unless asked for; a served entry carries its `status`. |
 | `include_proposed` | `bool` | `False` | `status='proposed'` rows (facts on trial) are skipped unless asked for; `memory.proposals` lists them with their graded counts. |
@@ -1808,15 +2047,18 @@ List memory keys under this identity, optionally filtered.
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page of a list at another time. |
 | `tags` | `list[str]` | *(computed)* | Only rows carrying any one of these tags, in any case; empty = no tag filter. |
 | `tags_every` | `bool` | `False` | Require every one of `tags` instead of any one; default off. |
+| `private_to` | `str` | `''` | Only the private notes about this team's namespace. |
 | `contains` | `str \| None` | `None` | Only rows whose value or key holds this text, any case (a high row by its key only) — the keyword filter of a browse page's search box, which must find every row that names a word (a ranked search returns its top k and misses the rest). |
-| `marker` | `str` | `''` | Only the memory whose id starts with this marker's 12 hex digits ("loom:<12>.<8>", the marker an instruction-file line or a rules PR carries), in this namespace. |
+| `marker` | `str` | `''` | Only the memory whose id starts with this marker's 12 hex digits ("loom:&lt;12>.&lt;8>", the marker an instruction-file line or a rules PR carries), in this namespace. |
 | `instruction_state` | `Literal['', 'present', 'declined']` | `''` | Only memories a repository's instruction file carries (`present`, a kept line included) or whose line a review declined (`declined`, an undone decline left out). '' = no filter. |
 | `applies` | `Literal['', 'session', 'branch', 'person', 'ended']` | `''` | Only memories kept for one session, one branch or one person (`fact_scope`), or the session and branch memories that `ended` (the session idled, the branch merged). '' = no filter. |
 | `pinned_only` | `bool` | `False` | Only pinned rows. |
 | `conflicted_only` | `bool` | `False` | Only rows whose status is `conflicted`, each listed as its own row (another agent's or user's row under the same key is not). |
 | `undecided_only` | `bool` | `False` | Only rows that read undecided (memory_stage.UNDECIDED_SQL): an idea put forward and never decided, or a coding capture's preference, decision or constraint said by the assistant alone. |
-| `fields` | `list[str]` | *(computed)* | Whitelist of entry field names; every entry carries only those plus `memory_key`, `sensitivity`, `said_by`, `stage`, `instruction_refs` and the scope fields. |
+| `deleted_only` | `bool` | `False` | Only deleted rows within the 14-day grace window, and rows past an expiry that deletes them (`expired`), newest first whatever `sort_by` says; `restore_refused` marks a row a restore would refuse, for a caller with the role a restore needs. |
+| `fields` | `list[str]` | *(computed)* | Fields to keep; each entry also keeps `memory_key`, `sensitivity`, `said_by`, `stage`, `kind_state`, `protected`, `expired`, `instruction_refs`, `private`, `private_to`, the scope and code state fields and a copied row's `source_class`. |
 | `known_version` | `int \| str \| None` | `None` | The `namespace_version` a previous answer carried. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1827,11 +2069,15 @@ List memory keys under this identity, optionally filtered.
 | `total` | `int` | Total rows matching this scope (ignores `limit`), so callers can show "N of TOTAL". 0 on an `unchanged` poll, which carries no counts. |
 | `today` | `int` | Of `total`, how many were created since UTC midnight today — the true "today" count (not the truncated page count the day-group headers show). |
 | `namespace_version` | `str` | The namespace's newest memory version (any agent, any status — every write moves it). |
-| `unchanged` | `bool` | True when `known_version` matched: entries, total and today were not read and are their defaults. |
+| `unchanged` | `bool` | True when `known_version` matched: entries, total and today were not read and are their defaults, but a first page still carries the private notes below. |
 | `hidden` | `int` | When a `prefix` listing is empty, how many rows under the prefix it left out as `duplicate`/`superseded`, and the flag that serves them. 0 / "" otherwise. |
 | `hidden_hint` | `str` | A sentence naming those hidden rows and the flag that lists them; '' otherwise. |
-| `coverage` | `Coverage \| None` | What a list at another time covers and what it may leave out; only on an answer to a request that sent a time field. |
+| `coverage` | `Coverage \| None` | What the list covers and what it may leave out: the memory read and what the request's audience withheld, or the past-time block on an answer to a request that sent a time field. |
 | `next_cursor` | `str \| None` | On a list at another time, the position after this page: send it as `cursor` with the same time fields and filters. |
+| `degraded` | `list[str]` | The parts of the answer that could not be read, as "&lt;op>: &lt;what is missing>": `memory.list: code_links_dropped` when no entry could carry its `code_state`, `memory.list: private_notes_unread` when some private notes are missing. |
+| `private_entries` | `list[_MemoryListEntry]` | On a first page, an `unchanged` one included, the caller's own private notes about this namespace that pass the list's filters (its `agent` aside), in the list's own order and at most 50, each with `private: true`. |
+| `private_total` | `int` | How many of those notes there are; the one private field of a `count_only` answer. |
+| `private_namespace` | `str` | The caller's own namespace, which holds them. |
 
 ## `memory.lock`
 
@@ -1873,7 +2119,7 @@ Rename `from_key` to `to_key`, leaving the old key answering.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1891,6 +2137,7 @@ Rename `from_key` to `to_key`, leaving the old key answering.
 | `keep_redirect` | `bool` | `True` | true: the old key stays readable (`memory.get(from_key)` returns the old row with `canonical_key = to_key`; `follow: true` serves the new row). false: the old key is tombstoned instead. |
 | `if_match_sha256` | `str` | `''` | Precondition on the SOURCE row's content hash (409 PRECONDITION_FAILED on mismatch), the memory.set semantics. |
 | `dry_run` | `bool` | `False` | Report what would happen — destination key, type, value preview, redirect or tombstone — without writing. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1906,10 +2153,31 @@ Rename `from_key` to `to_key`, leaving the old key answering.
 | `memory_type` | `str` | Dry-run preview of the destination: its type and the first 200 chars. |
 | `value_preview` | `str` | Dry run only: the first 200 chars of the destination value; "" for a high source, whose value is read by key (memory.get). |
 | `sensitivity` | `str` | Dry run only: the source's sensitivity tier ('' \| low \| medium \| high). |
+| `source_class` | `str` | Dry run only: `imported` or `external` when the source row's text was copied from outside Loom, `imported` for a row that names no class (`provenance.fenced_class`); "" for Loom's own text. |
 | `edges_carried` | `list[CarriedEdge]` | The `depends_on` and `derived_from` edges out of the old key, each copied to the new key with its write time and declaring author, or found there already. |
 | `edges_refreshed` | `list[CarriedEdge]` | The carried edges the new key had removed at or after their own write time: each is written one second after that removal, so it reads as a fresh re-link that settles its notes on every row at the new key. |
 | `old_edges_kept` | `bool` | True when the old key keeps the edges out of it, because other live rows remain there or the write merged into a row the store already held; false when it had none or they were removed from it with its last live row. |
 | `rows_sharing_edges` | `int` | How many other live rows at the new key, among those the caller may read, rest on the carried edges. |
+
+## `memory.move_to_team`
+
+Move the caller's own private note about `namespace` into that namespace, where everyone who can read it sees the note with its author and its date.
+
+`POST /v1/memory.move_to_team` · MCP `loom_memory_move_to_team` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The team's namespace, which the note was saved about. |
+| `memory_key` | `str` | required | The note's key in the person's own namespace. |
+| `new_key` | `str` | `''` | The key the team's memory takes; empty = the note's own. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `moved` | `bool` | True when the team's namespace holds the text and the private note is retired. |
+| `already_there` | `bool` | True when the team held that text before this call, which then wrote nothing there: an earlier send of the same move, or a memory of the team's own. |
+| `version` | `int` | The version of the team's memory. |
+| `memory_key` | `str` | The key of the team's memory: another than the one asked for when the team held the text under it. |
 
 ## `memory.outcome`
 
@@ -1925,7 +2193,7 @@ External outcome signal for a memory row.
 | `memory_key` | `str` | `''` | The row's key, used when `memory_id` is empty; resolved under `agent`/`user_id`. |
 | `agent` | `str` | `'*'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
-| `outcome` | `Literal['positive', 'negative', 'used']` | required | `positive` adds evidence, `negative` records harm (and counts toward the auto-quarantine threshold), `used` adds search-side reinforcement. |
+| `outcome` | `Literal['positive', 'negative', 'used']` | required | `positive` adds evidence (from the dashboard also a use), `negative` records harm and that the memory misled (and counts toward the auto-quarantine threshold), `used` adds search-side reinforcement. |
 | `weight` | `int` | `1` | How many events this outcome counts as. |
 | `source` | `str` | `''` | optional caller-supplied tag |
 
@@ -1966,8 +2234,11 @@ A namespace's table of contents, read from structure alone: row counts by type, 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1977,6 +2248,7 @@ A namespace's table of contents, read from structure alone: row counts by type, 
 | `sessions_limit` | `int` | `50` | At most this many sessions, newest first; 0 skips the session read. |
 | `hubs_limit` | `int` | `12` | At most this many hub entities, highest degree first; 0 skips the read. |
 | `communities_limit` | `int` | `8` | At most this many communities from the latest pass, largest first; 0 skips it. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1997,6 +2269,9 @@ The owner's view of their memory: what they own, who read it, how it was used.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `user_id` | `str \| None` | `None` | The end user the row belongs to; `'-'` for none. |
 | `namespace` | `str \| None` | `None` | The namespace the op reads or writes. |
@@ -2020,26 +2295,31 @@ WHAT: Save a standing fact and protect it.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
-| `labels` | `list[str] \| None` | `None` | Namespaces the content came from beyond the run's reads; [] for content from outside Loom. |
-| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from derived_from and labels alone. |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace to write to; MCP fills your default one. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
+| `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
+| `labels` | `list[str] \| None` | `None` | Source namespaces beyond the run's reads; [] for content from outside Loom. |
+| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other writer. |
 | `memory_key` | `str` | required | The key to write; a write to a key that already holds a row adds a new version. |
 | `memory_type` | `str` | `'semantic'` | Coarse classification axis (drives procedural memory + tag_registry policy lookups). |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool` | required | The fact itself: plain text, or a JSON object, list or scalar. |
 | `tags` | `list[str]` | *(computed)* | Flexible classification, filterable at recall via MemorySearchInput.tags; per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry. |
+| `stage` | `Literal['', 'decided', 'undecided']` | `''` | `undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided. |
+| `only_for` | `Literal['', 'session', 'branch']` | `''` | Keep a one-off ('for now') to this `session` or `branch` (tag `branch:<name>`), under a key no rule has. |
+| `private` | `bool` | `False` | Save this for the person only: their own namespace, shown beside this one. |
 | `entities` | `list[str]` | *(computed)* | Explicit entities for a point write. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
+| `entity_types` | `dict[str, str] \| None` | `None` | The type of each entity this memory names in `entities` or as an end of `relations`, by the name or an alias of an accepted entity type: stored as the entity's typing in this memory. |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
 | `confidence` | `float` | `1.0` | The writer's own confidence in the fact, 0..1 (1.0 = certain). |
-| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `copy_rule:`, `correction:` and `memory.set_aside:` are refused. |
+| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:` and… |
 | `source_class` | `str \| None` | `None` | Declare that this content came from outside (a tool result, a page, a document): `external`, or `imported`. |
+| `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred']` | `''` | How the writer knows the fact: `firsthand` (seen or done itself), `reported` (told by someone else) or `inferred` (concluded from other facts); '' states none. |
 | `source_resource_id` | `str` | `''` | Provenance pointer to the primary source this fact was cited from — a file path, document id, or URL. |
 | `ttl_seconds` | `int \| None` | `None` | Expire the row this many seconds from now. |
 | `clear_expiry` | `bool` | `False` | Force expires_at=NULL, ignoring per-type/namespace retention defaults. |
@@ -2049,20 +2329,21 @@ WHAT: Save a standing fact and protect it.
 | `valid_to` | `datetime \| None` | `None` | Closing bound of the fact's stated validity ("until 2024"); NULL = open interval. |
 | `pinned` | `bool` | `False` | Keep a standing fact ('always remember X') over later conflicting writes; default false. |
 | `classify` | `bool` | `False` | Call the namespace's classify_endpoint to derive memory_type from `value`. |
-| `if_match_sha256` | `str` | `''` | Require the live row's SHA-256, or 'absent' for no unexpired row under this exact identity (concrete agent required); mismatch is 409, empty skips checking. |
+| `if_match_sha256` | `str` | `''` | Require the live row's SHA-256, or 'absent' for no unexpired row under this exact identity (concrete agent required); mismatch, or a live row the caller may not read, is 409, empty skips checking. |
 | `char_limit` | `int \| None` | `None` | Server-enforced char cap on the stringified value (422 on exceed). |
 | `sensitivity` | `Literal['', 'low', 'medium', 'high']` | `''` | Sensitivity tier. 'high' = never embedded, searched or in a recency pack; read by key only, audited. '' = detect from the value: credentials, card numbers, SSNs, PINs high; email, phone, IBAN medium. |
-| `dry_run` | `bool` | `False` | Run the conflict check and return its verdict, peers and `next` WITHOUT writing — no loom.memory row, no embedding row, no audit hash, no usage event, no supersession. |
+| `dry_run` | `bool` | `False` | True runs the write's checks and stores nothing: it answers the conflict verdict, peers and `next`, or the refusal the write gives the value (422 for a blacklist pattern or an earlier deletion). |
+| `wait_for_verdict` | `bool` | `False` | Wait for the conflict verdict, `peers` and `older`; default false: an unpinned new key may answer `pending`. |
 | `proposed` | `bool` | `False` | Store as a proposal, searchable once an admin of the namespace accepts it; default false. |
 | `citations` | `list[Citation]` | *(computed)* | With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. |
-| `derived_from` | `list[str] \| None` | `None` | Items this write was derived from, as memory:<namespace>/<key> or knowledge:<namespace>/<source_uri>; each one the writer reads joins the label. |
+| `derived_from` | `list[str] \| None` | `None` | Items this write was derived from, as memory:&lt;namespace>/&lt;key> or knowledge:&lt;namespace>/&lt;source_uri>; each one the writer reads joins the label. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
-| `label_unchecked_reason` | `str` | Why label_checked is false: the refusal a later release applies. |
-| `input_namespaces` | `list[str]` | Namespaces the stored label names; empty when the write is stored in the namespace itself. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; null from a server that does not check labels. |
+| `input_namespaces` | `list[str]` | Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). |
 | `version` | `int` | nanosecond version assigned by the server |
 | `pinned` | `bool` | True when the stored row is pinned: a write with `pinned=true`, or a restatement of a pinned row. |
 | `memory_id` | `str` | UUID assigned to this insert; usable with memory.get_by_id |
@@ -2074,13 +2355,18 @@ WHAT: Save a standing fact and protect it.
 | `merged_into_key` | `str` | On a `merge` the store already held this content under ANOTHER key; nothing was written at `memory_key`, so a get/lock/update of it finds no row. |
 | `degraded` | `list[str]` | What this answer fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`, such as `classify: caller_type_kept (ReadTimeout)`; left out of the response when empty. |
 | `retyped_from` | `str` | Set when the declared memory_type did not fit the value and the row was stored under another type (currently: 'procedural' on a value that is not a procedure body → 'semantic', tagged retyped_from:procedural). |
-| `conflict_verdict` | `str` | What the write-time conflict check decided about THIS write — clear \| merge \| duplicate \| conflict \| refines \| rejected (the last only on a dry run; a real write answers 409). |
+| `conflict_verdict` | `str` | What the write-time conflict check decided about THIS write — clear \| merge \| duplicate \| conflict \| refines \| rejected (the last only on a dry run; a real write answers 409). "pending" for a new memory that answered once stored: the check… |
 | `peers` | `list[MemorySetPeer]` | The rows the verdict was reached against (closest first, at most five): the key is the handle for memory.update, the excerpt what the store holds. |
-| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, the key to read on a merge into another key, memory.set with pinned=true on a merge the store has seen before, who decides a row stored as a proposal, ""… |
+| `older` | `list[OlderNote]` | Earlier notes near this one that it may have made untrue, nearest first, at most `memory_set_older_max`; most still hold, and `next` says what to do. |
+| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, memory.restore of each other key the write replaced, the key to read on a merge into another key, memory.set with pinned=true on a merge the store has seen… |
 | `noop` | `bool` | True when this call wrote nothing: a `merge` (the store already held the fact; its row was reinforced instead) or a dry run. |
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), `not_searchable: ...` for a type memory.search leaves out (episodic, profile)… |
 | `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge or a dry run). |
+| `ontology_notes` | `list[OntologyNote]` | Notes on terms this write used that the namespace's vocabulary does not hold as written. |
+| `private` | `bool` | True when the memory was saved as the person's private note, in `namespace`, their own. |
+| `private_to` | `str` | The team namespace the private note is about; left out when that is the person's own. |
+| `recorded_conversation_note` | `str` | Said when the team's namespace records conversations: the note is private, the conversation it was written in is not. |
 
 ## `memory.promote`
 
@@ -2122,7 +2408,8 @@ Accept, reject or reopen pending proposals by key, only with a decision the user
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `memory_keys` | `list[str]` | required | Keys of the proposals to decide, one pending row per key; a key that is not a proposal is left as is and reported. |
 | `decision` | `Literal['accept', 'reject', 'reopen']` | required | `accept` makes each proposal live (`active`, or `conflicted` when contradicted on trial); `reject` sets it `rejected`; `reopen` sets a rejected proposal waiting again. |
-| `approved_sha256` | `dict[str, str]` | *(computed)* | Required to decide a key: its `content_sha256` for the text the reviewer read, as `memory.get_by_id` or `memory.proposals` served it; a key with no hash is left undecided (`hash_required`). |
+| `approved_sha256` | `dict[str, str]` | *(computed)* | Unless using `approved_rows`, send each key's `content_sha256` as `memory.get_by_id` or `memory.proposals` served it; a key with no hash is left undecided (`hash_required`). |
+| `approved_rows` | `dict[str, ReviewedProposal]` | *(computed)* | To hold every decision to the exact version reviewed, send this map instead of approved_sha256. |
 | `reason` | `str` | `''` | Why; stored as the rejection reason on `reject` ("proposal rejected" when empty). |
 
 | Output field | Type | Meaning |
@@ -2132,14 +2419,17 @@ Accept, reject or reopen pending proposals by key, only with a decision the user
 
 ## `memory.proposals`
 
-List facts on trial (memory.set proposed=true) with the graded runs that relied on each — passes, fails — and `ready`: `accept` = enough passes for a person to review, `reject` = at the fail limit.
+List facts on trial (memory.set proposed=true) with the graded runs that used each — passes, fails — and `ready`: `accept` = enough passes for a person to review, `reject` = at the fail limit.
 
 `POST /v1/memory.proposals` · MCP `loom_memory_proposals` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `prefix` | `str` | `''` | Narrow the listing: a key prefix (`lesson_`), any-match tags. |
@@ -2153,6 +2443,7 @@ List facts on trial (memory.set proposed=true) with the graded runs that relied 
 | `mine` | `bool` | `False` | Only the session memories waiting for the caller's review: captures (`source_class` extracted, a session id) still proposed. |
 | `offered_before` | `datetime \| None` | `None` | With mine: when the caller was last offered a review, in an earlier session. |
 | `corrected` | `bool` | `False` | With count_only and mine: also count `corrected_7d` (one more read). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2174,8 +2465,11 @@ Resolve a memory's origin for user-facing provenance.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -2183,6 +2477,7 @@ Resolve a memory's origin for user-facing provenance.
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | required | The memory to trace. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2191,8 +2486,8 @@ Resolve a memory's origin for user-facing provenance.
 | `source_trace` | `str` | The row's raw `source_trace` as written; empty for a memory added manually. |
 | `source_kind` | `str` | conversation \| learning \| run \| contrast \| document \| memory \| extracted \| observed \| consolidated \| app \| manual \| other (derived at read time from the source_trace convention, as the `source.kind` of `memory.proposals`) |
 | `actor` | `str` | Stored at write time: who wrote the live version and asserted \| extracted \| observed \| derived \| imported \| external. |
-| `source_class` | `str` | The row's stamped provenance class (`asserted`, `extracted`, …); see `actor` above. |
-| `source_label` | `str` | human-readable origin |
+| `source_class` | `str` | The row's stamped provenance class (`asserted`, `extracted`, …), and `imported` for a row that stores none or one this build does not know (`provenance.fenced_class`), so over MCP its trace and the words for it are fenced as copied; see… |
+| `source_label` | `str` | The origin in words: Loom's for a trace convention it knows, else the trace as its writer wrote it (`_source_label`). |
 | `thread_id` | `str` | The conversation thread id, set only when `source_trace` is `conversation:<id>`. |
 | `thread_exists` | `bool` | Whether the source conversation is live for the caller: one of its turns is still retained, in the caller's read scope and session reach; false when the thread read failed, which `degraded` names as `thread_unread`. |
 | `thread_title` | `str` | The live thread's title; empty when the thread is not live for the caller or is untitled. |
@@ -2214,8 +2509,11 @@ Search the raw conversation turns behind this namespace's memories — the messa
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | `*` or `-` reads every agent the caller may read; any other value, that agent's turns. |
@@ -2234,6 +2532,7 @@ Search the raw conversation turns behind this namespace's memories — the messa
 | `offset` | `int` | `0` | Turns to skip in relevance order; pass the previous page's `next_offset`. |
 | `max_chars` | `int` | `600` | Per-turn content cap; a long turn is cut and flagged `truncated`. |
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | Same semantics as memory.search.read_scope. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2256,14 +2555,18 @@ Field-level disagreements recorded when a typed record superseded the active rec
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `schema_name` | `str` | `''` | Only this schema's conflicts; empty = every schema. |
 | `memory_key` | `str` | `''` | Only this logical key's conflicts; empty = every key. |
 | `open_only` | `bool` | `True` | True hides conflicts with a `resolved_at`. |
 | `limit` | `int` | `100` | At most this many rows (1–1000), newest detection first. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2279,17 +2582,22 @@ Every version of one typed record, newest first.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `record_id` | `str` | required | The record whose stored versions are listed. |
 | `limit` | `int` | `50` | Accepted and bounded (1–500), but the handler does not apply it. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[MemoryRecordRow]` | One row per stored version of the record, newest first. |
+| `coverage` | `Coverage \| None` | What the answer covers: the versions read and what the request's audience withheld. |
 
 ## `memory.record.query`
 
@@ -2299,8 +2607,11 @@ Typed records of one schema by field filters and predicates, as of a time.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `schema_name` | `str` | required | The schema whose active records are read. |
@@ -2309,13 +2620,14 @@ Typed records of one schema by field filters and predicates, as of a time.
 | `as_of` | `datetime \| None` | `None` | A world time: for each logical key, the record that applied then, read from the records' version history; a record whose `valid_to` equals it is outside. |
 | `known_as_of` | `datetime \| None` | `None` | A record time: the records as the query returned them then, read from the records' version history. |
 | `limit` | `int` | `100` | At most this many records (1–1000), most recently recorded first. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[MemoryRecordRow]` | The matching records, most recently recorded first: active ones, or under `as_of` the record that applied then, which may be `superseded`. |
 | `truncated` | `bool` | True when more records matched than `limit`. |
-| `coverage` | `Coverage \| None` | Set when `known_as_of` or `as_of` was sent: what the answer covers. |
+| `coverage` | `Coverage \| None` | What the answer covers: the past-time block when `known_as_of` or `as_of` was sent, else the records read and what the request's audience withheld. |
 
 ## `memory.record.write`
 
@@ -2325,7 +2637,7 @@ Write one typed record (schema name + fields, optional validity window); a newer
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `schema_name` | `str` | required | An `active` schema of the namespace, else 404 SCHEMA_NOT_FOUND. |
@@ -2338,6 +2650,8 @@ Write one typed record (schema name + fields, optional validity window); a newer
 | `valid_at` | `datetime \| None` | `None` | When the fact became true in the world, between 1970 and 2106; closes the superseded record's `valid_to`. |
 | `valid_to` | `datetime \| None` | `None` | When the fact stops being true, between 1970 and 2106; None = open-ended. |
 | `if_record_version` | `str \| None` | `None` | The `version` memory.record.query served for the key's active record, or "absent" for a key it served none: the write is refused 409 PRECONDITION_FAILED when the active record the caller is served differs. |
+| `source_class` | `Literal['derived', 'external', 'imported'] \| None` | `None` | Declare that this record was derived from other content (`derived`) or came from outside Loom (`external`, `imported`), whose text is then fenced as data where a model reads it. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2349,6 +2663,8 @@ Write one typed record (schema name + fields, optional validity window); a newer
 | `fold` | `dict[str, Any]` | Supersession is a field-level fold, not a whole-record replace: {agreed, filled_from_prior, added, unioned, changed:[{field, prior, incoming}]} against the record this write superseded; empty when there was none. |
 | `superseded_record_id` | `str` | The key's previously active record, now `superseded`; empty when there was none. |
 | `conflicts` | `int` | Field disagreements with the superseded record written to the conflicts table. |
+| `finding` | `FindingLink \| None` | The lead link the record asserts when its schema declares `link`; left out otherwise, and when a later write of the key stored its record first, which links the key. |
+| `source_class` | `str` | `imported` or `external` when `fold` can hold text copied from outside Loom: the record written or the one it superseded was copied, or names no class; '' otherwise. |
 
 ## `memory.redact`
 
@@ -2361,7 +2677,7 @@ Scrub the value of a historical memory row, preserving its audit entry.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `memory_id` | `str` | required | The id every version of the memory shares; `version` picks the historical row. |
 | `version` | `int \| str` | required | The target row's version, from memory.set or memory.history. |
-| `reason` | `str` | `''` | short justification; the audit row keeps its SHA-256 and length |
+| `reason` | `str` | `''` | Short justification; the audit row keeps its length alone. "person erasure" is refused: a person erasure's own scrub stores it. |
 | `redacted_by` | `str` | `''` | actor for the audit row (caller-supplied) |
 
 | Output field | Type | Meaning |
@@ -2375,7 +2691,7 @@ Scrub the value of a historical memory row, preserving its audit entry.
 
 ## `memory.reindex`
 
-Re-embed a namespace's memories with no vector of the current embedding model (another model's, or a stub waiting or marked failed), or all of them with `force`, a page a call.
+Re-embed a namespace's memories with no vector of the current model (all of them with `force`), then the memories and shared copies whose search text holds JSON escapes, a page a call.
 
 `POST /v1/memory.reindex` · MCP `loom_memory_reindex` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 
@@ -2385,14 +2701,14 @@ Re-embed a namespace's memories with no vector of the current embedding model (a
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `200` | Max rows per call (bounded to avoid spiking the embedder / holding CH locks). |
 | `force` | `bool` | `False` | Also re-embed rows already matching the current model (force a clean rebuild). |
-| `cursor` | `str \| None` | `None` | The previous call's next_cursor, to go on below the last memory it embedded or left out; omit to start at the newest memory. |
+| `cursor` | `str \| None` | `None` | The previous call's next_cursor, to go on past the last row it read; omit to start at the newest memory. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `processed` | `int` | Rows re-embedded in this call. |
 | `left_out` | `int` | Rows read but left as they were: the embedding model does not take their text (too long by Loom's count, or refused by the provider with a 400, 403, 413 or 422). |
-| `next_cursor` | `str \| None` | Pass as cursor to go on; null once the namespace was read to its oldest memory. |
-| `skipped_already_current` | `int` | Always 0: rows with a vector of the current model are not read unless `force`. |
+| `next_cursor` | `str \| None` | Pass as cursor to go on, also after a short or empty page; null once the walk read the namespace's oldest memory and its last search document holding an escape. |
+| `skipped_already_current` | `int` | Rows read for an excerpt that looks escaped but is the one this build cuts (a backslash the writer put in a procedure's text), left as they were. |
 | `target_model` | `str` | The embedding model the rows were re-embedded under (the current one). |
 | `target_dim` | `int` | The vector dimension of that model. |
 
@@ -2411,7 +2727,7 @@ Mark a memory as explicitly rejected (extractor / user review decided the candid
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | required | The memory to mark `rejected`, matched on org, namespace, agent, user and key. |
-| `rejection_reason` | `str` | `''` | Stored as the row's `rejection_reason`; empty stores none. |
+| `rejection_reason` | `str` | `''` | Stored as the row's `rejection_reason`, at most 512 characters; empty stores none. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2426,8 +2742,11 @@ Find memories sharing entities with the source memory.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -2437,12 +2756,14 @@ Find memories sharing entities with the source memory.
 | `memory_key` | `str` | required | The source memory, looked up under the caller's full identity tuple. |
 | `top_k` | `int` | `10` | At most this many related memories (1–100), most shared entities first. |
 | `min_overlap` | `int` | `1` | Min shared source entities to qualify (a cluster counts once). 1 = any shared entity. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `results` | `list[_MemoryRelatedHit]` | Live memories sharing entities with the source (the source excluded), by overlap, without a match whose listed version was gone before its excerpt was read. |
+| `results` | `list[_MemoryRelatedHit]` | Memories sharing entities with the source, by overlap, that a search serves by default for status and time: active or conflicted, and past neither expires_at nor valid_to. |
 | `source_entities` | `list[str]` | The entities on the source row; empty when it is missing or has none. |
+| `source_class` | `str` | The source row's class when it was copied from outside Loom (`imported` or `external`), so over MCP its entities are fenced as data; '' otherwise. |
 | `reason` | `str` | Reason code when results=[] for a precondition (not an empty result set): "source_not_found" \| "source_has_no_entities". |
 | `identity` | `list[IdentityEntry] \| None` | The source entities the namespace's identity widened to more stored names, or that a person hides (they share nothing); omitted otherwise. |
 
@@ -2456,7 +2777,7 @@ Scan (org, namespace) for orphaned duplicate rows and re-activate them.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `limit` | `int` | `500` | Max orphan rows to re-activate per call. |
+| `limit` | `int` | `500` | Max orphan rows to re-activate per call; a ring longer than this is taken whole. |
 | `dry_run` | `bool` | `False` | True lists the orphan candidates without re-activating them. |
 
 | Output field | Type | Meaning |
@@ -2468,7 +2789,7 @@ Scan (org, namespace) for orphaned duplicate rows and re-activate them.
 
 ## `memory.restore`
 
-Reverse automatic retirement when no deletion or erasure refusal blocks the value.
+Reverse an automatic retirement or a withdrawal when no refusal blocks the value.
 
 `POST /v1/memory.restore` · MCP `loom_memory_restore` · role `writer` · idempotent · audited · stable
 
@@ -2491,7 +2812,7 @@ Reverse automatic retirement when no deletion or erasure refusal blocks the valu
 | `version` | `int \| None` | Version of the restored row, or of the already-live row on a no-op. |
 | `expired` | `bool` | Surfaces "you missed the window" cleanly rather than 404-ing. |
 | `redacted` | `bool` | True when the deleted row's text was redacted: there is nothing to bring back. |
-| `from_status` | `str` | What the row was restored FROM: "tombstoned" (a delete undone) or "superseded" (an automatic retirement reversed). |
+| `from_status` | `str` | What the row was restored FROM: "tombstoned" (a tombstone with no refusal, such as an expiry, a decision retired with its document, a conflict drop, a duplicate resolve or a withdrawal) or "superseded" (an automatic retirement reversed). |
 
 ## `memory.search`
 
@@ -2501,7 +2822,7 @@ Search the namespace's memories.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -2512,18 +2833,18 @@ Search the namespace's memories.
 | `tags` | `list[str]` | *(computed)* | Keep rows carrying any one of these tags, every one under `tags_every`; a rank boost under `tags_soft`. |
 | `tags_every` | `bool` | `False` | True keeps only rows carrying every one of `tags`, not any one; default false. |
 | `exclude_tags` | `list[str]` | *(computed)* | Rows carrying any of these tags are left out of the results; default none. |
-| `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = the namespace's rows as their writers stored them, every writer's unless `agent` names one (the rows' stored scope, not a read limit); "shared" = rows promoted to the namespace's shared scope. |
+| `scope` | `Literal['private', 'shared']` | `'private'` | `private` reads the namespace's own rows, whoever wrote them, and `shared` the rows promoted to its shared layer; `private` is not about privacy. |
 | `namespace_scope` | `Literal['this', 'all_mine', 'taken_up'] \| None` | `None` | "this" reads input.namespace only; "all_mine" also the caller's own namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. "taken_up" reads input.namespace as "this" does and answers up to three hits of the… |
 | `search_mode` | `Literal['semantic', 'lexical', 'hybrid', 'bm25_hybrid', 'related', 'graph', 'rrf', 'temporal']` | `'rrf'` | Recall fusion mode. |
 | `recipe` | `Literal['', 'fast', 'balanced', 'quality', 'verbatim', 'code', 'temporal', 'graph']` | `''` | Named presets over the lower-level knobs. |
 | `alpha` | `float` | `0.5` | Lexical weight for `search_mode` "hybrid" / "bm25_hybrid": the score is alpha * lexical + (1 - alpha) * cosine. |
 | `include_top_n_unmatched` | `int` | `0` | When > 0 and a reranker is configured, fetch this many extra candidates by recency to widen the reranker's pool. |
 | `include_tags` | `bool` | `False` | Carry each hit's `tags` on the response. |
-| `include_usage` | `bool` | `False` | Carry each hit's reliance counters on the response — `reinforcement_count` (the folded rank signal), `used_count` (an agent's label: memory.outcome used / run.complete memories_used), `used_cited_count` (memory.ask's own credit for citing… |
+| `include_usage` | `bool` | `False` | Carry each hit's usage counters on the response — `reinforcement_count` (the folded rank signal), `used_count` (an agent's label: memory.outcome used / run.complete memories_used), `used_cited_count` (memory.ask's own credit for citing the… |
 | `include_duplicates` | `bool` | `False` | A `status='duplicate'` row (set-time dedup at 0.97 cosine named its canonical in `duplicate_of`) is not served; its canonical takes the slot, disclosed on the hit as `resolved_from`. |
 | `include_superseded` | `bool` | `False` | A `status='superseded'` row (a later write replaced it) is not served unless asked. |
 | `include_proposed` | `bool` | `False` | `status='proposed'` rows (facts on trial; a human administrator accepts one, no policy does) are served only here, when asked. |
-| `explain` | `bool \| None` | `None` | Carry per-hit `explanation` and `score_components`. |
+| `explain` | `bool \| None` | `None` | Carry per-hit `explanation` and `score_components`: only `true` does; unset and `false` send neither. |
 | `legs` | `list[Literal['memory', 'sessions']] \| None` | `None` | The legs the caller can show. |
 | `auto_touch` | `bool` | `True` | Record append-only recall usage for every returned row (powers recall_count / last_recalled_at via loom.memory_usage_*, no read-path mutation of loom.memory). |
 | `user_id` | `str \| None` | `None` | filter by user_id (for preference recall) |
@@ -2546,7 +2867,7 @@ Search the namespace's memories.
 | `sensitivity_penalty` | `float \| None` | `None` | Demotion applied to rows tagged `sensitivity:medium\|high`. |
 | `rrf_adaptive_lexical` | `bool \| None` | `None` | RRF only: down-weight the lexical leg for code/path-shaped queries. |
 | `demote_tags` | `list[str]` | *(computed)* | Hard-demote: rows whose `tags` intersect this list are pushed to the bottom of the ranking (large negative term) but NOT dropped — for known-noise markers (e.g. "recurring_false_positive") that still surface. |
-| `reinforcement_weight` | `float \| None` | `None` | Decayed-reinforcement boost overrides (None → server default). weight sizes the boost from reinforcement_count (recall + positive memory.outcome), half_life_days sets how fast it decays since last reinforcement. |
+| `reinforcement_weight` | `float \| None` | `None` | Decayed-reinforcement boost overrides (None → server default). weight sizes the boost from reinforcement_count (reported use, citations and evidence), half_life_days sets how fast it decays since last reinforcement. |
 | `recency_pool_weight` | `float \| None` | `None` | Per-request override of the recency pool re-rank weight applied on a recency-intent query; None = the namespace's retrieval_defaults, else the deployment default (0.0 = off). |
 | `reinforcement_half_life_days` | `float \| None` | `None` | Days for the reinforcement boost to halve since a row was last reinforced; None = the deployment default. |
 | `mention_boost` | `float \| None` | `None` | Pool-consensus mention boost: hits whose entities the rest of the candidate pool also mentions move up by at most prior_cap. |
@@ -2587,17 +2908,21 @@ Search the namespace's memories.
 | `stated_dates_only` | `bool` | `False` | With a time field: drop a hit whose world start was not stated by its writer (the coverage counts it). |
 | `since` | `AwareDatetime \| None` | `None` | Keep only memory rows dated at or after this time, ISO 8601 with an offset: a row's date is its valid_at (when the fact or decision happened; a meeting decision's said time), or its write time when it has none. |
 | `until` | `AwareDatetime \| None` | `None` | Keep only rows dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
+| `entity_type` | `str \| None` | `None` | Only memories whose entities include an entity of this type or a subtype; a name or an alias. |
 | `coverage` | `Literal['summary', 'full']` | `'summary'` | How much the coverage block lists: `summary`, within 1,000 characters, or `full`. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `results` | `list[_MemorySearchHit]` | The served hits in rank order, with the rows of `kinds_first` ahead on the first page; empty when nothing passed the noise floor. |
 | `taken_up_results` | `list[_MemorySearchHit]` | `namespace_scope: taken_up` only: up to three hits of the namespaces the caller took up, highest similarity first, each with its `namespace` and `author`. |
+| `private_results` | `list[_MemorySearchHit]` | Up to three of the caller's own private notes about the namespace, highest similarity first, each with `private: true`, its `namespace` (the caller's own) and `author`. |
+| `searched` | `str` | When no list above holds a hit, one sentence that says where the search looked: the namespaces, the caller's private notes if they can have any, and what it did not search in time. |
 | `coverage` | `Coverage \| None` | What the answer covers and may leave out: the memory leg, partly searched with the readable namespaces a limit left unread, and one sentence. |
 | `code_note` | `str` | What the search compared, of the `results` this output was built with: no code for an `unlinked` hit, and for any other `code_state` the repository as indexed, not the caller's checkout. '' when no hit names code. |
-| `reader_block` | `str` | render="reader" only: the results as memory.ask's prompt block would read them ("[date] [key] (type) excerpt", in its order), except that a hit with use guidance names its step after the key ("[date] [key] [use: <step>] (type) excerpt")… |
-| `reader_instructions` | `str` | render="reader" only: the synthesizer instructions memory.ask pairs with `reader_block`; empty otherwise. |
+| `reader_block` | `str` | render="reader" only: the results as memory.ask's prompt block would read them ("[date] [key] (type) excerpt", in its order), except that a hit with use guidance names its step after the key ("[date] [key] [use: &lt;step>] (type) excerpt")… |
+| `reader_instructions` | `str` | render="reader" only: the synthesizer instructions memory.ask pairs with `reader_block`, holding, when the block fences copied text, the sentence that says what its data markers mean before the abstention rule that ends them; empty… |
 | `bodies_returned` | `int` | Whole values the unit step of bodies "unit" and "source" served, where under "source" a hit counted here can then be served its passage instead. |
 | `bodies_elided` | `int` | Hits the unit step of bodies "unit" and "source" marked body_truncated, past `body_budget_tokens` or with no body read and a clip as long as the write-time clip, where under "source" a hit counted here can still be served a passage whole. |
 | `tokens_returned` | `int` | Estimated tokens (chars / 4) added by the whole values the unit step of bodies "unit" and "source" served, where under "source" a value counted here can then be replaced by its passage. |
@@ -2609,7 +2934,7 @@ Search the namespace's memories.
 | `page_offset` | `int` | This page's offset into the parked list; 0 for a fresh search. |
 | `chunk_share` | `float` | Share of the returned window that is verbatim chunks: the reader for "did chunks crowd out the facts" on the ledger. |
 | `embedding_model` | `str` | The embedding model the query was embedded with. |
-| `next` | `str` | Protocol nudge, set only when the call carried a run_id: how to report which of these hits the agent relied on (run.complete memories_used). |
+| `next` | `str` | Protocol nudge, set only when the call carried a run_id: how to report which of these hits the agent used (run.complete memories_used). |
 | `scratchpad` | `str` | The identity's working-memory blocks, rendered as markdown, when the call named a session_id or run_id and a block exists for that scope. |
 | `scratchpad_blocks` | `int` | How many working-memory blocks `scratchpad` rendered; 0 = none. |
 | `reinforcement` | `str \| None` | Whether this read's recall credit was written. |
@@ -2634,6 +2959,7 @@ Search the namespace's memories.
 | `fallback_rounds_used` | `int` | Recursive-fallback cascade accounting (iterative-judge). rounds_used = rounds spent (capped at LOOM_MEMORY_SEARCH_FALLBACK_MAX_ROUNDS); budget_exhausted = a leg was denied by the round/wall-clock cap; elapsed_ms = wall-clock in the cascade. |
 | `fallback_budget_exhausted` | `bool` | True when a fallback leg was denied by the round or wall-clock cap. |
 | `fallback_elapsed_ms` | `int` | Wall-clock milliseconds spent in the fallback cascade. |
+| `type_check` | `TypeCheck \| None` | How entity_type was applied: namespaces where it was checked on ranked hits alone, namespaces not searched because the type is unknown or pending there, and whether some hits could not be checked and were left out. |
 | `retrieval_plan` | `str` | Planner diagnostics: pre-execution shape estimate + best-effort actual work. |
 | `retrieval_cost_estimate` | `dict[str, Any]` | Pre-execution work estimate: budget_class, llm_calls, embedding_calls, vector / lexical / graph / structured queries, candidate_pool, top_k. |
 | `retrieval_work` | `dict[str, Any]` | Work actually done: per-stage counters (e.g. `<stage>_added`), fallback LLM and vector-query use against their budgets, and `llm_calls_total`. |
@@ -2648,8 +2974,11 @@ Same shape as memory.search, less `coverage`; returns the vector leg's per-candi
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'*'` | Defaults to "*" = read ALL agents in the accessible namespaces: membership is the read boundary, agent is authorship metadata. |
@@ -2659,18 +2988,18 @@ Same shape as memory.search, less `coverage`; returns the vector leg's per-candi
 | `tags` | `list[str]` | *(computed)* | Keep rows carrying any one of these tags, every one under `tags_every`; a rank boost under `tags_soft`. |
 | `tags_every` | `bool` | `False` | True keeps only rows carrying every one of `tags`, not any one; default false. |
 | `exclude_tags` | `list[str]` | *(computed)* | Rows carrying any of these tags are left out of the results; default none. |
-| `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = the namespace's rows as their writers stored them, every writer's unless `agent` names one (the rows' stored scope, not a read limit); "shared" = rows promoted to the namespace's shared scope. |
+| `scope` | `Literal['private', 'shared']` | `'private'` | `private` reads the namespace's own rows, whoever wrote them, and `shared` the rows promoted to its shared layer; `private` is not about privacy. |
 | `namespace_scope` | `Literal['this', 'all_mine'] \| None` | `None` | "this" reads input.namespace only; "all_mine" also the caller's own namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. |
 | `search_mode` | `Literal['semantic', 'lexical', 'hybrid', 'bm25_hybrid', 'related', 'graph', 'rrf', 'temporal']` | `'rrf'` | Recall fusion mode. |
 | `recipe` | `Literal['', 'fast', 'balanced', 'quality', 'verbatim', 'code', 'temporal', 'graph']` | `''` | Named presets over the lower-level knobs. |
 | `alpha` | `float` | `0.5` | Lexical weight for `search_mode` "hybrid" / "bm25_hybrid": the score is alpha * lexical + (1 - alpha) * cosine. |
 | `include_top_n_unmatched` | `int` | `0` | When > 0 and a reranker is configured, fetch this many extra candidates by recency to widen the reranker's pool. |
 | `include_tags` | `bool` | `False` | Carry each hit's `tags` on the response. |
-| `include_usage` | `bool` | `False` | Carry each hit's reliance counters on the response — `reinforcement_count` (the folded rank signal), `used_count` (an agent's label: memory.outcome used / run.complete memories_used), `used_cited_count` (memory.ask's own credit for citing… |
+| `include_usage` | `bool` | `False` | Carry each hit's usage counters on the response — `reinforcement_count` (the folded rank signal), `used_count` (an agent's label: memory.outcome used / run.complete memories_used), `used_cited_count` (memory.ask's own credit for citing the… |
 | `include_duplicates` | `bool` | `False` | A `status='duplicate'` row (set-time dedup at 0.97 cosine named its canonical in `duplicate_of`) is not served; its canonical takes the slot, disclosed on the hit as `resolved_from`. |
 | `include_superseded` | `bool` | `False` | A `status='superseded'` row (a later write replaced it) is not served unless asked. |
 | `include_proposed` | `bool` | `False` | `status='proposed'` rows (facts on trial; a human administrator accepts one, no policy does) are served only here, when asked. |
-| `explain` | `bool \| None` | `None` | Carry per-hit `explanation` and `score_components`. |
+| `explain` | `bool \| None` | `None` | Carry per-hit `explanation` and `score_components`: only `true` does; unset and `false` send neither. |
 | `legs` | `list[Literal['memory', 'sessions']] \| None` | `None` | The legs the caller can show. |
 | `auto_touch` | `bool` | `True` | Record append-only recall usage for every returned row (powers recall_count / last_recalled_at via loom.memory_usage_*, no read-path mutation of loom.memory). |
 | `user_id` | `str \| None` | `None` | filter by user_id (for preference recall) |
@@ -2693,7 +3022,7 @@ Same shape as memory.search, less `coverage`; returns the vector leg's per-candi
 | `sensitivity_penalty` | `float \| None` | `None` | Demotion applied to rows tagged `sensitivity:medium\|high`. |
 | `rrf_adaptive_lexical` | `bool \| None` | `None` | RRF only: down-weight the lexical leg for code/path-shaped queries. |
 | `demote_tags` | `list[str]` | *(computed)* | Hard-demote: rows whose `tags` intersect this list are pushed to the bottom of the ranking (large negative term) but NOT dropped — for known-noise markers (e.g. "recurring_false_positive") that still surface. |
-| `reinforcement_weight` | `float \| None` | `None` | Decayed-reinforcement boost overrides (None → server default). weight sizes the boost from reinforcement_count (recall + positive memory.outcome), half_life_days sets how fast it decays since last reinforcement. |
+| `reinforcement_weight` | `float \| None` | `None` | Decayed-reinforcement boost overrides (None → server default). weight sizes the boost from reinforcement_count (reported use, citations and evidence), half_life_days sets how fast it decays since last reinforcement. |
 | `recency_pool_weight` | `float \| None` | `None` | Per-request override of the recency pool re-rank weight applied on a recency-intent query; None = the namespace's retrieval_defaults, else the deployment default (0.0 = off). |
 | `reinforcement_half_life_days` | `float \| None` | `None` | Days for the reinforcement boost to halve since a row was last reinforced; None = the deployment default. |
 | `mention_boost` | `float \| None` | `None` | Pool-consensus mention boost: hits whose entities the rest of the candidate pool also mentions move up by at most prior_cap. |
@@ -2734,6 +3063,8 @@ Same shape as memory.search, less `coverage`; returns the vector leg's per-candi
 | `stated_dates_only` | `bool` | `False` | With a time field: drop a hit whose world start was not stated by its writer (the coverage counts it). |
 | `since` | `AwareDatetime \| None` | `None` | Keep only memory rows dated at or after this time, ISO 8601 with an offset: a row's date is its valid_at (when the fact or decision happened; a meeting decision's said time), or its write time when it has none. |
 | `until` | `AwareDatetime \| None` | `None` | Keep only rows dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
+| `entity_type` | `str \| None` | `None` | Only memories whose entities include an entity of this type or a subtype; a name or an alias. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2753,14 +3084,18 @@ Read loom.search_trace_log for a namespace (requires the telemetry flag).
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `since_hours` | `int` | `24` | Look-back window in hours, 1 to 8760 (one year). |
 | `agent` | `str` | `''` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `run_id` | `str` | `''` | Only searches made under this run; "" or "-" = every run. |
 | `limit` | `int` | `100` | At most this many rows, newest first; capped at 1000. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2772,30 +3107,35 @@ Read loom.search_trace_log for a namespace (requires the telemetry flag).
 
 Save a durable fact to Loom, which teammates and the user's other tools share.
 
-`POST /v1/memory.set` · MCP `loom_memory_set` · role `writer` · idempotent · stable
+`POST /v1/memory.set` · MCP `loom_memory_set` · role `writer` · idempotent · contract 2 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
-| `labels` | `list[str] \| None` | `None` | Namespaces the content came from beyond the run's reads; [] for content from outside Loom. |
-| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from derived_from and labels alone. |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace to write to; MCP fills your default one. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
+| `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
+| `labels` | `list[str] \| None` | `None` | Source namespaces beyond the run's reads; [] for content from outside Loom. |
+| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other writer. |
 | `memory_key` | `str` | required | The key to write; a write to a key that already holds a row adds a new version. |
 | `memory_type` | `str` | `'semantic'` | Coarse classification axis (drives procedural memory + tag_registry policy lookups). |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool` | required | The fact itself: plain text, or a JSON object, list or scalar. |
 | `tags` | `list[str]` | *(computed)* | Flexible classification, filterable at recall via MemorySearchInput.tags; per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry. |
+| `stage` | `Literal['', 'decided', 'undecided']` | `''` | `undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided. |
+| `only_for` | `Literal['', 'session', 'branch']` | `''` | Keep a one-off ('for now') to this `session` or `branch` (tag `branch:<name>`), under a key no rule has. |
+| `private` | `bool` | `False` | Save this for the person only: their own namespace, shown beside this one. |
 | `entities` | `list[str]` | *(computed)* | Explicit entities for a point write. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
+| `entity_types` | `dict[str, str] \| None` | `None` | The type of each entity this memory names in `entities` or as an end of `relations`, by the name or an alias of an accepted entity type: stored as the entity's typing in this memory. |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
 | `confidence` | `float` | `1.0` | The writer's own confidence in the fact, 0..1 (1.0 = certain). |
-| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `copy_rule:`, `correction:` and `memory.set_aside:` are refused. |
+| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:` and… |
 | `source_class` | `str \| None` | `None` | Declare that this content came from outside (a tool result, a page, a document): `external`, or `imported`. |
+| `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred']` | `''` | How the writer knows the fact: `firsthand` (seen or done itself), `reported` (told by someone else) or `inferred` (concluded from other facts); '' states none. |
 | `source_resource_id` | `str` | `''` | Provenance pointer to the primary source this fact was cited from — a file path, document id, or URL. |
 | `ttl_seconds` | `int \| None` | `None` | Expire the row this many seconds from now. |
 | `clear_expiry` | `bool` | `False` | Force expires_at=NULL, ignoring per-type/namespace retention defaults. |
@@ -2805,20 +3145,21 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `valid_to` | `datetime \| None` | `None` | Closing bound of the fact's stated validity ("until 2024"); NULL = open interval. |
 | `pinned` | `bool` | `False` | Keep a standing fact ('always remember X') over later conflicting writes; default false. |
 | `classify` | `bool` | `False` | Call the namespace's classify_endpoint to derive memory_type from `value`. |
-| `if_match_sha256` | `str` | `''` | Require the live row's SHA-256, or 'absent' for no unexpired row under this exact identity (concrete agent required); mismatch is 409, empty skips checking. |
+| `if_match_sha256` | `str` | `''` | Require the live row's SHA-256, or 'absent' for no unexpired row under this exact identity (concrete agent required); mismatch, or a live row the caller may not read, is 409, empty skips checking. |
 | `char_limit` | `int \| None` | `None` | Server-enforced char cap on the stringified value (422 on exceed). |
 | `sensitivity` | `Literal['', 'low', 'medium', 'high']` | `''` | Sensitivity tier. 'high' = never embedded, searched or in a recency pack; read by key only, audited. '' = detect from the value: credentials, card numbers, SSNs, PINs high; email, phone, IBAN medium. |
-| `dry_run` | `bool` | `False` | Run the conflict check and return its verdict, peers and `next` WITHOUT writing — no loom.memory row, no embedding row, no audit hash, no usage event, no supersession. |
+| `dry_run` | `bool` | `False` | True runs the write's checks and stores nothing: it answers the conflict verdict, peers and `next`, or the refusal the write gives the value (422 for a blacklist pattern or an earlier deletion). |
+| `wait_for_verdict` | `bool` | `False` | Wait for the conflict verdict, `peers` and `older`; default false: an unpinned new key may answer `pending`. |
 | `proposed` | `bool` | `False` | Store as a proposal, searchable once an admin of the namespace accepts it; default false. |
 | `citations` | `list[Citation]` | *(computed)* | With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. |
-| `derived_from` | `list[str] \| None` | `None` | Items this write was derived from, as memory:<namespace>/<key> or knowledge:<namespace>/<source_uri>; each one the writer reads joins the label. |
+| `derived_from` | `list[str] \| None` | `None` | Items this write was derived from, as memory:&lt;namespace>/&lt;key> or knowledge:&lt;namespace>/&lt;source_uri>; each one the writer reads joins the label. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
-| `label_unchecked_reason` | `str` | Why label_checked is false: the refusal a later release applies. |
-| `input_namespaces` | `list[str]` | Namespaces the stored label names; empty when the write is stored in the namespace itself. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; null from a server that does not check labels. |
+| `input_namespaces` | `list[str]` | Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). |
 | `version` | `int` | nanosecond version assigned by the server |
 | `pinned` | `bool` | True when the stored row is pinned: a write with `pinned=true`, or a restatement of a pinned row. |
 | `memory_id` | `str` | UUID assigned to this insert; usable with memory.get_by_id |
@@ -2830,13 +3171,18 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `merged_into_key` | `str` | On a `merge` the store already held this content under ANOTHER key; nothing was written at `memory_key`, so a get/lock/update of it finds no row. |
 | `degraded` | `list[str]` | What this answer fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`, such as `classify: caller_type_kept (ReadTimeout)`; left out of the response when empty. |
 | `retyped_from` | `str` | Set when the declared memory_type did not fit the value and the row was stored under another type (currently: 'procedural' on a value that is not a procedure body → 'semantic', tagged retyped_from:procedural). |
-| `conflict_verdict` | `str` | What the write-time conflict check decided about THIS write — clear \| merge \| duplicate \| conflict \| refines \| rejected (the last only on a dry run; a real write answers 409). |
+| `conflict_verdict` | `str` | What the write-time conflict check decided about THIS write — clear \| merge \| duplicate \| conflict \| refines \| rejected (the last only on a dry run; a real write answers 409). "pending" for a new memory that answered once stored: the check… |
 | `peers` | `list[MemorySetPeer]` | The rows the verdict was reached against (closest first, at most five): the key is the handle for memory.update, the excerpt what the store holds. |
-| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, the key to read on a merge into another key, memory.set with pinned=true on a merge the store has seen before, who decides a row stored as a proposal, ""… |
+| `older` | `list[OlderNote]` | Earlier notes near this one that it may have made untrue, nearest first, at most `memory_set_older_max`; most still hold, and `next` says what to do. |
+| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, memory.restore of each other key the write replaced, the key to read on a merge into another key, memory.set with pinned=true on a merge the store has seen… |
 | `noop` | `bool` | True when this call wrote nothing: a `merge` (the store already held the fact; its row was reinforced instead) or a dry run. |
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), `not_searchable: ...` for a type memory.search leaves out (episodic, profile)… |
 | `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge or a dry run). |
+| `ontology_notes` | `list[OntologyNote]` | Notes on terms this write used that the namespace's vocabulary does not hold as written. |
+| `private` | `bool` | True when the memory was saved as the person's private note, in `namespace`, their own. |
+| `private_to` | `str` | The team namespace the private note is about; left out when that is the person's own. |
+| `recorded_conversation_note` | `str` | Said when the team's namespace records conversations: the note is private, the conversation it was written in is not. |
 
 ## `memory.set_aside`
 
@@ -2846,7 +3192,7 @@ Set aside a requirement, hypothesis, experiment or decision the team no longer p
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The caller's identity, for which rows it may change: team rows and its own. |
@@ -2856,6 +3202,7 @@ Set aside a requirement, hypothesis, experiment or decision the team no longer p
 | `reason` | `Literal['priority', 'constraint', 'scope', 'premise', 'other'] \| None` | `None` | Why: priority, constraint, scope, premise or other; required unless restore. |
 | `note` | `str` | `''` | A note kept on one line and cut to 300 characters; required with reason other. |
 | `restore` | `bool` | `False` | True takes the row back: its set-aside is removed and its status stays. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2873,7 +3220,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -2903,6 +3250,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `pipeline_steps` | `list[dict[str, Any]]` | *(computed)* | Per-call workflow override. |
 | `valid_at` | `datetime \| None` | `None` | Fallback valid_at for facts the extractor gave no start, or one on a later day than their end; not taken by a fact that ended on or before it. |
 | `defer` | `bool` | `False` | Capture now, extract later. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2918,15 +3266,18 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `foresight` | `int` | Facts written as time-bounded `foresight` rows. |
 | `forgotten` | `int` | Memories retired because the user asked to forget them, and their keys. |
 | `forgotten_keys` | `list[str]` | The keys of the memories those forget requests retired. |
+| `skipped_protected` | `list[str]` | The keys of the memories left as they are because a person pinned or verified them and the namespace's `memory_protection` lets only a person change one: those a fact in `refused` would have changed, and those a forget request named. |
 | `forget_requests` | `int` | Requests to forget read from the user's own sentences and resolved by content (a window's latest 50); with `forgotten` it says how many found a row to retire. |
 | `about_other` | `int` | Rows written as another person's (`about:other`), whether the extractor said so or the sentence's subject did. |
 | `premise_facts` | `int` | The user's facts read from the assistant's premises ("since you enjoy X…"), added to the batch (at most 50 a window). |
 | `learning_candidates` | `int` | Rules the assistant stated about itself that wrote to the learnings queue: a new candidate or this session's support of one (a session restating a rule it already backs counts 0). |
 | `adopted` | `int` | Stored undecided memories this capture's user turns decided: each a new version of that memory (an adoption, memory.history shows both), not a new row. |
+| `dropped_private` | `int` | Extracted facts not written because they repeat one of the caller's private notes, which the team does not get. |
 | `ignored_args` | `list[str]` | Request fields the server did not apply: unknown keys, `agent_learnings=true` while memory_extract_agent_learnings is off or with a `source_class`, and `proposed` and `expire_offered_before` outside the caller's own namespace. |
 | `segmenter` | `str` | Which planner cut them: whole \| size. |
 | `cached_tokens_in` | `int` | Subset of tokens_in the provider served from its prompt cache (billed at a discount). |
-| `ontology_warnings` | `list[str]` | Extracted entity types / relation verbs outside the namespace's ontology (loom.namespace_ontology). |
+| `ontology_notes` | `list[OntologyNote]` | Notes on terms the stored facts used that the namespace's vocabulary does not hold as written, each once. |
+| `ontology_warnings` | `list[str]` | The text of each of `ontology_notes` but an alias's: a verb or entity type the namespace's vocabulary does not accept as written. |
 | `evidence_ids` | `list[str]` | Evidence-first provenance: set when raw source evidence was persisted before extraction and linked to the written memories. |
 | `belief_source_links` | `int` | Links written from the new memories to the stored source evidence rows. |
 | `pipeline_errors` | `list[str]` | Fail-open pipeline steps that logged-and-skipped (operator hook unreachable, fetch_existing failed, unknown step id, ...). |
@@ -2936,7 +3287,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `deferred` | `bool` | defer=true: nothing extracted yet; `written` is empty and `queue_id` is the handle memory.extraction_status_mine (and memory.extraction_status) report on. |
 | `queue_id` | `str` | The queued batch's id for `memory.extraction_status_mine` and `memory.extraction_status`; '' when inline. |
 | `deferred_by` | `str` | "" (inline) \| "flag" (the caller passed defer=true) \| "allowlist" (the deployment's extraction_defer_agents chose for the caller) |
-| `stage_ms` | `dict[str, float]` | Wall time per stage of the ingest: handler stages (evidence_write, pipeline, projections, ontology, total), pipeline steps (`step.<id>`) and bulk-write phases (`bulk.<phase>`). |
+| `stage_ms` | `dict[str, float]` | Wall time per stage of the ingest: handler stages (evidence_write, pipeline, projections, total), pipeline steps (`step.<id>`) and bulk-write phases (`bulk.<phase>`). |
 | `observation_date_source` | `str` | Where the observation date the facts were anchored to came from: "caller" \| "request_time" \| "" (none — undated rows). |
 | `under_operator_policy` | `bool` | True when the extraction ran under an operator's extraction policy; false on a deferred request. |
 | `extract_prompt_keys` | `list[str]` | The sha256 keys of the rendered extractor prompts (one per segment; the exact-prompt cache's own key, no text) and the cache's hit / miss counts over this extraction's calls (0 / 0 = cache off). |
@@ -2951,7 +3302,7 @@ Compose a token-budgeted recall bundle for agent wake-up.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -2961,16 +3312,17 @@ Compose a token-budgeted recall bundle for agent wake-up.
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `token_budget` | `int` | `4000` | Estimated tokens (chars / 4) all sections share; an entry that would overflow it ends its section. |
 | `pinned_limit` | `int` | `10` | At most this many pinned memories, newest version first (0 skips the section). |
-| `recent_limit` | `int` | `20` | At most this many recalled, unpinned memories, most recalled first (0 skips the section). |
-| `include_knowledge` | `bool` | `False` | True adds a knowledge section searched on `seed_query` (or the recent-recall excerpt). |
+| `recent_limit` | `int` | `20` | At most this many unpinned memories, most used, then newest (0 skips the section). |
+| `include_knowledge` | `bool` | `False` | True adds a knowledge section searched on `seed_query` (or the first of those memories). |
 | `knowledge_top_k` | `int` | `3` | Knowledge hits to request when `include_knowledge` is set; 0 skips the section. |
 | `seed_query` | `str` | `''` | Drives the procedure.match query and the knowledge-search query. |
 | `procedure_limit` | `int` | `3` | Procedures to match on `seed_query`; 0, or no `seed_query`, skips the section. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `entries` | `list[_StackEntry]` | Profile, pinned, recent_recall, procedure, knowledge entries, in that section order. |
+| `entries` | `list[_StackEntry]` | Profile, pinned, recent_recall (the most used, then the newest), procedure and knowledge entries, in that section order. |
 | `tokens_used` | `int` | Estimated tokens the returned entries use (chars / 4 each). |
 | `tokens_budget` | `int` | The `token_budget` the bundle was trimmed to, echoed. |
 | `truncated` | `bool` | true when at least one section was trimmed to fit |
@@ -2986,6 +3338,9 @@ The current status of some memories, by id: which automatic retirements still st
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `memory_ids` | `list[str]` | required | Ids this namespace does not hold are left out, including one replaced by a racing first write of the same key. |
@@ -2993,6 +3348,33 @@ The current status of some memories, by id: which automatic retirements still st
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[MemoryStatus]` | One entry per id the namespace holds inside the read scope. |
+
+## `memory.suggest_change`
+
+Ask a person to change a memory that is pinned or protected, after a write to it was refused.
+
+`POST /v1/memory.suggest_change` · MCP `loom_memory_suggest_change` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `memory_id` | `str` | `''` | The memory's id, as the refusal names it; "" (the default) to name it by key. |
+| `memory_key` | `str` | `''` | The memory's key; "" (the default) to name it by id. |
+| `action` | `Literal['text', 'delete', 'retire', 'move', 'unpin', 'unverify', 'lower', 'reject', 'expire']` | `'text'` | What to change: `text` replaces the text with `value`; the others are `delete`, `retire`, `move`, `unpin`, `unverify` (remove a person's verification), `lower` (its confidence), `reject` and `expire` (sooner than it does). |
+| `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool \| None` | `None` | The new text, whole, with action `text` alone. |
+| `reason` | `str` | `''` | Why, for the person who decides; "" (the default) for none. |
+| `if_version` | `int \| str \| None` | `None` | The version you read, from the refusal or a read, as an integer or decimal text; None (the default) for the current one. |
+| `agent` | `str` | `''` | The agent that asks. |
+| `session_id` | `str` | `'-'` | The session that asks: one that asks again adds no ask. |
+| `run_id` | `str` | `''` | The run that asks, where no session is named. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `recorded` | `bool` | True when the request waits for a person. |
+| `asked` | `int` | How many sessions asked for this change, this one included; 0 when not recorded. |
+| `agents` | `int` | How many agents did. |
+| `rejected_on` | `date \| None` | The day (UTC) a person rejected this change; None when nobody did. |
 
 ## `memory.suggestion_decide`
 
@@ -3022,8 +3404,11 @@ Pending link and kind suggestions in the caller's read scope, newest first.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `mine` | `bool` | `False` | Only suggestions from captures of the caller's own sessions (the person behind the credential is among the suggestion's owners); default false lists every suggestion. |
@@ -3034,6 +3419,7 @@ Pending link and kind suggestions in the caller's read scope, newest first.
 | `fresh` | `bool` | `False` | Read with sequential consistency, so a list or count asked right after a decision holds it on whichever replica answers (the dashboard sends it after a decision it made); default false. |
 | `limit` | `int` | `20` | At most this many suggestions returned; default 20. |
 | `cursor` | `str` | `''` | The `next_cursor` of the answer before, sent with the same filters, to read the page after it; "" (the default) reads the first page. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -3054,19 +3440,19 @@ Run one expiry-sweep pass now — the same pass the `memory_expiry_sweep` worker
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace swept; required, so the gate checks the caller's admin role there (the worker sweeps every namespace). |
-| `limit` | `int` | `500` | At most this many expired rows handled in the pass. |
+| `limit` | `int` | `500` | Maximum rows due for expiry or a scheduled confidence change in this pass. |
 | `dry_run` | `bool` | `False` | True counts and samples what the pass would do, writing nothing. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `scanned` | `int` | Expired live rows the pass read. |
+| `scanned` | `int` | Candidates read for expiry or a scheduled confidence change. |
 | `tombstoned` | `int` | Rows tombstoned (or that would be, under `dry_run`). |
-| `demoted` | `int` | Rows demoted: expiry cleared, confidence scaled down (or would be, under `dry_run`). |
+| `demoted` | `int` | Rows processed for demotion, including observation timers. |
 | `anonymized` | `int` | Rows anonymized: value replaced by a marker, embeddings tombstoned, the shell row kept (or would be, under `dry_run`). |
-| `locked_skipped` | `int` | Rows left as they are because a lock refuses their post-action; reads still hide them. |
+| `locked_skipped` | `int` | Rows skipped when the pass encounters a lock. |
 | `moved_skipped` | `int` | Candidates skipped after renewal, deletion or source-head contention, including unchanged candidates left in a batch refused again. |
 | `dry_run` | `bool` | Echo of the request's `dry_run`. |
-| `sample` | `list[dict[str, Any]]` | Up to 20 handled rows: memory_key, namespace, agent, action, expired_at. |
+| `sample` | `list[dict[str, Any]]` | Up to 20 handled rows. |
 | `failures` | `list[str]` | Errors of the pass (`scan:`, `insert:`, `mirror:`); empty on a clean run. |
 
 ## `memory.timeline`
@@ -3077,8 +3463,11 @@ Return memories about an entity (or matching a tag filter) in strict temporal or
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -3092,17 +3481,18 @@ Return memories about an entity (or matching a tag filter) in strict temporal or
 | `until` | `datetime \| None` | `None` | Inclusive upper bound on the same time; `None` = unbounded. |
 | `top_k` | `int` | `50` | At most this many events; `total_matching` counts them all. |
 | `order` | `Literal['desc', 'asc']` | `'desc'` | `desc` returns newest first, `asc` oldest first. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `events` | `list[_MemoryTimelineEntry]` | Matching private memories in time order, each with a content excerpt. |
+| `events` | `list[_MemoryTimelineEntry]` | The namespace's own rows that match, in time order, each with a content excerpt. |
 | `total_matching` | `int` | Total matches before top_k truncation, so callers can detect "there's more". |
 | `identity` | `list[IdentityEntry] \| None` | The `entity` asked, when the namespace's identity widened it to more stored names or a person hides it (then no event matches it); omitted otherwise. |
 
 ## `memory.touch`
 
-Change only a memory's expiry: set a new TTL (`ttl_seconds`) or clear it (`clear_expiry`), for one key or up to 1,000 (`memory_keys`), without rewriting its value, entities, conflict state or…
+Change only a memory's expiry: set a new TTL (`ttl_seconds`) or clear it (`clear_expiry`), for one key or up to 1,000 (`memory_keys`).
 
 `POST /v1/memory.touch` · not served over MCP · role `writer` · write · experimental
 
@@ -3116,18 +3506,21 @@ Change only a memory's expiry: set a new TTL (`ttl_seconds`) or clear it (`clear
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | `''` | One key to touch; send it or `memory_keys`, not both. |
 | `memory_keys` | `list[str]` | *(computed)* | Many keys of the same identity in one call — one read, one loom.memory insert, one batched embedding re-emit. |
-| `ttl_seconds` | `int \| None` | `None` | New expiry this many seconds from now; send it or `clear_expiry: true`, not both. |
-| `clear_expiry` | `bool` | `False` | "never expire" — expires_at becomes NULL. |
+| `ttl_seconds` | `int \| None` | `None` | Send one of ttl_seconds, clear_expiry or clear_expiry_at_version. |
+| `clear_expiry` | `bool` | `False` | "never expire" — expires_at becomes NULL, and the row's `on_expire` and `expire_reason` go with it. |
+| `clear_expiry_at_version` | `int \| str \| None` | `None` | Clear only the named version of one memory_key. |
 | `on_expire` | `Literal['', 'tombstone', 'demote', 'anonymize']` | `''` | Optionally re-declare the post-action alongside the new expiry. |
-| `expire_reason` | `str` | `''` | Why the new expiry is set (at most 512 chars, not starting with `blacklist.sweep:`); '' keeps the row's reason. |
+| `expire_reason` | `str` | `''` | Why the new expiry is set (at most 512 chars, not starting with `blacklist.sweep:`); '' keeps the row's reason, unless `clear_expiry` drops it. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `version` | `int \| None` | Nanosecond version. |
+| `version_text` | `str \| None` | The same version as decimal text for a client whose numbers can round it. |
 | `touched` | `bool` | single key: False when it doesn't exist; many: any touched |
-| `version` | `int \| None` | Single key: the new version (None when not touched). |
 | `expires_at` | `datetime \| None` | The new expiry of the touched rows; None when cleared or none touched. |
 | `results` | `list[MemoryTouchResult]` | With `memory_keys`, one row per asked key. |
 | `touched_count` | `int` | With `memory_keys`, how many keys were touched; 0 for one key. |
+| `skipped_protected` | `list[str]` | With `memory_keys`, the keys left as they are: the new expiry would end a memory a person pinned or verified sooner, which the namespace's `memory_protection` lets only a person's own call do. |
 
 ## `memory.unlock`
 
@@ -3197,12 +3590,13 @@ Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes dur
 | `tags` | `list[str] \| None` | `None` | Replace the row's tags (lowercased); None keeps them, [] clears them. |
 | `concepts` | `list[str] \| None` | `None` | Replace the row's code concepts (symbol, library and error names); None keeps them. |
 | `confidence` | `float \| None` | `None` | New confidence for the written version (None = keep the row's). |
-| `reason` | `str` | `''` | Why the fact changed — lands in the audit row (audit=True), not on the memory. |
+| `reason` | `str` | `''` | Why the fact changed. |
 | `if_match_sha256` | `str` | `''` | Content hash the live row must still carry, else 409 PRECONDITION_FAILED; '' skips the check. |
 | `char_limit` | `int \| None` | `None` | Char cap on the new value (422 on exceed); None = no cap on the new version, so pass the row's cap back to keep it. |
 | `revive` | `bool` | `False` | Allow updating an expired row (else 409 EXPIRED); the update clears its expiry. |
 | `entities` | `list[str] \| None` | `None` | Entities the new value names: [] names none, and unset keeps the row's entities the new value still names. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The facts the new value states, as MemorySetInput.relations; [] states none. |
+| `entity_types` | `dict[str, str] \| None` | `None` | The types of the entities the new value names, as MemorySetInput.entity_types; None keeps the types of the entities the new value still names, `{}` clears them. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -3217,6 +3611,7 @@ Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes dur
 | `conflict_peers` | `int` | How many existing rows the conflict check matched the new value to. |
 | `duplicate_of` | `str` | memory_id of the row the new value restates, when the check found one. |
 | `idempotent_replay` | `str` | See MemoryUpdateByIdOutput. |
+| `ontology_notes` | `list[OntologyNote]` | Notes on terms this write used that the namespace's vocabulary does not hold as written. |
 
 ## `memory.update_by_id`
 
@@ -3236,16 +3631,19 @@ Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes durin
 | `revive` | `bool` | `False` | An expired row answers 409 EXPIRED unless the caller says revive=True, which also clears the expiry. |
 | `entities` | `list[str] \| None` | `None` | Entities the new value names: [] names none, and unset keeps the row's entities the new value still names. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The facts the new value states, as MemorySetInput.relations; [] states none. |
+| `entity_types` | `dict[str, str] \| None` | `None` | The types of the entities the new value names, as MemorySetInput.entity_types; None keeps the types of the entities the new value still names, `{}` clears them. |
+| `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred'] \| None` | `None` | How the writer knows the new value, as MemorySetInput.evidence_class; None keeps the row's. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `updated` | `bool` | False when memory_id has no live row in a namespace the caller can write, or when the caller can write more than one namespace holding a live row of it (a restored namespace keeps the ids; use memory.update by key there). |
+| `updated` | `bool` | False when memory_id has no live row in a namespace the caller can write that is not soft-deleted, or the caller can write more than one holding a live row of it (a restored namespace keeps the ids; use memory.update by key there). |
 | `new_version` | `int` | Nanosecond version of the written row; 0 when nothing was written. |
 | `content_sha256` | `str` | SHA-256 of the just-written value |
 | `conflict_verdict` | `str` | The semantic conflict verdict on the new value, as memory.set computes it — "" when the check did not run (flag off or a non-searchable type), else clear \| duplicate \| merge \| conflict \| refines. |
 | `conflict_peers` | `int` | How many existing rows the conflict check matched the new value to. |
 | `duplicate_of` | `str` | Set when the new value restates or near-duplicates another row: that row's memory_id (mirrors MemorySetOutput.duplicate_of). |
 | `idempotent_replay` | `str` | "committed" when a call resent with its idempotency key answers the revision an earlier send wrote, whose answer was lost: nothing is written again, and the conflict fields are not recomputed. "" otherwise. |
+| `ontology_notes` | `list[OntologyNote]` | Notes on terms this write used that the namespace's vocabulary does not hold as written. |
 
 ## `memory.user_corrections.accept`
 
@@ -3315,8 +3713,11 @@ List the user corrections session captures recorded in a namespace, with the nam
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `scope` | `Literal['mine', 'all']` | `'mine'` | "mine" lists the caller's own corrections; "all" lists every author's for an admin of the namespace and answers totals only to anyone else; default "mine". |
@@ -3324,6 +3725,7 @@ List the user corrections session captures recorded in a namespace, with the nam
 | `include_dismissed` | `bool` | `False` | True also lists dismissed corrections; default false. |
 | `limit` | `int` | `50` | The most events returned, newest first (1-200); default 50. |
 | `offers_only` | `bool` | `False` | True answers the caller's open offers in place of events; default false. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -3372,7 +3774,7 @@ Attest or revoke, refusing content other than `if_match_sha256` with 409 `PRECON
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `found` | `bool` | False when the row does not exist, has expired or the caller cannot write its namespace; by memory_id, also when the caller can write more than one live namespace holding it (a restored namespace keeps the ids; pass namespace + memory_key). |
+| `found` | `bool` | False when the row does not exist, has expired or the caller cannot write its namespace; by memory_id, also when that namespace is soft-deleted or the caller can write several holding it (a restore keeps ids; pass namespace + memory_key). |
 | `changed` | `bool` | False only when revoking a row with no attestation: every attestation writes a version, a repeat by the same actor too. |
 | `memory_id` | `str` | Stable id of the attested row; '' when not found. |
 | `memory_key` | `str` | The row's key; '' when not found. |
@@ -3382,5 +3784,7 @@ Attest or revoke, refusing content other than `if_match_sha256` with 409 `PRECON
 | `verification` | `str` | State against the live content hash: human \| process \| stale \| none. |
 | `version` | `int` | Version of the row after the call (the new row's when `changed`). |
 | `content_sha256` | `str` | Canonical hash the attestation is bound to (== the row's live hash). |
+| `marks_cleared` | `bool` | The memory's code showed as changed, unresolved or missing before this call, or code it relies on as changed, and no read shows that now until the code changes again. |
+| `attestation_kept` | `bool` | This was not a person's own call and a person's attestation binds this content: the attestation stays as it was, its time included, and the marks are cleared. |
 
 <!-- prettier-ignore-end -->

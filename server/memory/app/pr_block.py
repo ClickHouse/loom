@@ -23,13 +23,14 @@ from typing import Final, NamedTuple, cast
 
 from server.code.app import history, pr_decisions_state, run_links
 from server.code.app.repo_scope import ReadableRepository, readable_repository
-from server.code.domain.index.remote import remote_parts
+from server.code.domain.index.remote import remote_parts, repo_id_of
 from server.code.domain.index.repos import registry_unread
 from server.core import label_scope
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.datetimes import to_naive_utc
 from server.core.errors import NotFoundError
 from server.core.logging_config import log_value
+from server.core.per_item_scope import Rows
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app.readable import readable_subset
@@ -125,7 +126,9 @@ async def _repository(org: str, inp: DecisionPrBlockInput, degraded: list[str]) 
         raise NotFoundError("No repository you can read has this name.")
     if registry_unread():
         degraded.append("registry_unread")
-    readable = await readable_repository(org, repo=f"repo:{ref.repo_id}", namespace="")
+    # An id is looked up as one: the owner and name of its remote can be another's here.
+    named = f"repo:{ref.repo_id}" if repo_id_of(ref_text) else ref_text
+    readable = await readable_repository(org, repo=named, namespace="")
     if readable is None or not readable.namespace:
         return _Repository(ref_text, ref, readable, False)
     try:
@@ -140,7 +143,7 @@ async def _repository(org: str, inp: DecisionPrBlockInput, degraded: list[str]) 
 async def handle_decision_pr_block(inp: DecisionPrBlockInput) -> DecisionPrBlockOutput:
     # The block is published to whoever reads the pull request, whom no item's check ran
     # for: it reads no row whose label carries items.
-    with label_scope.per_item_ceiling("none"):
+    with label_scope.per_item_ceiling(Rows.NONE):
         return await _pr_block(inp)
 
 

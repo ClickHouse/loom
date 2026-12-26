@@ -19,6 +19,7 @@ import { errorLine } from "../../lib/errorWords";
 import { formatValue, SENSITIVE_READ_BY_KEY, truncate } from "../../lib/format";
 import { useIdentity } from "../../lib/state";
 import { deleteAdds, restingNow } from "../../lib/upstream";
+import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { useRestingOn } from "../../lib/useRestingOn";
 import { useAbortableEffect } from "../../lib/hooks";
 import { useMemoryById } from "../../lib/useMemoryById";
@@ -27,6 +28,8 @@ import { toast, toastError } from "../../components/Toast";
 import { ListState } from "../../components/ui/ListState";
 import { RowMenu } from "../../components/ui/RowMenu";
 import { Loading, Panel, SectionHeading } from "../../components/ui";
+import { DuplicateReview } from "./DuplicateReview";
+import { queueReadSignal } from "./queueReadSignal";
 import { NearDuplicateMerges } from "./NearDuplicateMerges";
 
 /**
@@ -35,7 +38,13 @@ import { NearDuplicateMerges } from "./NearDuplicateMerges";
  * of duplicates so search skips them, bring back duplicates whose canonical is gone), and
  * one agent's near-duplicates, previewed and merged by ticked cluster.
  */
-export function DuplicatesPanel({ onDecided }: { onDecided?: () => void }) {
+export function DuplicatesPanel({
+  onDecided,
+  wholeNamespace = true,
+}: {
+  onDecided?: () => void;
+  wholeNamespace?: boolean;
+}) {
   const identity = useIdentity();
   const scope = { org: identity.org, namespace: identity.namespace };
   const [reload, setReload] = useState(0);
@@ -46,9 +55,17 @@ export function DuplicatesPanel({ onDecided }: { onDecided?: () => void }) {
   };
   return (
     <div className="space-y-6">
-      <Repairs scope={scope} onDone={refresh} />
-      <MemoryDuplicates scope={scope} reload={reload} onDone={refresh} />
-      <NearDuplicateMerges scope={scope} onDone={refresh} />
+      <p className="m-0 text-sm text-text-muted">
+        Duplicates repeat the same information. A group can contain several copies. Conflicts are memories that may
+        disagree.
+      </p>
+      {wholeNamespace && (
+        <>
+          <MemoryDuplicates scope={scope} reload={reload} onDone={refresh} />
+          <Repairs scope={scope} onDone={refresh} />
+          <NearDuplicateMerges scope={scope} onDone={refresh} />
+        </>
+      )}
       <DocumentDuplicates scope={scope} reload={reload} onDone={refresh} />
     </div>
   );
@@ -65,7 +82,7 @@ function useDuplicateList<T>(scope: Scope, reload: number, read: (signal: AbortS
     (signal, live) => {
       setError(null);
       setBusy(true);
-      read(signal)
+      read(queueReadSignal(signal))
         .then((r) => live() && setRows(r))
         .catch((e) => live() && setError(e))
         .finally(() => live() && setBusy(false));
@@ -86,10 +103,18 @@ function CapNote({ shown, things }: { shown: number; things: string }) {
 }
 
 function MemoryDuplicates({ scope, reload, onDone }: { scope: Scope; reload: number; onDone: () => void }) {
+  const [visible, setVisible] = useState(5);
   const list = useDuplicateList(scope, reload, (signal) =>
     listMemoryDuplicates(scope, { signal }).then((r) => r.clusters ?? []),
   );
   const section = useRef<HTMLElement>(null);
+  const copies = () => Array.from(section.current?.querySelectorAll<HTMLElement>("[data-copy-id]") ?? []);
+  const markShown = useLastPageFocus({
+    loading: list.busy,
+    more: visible < (list.rows?.length ?? 0),
+    rows: () => copies().map((el) => [el.dataset.copyId ?? "", el]),
+    fallback: () => section.current,
+  });
   const settled = () => {
     // The row that was decided unmounts; focus goes to the section.
     section.current?.focus();
@@ -106,11 +131,33 @@ function MemoryDuplicates({ scope, reload, onDone }: { scope: Scope; reload: num
         <p className="text-sm text-text-muted">No pair waits for a decision.</p>
       ) : (
         <>
+          <p className="mb-2 text-sm text-text-muted">
+            Loom calls the memory it keeps in search the canonical memory. Open a copy to compare the two.
+          </p>
+          <DuplicateReview scope={scope} groups={list.rows} held={list.busy} onDone={settled} />
           <ul className="space-y-3">
-            {list.rows.map((c) => (
-              <MemoryCluster key={c.canonical_id} scope={scope} cluster={c} held={list.busy} onDone={settled} />
+            {list.rows.slice(0, visible).map((c) => (
+              <MemoryCluster
+                key={c.canonical_id || c.duplicates[0]?.memory_id}
+                scope={scope}
+                cluster={c}
+                held={list.busy}
+                onDone={settled}
+              />
             ))}
           </ul>
+          {visible < list.rows.length && (
+            <Button
+              htmlType="button"
+              type="secondary"
+              onClick={() => {
+                markShown(copies().map((el) => el.dataset.copyId ?? ""));
+                setVisible((n) => n + 5);
+              }}
+            >
+              Show more groups ({visible} of {list.rows.length})
+            </Button>
+          )}
           <CapNote shown={list.rows.length} things="clusters" />
         </>
       )}
@@ -140,14 +187,17 @@ function MemoryCluster({
   // The canonical was deleted: its duplicates point at nothing and no pair can be settled.
   if (!cluster.canonical_key) {
     return (
-      <li>
+      <li tabIndex={-1} data-copy-id={cluster.duplicates[0]?.memory_id}>
         <Panel>
           <p className="text-sm">
-            {cluster.dup_count} duplicate{cluster.dup_count === 1 ? "" : "s"} of a deleted memory
+            {cluster.dup_count} duplicate{cluster.dup_count === 1 ? "" : "s"} of{" "}
+            {cluster.canonical_id ? "a deleted memory" : "an unavailable memory"}
             {cluster.dup_count > cluster.duplicates.length && `, ${cluster.duplicates.length} listed`}:{" "}
             <span className="font-mono text-xs">{cluster.duplicates.map((d) => d.memory_key).join(", ")}</span>
           </p>
-          <p className="mt-1 text-xs text-text-muted">Repair orphaned duplicates brings them back.</p>
+          {cluster.canonical_id && (
+            <p className="mt-1 text-xs text-text-muted">Repair orphaned duplicates brings them back.</p>
+          )}
         </Panel>
       </li>
     );
@@ -189,7 +239,8 @@ function MemoryCluster({
     <li>
       <Panel>
         <p className="text-xs text-text-muted">
-          Canonical <span className="font-mono text-text">{cluster.canonical_key}</span> · {cluster.canonical_agent}
+          {cluster.dup_count + 1} memories · Canonical{" "}
+          <span className="font-mono text-text">{cluster.canonical_key}</span> · {cluster.canonical_agent}
           {cluster.dup_count > cluster.duplicates.length &&
             ` · ${cluster.duplicates.length} of its ${cluster.dup_count} duplicates shown`}
         </p>
@@ -228,6 +279,7 @@ function DuplicateRow({
       <div className="flex items-center gap-2">
         <button
           ref={key}
+          data-copy-id={d.memory_id}
           type="button"
           aria-expanded={comparing}
           aria-controls={comparing ? texts : undefined}

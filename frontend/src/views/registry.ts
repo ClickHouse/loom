@@ -1,13 +1,15 @@
-// The view chunks by name. React.lazy in App.tsx loads a view through its loader here the
-// first time the view renders, which is after whoami and list_mine; boot calls the same
-// loader for the view the URL names before any network answer arrives, so a deep link does
-// not pay that chain and then the chunk. One import() per view: each carries the list of
-// chunks its view loads, which the entry chunk would hold a second time for a second import().
+// The view chunks by name. React.lazy in App.tsx loads a view through its loader here
+// the first time the view renders, once boot has an identity (after whoami, list_mine or
+// both); boot calls the same loader for the view the address names as soon as it has the
+// address, so a deep link does not wait for those reads and then the chunk. One import()
+// per view: each carries the list of chunks its view loads, which the entry chunk would
+// hold a second time for a second import().
 import type { ComponentType } from "react";
 import type { View } from "../lib/state";
 
 export const VIEW_LOADERS = {
   memories: () => import("./Recent").then((m) => m.Recent),
+  "clean-up": () => import("./CleanUp").then((m) => m.CleanUp),
   recall: () => import("./RecallLab").then((m) => m.RecallLab),
   "copy-rules": () => import("./CopyRules").then((m) => m.CopyRules),
   profile: () => import("./Profile").then((m) => m.Profile),
@@ -35,6 +37,7 @@ export const VIEW_LOADERS = {
   "admin:orgs": () => import("./admin/Orgs").then((m) => m.Orgs),
   "admin:settings": () => import("./admin/DeploymentSettings").then((m) => m.DeploymentSettings),
   "admin:transfers": () => import("./admin/Transfers").then((m) => m.Transfers),
+  "admin:deployment": () => import("./admin/Deployment").then((m) => m.Deployment),
 } satisfies Record<View, () => Promise<ComponentType>>;
 
 /** Start loading a view's chunk; failures are the lazy boundary's to report. */

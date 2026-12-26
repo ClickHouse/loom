@@ -4,11 +4,12 @@
  * New collection. Loaded with the dialog.
  *
  * It owns the pick and its two reads: who can see the pick, which is the Library header's
- * read (`useAudience`, over its grants and each parent's), and whether the pick takes
- * sources. The dialog gets one `destination` and sends every call to it. Nothing here
- * authorizes: the server authorizes each call on the place it names.
+ * read (`useAudience`, over its grants and each parent's), and the pick's source list, for
+ * whether it takes sources and whether it offers member access to a tracker's private teams.
+ * The dialog gets one `destination` and sends every call to it. Nothing here authorizes: the
+ * server authorizes each call on the place it names.
  */
-import { type CSSProperties, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Select } from "@clickhouse/click-ui/Select";
@@ -62,8 +63,10 @@ export function audienceStamp(grants: ReadAt[], above: string | null): string {
   ]);
 }
 
-/** Whether the place picked takes a new source: read once per pick, from its source list. */
-type Takes = { namespace: string; answer: "yes" | "no" | { error: unknown } };
+/** Whether the place picked takes a new source, and whether a tracker source of teams added
+ *  there may keep its private teams for their members (`linear_private_team_members`): read
+ *  once per pick, from its source list. */
+type Takes = { namespace: string; answer: "yes" | "no" | { error: unknown }; teamMembers: boolean };
 
 /** Whether this deployment adds document sources, as the source list of a person's own
  *  place answers it. */
@@ -124,8 +127,10 @@ export function AddSourceToDestination({
 }: {
   org: string;
   /** The place the dialog opened from: offered first, whatever the list's state. Null from a
-   *  person's own place (`own`), which takes no source: nothing is picked yet. */
-  opened: { namespace: string; label: string; noun: PlaceNoun } | null;
+   *  person's own place (`own`), which takes no source: nothing is picked yet. `teamMembers`:
+   *  its source list, which the view that opened the dialog read, answers
+   *  `linear_private_team_members`. */
+  opened: { namespace: string; label: string; noun: PlaceNoun; teamMembers?: boolean } | null;
   /** The person's own place, when the dialog opened from it. */
   own?: string;
   /** The caller administers the place it opened from. */
@@ -148,6 +153,12 @@ export function AddSourceToDestination({
   const selectId = useId();
   const describedBy = useId();
   const focusSelect = () => document.getElementById(selectId)?.focus();
+  // Every button in the select's description is a Retry. Kept as one function, so the
+  // dialog's focus effect does not run again on each render.
+  const focusField = useCallback(() => {
+    const retry = document.getElementById(describedBy)?.querySelector("button");
+    (retry ?? document.getElementById(selectId))?.focus();
+  }, [describedBy, selectId]);
 
   // A person's own place offers Add with no source read behind it, so its source list is
   // read here, once, before a collection can be made for a source this deployment refuses.
@@ -308,12 +319,17 @@ export function AddSourceToDestination({
       for (let attempt = 1; ; attempt++) {
         try {
           const r = await listKnowledgeSources({ org, namespace: elsewhere }, { signal });
-          if (live()) setTakes({ namespace: elsewhere, answer: r.accepts_sources !== false ? "yes" : "no" });
+          if (live())
+            setTakes({
+              namespace: elsewhere,
+              answer: r.accepts_sources !== false ? "yes" : "no",
+              teamMembers: r.linear_private_team_members === true,
+            });
           return;
         } catch (error) {
           if (!live()) return;
           if (!fresh || attempt >= REFRESH_TRIES || !notYet(error)) {
-            setTakes({ namespace: elsewhere, answer: { error } });
+            setTakes({ namespace: elsewhere, answer: { error }, teamMembers: false });
             return;
           }
         }
@@ -324,6 +340,11 @@ export function AddSourceToDestination({
   );
   // The opening place offered Add, so it takes sources.
   const taking = elsewhere === null ? "yes" : takes?.namespace === elsewhere ? takes.answer : "reading";
+  // Members of each private team, offered where the pick's source list offers it: the opening
+  // place's as its view read it, another pick's once that place's list has answered. None
+  // before that, when the read failed, or with nothing picked.
+  const teamMembers =
+    elsewhere !== null ? takes?.namespace === elsewhere && takes.teamMembers : pick !== null && !!opened?.teamMembers;
 
   // Who can see the pick, in the review's words, and what a check of it answers for. A
   // collection the list does not hold, or whose grants are unread, has neither.
@@ -407,7 +428,7 @@ export function AddSourceToDestination({
   };
   const parents = useMemo(() => (rows ?? []).filter(canHold), [rows]);
 
-  const field = (
+  const field = (readers?: string) => (
     <div className="space-y-1.5">
       <div className="flex items-end gap-2">
         <div className="min-w-0 flex-1">
@@ -435,15 +456,17 @@ export function AddSourceToDestination({
           New collection
         </Button>
       </div>
-      {/* The select's description: who can see the pick, and whether it takes a source. */}
+      {/* The select's description: who can see the pick, who reads the copies when the form
+          decides it, and whether the pick takes a source. */}
       <div
         id={describedBy}
         role="status"
         aria-busy={audience.reading || earlyReading || taking === "reading" || undefined}
         className="space-y-1 text-sm text-text-muted"
       >
-        {pick !== null && !isCollection && <p>{who}</p>}
+        {pick !== null && !isCollection && !readers && <p>{who}</p>}
         {collection && !early && <div className="flex">{audience.line}</div>}
+        {pick !== null && readers && <p>{readers}</p>}
         {earlyReading && <p>Reading who can see it…</p>}
         {early && !earlyReading && (
           <p className="flex flex-wrap items-center gap-1.5">
@@ -521,6 +544,7 @@ export function AddSourceToDestination({
     admin: pick !== null && pick === openedNamespace ? admin : collection?.role === "admin",
     hint,
     confirm,
+    focus: focusField,
     adding,
     closed,
   };
@@ -533,6 +557,7 @@ export function AddSourceToDestination({
         label={opened?.label ?? ""}
         noun={openedNoun ?? "collection"}
         destination={destination}
+        linearPrivateTeamMembers={teamMembers}
         onOpenChange={onOpenChange}
         onAdded={(name, to, shared, complete) => {
           if (!to) return;

@@ -17,7 +17,8 @@ from typing import Any
 LOOM_OUTPUT_RE = re.compile(
     r"loom-code-shunt:|Answered from the Loom code index at |"
     r"Loom test gate|Loom validate gate:|Loom task inbox:|"
-    r"# Loom memory primer|# Loom code index|Loom mentor [—(]|Loom recall for this prompt|"
+    r"# Loom memory primer|# Loom code index|Loom mentor [—(]|"
+    r"Loom recall for this (?:prompt|error)|"
     r"Loom index pointers for this prompt|tracker record \(qa-|"
     # The two lines a bug report carries with or without pointers
     r"Test cost in this repository \(measured in earlier sessions\)|"
@@ -86,9 +87,9 @@ LOOM_OUTPUT_RE = re.compile(
     r"Loom: Codex memories (?:keep|were written)|"
     # The session-start line on ended session and branch memories, one or several
     r"session or branch notes? ended since|"
-    # The user-correction offer lines, their trailer and the two person notices
+    # The user-correction offer lines, their trailer and the three person notices
     r"Ask the user whether to pin|Offers: loom_op memory\.user_corrections|"
-    r"Loom counts user corrections|Loom: you corrected the agent on"
+    r"Loom counts user corrections|Loom: you corrected the agent on|Loom: a correction given in "
 )
 
 

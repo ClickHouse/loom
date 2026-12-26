@@ -2,12 +2,13 @@
 (docs/architecture/decision-lineage.md, "Purge").
 
 Each read is `FINAL` under the `(org, namespace)` prefix, except the purge worker's and
-the hold release's org-wide walks, carries a `LIMIT` and binds every value. A list of
-address hashes or of record keys is bound a slice at a time, each within one form field
-(`ch_params`): a hash renders 68 bytes, so a thousand of them never go whole. A record is
-rewritten by a new version of its key carrying every stored column; finished records go
-by key, every version, once 120 days old (no TTL: a TTL merge could leave an older
-version of a key the `FINAL` winner)."""
+the hold release's org-wide walks and the probe any version answers (`changed_since`),
+carries a `LIMIT` and binds every value. A list of address hashes or of record keys is
+bound a slice at a time, each within one form field (`ch_params`): a hash renders 68
+bytes, so a thousand of them never go whole. A record is rewritten by a new version of
+its key carrying every stored column; finished records go by key, every version, once
+120 days old (no TTL: a TTL merge could leave an older version of a key the `FINAL`
+winner)."""
 
 from __future__ import annotations
 
@@ -19,9 +20,9 @@ from datetime import datetime, timedelta
 from typing import Any, Final
 
 from server.core import ch_params
-from server.core.ch import own_write_reads
+from server.core.ch import decision_reads, own_write_reads
 from server.core.ch_writes import committed_insert_settings
-from server.core.datetimes import utc_now
+from server.core.datetimes import as_aware_utc, utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.legal_holds import covered_sql
 from server.knowledge.domain.removals import MECHANISM_OF_CAUSE, STATES, Removal, record_doc_id
@@ -65,6 +66,7 @@ _STORED: Final = (
     "listing_count",
     "listing_digest",
     "profile_digest",
+    "removed_version",
 )
 WHERE_MAX: Final = 10_000  # not a setting: the longest page removals_where answers
 REMOVED_PER_ADDRESS: Final = 16  # not a setting: removed records of each kind one address answers
@@ -85,7 +87,8 @@ _FINISHED: Final = (
     "(state IN ('purged', 'cancelled')"
     " OR (kind = 'restorable' AND state IN ('candidate', 'removed')))"
 )
-# The optional predicates of removals_where, fixed text: a value is only ever bound.
+# The optional predicates of removals_where and count_candidates, fixed text: a value is
+# only ever bound.
 _WHERE_FILTERS: Final = {
     "kind": "kind = {kind:String}",
     "cause": "cause = {cause:String}",
@@ -100,6 +103,13 @@ _WHERE_PARAMS: Final = {
 }
 
 Key = tuple[str, str]  # (address_sha256, removal_id)
+
+
+def _filtered(**given: str) -> tuple[str, dict[str, str]]:
+    """The `_WHERE_FILTERS` predicates of the non-empty values `given`, and their
+    parameters; an empty value applies no filter."""
+    filters = "".join(f" AND {_WHERE_FILTERS[k]}" for k, v in given.items() if v)
+    return filters, {_WHERE_PARAMS[k]: v for k, v in given.items() if v}
 
 
 def removal(row: Mapping[str, Any]) -> Removal:
@@ -235,9 +245,9 @@ async def removals_where(
     order; an empty filter applies none. At most `WHERE_MAX` a page."""
     if not 0 < limit <= WHERE_MAX:
         raise ValueError(f"removals_where answers 1 to {WHERE_MAX} records a page")
-    given = {"kind": kind, "cause": cause, "change_id": change_id, "source_name": source_name}
-    filters = "".join(f" AND {_WHERE_FILTERS[k]}" for k, v in given.items() if v)
-    params = {_WHERE_PARAMS[k]: v for k, v in given.items() if v}
+    filters, params = _filtered(
+        kind=kind, cause=cause, change_id=change_id, source_name=source_name
+    )
     with own_write_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE {_NS}"
@@ -255,6 +265,27 @@ async def removals_where(
             },
         )
     return [removal(r) for r in rows]
+
+
+async def count_candidates(
+    org: str,
+    namespace: str,
+    *,
+    cause: str,
+    change_id: str,
+    source_name: str,
+    ch: _CHClient | None = None,
+) -> int:
+    """How many `candidate` records of the source's change `change_id` and `cause` the
+    namespace holds, by the filters `removals_where` pages them with: a decision
+    statement, since the count decides whether they are removed."""
+    filters, params = _filtered(cause=cause, change_id=change_id, source_name=source_name)
+    with own_write_reads(), decision_reads():
+        row = await (ch or _default_client()).query_one(
+            f"SELECT count() AS n FROM {TABLE} FINAL WHERE {_NS} AND state = 'candidate'{filters}",
+            {"org": org, "ns": namespace, **params},
+        )
+    return int((row or {}).get("n") or 0)
 
 
 async def deferred_uris(
@@ -278,8 +309,9 @@ async def state_counts(
     since: datetime,
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
-    """How many of the source's records of `cause` changed since `since` are in each state."""
-    with own_write_reads():
+    """How many of the source's records of `cause` changed since `since` are in each state:
+    a decision statement, as a purge that counts none `removed` is done."""
+    with own_write_reads(), decision_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT state, count() AS n FROM {TABLE} FINAL WHERE {_NS}"
             " AND cause = {cause:String} AND source_name = {name:String}"
@@ -288,6 +320,99 @@ async def state_counts(
             {"org": org, "ns": namespace, "cause": cause, "name": source_name, "since": since},
         )
     return {str(r["state"]): int(r["n"]) for r in rows}
+
+
+async def deferring_holds(
+    org: str,
+    namespace: str,
+    *,
+    cause: str,
+    source_name: str,
+    since: datetime,
+    ch: _CHClient | None = None,
+) -> tuple[int, ...]:
+    """The holds, lowest first, that keep the source's records of `cause` changed since
+    `since` deferred: the records `state_counts` counts `deferred`, in one row. A decision
+    statement, as `state_counts` is."""
+    with own_write_reads(), decision_reads():
+        row = await (ch or _default_client()).query_one(
+            "SELECT arraySort(groupUniqArrayArray(hold_ids)) AS holds"
+            f" FROM {TABLE} FINAL WHERE {_NS} AND state = 'deferred'"
+            " AND cause = {cause:String} AND source_name = {name:String}"
+            " AND changed_at >= {since:DateTime64(3, 'UTC')}",
+            {"org": org, "ns": namespace, "cause": cause, "name": source_name, "since": since},
+        )
+    return tuple(int(h) for h in (row or {}).get("holds") or ())
+
+
+async def changed_since(
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    cause: str,
+    source_name: str,
+    since: datetime,
+    ch: _CHClient | None = None,
+) -> bool:
+    """Whether a record of the source's of `cause` at any of `namespaces` entered its
+    state at or after `since`: what tells a revocation entry that a hold's release moved
+    one of its deferred records. No FINAL: `changed_at` moves only with the state, so a
+    superseded version since `since` has a newer one since too. A decision statement: a
+    move it misses keeps a released copy's read receipts."""
+    with own_write_reads(), decision_reads():
+        row = await (ch or _default_client()).query_one(
+            f"SELECT 1 AS moved FROM {TABLE} WHERE org = {{org:String}}"
+            " AND namespace IN {homes:Array(String)} AND cause = {cause:String}"
+            " AND source_name = {name:String} AND changed_at >= {since:DateTime64(3, 'UTC')}"
+            " LIMIT 1",
+            {
+                "org": org,
+                "homes": list(namespaces),
+                "cause": cause,
+                "name": source_name,
+                "since": since,
+            },
+        )
+    return row is not None
+
+
+async def source_addresses(
+    org: str,
+    namespace: str,
+    *,
+    cause: str,
+    source_name: str,
+    since: datetime,
+    after: str,
+    limit: int,
+    states: Sequence[str] = (),
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str]]:
+    """One page of the addresses of the source's records of `cause` changed since `since`,
+    in `states` (any, when empty), as (address hash, address) after the hash `after`, in
+    hash order: the copies a revocation purge reached, or a hold's release removed since,
+    whose read receipts it deletes. A decision statement: an address it misses keeps its
+    receipts."""
+    in_states = " AND state IN {states:Array(String)}" if states else ""
+    with own_write_reads(), decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT toString(address_sha256) AS hash, any(source_uri) AS uri"
+            f" FROM {TABLE} FINAL WHERE {_NS}"
+            " AND cause = {cause:String} AND source_name = {name:String}"
+            " AND changed_at >= {since:DateTime64(3, 'UTC')} AND address_sha256 > {after:String}"
+            f"{in_states} GROUP BY address_sha256 ORDER BY address_sha256 LIMIT {{lim:UInt32}}",
+            {
+                "org": org,
+                "ns": namespace,
+                "cause": cause,
+                "name": source_name,
+                "since": since,
+                "after": after,
+                "lim": limit,
+                **({"states": list(states)} if states else {}),
+            },
+        )
+    return [(str(r["hash"]), str(r["uri"])) for r in rows]
 
 
 RETIREMENT_ROWS: Final = 128  # not a setting: (mechanism, cause) pairs one summary answers
@@ -408,9 +533,9 @@ async def free_deferred(
     """One page of the namespace's deferred records no active hold covers, in key order
     after `after` and below the address hash `upto` ("g" sorts above every hash): what a
     hold release may run. `holds`: the namespace's hold parameters
-    (`legal_holds.held_params_of`), read once for its pages. Read past every cache, as
-    the holds are."""
-    with own_write_reads():
+    (`legal_holds.held_params_of`), read once for its pages. A decision statement, read
+    at sequential consistency as the holds are."""
+    with own_write_reads(), decision_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE {_NS} AND state = 'deferred'"
             " AND (address_sha256, removal_id) > ({a_hash:String}, {a_id:String})"
@@ -505,6 +630,52 @@ async def due_for_purge(
         {"after": tuple(after), "lim": limit},
     )
     return [(str(r["org"]), str(r["namespace"]), removal(r)) for r in rows]
+
+
+PURGED_MAX: Final = 100_000  # not a setting: purged record rows one list of addresses answers
+
+
+async def purges(
+    addresses: Sequence[tuple[str, str, str]], *, ch: _CHClient | None = None
+) -> list[tuple[str, str, str, str, int, datetime]]:
+    """The documents the privacy records in state `purged` name at these addresses of any
+    org, each (org, namespace, address hash), as (org, namespace, address hash, doc_id,
+    below, purged at), one row for each document id and version: the zero UUID for a
+    record of a row with none, `below` the version of the head the removal read
+    (`removed_version`, 0 for a record that holds none), and when the newest such record
+    entered the state, by which every version the address held below the purge's floor
+    was gone. What a reconcile after a restore reads for a page of Postgres heads, a
+    publication for a page of claimed deliveries, and `documents._newest` for the heads
+    still owed it would serve. A decision statement, as a record it misses leaves the
+    head of a purged document in place, sends a delivery of one, or serves one. One
+    statement for each list of addresses a parameter carries; a list that answers more
+    than `PURGED_MAX` rows raises."""
+    with own_write_reads(), decision_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            "SELECT org, namespace, toString(address_sha256) AS address_sha256,"
+            " toString(doc_id) AS doc_id, removed_version AS below,"
+            f" max(changed_at) AS purged_at FROM {TABLE} FINAL"
+            " WHERE (org, namespace, address_sha256)"
+            " IN {at:Array(Tuple(String, String, FixedString(64)))}"
+            " AND kind = 'privacy' AND state = 'purged'"
+            " GROUP BY org, namespace, address_sha256, doc_id, removed_version"
+            " LIMIT {lim:UInt32}",
+            {"at": sorted(set(addresses))},
+            "at",
+            ceiling=PURGED_MAX,
+        )
+    return [
+        (
+            str(r["org"]),
+            str(r["namespace"]),
+            str(r["address_sha256"]),
+            str(r["doc_id"]),
+            int(r["below"]),
+            as_aware_utc(r["purged_at"]),
+        )
+        for r in rows
+    ]
 
 
 async def oldest_removed_age_s(*, ch: _CHClient | None = None) -> float:

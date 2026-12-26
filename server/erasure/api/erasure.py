@@ -14,12 +14,14 @@ and chats of some namespaces, from a speaker preview).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import (
     BaseModel,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     model_serializer,
     model_validator,
@@ -28,14 +30,17 @@ from pydantic import (
 from server.core.hashing import valid_unicode
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.core.read_envelope import AudienceEcho, AudienceInput, NextCall
+from server.erasure.domain.receipts import store_label
 from server.erasure.domain.scopes import (
+    IdentifiedHashes,
     parse_namespace_list,
     parse_session_scope,
     parse_speaker_scope,
 )
 from server.knowledge.api.models_legal_holds import omit_none
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 ScopeType = Literal["user_id", "namespace", "namespace_list", "session", "speaker"]
 # An export reads a user, namespaces or a person from a preview, never one session.
@@ -54,6 +59,8 @@ NAMESPACE_LIST_MAX = 500
 
 
 class ErasureRequestInput(BaseModel):
+    """Erase one scope's rows everywhere Loom keeps them (the audit trail is kept)."""
+
     org: str
     # What `scope_value` names: `user_id` (the rows filed under one user id, the end user an
     # agent or an end-user token named, across the org's namespaces, org admin only; what a
@@ -62,20 +69,19 @@ class ErasureRequestInput(BaseModel):
     # `namespace` (one namespace, admin on it), `namespace_list` (several, org admin only) or
     # `session` (one session's raw turns and its queued extraction, admin on its namespace)
     # or `speaker` (one person's turns in meetings and chats, from a speaker preview: admin
-    # on its one namespace, org admin for several). Over MCP, a later minor release refuses
-    # `speaker`; the other routes keep it (docs/operations/upgrades.md#the-speaker-erasure-request).
+    # on its one namespace, org admin for several). MCP serves `session` only.
     scope_type: ScopeType
     # The user id, namespace, (for `namespace_list`) a JSON array of 1–500 names or
     # {"namespaces": [...], "external": bool}, or (for `session`) {"namespace": ...,
     # "session_id": ...}, whose session id is never "-"; only a platform admin with auth on
-    # may name a mirror or a code store (`acl-` or `crs-` and 24 hex digits), and no session
-    # scope does. A list is one saga, one mutation per table. For `speaker`, the JSON the
-    # preview's answer builds (`loom.erasure.speaker_request_from_preview`): preview_id,
-    # namespaces, identifiers, selection (only the documents left out or narrowed; every
-    # other document the preview listed keeps the names it selected), titles,
-    # include_naming_decisions and retitle_later; the ledger stores it hashed. A
-    # preview_turns key is accepted, never read, and named in `ignored_args`. A later
-    # minor release changes the `speaker` JSON further
+    # may name a mirror, a code store or a derived shadow (`acl-` or `crs-` and 24 hex digits,
+    # or a name ending in `~derived`), and no session scope does. A list is one saga, one
+    # mutation per table. For `speaker`, the JSON the preview's answer builds
+    # (`loom.erasure.speaker_request_from_preview`): preview_id, namespaces, identifiers,
+    # selection (only the documents left out or narrowed; every other document the preview
+    # listed keeps the names it selected), titles, include_naming_decisions and retitle_later;
+    # the ledger stores it hashed. A preview_turns key is accepted, never read, and named in
+    # `ignored_args`. A later minor release changes the `speaker` JSON further
     # (docs/operations/upgrades.md#the-speaker-erasure-request).
     scope_value: str
     requester: str = Field(..., description="email or service account that requested the erasure")
@@ -89,25 +95,33 @@ class ErasureRequestInput(BaseModel):
     # `namespace_list` erasure of throwaway namespaces may skip them; a
     # `user_id` or single `namespace` erasure never can (right to be
     # forgotten spans the backends). Kept in the ledger's scope_value, so a
-    # resumed saga honours it.
-    external: bool = True
+    # resumed saga honours it. A session saga runs no backend, so MCP, which serves that
+    # scope alone, lists neither this field nor the two a speaker scope takes.
+    external: bool = Field(default=True, json_schema_extra=MCP_HIDDEN)
     preview_sha256: str = Field(
         default="",
         pattern=r"^([0-9a-f]{64})?$",
         description="For scope_type speaker: the preview_sha256 erasure.speaker_preview "
         "answered for this selection; required there, refused for every other scope.",
+        json_schema_extra=MCP_HIDDEN,
     )
     reference: str = Field(
         default="",
         max_length=100,
-        description="The request's ticket id, shown in erasure.list; never a name or an email.",
+        description="The request's ticket id, never a name or an email: erasure.list shows it, and "
+        "a legal hold that keeps a document of the erasure shows it to its admins.",
     )
     report_id: str = Field(
         default="",
         max_length=64,
         description="For scope_type speaker: the removal request this erasure answers; it "
         "reads taken until the erasure finishes. Refused for every other scope.",
+        json_schema_extra=MCP_HIDDEN,
     )
+    # The hashes of the upstream ids a speaker request's preview found by the person's
+    # stored identity, set by `speaker_saga.prepare` once it has read them: the ledger's
+    # stored scope holds them beside the request's, and so does the audit row.
+    _identified: IdentifiedHashes = PrivateAttr(default_factory=IdentifiedHashes)
 
     @model_validator(mode="after")
     def _speaker_scope_is_valid(self) -> ErasureRequestInput:
@@ -203,16 +217,6 @@ class WaitingOnHold(BaseModel):
     turns: int = 0
 
 
-class SpeakerReceiptMirror(BaseModel):
-    """A mirror line of a person erasure's receipt, for a platform admin only."""
-
-    code: str  # the mirror's namespace
-    # The rows derived from the person's items behind this mirror that the erasure erased,
-    # scrubbed of the person's words or left outside its reach: rows stored in a mirror,
-    # or whose label carries items, which no other figure of the receipt counts.
-    derived: int | None = None
-
-
 class HeldDerived(BaseModel):
     # A document built from the person's items that the erasure erases whole once the
     # legal hold that keeps it is released.
@@ -249,6 +253,35 @@ class MemoriesWrittenLeft(BaseModel):
     memories: int
 
 
+class CopyReachedOut(BaseModel):
+    # The store's census key (`loom.<table>`, `pg:<table>`, `objects.document_originals`,
+    # ...), or `objects.noncurrent_versions`, `process_caches` or `mirrors`.
+    store: str
+    # The store in words, as the dashboard and the CLI show it.
+    label: str = ""
+    # Rows or objects left in the store; `None` when they are not counted (`note` says why).
+    residue: int | None
+    # Rows the owning step removed in this run, when it owns this store alone; for
+    # `mirrors`, how many mirrors the erasure reached.
+    rows: int | None = None
+    # The saga step that owns the store; `""` when none does.
+    step: str = ""
+    # When a copy that expires by itself is gone at the latest (UTC): the noncurrent
+    # versions under a lifecycle rule, the process caches.
+    gone_by: datetime | None = None
+    # Why the store is counted as it is: `noncurrent_days:<n>` (a lifecycle rule of n days
+    # expires the noncurrent versions), `no_noncurrent_expiry`, `not_versioned`,
+    # `lifecycle_unreadable`, `keys_not_listed` (not counted: a user scope's deleted keys
+    # cannot be listed again, nor a run's that stopped before its census),
+    # `ttl` or `codes_only` (mirrors); `""` for a count.
+    note: str = ""
+
+    @classmethod
+    def of(cls, entry: Mapping[str, Any]) -> CopyReachedOut:
+        """A stored record with its label."""
+        return cls.model_validate({**entry, "label": store_label(str(entry.get("store", "")))})
+
+
 class ErasureRequestOutput(BaseModel):
     # Id of the saga; pass it to `erasure.status`.
     erasure_id: str
@@ -276,6 +309,10 @@ class ErasureRequestOutput(BaseModel):
     verified_at: datetime | None = None
     # Complete census counts including zeros, or `None` when unavailable or withheld.
     census: dict[str, int] | None = None
+    # Every store the saga reached, with what it left: one entry per census key, then the
+    # document bucket's noncurrent versions, the process caches and the mirrors; `None`
+    # without a complete census, `[]` for a withheld mirror receipt.
+    copies_reached: list[CopyReachedOut] | None = None
     # Documents the erasure skipped because a legal hold covered them, as `erasure.status`
     # answers them; namespace admins of their namespaces and org admins, less the
     # restricted namespaces and collections an org admin may not read.
@@ -316,7 +353,7 @@ class ErasureRequestOutput(BaseModel):
 # ============================================================
 
 
-class ErasureStatusInput(ReplyChars):
+class ErasureStatusInput(ReplyResume):
     # Id returned by `erasure.request`.
     erasure_id: str
 
@@ -330,6 +367,53 @@ class SourceWithoutReader(BaseModel):
     kind: str
 
 
+class SpeakerReceiptId(BaseModel):
+    """One upstream id a person erasure's preview matched."""
+
+    # The source kind: `github` for a code-host login or user id, `linear` or `notion` for a
+    # tracker or wiki user id, `slack` for a chat member id
+    kind: str
+    id_sha256: str  # person_hash(org, "uid", "<kind>:<id>")
+    step: str  # how the preview found it: `email`, `slack_id` or `supplied`
+
+
+class SpeakerReceiptMirror(BaseModel):
+    """A mirror line of a person erasure: the mirror's copies are erased when included."""
+
+    code: str  # the mirror's namespace
+    choice: Literal["include", "leave"]
+    # The person's documents erased there, each rewritten, removed, or purged of every
+    # version that named them below a head that no longer does: for a platform admin only.
+    count: int | None = None
+    # The rows derived from the person's items behind this mirror that the erasure erased,
+    # scrubbed of the person's words or left outside its reach: rows stored in a mirror,
+    # or whose label carries items, and the decisions stored in the mirror it purged or
+    # kept with the person removed, which no other figure of the receipt counts. For a
+    # platform admin only.
+    derived: int | None = None
+
+
+class OwnerNotice(BaseModel):
+    # A table or push source whose copies the erasure reached, by its name in its own
+    # namespace.
+    source: str
+    namespace: str
+    # How its owner is told: the owner webhook its card names, an email to the account that
+    # assigned it, or `none` when neither reaches anyone.
+    channel: Literal["webhook", "mail", "none"]
+    # `pending` until the saga sends it, `enqueued` while a webhook delivery is under way,
+    # `delivered` once the receiver or the mail server took it, else `failed`.
+    state: Literal["pending", "enqueued", "delivered", "failed"]
+    # Why it failed, '' otherwise: `no_channel`, `webhook_missing` (removed, or it no longer
+    # takes the notice), `webhook_dead` (the delivery was given up), `webhook_unknown` (no
+    # outcome before the delivery records expired), `mail_off` or `mail_refused`.
+    reason: str = ""
+    # The source's copies the erasure reached; None on a receipt whose counts are withheld.
+    documents: int | None = None
+    # The owner keeps the raw records the source copied: Loom erases only its copies.
+    raw_copy: Literal["owner_managed"] = "owner_managed"
+
+
 class ErasureStatusOutput(BaseModel):
     # False for an unknown id and for a saga the caller may not read (the two look alike).
     found: bool
@@ -340,8 +424,8 @@ class ErasureStatusOutput(BaseModel):
     # `speaker`); `None` when not found.
     scope_type: str | None = None
     # The saga's scope (user id, namespace, the JSON list, the session's JSON object, or a
-    # speaker scope's namespaces and identifier counts, never its hashes); a list leaves out
-    # any mirror's or code store's name but for a platform admin.
+    # speaker scope's namespaces and identifier counts, never its hashes); a list shows a
+    # reserved name (`acl-`, `crs-`, `~derived`) only to a platform admin.
     scope_value: str | None = None
     # Who asked for the erasure, as given in the request.
     requester: str | None = None
@@ -368,11 +452,25 @@ class ErasureStatusOutput(BaseModel):
     verified_at: datetime | None = None
     # Complete census counts including zeros, or `None` when unavailable or withheld.
     census: dict[str, int] | None = None
+    # Every store the saga reached, with what it left: one entry per census key, then the
+    # document bucket's noncurrent versions, the process caches and the mirrors. `None`
+    # while the saga runs, without a complete census, for a receipt written without it or
+    # rebuilt from the Postgres ledger, and when a run of an older build ended the saga
+    # after it was written; `[]` for a withheld mirror receipt.
+    copies_reached: list[CopyReachedOut] | None = None
     # When the rows the saga deleted had left every active ClickHouse part (UTC): the first
     # time the compaction pass found every table the saga deletes rewritten since the saga
     # completed. Backups taken before it may still hold them. `None` until then, when
     # withheld, and always where `purge` is false.
     storage_clear_at: datetime | None = None
+    # Under the Postgres authority, once the saga completed: whether every content key and
+    # answer key it deleted is out of Postgres's files (its org's wrap retired and the
+    # tables of keys rewritten since), so the ciphertext its deletes left cannot be opened.
+    # Backups and WAL archived before then may still hold the keys. `None` under ClickHouse
+    # alone, while the saga runs, when withheld or unread, once its Postgres ledger row is
+    # swept (`LOOM_ERASURE_LEDGER_DAYS` after its request), and once its org's deletion
+    # deleted the wraps of the content keys it deleted.
+    keys_retired: bool | None = None
     # Whether the saga deleted its scope's rows: true for every saga this build runs; false
     # for one an older build may have tombstoned (`loom erasure-re-verify --purge`).
     purge: bool = False
@@ -424,6 +522,34 @@ class ErasureStatusOutput(BaseModel):
     found_after_preview: int | None = None
     name_only_not_erased: int | None = None
     deleted_documents_purged: int | None = None
+    # More counts of a `speaker` erasure: documents whose head no longer held the person
+    # while an older version or a deleted head did (every version purged), listed or found
+    # by an older version naming them by email, Slack id or upstream id, listed documents
+    # no copy held the person's words in any more, listed documents the request left out,
+    # and the code plane's rows by the person's code-host logins written again without
+    # their text.
+    copies_purged: int | None = None
+    already_removed: int | None = None
+    left_out: int | None = None
+    code_rows_stripped: int | None = None
+    # The upstream ids the preview matched, each as its hash, never in clear.
+    matched_ids: list[SpeakerReceiptId] | None = None
+    # One line per mirror the request named, included or left; for a platform admin, also
+    # one `leave` line for each mirror it did not name whose line counts a derived row.
+    mirror_lines: list[SpeakerReceiptMirror] | None = None
+    # The kinds of the sources the erasure covered, whose upstream system keeps its own
+    # original of what Loom erased.
+    upstream_holders: list[str] | None = None
+    # The copies of the person's words Loom keeps no record of, which no erasure reaches:
+    # a table source owner's raw copy, a chat app's posted answers, conversations a
+    # browser assistant keeps, results a caller kept.
+    held_outside: list[str] | None = None
+    # What the erasure leaves inside a message, comment or block credited to another
+    # author; the same words on every receipt.
+    unattributed: str | None = None
+    # What the erasure covered, worded for the kind of view its requester confirmed it
+    # from; the same words on every receipt of that kind.
+    scope_sentence: str | None = None
     # A `speaker` erasure's documents, memories and shadow rows built from the person's
     # items that it erased with every version, by kind; a held document counts once its
     # hold is released, in a namespace you administer. None for other scopes, and until
@@ -433,22 +559,26 @@ class ErasureStatusOutput(BaseModel):
     # person's words, by kind. None for other scopes.
     derived_scrubbed: dict[str, int] | None = None
     # A `speaker` erasure's derived rows that quote or name the person outside its reach,
-    # left in place. None for other scopes.
+    # left in place; a `namespace` or `namespace_list` erasure's rows of other namespaces
+    # labelled with an erased name, or carrying a removal of one, that it left in place,
+    # outside its requester's reach, each version its table keeps once merged counted.
+    # None for other scopes.
     derived_outside_scope: int | None = None
     # The derived documents a legal hold keeps from this erasure, in namespaces you
     # administer, until the hold is released.
     held_derived: list[HeldDerived] | None = None
-    # A `speaker` erasure's mirror lines that count its derived rows behind a mirror: for
-    # a platform admin only, None for anyone else and for other scopes.
-    mirror_lines: list[SpeakerReceiptMirror] | None = None
     # A `speaker` erasure's rows its requester added from the identifier search (None
-    # for other scopes): each one you read (500 at most), how many it kept,
-    # those erased by kind (`document`, `memory`; a held document once its hold is
-    # released), and the namespaces its preview did not search where it erased one, under
-    # their label.
+    # for other scopes): the first 500 it kept that you read, in (namespace, key) order,
+    # with no cursor.
     added_rows: list[AddedOutcome] | None = None
+    # Every added row it kept, listed or not: the CLI and the dashboard print how many
+    # added_rows does not list.
     added_rows_total: int | None = None
+    # The added rows erased by kind (`document`, `memory`; a held document once its hold
+    # is released).
     added_erased: dict[str, int] | None = None
+    # The namespaces its preview did not search where it erased an added row, under
+    # added_namespaces_label.
     added_namespaces: list[str] | None = None
     added_namespaces_label: str | None = None
     # What a legal hold keeps of the derived documents and when the census covers them:
@@ -459,13 +589,29 @@ class ErasureStatusOutput(BaseModel):
     derived_line: str | None = None
     # A `speaker` erasure's namespaces reached (None for other scopes): those its scope
     # names, and each other one in your view where it erased or scrubbed a decision or
-    # derived row; an admin of any of them may read this receipt.
+    # derived row. An admin of any of them whose view reaches every namespace of its scope
+    # may read this receipt.
     reached_namespaces: list[str] | None = None
     # The decisions and derived rows it found quoting or naming the person outside its
-    # reach and left in place, each recorded so a later preview lists it.
+    # reach, left and recorded so a later preview lists them (a decision found there by its
+    # key alone is counted in `decisions_outside_scope` only): 0 when it recorded none;
+    # None for other scopes and for a `speaker` erasure whose steps ran on a build that
+    # records no copies.
     outside_left: int | None = None
-    # Who erases those rows: the same words on every person receipt.
+    # Who erases those rows: the same words on every person receipt that answers
+    # `outside_left`.
     outside_line: str | None = None
+    # A `speaker` erasure's words for what a user erasure erases, which no person erasure
+    # does: the same bytes on every person receipt and export, and on `erasure.list`.
+    user_erasure_sentence: str | None = None
+    # The owners of the table and push sources whose copies a `namespace`,
+    # `namespace_list` or `speaker` erasure reached, one entry a source, each told the
+    # raw records it keeps are its own to erase; [] when it reached none. A person
+    # receipt lists the sources of the namespaces in your view.
+    owner_notices: list[OwnerNotice] = Field(default_factory=list)
+    # The sources it reached past the 1000 an erasure tells, whose owners were not told;
+    # 0 for none. A person receipt counts those of the namespaces in your view.
+    owner_notices_cut: int = 0
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -477,17 +623,19 @@ class ErasureStatusOutput(BaseModel):
 # ============================================================
 
 
-class ErasureExportInput(AudienceInput):
+class ErasureExportInput(PerItemInput, AudienceInput):
     org: str
     # `user_id` exports one user's rows across the org (org admin only); `namespace` exports
     # one namespace (admin on it); `namespace_list` exports several (org admin only);
     # `speaker` exports what a person erasure's preview found of one person (who may
-    # preview those namespaces may export it). There is no session export.
+    # preview those namespaces may export it; MCP refuses it, as a person exports it from
+    # the preview they read). There is no session export.
     scope_type: ExportScopeType
     # The user id, the namespace, (for `namespace_list`) a JSON array of 1–500 names or
-    # {"namespaces": [...]}, never a mirror's or code store's name (`acl-` or `crs-` and 24
-    # hex digits), or (for `speaker`) the request a preview's answer builds
-    # (`loom.erasure.speaker_request_from_preview`), whose `preview_id` names the record.
+    # {"namespaces": [...]}, never a mirror's, code store's or derived shadow's name (`acl-`
+    # or `crs-` and 24 hex digits, or a name ending in `~derived`), or (for `speaker`) the
+    # request a preview's answer builds (`loom.erasure.speaker_request_from_preview`),
+    # whose `preview_id` names the record.
     scope_value: str
     requester: str = Field(..., description="email or service account requesting the export")
     include_tombstoned: bool = Field(
@@ -576,7 +724,8 @@ class ErasureExportOutput(AudienceEcho):
     exported_at: datetime
     # The first page's read, the same on every page: no row of `conversations`,
     # `agent_events`, `audit_log` or `read_receipts` stamped after it is in any page. The
-    # other sections read the rows held when each page is read.
+    # other sections read each row as it is held when its page is read: a head keeps no
+    # earlier state, and a row erased between pages is not served.
     as_of: datetime
     org: str
     # Echo of the requested scope kind.
@@ -600,24 +749,32 @@ class ErasureExportOutput(AudienceEcho):
     conversations: ErasureExportSection | None = None
     # Threads in scope with their title, metadata and `sensitivity`.
     conversation_threads: ErasureExportSection | None = None
-    # Per-request ledger rows in scope, newest first.
+    # Per-request ledger rows in scope, by namespace, agent and time.
     agent_events: ErasureExportSection | None = None
-    # Audit rows in scope, newest first; for `user_id`, rows whose subject mentions the user id.
+    # Audit rows in scope, by namespace, event type and time; for `user_id`, rows whose
+    # subject mentions the user id. A row that names a labelled row is served only when the
+    # caller's label scope admits its label, and no subject carries the labels
+    # (`row_labels`).
     audit_log: ErasureExportSection | None = None
     # The read receipts the requester may see (as `audit.reads` shows them) of the scope's
     # namespaces, or naming the user or the person, kept within the receipt retention
     # before `as_of`; a private receipt only for a platform admin, as codes and ids.
     read_receipts: ErasureExportSection | None = None
     # Each document the preview listed with only the person's passages, read from its
-    # current text.
+    # current text, up to `erasure_export_conversation_max_bytes` of text a page plus the
+    # row that crosses it.
     items: ErasureExportSection | None = None
     # The documents, memories and shadow rows built from the person's items that quote or
-    # name them, which the requester administers, with their current text.
+    # name them, which the requester administers, with their current text, up to
+    # `erasure_export_conversation_max_bytes` a page plus the row that crosses it.
     derived_rows: ErasureExportSection | None = None
-    # The decisions that quote the person, which the requester administers, with their text.
+    # The decisions that quote the person, which the requester administers, with their
+    # text, up to `erasure_export_conversation_max_bytes` of it a page plus the row that
+    # crosses it.
     decisions: ErasureExportSection | None = None
     # The rows the requester added from the identifier search and kept, each marked
-    # `added` with the lines that matched, as the requester reads them now.
+    # `added` with the lines that matched, as the requester reads them now, up to
+    # `erasure_export_conversation_max_bytes` of text a page plus the row that crosses it.
     added_rows: ErasureExportSection | None = None
     # The person's upstream ids the preview matched, as hashes with the step that found each.
     matched_ids: list[ExportMatchedId] | None = None
@@ -632,7 +789,7 @@ class ErasureExportOutput(AudienceEcho):
     user_erasure_sentence: str | None = None
 
 
-class ErasureListInput(ReplyChars):
+class ErasureListInput(ReplyResume):
     org: str
     # Sagas per page, newest first; 1 to 500.
     limit: int = Field(default=50, ge=1, le=500)
@@ -650,8 +807,8 @@ class ErasureListInput(ReplyChars):
 class ErasureListRow(BaseModel):
     erasure_id: str
     scope_type: str
-    # As `erasure.status` answers it: a list leaves out any mirror's or code store's name
-    # but for a platform admin.
+    # As `erasure.status` answers it: a list shows a reserved name (`acl-`, `crs-`,
+    # `~derived`) only to a platform admin.
     scope_value: str
     requester: str
     status: ErasureStatus
@@ -695,8 +852,8 @@ class ErasureListRow(BaseModel):
     derived_scrubbed: dict[str, int] | None = None
     # Its derived rows that quote or name the person outside its reach, left in place.
     derived_outside_scope: int | None = None
-    # Its mirror lines that count its derived rows behind a mirror, as `erasure.status`
-    # answers them: for a platform admin only.
+    # Its mirror lines that count a derived row behind a mirror, each with the request's
+    # choice and `derived` alone: for a platform admin only.
     mirror_lines: list[SpeakerReceiptMirror] | None = None
 
     @model_serializer(mode="wrap")
@@ -714,3 +871,7 @@ class ErasureListOutput(BaseModel):
     next_cursor: str | None = None
     # True when more sagas follow this page (`next_cursor` is set).
     truncated: bool = False
+    # What a user erasure (`scope_type` `user_id`) erases, which no person erasure does:
+    # the words a person reads before asking for one, the same bytes as a person receipt's.
+    # Set on every answer of this build; None from a build that serves none.
+    user_erasure_sentence: str | None = None

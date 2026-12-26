@@ -1,5 +1,5 @@
 """Every namespace setting added since the archive is settable on a collection too, and
-both read it back.
+both read it back, unless `NAMESPACE_ONLY` says why not.
 
 `EARLIER_FIELDS` is the frozen list of `namespace.register` fields that came before the
 archive; every other input field is classified here: set on both subjects
@@ -38,20 +38,34 @@ SHARED_FIELDS: dict[str, str] = {
     "archived_down_rank_factor": "archived_down_rank_factor",
     "attribution_opt_out_add": "attribution_opt_out",
     "attribution_opt_out_remove": "attribution_opt_out",
+    "facet_person_grouping": "facet_person_grouping",
     "assistant_default_namespaces": "assistant_default_namespaces",
     "decision_categories": "decision_categories",
-    **{f: f"label_settings.{f}" for f in LABEL_FIELDS},
+    # read back at the top level too, and set by its own row
+    "label_person_writes": "label_person_writes",
+    **{f: f"label_settings.{f}" for f in LABEL_FIELDS if f != "label_person_writes"},
 }
 # On both inputs, with no read-back: how the call itself runs.
 REQUEST_OPTIONS = frozenset({"dry_run", "preview_sha256"})
 # A namespace's own setting, which a collection does not take, with why.
-NAMESPACE_ONLY: dict[str, str] = {}
+NAMESPACE_ONLY: dict[str, str] = {
+    "classification": "restricts a registered namespace to a token that names it and a direct "
+    "grant of the caller's own; a collection is admitted by its grants alone, before the "
+    "restricted gate (authz.check_authorized), and namespace.register refuses its name",
+    "expected_owner_email": "only namespace.register can transfer a namespace to a new owner",
+    "writer_proposals": "only a memory namespace accepts proposals to its shared memory "
+    "under namespace.register's rule for writers and agents",
+    "memory_protection": "memories in a collection, a personal one's chat memories included, "
+    "are not protected: protection is a memory namespace's person rule beside the review rule "
+    "(namespace.PERSON_RULES), which a collection does not take, set only by "
+    "namespace.register on a person's own call (namespace.admit_person_rule)",
+    "clean_up_auto": "the daily clean-up reads only namespaces of kind `memory` "
+    "(clean_up.clean_up_namespaces), so on a collection it would expire nothing",
+}
 # A field set on both that the settings dialogs show no row for, with why.
 NO_ROW: dict[str, str] = {
     "archived_down_rank_factor": "a search tuning factor set with `loom call`; the dialogs "
     "show the archive date and the replacements, as a source's archive does",
-    "assistant_default_namespaces": "what an answer reads, set with `loom namespace set` or "
-    "an SDK; the dialogs set how a namespace is searched",
 }
 # The `namespace.register` fields before the archive; never extended.
 EARLIER_FIELDS = frozenset(
@@ -107,9 +121,9 @@ COLLECTION_FIELDS = CollectionSettingsSetInput.model_fields
 
 def _row(field: str) -> str:
     """The dashboard row a field is set by: the opt-out list's two changes share the row
-    named for the list they read back as, and the label settings one row, the panel
-    they read back as."""
-    if field in LABEL_FIELDS:
+    named for the list they read back as, and the label settings read back under
+    `label_settings` one row, the panel named for them."""
+    if SHARED_FIELDS[field].startswith("label_settings."):
         return "label_settings"
     return SHARED_FIELDS[field] if field.startswith("attribution_opt_out_") else field
 

@@ -40,7 +40,7 @@ import bisect
 import json
 import re
 import string
-from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, Final, Literal, TypeGuard, cast, get_args
 
 from server.core.digit_checks import luhn, mod97
@@ -242,8 +242,9 @@ _EMAIL_DOMAIN = re.compile(r"@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}\b")
 _WORD_BOUNDARY = re.compile(r"\b")
 
 
-def has_email(text: str) -> bool:
-    """Whether `text` holds an email address; reads each `@` with a domain once."""
+def email_spans(text: str) -> Iterator[tuple[int, int]]:
+    """The (start, end) of each email address in `text`, in order; reads each `@` with a
+    domain once."""
     for m in _EMAIL_DOMAIN.finditer(text):
         at = m.start()
         before = text[max(0, at - 64) : at]
@@ -251,14 +252,24 @@ def has_email(text: str) -> bool:
         if local:
             start = _WORD_BOUNDARY.search(text, at - local, at)
             if start is not None and start.start() < at:
-                return True
-    return False
+                yield start.start(), m.end()
+
+
+def has_email(text: str) -> bool:
+    """Whether `text` holds an email address."""
+    return next(email_spans(text), None) is not None
 
 
 # Phone numbers: E.164 (+14155550123) or grouped national forms with at least 10 digits —
 # separators allowed, so "415-555-0123" and "(415) 555 0123" match but a 4-digit year or a
 # 6-digit count does not.
 PHONE = re.compile(r"(?<![\w.])(?:\+?\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}(?![\w.])")
+
+
+def phone_spans(text: str) -> list[tuple[int, int]]:
+    """The (start, end) of each phone number in `text` (`PHONE`), in order."""
+    return [m.span() for m in PHONE.finditer(text)]
+
 
 # The patterns below are ASCII-only (`re.ASCII`), as RE2 is in the sweep's coarse filter,
 # so a row the write path labels is a row the sweep can select.
@@ -356,10 +367,10 @@ def _has_card(text: str) -> bool:
     """Whether `text` holds a card number, ungrouped or in a printed grouping. The digits
     of an IBAN are left out: its printed groups can read as a card grouping that passes
     Luhn ("DE24 4005 0150 0000 0005 00"), and an IBAN is medium."""
-    return bool(_card_spans(text))
+    return bool(card_spans(text))
 
 
-def _card_spans(text: str) -> list[tuple[int, int]]:
+def card_spans(text: str) -> list[tuple[int, int]]:
     """The (start, end) of each run of digit groups in `text` that holds a card number, by
     the rule `_has_card` reads."""
     parts, prev = [], 0
@@ -743,6 +754,35 @@ def reads_high(text: str) -> bool:
     )
 
 
+def holds_high_text(value: Any) -> bool:
+    """`reads_high` of the text `value` holds: a text itself, else the texts and other
+    scalars it holds at any depth, each on a line of its own, read together in order and,
+    apart, those under one key (the `content` of each message), so a shape two of them make
+    reads too (a label in one message and its value in the next). A value under a key that
+    names a secret is read in its stated form as well (`{"pin": "4471"}`, `_keyed_secret`).
+    The keys are not read as text: one between two messages' texts would part the label
+    from its value. Iterative, so a deeply nested value cannot stop the caller."""
+    if isinstance(value, str):
+        return reads_high(value)
+    lines: list[str] = []
+    under: dict[str, list[str]] = {}
+    stack: list[tuple[str, Any]] = [("", value)]
+    while stack:
+        key, v = stack.pop()
+        if isinstance(v, dict):
+            for k, x in reversed(list(v.items())):
+                stack.append((str(k), x))
+                if stated := _keyed_secret(str(k), x):
+                    lines.append(stated)
+        elif isinstance(v, list | tuple):
+            stack.extend((key, x) for x in reversed(v))
+        elif v is not None:
+            lines.append(str(v))
+            under.setdefault(key, []).append(str(v))
+    texts = ["\n".join(lines), *("\n".join(group) for group in under.values() if len(group) > 1)]
+    return any(reads_high(text) for text in texts)
+
+
 def _written_spans(text: str) -> list[tuple[int, int, SpanKind]]:
     """The [start, end) ranges of `text` as written that `_reads_high_text` reads as high,
     each with its kind: every shape's match, each card number, and each `"key": value`
@@ -765,7 +805,7 @@ def _written_spans(text: str) -> list[tuple[int, int, SpanKind]]:
                     run_end = cast("re.Match[str]", run.match(text, end)).end()
                 end = run_end
             spans.append((start, end, kind))
-    spans += [(start, end, "card") for start, end in _card_spans(text)]
+    spans += [(start, end, "card") for start, end in card_spans(text)]
     spans += [
         (*m.span(), "keyed_secret")
         for m in _KEYED_PAIR.finditer(text)
@@ -1053,6 +1093,15 @@ def is_high(level: object, tags: object) -> bool:
     if not isinstance(tags, list):
         return False
     return SENSITIVITY_TAG_PREFIX + HIGH in {str(t).strip().lower() for t in tags}
+
+
+def receipt_hash(row: Mapping[str, Any]) -> dict[str, str]:
+    """The `content_sha256` the audit receipt of memory row `row` keeps: none of a `high`
+    row. Any viewer of the namespace reads the audit log (`audit.list`), and an unkeyed hash
+    of a short value (a PIN) names the value to whoever hashes the guesses."""
+    if is_high(row.get("sensitivity"), list(row.get("tags") or [])):
+        return {}
+    return {"content_sha256": str(row.get("content_sha256") or "")}
 
 
 def sensitivity_tags(level: str | None, existing: Iterable[str] = ()) -> list[str]:

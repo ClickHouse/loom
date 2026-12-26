@@ -17,6 +17,7 @@ from typing import Any, Final, NamedTuple
 from server.core import governance_journal
 from server.core.ch import own_write_reads
 from server.core.repo_base import _CHClient, _default_client
+from server.memory.domain.decision_schema import REF_FIELDS
 
 # A key's records of one schema: the sort-key prefix of loom.memory_records,
 # loom.memory_record_versions and loom.memory_record_conflicts.
@@ -58,18 +59,19 @@ INSERT INTO loom.memory_records
     (record_id, org, namespace, schema_id, schema_name, memory_key,
      memory_id, identity_agent, user_id, session_id, record_json,
      status, valid_at, valid_to, version, created_at, updated_at,
-     tombstoned_at, input_namespaces, label_set_id, reach_removed, derived_from_run)
+     tombstoned_at, input_namespaces, label_set_id, reach_removed, derived_from_run,
+     source_class)
 SELECT
     record_id, org, namespace, schema_id, schema_name, memory_key,
     memory_id, identity_agent, user_id, session_id, tupleElement(v, 1) AS new_json,
-    tupleElement(v, 2) AS new_status, valid_at, tupleElement(v, 3) AS new_valid_to,
-    {{ver:UInt64}} AS new_version, created_at, {{now:DateTime}} AS new_updated_at,
-    tupleElement(v, 4) AS new_tombstoned_at, input_namespaces, label_set_id,
-    reach_removed, derived_from_run
+    tupleElement(v, 2) AS new_status, tupleElement(v, 5) AS new_valid_at,
+    tupleElement(v, 3) AS new_valid_to, {{ver:UInt64}} AS new_version, created_at,
+    {{now:DateTime}} AS new_updated_at, tupleElement(v, 4) AS new_tombstoned_at,
+    input_namespaces, label_set_id, reach_removed, derived_from_run, source_class
 FROM (
     SELECT *, indexOf({{ids:Array(UUID)}}, record_id) AS i,
-      arrayElement({{vals:Array(Tuple(String, String, Nullable(DateTime), Nullable(DateTime)))}},
-        i) AS v,
+      arrayElement({{vals:Array(Tuple(String, String, Nullable(DateTime), Nullable(DateTime),
+        Nullable(DateTime)))}}, i) AS v,
       version = arrayElement({{vers:Array(UInt64)}}, i) AS as_read,
       countIf(as_read) OVER () AS held
     FROM loom.memory_records FINAL
@@ -81,17 +83,50 @@ FROM loom.memory_records FINAL
 WHERE {_KEY} AND {_IDS} AND version = {{ver:UInt64}}
 LIMIT {{lim:UInt32}}"""
 _SYNC: Final = " SETTINGS lightweight_deletes_sync = 2"
+# The two sides of a conflict row: each names a record and holds its value of the field.
+SIDES: Final = ("prior", "incoming")
+
+
+def ref_holds(ref: str) -> str:
+    """`ref`, an expression of a person ref's JSON text (`decision_people.to_record`),
+    holding one of {person_keys}."""
+    return f"hasAny(JSONExtract({ref}, 'keys', 'Array(String)'), {{person_keys:Array(String)}})"
+
+
+def ref_field_holds(ref: str) -> str:
+    """A row of an owner or decision maker ref (`field_name`) whose ref, the JSON text
+    `ref`, holds one of {person_keys}."""
+    fields = ", ".join(f"'{f}'" for f in REF_FIELDS)
+    return f"field_name IN ({fields}) AND {ref_holds(ref)}"
+
+
+def conflict_holds(side: str) -> str:
+    """A conflict row of an owner or decision maker ref whose `side` holds one of
+    {person_keys}. A record write stores a side as the JSON of the record's value, which
+    for a ref is its JSON text: the ref is that side's JSON string."""
+    return ref_field_holds(f"JSONExtractString({side}_value)")
+
+
 # The erasure form's deletes: every row of the records below the version the call wrote,
-# and every conflict row naming one of them (it holds that record's value of a field).
+# and every conflict row naming one of them (it holds that record's value of a field), or
+# with {person_keys} only those of an owner or decision maker ref whose side naming one
+# holds one of the keys, the only ones that hold what the rewrite removes.
 _BELOW: Final = f"{_IDS} AND version < {{ver:UInt64}}"
 _SCRUBS: Final = (
     f"DELETE FROM loom.memory_records WHERE {_KEY} AND {_BELOW}{_SYNC}",
     f"DELETE FROM loom.memory_record_fields WHERE {_FIELD_ROWS} AND version < {{ver:UInt64}}"
     f"{_SYNC}",
     f"DELETE FROM loom.memory_record_versions WHERE {_KEY} AND {_BELOW}{_SYNC}",
-    f"DELETE FROM loom.memory_record_conflicts WHERE {_KEY}"
-    " AND (prior_record_id IN {ids:Array(UUID)} OR incoming_record_id IN {ids:Array(UUID)})"
-    f"{_SYNC}",
+)
+_NAMING: Final = (
+    f"{_KEY} AND (prior_record_id IN {{ids:Array(UUID)}} OR incoming_record_id IN"
+    " {ids:Array(UUID)})"
+)
+_CONFLICTS: Final = f"DELETE FROM loom.memory_record_conflicts WHERE {_NAMING}{_SYNC}"
+_CONFLICTS_HOLDING: Final = (
+    f"DELETE FROM loom.memory_record_conflicts WHERE {_KEY} AND ("
+    + " OR ".join(f"({s}_record_id IN {{ids:Array(UUID)}} AND {conflict_holds(s)})" for s in SIDES)
+    + f"){_SYNC}"
 )
 
 
@@ -102,6 +137,7 @@ class Restamp(NamedTuple):
     status: str
     valid_to: datetime | None
     tombstoned_at: datetime | None
+    valid_at: datetime | None
 
 
 class StoredRecord(NamedTuple):
@@ -203,11 +239,14 @@ async def delete_below(
     field_names: Collection[str],
     *,
     version: int,
+    conflict_keys: Collection[str] | None = None,
     ch: _CHClient | None = None,
 ) -> None:
     """The erasure form: every row of `record_ids` below `version` in the three record
     tables (in `loom.memory_record_fields`, those of `field_names`), and every conflict row
-    naming one, one statement per table for all of them."""
+    naming one (with `conflict_keys`, one of an owner or decision maker ref whose side
+    naming one holds one of these person keys), one statement per table for all of
+    them."""
     if not record_ids:
         return
     client = ch or _default_client()
@@ -216,6 +255,10 @@ async def delete_below(
         "names": sorted(set(field_names)),
         "ver": version,
     }
+    conflicts = _CONFLICTS
+    if conflict_keys is not None:
+        conflicts = _CONFLICTS_HOLDING
+        params["person_keys"] = sorted(set(conflict_keys))
     with governance_journal.not_journalled("store.superseded"):
-        for sql in _SCRUBS:
+        for sql in (*_SCRUBS, conflicts):
             await client.execute(sql, params)

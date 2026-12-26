@@ -1,12 +1,14 @@
-"""Reads the public channels a `slack` source names, through the bot token of an
-internal app.
+"""Reads the channels a `slack` source names, through the bot token of an internal app.
 
 The host is fixed (`SLACK_URL`) and a redirect is refused, never followed. A token is
 accepted only while Slack says it holds both `REQUIRED_SCOPES` and nothing outside
-`ALLOWED_SCOPES` (`auth_test`), so a stored token can never read a private channel or a
-direct message, or write. Every request draws its method from the upstream budget of the
-scope its entry point opened (`server.clients.upstream_draw`), at Slack's published tier
-for the method (`_DOCUMENTED`) unless the source declares a rate, and reports its answer:
+`ALLOWED_SCOPES` (`auth_test`), so a public source's token can never read a private
+channel or a direct message, or write. A source that reads private channels checks its
+token against `PRIVATE_REQUIRED_SCOPES` and `PRIVATE_ALLOWED_SCOPES` instead: it reads
+private channels and their members' emails, and still no direct message. Every request
+draws its method from the upstream budget of the scope its entry point opened
+(`server.clients.upstream_draw`), at Slack's published tier for the method
+(`_DOCUMENTED`) unless the source declares a rate, and reports its answer:
 a rate limit pauses the method on that credential for every process, for its
 `Retry-After` or else Slack's advised minute.
 
@@ -24,7 +26,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Final
 
 import httpx
 
@@ -43,22 +45,36 @@ from server.core.capped_body import read_capped
 from server.core.upstream_budget import Declared
 
 SLACK_URL = "https://slack.com/api"
+# The upstream a source of this kind reads, as an evidence pack's governance file names it.
+ORIGIN = SLACK_URL
 REQUIRED_SCOPES = frozenset({"channels:history", "channels:read"})
 # Names for people, matching people by email, and the opt-out reaction; nothing that
 # reads a private channel or a direct message, or writes.
 ALLOWED_SCOPES = REQUIRED_SCOPES | {"users:read", "users:read.email", "reactions:read"}
+# A private source reads the private channels the app is in, and their members' emails,
+# which their copies' access lists hold.
+PRIVATE_REQUIRED_SCOPES = REQUIRED_SCOPES | {
+    "groups:history",
+    "groups:read",
+    "users:read",
+    "users:read.email",
+}
+PRIVATE_ALLOWED_SCOPES = ALLOWED_SCOPES | {"groups:history", "groups:read"}
 _MAX_BODY = 16 * 1024 * 1024  # not a setting: a 999-message page is well under 4 MiB
 _MAX_RETRY_AFTER_S = 3600  # not a setting: the longest wait a sync turn honours
 _DEFAULT_RETRY_AFTER_S = 60  # not a setting: Slack's own advice without a header
-# not a setting: the upstream's published method tiers, in requests a second (Tier 3: 50 a
-# minute, Tier 4: 100 a minute), one at a time.
+# not a setting: the upstream's published method tiers, in requests a second (Tier 2: 20 a
+# minute, Tier 3: 50 a minute, Tier 4: 100 a minute), one at a time.
 _DOCUMENTED: Mapping[str, Declared] = MappingProxyType(
     {
         "conversations.info": Declared(50 / 60, burst=1),
         "conversations.history": Declared(50 / 60, burst=1),
+        "conversations.list": Declared(20 / 60, burst=1),
+        "conversations.members": Declared(100 / 60, burst=1),
         "conversations.replies": Declared(50 / 60, burst=1),
         "users.conversations": Declared(50 / 60, burst=1),
         "users.info": Declared(100 / 60, burst=1),
+        "users.list": Declared(20 / 60, burst=1),
         "users.lookupByEmail": Declared(50 / 60, burst=1),
     }
 )
@@ -66,10 +82,13 @@ _DOCUMENTED: Mapping[str, Declared] = MappingProxyType(
 METHOD_CLASSES = frozenset(_DOCUMENTED) | {"auth.test"}
 # A page asks for the most Slack hands out when the caller names no limit.
 _PAGE_MAX = {"conversations.history": 999, "conversations.replies": 1000}
+_MEMBERS_PAGE = 1000  # not a setting: the most conversations.members hands out a page
+_USERS_PAGE = 1000  # not a setting: the most users.list hands out a page
 _TOKEN_RE = re.compile(r"xoxb-[A-Za-z0-9-]{10,250}")
-# A public channel's id; the same pattern as `server.knowledge.domain.sources`'s, which a
-# client may not import. A private (G…) or direct (D…) conversation never matches.
-CHANNEL_ID_RE = re.compile(r"C[A-Z0-9]{6,20}")
+# A channel's id, public or private: the same pattern as `server.knowledge.domain.sources`'s
+# PRIVATE_CHANNEL_ID_RE, which a client may not import. A direct (D…) conversation never
+# matches; which channels a source may read is the domain's rule and the token's scopes.
+CHANNEL_ID_RE = re.compile(r"[CG][A-Z0-9]{6,20}")
 _TS_RE = re.compile(r"\d{9,11}\.\d{6}")
 _USER_RE = re.compile(r"[UWB][A-Z0-9]{6,20}")
 _TEAM_RE = re.compile(r"T[A-Z0-9]{6,20}")
@@ -162,6 +181,8 @@ class ChannelInfo:
     is_external: bool
     is_archived: bool
     is_member: bool
+    # A group direct message, which Slack lists as a private conversation.
+    is_mpim: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,6 +201,10 @@ class SlackUser:
     email: str
     is_bot: bool
     deleted: bool
+    # Whether Slack says the member confirmed `email`.
+    email_confirmed: bool = False
+    # An app's user, which is no person.
+    is_app_user: bool = False
 
 
 def parse_credential(credential: str) -> str:
@@ -189,7 +214,7 @@ def parse_credential(credential: str) -> str:
     if text.startswith("{"):
         try:
             data = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             data = None
         if not isinstance(data, dict) or set(data) != {"bot_token"}:
             raise _not_a_bot_token()
@@ -211,10 +236,13 @@ def _not_a_bot_token() -> TokenRefused:
     )
 
 
-async def auth_test(token: str) -> SlackAuth:
+async def auth_test(token: str, *, private: bool = False) -> SlackAuth:
     """The token's workspace, scopes and bot user. TokenRefused when Slack does not say
     which scopes it holds, when it lacks a required one or holds one Loom does not
-    allow, and for an app installed for a whole Enterprise org."""
+    allow, and for an app installed for a whole Enterprise org. `private` checks the
+    scopes of a source that reads private channels."""
+    required = PRIVATE_REQUIRED_SCOPES if private else REQUIRED_SCOPES
+    allowed = PRIVATE_ALLOWED_SCOPES if private else ALLOWED_SCOPES
     body, headers = await _call(token, "auth.test", {})
     raw = headers.get("x-oauth-scopes")
     if raw is None:
@@ -223,13 +251,13 @@ async def auth_test(token: str) -> SlackAuth:
             reason="scopes_unknown",
         )
     scopes = frozenset(s.strip() for s in raw.split(",") if s.strip())
-    if missing := sorted(REQUIRED_SCOPES - scopes):
+    if missing := sorted(required - scopes):
         raise TokenRefused(
             f"the token lacks {missing[0]}; add it to the app and reinstall it",
             reason="scope_missing",
             scope=missing[0],
         )
-    if extra := sorted(scopes - ALLOWED_SCOPES):
+    if extra := sorted(scopes - allowed):
         raise TokenRefused(
             f"the token holds {extra[0]}, which Loom does not allow; create a token without it",
             reason="scope_refused",
@@ -255,7 +283,7 @@ async def auth_test(token: str) -> SlackAuth:
 
 async def channel_info(token: str, channel: str) -> ChannelInfo:
     """One channel's name and state. ValueError before any request for an id that is no
-    public channel's."""
+    channel's."""
     _checked(CHANNEL_ID_RE, channel, "channel")
     body, _ = await _call(token, "conversations.info", {"channel": channel})
     raw = body.get("channel")
@@ -264,15 +292,56 @@ async def channel_info(token: str, channel: str) -> ChannelInfo:
     return _channel(raw, member=bool(raw.get("is_member")))
 
 
-async def app_channels(token: str, *, cursor: str = "") -> tuple[list[ChannelInfo], str]:
-    """One page of the public channels the app is in, archived ones included, and the
-    cursor of the next page ('' at the end)."""
-    params: dict[str, Any] = {"types": "public_channel", "exclude_archived": "false", "limit": 1000}
+async def app_channels(
+    token: str, *, cursor: str = "", private: bool = False
+) -> tuple[list[ChannelInfo], str]:
+    """One page of the public channels the app is in (the private ones with `private`),
+    archived ones included, and the cursor of the next page ('' at the end)."""
+    params: dict[str, Any] = {
+        "types": "private_channel" if private else "public_channel",
+        "exclude_archived": "false",
+        "limit": 1000,
+    }
     if cursor:
         params["cursor"] = cursor
     body, _ = await _call(token, "users.conversations", params)
     found = [_channel(c, member=True) for c in body.get("channels") or [] if isinstance(c, dict)]
     return found, _next_cursor("users.conversations", body, cursor)
+
+
+async def public_channels(token: str, *, cursor: str = "") -> tuple[list[ChannelInfo], str]:
+    """One page of the workspace's public channels, archived ones left out, each with
+    whether the app is in it, and the cursor of the next page ('' at the end). Nothing
+    joins a channel: the stored token may not (`ALLOWED_SCOPES`)."""
+    params: dict[str, Any] = {"types": "public_channel", "exclude_archived": "true", "limit": 1000}
+    if cursor:
+        params["cursor"] = cursor
+    body, _ = await _call(token, "conversations.list", params)
+    found = [
+        _channel(c, member=bool(c.get("is_member")))
+        for c in body.get("channels") or []
+        if isinstance(c, dict)
+    ]
+    return found, _next_cursor("conversations.list", body, cursor)
+
+
+async def channel_members(token: str, channel: str, *, cursor: str = "") -> tuple[list[str], str]:
+    """One page of a channel's member ids, and the cursor of the next page ('' at the
+    end). A value that is no member id is left out."""
+    _checked(CHANNEL_ID_RE, channel, "channel")
+    params: dict[str, Any] = {"channel": channel, "limit": _MEMBERS_PAGE}
+    if cursor:
+        params["cursor"] = cursor
+    body, _ = await _call(token, "conversations.members", params)
+    raw = body.get("members")
+    if not isinstance(raw, list):
+        raise VendorError("conversations.members: unexpected answer")
+    found = [m for m in raw if isinstance(m, str) and _USER_RE.fullmatch(m)]
+    return found, _next_cursor("conversations.members", body, cursor)
+
+
+# Asks for each message's metadata, which the store leaves out by default.
+_WITH_METADATA: Final = {"include_all_metadata": "true"}
 
 
 async def history(
@@ -286,11 +355,11 @@ async def history(
     limit: int = 0,
 ) -> Page:
     """One page of a channel's messages from `oldest` (to `latest` when given), newest
-    first; `inclusive` counts both bounds and is sent only with both. `limit` 0 asks for
-    the most a page holds."""
+    first, each with its metadata (which marks a post `loom_answer`); `inclusive` counts
+    both bounds and is sent only with both. `limit` 0 asks for the most a page holds."""
     _checked(CHANNEL_ID_RE, channel, "channel")
     _checked(_TS_RE, oldest, "oldest")
-    params: dict[str, Any] = {"channel": channel, "oldest": oldest}
+    params: dict[str, Any] = {"channel": channel, "oldest": oldest, **_WITH_METADATA}
     if latest:
         _checked(_TS_RE, latest, "latest")
         params["latest"] = latest
@@ -300,11 +369,20 @@ async def history(
 
 
 async def replies(token: str, channel: str, ts: str, *, cursor: str = "", limit: int = 0) -> Page:
-    """One page of a thread: its parent, then its replies, oldest first."""
+    """One page of a thread: its parent, then its replies, oldest first, each with its
+    metadata."""
     _checked(CHANNEL_ID_RE, channel, "channel")
     _checked(_TS_RE, ts, "ts")
-    params: dict[str, Any] = {"channel": channel, "ts": ts}
+    params: dict[str, Any] = {"channel": channel, "ts": ts, **_WITH_METADATA}
     return await _page(token, "conversations.replies", params, cursor, limit)
+
+
+def member_name(*names: object) -> str:
+    """The first of `names` that is not blank, its whitespace collapsed and cut at
+    `_MAX_NAME`: a member's name as a lookup answers it, and as an archive import shows
+    one its export lists. '' when every name is blank."""
+    found = next((" ".join(str(n).split()) for n in names if str(n or "").strip()), "")
+    return found[:_MAX_NAME]
 
 
 async def user_info(token: str, user: str) -> SlackUser:
@@ -314,21 +392,47 @@ async def user_info(token: str, user: str) -> SlackUser:
     raw = body.get("user")
     if not isinstance(raw, dict):
         raise VendorError("users.info: unexpected answer")
+    return _user(raw, user)
+
+
+async def workspace_members(token: str, *, cursor: str = "") -> tuple[list[SlackUser], str]:
+    """One page of the workspace's member directory, bots and deactivated members
+    included, and the cursor of the next page ('' at the end). An entry that names no
+    member id is left out."""
+    params: dict[str, Any] = {"limit": _USERS_PAGE}
+    if cursor:
+        params["cursor"] = cursor
+    body, _ = await _call(token, "users.list", params)
+    raw = body.get("members")
+    if not isinstance(raw, list):
+        raise VendorError("users.list: unexpected answer")
+    found = [
+        _user(m, "")
+        for m in raw
+        if isinstance(m, dict) and _USER_RE.fullmatch(str(m.get("id") or ""))
+    ]
+    return found, _next_cursor("users.list", body, cursor)
+
+
+def _user(raw: dict[str, Any], user: str) -> SlackUser:
+    """A member as `users.info` and `users.list` answer one; `user` is its id when the
+    answer names none."""
     found = raw.get("profile")
     profile: dict[str, Any] = found if isinstance(found, dict) else {}
-    names = (
+    name = member_name(
         profile.get("display_name_normalized"),
         profile.get("display_name"),
         raw.get("real_name"),
         raw.get("name"),
     )
-    name = next((" ".join(str(n).split()) for n in names if str(n or "").strip()), "")
     return SlackUser(
         id=str(raw.get("id") or user),
-        name=name[:_MAX_NAME],
+        name=name,
         email=str(profile.get("email") or "").strip().lower(),
         is_bot=bool(raw.get("is_bot")),
         deleted=bool(raw.get("deleted")),
+        email_confirmed=raw.get("is_email_confirmed") is True,
+        is_app_user=bool(raw.get("is_app_user")),
     )
 
 
@@ -360,6 +464,7 @@ def _channel(raw: dict[str, Any], *, member: bool) -> ChannelInfo:
         is_external=bool(raw.get("is_ext_shared") or raw.get("is_pending_ext_shared")),
         is_archived=bool(raw.get("is_archived")),
         is_member=member,
+        is_mpim=bool(raw.get("is_mpim")),
     )
 
 
@@ -459,6 +564,9 @@ __all__ = [
     "ALLOWED_SCOPES",
     "CHANNEL_ID_RE",
     "METHOD_CLASSES",
+    "ORIGIN",
+    "PRIVATE_ALLOWED_SCOPES",
+    "PRIVATE_REQUIRED_SCOPES",
     "REQUIRED_SCOPES",
     "SLACK_URL",
     "ChannelInfo",
@@ -480,9 +588,12 @@ __all__ = [
     "app_channels",
     "auth_test",
     "channel_info",
+    "channel_members",
     "history",
     "lookup_by_email",
     "parse_credential",
+    "public_channels",
     "replies",
     "user_info",
+    "workspace_members",
 ]

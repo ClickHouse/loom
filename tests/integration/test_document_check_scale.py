@@ -25,6 +25,7 @@ import pytest
 
 from server.knowledge.domain import check_rules
 from server.knowledge.domain.anchor_grammar import PARSE_VERSION
+from tests.integration import _copy_vectors
 from tests.integration._resources import unique_org
 
 pytestmark = [pytest.mark.usefixtures("ch_target_required"), pytest.mark.slow, pytest.mark.asyncio]
@@ -102,7 +103,10 @@ async def scaled(ch_client: Any) -> AsyncIterator[dict[str, Any]]:
 
 
 def _embed(ch: Any, params: dict[str, Any], first: int, last: int) -> None:
+    """The chunks of documents `first` to `last`, and their copy rows, which the
+    near-duplicate check reads the vectors from."""
     ch.command(_CHUNKS, parameters={**params, "first": first, "rows": 3 * (last - first)})
+    ch.command(_copy_vectors.COPY_WRITTEN, parameters={"org": params["org"], "ns": params["ns"]})
 
 
 def _logged(ch: Any, tag: str) -> list[dict[str, Any]]:
@@ -154,12 +158,14 @@ async def _checks(org: str, ns: str, **kw: Any) -> Any:
     from server.knowledge.app.document_checks import SOURCE_OP, run_checks
 
     withheld = await copy_freshness.withheld(org, [ns])
-
-    async def hides(source_uri: str) -> bool:
-        return withheld.hides(ns, source_uri)
-
     marks = marks_read.MarkNamespaces(org, op=SOURCE_OP)
-    return await run_checks(org, ns, hides=hides, mark_namespaces=marks, **kw)
+    return await run_checks(
+        org,
+        ns,
+        named=lambda uris: copy_freshness.kept(withheld, org, ns, uris),
+        mark_namespaces=marks,
+        **kw,
+    )
 
 
 def _count(out: Any, code: str) -> int:

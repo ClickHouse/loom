@@ -290,6 +290,7 @@ async def run_arm(
                 "query": q,
                 "namespace_scope": "this",
                 "top_k": k,
+                "explain": True,  # each hit's score_components, for the per-query rows
                 **arm,
             }
             s = await _post(client, base + "/v1/memory.search", body, token)

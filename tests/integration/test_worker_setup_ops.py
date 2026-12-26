@@ -47,7 +47,11 @@ import httpx
 import pytest
 
 from server.settings import settings
-from tests.integration._resources import past_rate_limit_sync, unique_org
+from tests.integration._resources import (
+    past_rate_limit_sync,
+    require_mirrored_sources,
+    unique_org,
+)
 from tests.unit.cli_declaration_cases import HINT
 
 _SOURCE = {
@@ -316,20 +320,12 @@ def _person(mint_test_token: Any, org: str, namespaces: list[str], role: str, su
 
 @pytest.fixture
 def mirrored(control_plane_url: str, mint_test_token: Any, scope: tuple[str, str]) -> None:
-    """Skip unless the server has mirrored sources on: it then refuses an undeclared
-    session-content call before reading its body."""
+    """Skip unless the server has mirrored sources on, as `ops.capabilities` answers: a
+    refused undeclared call says only that the latch is set, which a mirror made with the
+    switch off also sets."""
     org, namespace = scope
     token = mint_test_token(org=org, namespaces=[namespace], roles=["writer"])
-    refused = httpx.post(
-        f"{control_plane_url}/v1/conversation.append",
-        json={},
-        headers={"Authorization": f"Bearer {token}"},
-        timeout=30,
-    )
-    detail = refused.json().get("detail")
-    code = detail.get("code") if isinstance(detail, dict) else ""
-    if (refused.status_code, code) != (409, "SESSION_PROTECTION_REQUIRED"):
-        pytest.skip("needs a server with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED=true")
+    require_mirrored_sources(control_plane_url, token)
 
 
 def _accounts(base: str, token: str, namespace: str) -> list[str]:

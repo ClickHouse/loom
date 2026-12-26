@@ -10,17 +10,22 @@ import time
 from collections.abc import Awaitable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
+from server.auth import namespace_labels
 from server.auth.aliases import lowered
 from server.auth.authz import CachedGate
+from server.auth.fail_closed import noting_failures
 from server.auth.grant_claims import admins_change, grant_change
 from server.auth.jwt import AuthInfo
 from server.auth.sharing import collection_kind, is_collection, owns_personal
-from server.core import pg, pg_mirrors, pg_registry
+from server.core import pg, pg_grants, pg_mirrors, pg_registry
 from server.core.ch import get_client, own_write_reads
-from server.core.grant_sql import LIVE_GRANT
+from server.core.errors import AuthInsufficientError, NotFoundError
+from server.core.grant_sql import LIVE_GRANT, UNENDED_GRANT, unended_grant
 from server.core.listed_names import quoted_name
+from server.core.logging_config import log_value
+from server.core.principals import is_public
 from server.identity.api.models import (
     NamespaceAccessibleEntry,
     NamespaceCancelRequestInput,
@@ -40,6 +45,7 @@ from server.identity.api.models import (
 )
 from server.identity.app import namespace as _registry
 from server.identity.app import namespace_kinds
+from server.identity.app.grants import last_admin_taken, public_reserved
 from server.identity.app.invites import tell_admins
 from server.identity.app.namespace_classification import RESTRICTED, config_classification
 from server.identity.domain import join_policy as _jp
@@ -47,6 +53,9 @@ from server.identity.domain.grants import GrantRole, GrantState
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import GRANT_ROLES, GrantRoleStr, Role, grant_rank
+
+# A join's new grant row, which replaces no live grant: no expiry and no reason.
+_NO_END = {"expires_at": None, "reason": ""}
 
 
 def _refuse_outside_role_map(op: str, org: str, namespace: str) -> None:
@@ -58,7 +67,6 @@ def _refuse_outside_role_map(op: str, org: str, namespace: str) -> None:
     before anything is read, so the answer is the same for a namespace that exists and one
     that does not."""
     from server.auth.context import current_auth
-    from server.core.errors import AuthInsufficientError
     from server.core.listed_names import quoted_scope
 
     auth = current_auth()
@@ -82,14 +90,22 @@ async def handle_namespace_join(
     namespace refuses the join, and to a caller with no grant or request there it answers
     as an absent name does. A restricted one also answers a caller with no grant or
     request there as an absent name does, unless it is a repository (a `code` directory
-    row) whose rule resolves to `approval`. A collection and a repository `writer` join are
-    refused. A new request emails the namespace's admins (`invites.tell_admins`). On a
-    namespace with no admin it waits on the org's admins (`grants.pending_for_me`), and one
-    on a restricted namespace with no admin, which no org authority reaches, is refused. The
-    join decides over every live row of the caller's, stored under any of their spellings
-    (`_caller_rows`), and writes over one of them rather than file a second one under the
-    spelling they signed in by: a row that already holds a request, which a new request
-    replaces, then the highest active grant, then the row spelled as the caller.
+    row) whose rule resolves to `approval`. A namespace with a default label the request
+    does not hold answers as an absent name does, to a member too, as the gate answers it
+    (`namespace_labels.filter_reach`) and `namespace.list_mine` lists no row of it, so no
+    answer confirms the name. Where the caller's reach of a namespace that label names
+    could not be verified, it is refused with the gate's retryable 403, and with the label
+    state unread with a 503 (`LabelStateUnavailable`), nothing written either way. A
+    collection and a repository `writer` join are refused. A new request emails the
+    namespace's admins (`invites.tell_admins`), on a restricted one saying that only a
+    token whose own role there is admin decides it. On a namespace with no admin it waits
+    on the org's admins (`grants.pending_for_me`), on a restricted one too, since an org
+    admin administers access there. The join decides over every live row of the caller's,
+    stored under any of their spellings (`_caller_rows`), and writes over one of them
+    rather than file a second one under the spelling they signed in by: a row that
+    already holds a request, which a new request replaces, then the highest active grant,
+    then the row spelled as the caller. A join that would write over a row stored under
+    the reserved subject `public` is refused.
 
     Idempotent where the namespace takes the join: asking for a role at or below one held,
     or again for the role a request waits on while that join still waits, changes nothing.
@@ -97,27 +113,62 @@ async def handle_namespace_join(
     off a restricted namespace, so asking for it or less writes no grant that would
     replace it.
     """
+    from server.auth.context import current_auth
     from server.core.errors import ValidationError
 
     _refuse_outside_role_map("namespace.join", input.org, input.namespace)
     if is_collection(input.namespace):
         raise ValidationError("a collection is shared by grants, not joined")
+    # The gate's label step; a waiting caller holds no read of the name, so keep its labels.
+    shown = await namespace_labels.admits(current_auth(), input.org, input.namespace, keep="labels")
+    if shown is None:
+        raise _unverified(input)
+    if not shown:
+        raise _absent(input)
     caller = _registry.resolve_subject(input.subject)
     held = sorted(await _caller_rows(input.org, input.namespace, caller), key=_write_order)
     subject = held[0][0] if held else caller
     async with grant_change(input.org, input.namespace, subject):
-        out, filed_kind = await _join(input, subject, [row for _, row in held[1:]])
-    if filed_kind is not None:
+        out, filed = await _join(input, subject, [row for _, row in held[1:]])
+    if filed is not None:
         # After the claim, which a slow mail server must not hold.
         await tell_admins(
             input.org,
             input.namespace,
-            kind=filed_kind,
+            kind=filed.kind,
             requester=subject,
             role=input.role,
             admins=out.pending_admins,
+            restricted=filed.restricted,
         )
     return out
+
+
+class _Filed(NamedTuple):
+    """A new request `_join` filed, whose admins are emailed: the namespace's kind, and
+    whether it is restricted, where only a token whose own role there is admin decides
+    it (`authz._check_restricted`)."""
+
+    kind: str
+    restricted: bool
+
+
+def _absent(input: NamespaceJoinInput) -> NotFoundError:
+    """The join's answer for a name it does not confirm: the words of an absent one."""
+    return NotFoundError(f"namespace {input.namespace!r} does not exist in org {input.org!r}")
+
+
+def _unverified(input: NamespaceJoinInput) -> AuthInsufficientError:
+    """The join's answer where a grant its label check needs could not be read: the gate's
+    retryable 403, which names no label."""
+    from server.core.errors import unverified_class
+    from server.core.listed_names import quoted_scope
+
+    return AuthInsufficientError(
+        f"cannot join {quoted_scope(input.org, input.namespace)}: Loom could not tell whether "
+        "this caller may read it; retry",
+        **unverified_class("AUTH_INSUFFICIENT", True),
+    )
 
 
 async def _caller_rows(org: str, namespace: str, subject: str) -> list[tuple[str, GrantState]]:
@@ -151,6 +202,60 @@ async def holds_live_row(org: str, namespace: str, subject: str) -> bool:
     return bool(await grants_repo.stored_spellings(org, namespace, spellings))
 
 
+async def kept_from(auth: Any, org: str, namespace: str) -> tuple[bool, bool]:
+    """Whether a configured `namespace` of `org` that the gate refused to the caller is
+    answered as a name that does not exist, as `code.repos` and the join answer it: a
+    restricted one is when it has no active directory row, or, unless it is a repository
+    whose rule resolves to approval (`join_policy.listed_when_restricted`), when the caller
+    (a delegated token, neither its creator nor itself) holds no grant or request there
+    (`holds_live_row`); a closed one is when the caller holds none
+    there either and the token's claim does not name it (`authz.names_namespace`: such a
+    token knows the name, and the gate's refusal, which names it too, tells it nothing
+    new); any other is not. Beside it, whether a read it needed failed, which keeps the
+    name from the caller too. A namespace the cached classification and the repository
+    entries call standard, and that the snapshot holds as not closed (`may_be_closed`),
+    reads nothing."""
+    from server.auth.authz import may_be_restricted, names_namespace
+    from server.identity.app.namespace_classification import is_restricted_cached, may_be_closed
+    from server.identity.app.registration import namespace_row
+
+    if not await may_be_restricted(org, namespace) and not may_be_closed(org, namespace):
+        return False, False
+    try:
+        row = await namespace_row(org, namespace)
+    except Exception as e:  # noqa: BLE001 — an unread rule keeps the name, as the listing does
+        logging.getLogger(__name__).warning(
+            "directory row of %s/%s unread: %s", log_value(org), log_value(namespace), log_value(e)
+        )
+        return True, True
+    # `may_be_restricted` is True while the classification cannot be read, and
+    # `may_be_closed` while the snapshot holds nothing: the repository entry, the last
+    # snapshot and the row just read decide then.
+    row = row or {}
+    restricted = is_restricted_cached(org, namespace) or row.get("classification") == RESTRICTED
+    active = bool(row.get("active"))
+    policy = _jp.effective_join_policy(row)
+    if not (restricted or (active and policy == _jp.CLOSED)):
+        return False, False
+    if not active:
+        return True, False  # the join takes nothing there, and `code.repos` lists nothing
+    if restricted and _jp.listed_when_restricted(str(row.get("kind") or "memory"), policy):
+        return False, False
+    if not restricted and names_namespace(auth, org, namespace):
+        return False, False
+    subjects = [str(getattr(auth, k, "") or "") for k in ("creator", "subject")]
+    try:
+        for subject in dict.fromkeys(filter(None, subjects)):
+            if await holds_live_row(org, namespace, subject):
+                return False, False
+        return True, False
+    except Exception as e:  # noqa: BLE001 — an unread standing keeps the name, as the listing does
+        logging.getLogger(__name__).warning(
+            "standing on %s/%s unread: %s", log_value(org), log_value(namespace), log_value(e)
+        )
+        return True, True
+
+
 def _asked(row: GrantState) -> GrantRole | None:
     """The role `row`'s request asks for: a pending row's own role, since it holds none,
     or an active grant's `pending_role`; None when it asks for nothing."""
@@ -174,41 +279,24 @@ def _write_order(held: tuple[str, GrantState]) -> tuple[bool, int]:
 
 async def _join(
     input: NamespaceJoinInput, subject: str, others: Sequence[GrantState]
-) -> tuple[NamespaceJoinOutput, str | None]:
+) -> tuple[NamespaceJoinOutput, _Filed | None]:
     """The join of the caller's row stored under `subject`, under its claim, beside their
-    `others` live rows under their other spellings, and the namespace's kind when it filed
-    a new request, whose admins are emailed; else None. It answers with the highest role
+    `others` live rows under their other spellings, and the request it filed, whose admins
+    are emailed (`_Filed`), else None. It answers with the highest role
     the person holds across all of them (`_top_grant`), or, holding none, the one an
     inheriting service account reads through its creator (`_inherited_role`)."""
 
-    ch = get_client()
-    if pg.enabled():
-        row = await pg_registry.row(
-            input.org,
-            input.namespace,
-            ("visibility", "active", "requires_approval", "kind", "join_policy", "classification"),
-        )
-    else:
-        row = await ch.query_one(
-            """
-            SELECT toString(visibility) AS visibility, active, requires_approval,
-                   ifNull(kind, 'memory') AS kind, toString(join_policy) AS join_policy,
-                   toString(classification) AS classification
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-            LIMIT 1
-            """,
-            params={"org": input.org, "ns": input.namespace},
-        )
-    if row is None or not bool(row.get("active", False)):
-        from server.core.errors import NotFoundError
+    from server.identity.app.registration import namespace_row
 
-        raise NotFoundError(f"namespace {input.namespace!r} does not exist in org {input.org!r}")
+    ch = get_client()
+    row = await namespace_row(input.org, input.namespace, ch=ch)
+    if row is None or not bool(row.get("active", False)):
+        raise _absent(input)
 
     # The directory row says how it is joined. `inherit` resolves to the default rule (public
     # + viewer + not requires_approval → active; else pending). Code namespaces have readers
     # and maintainers; a writer self-join on one is refused, not pended.
-    from server.core.errors import AuthInsufficientError, ValidationError
+    from server.core.errors import ValidationError
     from server.identity.store import grants as grants_repo
 
     existing = await grants_repo.find_any_grant(input.org, input.namespace, subject)
@@ -231,9 +319,7 @@ async def _join(
         # A closed namespace is joined by an admin's grant only; to a caller with no grant or
         # request there, a distinct refusal would confirm the name, so it answers as an
         # absent one does.
-        from server.core.errors import NotFoundError
-
-        raise NotFoundError(f"namespace {input.namespace!r} does not exist in org {input.org!r}")
+        raise _absent(input)
     ceiling = _jp.code_role_ceiling_violation(kind, input.role)
     if ceiling:
         raise ValidationError(ceiling, code="ROLE_CEILING")
@@ -256,21 +342,20 @@ async def _join(
     standing = await _standing(input, ch, mine, held_role, gated=gated, now=now)
     if standing is not None:
         return standing, None
+    if is_public(subject):
+        # A row an account made before `public` was reserved holds under that handle.
+        raise public_reserved(
+            f"your row on {quoted_name(input.namespace)} is held under the reserved name "
+            "public, so the join writes no grant over it"
+        )
 
     if gated:
+        # Every admin by grant is counted on a restricted namespace too: each decides there on
+        # a token whose own role is admin, an org or platform admin's sign-in or one an
+        # operator mints in their name, and the server does not store every sign-in that
+        # carries org admin (an org sign-in connection's admin group gives it). Their email
+        # says which token.
         pending_admins = await list_namespace_admins(ch, input.org, input.namespace)
-        if restricted and not pending_admins:
-            # A request no namespace admin can decide waits on the org's admins, but no org
-            # authority reaches a restricted namespace: refused, not filed to wait unseen.
-            # The caller knows the name (a grant or request of theirs, or a listed
-            # repository), and that repository's listing already says it has no maintainer.
-            from server.core.errors import PreconditionFailedError
-
-            raise PreconditionFailedError(
-                f"{input.namespace!r} has no {_jp.role_word(kind, 'admin')} yet, and as it is "
-                "restricted no one else can approve a request; ask again once it has one",
-                reason="no_admin",
-            )
         # No active grant → status='pending' row (zero access until an
         # admin flips it active); a second request replaces the first, it
         # never becomes a base role. Active grant → keep that base role and
@@ -288,6 +373,7 @@ async def _join(
                     "granted_at": now,
                     "granted_by": subject,
                     "revoked_at": None,
+                    **_NO_END,  # it replaces at most a pending row
                     "version": time.time_ns(),
                 }
             )
@@ -302,7 +388,7 @@ async def _join(
                 requested_role=input.role,
                 pending_admins=pending_admins,
                 joined_at=now,
-            ), kind
+            ), _Filed(kind, restricted)
 
         assert top is not None  # `existing` is an active grant among `mine`
         await grants_repo.insert_row(
@@ -317,6 +403,8 @@ async def _join(
                 "granted_at": now,
                 "granted_by": subject,
                 "revoked_at": None,
+                "expires_at": existing.expires_at,  # kept while the request waits
+                "reason": existing.reason,
                 "version": time.time_ns(),
             }
         )
@@ -328,7 +416,7 @@ async def _join(
             requested_role=input.role,
             pending_admins=pending_admins,
             joined_at=now,
-        ), kind
+        ), _Filed(kind, restricted)
 
     # Ungated path — single row, exact role requested. Of existing rows only a pending one
     # gets here (any held role is at least viewer); its request for more stays on file, and
@@ -347,6 +435,7 @@ async def _join(
             "granted_at": now,
             "granted_by": subject,
             "revoked_at": None,
+            **_NO_END,  # it replaces at most a pending row
             "version": time.time_ns(),
         }
     )
@@ -473,9 +562,9 @@ async def handle_namespace_leave(
             for subject, row in await _caller_rows(input.org, input.namespace, caller)
             if row.status != "pending"
         ]
-        admins = sum(row.role == "admin" for _, row in held)
+        admins = [row for _, row in held if row.role == "admin"]
         if admins:
-            await _refuse_last_admin(input, named=caller, also_going=admins - 1)
+            await _refuse_last_admin(input, admins, named=caller)
     out = NamespaceLeaveOutput(left=False, namespace=input.namespace)
     for subject, before in held:
         audit_as = caller if subject != caller or len(held) > 1 else None
@@ -486,20 +575,26 @@ async def handle_namespace_leave(
 
 
 async def _refuse_last_admin(
-    input: NamespaceLeaveInput, *, named: str, also_going: int = 0
+    input: NamespaceLeaveInput, going: list[GrantState], *, named: str
 ) -> None:
-    """Refuse a leave that would take the namespace's last active admin grant, with
-    `also_going` more of its admin rows taken by the same leave, naming the leaver as
-    they signed in (`named`), whichever spelling the grant is stored under."""
-    from server.identity.store import grants as grants_repo
+    """Refuse a leave that takes `going`, admin rows of the leaver's, when they hold the
+    namespace's last admin grant, or its last one that does not expire (`last_admin_taken`),
+    naming the leaver as they signed in (`named`), whichever spelling the grant is stored
+    under."""
+    from server.core.errors import PreconditionFailedError
 
-    admins = await grants_repo.count_active_admins(input.org, input.namespace, ch=get_client())
-    if admins <= 1 + also_going:
-        from server.core.errors import PreconditionFailedError
-
+    taken = await last_admin_taken(input.org, input.namespace, going)
+    who, where = quoted_name(named), quoted_name(input.namespace)
+    if taken == "admin":
         raise PreconditionFailedError(
-            f"{named!r} is the only admin of {input.namespace!r}; promote "
-            f"another member to admin (grants.create) before leaving"
+            f"{who} is the only admin of {where}; promote another member to admin "
+            "(grants.create) before leaving"
+        )
+    if taken == "lasting":
+        raise PreconditionFailedError(
+            f"{who} is the last admin of {where} whose grant does not expire; make another "
+            "member an admin with no expiry (grants.create role=admin replace=true, with no "
+            "expires_at) before leaving"
         )
 
 
@@ -538,7 +633,7 @@ async def _leave(
     if existing is None:
         return NamespaceLeaveOutput(left=False, namespace=input.namespace)
     if existing.role == "admin":
-        await _refuse_last_admin(input, named=caller)
+        await _refuse_last_admin(input, [existing], named=caller)
 
     now = datetime.now(UTC).replace(tzinfo=None)
     await _drop(
@@ -552,6 +647,8 @@ async def _leave(
             "granted_at": now,
             "granted_by": existing.granted_by,
             "revoked_at": now,
+            "expires_at": existing.expires_at,
+            "reason": existing.reason,
             "version": time.time_ns(),
         },
         audit_as,
@@ -656,6 +753,8 @@ async def _cancel_request(
                 "granted_at": now,
                 "granted_by": existing.granted_by or subject,
                 "revoked_at": now,
+                "expires_at": existing.expires_at,
+                "reason": existing.reason,
                 "version": time.time_ns(),
             },
             audit_as,
@@ -682,6 +781,8 @@ async def _cancel_request(
             "granted_at": now,
             "granted_by": existing.granted_by or subject,
             "revoked_at": None,
+            "expires_at": existing.expires_at,
+            "reason": existing.reason,
             "version": time.time_ns(),
         },
         audit_as,
@@ -726,9 +827,9 @@ _GRANT_ROWS = """
         ) AS v
             ON v.org = g.org AND v.namespace = g.namespace
         WHERE g.org = {org:String} AND lower(g.subject) IN {subs:Array(String)}
-          AND g.revoked_at IS NULL
+          AND {unended}
           AND ifNull(n.active, true) = true
-"""
+""".replace("{unended}", unended_grant("g"))
 
 # A grant on a namespace with no directory row (a repository listed only in
 # LOOM_CODE_REPOS_JSON) is a member's too: with the default, the join's empty side reads
@@ -764,18 +865,22 @@ _MEMBERSHIP_OWNED_SQL = f"""
 
 
 # `_MEMBERSHIP_SQL`'s grants and directory rows on the Postgres heads; the visits that clear
-# `is_new` stay in ClickHouse and are matched in `_pg_membership_rows`.
-_PG_GRANT_ROWS = """
+# `is_new` stay in ClickHouse and are matched in `_pg_membership_rows`. The grants are read
+# per spelling (`pg_grants.person_grants`).
+_PERSON_GRANTS = pg_grants.person_grants(
+    "org, namespace, subject, role, status, pending_role, pending_since, granted_at, granted_by",
+    UNENDED_GRANT,
+)
+_PG_GRANT_ROWS = f"""
     SELECT g.namespace, g.role, g.status, g.pending_role, g.pending_since,
            g.granted_at AS joined_at, g.granted_by, g.subject,
            coalesce(n.visibility, 'private') AS visibility, coalesce(n.kind, '') AS kind,
            coalesce(n.title, '') AS title, coalesce(n.description, '') AS description,
-           coalesce(n.owner_email, '') AS owner_email, coalesce(n.tags, '{}') AS tags,
+           coalesce(n.owner_email, '') AS owner_email, coalesce(n.tags, '{{}}') AS tags,
            coalesce(n.classification, 'standard') AS classification, 0 AS owned
-    FROM loom.namespace_grants AS g
+    FROM {_PERSON_GRANTS} AS g
     LEFT JOIN loom.namespaces AS n ON n.org = g.org AND n.namespace = g.namespace
-    WHERE g.org = $1 AND lower(g.subject) = ANY($2) AND g.revoked_at IS NULL
-      AND coalesce(n.active, true)
+    WHERE coalesce(n.active, true)
 """
 _PG_MEMBERSHIP_SQL = f"{_PG_GRANT_ROWS} ORDER BY g.granted_at DESC"
 # `_MEMBERSHIP_OWNED_SQL` on the heads.
@@ -930,7 +1035,11 @@ async def handle_namespace_list_mine(
     directory ties to it (`server.auth.aliases`: a person's login handle and
     verified email are one principal, as the read gate counts them). Also auto-claims
     `personal-<sub>` if it doesn't yet exist — the dashboard calls this on
-    load, so the personal namespace lazily-creates on first visit.
+    load, so the personal namespace lazily-creates on first visit. A delegation token
+    lists only the namespaces its role map names, never the rest of the person's. A
+    namespace whose default label the request does not hold is not listed, as the gate
+    answers it as missing (`namespace_labels.hidden_names`); raises
+    `LabelStateUnavailable` when the label state cannot be read.
     """
     from server.auth.aliases import subject_aliases
     from server.code.domain.index.repos import derived_once
@@ -959,6 +1068,11 @@ async def handle_namespace_list_mine(
     # nothing to complete either.
     owner = caller if auth is not None else ""
     fetched = await _membership_rows(ch, input.org, subjects, owner=owner)
+    if auth is not None and auth.act:
+        # A delegation token learns of the person's account only what its consent and its
+        # bot's roles bound: the namespaces its role map names. Its claim-only rows below
+        # are the map's own names, and inherited rows are only a client token's.
+        fetched = [r for r in fetched if auth.effective_role(input.org, r["namespace"]) is not None]
     owned_rows = [r for r in fetched if r.get("owned")]
     grant_rows = _one_per_namespace([r for r in fetched if not r.get("owned")])
     # the configured kinds, and each grant a token inherits when `_inherited_rows` asks
@@ -993,7 +1107,7 @@ async def handle_namespace_list_mine(
         from server.auth.authz import live_claims
 
         if auth is not None:
-            # A soft-deleted namespace a sign-in names for its take-back is no membership,
+            # A soft-deleted namespace a claim names for its take-back is no membership,
             # as its grant row is none: the picker never offers it.
             skip = seen | await namespace_kinds.deleted(input.org)
             jwt_only = await live_claims(
@@ -1035,6 +1149,14 @@ async def handle_namespace_list_mine(
                 )
             )
 
+        # The gate answers a namespace whose default label the request does not hold as
+        # missing, and `namespace.join` answers it as an absent name: no row names it, a
+        # member's own grant or request included.
+        listed = {r.namespace for r in out_rows} | {str(r["namespace"]) for r in owned_rows}
+        hidden = set(await namespace_labels.hidden_names(auth, input.org, listed))
+        if hidden:
+            out_rows = [r for r in out_rows if r.namespace not in hidden]
+            owned_rows = [r for r in owned_rows if r["namespace"] not in hidden]
         read = auth is not None and await _say_token_roles(auth, input.org, out_rows)
         # Inside the block: `taken_up` asks each inherited namespace's repository entry.
         await _say_in_sessions(ch, input.org, out_rows)
@@ -1056,19 +1178,39 @@ async def handle_namespace_list_accessible(
     A wildcard token may reach namespaces the list does not enumerate.
 
     A failed role lookup fails the request: the token's roles are
-    required to answer it.
+    required to answer it. So does a read the list needs that failed without an outage
+    (`fail_closed.noting_failures`), such as the caller's shared collections, which then
+    leaves out namespaces the token reads: 503, retryable, never a shorter list.
     """
-    from server.auth.context import current_auth, resolve_my_namespaces
-    from server.core.errors import AuthInsufficientError
-    from server.core.naming import present
+    from server.auth.context import current_auth
+    from server.core.errors import BackendUnavailableError
 
     auth = current_auth()
     if auth is None:
         raise AuthInsufficientError("namespace.list_accessible requires authentication")
 
-    namespaces = await resolve_my_namespaces(input.org)
     wildcard_role = _wildcard_role(auth, input.org)
-    gate = CachedGate(auth, input.org)
+    roles, cut = await noting_failures(_accessible_roles(auth, input.org, wildcard_role))
+    if cut:
+        raise BackendUnavailableError(
+            "which namespaces this token can read cannot be told yet", retryable=True
+        )
+    return NamespaceListAccessibleOutput(
+        rows=[NamespaceAccessibleEntry(namespace=ns, role=role) for ns, role in roles.items()],
+        wildcard_role=wildcard_role,
+    )
+
+
+async def _accessible_roles(
+    auth: AuthInfo, org: str, wildcard_role: GrantRoleStr | None
+) -> dict[str, GrantRoleStr]:
+    """The namespaces the token reads, with `ns_write` names past a wildcard claim the gate
+    admits, and its highest role in each."""
+    from server.auth.context import resolve_my_namespaces
+    from server.core.naming import present
+
+    namespaces = await resolve_my_namespaces(org)
+    gate = CachedGate(auth, org)
 
     if wildcard_role is not None and auth.write_namespaces:
         seen = set(namespaces)
@@ -1081,12 +1223,7 @@ async def handle_namespace_list_accessible(
                 namespaces.append(ns)
                 seen.add(ns)
 
-    roles = await _resolve_held_roles(gate, namespaces)
-
-    return NamespaceListAccessibleOutput(
-        rows=[NamespaceAccessibleEntry(namespace=ns, role=role) for ns, role in roles.items()],
-        wildcard_role=wildcard_role,
-    )
+    return await _resolve_held_roles(gate, namespaces)
 
 
 def asks_token_role(auth: Any, role: str, status: str) -> bool:
@@ -1167,15 +1304,21 @@ async def _held_roles(
     """For each of `namespaces` the gate admits the token at, the highest of admin, writer
     and viewer it admits; a namespace it admits at none (a restricted one, a collection no
     grant reaches) is left out. None when the gate could not answer, noted: the list answers
-    without."""
+    without. So too when a read the gate needed failed without an outage, which it refuses
+    as if no role were held (`fail_closed.noting_failures`): a role left out there may be
+    one the token holds."""
     try:
-        return await _resolve_held_roles(CachedGate(auth, org), namespaces)
+        held, cut = await noting_failures(_resolve_held_roles(CachedGate(auth, org), namespaces))
     except Exception as e:  # noqa: BLE001 — the list answers without the token roles
         logging.getLogger(__name__).warning(
             "namespace.list_mine: token roles unread (%s); none served", e
         )
         degradations.partial("namespace.list_mine", "token_roles_unread", e)
         return None
+    if cut:
+        degradations.partial("namespace.list_mine", "token_roles_unread")
+        return None
+    return held
 
 
 async def _say_review_counts(org: str, rows: list[_MineEntry]) -> None:

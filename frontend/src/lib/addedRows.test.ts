@@ -6,7 +6,12 @@ import { ADDED_PAGE_KEYS, NO_ANSWERS, notAnAnswer, pagesOf, parseAddedFile, sear
 // The Python SDK reads the same fixtures (tests/unit/test_read_added_file.py,
 // tests/unit/test_search_commands.py), so the CLI and the tab give the same pages and the
 // same script bytes. null in a frontend-only checkout, which has no tests tree.
-type FileFixture = { file: string; pages: unknown[]; errors: { file: string; words: string }[] };
+type FileFixture = {
+  file: string;
+  pages: unknown[];
+  errors: { file: string; words: string }[];
+  bom_file: { file: string; pages: unknown[] };
+};
 type ScriptFixture = { cases: { name: string; forms: string[]; script: string }[] };
 const fileText = await repositoryText("tests/fixtures", "added_rows_search.json");
 const files = fileText === null ? null : (JSON.parse(fileText) as FileFixture);
@@ -20,12 +25,20 @@ describe("parseAddedFile", () => {
     expect(parseAddedFile(files.file)).toEqual(files.pages);
   });
 
-  // Fails when the tab words a file that is no search's otherwise than the CLI.
+  // Fails when the tab words a file that is no search's otherwise than the CLI, or reads a
+  // key that is no string, such as 0 or false, where the CLI refuses it.
   it("gives the CLI's words for a file that holds no search answer", () => {
     if (files === null) return;
     for (const c of files.errors) expect(() => parseAddedFile(c.file)).toThrow(c.words);
     expect(() => parseAddedFile("")).toThrow(NO_ANSWERS);
     expect(() => parseAddedFile('{"lines": []} 42')).toThrow(notAnAnswer(2));
+  });
+
+  // Fails when a file saved with a byte order mark is read otherwise than the CLI reads it.
+  it("drops a leading byte order mark as the file is read, as the CLI does", async () => {
+    if (files === null) return;
+    const text = await new File([files.bom_file.file], "rows.json").text();
+    expect(parseAddedFile(text)).toEqual(files.bom_file.pages);
   });
 
   it("holds at most 500 keys of a kind a page", () => {

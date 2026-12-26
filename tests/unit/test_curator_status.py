@@ -4768,7 +4768,9 @@ def _opined(
             "memory_id": _id(n),
             "hash_prefix": curator_opinions.hash_prefix(_sha(content[0] if content else n)),
             "verdict": verdict,
-            "reason": "unclear" if verdict == "unclear" else "in_scope",
+            "reason": {"fits": "in_scope", "does_not_fit": "outside_scope", "unclear": "unclear"}[
+                verdict
+            ],
             "guide_revision": 3,
         }
         for n, verdict, *content in said
@@ -4831,6 +4833,21 @@ async def test_an_accept_of_does_not_fit_and_a_reject_of_fits_are_overridden(
     asked = _opined(3 * DAY, (1, "does_not_fit"), request=True)
     queue = await _queue(monkeypatch, requests=[asked], decisions=[_decided("accept", DAY, 1)])
     assert _against(queue) == (1, _iso(NOW - 3 * DAY), "")
+
+
+async def test_a_conflicting_opinion_does_not_count_against_the_reviewer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    said = _opined(3 * DAY, (1, "fits"), (2, "fits"))
+    metadata = json.loads(said["metadata"])
+    metadata["opinions"][0]["reason"] = "sensitive"
+    said["metadata"] = json.dumps(metadata)
+    queue = await _queue(
+        monkeypatch,
+        passes=[said],
+        decisions=[_decided("reject", DAY, 1), _decided("reject", DAY, 2)],
+    )
+    assert queue.overridden_30d == 1
 
 
 async def test_a_rejection_of_fits_that_was_undone_is_not_overridden(

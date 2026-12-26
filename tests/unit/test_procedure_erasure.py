@@ -4,6 +4,7 @@ and procedural rows embed their text, not their JSON."""
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -62,6 +63,43 @@ def test_delete_procedure_runs_by_key_scopes_to_one_procedure_and_skips_when_emp
     sql, params = ch.executed[0]
     assert "memory_key = {key:String}" in sql
     assert params["key"] == "procedure_x"
+
+
+@pytest.mark.parametrize(("keep_runs", "deleted"), [(False, ["procedure_x"]), (True, [])])
+def test_a_tombstone_that_keeps_runs_leaves_the_procedures_ledger(
+    monkeypatch: pytest.MonkeyPatch, keep_runs: bool, deleted: list[str]
+) -> None:
+    """A procedure's tombstone deletes its key's run ledger; one that keeps runs (a
+    derived row the decision cascade takes out of reads while another row at the key may
+    stay) leaves it to the cascade's purge, which takes the procedure's own runs."""
+    import server.memory.store as memory_repo
+    from server.memory.app import handlers, set_chunks
+
+    runs: list[str] = []
+
+    async def nothing(*_: Any, **__: Any) -> tuple[int, int]:
+        return (0, 0)
+
+    async def delete_runs(org: str, namespace: str, key: str, **_: Any) -> int:
+        runs.append(key)
+        return 1
+
+    monkeypatch.setattr(handlers, "get_client", _FakeCH)
+    monkeypatch.setattr(memory_repo, "tombstone_embeddings_for_key", nothing)
+    monkeypatch.setattr(memory_repo, "downgrade_consolidated_dependents", nothing)
+    monkeypatch.setattr(memory_repo, "delete_procedure_runs_by_key", delete_runs)
+    monkeypatch.setattr(set_chunks, "tombstone_row_chunks_fail_open", nothing)
+    row = SimpleNamespace(
+        org="o",
+        namespace="ns",
+        agent="agent-x",
+        user_id="-",
+        session_id="-",
+        memory_key="procedure_x",
+        memory_type="procedural",
+    )
+    asyncio.run(handlers._retire_derived(row, version=5, op="test", keep_runs=keep_runs))
+    assert runs == deleted
 
 
 def test_namespace_erasure_saga_includes_the_run_ledger(monkeypatch: pytest.MonkeyPatch) -> None:

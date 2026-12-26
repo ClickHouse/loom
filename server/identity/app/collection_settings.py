@@ -1,11 +1,14 @@
 """A collection's settings: in its directory row its archive (the date it is archived
 from, the namespaces that replace it, the down-rank factor of its hits), the categories
 its mined decisions take (`decision_categories`), its default answer set
-(`answer_defaults`) and its attribution opt-out list (`attribution_settings`); its label
-settings in their own table (`label_settings`)."""
+(`answer_defaults`), its attribution opt-out list (`attribution_settings`) and whether
+reads may group by its person facets (`facet_grouping`); its label settings in their own
+table (`label_settings`), which the write-label path reads by the collection's name as it
+does a namespace's."""
 
 from __future__ import annotations
 
+from contextlib import AsyncExitStack
 from typing import Any
 
 from server.auth import namespace_rows, sharing
@@ -24,6 +27,7 @@ from server.identity.app import (
     answer_defaults,
     attribution_settings,
     decision_categories,
+    facet_grouping,
     label_settings,
     namespace_lifecycle,
 )
@@ -43,17 +47,21 @@ async def handle_collection_settings_set(
     call without the dry run's `preview_sha256`, answers the previews and writes nothing."""
     org, namespace = input.org, input.namespace
     patch = {**namespace_lifecycle.patch_of(input), **decision_categories.patch_of(input)}
+    grouping = input.facet_person_grouping
     if (defaults := answer_defaults.sent(input)) is not None:
         patch[answer_defaults.FIELD] = defaults
     sent = attribution_settings.changes(input) or bool(label_settings.sent(input))
-    if not patch and not sent and not input.dry_run:
+    if not patch and grouping is None and not sent and not input.dry_run:
         raise ValidationError("supply at least one collection setting")
     if not sharing.is_collection(namespace) or sharing.is_personal(namespace):
         raise ValidationError("collection settings require a non-personal collection")
     ch = get_client()
     await namespace_lifecycle.admit(namespace, patch, ch)
     await decision_categories.admit(patch, ch)
-    async with account_change(org, namespace):
+    # `released` starts the opt-out rewrite once the lock is released, even when the label
+    # write fails: a task started under the lock would keep its statement bound and
+    # sequential reads.
+    async with AsyncExitStack() as released, account_change(org, namespace):
         with own_write_reads():
             row = await namespaces_repo.fetch_row(org, namespace, ch=ch)
             live = await collections_repo.fetch(org, namespace, ch=ch)
@@ -68,29 +76,42 @@ async def handle_collection_settings_set(
         )
         if verdict.dry_run:
             return await _answer(input, row, False, opt_out, labels, verdict)
+        grouped_was = facet_grouping.policy_of(row)
+        regrouped = await facet_grouping.admit(grouping, row, ch)
         await answer_defaults.admit(defaults, row, ch)
         held = {
             **namespace_lifecycle.stored(row),
             **decision_categories.stored(row),
             answer_defaults.FIELD: answer_defaults.stored_of(row),
         }
-        changed = any(held[key] != value for key, value in patch.items())
+        changed = regrouped or any(held[key] != value for key, value in patch.items())
+        if regrouped:
+            patch = {**patch, "facet_person_grouping": grouping}
         if opt_out is not None:
             patch, changed = {**patch, **opt_out.column()}, True
         if changed:
             stamp = max(naive_utc_now_seconds(), row["updated_at"])
             new = {**row, **patch, "updated_at": stamp}
-            # A changed opt-out list is in the table before the call answers: the next
-            # meeting write, through any replica, reads it.
+            # A changed opt-out list or person grouping is in the table before the call
+            # answers: the next meeting write or search, through any replica, reads it.
             written = await namespace_rows.write(
                 org,
                 [new],
                 edit=lambda held: held and {**held, **patch},
                 ch=ch,
-                settings=committed_insert_settings() if opt_out is not None else None,
+                settings=committed_insert_settings() if opt_out is not None or regrouped else None,
             )
             row = written[0] if written else row
+            if regrouped:
+                await facet_grouping.record_change(
+                    org, namespace, grouped_was, facet_grouping.policy_of(new), actor=writer_actor()
+                )
+        if opt_out is not None:
+            released.callback(attribution_settings.start_rewrite, org, namespace)
+            await attribution_settings.audit_change(org, namespace, opt_out, actor=writer_actor())
         if labels is not None and labels.changed:
+            # Last: a label write that fails leaves the stored opt-out list audited, its
+            # rewrite started once the lock is released.
             await label_settings.apply(
                 org,
                 namespace,
@@ -99,8 +120,6 @@ async def handle_collection_settings_set(
                 actor=writer_actor(),
             )
             changed = True
-    if opt_out is not None:
-        await attribution_settings.after_write(org, namespace, opt_out, actor=writer_actor())
     return await _answer(input, row, changed, opt_out, labels, verdict)
 
 
@@ -131,4 +150,5 @@ async def _answer(
             if facts is not None
             else None
         ),
+        label_person_writes=input.label_person_writes,
     )

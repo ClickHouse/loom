@@ -5,26 +5,29 @@ the dry run's counts and the counts taken again. Fake stores."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from pydantic import ValidationError as ModelInvalid
 
 from server.auth import authz, machines, namespace_labels
-from server.auth.namespace_labels import NamespaceLabelFacts, Withheld
+from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets
 from server.core import grant_cache
 from server.core.ch import decision_reads_var, sequential_reads_active
 from server.core.errors import (
     AuthInsufficientError,
+    BackendUnavailableError,
     LoomServerError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
 )
-from server.core.label_scope import GrantChange
+from server.core.label_scope import GrantChange, Withheld
 from server.identity.api.models_grants import (
     FEEDING_SOURCES_MAX,
     GrantsCreateInput,
@@ -32,6 +35,7 @@ from server.identity.api.models_grants import (
 )
 from server.identity.api.ops_grants import _public_person_fields
 from server.identity.app import grants, namespace_classification, public_grant
+from server.identity.app.grants import Granted
 from server.identity.domain.read_scope import ReadFilters
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
@@ -41,6 +45,7 @@ from server.knowledge.api.models_sources import KnowledgeSourceSync
 from server.memory.app import labels
 from server.memory.app.search import pg_validation
 from server.observability import audit
+from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import mcp_call, mcp_op
 from tests.unit.ch_fake import RecordingCH
@@ -58,11 +63,18 @@ class World:
     def __init__(self) -> None:
         self.actor = ANA
         self.org_admin = True
+        # Whether the caller holds an admin grant on the collection, as the gate reads it
+        # without an org admin's access administration.
+        self.collection_admin = True
+        # Each such gate check: (role, namespace, the flags it was asked with).
+        self.gate_asks: list[tuple[Role, str, dict[str, Any]]] = []
         self.restricted = False
         # The collection's classification as its directory row stores it.
         self.classification = "standard"
         self.fleet = True
         self.items, self.memories, self.records, self.shadow = 3, 2, 1, 0
+        # The collection's documents that carry no removal entry, of `items`.
+        self.bare = 2
         self.grants: list[dict[str, Any]] = [{"subject": "group:eng", "role": "writer"}]
         # The removal entries the grant lapses, as (`<target>:<holder>`, rule).
         self.lapsing: list[tuple[str, str]] = []
@@ -91,6 +103,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def fleet_at(ch: Any, migration: int) -> bool:
         return w.fleet
+
+    async def check_authorized(
+        auth: Any, role: Role, org: str, namespace: str, **flags: Any
+    ) -> None:
+        w.gate_asks.append((role, namespace, flags))
+        if not w.collection_admin:
+            raise PermissionError(f"principal 'ana' cannot access the collection {namespace!r}")
 
     @asynccontextmanager
     async def account_change(org: str, namespace: str) -> AsyncIterator[None]:
@@ -146,9 +165,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def record_tally(org: str, namespace: str) -> tuple[int, None]:
         return w.records, None
 
-    async def document_tally(org: str, namespace: str, *, stored_only: bool) -> tuple[int, None]:
-        assert stored_only
-        return w.items, None
+    async def own_document_counts(org: str, namespace: str) -> tuple[int, int]:
+        return w.items, w.bare
 
     async def shadow_rows_withheld(org: str, namespace: str) -> int:
         return w.shadow
@@ -174,13 +192,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def store_grant(
         input: GrantsCreateInput, *_: Any, public_grant: bool = False, **__: Any
-    ) -> tuple[datetime, str]:
+    ) -> Granted:
         w.stored.append((input, public_grant))
-        return GRANTED_AT, input.subject
+        return Granted(GRANTED_AT, input.subject, [], input.expires_at)
 
     monkeypatch.setattr(namespace_classification, "is_restricted", is_restricted)
     monkeypatch.setattr(public_grant, "current_auth", lambda: object())
     monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: w.org_admin)
+    monkeypatch.setattr(authz, "check_authorized", check_authorized)
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(public_grant, "get_client", lambda: None)
     monkeypatch.setattr(public_grant, "writer_actor", lambda: w.actor)
@@ -195,7 +214,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(pg_validation, "published_reads", published_reads)
     monkeypatch.setattr(public_grant, "memory_tally", memory_tally)
     monkeypatch.setattr(public_grant, "record_tally", record_tally)
-    monkeypatch.setattr(public_grant, "document_tally", document_tally)
+    monkeypatch.setattr(public_grant, "own_document_counts", own_document_counts)
     monkeypatch.setattr(public_grant, "shadow_rows_withheld", shadow_rows_withheld)
     monkeypatch.setattr(audit, "emit_strict", emit_strict)
     monkeypatch.setattr(public_previews, "recorded", recorded)
@@ -224,7 +243,8 @@ async def test_a_dry_run_grants_nothing_and_writes_one_record(world: World) -> N
     out = await grants.handle_grants_create(_ask(" Public ", dry_run=True))
     assert (out.granted, out.granted_at, out.subject, out.role) == (False, None, "public", "viewer")
     assert out.preview is not None
-    assert (out.preview.items_readable, out.preview.rows_readable) == (3, 3)
+    assert (out.preview.items_readable, out.preview.items_without_removals) == (3, 2)
+    assert out.preview.rows_readable == 3
     assert [(t.namespace, t.by_rule) for t in out.preview.lapsed_withheld] == [
         ("t1", {"public": 4})
     ]
@@ -247,6 +267,17 @@ async def test_a_grant_without_its_hash_answers_a_dry_run(world: World) -> None:
     out = await grants.handle_grants_create(_ask())
     assert (out.granted, out.preview is not None, world.stored) == (False, True, [])
     assert len(world.audit) == 1
+
+
+@pytest.mark.parametrize("sent", ["A" * 64, "a" * 63, "g" * 64, " " + "a" * 63])
+def test_a_hash_that_is_not_lower_case_hex_names_the_field(sent: str) -> None:
+    """Fails when a malformed `preview_sha256` reaches the handler, where it would cost a
+    decision read of the audit log and answer `preview_required`, instead of a 422 that
+    names the field."""
+    with pytest.raises(ModelInvalid) as e:
+        _ask(preview_sha256=sent)
+    assert [err["loc"] for err in e.value.errors()] == [("preview_sha256",)]
+    assert _ask(preview_sha256="").preview_sha256 == ""
 
 
 async def test_the_hash_ignores_counts_and_follows_grants_labels_and_lapsing_entries(
@@ -275,17 +306,43 @@ async def test_a_confirm_grants_with_both_counts(world: World) -> None:
     lapses from this process's caches, which another replica's change reaches only at
     the next watermark poll."""
     h = await _dry_run()
-    world.items = 1003
+    world.items, world.bare = 1003, 1002
     out = await grants.handle_grants_create(_ask(preview_sha256=h))
     assert (out.granted, out.granted_at, out.preview) == (True, GRANTED_AT, None)
     assert out.previewed is not None and out.applied is not None
-    assert (out.previewed.items_readable, out.applied.items_readable) == (3, 1003)
+    assert (out.previewed.items_without_removals, out.applied.items_without_removals) == (2, 1002)
+    assert out.applied.items_readable == 1003
     ((stored, flag),) = world.stored
     assert (stored.subject, stored.role, flag) == ("public", "viewer", True)
     assert len(world.audit) == 1  # the confirm writes no record of its own
     assert (world.claims, world.classified) == ([(ORG, COL)], [(True, True)])
     assert world.grant_reads == [(False, False), (True, True)]
     assert world.lapse_stored == [True]
+
+
+async def test_a_failed_count_stops_the_others(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a count that raises leaves the others running once the dry run has
+    failed: they would hold connections past the published-reads block they began in."""
+    stopped: list[str] = []
+
+    async def still_counting(org: str, namespace: str, *, stored_only: bool) -> tuple[int, None]:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.append(namespace)
+        return 0, None
+
+    async def unread(org: str, namespace: str) -> tuple[int, int]:
+        await asyncio.sleep(0)
+        raise BackendUnavailableError("documents could not be counted")
+
+    monkeypatch.setattr(public_grant, "memory_tally", still_counting)
+    monkeypatch.setattr(public_grant, "own_document_counts", unread)
+    with pytest.raises(BackendUnavailableError):
+        await grants.handle_grants_create(_ask(dry_run=True))
+    assert (stopped, world.audit) == ([COL], [])
 
 
 async def test_a_change_while_the_dry_run_counts_refuses_its_confirm(
@@ -362,6 +419,7 @@ async def test_a_record_that_does_not_read_as_counts_is_no_dry_run(world: World)
     ("change", "error", "status", "reason"),
     [
         ({"role": "writer"}, ValidationError, 422, "public_grant_role"),
+        ({"field_classes": ["contact"]}, ValidationError, 422, "public_grant_field_classes"),
         ({"restricted": True}, ValidationError, 422, "public_grant_restricted"),
         ({"org_admin": False}, AuthInsufficientError, 403, "public_grant_admin"),
         ({"fleet": False}, OverloadedError, 503, "rollout_incomplete"),
@@ -370,19 +428,39 @@ async def test_a_record_that_does_not_read_as_counts_is_no_dry_run(world: World)
 async def test_a_grant_the_caller_may_not_make_is_refused_before_its_dry_run(
     world: World, change: dict[str, Any], error: type[LoomServerError], status: int, reason: str
 ) -> None:
-    """Fails when a grant to public of more than viewer, of a restricted collection, by an
-    admin of the collection who is not an org admin, or while a live replica does not read
-    public grants answers anything but its refusal, or records a dry run."""
+    """Fails when a grant to public of more than viewer, one that lists a field class, one
+    of a restricted collection, by an admin of the collection who is not an org admin, or
+    while a live replica does not read public grants answers anything but its refusal, or
+    records a dry run."""
     role = change.pop("role", "viewer")
+    classes = change.pop("field_classes", None)
     for name, value in change.items():
         setattr(world, name, value)
-    asked = GrantsCreateInput(org=ORG, namespace=COL, subject="public", role=role, dry_run=True)
+    asked = GrantsCreateInput(
+        org=ORG, namespace=COL, subject="public", role=role, field_classes=classes, dry_run=True
+    )
     with pytest.raises(error) as e:
         await grants.handle_grants_create(asked)
     assert (e.value.status_code, _reason(e)) == (status, reason)
     if reason == "rollout_incomplete":
         assert e.value.to_detail()["retry_after_s"] == 30
     assert (world.audit, world.stored) == ([], [])
+
+
+async def test_an_org_admin_without_its_own_admin_grant_is_refused_before_any_read(
+    world: World,
+) -> None:
+    """Fails when an org admin, whom the gate admits on every shared collection as it
+    administers access, gets past the gate asked without that flag with no admin role on
+    the collection: its dry run would count what the collection holds. The refusal comes
+    before the classification is read, so a restricted collection answers the same."""
+    world.collection_admin, world.restricted = False, True
+    with pytest.raises(AuthInsufficientError) as e:
+        await grants.handle_grants_create(_ask(dry_run=True))
+    assert (e.value.status_code, _reason(e)) == (403, None)
+    assert f"cannot access the collection {COL!r}" in str(e.value)
+    assert world.gate_asks == [(Role.ADMIN, COL, {})]
+    assert (world.audit, world.stored, world.lapse_reads) == ([], [], 0)
 
 
 @pytest.mark.parametrize("namespace", ["team", "col-me-ana"])
@@ -457,7 +535,7 @@ async def test_a_confirm_stores_the_public_row(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the confirm's write, through the grant store, holds anything but one
-    active row of `public` as viewer."""
+    active row of `public` as viewer, with the expiry and reason it was sent."""
     rows: list[dict[str, Any]] = []
 
     async def nothing(*_: Any, **__: Any) -> None:
@@ -483,29 +561,50 @@ async def test_a_confirm_stores_the_public_row(
     monkeypatch.setattr(grants, "current_auth", lambda: None)
     monkeypatch.setattr(aliases, "canonical_subject", canonical)
     monkeypatch.setattr(grants_repo, "insert_row", insert_row)
+    ends = datetime.now(UTC).replace(microsecond=0) + timedelta(days=30)
     h = await _dry_run()
-    out = await grants.handle_grants_create(_ask(preview_sha256=h))
-    (row,) = rows
-    assert (row["namespace"], row["subject"], row["role"], row["status"]) == (
-        COL,
-        "public",
-        "viewer",
-        "active",
+    out = await grants.handle_grants_create(
+        _ask(preview_sha256=h, expires_at=ends, reason="launch notes")
     )
-    assert row["revoked_at"] is None and out.granted_at == row["granted_at"]
+    (row,) = rows
+    assert isinstance(row.pop("version"), int)
+    assert row == {
+        "org": ORG,
+        "namespace": COL,
+        "subject": "public",
+        "role": "viewer",
+        "status": "active",
+        "pending_role": None,
+        "pending_since": None,
+        "granted_at": out.granted_at,
+        "granted_by": "admin",  # no caller: auth is off
+        "revoked_at": None,
+        "field_classes": [],
+        "expires_at": ends.replace(tzinfo=None),
+        "reason": "launch notes",
+    }
+    assert out.expires_at == row["expires_at"]
 
 
 async def test_the_op_audit_row_holds_both_counts(world: World) -> None:
     h = await _dry_run()
-    world.items = 1003
-    asked = _ask(preview_sha256=h)
+    world.items, world.bare = 1003, 1002
+    ends = datetime.now(UTC).replace(microsecond=0) + timedelta(days=30)
+    asked = _ask(preview_sha256=h, expires_at=ends, reason="launch notes")
     out = await grants.handle_grants_create(asked)
     subject = grants.grants_create_audit_subject(asked, out.model_dump(mode="json"))
     assert (subject["dry_run"], subject["preview_hmac"]) == (False, public_previews.keyed(h))
-    assert (subject["previewed"]["items_readable"], subject["applied"]["items_readable"]) == (
-        3,
-        1003,
+    opened = "items_without_removals"
+    assert (subject["previewed"][opened], subject["applied"][opened]) == (2, 1002)
+    # The rest of the input as any grant's row keeps it: the plain hash by its length alone.
+    added = {"dry_run", "preview_hmac", "previewed", "applied"}
+    kept = {k: v for k, v in audit.input_subject(asked).items() if k not in added}
+    assert {k: v for k, v in subject.items() if k not in added} == kept
+    assert (subject["expires_at"], subject["reason"]) == (
+        asked.model_dump(mode="json")["expires_at"],
+        {"chars": len("launch notes")},
     )
+    assert subject["preview_sha256"] == {"chars": 64}
     dry = _ask(dry_run=True)
     out = await grants.handle_grants_create(dry)
     subject = grants.grants_create_audit_subject(dry, out.model_dump(mode="json"))
@@ -528,10 +627,11 @@ async def test_the_op_audit_row_holds_both_counts(world: World) -> None:
 
 async def test_the_audit_rows_hold_nothing_the_caller_s_reach_decides(world: World) -> None:
     """Fails when the dry run's record or the confirm's op row names a place, holds a count
-    taken over the caller's whole reach or inside its read scope, or holds the hash it
-    answered unkeyed, which a reader could test a guessed place's removal entry against:
-    every build answers both as stored to every reader of the collection, one whose token
-    reads one end user's rows too. The confirm's caller is still answered them."""
+    taken over the caller's whole reach, under its removal entries or inside its read
+    scope, or holds the hash it answered unkeyed, which a reader could test a guessed
+    place's removal entry against: every build answers both as stored to every reader of
+    the collection, one that holds fewer removal entries or whose token reads one end
+    user's rows too. The confirm's caller is still answered them."""
     from server.erasure.domain.failure_reason import caller_audit_subject
 
     world.lapsing = [("col-w:col-launch#0", "everyone")]
@@ -541,13 +641,21 @@ async def test_the_audit_rows_hold_nothing_the_caller_s_reach_decides(world: Wor
     out = await grants.handle_grants_create(asked)
     assert out.previewed is not None and out.applied is not None
     assert (out.applied.shadow_rows_withheld, out.applied.rows_readable) == (7, 3)
+    assert out.applied.items_readable == 3
     assert [t.namespace for t in out.applied.lapsed_withheld] == ["col-w"]
     op_row = grants.grants_create_audit_subject(asked, out.model_dump(mode="json"))
     assert op_row["previewed"] == op_row["applied"] == out.previewed.model_dump(mode="json")
     for event, subject in ((PREVIEW_EVENT, world.audit[0]["subject"]), ("grants.create", op_row)):
         stored = subject if isinstance(subject, str) else json.dumps(subject)
         assert caller_audit_subject(event, stored) == stored
-        for told in ("col-w", "lapsed_withheld", "shadow_rows_withheld", "rows_readable", h):
+        for told in (
+            "col-w",
+            "lapsed_withheld",
+            "shadow_rows_withheld",
+            "rows_readable",
+            "items_readable",
+            h,
+        ):
             assert told not in stored, (event, told)
 
 
@@ -558,12 +666,12 @@ def test_public_is_a_field_only_a_person_gives(subject: str) -> None:
         assert _public_person_fields(_ask(other)) == ()
 
 
-def test_a_grant_to_public_over_mcp_names_the_cli_pair() -> None:
+async def test_a_grant_to_public_over_mcp_names_the_cli_pair() -> None:
     """Fails when an agent's grant to public reaches the handler over MCP, or its refusal
     does not name the dashboard's control, the dry run and its confirm; a grant to a group
     stays callable."""
     op = OPERATIONS_BY_NAME["grants.create"]
-    refused = mcp_call._person_field_refusal(1, op, _ask(), {}, "req-1")
+    refused = await mcp_call._person_field_refusal(1, op, _ask(), {}, "req-1")
     assert refused is not None
     shown = refused["result"]["structuredContent"]
     assert (shown["code"], shown["fields"]) == ("OP_NOT_ON_MCP", ["subject"])
@@ -571,7 +679,7 @@ def test_a_grant_to_public_over_mcp_names_the_cli_pair() -> None:
     assert "loom call grants.create" in shown["instead"]
     assert "dry_run" in shown["instead"] and "preview_sha256" in shown["instead"]
     assert shown["instead"] == mcp_op.person_field_refusal(op.name, ("subject",))["instead"]
-    assert mcp_call._person_field_refusal(1, op, _ask("group:eng"), {}, "req-1") is None
+    assert await mcp_call._person_field_refusal(1, op, _ask("group:eng"), {}, "req-1") is None
 
 
 async def test_feeding_sources_are_cut_at_their_bound(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -628,32 +736,41 @@ async def test_the_record_read_is_the_caller_s_own_within_a_day(
     assert sequential == [True]
 
 
-async def test_items_readable_counts_a_document_whoever_wrote_it(
+async def test_the_document_counts_tell_every_reader_alike_what_no_removal_narrows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the count of the collection's own documents leaves out one an end user
-    wrote, which every reader of the collection is served (a document's end user records
-    who wrote it and narrows no read), or counts a document of its shadow."""
+    """Fails when the collection's documents the caller reads leave out one an end user
+    wrote (a document's end user records who wrote it and narrows no read) or count a
+    document of its shadow, or when the count the audit rows keep differs between a
+    reader that holds a removal entry and one that does not: it counts only the documents
+    that carry none, which every reader of the collection reads."""
     from server.core import label_scope, naming
     from server.knowledge.store import documents
 
     shadow = naming.shadow_of(COL)
-    # The current documents as stored: (namespace, the end user who wrote it).
-    stored = [(COL, "-"), (COL, "ana"), (shadow, "-")]
+    entry = "col-n#0:everyone"
+    # The current documents as stored: (namespace, the end user who wrote it, the removal
+    # entries it carries).
+    stored = [(COL, "-", ()), (COL, "ana", ()), (COL, "-", (entry,)), (shadow, "-", ())]
+    unheld: dict[str, tuple[str, ...]] = {}
 
     async def scope(org: str, names: Sequence[str]) -> Any:
-        return label_scope.LabelScope(targets=(COL,), shadows={shadow: (1,)})
+        return label_scope.LabelScope(targets=(COL,), unheld=unheld, shadows={shadow: (1,)})
 
     def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        bound = {v for v in params.values() if isinstance(v, str)}
-        kept = [u for ns, u in stored if ns in bound and ("user_id" not in sql or u == "-")]
-        return [{"n": len(kept), "latest": GRANTED_AT}]
+        # As ClickHouse applies the condition: the names bound, less the rows carrying an
+        # entry the request does not hold.
+        assert "user_id" not in sql and "countIf(empty(reach_removed))" in sql
+        names = {v for v in params.values() if isinstance(v, str)}
+        hidden = {e for v in params.values() if isinstance(v, list) for e in v}
+        kept = [held for ns, _, held in stored if ns in names and not hidden.intersection(held)]
+        return [{"n": len(kept), "bare": sum(not held for held in kept)}]
 
     monkeypatch.setattr(label_scope, "scope", scope)
     ch = RecordingCH().on("loom.documents", answer)
-    own = await documents.current_document_tally(ORG, COL, stored_only=True, ch=ch)  # type: ignore[arg-type]
-    assert own == (2, GRANTED_AT)
-    assert (await documents.current_document_tally(ORG, COL, ch=ch))[0] == 3  # type: ignore[arg-type]
+    assert await documents.own_document_counts(ORG, COL, ch=ch) == (3, 2)  # type: ignore[arg-type]
+    unheld[COL] = (entry,)
+    assert await documents.own_document_counts(ORG, COL, ch=ch) == (2, 2)  # type: ignore[arg-type]
 
 
 async def test_shadow_rows_withheld_counts_the_sets_the_public_does_not_reach(
@@ -661,36 +778,45 @@ async def test_shadow_rows_withheld_counts_the_sets_the_public_does_not_reach(
 ) -> None:
     """Fails when a shadow row is counted as withheld though every namespace of its label
     set is public once the grant lands, when one naming a person or a namespace the public
-    does not reach is not, or when a label set the caller's scope does not admit is."""
+    does not reach is not, when one whose set carries items, which a read for an audience
+    never admits, is not, or when a label set the caller's scope does not admit is."""
     from server.core import label_scope, naming
 
     shadow = naming.shadow_of(COL)
 
-    read = label_scope.LabelScope(targets=(COL,), shadows={shadow: (1, 2, 3, 5)})
+    read = label_scope.LabelScope(targets=(COL,), shadows={shadow: (1, 2, 3, 5, 6, 7)})
+    looked_up: list[set[str]] = []
 
     async def scope(org: str, names: Sequence[str]) -> Any:
         return read
 
-    async def shadow_sets(org: str, shadows: Sequence[str]) -> dict[str, Any]:
+    async def shadow_sets(org: str, shadows: Sequence[str]) -> dict[str, ShadowSets]:
         return {
-            shadow: (
-                (1, (f"{COL}#0", "wiki#0")),
-                (2, (f"{COL}#0",)),
-                (3, (f"{COL}#0", "user:ana@example.com")),
-                (4, ("team#0",)),
-                (5, (f"{COL}#0", "team#0")),
+            shadow: ShadowSets(
+                (
+                    ShadowSet(1, (f"{COL}#0", "wiki#0")),
+                    ShadowSet(2, (f"{COL}#0",)),
+                    ShadowSet(3, (f"{COL}#0", "user:ana@example.com")),
+                    ShadowSet(4, ("team#0",)),
+                    ShadowSet(5, (f"{COL}#0", "team#0")),
+                    # A set that carries items stays withheld, though the public reaches
+                    # every namespace it names.
+                    ShadowSet(6, (f"{COL}#0", "docs#0"), item_set_id=9, item_count=1),
+                    ShadowSet(7, (), item_set_id=9, item_count=1),
+                )
             )
         }
 
     async def primitives(org: str, names: Any) -> label_scope.Primitives:
-        return label_scope.Primitives(public_direct=frozenset({"wiki"}))
+        looked_up.append(set(names))
+        return label_scope.Primitives(public_direct=frozenset({"wiki", "docs"}))
 
     async def shadow_set_rows(
         org: str, at: str, *, scope: ReadFilters, label: Any, limit: int
     ) -> dict[int, int]:
         # Read under the request's label scope, whose removal entries it applies.
         assert (at, scope, label, limit) == (shadow, OWN_USER, read, namespace_labels.SETS_READ_MAX)
-        return {1: 2, 2: 3, 3: 5, 4: 7, 5: 11}
+        return {1: 2, 2: 3, 3: 5, 4: 7, 5: 11, 6: 13, 7: 17}
 
     monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
@@ -698,7 +824,33 @@ async def test_shadow_rows_withheld_counts_the_sets_the_public_does_not_reach(
     monkeypatch.setattr(labels, "shadow_set_rows", shadow_set_rows)
     # The memory rows are read inside the request's read scope.
     monkeypatch.setattr(labels, "request_scope", lambda: OWN_USER)
-    assert await labels.shadow_rows_withheld(ORG, COL) == 5 + 11
+    assert await labels.shadow_rows_withheld(ORG, COL) == 5 + 11 + 13 + 17
+    # The grants of a namespace only a set that carries items names are not read.
+    assert len(looked_up) == 1 and "docs" not in looked_up[0]
+
+
+async def test_shadow_rows_withheld_refuses_a_shadow_the_scope_did_not_read_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a label scope that could not read the shadow's sets answers a count, 0
+    or one short of the sets it lost, rather than a retryable 503."""
+    from server.core import label_scope, naming
+
+    async def scope(org: str, names: Sequence[str]) -> Any:
+        return label_scope.LabelScope(
+            targets=(COL,), shadows={naming.shadow_of(COL): (1,)}, shadows_unread=True
+        )
+
+    async def unread(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("nothing is read past the scope")
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", unread)
+    monkeypatch.setattr(labels, "shadow_set_rows", unread)
+    with pytest.raises(namespace_labels.LabelStateUnavailable) as e:
+        await labels.shadow_rows_withheld(ORG, COL)
+    assert (e.value.status_code, e.value.extra["reason"]) == (503, "label_state_unavailable")
+    assert e.value.extra["retry_after_s"] > 0
 
 
 async def test_shadow_rows_withheld_reads_the_shadow_once(
@@ -716,8 +868,8 @@ async def test_shadow_rows_withheld_reads_the_shadow_once(
     async def scope(org: str, names: Sequence[str]) -> Any:
         return label_scope.LabelScope(targets=(COL,), shadows={shadow: tuple(ids)})
 
-    async def shadow_sets(org: str, shadows: Sequence[str]) -> dict[str, Any]:
-        return {shadow: tuple((i, tuple(named)) for i in ids)}
+    async def shadow_sets(org: str, shadows: Sequence[str]) -> dict[str, ShadowSets]:
+        return {shadow: ShadowSets(tuple(ShadowSet(i, tuple(named)) for i in ids))}
 
     async def primitives(org: str, names: Any) -> label_scope.Primitives:
         return label_scope.Primitives(public_direct=frozenset({"wiki"}))

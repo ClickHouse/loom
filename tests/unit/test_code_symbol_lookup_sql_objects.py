@@ -64,26 +64,15 @@ async def test_qualified_cpp_lookup_is_unchanged() -> None:
 
 @pytest.mark.asyncio
 async def test_file_qualified_candidates_and_live_rows_bind_the_path_before_limit() -> None:
-    class Rows(_CH):
-        async def query_all(
-            self, sql: str, params: dict[str, Any] | None = None
-        ) -> list[dict[str, Any]]:
-            await super().query_all(sql, params)
-            return (
-                [{"tier": "treesitter", "qualified_name": "Type::method", "symbol_id": "s"}]
-                if "SELECT DISTINCT" in sql
-                else []
-            )
-
-    ch = Rows()
+    ch = _CH()
     await CodeRepo(ch).symbols_by_name("o", "n", "Type::method", path="src/Type.cpp", limit=1)
-    assert len(ch.calls) == 2
-    for sql, params in ch.calls:
-        assert "path = {path:String}" in sql and params["path"] == "src/Type.cpp"
-        assert "src/Type.cpp" not in sql
-    assert "FROM loom.code_symbols" in ch.calls[0][0]
-    assert ch.calls[1][0].index("path = {path:String}") < ch.calls[1][0].index("LIMIT")
-    assert "tombstoned_at IS NULL" in ch.calls[1][0]
+    ((sql, params),) = ch.calls
+    assert params["path"] == "src/Type.cpp" and "src/Type.cpp" not in sql
+    assert sql.count("FROM loom.code_symbols") == 2
+    condition = "path = {path:String}"
+    assert sql.count(condition) == 2
+    assert sql.index(condition) < sql.index("LIMIT") < sql.rindex(condition) < sql.rindex("LIMIT")
+    assert "tombstoned_at IS NULL" in sql
 
 
 @pytest.mark.asyncio
@@ -96,21 +85,15 @@ async def test_file_qualified_fuzzy_candidates_keep_the_same_path_constraint() -
 
 
 class _TwoTierCH:
-    """Answers the candidate read with both tiers' key of one id, then the rows."""
+    """Answers the live read with both tiers of one id."""
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows = rows
-        self.reads = 0
 
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
-        self.reads += 1
-        if self.reads == 1:
-            return [
-                {"tier": r["tier"], "qualified_name": r["qualified_name"], "symbol_id": "m"}
-                for r in self.rows
-            ]
+        assert "FROM loom.code_symbols FINAL" in sql
         return [dict(r) for r in self.rows]
 
 
@@ -145,3 +128,34 @@ async def test_a_name_lookup_whose_compiler_line_left_the_parsers_span_reads_the
     (row,) = await CodeRepo(ch).symbols_by_name("o", "n", "findAll")
     assert (row["tier"], row["start_line"], row["end_line"]) == ("treesitter", 9, 30)
     assert row["symbol_id"] == "m"
+
+
+@pytest.mark.parametrize("candidates", [4000, 4001])
+async def test_prefix_preserves_keyed_lookup_and_scopes_each_cut(candidates: int) -> None:
+    class Rows(_CH):
+        async def query_all(
+            self, sql: str, params: dict[str, Any] | None = None
+        ) -> list[dict[str, Any]]:
+            await super().query_all(sql, params)
+            row = {"tier": "treesitter", "qualified_name": "Type::method", "symbol_id": "z"}
+            if "FROM loom.code_symbol_names" in sql:
+                return [dict(row, symbol_id=str(i)) for i in range(candidates - 1)] + [row]
+            return [row] if "SELECT DISTINCT" in sql else []
+
+    ch = Rows()
+    prefix = "src/public/"
+    await CodeRepo(ch).symbols_by_name("o", "n", "Type::method", path_prefix=prefix, limit=1)
+    assert len(ch.calls) == 2
+    assert ch.calls[0][1]["probe_limit"] == 4001
+    assert "FROM loom.code_symbol_names" in ch.calls[0][0]
+    for sql, params in ch.calls[1:]:
+        assert "FROM loom.code_symbols" in sql
+        assert prefix not in sql and params["path_prefix"] == prefix
+        assert "startsWith(path, {path_prefix:String})" in sql
+    live, args = ch.calls[-1]
+    assert live.rindex("startsWith(path,") < live.rindex("LIMIT")
+    if candidates > 4000:
+        assert live.count("startsWith(path,") == 2
+        assert live.index("startsWith(path,") < live.index("LIMIT")
+    else:
+        assert ("treesitter", "Type::method", "z") in args["keys"]

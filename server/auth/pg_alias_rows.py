@@ -16,7 +16,7 @@ from typing import Any
 from server.auth import pg_sso_links
 from server.core import mode_steps, pg, pg_grants
 from server.core.datetimes import as_aware_utc
-from server.core.pg_registry import folded_or_wide
+from server.core.pg_registry import folded_or_wide, index_keys
 
 log = logging.getLogger(__name__)
 
@@ -37,17 +37,41 @@ async def _ready() -> None:
 
 
 async def held(
-    conn: Any, org: str, addresses: Collection[str], persons: Collection[str]
+    conn: Any,
+    org: str,
+    addresses: Collection[str],
+    persons: Collection[str],
+    *,
+    lock: bool = False,
 ) -> list[dict[str, Any]]:
     """The org's rows, in every state, whose address is one of `addresses` or whose person
-    is one of `persons` (both lower-cased), on `conn` when a transaction passes one."""
+    is one of `persons` (both lower-cased), on `conn` when a transaction passes one; with
+    `lock`, locked for the transaction's write (`FOR UPDATE`)."""
     await _ready()
     fetch = conn.fetch if conn is not None else pg.fetch
     rows = await fetch(
-        f"{_SELECT} WHERE org = $1 AND (address = ANY($2::text[]) OR person = ANY($3::text[]))",
+        f"{_SELECT} WHERE org = $1 AND (address = ANY($2::text[]) OR person = ANY($3::text[]))"
+        + (" ORDER BY person, address FOR UPDATE" if lock else ""),
         org,
         pg.storable(sorted(addresses)),
         pg.storable(sorted(persons)),
+    )
+    return [dict(r) for r in rows]
+
+
+async def directory_page(org: str, after: tuple[str, str], limit: int) -> list[dict[str, Any]]:
+    """Up to `limit` of the org's `directory` rows not `removed`, by (person, address) after
+    `after`."""
+    await _ready()
+    if pg.unstorable(org):
+        return []
+    rows = await pg.fetch(
+        f"{_SELECT} WHERE org = $1 AND origin = 'directory' AND state <> 'removed'"
+        " AND (person, address) > ($2, $3) ORDER BY person, address LIMIT $4",
+        org,
+        after[0],
+        after[1],
+        limit,
     )
     return [dict(r) for r in rows]
 
@@ -81,6 +105,23 @@ async def accounts(
         pg.storable(sorted(addresses)),
     )
     return [dict(r) for r in rows]
+
+
+async def released(org: str, addresses: Collection[str]) -> set[str]:
+    """Those of `addresses` (lower-cased) a released account of `org` keeps in
+    `released_aliases`, which a release stores lower-cased:
+    `alias_rows.released_by_accounts`'s read from the registry's head, on the index of the
+    released spellings' keys."""
+    await _ready()
+    rows = await pg.fetch_rows(
+        "SELECT DISTINCT a FROM loom.namespaces AS n, unnest(n.released_aliases) AS a"
+        " WHERE n.org = $1 AND n.released_aliases <> '{}'"
+        f" AND {index_keys('n.released_aliases')} && {index_keys('$2::text[]')}"
+        " AND a = ANY($2::text[])",
+        org,
+        pg.storable(sorted(addresses)),
+    )
+    return {str(r["a"]) for r in rows}
 
 
 async def upsert(conn: Any, rows: Sequence[dict[str, Any]]) -> None:

@@ -5,7 +5,8 @@ Deriving the configured entries parses the operator's configuration and takes a
 and asks, for each, a helper that takes one namespace (the gate, its classification, its
 trunk) derives them again per entry: the entries squared, on the event loop, and no
 other request is answered until it ends. A read that asks each of a namespace's memories
-for the trunk its tag names derives them per memory.
+for the trunk its tag names derives them per memory, and a label scope that asks the gate
+about each namespace its removals and label sets name derives them per namespace.
 
 The entries here go through the real configuration parse and the real gate: two orgs,
 repositories of several branches whose trunk is neither first nor last, a branch added
@@ -23,6 +24,8 @@ from typing import Any
 
 import pytest
 
+from server.auth import namespace_labels
+from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets
 from server.code.api.models_repos import CodeReposInput
 from server.code.app import index_status, repo_scope
 from server.code.app import repos as listing
@@ -31,6 +34,7 @@ from server.code.domain.anchor import Definition
 from server.code.domain.index import repos
 from server.code.domain.index.remote import repo_tag
 from server.core.hashing import served_content_sha256
+from server.core.label_scope import Removal
 from server.identity.app import namespace_classification
 from server.memory.app import code_link_reads, code_renames, code_unlinked
 from server.memory.store.code_links import LinkRow, link_row
@@ -174,6 +178,28 @@ def derivations(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[int]]:
     repos.reset_for_tests()
     index_status.reset_repo_status_cache()
     namespace_classification.reset()
+
+
+async def test_a_block_keeps_the_org_of_an_entry_skipped_for_a_credential(
+    derivations: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `operator_orgs()` inside a block leaves out the org of an entry the
+    block's derivation skipped for a credential, on the call that derives or on one that
+    reads what the block holds: a cell's fingerprint taken inside a block would differ
+    from the one taken outside it."""
+    remote = "https://ci-login:EXAMPLE-NOT-A-SECRET@git.example/acme/q.git"
+    skipped = _entry("q", "code-q", "acme/q", "main", git_remote=remote)
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([*ENTRIES, skipped]))
+    monkeypatch.setattr(repos, "_config_errors", {})
+    monkeypatch.setattr(repos, "_config_errors_logged", set())
+    assert repos.operator_orgs() == {"o", "p", "q"}
+    with repos.derived_once():  # the orgs are asked for first: that call derives
+        assert repos.operator_orgs() == {"o", "p", "q"}
+        assert repos.operator_orgs() == {"o", "p", "q"}
+    with repos.derived_once():  # the entries are asked for first
+        assert "q" not in {c.org for c in repos._operator_entries()}
+        assert repos.operator_orgs() == {"o", "p", "q"}
+    assert derivations == [3]
 
 
 def _member() -> Any:
@@ -492,6 +518,64 @@ async def test_the_namespaces_a_refusal_may_name_derive_the_configured_entries_o
     namespace, is asked whether its directory row does."""
     _suggestable(monkeypatch, "personal")
     assert derivations == [1], f"one listing derived the operator's entries {derivations[0]} times"
+
+
+# Entries of `o` a label names: the caller reads those the org reads, none of the others.
+ORG_READABLE = ["code-widgets-26-1", "code-widgets", "code-widgets-26-2"]
+NOT_ORG_READABLE = ["code-gears", "code-safe", "code-vault"]
+
+
+def _label_state(
+    monkeypatch: pytest.MonkeyPatch,
+    sets: tuple[tuple[int, tuple[str, ...]], ...] = (),
+    removals: tuple[Removal, ...] = (),
+) -> None:
+    """The label sets of every shadow and the org's removal entries, every namespace at its
+    first incarnation."""
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {s: ShadowSets(tuple(ShadowSet(*x) for x in sets)) for s in shadows}
+
+    async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        return {n: NamespaceLabelFacts() for n in names}
+
+    async def org_removals(org: str) -> tuple[Removal, ...]:
+        return removals
+
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(namespace_labels, "facts", facts)
+    monkeypatch.setattr(namespace_labels, "_removals", org_removals)
+
+
+async def test_a_label_scope_derives_the_configured_entries_once_for_its_shadow(
+    derivations: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A label set of the shadow names entries of `o`: the scope asks the gate about each,
+    and each check asks for the entry's classification and whether the org reads it."""
+    _label_state(
+        monkeypatch, sets=((1, tuple(f"{ns}#0" for ns in ORG_READABLE + NOT_ORG_READABLE)),)
+    )
+    with acting_as(_member()):
+        scope = await namespace_labels.request_scope("o", ("personal",))
+    assert scope.allowed == {f"{ns}#0" for ns in ORG_READABLE}
+    assert derivations == [1], f"one label scope derived the entries {derivations[0]} times"
+
+
+async def test_a_label_scope_derives_the_configured_entries_once_for_its_removals(
+    derivations: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Removal entries of the target name entries of `o` under `org_readable`: the scope
+    asks whether the org reads each, and the gate about each whose rule lapsed."""
+    removals = tuple(
+        Removal("personal", ns, 0, "org_readable") for ns in ORG_READABLE + NOT_ORG_READABLE
+    )
+    _label_state(monkeypatch, removals=removals)
+    with acting_as(_member()):
+        scope = await namespace_labels.request_scope("o", ("personal",))
+    assert scope.unheld == {
+        "personal": tuple(sorted(f"{ns}#0:org_readable" for ns in NOT_ORG_READABLE))
+    }
+    assert derivations == [1], f"one label scope derived the entries {derivations[0]} times"
 
 
 def _namespaces(org: str = "o") -> list[str]:

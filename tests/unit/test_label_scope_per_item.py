@@ -1,8 +1,8 @@
 """How a read renders the rows whose label carries per-item entries (`label_scope`,
-`PerItemMode`): `admitted` reads every readable one, `none` none, `own` only the reader's
-own on a table that names its writer; past the id bound the subquery reads only the sets
-that carry no items and the checked ones are bound beside it; a block's ceiling bounds
-every read inside it; and `admits` keeps exactly the rows the statement keeps."""
+`per_item_scope.Rows`): `admitted` reads every readable one, `none` none, `own` only the
+reader's own on a table that names its writer; past the id bound the subquery reads only
+the sets that carry no items and the checked ones are bound beside it; a block's ceiling
+bounds every read inside it; and `admits` keeps exactly the rows the statement keeps."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from hypothesis import strategies as st
 
 from server.core import label_scope
 from server.core.label_scope import AdmitContext, LabelScope
+from server.core.per_item_scope import Rows
 from tests.unit import clickhouse_local
 
 ORG = "acme"
@@ -49,17 +50,17 @@ def test_admitted_reads_every_readable_set() -> None:
 
 
 def test_none_reads_no_set_that_carries_items() -> None:
-    sql, params = _render(_scope(), per_item="none")
+    sql, params = _render(_scope(), per_item=Rows.NONE)
     assert params["ls_l0"] == [PLAIN]
     # A shadow whose readable sets all carry items is not read at all.
-    sql, params = _render(_scope((ITEMS,)), per_item="none")
+    sql, params = _render(_scope((ITEMS,)), per_item=Rows.NONE)
     assert sql == "(namespace = {ls_t0:String})" and "ls_s0" not in params
-    assert label_scope.names_read(_scope((ITEMS,)), per_item="none") == ["c"]
-    assert label_scope.names_read(_scope((ITEMS,))) == ["c", SHADOW]
+    assert label_scope.read_names(_scope((ITEMS,)), per_item=Rows.NONE) == ["c"]
+    assert label_scope.read_names(_scope((ITEMS,))) == ["c", SHADOW]
 
 
 def test_own_reads_the_readers_own_per_item_rows_by_actor() -> None:
-    sql, params = _render(_scope(), per_item="own", own_actor="sa:x", table="loom.memory")
+    sql, params = _render(_scope(), per_item=Rows.OWN, own_actor="sa:x", table="loom.memory")
     assert sql == (
         "(namespace = {ls_t0:String} OR (namespace = {ls_s0:String}"
         " AND (label_set_id IN {ls_l0:Array(UInt64)}"
@@ -79,11 +80,11 @@ def test_own_reads_the_readers_own_per_item_rows_by_actor() -> None:
     ],
 )
 def test_own_without_a_writer_reads_as_none(kw: dict[str, Any]) -> None:
-    assert _render(_scope(), per_item="own", **kw) == _render(_scope(), per_item="none")
+    assert _render(_scope(), per_item=Rows.OWN, **kw) == _render(_scope(), per_item=Rows.NONE)
 
 
 def test_a_write_keeps_its_own_writer_clause_under_none() -> None:
-    sql, params = _render(_scope(), per_item="none", own_actor="sa:x", table="loom.memory")
+    sql, params = _render(_scope(), per_item=Rows.NONE, own_actor="sa:x", table="loom.memory")
     assert params["ls_l0"] == [PLAIN] and params["ls_w0"] == SHADOW
     assert "(namespace = {ls_w0:String} AND actor = {ls_o:String})" in sql
 
@@ -94,18 +95,18 @@ def test_past_the_bound_the_subquery_reads_only_sets_without_items() -> None:
     assert "AND removed = 0 AND item_set_id = 0 AND arrayAll(" in sql
     assert params["ls_l0_i"] == [ITEMS * 10_000]
     assert "label_set_id IN {ls_l0_i:Array(UInt64)}" in sql
-    sql, params = _render(_scope((*plain, ITEMS * 10_000), (ITEMS * 10_000,)), per_item="none")
+    sql, params = _render(_scope((*plain, ITEMS * 10_000), (ITEMS * 10_000,)), per_item=Rows.NONE)
     assert "item_set_id = 0" in sql and "ls_l0_i" not in params
 
 
 def test_a_ceiling_bounds_every_read_of_its_block() -> None:
-    with label_scope.per_item_ceiling("none"):
-        assert _render(_scope()) == _render(_scope(), per_item="none")
+    with label_scope.per_item_ceiling(Rows.NONE):
+        assert _render(_scope()) == _render(_scope(), per_item=Rows.NONE)
         # A ceiling inside a stricter one never widens it.
-        with label_scope.per_item_ceiling("admitted"):
+        with label_scope.per_item_ceiling(Rows.ADMITTED):
             assert _render(_scope())[1]["ls_l0"] == [PLAIN]
     assert _render(_scope())[1]["ls_l0"] == [PLAIN, ITEMS]
-    with label_scope.per_item_ceiling("own"):
+    with label_scope.per_item_ceiling(Rows.OWN):
         _, params = _render(_scope(), own_actor="sa:x", table="loom.memory")
         assert (params["ls_l0"], params["ls_l0_k"]) == ([PLAIN], [ITEMS])
         # With no writer, `own` reads as `none`.
@@ -115,12 +116,12 @@ def test_a_ceiling_bounds_every_read_of_its_block() -> None:
 def test_postgres_renders_the_modes_as_clickhouse_does() -> None:
     args: list[Any] = []
     sql = label_scope.pg_namespaces(
-        _scope(), args, per_item="own", own_actor="sa:x", table="loom.memory"
+        _scope(), label_scope.binder(args), per_item=Rows.OWN, own_actor="sa:x", table="loom.memory"
     )
     assert [PLAIN] in args and [ITEMS] in args and "sa:x" in args
     assert "row->>'actor' = $" in sql
     args = []
-    label_scope.pg_namespaces(_scope(), args, per_item="none")
+    label_scope.pg_namespaces(_scope(), label_scope.binder(args), per_item=Rows.NONE)
     assert [PLAIN] in args and [ITEMS] not in args
 
 
@@ -157,14 +158,14 @@ _SCOPES = st.builds(
 @given(
     rows=_ROWS,
     scope=_SCOPES,
-    mode=st.sampled_from(["admitted", "none", "own"]),
+    mode=st.sampled_from(list(Rows)),
     writer=st.sampled_from(["", "sa:x"]),
     table=st.sampled_from(["loom.memory", "loom.documents"]),
 )
 def test_admits_keeps_the_rows_the_condition_keeps(
     rows: list[tuple[str, int, str]],
     scope: LabelScope,
-    mode: label_scope.PerItemMode,
+    mode: Rows,
     writer: str,
     table: str,
 ) -> None:

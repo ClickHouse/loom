@@ -1,0 +1,197 @@
+"""The narrow coded copy of each document chunk's vector (`loom.chunk_ivf`): when a
+write takes one, what its row holds, and the answer to a write whose copy failed.
+
+The copy holds one row per chunk row version that carries a vector, under the chunk's
+key and identity, with the chunk's label columns, its hidden flag and its retention
+stamps; a derived shadow's chunks take none (`holds`). Its vector column has a
+`Quantized` codec where the server has one, so a scan of it reads codes before full
+vectors. A namespace whose method is `ivf` is read through it; a row of a clustered
+namespace carries its cluster id and the namespace's band, and any other row the fresh
+tier (`cid` 0), which every read probes.
+
+Pure: no I/O.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any, Final, Literal
+
+from server.core import label_scope, naming
+from server.core.vectors.index.ivf import Assigned
+
+# The migration from which the copy holds the one full-precision vector of a chunk whose
+# namespace drops it (`drops_vector`) (schemas/migrations/441_chunk_vectors_in_copy.sql):
+# its runner completes every namespace's copy before it applies the file, so from then on
+# every chunk of such a namespace that carries a vector has its copy row. A write stores
+# no vector in `loom.chunks` for it, and the clear pass empties the older rows, only once
+# every live replica of every deployment runs it: an older build reads the chunks'
+# vectors. Tied to the file by tests/unit/test_vector_copy_rows.py.
+VECTORS_IN_COPY_MIGRATION: Final = 441
+# The count of the migration ledger's rows of that file: 1 once the runner applied it,
+# so every copy is complete.
+VECTORS_IN_COPY_RECORDED: Final = (
+    "SELECT count() AS n FROM loom._migrations FINAL "
+    "WHERE endsWith(filename, '_chunk_vectors_in_copy.sql')"
+)
+# The states of a namespace's copy in its status: 'ready', the one this server answers,
+# since every chunk write stores its copy row first; 'waiting', 'queued' and
+# 'backfilling' are those of a copy still being filled, which an older server answers
+# during a rolling upgrade.
+CopyState = Literal["waiting", "queued", "backfilling", "ready"]
+
+# The columns a write sets; `ch.insert` adds the retention stamps (`STAMPED_TABLES`) and
+# the table's default places the row's partition.
+COPY_COLUMNS: Final = (
+    "org",
+    "namespace",
+    "embedding_model",
+    "set_id",
+    "cid",
+    "band",
+    "source_uri",
+    "chunk_idx",
+    "doc_version",
+    "hidden",
+    "agent",
+    "user_id",
+    "session_id",
+    *label_scope.DEPENDENT_COLUMNS,
+    "embed_input_sha256",
+    "embedding",
+    "created_at",
+)
+
+# The columns that place a copy row: its cluster and its band.
+_PLACED: Final = frozenset({"cid", "band"})
+
+COPY_NOT_WRITTEN: Final = (
+    "The write stopped before any chunk was stored: the vector copy of its namespace "
+    "could not be written. Retry the write."
+)
+
+
+@dataclass(frozen=True)
+class CopyRows:
+    """Copy rows of `loom.chunk_ivf` as a condition with no org, namespace or model term,
+    and its parameters: the rows an erasure step deletes in each namespace and model,
+    which a re-centre's means leave out."""
+
+    where: str
+    params: Mapping[str, Any]
+
+
+# The copy's table.
+TABLE: Final = "loom.chunk_ivf"
+
+
+def holds(namespace: str) -> bool:
+    """Whether the copy holds a namespace's chunks: every namespace's but a derived
+    shadow's. A shadow keeps no index state, and a search reads it by its scan alone,
+    whatever reads its target, so a copy of it would be read by nothing."""
+    return not naming.is_shadow(namespace)
+
+
+def drops_vector(namespace: str) -> bool:
+    """Whether a chunk of `namespace` stores no vector in `loom.chunks`, its copy row
+    holding it, once every live replica runs `VECTORS_IN_COPY_MIGRATION`: every
+    namespace's but a derived shadow's, which the copy does not hold, and an access
+    mirror's, whose per-item read ranks its chunks' own vectors."""
+    return holds(namespace) and not naming.is_mirror_name(namespace)
+
+
+def keeps_vector_sql(column: str = "namespace") -> str:
+    """The namespaces whose chunks keep their vectors (`drops_vector` false), as a
+    ClickHouse term over `column`."""
+    return f"({naming.mirror_name_sql(column)} OR {naming.shadow_name_sql(column)})"
+
+
+def keyed_copy_sql(columns: str, pick: str, *, namespace: str, addresses: str) -> str:
+    """A ClickHouse SELECT of `columns` over the copy rows of the chunk rows `pick`
+    selects, one row a key: what a statement that copies chunks' vectors into another
+    table reads them from, since a chunk of a namespace that drops its vector
+    (`drops_vector`) has it only there. `pick` is a SELECT on `loom.chunks` of the
+    chunks' `embedding_model`, `embedding_dim`, `source_uri`, `chunk_idx` and
+    `doc_version` and whatever else `columns` names of them as `k.<column>`; the copy
+    row's columns are `c.<column>`. The copy is read in the namespace `namespace` (a
+    ClickHouse expression), at the `addresses` term over `c.source_uri`, which its
+    `source_bloom` index prunes by, and only where it holds the chunk's own width. The
+    copy streams on the left and the pick, a few narrow columns a row, is the joined
+    table held in memory."""
+    return (
+        f"SELECT {columns} FROM {TABLE} AS c INNER JOIN ({pick}) AS k "
+        "ON c.embedding_model = k.embedding_model AND c.source_uri = k.source_uri "
+        "AND c.chunk_idx = k.chunk_idx AND c.doc_version = k.doc_version "
+        f"WHERE c.org = {{org:String}} AND c.namespace = {namespace} AND {addresses} "
+        "AND length(c.embedding) = k.embedding_dim "
+        "LIMIT 1 BY c.source_uri, c.chunk_idx, c.doc_version"
+    )
+
+
+def carries_vector(row: Mapping[str, Any]) -> bool:
+    """Whether a chunk row holds a vector: a width, and as many values. A stub (a chunk
+    stored before its vector) holds none."""
+    dim = int(row.get("embedding_dim") or 0)
+    return dim > 0 and len(row.get("embedding") or ()) == dim
+
+
+def cluster_key(row: Mapping[str, Any]) -> tuple[str, str, str]:
+    """The (org, namespace, model) a chunk row's cluster is assigned under."""
+    return (str(row["org"]), str(row["namespace"]), str(row["embedding_model"]))
+
+
+def copy_rows(
+    rows: Iterable[Mapping[str, Any]],
+    clusters: Mapping[tuple[str, str, str], Assigned] | None = None,
+) -> list[dict[str, Any]]:
+    """One copy row per chunk row that carries a vector, whatever its namespace's search
+    method. The org, namespace, key, identity, label columns and hidden flag are the
+    chunk row's own and `set_id` is 0. A row whose (org, namespace, model) is in
+    `clusters` takes the next of its cluster ids, in the order of those rows that carry
+    a vector, and its band; any other row `cid` and `band` 0, the fresh tier in its
+    namespace's shared partition."""
+    clusters = clusters or {}
+    taken: Counter[tuple[str, str, str]] = Counter()
+    out = []
+    for r in rows:
+        if not carries_vector(r):
+            continue
+        cid = band = 0
+        key = cluster_key(r)
+        assigned = clusters.get(key)
+        if assigned is not None:
+            cid, band = int(assigned.cids[taken[key]]), assigned.band
+            taken[key] += 1
+        out.append(_copy_row(r, cid, band))
+    return out
+
+
+def rewritten(row: Mapping[str, Any], cid: int, band: int) -> dict[str, Any]:
+    """A copy row inserted again under the cluster `cid` and `band`: every other column,
+    its set and its label columns among them, is the row's own."""
+    return {c: row[c] for c in COPY_COLUMNS if c not in _PLACED} | {"cid": cid, "band": band}
+
+
+def _copy_row(r: Mapping[str, Any], cid: int, band: int) -> dict[str, Any]:
+    """The copy row of the chunk row `r` under the cluster `cid` and `band`."""
+    return {
+        "org": r["org"],
+        "namespace": r["namespace"],
+        "embedding_model": r["embedding_model"],
+        "set_id": 0,
+        "cid": cid,
+        "band": band,
+        "source_uri": r["source_uri"],
+        "chunk_idx": int(r["chunk_idx"]),
+        "doc_version": int(r["doc_version"]),
+        "hidden": int(r.get("hidden") or 0),
+        "agent": r["agent"],
+        "user_id": r["user_id"],
+        "session_id": r["session_id"],
+        **label_scope.carried(r, label_scope.DEPENDENT_COLUMNS),
+        "embed_input_sha256": r.get("embed_input_sha256") or "",
+        "embedding": r["embedding"],
+        "created_at": r["created_at"],
+    }

@@ -5,12 +5,10 @@ page before, `Shown` applied before the bound, so a hidden row never takes a vis
 row's place. A ClickHouse read asks one row past the page `WITH TIES`: `page_cut` serves
 whole tie groups and the extra row says another page follows.
 
-The memory, knowledge, conversation and thread keys are their tables' sort keys after
-`org`, so a namespace scope's page starts at its position in the primary index and reads
-in that order. The ledger and the audit log read newest first, which is not their tables'
-order (namespace and agent or event type before `ts`): each of their pages sorts every
-row of the scope older than its position, so a walk of N such rows, p a page, reads
-about N²/2p. A `user_id` scope is a key range of no table: a page filters the org's rows.
+Each key is its table's sort key after `org`, `request_id` closing the ledger's and the
+audit log's, so a page starts at its position in the primary index and reads in that
+order up to its LIMIT: a walk reads each row about once. A `user_id` scope is a key range
+of no table: its pages filter the org's rows in key order, each from its position.
 """
 
 from __future__ import annotations
@@ -25,12 +23,7 @@ from typing import Any, cast
 from server.core import pg
 from server.core.ch_params import none_of, one_of
 from server.core.datetimes import to_naive_utc
-from server.core.key_range import (
-    after_key_params,
-    after_key_sql,
-    before_key_sql,
-    key_from_json,
-)
+from server.core.key_range import after_key_params, after_key_sql, key_from_json
 from server.core.naming import NOT_RESERVED_PG, not_reserved_sql
 from server.core.principals import COLLECTION_PREFIX
 from server.core.repo_base import _CHClient, _default_client
@@ -44,7 +37,7 @@ from server.erasure.store.rows import (
     MemoryExportRow,
 )
 from server.knowledge.domain import turn_liveness, turn_saves
-from server.memory.domain.content_keys import key_sql, open_row
+from server.memory.domain.sealed_memory import key_sql, open_row
 from server.observability.store.erasure_audit import erasure_rows_shown
 from server.observability.store.event_reads import MASKED_EVENTS
 
@@ -94,28 +87,23 @@ _EVERY = Shown()
 
 @dataclass(frozen=True, slots=True)
 class Key:
-    """A section's sort key: its columns, each with the type it binds as, in read order,
-    newest first when `desc`."""
+    """A section's sort key: its columns, each with the type it binds as, in read order."""
 
     columns: tuple[tuple[str, str], ...]
-    desc: bool = False
 
     @property
     def types(self) -> list[str]:
         return [kind for _column, kind in self.columns]
 
     def order(self) -> str:
-        way = " DESC" if self.desc else ""
-        return ", ".join(f"{column}{way}" for column, _ in self.columns)
+        return ", ".join(column for column, _ in self.columns)
 
     def after(self, values: Sequence[Any] | None) -> tuple[str, dict[str, Any]]:
-        """The rows past `values` in this order, column by column (`after_key_sql`, or
-        `before_key_sql` newest first), so the primary index starts the read at the
-        position; ('', {}) from the first row."""
+        """The rows past `values` in this order, column by column (`after_key_sql`), so
+        the primary index starts the read at the position; ('', {}) from the first row."""
         if values is None:
             return "", {}
-        past = before_key_sql if self.desc else after_key_sql
-        sql = past([column for column, _ in self.columns], self.types)
+        sql = after_key_sql([column for column, _ in self.columns], self.types)
         return f" AND {sql}", after_key_params(values)
 
     def of(self, row: Mapping[str, Any]) -> tuple[Any, ...]:
@@ -168,8 +156,24 @@ CONVERSATION_KEY = Key(
     )
 )
 THREAD_KEY = Key((("namespace", "String"), ("thread_id", "String")))
-# The ledger and the audit log: newest first, as each answer read them before paging.
-EVENT_KEY = Key((("ts", "DateTime64(3)"), ("request_id", "String")), desc=True)
+# The ledger's and the audit log's sort keys after `org`, then `request_id`: the rows one
+# request wrote at one instant tie, and a page serves them together.
+LEDGER_KEY = Key(
+    (
+        ("namespace", "String"),
+        ("agent", "String"),
+        ("ts", "DateTime64(3)"),
+        ("request_id", "String"),
+    )
+)
+AUDIT_KEY = Key(
+    (
+        ("namespace", "String"),
+        ("event_type", "String"),
+        ("ts", "DateTime64(3)"),
+        ("request_id", "String"),
+    )
+)
 
 
 def _scope_clause(scope_type: str, scope_value: str) -> tuple[str, dict[str, Any]]:
@@ -202,8 +206,9 @@ async def export_memory(
     ch: _CHClient | None = None,
 ) -> list[MemoryExportRow]:
     """Read loom.memory rows for one scope: a user's, a namespace's or a namespace
-    list's, in `MEMORY_KEY` order past `after`. The caller asks one row past its page,
-    as `page_cut` reads it."""
+    list's, in `MEMORY_KEY` order past `after`, with the label columns the audit row of a
+    high row names, which the export serves none of. The caller asks one row past its
+    page, as `page_cut` reads it."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
     scope_clause, scope_params = _scope_clause(scope_type, scope_value)
@@ -214,7 +219,7 @@ async def export_memory(
         SELECT org, namespace, agent, user_id, session_id, memory_id,
                memory_key, memory_type,
                value, confidence, source_trace, version, tombstoned_at, created_at,
-               expires_at, sensitivity
+               expires_at, sensitivity, input_namespaces, label_set_id, reach_removed
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {scope_clause}{tomb_clause}{shown_sql}{after_sql}
         ORDER BY {MEMORY_KEY.order()}
@@ -300,6 +305,9 @@ async def export_memory_heads(
             "created_at": times["created_at"],
             "expires_at": times["expires_at"],
             "sensitivity": head.get("sensitivity", _SPARSE["sensitivity"]),
+            "input_namespaces": list(head.get("input_namespaces") or []),
+            "label_set_id": int(head.get("label_set_id") or 0),
+            "reach_removed": list(head.get("reach_removed") or []),
         }
         out.append(cast("MemoryExportRow", row))
     return out
@@ -627,10 +635,10 @@ async def export_conversation_thread_heads(
 
 
 def _event_bounds(
-    after: Sequence[Any] | None, as_of: datetime | None
+    key: Key, after: Sequence[Any] | None, as_of: datetime | None
 ) -> tuple[str, dict[str, Any]]:
-    """The ledger's and the audit log's position and as-of terms."""
-    sql, params = EVENT_KEY.after(after)
+    """The ledger's or the audit log's position and as-of terms."""
+    sql, params = key.after(after)
     if as_of is not None:
         sql += " AND ts <= {as_of:DateTime64(3)}"
         params["as_of"] = as_of
@@ -648,12 +656,12 @@ async def export_agent_events(
     as_of: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> list[AgentEventExportRow]:
-    """Read masked event rows in one scope, newest first (`EVENT_KEY`) from past `after`,
-    none stamped after `as_of`."""
+    """Read masked event rows in one scope in `LEDGER_KEY` order past `after`, none
+    stamped after `as_of`."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
     scope_clause, scope_params = _scope_clause(scope_type, scope_value)
-    bound_sql, bound_params = _event_bounds(after, as_of)
+    bound_sql, bound_params = _event_bounds(LEDGER_KEY, after, as_of)
     rows = await ch.query_all(
         f"""
         SELECT ts, org, namespace, agent, user_id, session_id, operation, request_id,
@@ -662,7 +670,7 @@ async def export_agent_events(
                success, error_code, kind, args
         FROM {MASKED_EVENTS}
         WHERE org = {{org:String}} AND {scope_clause}{shown_sql}{bound_sql}
-        ORDER BY {EVENT_KEY.order()}
+        ORDER BY {LEDGER_KEY.order()}
         LIMIT {{lim:UInt64}} WITH TIES
         """,
         params={"org": org, "lim": int(limit), **scope_params, **shown_params, **bound_params},
@@ -681,19 +689,19 @@ async def export_audit_namespaces(
     ch: _CHClient | None = None,
 ) -> list[AuditExportRow]:
     """Audit rows tagged with one of these namespaces: under `-`, the org's own and those
-    of the erasures that span namespaces, which `erasure_rows_shown` decides. Newest
-    first (`EVENT_KEY`) from past `after`, none stamped after `as_of`."""
+    of the erasures that span namespaces, which `erasure_rows_shown` decides. In
+    `AUDIT_KEY` order past `after`, none stamped after `as_of`."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
     erasures, erasure_params = erasure_rows_shown(org, shown.hidden, shown.collections)
     scope_clause, scope_params = one_of("namespace", namespaces, "scope_names")
-    bound_sql, bound_params = _event_bounds(after, as_of)
+    bound_sql, bound_params = _event_bounds(AUDIT_KEY, after, as_of)
     rows = await ch.query_all(
         f"""
         SELECT ts, event_type, org, namespace, actor, subject, request_id
         FROM loom.audit_log
         WHERE org = {{org:String}} AND {scope_clause}{shown_sql}{erasures}{bound_sql}
-        ORDER BY {EVENT_KEY.order()}
+        ORDER BY {AUDIT_KEY.order()}
         LIMIT {{lim:UInt64}} WITH TIES
         """,
         params={
@@ -716,31 +724,35 @@ async def export_audit_by_subject_substring(
     shown: Shown = _EVERY,
     after: Sequence[Any] | None = None,
     as_of: datetime | None = None,
+    earlier: Sequence[str] = (),
     ch: _CHClient | None = None,
 ) -> list[AuditExportRow]:
     """audit_log has no native user_id column; subject is a JSON blob.
     Substring-scan for user_id scope — coarse but adequate against the
     audit-log shape (the row is rewritten + re-hashed during erasure
     anyway, so a slightly-imprecise scan is fine). An erasure's rows under `-` are shown as
-    `erasure_rows_shown` decides. Newest first (`EVENT_KEY`) from past `after`, none
-    stamped after `as_of`."""
+    `erasure_rows_shown` decides. A row that also names one of `earlier`, the needles an
+    export read before this one, was served under it and is left out. In `AUDIT_KEY`
+    order past `after`, none stamped after `as_of`."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
     erasures, erasure_params = erasure_rows_shown(org, shown.hidden, shown.collections)
-    bound_sql, bound_params = _event_bounds(after, as_of)
+    bound_sql, bound_params = _event_bounds(AUDIT_KEY, after, as_of)
+    served_sql = " AND NOT multiSearchAny(subject, {earlier:Array(String)})" if earlier else ""
     rows = await ch.query_all(
         f"""
         SELECT ts, event_type, org, namespace, actor, subject, request_id
         FROM loom.audit_log
         WHERE org = {{org:String}}
-          AND position(subject, {{needle:String}}) > 0{shown_sql}{erasures}{bound_sql}
-        ORDER BY {EVENT_KEY.order()}
+          AND position(subject, {{needle:String}}) > 0{served_sql}{shown_sql}{erasures}{bound_sql}
+        ORDER BY {AUDIT_KEY.order()}
         LIMIT {{lim:UInt64}} WITH TIES
         """,
         params={
             "org": org,
             "needle": needle,
             "lim": int(limit),
+            **({"earlier": list(earlier)} if earlier else {}),
             **shown_params,
             **erasure_params,
             **bound_params,

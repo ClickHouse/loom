@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -202,10 +203,10 @@ async def test_lexical_leg_statement_passes_the_analyzer(ch_client) -> None:
 
 @pytest.mark.asyncio
 async def test_track_path_statement_passes_the_analyzer(ch_client) -> None:
-    """The track_path read scores one file's chunks with the
-    lexical leg's expression and a masked cosine (arrayResize pads a missing
-    vector so cosineDistance never throws). Both shapes — with and without a
-    query vector — are analyzer-checked with the real parameter types."""
+    """The track_path read scores one file's chunks as the lexical leg scores them and with
+    a masked cosine (arrayResize pads a missing vector so cosineDistance never throws). Both
+    shapes — with and without a query vector — are analyzer-checked with the real parameter
+    types."""
     from server.code.store.index import CodeRepo
 
     ch = StubCH()
@@ -228,13 +229,13 @@ async def test_track_path_statement_passes_the_analyzer(ch_client) -> None:
 
 @pytest.mark.asyncio
 async def test_history_intent_statements_pass_the_analyzer(ch_client) -> None:
-    """The PR-plane reads behind the history section — the
-    issue-link read and prs_by_number with its two new aggregates."""
+    """The PR-plane reads behind the history section — the ledger read of the
+    changes that close an issue and prs_by_number with its aggregates."""
     from server.code.store.index import CodeRepo
 
     ch = StubCH()
     repo = CodeRepo(ch)  # type: ignore[arg-type]
-    await repo.prs_linking_issue("o", "n", [117585, 114783], limit=6)
+    await repo.prs_among("o", "n", [117585, 114783], limit=6)
     await repo.prs_by_number("o", "n", [114783])
     await repo.items_by_number("o", "n", [117585, 114783])
     assert len(ch.query_all_calls) == 3
@@ -466,7 +467,9 @@ async def test_erasure_census_and_orphan_statements_pass_the_analyzer(ch_client)
 
     ch = _RecordingCH()
     await erasure_census.residue_census("o", "namespace", ["a", "b"], ch=ch)  # type: ignore[arg-type]
-    await erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"])  # type: ignore[arg-type]
+    await erasure_census.residue_census(
+        "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+    )  # type: ignore[arg-type]
     await graph_steps.delete_entity_vectors_by_namespace("o", ["a", "b"], ch=ch)  # type: ignore[arg-type]
     await graph_steps.delete_entity_vectors_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
     await erasure_ledger.list_failed_requests(org="o", ch=ch)  # type: ignore[arg-type]
@@ -812,9 +815,7 @@ async def test_main_fact_leg_with_the_codes_flag_passes_the_analyzer(ch_client) 
         ch = _CH()
         q = _q(embedding_model="text-embedding-3-small", execution_planes=["fact"])
         await vector_search(q, ch=ch)
-        sql, params = next(
-            (s, p) for s, p in ch.query_all_calls if "FROM loom.memory_embeddings AS e FINAL" in s
-        )
+        sql, params = next((s, p) for s, p in ch.query_all_calls if "{internal_limit:UInt32}" in s)
         assert "e.reinforcement_count AS reinforcement_base" in sql
         assert "vector_search_use_quantized_codes = 1" in sql
         ch_client.query("EXPLAIN QUERY TREE " + sql, parameters=params)
@@ -827,6 +828,7 @@ async def test_deep_evidence_keyed_reads_pass_the_analyzer(ch_client) -> None:
     evidence by id, each `LIMIT 1 BY` the table key with the tombstone filter
     outside, no FINAL. The second read is issued with the first read's ids
     typed as UUIDs."""
+    from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.deep_evidence import fetch_raw_evidence
 
     ch = StubCH()
@@ -843,9 +845,17 @@ async def test_deep_evidence_keyed_reads_pass_the_analyzer(ch_client) -> None:
     )
     ch.query_all_returns.append([])
     await fetch_raw_evidence(
-        org="o",
-        namespace="n",
-        memory_keys=["k1", "k2"],
+        search_input=MemorySearchInput(
+            org="o", namespace="n", query="q", agent="a", user_id="u", session_id="s"
+        ),
+        hits=[
+            SimpleNamespace(memory_key="k1", _row_identity=("a", "u", "-")),
+            SimpleNamespace(
+                memory_key="k2",
+                _record_parent=("00000000-0000-0000-0000-000000000002", "a", "u", "s"),
+            ),
+            SimpleNamespace(memory_key="k3", _record_parent=("", "", "u", "s")),
+        ],
         max_chars_per_memory=500,
         max_chars_total=2000,
         ch=ch,
@@ -912,7 +922,9 @@ async def test_chunk_provenance_and_rollup_statements_pass_the_analyzer(ch_clien
             return [{"namespace": "n", "memory_key": "k"}] if "FROM loom.memory " in sql else []
 
     ch = _KeysCH()
-    await erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"])  # type: ignore[arg-type]
+    await erasure_census.residue_census(
+        "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+    )  # type: ignore[arg-type]
     await graph_steps.delete_source_links_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
     await graph_steps.delete_source_links_by_namespace("o", ["a", "b"], ch=ch)  # type: ignore[arg-type]
     links = [(sql, p) for sql, p in ch.calls if "loom.memory_chunk_sources" in sql]
@@ -1457,12 +1469,15 @@ def test_storage_housekeeping_statements_pass_the_analyzer(ch_client) -> None:
         _VIEW_REFRESH_SQL,
         STORAGE_TABLES,
     )
+    from server.observability.store import request_health
 
     for sql, params in (
         (_STORAGE_PARTS_SQL, {**database_parameters(), "tables": list(STORAGE_TABLES)}),
         (_VIEW_REFRESH_SQL, database_parameters()),
         (_SLI_LAG_SQL, {}),
         (_SLI_MISSED_SQL, {}),
+        (request_health.FLEET_SQL, {}),
+        (request_health.org_sql(""), {"org": "test"}),
         (_SLACK_FOLLOW_SQL, {}),
     ):
         try:
@@ -1583,7 +1598,9 @@ async def test_uncounted_table_erasure_statements_pass_the_analyzer(ch_client, m
     # The trace and outcome rows filed under the user id or made with the user's token.
     await ledger_steps.delete_code_search_trace_by_user("o", "alice", ["alice"], ch=ch)  # type: ignore[arg-type]
     await erasure_census.residue_census("o", "namespace", ns, ch=ch)  # type: ignore[arg-type]
-    await erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"])  # type: ignore[arg-type]
+    await erasure_census.residue_census(
+        "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+    )  # type: ignore[arg-type]
     assert ch.leases.keys == {}
     assert len(mutations) >= 30 and len(ch.calls) >= 30 + 50 + 32
     for i, (sql, params) in enumerate(ch.calls):
@@ -1625,7 +1642,9 @@ async def test_cache_key_axis_and_credential_ledger_statements_pass_the_analyzer
     await graph_steps.delete_entity_communities_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
     await memory_repo.delete_llm_response_cache_by_key("o", "k1", ch=ch)  # type: ignore[arg-type]
     await memory_repo.delete_ask_precedents_by_key("o", "k1", ch=ch)  # type: ignore[arg-type]
-    await erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"])  # type: ignore[arg-type]
+    await erasure_census.residue_census(
+        "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+    )  # type: ignore[arg-type]
     counts = [c for c in ch.calls if c[0].lstrip().startswith("SELECT count()")]
     assert len(counts) >= 5 + 23
     assert any("hasAny(window_keys," in sql for sql, _ in counts)

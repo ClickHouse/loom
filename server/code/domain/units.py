@@ -1,10 +1,8 @@
 """CodeUnit assembly and token budgeting for code.* responses.
 
-The quality contract: a result is always a syntactically
-complete unit with a file:line pointer — and the response fits the caller's
-token budget by ELIDING whole units (signature + pointer survive, body
-drops), never by cutting a unit in half. Precision retrieval is itself a
-quality feature: a tight, relevant context beats a 30K-token dump.
+Ordinary budgets elide whole bodies, keeping the signature and source pointer.
+A single budgeted edit can return a verified window of whole lines. The answer
+identifies its revision and the ranges the caller can read to complete it.
 """
 
 from __future__ import annotations
@@ -18,7 +16,7 @@ import tokenize
 from collections.abc import Callable, Sequence
 from itertools import islice
 from pathlib import PurePosixPath
-from typing import Annotated, Any
+from typing import Annotated, Any, Final
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
@@ -26,7 +24,9 @@ from server.code.domain.lesson import CodeLesson
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.symbol_documentation import symbol_description_preview
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import current_budget
+from server.core.invisible_chars import json_literal
+from server.core.read_envelope import Coverage, ReplyBudget, current_budget
+from server.memory.domain import prompt_fence
 from server.settings import settings
 
 # Characters per token by content kind, measured with o200k_base over 300 randomly
@@ -133,10 +133,51 @@ def result_size_hint_chars() -> int:
 def reply_chars(payload: Any) -> int:
     """An upper bound on the MCP text block the transport writes for `payload`, in
     characters and in UTF-8 bytes: its JSON ASCII-escaped (`json.dumps(..., default=str)`),
-    where the block writes a visible non-ASCII character as itself (`tool_text`). Measured
-    on the full payload, before the transport leans it, so it bounds the leaned text and
-    the structured content."""
+    where the block writes a visible non-ASCII character as itself (`tool_text`).
+    `payload` is measured as given. Its full dump does not bound what MCP sends of it: MCP
+    adds notes beside it and names a tool in each continuation, which can make one longer
+    than its dump. A handler that fits its own answer passes `ReplyBudget.as_sent(...)` of
+    it, or `ReplyBudget.part_as_sent(...)` of a part it measures apart."""
     return len(json.dumps(payload, default=str))
+
+
+# The line `lean_results.tool_text` writes before the JSON to say what the markers mean,
+# with its line break.
+NOTE_LINE_CHARS: Final = len(prompt_fence.UNTRUSTED_NOTE) + 1
+
+
+def note_chars(fenced: Any, count: int) -> int:
+    """The line on the markers (`NOTE_LINE_CHARS`) for `fenced`, a value as the transport
+    fences it, in which the fence fenced `count` strings: when it fenced any, or when the
+    value holds a marker (`prompt_fence.has_fence`), one an op wrote on a line or one its
+    text holds as read, such as a csv cell or a Loom-written document; else 0. A transport
+    that fences copied text (`ReplyBudget.fences_copied_text`, MCP) alone writes the line."""
+    if count or prompt_fence.has_fence(json_literal(fenced, default=str)):
+        return NOTE_LINE_CHARS
+    return 0
+
+
+def text_block_chars(
+    sent: Any, budget: ReplyBudget, coverage: Coverage | None = None, *, noted: bool = False
+) -> int:
+    """An upper bound on the text block `lean_results.tool_text` writes for `sent`, an answer
+    as the transport writes it (`ReplyBudget.as_sent`), whose coverage block is `coverage`:
+    its JSON by `reply_chars`, and the lines before it that say what the markers mean and
+    the coverage sentence. Not the line on where a read that found nothing looked
+    (`searched`), which no answer a handler fits to its budget carries. When the transport
+    fences copied text (`ReplyBudget.fences_copied_text`, MCP), the JSON is measured fenced
+    (`prompt_fence.fence_untrusted`) with the line on the markers as `note_chars` counts
+    it; `noted` counts that line whatever `sent` holds, as for the skeleton of an answer
+    whose items or text hold a marker and are measured apart. When the transport writes
+    the coverage sentence on a line of its own (`ReplyBudget.writes_coverage_line`), that
+    line too."""
+    lead = 0
+    if budget.fences_copied_text:
+        sent, count = prompt_fence.fence_untrusted(sent, prompt_fence.new_nonce())
+        lead += NOTE_LINE_CHARS if noted else note_chars(sent, count)
+    if budget.writes_coverage_line and coverage is not None and coverage.summary:
+        lead += len(coverage.summary) + 1
+    return reply_chars(sent) + lead
 
 
 def fill_budget[T](
@@ -207,7 +248,7 @@ _DEFAULT_GRANULARITY = "unit"
 
 
 class CodeUnit(BaseModel):
-    """One whole semantic unit of code, as returned by every code.* op."""
+    """An indexed unit or an explicitly marked source window."""
 
     @model_serializer(mode="wrap")
     def _compact(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -236,7 +277,8 @@ class CodeUnit(BaseModel):
     # Memory-link freshness uses complete normalized declaration fingerprints.
     body_hash: str = ""
     description: Annotated[str, CONTENT] = ""
-    tier: str = ""  # scip | treesitter | '' (chunks carry no tier)
+    # scip | treesitter | overlay (read from the text the request sent) | '' (a chunk)
+    tier: str = ""
     score: float = 0.0
     # enrichment blocks (code.symbol fills these; empty lists otherwise)
     recent_prs: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
@@ -277,7 +319,9 @@ class CodeUnit(BaseModel):
     # how the body was served: "unit" (whole semantic unit), "card"
     # (signature+doc+pointer, body elided), "file" (expanded to the whole
     # indexed file under a generous budget), "skeleton" (a large class or
-    # struct: the class text with method bodies elided, plus `outline`)
+    # struct: the class text with method bodies elided, plus `outline`),
+    # "window" (verified lines in a budgeted single edit) or "preview"
+    # (numbered lines from the start of a search hit, keeping its full span).
     granularity: str = "unit"
     # the one pasteable escalation when the body was withheld
     next: str = ""

@@ -230,6 +230,10 @@ def test_a_version_stamp_takes_each_quote_whose_versions_it_names_all_of() -> No
     assert _stamped(early, ["v9"], active="v8") is None
     assert _stamped(early, ["v9"]) is None
 
+    # A mined change stored as a proposal leaves an edge naming it, emptied by its id.
+    proposed = replace(tagged, quotes=(_said("later", "prop-1"),), record_ids=("prop-1",))
+    assert _stamped(proposed, ["prop-1"]) == ([], "", [])
+
 
 async def test_rewrite_edges_is_one_statement_and_one_read_back_a_slice() -> None:
     """Fails when the rewrites of a run go one statement per edge, bind a value from
@@ -311,6 +315,16 @@ async def test_drop_edges_deletes_only_live_edges_by_key_and_version() -> None:
     assert ch.calls == []
 
 
+@pytest.mark.parametrize(("wait", "sync"), [(False, 0), (True, 2)])
+async def test_a_drop_that_waits_returns_once_its_delete_applied(wait: bool, sync: int) -> None:
+    """Fails when a drop asked to wait returns before ClickHouse applied its delete: the
+    next run on the decision would still read the edge as one of its live sources."""
+    ch = RecordingCH()
+    await store.drop_edges("o", [_edge()], wait=wait, ch=ch)
+    (delete,) = ch.statements()
+    assert delete.sql.rstrip().endswith(f"SETTINGS lightweight_deletes_sync = {sync}")
+
+
 async def test_a_live_edge_read_with_its_erasure_stamp_is_not_dropped() -> None:
     """Fails when a row's delete drops a live edge an erasure stamped: the stamp is the
     mark the cascade purges the key's versions by."""
@@ -379,8 +393,11 @@ async def test_write_edges_lands_at_the_version_given() -> None:
     ch = RecordingCH()
     await store.write_edges([_edge()], version=123, ch=ch)
     await store.write_edges([_edge()], ch=ch)
-    (given,), (now,) = (call.rows for call in ch.calls)
+    await store.write_edges([_edge(version=7), _edge(uri="b.md", version=9)], at_read=True, ch=ch)
+    (given,), (now,), read = (call.rows for call in ch.calls)
     assert given["version"] == 123 and now["version"] > 123
+    # A write-back: each edge at the version it was read at, in one insert.
+    assert [r["version"] for r in read] == [7, 9]
 
 
 async def test_kept_edges_names_served_rows_by_key_and_id() -> None:
@@ -508,7 +525,45 @@ def _heads_of(ch: RecordingCH, **values: Any):
     return answer
 
 
-def test_a_rewrite_takes_the_said_time_and_speaker_and_keeps_stance_and_versions() -> None:
-    rewritten = {column for column, _type in store._REWRITTEN}
-    assert {"said_at", "speaker", "speaker_keys", "scope"} <= rewritten
-    assert not {"stance", "record_ids"} & rewritten
+def test_a_rewrite_never_takes_the_stance_and_versions_but_from_a_placement() -> None:
+    lineage = {column for column, _type in store._LINEAGE}
+    assert lineage == {"said_at", "speaker", "speaker_keys", "scope"}
+    for columns in (store._REWRITE_COLUMNS["plain"], store._REWRITE_COLUMNS["lineage"]):
+        assert not {"stance", "record_ids"} & {column for column, _type in columns}
+
+
+async def _rewrite_insert(**kw: Any) -> Any:
+    """The INSERT of one edge's rewrite made with `kw`."""
+    edge = _edge(record_ids=("v2",), stance="changes", speaker="Ana", speaker_keys=("k-ana",))
+    ch = RecordingCH(strict=False)
+    await store.rewrite_edges([(edge, 10)], ch=ch, **kw)
+    (insert,) = [s for s in ch.statements() if "INSERT" in s.sql]
+    return insert
+
+
+async def test_a_rewrite_before_the_versions_gate_keeps_the_stored_lineage_columns() -> None:
+    """Fails when a rewrite made while the versions gate is closed writes the said time,
+    speaker, person keys or scope of the caller's edge, which holds none then: a placed
+    edge's would be lost, where an older build's rewrite keeps the stored ones."""
+    kept, wrote = await _rewrite_insert(), await _rewrite_insert(form="lineage")
+    width = len(store._REWRITTEN)
+    lineage = [f"tupleElement(v, {width + n})" for n in range(1, len(store._LINEAGE) + 1)]
+    assert len(kept.params["vals"][0]) == width
+    assert not any(column in _outer_list(kept.sql) for column in lineage)
+    assert len(wrote.params["vals"][0]) == len(store._REWRITE_COLUMNS["lineage"])
+    assert wrote.params["vals"][0][width + 1 : width + 3] == ("Ana", ["k-ana"])
+    assert all(column in _outer_list(wrote.sql) for column in lineage)
+
+
+async def test_a_placements_rewrite_writes_the_versions_and_stance_it_names() -> None:
+    """Fails when a placement's rewrite of this document's stored edge keeps the versions
+    and stance it stored: the edge would go on naming the version the document no longer
+    states, so the retire step keeps that version and the next mining places the change
+    again; or when a re-mine's rewrite replaces them."""
+    kept, wrote = await _rewrite_insert(form="lineage"), await _rewrite_insert(form="placed")
+    width = len(store._REWRITE_COLUMNS["lineage"])
+    support = [f"tupleElement(v, {width + n})" for n in (1, 2)]
+    assert len(kept.params["vals"][0]) == width
+    assert not any(column in _outer_list(kept.sql) for column in support)
+    assert wrote.params["vals"][0][width:] == (["v2"], "changes")
+    assert all(column in _outer_list(wrote.sql) for column in support)

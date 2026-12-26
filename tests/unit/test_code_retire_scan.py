@@ -88,7 +88,7 @@ def _wired(monkeypatch: pytest.MonkeyPatch) -> None:
     async def nothing(*a: Any, **k: Any) -> None:
         return None
 
-    monkeypatch.setattr(w, "_scope_of", scope)
+    monkeypatch.setattr(w, "scope_at", scope)
     monkeypatch.setattr(w, "_tombstone_gone", tombstone)
     monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", PAGE)
     monkeypatch.setattr(reconcile, "owe_dependents", nothing)
@@ -291,7 +291,8 @@ def test_a_failed_symbol_read_before_the_scan_is_recorded_and_stops_the_scan(
 def test_a_failed_symbol_read_after_a_batch_is_recorded_and_stops_the_scan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def owe(repo: Any, cfg: Any, owed: dict[str, Any], paths: list[str]) -> None:
+    async def owe(repo: Any, cfg: Any, owed: dict[str, Any], paths: list[str], *, sha: str) -> None:
+        assert sha == "h"
         owed.update({p: [] for p in paths})
 
     settled = _failing_symbol_read(monkeypatch)
@@ -360,7 +361,7 @@ def test_a_pass_with_no_scan_due_and_nothing_owed_reads_its_state_once(
         scopes.append(head)
         return lambda path: True
 
-    monkeypatch.setattr(w, "_scope_of", scope)
+    monkeypatch.setattr(w, "scope_at", scope)
     repo = _Repo(_live(8), {w._RETIRE_DONE_KEY: str(int(time.time()))})
     before = dict(repo.state)
     _pass(repo)
@@ -380,3 +381,25 @@ def test_an_owed_record_is_settled_when_no_scan_is_due(monkeypatch: pytest.Monke
     _pass(repo, pages=5)
     assert settled == [{"src/f01.py": []}] and repo.pages == []
     assert w._RETIRE_SCAN_KEY not in repo.state
+
+
+def test_a_failed_dependents_retry_of_the_scan_fails_the_ingest_tier_with_its_kind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In a pass with no commit to ingest and no reconcile due, the retirement scan's retry
+    may be the only one of an owed step. When it finds the scan record full, the ingest tier
+    fails with the kind that names it, as a failed reconcile retry does."""
+    from server.code.app.index.dependents import ScanQueueFull
+    from server.code.domain.index import tier_health
+
+    async def full(*a: Any, **k: Any) -> None:
+        raise ScanQueueFull(3, 47)
+
+    monkeypatch.setattr(reconcile, "resolve_owed_dependents", full)
+    repo = _Repo(_live(8), {w._RETIRE_DONE_KEY: str(int(time.time()))})
+    repo.owed = {"src/f01.py": []}
+    result = ingest_budget.CodeIngestResult()
+    asyncio.run(w._retire_refused(repo, _cfg(), "h", result, budget=None))
+    error = result.tier_outcomes[("o", "code-a", "ingest")]
+    assert error.startswith("retire: dependents: ")
+    assert tier_health.classify(error) == "dependents_backlog"

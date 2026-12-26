@@ -46,7 +46,7 @@ from server.auth import delegation, grant_claims, local_orgs, tenancy
 from server.auth.jwt import AuthInfo
 from server.code.app import coverage_watch, repo_admin, search_fanout
 from server.code.app.index import maintainers
-from server.core import instances, org_names, scan_slots, tenant_slots
+from server.core import absorbs_here, instances, org_names, scan_slots, tenant_slots
 from server.core.errors import (
     AuthInsufficientError,
     GrantBusyError,
@@ -593,8 +593,7 @@ def test_the_branch_widening_refusal_names_the_namespace_through_the_rule(
         return False
 
     monkeypatch.setattr(maintainers, "holds_own_admin", _no)
-    asked = SimpleNamespace(org=ORG, namespace=name, confirm=name)
-    message = _raised(repo_admin._require_widening(asked, "alice", object()))
+    message = _raised(repo_admin._require_widening(ORG, name, name, "alice", object()))
     written = f"{quoted_name(name)} is restricted and you hold no admin grant of your own there "
     assert message.startswith(written)
     _names_it(message, written, name)
@@ -1100,11 +1099,16 @@ def test_the_org_directory_names_the_org_through_the_rule(
     async def _changing(org: str) -> AsyncIterator[dict[str, Any] | None]:
         yield row
 
-    async def _in_use(org: str) -> bool:
+    async def _used(org: str) -> bool:
         return True
 
+    async def _unlanded(ch: Any, orgs: list[str]) -> dict[str, tuple[str, str]]:
+        return {}
+
     monkeypatch.setattr(local_orgs, "_changing", _changing)
-    monkeypatch.setattr(local_orgs, "in_use", _in_use)
+    monkeypatch.setattr(local_orgs, "_used", _used)
+    # no absorb begun here brings the org: a create reads the claims before the use
+    monkeypatch.setattr(absorbs_here, "unlanded", _unlanded)
     monkeypatch.setattr(instances, "every_live_replica_at", lambda migration: True)
     monkeypatch.setattr(org_names, "chosen_refusal", lambda *args, **kwargs: "")
     org = _NAMES[org_id]

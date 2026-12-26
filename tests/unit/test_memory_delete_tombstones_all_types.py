@@ -27,6 +27,7 @@ from server.memory.store import (
     build_memory_version_row,
     identity_key,
 )
+from tests.unit.memory_store import pair_read_from
 
 _NOW = datetime(2026, 9, 18, 12, 0, 0)
 
@@ -146,6 +147,7 @@ async def _delete(monkeypatch: pytest.MonkeyPatch, existing: MemoryRow, ch: _Stu
         return existing
 
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
+    pair_read_from(monkeypatch, _get_by_key)
     return await mem_handlers.handle_memory_delete(
         MemoryDeleteInput(
             org=existing.org,

@@ -2,8 +2,10 @@
 authority (CI runs the file in the ClickHouse parts and in `integration-postgres`): a
 removed document leaves every read at once, a purge batch deletes every version and copy
 of it in every table that holds one, its original and, at the purge window's rebuild,
-its vector copies, `knowledge.restore` answers `purged`, and the audit trail names the
-document by its address hash alone.
+its vector copies, `knowledge.restore` answers `purged`, the audit trail names the
+document by its address hash alone, and an ingestion run whose job row is gone deletes
+the chunk version it saved as its own clock stamp and sent no document row for, and no
+other row.
 
 A defect these fail on: a table of `PURGED_TABLES` a statement does not reach or refuses,
 a read that still serves a removed document, an original or a vector copy left, a
@@ -24,6 +26,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -31,7 +34,7 @@ from typing import Any
 
 import pytest
 
-from server.core import background, pg
+from server.core import background, governance_journal, pg
 from server.core.label_scope import ItemRef, item_set_id
 from server.knowledge.api.models_knowledge import (
     KnowledgeGetInput,
@@ -39,7 +42,13 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
     KnowledgeUpsertInput,
 )
-from server.knowledge.app import document_removals, ingest_jobs, writes
+from server.knowledge.app import (
+    chunk_writes,
+    document_removals,
+    ingest_jobs,
+    ingest_run,
+    writes,
+)
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.restore import handle_knowledge_restore
 from server.knowledge.domain.document_links import target_key
@@ -50,9 +59,9 @@ from server.knowledge.store import (
     document_purge,
     documents,
     ingestions,
-    pg_jobs,
 )
 from server.knowledge.store import document_removals as removals_store
+from server.knowledge.workers import blob_gc
 from server.knowledge.workers import document_purge as worker
 from server.memory.app import labels
 from server.memory.store import label_item_sets, label_item_sets_pg
@@ -108,8 +117,11 @@ async def _records(org: str, ns: str, state: str) -> list[Removal]:
 
 
 async def _purge(org: str, ns: str) -> tuple[int, int, int]:
-    """The worker's batch over the namespace's removed records: (purged, left, deferred)."""
-    return await worker._purge_batch(org, ns, await _records(org, ns, "removed"), "p_t2")
+    """The worker's batch over the namespace's removed records, purged and recorded:
+    (purged, left, deferred)."""
+    batch = await document_removals.purge_batch(org, ns, await _records(org, ns, "removed"), "p_t2")
+    counts = await worker._record(batch, "p_t2")
+    return counts["purged"], counts["left"], counts["deferred"]
 
 
 async def _scan_slots_released() -> None:
@@ -525,28 +537,23 @@ async def test_a_write_while_the_purge_runs_keeps_its_version(
     assert _left(ch_client, org, ns, uri)["document_marks"] == 1
 
 
-async def _queue(org: str, ns: str, uri: str) -> str:
+async def _queue(org: str, ns: str, uri: str, **fields: Any) -> str:
     """A pending ingestion job of the address, as `knowledge.ingest` queues one before
-    any `loom.documents` row exists."""
+    any `loom.documents` row exists, with `fields` over its defaults."""
     row = ingestions.ingestion_row(
-        org=org,
-        namespace=ns,
-        ingestion_id=str(uuid.uuid4()),
-        source_uri=uri,
-        upload_id=str(uuid.uuid4()),
-        sha256="0" * 64,
-        state="pending",
+        **{
+            "org": org,
+            "namespace": ns,
+            "ingestion_id": str(uuid.uuid4()),
+            "source_uri": uri,
+            "upload_id": str(uuid.uuid4()),
+            "sha256": "0" * 64,
+            "state": "pending",
+            **fields,
+        }
     )
     await ingest_jobs.submit(row)
     return str(row["ingestion_id"])
-
-
-async def _fail(org: str, ns: str, ingestion_id: str) -> None:
-    """End the Postgres job as a run that failed it does."""
-    lease = await pg_jobs.take(org, ns, ingestion_id, ttl_s=60)
-    assert lease is not None
-    saved = await pg_jobs.save(ingestions.ingestion_row(lease.row, state="failed"), lease.token)
-    assert saved == "saved"
 
 
 async def _queue_around_the_removal(
@@ -582,30 +589,77 @@ async def _only_the_removed_job_went(org: str, ns: str, uri: str, queued: list[s
     assert record.source_uri == uri
 
 
-@pytest.mark.skipif(pg.enabled(), reason="the ClickHouse authority's ingestion jobs")
 async def test_a_job_queued_since_the_removal_stays(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The job queued before the removal goes with the document; a re-upload queued after
-    the removal, before the pass or while the purge runs, has no `loom.documents` row yet
-    and keeps its job. The record reads `purged`."""
+    """The open job queued before the removal goes with the document; a re-upload queued
+    after the removal, before the pass or while the purge runs, has no `loom.documents`
+    row yet and keeps its job. The record reads `purged`."""
     org, ns, uri = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}", "notes/requeued.md"
     batch, queued = await _queue_around_the_removal(monkeypatch, org, ns, uri)
     assert batch == (1, 0, 0)
     await _only_the_removed_job_went(org, ns, uri, queued)
 
 
-@pytest.mark.skipif(not pg.enabled(), reason="the Postgres authority's ingestion jobs")
-async def test_an_open_job_holds_the_record_until_it_ends(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Under the Postgres authority the job queued before the removal stays while it is
-    open and holds the record `removed`. Once that job failed, the next batch takes it,
-    and the jobs queued since the removal stay."""
-    org, ns, uri = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}", "notes/requeued.md"
-    batch, queued = await _queue_around_the_removal(monkeypatch, org, ns, uri)
-    before = queued[0]
-    assert batch == (0, 1, 0)
-    assert await ingest_jobs.get(org, ns, before) is not None
-    await _fail(org, ns, before)
-    assert await _purge(org, ns) == (1, 0, 0)
-    await _only_the_removed_job_went(org, ns, uri, queued)
+async def test_a_run_whose_job_row_is_gone_deletes_its_chunk_version_alone(
+    ch_client: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A run that finds its job's row gone deletes the chunk version it saved as its own
+    clock stamp and sent no document row for (`ingest_run._drop_unsent`), by the org,
+    namespace, address and version it holds: the address's published version and another
+    address keep every row, no retirement is written, no delete fails and each runs on
+    its journal path."""
+    org, ns = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}"
+    uri, other = "notes/unsent.md", "notes/kept.md"
+    await _add(org, ns, uri, "The published text of the first document.")
+    await _add(org, ns, other, "The published text of the second document.")
+    assert await background.drain_task_sets(timeout_s=10)
+    head = await documents.get_one(org, ns, uri)
+    assert head is not None
+    published, kept = _left(ch_client, org, ns, uri), _left(ch_client, org, ns, other)
+    version = documents.version_past(head.version)
+
+    def stored(table: str) -> int:
+        """Rows of the address at the run's version in `table`, no FINAL."""
+        return int(
+            ch_client.query(
+                f"SELECT count() FROM loom.{table} WHERE org = {{o:String}}"
+                " AND namespace = {n:String} AND source_uri = {u:String}"
+                " AND doc_version = {v:UInt64}",
+                parameters={"o": org, "n": ns, "u": uri, "v": version},
+            ).result_rows[0][0]
+        )
+
+    # The run's chunks, as a recheck copies them to its version before its document row.
+    assert await chunk_writes.copy_revision(
+        org,
+        ns,
+        uri,
+        revision=head.revision,
+        upto_version=head.version,
+        to_namespace=ns,
+        to_version=version,
+        to_revision=head.revision,
+    )
+    assert stored("chunks") > 0 and stored("chunk_ivf") > 0
+    counted = governance_journal.bypasses()
+    job = {"org": org, "namespace": ns, "ingestion_id": str(uuid.uuid4()), "source_uri": uri}
+    noted = ingest_run._UNSENT.set((uri, version))
+    try:
+        with caplog.at_level(logging.WARNING, logger=ingest_run.log.name):
+            await ingest_run._drop_unsent(job)
+    finally:
+        ingest_run._UNSENT.reset(noted)
+
+    assert [r for r in caplog.records if r.name == ingest_run.log.name] == []
+    assert governance_journal.bypasses() == counted
+    assert (stored("chunks"), stored("chunk_ivf"), stored("chunk_supersessions")) == (0, 0, 0)
+
+    async def as_published() -> bool:  # the postings' last delete is not waited for
+        return _left(ch_client, org, ns, uri) == published
+
+    await eventually(as_published, description=f"the published rows of {uri} alone")
+    assert _left(ch_client, org, ns, other) == kept
+    after = await documents.get_one(org, ns, uri)
+    assert after is not None and (after.version, after.revision) == (head.version, head.revision)
 
 
 async def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(
@@ -684,3 +738,86 @@ async def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(
     purged_hits = await through_the_index(purged_text)
     assert kept_hits[:1] == [kept]
     assert uri not in purged_hits
+
+
+def _hold_document(ch_client: Any, org: str, ns: str, uri: str) -> None:
+    """One active legal hold of the namespace on the address: the columns a hold needs;
+    the rest take their defaults."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    ch_client.insert(
+        "loom.legal_holds",
+        [[org, ns, 1, "active", "Matter 14", [("document", uri, "")], ACTOR, now, 1]],
+        column_names=[
+            "org",
+            "namespace",
+            "hold_no",
+            "state",
+            "reason",
+            "targets",
+            "placed_by",
+            "placed_at",
+            "version",
+        ],
+    )
+
+
+@pytest.mark.parametrize("held", [False, True])
+async def test_a_purge_deletes_the_original_an_open_job_of_its_address_names(
+    ch_client: Any, held: bool
+) -> None:
+    """An open job of the address, queued before its removal and not due for hours, names
+    the document's original as its file and a second original as its artifact. The purge
+    deletes the job and, in the same pass, the document's original; the record reads
+    `purged`. The second original, which no purged version names, is the sweep's: it goes
+    once nothing names it, and stays while the namespace has an active legal hold, which
+    covers another document here and keeps that document's original too."""
+    org, ns, uri = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}", "notes/queued.md"
+    original = f"%PDF queued original {uuid.uuid4().hex}".encode()
+    sha = hashlib.sha256(original).hexdigest()
+    await _add(org, ns, uri, "The removed text names a customer.", original=original)
+    extra = await blobs.put(org, ns, f"an artifact no document names {uuid.uuid4().hex}".encode())
+    later = datetime.now(UTC).replace(tzinfo=None) + timedelta(hours=6)
+    job = await _queue(org, ns, uri, sha256=sha, artifact_sha256=extra, next_attempt_at=later)
+    kept = f"%PDF held original {uuid.uuid4().hex}".encode()
+    kept_sha = hashlib.sha256(kept).hexdigest()
+    if held:
+        await _add(org, ns, "notes/held.md", "The plan as it was filed.", original=kept)
+        _hold_document(ch_client, org, ns, "notes/held.md")
+    assert (await _remove(org, ns, uri)).removed == [uri]
+
+    batch = await _purge(org, ns)
+    assert await blobs.locate(org, ns, sha) is None
+    assert batch == (1, 0, 0)
+    assert await ingest_jobs.get(org, ns, job) is None
+    assert await blobs.locate(org, ns, extra) is not None
+    assert (await blobs.locate(org, ns, kept_sha) is not None) == held
+
+    await blob_gc.sweep_namespace(org, ns, 0)
+    assert (await blobs.locate(org, ns, extra) is not None) == held
+    assert await blobs.locate(org, ns, sha) is None
+    assert (await blobs.locate(org, ns, kept_sha) is not None) == held
+
+
+async def test_a_purge_keeps_the_original_a_held_deleted_document_names(ch_client: Any) -> None:
+    """Two removed documents of one namespace name the same original bytes, and a legal
+    hold covers the address of the first. The purge pass writes the held document's
+    record `deferred` and purges the other; the original stays, as the stored head of
+    the held document names it."""
+    org, ns = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}"
+    held, free = "notes/held.md", "notes/free.md"
+    original = f"%PDF shared original {uuid.uuid4().hex}".encode()
+    sha = hashlib.sha256(original).hexdigest()
+    await _add(org, ns, held, "The plan as it was filed.", original=original)
+    await _add(org, ns, free, "A second filing of the same plan.", original=original)
+    for uri in (held, free):
+        assert (await _remove(org, ns, uri)).removed == [uri]
+    _hold_document(ch_client, org, ns, held)
+    assert await blobs.locate(org, ns, sha) is not None
+
+    assert await _purge(org, ns) == (1, 0, 1)
+    await _gone(ch_client, org, ns, free)
+    assert await blobs.locate(org, ns, sha) is not None
+    (deferred,) = await _records(org, ns, "deferred")
+    (purged,) = await _records(org, ns, "purged")
+    assert (deferred.source_uri, purged.source_uri) == (held, free)
+    assert "documents" in _left(ch_client, org, ns, held)

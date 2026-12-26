@@ -18,16 +18,17 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace as NS
 from typing import Any
 
 import pytest
 
+from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value_json
 from server.memory import store as memory_repo
 from server.memory.app import conflicts as cf
-from server.memory.app import conflicts_ops, restates, update
+from server.memory.app import conflicts_ops, restates, set_commit, update
 from server.memory.app.bulk_rows import _BulkWriteState
 from server.memory.domain import fact_scope
 from server.memory.domain.conflicts import ConflictResult, WriteConfig
@@ -191,8 +192,8 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
     def drop(_org: str, _ns: str, stage: str, reason: str, *, item: str, n: int) -> None:
         t.drops.append((stage, reason, item, n))
 
-    monkeypatch.setattr(lifecycle, "written_heads_by_ids", heads)
-    monkeypatch.setattr(memory_repo, "heads_by_ids", read_heads)
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads)
+    monkeypatch.setattr(memory_repo, "heads_by_ids_for_write", read_heads)
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
     monkeypatch.setattr(lifecycle, "_default_client", lambda: object())
@@ -331,7 +332,7 @@ def test_a_probing_revision_names_no_peer() -> None:
     old = _row(S, "staging_deploy_day", OLD, status="conflicted", conflict_with=[R])
     assert memory_repo.build_revision_row(old, {"value": _stored(NEW)})["conflict_with"] == []
     for verdict in ("clear", "refines", "conflict"):
-        _, cols = update._status_columns(ConflictResult(verdict=verdict, peers=[]))
+        _, cols = update.status_columns(ConflictResult(verdict=verdict, peers=[]))
         assert cols["conflict_with"] == []
 
 
@@ -777,6 +778,17 @@ def test_bulk_retired_texts_takes_each_revised_live_searchable_key_once_capped()
     assert restates.bulk_retired_texts(_batch(conflict_check_cap=0)) == []
 
 
+@pytest.mark.parametrize("end", ["expires_at", "valid_to"])
+def test_a_batchs_row_past_its_end_rides_no_text_and_takes_no_place_under_the_cap(
+    end: str,
+) -> None:
+    """No search served the text the batch replaced, so nothing restates a live value."""
+    state = _batch(conflict_check_cap=1)
+    past = naive_utc_now() - timedelta(days=1)
+    state.existing_rows["a"] = state.existing_rows["a"].model_copy(update={end: past})
+    assert [key for key, _ in restates.bulk_retired_texts(state)] == ["b"]
+
+
 @pytest.mark.parametrize(
     "over",
     [
@@ -802,6 +814,7 @@ class _Embedder:
     """Each provider request recorded."""
 
     dim = 3
+    model_name = "recording"
 
     def __init__(self) -> None:
         self.requests: list[list[str]] = []
@@ -872,6 +885,30 @@ async def _flag_bulk(
         batch, state, plan, embedder or _Embedder(), StageClock(work), list(pairs)
     )
     return (0 if marking is None else len(await marking)), work
+
+
+@pytest.mark.parametrize("end", ["expires_at", "valid_to"])
+@pytest.mark.parametrize("days", [-1, 1], ids=["past", "ahead"])
+async def test_a_set_over_a_row_past_its_end_embeds_and_probes_nothing(
+    probes: _Probes, end: str, days: int
+) -> None:
+    """The new row is live either way: the end of the row it replaces decides."""
+    old = _row(S, "staging_deploy_day", OLD, **{end: naive_utc_now() + timedelta(days=days)})
+    successor = {"value": _stored(NEW), "expires_at": None, "valid_to": None}
+    request = {"memory_type": "semantic", "value": NEW, "memory_key": old.memory_key}
+    write: Any = NS(
+        input=NS(**request, dry_run=False, proposed=False),
+        serialized_value=_stored(NEW),
+        existing=old,
+        memory_row=memory_repo.build_memory_version_row(old, **successor),
+        stored_apart=False,
+    )
+    embedder = _Embedder()
+    await set_commit._set_embed(write, embedder)
+    await restates.after_set(write, ConflictResult(verdict="clear", peers=[]), FULL)
+    ((*_, last),) = embedder.requests
+    assert (OLD in last) is (days > 0)
+    assert probes.successors == ([S] if days > 0 else [])
 
 
 async def test_flag_bulk_probes_revised_rows_only(table: _Table, probes: _Probes) -> None:
@@ -1013,7 +1050,7 @@ async def test_flag_bulk_never_raises_and_notes_restates_unflagged(
     async def down(*_: Any, **__: Any) -> dict[str, Any]:
         raise ConnectionError("ClickHouse is down")
 
-    monkeypatch.setattr(memory_repo, "heads_by_ids", down)
+    monkeypatch.setattr(memory_repo, "heads_by_ids_for_write", down)
     table.rows[WINNER] = _row(WINNER, "staging_deploy_day", NEW, session_id="s2")
     state = _bulk_state(table)
     state.memory_rows.append(memory_repo.build_memory_version_row(table.rows[WINNER]))

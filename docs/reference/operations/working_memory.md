@@ -17,8 +17,8 @@ Append text to a working-memory block, creating it when missing.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
-| `labels` | `list[str] \| None` | `None` | Namespaces the content came from beyond the run's reads; [] for content from outside Loom. |
-| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from derived_from and labels alone. |
+| `labels` | `list[str] \| None` | `None` | Source namespaces beyond the run's reads; [] for content from outside Loom. |
+| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other writer. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -27,13 +27,12 @@ Append text to a working-memory block, creating it when missing.
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `block_key` | `str` | `'scratchpad'` | The block to append to; a missing block is created with the default size cap. |
 | `addition` | `str` | required | Text added at the end of the block. |
-| `separator` | `str` | `'\n'` | Put between the existing text and `addition`; unused when the block is new. |
+| `separator` | `str` | `'\n'` | Put between the existing text and `addition`; unused when either is empty. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
-| `label_unchecked_reason` | `str` | Why label_checked is false: the refusal a later release applies. |
-| `input_namespaces` | `list[str]` | Namespaces the stored label names; empty when the write is stored in the namespace itself. |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; null from a server that does not check labels. |
+| `input_namespaces` | `list[str]` | Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). |
 | `block_key` | `str` | The block that was written. |
 | `version` | `int` | Version of the row this write created (a nanosecond timestamp). |
 | `char_limit` | `int` | The block's size cap in characters after the write. |
@@ -69,8 +68,11 @@ Fetch one working-memory block by key.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -78,6 +80,7 @@ Fetch one working-memory block by key.
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `block_key` | `str` | `'scratchpad'` | The block to read, within the caller's (agent, user, session, run) scope. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -98,8 +101,11 @@ Render working-memory blocks as XML or markdown. context.pack already includes t
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -109,6 +115,7 @@ Render working-memory blocks as XML or markdown. context.pack already includes t
 | `block_keys` | `list[str]` | *(computed)* | Only these blocks (at most 20); empty = every live block in the scope. |
 | `format` | `Literal['xml', 'markdown']` | `'xml'` | `xml` wraps each block in a `<working-memory block=...>` tag; `markdown` puts it under a `## <block_key>` heading. |
 | `limit` | `int` | `20` | At most this many blocks, in `block_key` order (1-100). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -127,8 +134,8 @@ Replace exact text inside a working-memory block.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
-| `labels` | `list[str] \| None` | `None` | Namespaces the content came from beyond the run's reads; [] for content from outside Loom. |
-| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from derived_from and labels alone. |
+| `labels` | `list[str] \| None` | `None` | Source namespaces beyond the run's reads; [] for content from outside Loom. |
+| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other writer. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -141,9 +148,8 @@ Replace exact text inside a working-memory block.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
-| `label_unchecked_reason` | `str` | Why label_checked is false: the refusal a later release applies. |
-| `input_namespaces` | `list[str]` | Namespaces the stored label names; empty when the write is stored in the namespace itself. |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; null from a server that does not check labels. |
+| `input_namespaces` | `list[str]` | Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). |
 | `block_key` | `str` | The block that was written. |
 | `version` | `int` | Version of the row this write created (a nanosecond timestamp). |
 | `char_limit` | `int` | The block's size cap in characters after the write. |
@@ -154,13 +160,13 @@ Replace exact text inside a working-memory block.
 
 Overwrite one working-memory block.
 
-`POST /v1/working_memory.set` · MCP `loom_working_memory_set` · role `writer` · idempotent · stable
+`POST /v1/working_memory.set` · MCP `loom_working_memory_set` · role `writer` · idempotent · contract 2 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
-| `labels` | `list[str] \| None` | `None` | Namespaces the content came from beyond the run's reads; [] for content from outside Loom. |
-| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from derived_from and labels alone. |
+| `labels` | `list[str] \| None` | `None` | Source namespaces beyond the run's reads; [] for content from outside Loom. |
+| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other writer. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -173,9 +179,8 @@ Overwrite one working-memory block.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
-| `label_unchecked_reason` | `str` | Why label_checked is false: the refusal a later release applies. |
-| `input_namespaces` | `list[str]` | Namespaces the stored label names; empty when the write is stored in the namespace itself. |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; null from a server that does not check labels. |
+| `input_namespaces` | `list[str]` | Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). |
 | `block_key` | `str` | The block that was written. |
 | `version` | `int` | Version of the row this write created (a nanosecond timestamp). |
 | `char_limit` | `int` | The block's size cap in characters after the write. |

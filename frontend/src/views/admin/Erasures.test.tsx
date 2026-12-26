@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
 import type { ErasureListRow, ErasureStatus, WhoAmI } from "../../api";
 import { useStore } from "../../lib/state";
-import { ErasuresPanel } from "./Erasures";
+import { ADDED_UNLISTED, ErasuresPanel } from "./Erasures";
 
 vi.mock("../../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api")>();
@@ -118,8 +118,18 @@ async function openDetails(row: ErasureListRow, status: ErasureStatus) {
   return dialog;
 }
 
+// What `erasure.list` answers a user erasure erases; the dialog shows it as served.
+const USER_ERASURE = "A user erasure erases everything Loom files under the user's id.";
+// The dialog's own words for what a user erasure erases while none is served, and what stays.
+const USER_ERASES =
+  "Removes every memory, document and agent conversation filed under this user id, in every namespace, table and external backend.";
+const USER_STAYS =
+  "The user id is the end user an agent or app named when it wrote the rows. What a person wrote with their own account is filed under another user id and stays: only an erasure of its namespace removes it. Their words and items in meetings, chats and other sources stay too: 'A person's words and items across sources' removes those.";
+
 function signIn(roles: string[], grant: "admin" | "writer" = "writer") {
-  const whoami: WhoAmI = { authenticated: true, subject: "alice", org: "dev", roles };
+  // An org admin's own token is one the server admits past its claim and grants.
+  const reads_org = roles.includes("org_admin");
+  const whoami: WhoAmI = { authenticated: true, subject: "alice", org: "dev", roles, reads_org };
   useStore.setState({
     identity: { org: "dev", namespace: "ns1", agent: "loom-ui" },
     whoami,
@@ -261,6 +271,20 @@ describe("ErasuresPanel", () => {
     expect(screen.getByRole("button", { name: "Export data" })).not.toHaveAttribute("aria-disabled");
   });
 
+  it("offers a flat admin token the export of a namespace only where its grant there is admin", async () => {
+    // The gate caps the claim at the grant the token's subject holds on ns1: writer.
+    signIn(["admin"]);
+    render(<ErasuresPanel />);
+    expect(await screen.findByText("No erasures yet")).toBeInTheDocument();
+    const exp = screen.getByRole("button", { name: "Export data" });
+    expect(exp).toHaveAttribute("aria-disabled", "true");
+    expect(exp).toHaveAccessibleDescription("Needs admin on ns1. An admin of it can grant that.");
+    await userEvent.click(exp);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    act(() => signIn(["admin"], "admin"));
+    expect(screen.getByRole("button", { name: "Export data" })).not.toHaveAttribute("aria-disabled");
+  });
+
   it("opens the page that previews a person's words in place of the table, and back", async () => {
     signIn(["writer"], "admin");
     render(<ErasuresPanel />);
@@ -269,7 +293,7 @@ describe("ErasuresPanel", () => {
     await userEvent.click(within(dialog).getByRole("radio", { name: "A person's words and items across sources" }));
     expect(
       within(dialog).getByText(
-        "Removes one person's turns and messages from meeting transcripts, Slack threads and issue threads, and the decisions that quote them. The preview also lists the accounts matched, their change-history rows and the mirrors that keep copies; this erasure leaves those. Does not remove their memories, documents or agent conversations: 'One user id, across the org' removes what is filed under their user id, and only an erasure of its namespace removes what they wrote with their own account.",
+        "Removes one person's words and items across sources, as its preview lists them, and the decisions and other derived records that quote them. It leaves what is filed under their user id: for a request that covers all of a Loom user's personal data, use 'One user id, across the org' too, once every erasure of the person's words has completed and the person has been answered.",
       ),
     ).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
@@ -330,24 +354,21 @@ describe("ErasuresPanel", () => {
   it("with no namespace picked says an org admin's erasure spans the org, and erases that user", async () => {
     signIn(["org_admin"]);
     useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } });
+    vi.mocked(api.listErasures).mockResolvedValueOnce({ rows: [], user_erasure_sentence: USER_ERASURE });
     render(<ErasuresPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
     const dialog = await screen.findByRole("dialog", { name: "Erase data" });
-    // One user is the only scope to erase, chosen first; and what it leaves is said.
+    // One user is the only scope to erase, chosen first; and what it erases and leaves is
+    // said, the server's sentence first.
     expect(within(dialog).getByRole("radio", { name: "One user id, across the org" })).toBeChecked();
     expect(within(dialog).queryByRole("radio", { name: "This namespace" })).toBeNull();
-    expect(
-      within(dialog).getByText(
-        /What a person wrote with their own account is filed under another user id and stays: only an erasure of its namespace removes it\. Their words in meetings and Slack threads stay too: 'A person's words and items across sources' removes those\./,
-      ),
-    ).toBeInTheDocument();
+    expect(within(dialog).getByText(`${USER_ERASURE} ${USER_STAYS}`)).toBeInTheDocument();
     await userEvent.type(within(dialog).getByLabelText("User id"), "bob");
     await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
     expect(confirmAction).toHaveBeenCalledWith(
       expect.objectContaining({
         title: "Erase everything filed under user id bob across the org?",
-        message:
-          "Every row filed under this user id is deleted, in every table and external backend. What people wrote under their own accounts stays. Nothing can be restored.",
+        message: `${USER_ERASURE} What people wrote under their own accounts stays. Nothing can be restored.`,
       }),
     );
     await waitFor(() =>
@@ -357,6 +378,26 @@ describe("ErasuresPanel", () => {
         "alice",
         expect.anything(),
       ),
+    );
+  });
+
+  // Fails when a user erasure's dialog or confirmation reads only what stays while no
+  // sentence is served: before the list answers, after it fails, or from a server a
+  // release behind.
+  it("says what a user erasure erases in its own words while the list serves no sentence", async () => {
+    signIn(["org_admin"]);
+    useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } });
+    vi.mocked(api.listErasures).mockReturnValueOnce(new Promise(() => undefined));
+    render(<ErasuresPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
+    const dialog = await screen.findByRole("dialog", { name: "Erase data" });
+    expect(within(dialog).getByText(`${USER_ERASES} ${USER_STAYS}`)).toBeInTheDocument();
+    await userEvent.type(within(dialog).getByLabelText("User id"), "bob");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: `${USER_ERASES} What people wrote under their own accounts stays. Nothing can be restored.`,
+      }),
     );
   });
 
@@ -485,7 +526,7 @@ describe("ErasuresPanel", () => {
   });
 
   it("exports the scope page by page into one JSON file", async () => {
-    signIn(["admin"]);
+    signIn(["admin"], "admin");
     const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:x");
     vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
     const next = { op: "erasure.export", arguments: { cursor: "c2" } };
@@ -515,7 +556,7 @@ describe("ErasuresPanel", () => {
   });
 
   it("offers Resume after a refused page and finishes the same file", async () => {
-    signIn(["admin"]);
+    signIn(["admin"], "admin");
     const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:x");
     vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
     const next = { op: "erasure.export", arguments: { cursor: "c2" } };
@@ -735,6 +776,115 @@ describe("ErasuresPanel", () => {
     expect(within(dialog).getByText("loom.memory: 2")).toBeInTheDocument();
     expect(within(dialog).queryByText(/loom.chunks/)).toBeNull();
     expect(api.getErasureStatus).toHaveBeenCalledWith("e1", expect.anything());
+  });
+
+  // Fails when the stores an erasure reached show their census keys rather than their
+  // labels, or when the noncurrent-version reason is cut.
+  it("names what an erasure left and every store it reached by label", async () => {
+    const reason =
+      "Erased originals stay as earlier versions in the document bucket, which has no noncurrent-version expiry.";
+    vi.mocked(api.listErasures).mockResolvedValueOnce({ rows: [ROW] });
+    vi.mocked(api.getErasureStatus).mockResolvedValueOnce({
+      found: true,
+      erasure_id: "e1",
+      scope_type: "namespace",
+      scope_value: "ns1",
+      requester: "alice",
+      status: "failed",
+      current_step: 3,
+      requested_at: "2000-01-01 00:00:00",
+      completed_at: "2000-01-01 00:00:09",
+      failure_reason: reason,
+      residue_count: 1,
+      residue: { "objects.noncurrent_versions": 1 },
+      verified_at: "2000-01-01 00:00:09",
+      copies_reached: [
+        { store: "loom.knowledge_chunks", label: "Knowledge chunks", residue: 0, step: "documents.tombstone" },
+        {
+          store: "objects.noncurrent_versions",
+          label: "Earlier versions of document files",
+          residue: 1,
+          note: "no_noncurrent_expiry",
+        },
+        {
+          store: "process_caches",
+          label: "Server caches",
+          residue: 0,
+          gone_by: "2000-01-01T00:05:09.000Z",
+          note: "ttl",
+        },
+      ],
+    });
+    render(<ErasuresPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: /Details of the erasure of namespace ns1/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Erasure details" });
+    expect(await within(dialog).findByText(reason)).toBeInTheDocument();
+    expect(within(dialog).getByText("Earlier versions of document files: 1")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("Earlier versions of document files: 1 · no noncurrent expiry"),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/^Server caches: 0 · gone by .* · expire by time$/)).toBeInTheDocument();
+    expect(within(dialog).getByText("1 more store with nothing left")).toBeInTheDocument();
+    expect(within(dialog).getByText("Knowledge chunks: 0", { exact: true })).toBeInTheDocument();
+    expect(within(dialog).queryByText(/objects\.noncurrent_versions|loom\.knowledge_chunks/)).toBeNull();
+  });
+
+  // Fails when the details leave out a source owner the erasure told, its channel, how far
+  // the notice got and why it failed, show a count a mirror receipt withholds, or leave
+  // out the sources past the notices one erasure sends.
+  it("lists each source owner the erasure told, and how far the notice got", async () => {
+    vi.mocked(api.listErasures).mockResolvedValueOnce({ rows: [ROW] });
+    vi.mocked(api.getErasureStatus).mockResolvedValueOnce({
+      found: true,
+      erasure_id: "e1",
+      scope_type: "namespace",
+      scope_value: "ns1",
+      requester: "alice",
+      status: "completed",
+      current_step: 3,
+      requested_at: "2000-01-01 00:00:00",
+      completed_at: "2000-01-01 00:00:09",
+      failure_reason: null,
+      residue_count: 0,
+      residue: {},
+      verified_at: "2000-01-01 00:00:09",
+      owner_notices: [
+        {
+          source: "pages",
+          namespace: "ns1",
+          channel: "webhook",
+          state: "delivered",
+          reason: "",
+          documents: 12,
+          raw_copy: "owner_managed",
+        },
+        {
+          source: "pushed",
+          namespace: "ns1",
+          channel: "none",
+          state: "failed",
+          reason: "no_channel",
+          documents: null,
+          raw_copy: "owner_managed",
+        },
+      ],
+      owner_notices_cut: 3,
+    });
+    render(<ErasuresPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: /Details of the erasure of namespace ns1/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Erasure details" });
+    expect(await within(dialog).findByText("Source owners told")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("3 more sources past the notices one erasure sends: owners not told"),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("ns1/pages · 12 copies · owner webhook · delivered · raw records kept by the owner"),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(
+        "ns1/pushed · no channel · failed (no owner webhook or verified email) · raw records kept by the owner",
+      ),
+    ).toBeInTheDocument();
   });
 
   // Fails when a scope shows its raw ledger value (`namespace_list={"namespaces": …}`,
@@ -1062,6 +1212,46 @@ describe("ErasuresPanel", () => {
       expect(within(dialog).queryByRole("button", { name: "Words kept out" })).toBeNull();
     });
 
+    // Fails when a receipt field a person erasure answers is not shown, or a mirror's count
+    // shows for a reader the server answered none.
+    it("details a speaker erasure's receipt past its counts", async () => {
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        copies_purged: 2,
+        already_removed: 1,
+        left_out: 3,
+        code_rows_stripped: 4,
+        matched_ids: [
+          { kind: "github", id_sha256: "b".repeat(64), step: "supplied" },
+          { kind: "slack", id_sha256: "c".repeat(64), step: "email" },
+        ],
+        mirror_lines: [
+          { code: "acl-0123456789abcdef0123abcd", choice: "include", count: null },
+          { code: "acl-fedcba9876543210fedcabcd", choice: "leave", count: null },
+        ],
+        upstream_holders: ["github"],
+        held_outside: ["owner_raw_copy", "caller_kept_results"],
+        unattributed: "The person's words inside a message are not erased.",
+        scope_sentence: "This erasure covers the namespaces its preview searched.",
+      });
+      expect(
+        within(dialog).getByText("2 erased from older versions · 1 already removed everywhere · 3 left out"),
+      ).toBeInTheDocument();
+      expect(within(dialog).getByText(/^4 rows without their text/)).toBeInTheDocument();
+      expect(within(dialog).getByText("Mirror acl-0123456789abcdef0123abcd")).toBeInTheDocument();
+      expect(within(dialog).getByText("included")).toBeInTheDocument();
+      expect(within(dialog).getByText("left")).toBeInTheDocument();
+      expect(
+        within(dialog).getByText(
+          "Loom holds no record of these: a table source owner's raw copy, results callers kept",
+        ),
+      ).toBeInTheDocument();
+      expect(within(dialog).getByText("The person's words inside a message are not erased.")).toBeInTheDocument();
+      expect(within(dialog).getByText("This erasure covers the namespaces its preview searched.")).toBeInTheDocument();
+    });
+
     it("details a speaker erasure's derived records, the held ones waiting and its fixed lines", async () => {
       const dialog = await openDetails(SPEAKER_ROW, {
         ...userStatus(),
@@ -1089,7 +1279,7 @@ describe("ErasuresPanel", () => {
     });
 
     // Fails when a platform admin's receipt hides the rows behind its mirrors, or a receipt
-    // whose lines carry no figure (anyone else's) shows the row.
+    // whose lines carry no figure (anyone else's), or a line that counts none, shows them.
     it("details the derived rows behind mirrors only when a receipt line carries them", async () => {
       const status = {
         ...userStatus(),
@@ -1100,8 +1290,9 @@ describe("ErasuresPanel", () => {
       const dialog = await openDetails(SPEAKER_ROW, {
         ...status,
         mirror_lines: [
-          { code: "acl-0123456789abcdef0123abcd", derived: 2 },
-          { code: "acl-fedcba9876543210fedcba98", derived: 1 },
+          { code: "acl-0123456789abcdef0123abcd", choice: "include", count: 0, derived: 2 },
+          { code: "acl-fedcba9876543210fedcba98", choice: "leave", count: null, derived: 1 },
+          { code: "acl-fedcba9876543210fedcabcd", choice: "leave", count: null, derived: 0 },
         ],
       });
       expect(within(dialog).getByText("Derived rows behind mirrors")).toBeInTheDocument();
@@ -1128,16 +1319,54 @@ describe("ErasuresPanel", () => {
         ...userStatus(),
         scope_type: "speaker",
         scope_value: scope,
-        decisions_outside_scope: 1,
+        decisions_outside_scope: 2,
         reached_namespaces: ["eng", "ops"],
         outside_left: 1,
         outside_line: line,
       });
       expect(within(dialog).getByText("eng, ops")).toBeInTheDocument();
       expect(within(dialog).getByText(line)).toBeInTheDocument();
-      expect(within(dialog).getByText(/1 decision that quotes this person is in namespaces/)).toHaveTextContent(
-        "recorded for a later preview",
+      // Two counted outside, one recorded: the other was found by its key alone.
+      expect(within(dialog).getByText(/2 decisions that quote this person are in namespaces/)).toHaveTextContent(
+        /could not reach$/,
       );
+      expect(within(dialog).getByText("Recorded for a later preview").nextSibling).toHaveTextContent(/^1$/);
+    });
+
+    it("says a speaker erasure recorded none of the copies it found by their keys alone", async () => {
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        decisions_outside_scope: 1,
+        outside_left: 0,
+        outside_line: "An org-wide admin's confirmation erases these.",
+      });
+      expect(within(dialog).getByText("Recorded for a later preview").nextSibling).toHaveTextContent(/^0$/);
+      expect(within(dialog).queryByText("Left outside")).not.toBeInTheDocument();
+    });
+
+    it("leaves a speaker erasure that recorded no copies to an org admin's erasure", async () => {
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        decisions_outside_scope: 2,
+      });
+      expect(within(dialog).getByText(/2 decisions that quote this person are in namespaces/)).toHaveTextContent(
+        "an org admin's erasure deletes them",
+      );
+      expect(within(dialog).queryByText("Left outside")).not.toBeInTheDocument();
+    });
+
+    it("ends a speaker erasure's details with what a user erasure erases, as served", async () => {
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        user_erasure_sentence: USER_ERASURE,
+      });
+      expect(within(dialog).getByText(USER_ERASURE)).toBeInTheDocument();
     });
 
     it("takes a namespace admin from a speaker erasure's Details to the words it keeps out", async () => {
@@ -1159,7 +1388,7 @@ describe("ErasuresPanel", () => {
       expect(within(dialog).queryByRole("button", { name: "Words kept out" })).toBeNull();
     });
 
-    it("offers an org admin the erase of the user once a speaker erasure started, its email filled in", async () => {
+    it("offers an org admin no user erasure once a person erasure started", async () => {
       signIn(["org_admin"]);
       vi.mocked(speakerPreview).mockResolvedValueOnce({
         namespaces: [],
@@ -1182,22 +1411,11 @@ describe("ErasuresPanel", () => {
       await userEvent.type(screen.getByRole("textbox", { name: "Type erase to confirm." }), "erase");
       await userEvent.click(screen.getByRole("button", { name: "Erase" }));
       expect(await screen.findByRole("button", { name: "Erase data" })).toBeInTheDocument();
-      const opts = vi.mocked(toast).mock.calls.at(-1)?.[2];
-      expect(opts?.action?.label).toBe("Also erase what is filed under this email…");
-      act(() => opts?.action?.run());
-      const dialog = await screen.findByRole("dialog", { name: "Erase data" });
-      expect(within(dialog).queryByRole("radio")).toBeNull();
-      expect(within(dialog).getByText("One user id, across the org")).toBeInTheDocument();
-      expect(within(dialog).getByLabelText("User id")).toHaveValue("dana@acme.com");
-      await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
-      await waitFor(() =>
-        expect(api.requestErasure).toHaveBeenCalledWith(
-          "dev",
-          { scope_type: "user_id", scope_value: "dana@acme.com" },
-          "alice",
-          expect.anything(),
-        ),
-      );
+      expect(vi.mocked(toast).mock.calls.at(-1)).toEqual([
+        "Erasure started; it shows below as in progress until it ends",
+        "ok",
+      ]);
+      expect(screen.queryByRole("dialog", { name: "Erase data" })).toBeNull();
     });
 
     it("previews the name-only matches again on the speaker page, with the erasure's namespaces", async () => {
@@ -1293,6 +1511,39 @@ describe("ErasuresPanel", () => {
       await userEvent.click(screen.getByRole("button", { name: "Preview" }));
       await waitFor(() => expect(speakerPreview).toHaveBeenCalled());
       expect(vi.mocked(speakerPreview).mock.calls[0][1]).toMatchObject({ namespaces: ["ns1"], from_erasure: "e-7" });
+    });
+
+    // Fails when the receipt counts an added row it leaves out behind a grant it could not
+    // read, or past the rows it lists, and gives no reason for the shorter list.
+    it("shows the receipt's note of added rows a grant left out", async () => {
+      signIn(["writer"], "admin");
+      const unchecked = "erasure: added_rows_unchecked (a grant could not be read)";
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        added_rows_total: 2,
+        added_rows: [
+          {
+            namespace: "wiki",
+            key: "notes/a.md",
+            kind: "document",
+            label: "erased_whole",
+            outcome: "erased",
+            words: "erased with every version",
+            repo_file: false,
+            follow_up: "",
+            source: "",
+          },
+        ],
+        added_erased: { document: 2, memory: 0 },
+        degraded: [unchecked],
+      });
+      expect(within(dialog).getByText(/2 rows · erased 2 documents/)).toBeInTheDocument();
+      expect(within(dialog).getByText(`1 more ${ADDED_UNLISTED}`)).toBeInTheDocument();
+      const notes = within(dialog).getByRole("status");
+      expect(notes).toHaveTextContent("Part of this answer is missing:");
+      expect(within(notes).getByText(unchecked)).toBeInTheDocument();
     });
 
     it("tells a namespace admin on another namespace to switch to the erasure's before previewing again", async () => {

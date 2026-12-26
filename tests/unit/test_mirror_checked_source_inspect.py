@@ -230,7 +230,8 @@ def owned(world, monkeypatch):
     own decisions and the plan are real; the mocks are the reads under them: the plan's
     (`sources`, `mirrors`, `listings`, `reader`, and `confirmed`, the owner's connection
     for this request), the caller's canonical subject (`caller`), the owner's account
-    (`account`) and standing (`standing`), and the title read (`titles`)."""
+    (`account`) and standing (`standing`), the title read (`titles`) and the revocation
+    queue read the sync block answers from (`revocations`)."""
     src = replace(world[1], credential_mode="connected", owner_subject="owner", connection_id="c-1")
     auth = AuthInfo(
         subject="owner",
@@ -264,6 +265,7 @@ def owned(world, monkeypatch):
         account=AsyncMock(return_value=SimpleNamespace()),
         standing=AsyncMock(),
         titles=AsyncMock(return_value=[]),
+        revocations=AsyncMock(return_value={}),
         at=NOW,
     )
     bound = request_work._current.set(None)
@@ -285,6 +287,7 @@ def owned(world, monkeypatch):
     monkeypatch.setattr(app, "_source_or_404", AsyncMock(return_value=src))
     monkeypatch.setattr(app.store, "latest_source", AsyncMock(return_value=src))
     monkeypatch.setattr(source_titles, "collect", reads.titles)
+    monkeypatch.setattr(app.revocation_queue, "of_sources", reads.revocations)
     yield reads
     request_work._current.reset(bound)
 
@@ -387,6 +390,8 @@ async def test_the_evidence_state_adds_no_statement(owned, monkeypatch):
     # The plan's reads and the title read, once each: the state is read from that plan.
     for read in (owned.sources, owned.mirrors, owned.listings, owned.reader, owned.titles):
         read.assert_awaited_once()
+    # The sync block's revocation entry: one read for the source, none for the state.
+    owned.revocations.assert_awaited_once_with("acme", "team", [SID])
 
 
 @pytest.fixture
@@ -400,13 +405,16 @@ def administered(owned, monkeypatch):
     # The handler acts for the principal the plan was prepared for.
     monkeypatch.setattr(app, "current_auth", source_access.current_auth)
     monkeypatch.setattr(app.authz, "row_in_scope", owned.grant)
-    # The card read and the rate read ask the admin grant, and the retirements read asks
-    # it or, for a mirrored source, the platform admin role, tested in
-    # test_catalog_admin.py, test_source_rate_views.py and test_knowledge_sources.py: none
-    # here, so `grant` counts the owner and listing state checks alone.
-    monkeypatch.setattr(app.catalog_admin, "cards_of", AsyncMock(return_value={}))
+    # The card read, the rate read and the unread record ask the admin grant, and the
+    # retirements read asks it or, for a mirrored source, the platform admin role, tested
+    # in test_catalog_admin.py, test_source_rate_views.py and test_knowledge_sources.py:
+    # none here, so `grant` counts the owner and listing state checks alone.
+    monkeypatch.setattr(
+        app.catalog_admin, "cards_of", AsyncMock(return_value=app.catalog_admin.Cards())
+    )
     monkeypatch.setattr(app, "_fill_retirements", AsyncMock())
     monkeypatch.setattr(app, "_fill_rate", AsyncMock())
+    monkeypatch.setattr(app.source_unread, "answers", AsyncMock(return_value={}))
     monkeypatch.setattr(source_access.settings, "knowledge_mirrored_sources_enabled", True)
     monkeypatch.setattr(
         crawl_sources, "require_operator", AsyncMock(side_effect=crawl_sources.unavailable())

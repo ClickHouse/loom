@@ -11,8 +11,9 @@ from typing import TYPE_CHECKING, Any
 from server.code.app.index.denylist import default_denylist
 from server.code.app.index.gitrepo import BlobTooLarge
 from server.code.app.index.ingest import record_oversize
-from server.code.app.index.pass_budget import _PR_NUMBER_RE, CodeIngestResult
-from server.core.ch import stops_when_cut
+from server.code.app.index.pass_budget import _PR_NUMBER_RE, CodeIngestResult, git_text_source
+from server.core.ch import own_write_reads, stops_when_cut
+from server.core.errors import caller_text
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -72,6 +73,35 @@ async def _ingest_commit(
         )
         entries = entries[: settings.code_ingest_max_files_per_commit]
 
+    owed = None
+    if settings.code_ingest_dependents_enabled or settings.code_closure_repair_enabled:
+        from server.code.app.index.dependents import read_owed_record
+
+        with own_write_reads():  # a killed step's record may sit on another replica
+            owed, revision = await read_owed_record(repo, org, ns)
+        if owed:
+            # An earlier step's record runs first, as the retirement scan settles its own
+            # ahead of the scan: a path this commit changes again keeps the older record,
+            # so a name added and removed in between would never reach the delta. Until it
+            # runs, the commit fails and waits for the next pass. It runs at the revision
+            # whose writes it records, kept with it (this commit's when its own rounds
+            # wrote it, the commit the index holds for a reconcile's), so a dependent, and
+            # every sibling text it reads, is never read from a tree not landed.
+            await _resolve_owed(
+                repo,
+                org,
+                ns,
+                git_dir,
+                revision or base_sha,
+                owed,
+                embedding_model=embedder.model_name,
+                gitrepo=gitrepo,
+                ingest_file=ingest_file,
+                denylist=denylist,
+                result=result,
+                fail=True,
+            )
+            owed = {}
     changed_paths, changed_symbols, file_stats, done = await _ingest_commit_files(
         repo,
         org,
@@ -91,22 +121,23 @@ async def _ingest_commit(
         skip=skip,
         clock=clock,
         on_round=on_round,
+        owed=owed,
     )
 
-    await resolve_dependents(
-        repo,
-        org,
-        ns,
-        git_dir,
-        sha,
-        file_stats,
-        set(changed_paths),
-        embedding_model=embedder.model_name,
-        gitrepo=gitrepo,
-        ingest_file=ingest_file,
-        denylist=denylist,
-        result=result,
-    )
+    if owed:
+        await _resolve_owed(
+            repo,
+            org,
+            ns,
+            git_dir,
+            sha,
+            owed,
+            embedding_model=embedder.model_name,
+            gitrepo=gitrepo,
+            ingest_file=ingest_file,
+            denylist=denylist,
+            result=result,
+        )
     await _refresh_unit_risk(
         repo, org, ns, embedder.model_name, sha, changed_paths, file_stats, result
     )
@@ -184,6 +215,7 @@ async def _ingest_commit_files(
     skip: int = 0,
     clock: Any = None,
     on_round: Any = None,
+    owed: dict[str, Any] | None = None,
 ) -> tuple[list[str], list[dict[str, Any]], list[Any], int]:
     """The commit's files, in rounds: each round's per-file
     resolution reads are answered from two round-wide statements; the order
@@ -193,7 +225,8 @@ async def _ingest_commit_files(
     commit's files are durable. The first `skip` files landed
     in an earlier pass; a round starts only if `clock` says it can finish
     before the pass deadline, so the pass stops between rounds (each flushed)
-    and never dies holding unsaved work."""
+    and never dies holding unsaved work. With `owed`, each round's paths are
+    recorded there (`reconcile.owe_symbols`) before the round writes them."""
     from server.code.app.index.round_reads import RoundReads, round_size, rounds
 
     changed_paths: list[str] = []
@@ -219,6 +252,11 @@ async def _ingest_commit_files(
                     continue
                 if src is not None:
                     sources[entry.path] = src
+        if owed is not None:
+            from server.code.app.index.reconcile import owe_symbols
+
+            with own_write_reads():  # the symbols before this round, not a lagging replica's
+                await owe_symbols(repo, org, ns, owed, [e.path for e in round_entries], sha=sha)
         reads = RoundReads(repo, org, ns)
         rules = denylist if denylist is not None else default_denylist()
         if size > 0:
@@ -474,6 +512,54 @@ async def _brief_after_pack(
         logger.warning("code_ingest: review brief for PR %s failed: %s", pr_number, why)
 
 
+async def _resolve_owed(
+    repo: Any,
+    org: str,
+    ns: str,
+    git_dir: str,
+    sha: str,
+    owed: dict[str, Any],
+    fail: bool = False,
+    **step: Any,
+) -> None:
+    """The commit's dependents step from `owed`, the `dependents.OWED_KEY` record its
+    rounds wrote before their writes (and whatever an earlier step left): the delta is
+    what the rows say changed since, as the reconcile's `resolve_owed_dependents` takes
+    it, so a worker that died after the writes, a commit sliced across passes and a
+    failed step all leave the record for the next step or reconcile to run. It is
+    cleared once the step has run. A failure is recorded; with `fail` it is raised too."""
+    from server.code.app.index.dependents import settle_owed
+    from server.code.app.index.reconcile import changes_since, symbol_keys
+
+    result = step["result"]
+    recorded = len(result.errors)
+    try:
+        # The symbols after the writes and the rows the step resolves against, read where
+        # the writes landed: a lagging replica's older rows would make the delta empty
+        # and the record would be cleared with the step owed. Sibling texts come from
+        # `sha` too, the revision the step re-extracts at, not the pass's commit.
+        with own_write_reads(), git_text_source(git_dir, sha):
+            now = await symbol_keys(repo, org, ns, list(owed))
+            await resolve_dependents(
+                repo,
+                org,
+                ns,
+                git_dir,
+                sha,
+                changes_since(owed, now),
+                set(owed),
+                **step,
+                reraise=True,
+            )
+        await settle_owed(repo, org, ns, owed)
+    except Exception as e:  # the record stays for the next step
+        if len(result.errors) == recorded:  # `resolve_dependents` records its own
+            result.errors.append(f"{sha[:12]} dependents: {caller_text(e)}")
+            logger.exception("code_ingest: dependents record for %s failed", sha[:12])
+        if fail:
+            raise
+
+
 async def resolve_dependents(
     repo: Any,
     org: str,
@@ -504,7 +590,7 @@ async def resolve_dependents(
     from server.code.app.index.dependents import CommitDelta, run_for_commit
 
     delta = CommitDelta.from_stats(file_stats, touched)
-    if delta.empty and not (settings.code_ingest_dependents_enabled and delta.python_binding_files):
+    if delta.empty and not (settings.code_ingest_dependents_enabled and delta.binding_paths):
         return None
     try:
         closure, deps = await run_for_commit(
@@ -545,7 +631,7 @@ async def resolve_dependents(
     if (closure and closure.resolved) or (deps and (deps.candidates or deps.queued)):
         logger.info(
             "code_ingest: %s dependents: %d candidate paths %s, re-extracted %d "
-            "(edges +%d/-%d, misses +%d/-%d/~%d), queued %d (pending %d, dropped %d) in %d ms; "
+            "(edges +%d/-%d, misses +%d/-%d/~%d), queued %d (pending %d, scans %d) in %d ms; "
             "closure: %d/%d names unique, %d sites bound, %d left declined in %d ms",
             sha[:12],
             deps.candidates if deps else 0,
@@ -558,7 +644,7 @@ async def resolve_dependents(
             deps.misses_refreshed if deps else 0,
             deps.queued if deps else 0,
             deps.pending_total if deps else 0,
-            deps.dropped if deps else 0,
+            deps.scans if deps else 0,
             deps.ms if deps else 0,
             closure.names_unique if closure else 0,
             closure.names if closure else 0,

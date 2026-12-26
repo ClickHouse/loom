@@ -1,6 +1,83 @@
 [
   {
     "cli": "sdk",
+    "words": ["compliance", "declassify"],
+    "ops": ["governance.declassify"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "compliance",
+      "declassify",
+      "--namespace",
+      "eng",
+      "--run",
+      "run-1",
+      "--drop",
+      "legal",
+      "--dry-run",
+      "--json"
+    ],
+    "answers": {
+      "governance.declassify": {
+        "dry_run": true,
+        "count": 0,
+        "titles": [],
+        "titles_truncated": false,
+        "unreadable": [],
+        "dropped_namespaces": ["legal"],
+        "preview_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "declassified": 0,
+        "moved_to_target": 0
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["compliance", "export"],
+    "ops": ["compliance.export"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "compliance",
+      "export",
+      "--org",
+      "acme",
+      "--from",
+      "2026-01-01",
+      "--to",
+      "2026-01-31",
+      "--check",
+      "--json"
+    ],
+    "answers": {
+      "compliance.export": {
+        "org": "acme",
+        "since": "2026-01-01T00:00:00Z",
+        "until": "2026-02-01T00:00:00Z",
+        "role": "org_admin",
+        "scope": "caller_reach",
+        "scope_statement": "This pack holds what an org admin's own reads return for the window. Those reads leave out restricted namespaces without the admin's direct grant and literal claim, and collections the admin holds no grant on.",
+        "sections": [
+          { "section": "audit", "bytes": 4096 },
+          { "section": "reads_summary", "bytes": 1024 },
+          { "section": "erasures", "bytes": 512 }
+        ],
+        "estimated_bytes": 5632,
+        "max_bytes": 2147483648,
+        "key_id": "ak-1",
+        "stream": {
+          "path": "/v1/compliance/pack",
+          "body": {
+            "org": "acme",
+            "since": "2026-01-01T00:00:00Z",
+            "until": "2026-02-01T00:00:00Z"
+          }
+        }
+      }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["docs", "cat"],
     "ops": ["knowledge.get"],
     "json": true,
@@ -115,6 +192,429 @@
   },
   {
     "cli": "sdk",
+    "words": ["guardrails", "screen-terms", "add"],
+    "ops": ["content.screen_terms.set"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "guardrails",
+      "screen-terms",
+      "add",
+      "Project Falcon",
+      "--action",
+      "block",
+      "--json"
+    ],
+    "answers": {
+      "content.screen_terms.set": {
+        "added": 1,
+        "removed": 0,
+        "count": 1,
+        "revision": "0f1e2d3c4b5a"
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["guardrails", "screen-terms", "detectors"],
+    "ops": ["content.screen_terms.list", "content.screen_terms.set"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["guardrails", "screen-terms", "detectors", "--phone", "block", "--json"],
+    "more_examples": [["guardrails", "screen-terms", "detectors", "--json"]],
+    "answers": {
+      "content.screen_terms.list": {
+        "terms": [],
+        "detectors": { "email": "redact", "phone": "block", "card": "redact" },
+        "count": 0,
+        "revision": "0f1e2d3c4b5a",
+        "next_after": ""
+      },
+      "content.screen_terms.set": {
+        "added": 0,
+        "removed": 0,
+        "count": 2,
+        "revision": "0f1e2d3c4b5a"
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["guardrails", "screen-terms", "list"],
+    "ops": ["content.screen_terms.list"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["guardrails", "screen-terms", "list", "--json"],
+    "answers": {
+      "content.screen_terms.list": {
+        "terms": [],
+        "detectors": { "email": "redact", "phone": "redact", "card": "redact" },
+        "count": 0,
+        "revision": "a1b2c3d4e5f6",
+        "next_after": ""
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["guardrails", "screen-terms", "remove"],
+    "ops": ["content.screen_terms.set"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["guardrails", "screen-terms", "remove", "Project Falcon", "--json"],
+    "answers": {
+      "content.screen_terms.set": {
+        "added": 0,
+        "removed": 1,
+        "count": 0,
+        "revision": "a1b2c3d4e5f6"
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["guardrails", "screen-terms", "set"],
+    "ops": ["content.screen_terms.list", "content.screen_terms.set"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "guardrails",
+      "screen-terms",
+      "set",
+      "--file",
+      "tests/unit/fixtures/screen_terms.txt",
+      "--json"
+    ],
+    "answers": {
+      "content.screen_terms.list": {
+        "terms": [],
+        "detectors": { "email": "redact", "phone": "redact", "card": "redact" },
+        "count": 0,
+        "revision": "a1b2c3d4e5f6",
+        "next_after": ""
+      },
+      "content.screen_terms.set": {
+        "added": 2,
+        "removed": 0,
+        "count": 2,
+        "revision": "0f1e2d3c4b5a"
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["live", "catalogue", "confirm"],
+    "ops": ["live.catalogue.confirm"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "live",
+      "catalogue",
+      "confirm",
+      "--namespace",
+      "team",
+      "--name",
+      "directory",
+      "--operation",
+      "accounts",
+      "--partition",
+      "eu",
+      "--json"
+    ],
+    "answers": {
+      "live.catalogue.confirm": {
+        "source_name": "directory",
+        "operation": "accounts",
+        "partition": "eu",
+        "accepted_rows": 100,
+        "proposed_rows": 30,
+        "would_retire": 70,
+        "preview_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "confirmed": false,
+        "refresh_requested": false
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["live", "query"],
+    "ops": ["live.query"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["live", "query", "analytics/events/errors_by_service", "start=now-1h", "--json"],
+    "answers": {
+      "live.query": {
+        "request_id": "req_1",
+        "calls": [
+          {
+            "id": "c0",
+            "op": "analytics/events/errors_by_service",
+            "status": "ok",
+            "columns": [
+              ["service", "String"],
+              ["n", "UInt64"]
+            ],
+            "rows": [
+              {
+                "service": "checkout",
+                "n": 12
+              }
+            ],
+            "row_count": 1,
+            "estimate": {
+              "rows": 8192,
+              "marks": 1,
+              "parts": 1,
+              "ceiling": 1000000,
+              "estimable": true
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["live", "source", "add"],
+    "ops": ["live.source.add"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "live",
+      "source",
+      "add",
+      "--namespace",
+      "analytics",
+      "--name",
+      "events",
+      "host=db.example.com",
+      "login=loom_reader",
+      "--credential-file",
+      "tests/unit/fixtures/live/credential.txt",
+      "--json"
+    ],
+    "answers": {
+      "live.source.add": {
+        "name": "events",
+        "source_id": "src_1",
+        "engine": "clickhouse",
+        "credential_mode": "service",
+        "generation": 1,
+        "check_state": "ready",
+        "serving": "ready",
+        "checked_at": "2026-12-01T10:00:00Z"
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["live", "source", "approve"],
+    "ops": ["live.source.approve"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "live",
+      "source",
+      "approve",
+      "--namespace",
+      "analytics",
+      "--name",
+      "events",
+      "--digest",
+      "0000000000000000000000000000000000000000000000000000000000000000",
+      "--json"
+    ],
+    "answers": {
+      "live.source.approve": {
+        "name": "events",
+        "source_id": "src_1",
+        "engine": "clickhouse",
+        "credential_mode": "service",
+        "generation": 1,
+        "check_state": "ready",
+        "serving": "ready",
+        "checked_at": "2026-12-01T10:00:00Z",
+        "active_spec": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["live", "source", "check"],
+    "ops": ["live.source.check"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "live",
+      "source",
+      "check",
+      "--namespace",
+      "analytics",
+      "--name",
+      "events",
+      "--json"
+    ],
+    "answers": {
+      "live.source.check": {
+        "name": "events",
+        "source_id": "src_1",
+        "engine": "clickhouse",
+        "credential_mode": "service",
+        "generation": 1,
+        "check_state": "ready",
+        "serving": "ready",
+        "checked_at": "2026-12-01T10:00:00Z",
+        "checks": [
+          {
+            "item": 1,
+            "code": "host",
+            "ok": true,
+            "sentence": "The host answers."
+          }
+        ]
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["live", "source", "list"],
+    "ops": ["live.source.list"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["live", "source", "list", "--namespace", "analytics", "--json"],
+    "answers": {
+      "live.source.list": {
+        "sources": [
+          {
+            "name": "events",
+            "source_id": "src_1",
+            "engine": "clickhouse",
+            "credential_mode": "service",
+            "generation": 1,
+            "check_state": "ready",
+            "serving": "ready",
+            "checked_at": "2026-12-01T10:00:00Z"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["live", "source", "remove"],
+    "ops": ["live.source.remove"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "live",
+      "source",
+      "remove",
+      "--namespace",
+      "analytics",
+      "--name",
+      "events",
+      "--json"
+    ],
+    "answers": {
+      "live.source.remove": {
+        "removed": true,
+        "dry_run": true,
+        "name": "events",
+        "operations": 1,
+        "summary": "Would remove events, its stored credential and its 1 operation."
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["live", "source", "rotate"],
+    "ops": ["live.source.rotate"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "live",
+      "source",
+      "rotate",
+      "--namespace",
+      "analytics",
+      "--name",
+      "events",
+      "--credential-file",
+      "tests/unit/fixtures/live/credential.txt",
+      "--json"
+    ],
+    "answers": {
+      "live.source.rotate": {
+        "name": "events",
+        "source_id": "src_1",
+        "engine": "clickhouse",
+        "credential_mode": "service",
+        "generation": 2,
+        "check_state": "ready",
+        "serving": "ready",
+        "checked_at": "2026-12-01T10:00:00Z"
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["live", "source", "set-spec"],
+    "ops": ["live.source.set_spec"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "live",
+      "source",
+      "set-spec",
+      "--namespace",
+      "analytics",
+      "--name",
+      "events",
+      "--spec-file",
+      "tests/unit/fixtures/live/spec.json",
+      "--json"
+    ],
+    "answers": {
+      "live.source.set_spec": {
+        "name": "events",
+        "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+        "state": "pending",
+        "added": ["errors_by_service"],
+        "hosts_added": ["db.example.com"]
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["memory", "import"],
+    "ops": ["memory.import"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "memory",
+      "import",
+      "--namespace",
+      "team",
+      "--agent",
+      "a",
+      "--file",
+      "tests/unit/fixtures/memory_import/two_rows.jsonl",
+      "--dry-run",
+      "--json"
+    ],
+    "answers": {
+      "memory.import": {
+        "totals": { "written": 2, "held": 0, "skipped": 0, "refused": 0 },
+        "results": [
+          { "index": 0, "key": "k1", "outcome": "written" },
+          { "index": 1, "key": "k2", "outcome": "written" }
+        ],
+        "dry_run": true
+      }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["namespace", "set"],
     "ops": ["namespace.get", "namespace.register"],
     "json": true,
@@ -138,7 +638,15 @@
   {
     "cli": "sdk",
     "words": ["parity", "run"],
-    "ops": ["/v1/whoami", "knowledge.get", "knowledge.search"],
+    "ops": [
+      "/v1/whoami",
+      "knowledge.get",
+      "knowledge.search",
+      "ops.capabilities",
+      "knowledge.query",
+      "entity.history",
+      "live.query"
+    ],
     "json": true,
     "refusal_exit": 1,
     "example": [
@@ -153,6 +661,33 @@
       "--json"
     ],
     "answers": "tests/unit/fixtures/parity/census/answers.json"
+  },
+  {
+    "cli": "sdk",
+    "words": ["sources", "catalog"],
+    "ops": ["knowledge.catalog"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["sources", "catalog", "--namespace", "eng", "--json"],
+    "answers": {
+      "knowledge.catalog": {
+        "sources": [
+          {
+            "type": "source",
+            "name": "runbooks",
+            "namespace": "eng",
+            "kind": "web",
+            "engine": "native",
+            "owner": "namespace",
+            "state": "current",
+            "documents": 12,
+            "description": "The team's runbooks."
+          }
+        ],
+        "repository_sets": [],
+        "pushed_sets": []
+      }
+    }
   },
   {
     "cli": "sdk",
@@ -252,6 +787,260 @@
         "items": [],
         "served_recorded": true,
         "served_covers": ""
+      }
+    }
+  },
+  {
+    "cli": "server",
+    "words": ["knowledge", "source", "import-archive"],
+    "ops": ["knowledge.source.import_archive"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "knowledge",
+      "source",
+      "import-archive",
+      "--org",
+      "acme",
+      "--namespace",
+      "docs",
+      "--name",
+      "chat",
+      "--cancel",
+      "ai_000000000000000000000000",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.source.import_archive": {
+        "name": "chat",
+        "job": { "job_id": "ai_000000000000000000000000", "state": "cancelling" },
+        "starts_after": ""
+      }
+    }
+  },
+  {
+    "cli": "server",
+    "words": ["knowledge", "source", "list"],
+    "ops": ["knowledge.source.list"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["knowledge", "source", "list", "--org", "acme", "--namespace", "docs", "--json"],
+    "answers": {
+      "knowledge.source.list": {
+        "sources": [
+          {
+            "name": "handbook",
+            "kind": "notion",
+            "sync": {
+              "first_full_at": "2026-02-01T08:00:00+00:00",
+              "last_full_at": "2026-02-27T08:00:00+00:00"
+            },
+            "progress": {
+              "engine": "native",
+              "scope": "all",
+              "documents_done": 40,
+              "documents_total_estimate": 120,
+              "rate_per_hour": 12,
+              "listing_ended_at": ""
+            },
+            "last_good_pass": [
+              {
+                "engine": "native",
+                "pass_id": "p_0001",
+                "trigger": "schedule",
+                "full": true,
+                "started_at": "2026-02-27T07:00:00+00:00",
+                "ended_at": "2026-02-27T08:00:00+00:00",
+                "listed": 120,
+                "written": 3,
+                "unchanged": 117
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "cli": "server",
+    "words": ["knowledge", "source", "locate"],
+    "ops": ["knowledge.source.locate"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "knowledge",
+      "source",
+      "locate",
+      "https://docs.example.com/d/1",
+      "--org",
+      "acme",
+      "--namespace",
+      "team",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.source.locate": {
+        "entries": [
+          {
+            "entry": "https://docs.example.com/d/1",
+            "matches": [
+              {
+                "source": "handbook",
+                "kind": "notion",
+                "state": "indexed",
+                "address": "notion:page:1"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "cli": "server",
+    "words": ["knowledge", "source", "update"],
+    "ops": ["knowledge.source.update"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "knowledge",
+      "source",
+      "update",
+      "--org",
+      "acme",
+      "--namespace",
+      "eng",
+      "--name",
+      "tickets",
+      "--profile-file",
+      "tests/fixtures/links/profile_samples/links/fixed_by.json",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.source.update": {
+        "name": "tickets",
+        "preview": {
+          "sampled": 2,
+          "items": [
+            {
+              "source_uri": "https://tracker.example.com/acme/41",
+              "title": "Login fails",
+              "added": [
+                {
+                  "relation": "fixes",
+                  "from": "https://code.example.com/acme/app/changes/9",
+                  "to": "https://tracker.example.com/acme/41",
+                  "basis": "declared",
+                  "authority": "strong",
+                  "authority_rule": "own_fields",
+                  "asserter": "field:fixed_by"
+                }
+              ],
+              "changed": [],
+              "removed": [],
+              "unchanged": 0
+            }
+          ],
+          "totals": { "items_changed": 1, "added": 1, "changed": 0, "removed": 0, "unchanged": 0 },
+          "rules": {
+            "links": { "added": ["fixed_by", "parent"] },
+            "trust": { "added": ["own_fields"] }
+          }
+        }
+      }
+    }
+  },
+  {
+    "cli": "server",
+    "words": ["knowledge", "vector-search", "set"],
+    "ops": ["knowledge.vector_search_set"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "knowledge",
+      "vector-search",
+      "set",
+      "exact",
+      "--org",
+      "acme",
+      "--namespace",
+      "eng",
+      "--class",
+      "memory",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.vector_search_set": {
+        "classes": [
+          {
+            "vector_class": "memory",
+            "default": "codes_first",
+            "embedding_model": "m",
+            "embedding_dim": 3072,
+            "scopes": [
+              {
+                "scope": "",
+                "configured": "codes_first",
+                "serving": "codes_first",
+                "phase": "ready",
+                "source": "default"
+              }
+            ]
+          }
+        ],
+        "changed": false,
+        "dry_run": {
+          "method": "exact",
+          "partitions": 0,
+          "parts": 0,
+          "table_parts": 0,
+          "part_budget": 1000,
+          "memory_bytes": 0,
+          "storage_bytes": 0,
+          "build_seconds": 0,
+          "rebuild_seconds": 0,
+          "cold_load_seconds": 0
+        }
+      }
+    }
+  },
+  {
+    "cli": "server",
+    "words": ["knowledge", "vector-search", "status"],
+    "ops": ["knowledge.vector_search_status"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "knowledge",
+      "vector-search",
+      "status",
+      "--org",
+      "acme",
+      "--namespace",
+      "eng",
+      "--class",
+      "memory",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.vector_search_status": {
+        "classes": [
+          {
+            "vector_class": "memory",
+            "default": "codes_first",
+            "embedding_model": "m",
+            "embedding_dim": 3072,
+            "scopes": [
+              {
+                "scope": "",
+                "configured": "codes_first",
+                "serving": "codes_first",
+                "phase": "ready",
+                "source": "default"
+              }
+            ]
+          }
+        ]
       }
     }
   }

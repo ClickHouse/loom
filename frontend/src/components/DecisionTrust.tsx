@@ -316,10 +316,11 @@ export interface QueueFacts {
   source_gone?: boolean;
 }
 
-/** The decision waits in the Review queue's Meetings and chat tab, as decision.review_queue
- *  lists it: an active decision of a conversation that no person confirmed or marked wrong,
- *  whose meeting or conversation is still there. The list holds no other decision, so a
- *  link to one of them opens an empty list. */
+/** The decision waits in the Review queue's Meetings and chat tab, which lists the
+ *  decisions of every conversation (a meeting, a chat, an email or an issue thread), as
+ *  decision.review_queue lists them: an active one that no person confirmed or marked
+ *  wrong, whose conversation is still there. The list holds no other decision, so a link
+ *  to one of them opens an empty list. */
 export function waitsInQueue({ origin, confirmation, status, source_gone }: QueueFacts): boolean {
   return (
     isDiscussion(origin) &&
@@ -336,11 +337,11 @@ export function queueQuery(memoryKey: string): Record<string, string> {
   return { tab: "meetings_chat", key: memoryKey };
 }
 
-/** A meeting or chat decision's confirmation, beside its origin; none on a rejected row,
- *  whose lifecycle badge says it, and none from a server a release behind. A read whose
- *  review records went unread says so instead of "Unconfirmed". With `queue`, the label of
- *  a decision that waits links to it in the Review queue's Meetings and chat tab of its
- *  namespace. */
+/** The confirmation of a conversation's decision (a meeting, a chat, an email or an issue
+ *  thread), beside its origin; none on a rejected row, whose lifecycle badge says it, and
+ *  none from a server a release behind. A read whose review records went unread says so
+ *  instead of "Unconfirmed". With `queue`, the label of a decision that waits links to it
+ *  in the Review queue's Meetings and chat tab of its namespace. */
 export function ConfirmationLabel({
   origin,
   confirmation,
@@ -356,7 +357,7 @@ export function ConfirmationLabel({
   degraded?: readonly string[];
   queue?: QueuePlace;
 }) {
-  if (!confirmation || status === "rejected" || (origin !== "meeting" && origin !== "chat")) return null;
+  if (!confirmation || status === "rejected" || !isDiscussion(origin)) return null;
   if (reviewsUnread(degraded)) return <Badge size="sm" state="warning" text="Reviews could not be read" />;
   const stands = confirmation.state !== "unconfirmed" && !confirmation.marked_wrong;
   const state = confirmation.marked_wrong ? "warning" : stands ? "success" : "neutral";

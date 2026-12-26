@@ -39,6 +39,7 @@ from server.memory.domain.definitions import (
     PRIVATE_CANDIDATE_KINDS,
 )
 from server.memory.domain.memory_types import is_definition
+from server.memory.domain.protection import MemoryProtectedError
 from server.memory.store import learnings as learnings_repo
 from server.memory.store import pg_learnings
 from server.memory.store.rows import version_over
@@ -547,6 +548,7 @@ def _fenced(uncertain: Callable[[bool], None] | None) -> Iterator[None]:
         PreconditionFailedError,
         ValidationError,
         ChecksRequiredError,
+        MemoryProtectedError,
     ) as refusal:
         # No insert is on its way: the writer fence is released now. Only a write of
         # unknown outcome leaves it to expire.
@@ -816,6 +818,7 @@ async def _promote_via_memory_set(
         ],
         confidence=float(candidate_row.get("confidence_avg") or 1.0),
         source_trace=source_trace,
+        wait_for_verdict=True,  # a pinned conflict leaves the candidate pending
     )
     # 409 PINNED_CONFLICT bubbles up through learnings.review.
     await handle_memory_set(set_input)

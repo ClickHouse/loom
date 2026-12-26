@@ -20,65 +20,20 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.api.models_anchors import MarkRef
 from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput, KnowledgeUpsertInput
-from server.knowledge.app import document_effects, link_targets, source_claims
+from server.knowledge.app import source_claims
 from server.knowledge.app import writes as kh
-from server.knowledge.app.anchoring import AnchorOutcome
-from server.knowledge.app.document_effects import WriteContext
-from server.knowledge.app.link_targets import LinkEntry, LinkPlan, ResolvedSource
-from server.knowledge.domain.document_links import TargetHead, target_key
 from server.knowledge.store.pg_documents import HeadMoved
-from tests.unit.test_knowledge_write_overtaken import _Writes
+from tests.fixtures.built_from_writes import CLEARED, SOURCE, BuiltFromWrites
 
 pytestmark = pytest.mark.overtaken_check
 
-PAGE, SOURCE = "doc-a", "kb/source.md"
-CLEARED = MarkRef(mark_id="m1", section="", cause="source", parts=[f"knowledge:n/{SOURCE}"])
-
-
-def _plan(sent: Sequence[Any] | None) -> LinkPlan | None:
-    if sent is None:
-        return None
-    head = TargetHead(2, "h2", "-", False)
-    return LinkPlan(
-        tuple(
-            ResolvedSource(i, "n", s.source_uri, target_key("o", "n", s.source_uri), 2, head)
-            for i, s in enumerate(sent)
-        )
-    )
-
-
-class _World(_Writes):
-    """`_Writes` whose `derived_from` lists resolve to their sources at revision 2, and
-    whose effects are recorded, each answering one cleared source mark."""
-
-    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        super().__init__(monkeypatch)
-        self.effects: list[WriteContext] = []
-
-        async def resolve(
-            org: str, ns: str, uri: str, *, derived_from: Any, **_: Any
-        ) -> LinkPlan | None:
-            return _plan(derived_from)
-
-        async def resolve_many(
-            org: str, ns: str, entries: Sequence[LinkEntry]
-        ) -> list[LinkPlan | None]:
-            return [_plan(e.derived_from) for e in entries]
-
-        async def effects(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
-            self.effects += ctxs
-            return [AnchorOutcome(marks_cleared=[CLEARED]) for _ in ctxs]
-
-        monkeypatch.setattr(link_targets, "resolve", resolve)
-        monkeypatch.setattr(link_targets, "resolve_many", resolve_many)
-        monkeypatch.setattr(document_effects, "after_publish_many", effects)
+PAGE = "doc-a"
 
 
 @pytest.fixture
-def world(monkeypatch: pytest.MonkeyPatch) -> _World:
-    return _World(monkeypatch)
+def world(monkeypatch: pytest.MonkeyPatch) -> BuiltFromWrites:
+    return BuiltFromWrites(monkeypatch)
 
 
 BUILT = [{"source_uri": SOURCE, "revision": 2}]
@@ -108,7 +63,7 @@ def _upsert(**over: Any) -> Any:
     ids=["erased", "content-type-without-bytes"],
 )
 def test_a_replacing_rebuild_is_settled_under_the_claim_by_the_rule_before_it(
-    world: _World, original: dict[str, Any]
+    world: BuiltFromWrites, original: dict[str, Any]
 ) -> None:
     """An unguarded replacing entry is `unchanged` when the page holds its fields,
     whatever original it keeps: the claim must not judge it by the guarded rule, which
@@ -128,7 +83,7 @@ def test_a_replacing_rebuild_is_settled_under_the_claim_by_the_rule_before_it(
     assert [s.source_uri for s in rebuilt.links.derived_from] == [SOURCE]
 
 
-def test_sources_linked_counts_the_entries_written_or_rebuilt(world: _World) -> None:
+def test_sources_linked_counts_the_entries_written_or_rebuilt(world: BuiltFromWrites) -> None:
     _load(_entry(derived_from=BUILT), _entry(source_uri="doc-b", expected_revision=0))
     out = _load(
         _entry(derived_from=BUILT),  # rebuilt
@@ -139,7 +94,7 @@ def test_sources_linked_counts_the_entries_written_or_rebuilt(world: _World) -> 
     assert out.sources_linked == 2
 
 
-def test_the_class_follows_the_sent_list_over_the_same_text(world: _World) -> None:
+def test_the_class_follows_the_sent_list_over_the_same_text(world: BuiltFromWrites) -> None:
     """Adding `derived_from` to a page of the same text stores it as `derived`, and `[]`
     stores it as the writer's class again; a resend of the list stores nothing."""
     _load(_entry())
@@ -155,7 +110,7 @@ def test_the_class_follows_the_sent_list_over_the_same_text(world: _World) -> No
     assert (single.outcome, world.documents[PAGE].source_class) == ("published", "derived")
 
 
-def _moved_before_the_claim(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+def _moved_before_the_claim(world: BuiltFromWrites, monkeypatch: pytest.MonkeyPatch) -> None:
     """Another write stores other text at the page once this one has read it, before a
     single write's claim or a batch's."""
     one, many = source_claims.holding_source, source_claims.holding_sources
@@ -203,7 +158,7 @@ REBUILDS = pytest.mark.parametrize("rebuild", [_rebuild_one, _rebuild_in_a_batch
 
 @REBUILDS
 def test_an_unguarded_rebuild_over_a_head_another_write_moved_is_retried(
-    world: _World, monkeypatch: pytest.MonkeyPatch, rebuild: Callable[..., Any]
+    world: BuiltFromWrites, monkeypatch: pytest.MonkeyPatch, rebuild: Callable[..., Any]
 ) -> None:
     """The text was never embedded, so there is nothing to store over the new head: the
     call answers 409 for the caller to send it again, and applies no list."""
@@ -217,7 +172,7 @@ def test_an_unguarded_rebuild_over_a_head_another_write_moved_is_retried(
 
 @REBUILDS
 def test_a_guarded_rebuild_over_a_head_another_write_moved_is_a_conflict(
-    world: _World, monkeypatch: pytest.MonkeyPatch, rebuild: Callable[..., Any]
+    world: BuiltFromWrites, monkeypatch: pytest.MonkeyPatch, rebuild: Callable[..., Any]
 ) -> None:
     _upsert(derived_from=BUILT)
     world.effects = []

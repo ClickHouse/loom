@@ -1,12 +1,11 @@
 """The mirrored phase of a sync pass: up to `knowledge_source_worker_turn_concurrency`
-worker copy turns at once, in the order the sources were last synced, and a native
-mirrored source's turn alone."""
+worker copy turns at once, in the order the sources were last synced, a native mirrored
+source's turn alone, and the pass's archive import leg time shared with the rest."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import time
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
@@ -28,11 +27,11 @@ def _src(name: str, namespace: str = "team") -> Any:
     )
 
 
-def _states(names: list[str]) -> dict[str, dict[str, str]]:
+def _details(names: list[str]) -> dict[str, dict[str, str]]:
     """The named sources last synced in the order given, the first longest ago."""
     return {
         source_sync.source_key("org", "team", name): {
-            "detail": json.dumps({"last_synced_at": f"2000-01-01T00:00:{i:02d}+00:00"})
+            "last_synced_at": f"2000-01-01T00:00:{i:02d}+00:00"
         }
         for i, name in enumerate(names)
     }
@@ -92,8 +91,8 @@ async def _run(names: list[str], order: list[str] | None = None) -> None:
     whole = PassBudget(started, started + 60)
     await source_sync._sync_mirrored(
         [_src(n) for n in reversed(names)],
-        _states(order or names),
-        whole,
+        _details(order or names),
+        source_sync.Pass(budget=whole, left=0),
         source_sync.PassResult(),
     )
 
@@ -116,6 +115,27 @@ async def test_worker_turns_overlap_up_to_the_limit_in_order(monkeypatch, concur
     assert turns.most == concurrency and sorted(turns.finished) == sorted(names)
 
 
+@pytest.mark.asyncio
+async def test_mirrored_turns_spend_the_pass_s_archive_leg_time(monkeypatch) -> None:
+    # A mirrored source's archive import leg draws on the seconds the whole sync pass
+    # gives its legs, as a namespace source's does; a phase of its own would give none.
+    _phase(monkeypatch, 2)
+    legs: list[source_sync.LegTime] = []
+
+    async def one(src: Any, run: source_sync.Pass, result: Any) -> None:
+        legs.append(run.leg_time)
+
+    monkeypatch.setattr(source_sync, "_sync_one", one)
+    started = time.monotonic()
+    whole = source_sync.Pass(
+        budget=PassBudget(started, started + 60),
+        left=0,
+        leg_time=source_sync.LegTime(source_sync.ARCHIVE_LEG_MAX_S),
+    )
+    await source_sync._sync_mirrored([_src("w0"), _src("n1")], {}, whole, source_sync.PassResult())
+    assert len(legs) == 2 and all(leg is whole.leg_time for leg in legs)
+
+
 def _of(org: str, namespace: str, name: str) -> Any:
     return SimpleNamespace(org=org, namespace=namespace, name=name)
 
@@ -123,16 +143,13 @@ def _of(org: str, namespace: str, name: str) -> Any:
 async def _run_sources(sources: list[Any], synced: dict[str, str] | None = None) -> None:
     """The phase over `sources`, each named in `synced` last synced then, the rest never."""
     started = time.monotonic()
-    states = {
-        source_sync.source_key(s.org, s.namespace, s.name): {
-            "detail": json.dumps({"last_synced_at": synced[s.name]})
-        }
+    details = {
+        source_sync.source_key(s.org, s.namespace, s.name): {"last_synced_at": synced[s.name]}
         for s in sources
         if s.name in (synced or {})
     }
-    await source_sync._sync_mirrored(
-        sources, states, PassBudget(started, started + 60), source_sync.PassResult()
-    )
+    whole = source_sync.Pass(budget=PassBudget(started, started + 60), left=0)
+    await source_sync._sync_mirrored(sources, details, whole, source_sync.PassResult())
 
 
 @pytest.mark.asyncio
@@ -326,11 +343,13 @@ async def test_each_turn_writes_its_own_result_under_its_own_tenant(monkeypatch)
                 access="",
                 worker_history=None,
                 rate_budget={},
+                tier="",
+                tier_override="",
             )
             for n in names
         ],
         {},
-        PassBudget(started, started + 60),
+        source_sync.Pass(budget=PassBudget(started, started + 60), left=0),
         source_sync.PassResult(),
     )
     assert written == {n: (f"ns-{n}", int(n[1:])) for n in names}

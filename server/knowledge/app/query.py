@@ -10,12 +10,14 @@ that needs more rows, time or memory fails rather than returning part of an
 aggregate. Before the rows are released, each source must still serve the
 snapshot read, so a snapshot replaced or erased while the statement ran is
 never returned.
+
+A facets dataset is read apart (`facet_reads.query`): its rows are the live
+readable items of the namespace, with no snapshot.
 """
 
 from __future__ import annotations
 
 import json
-from decimal import Decimal
 from typing import Any
 
 from server.core.ch import caller_shaped, own_write_reads
@@ -23,27 +25,58 @@ from server.core.errors import NotFoundError, PreconditionFailedError, Validatio
 from server.knowledge.api.models_query import (
     KnowledgeQueryInput,
     KnowledgeQueryOutput,
+    QueryDataset,
     QueryReceipt,
     QueryResultColumn,
     QuerySnapshot,
 )
-from server.knowledge.app import copy_freshness
+from server.knowledge.app import copy_freshness, facet_reads, field_masking
 from server.knowledge.app.datasets import json_value
 from server.knowledge.domain import datasets as ds
 from server.knowledge.domain import query as plan_domain
 from server.knowledge.store import dataset_query
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
+from server.operations.reply_shape import ReplyResume
 
 _NARROW = "a filter, fewer datasets, a join on a key that does not repeat"
+# The dataset fields of a `facets` dataset and of a slot dataset: a plan of the other kind
+# leaves them unset, and the plan its receipt names leaves them out (`_plan`).
+_FACET_KEYS = {"kind", "sources", "kinds", "fields"}
+_SLOT_KEYS = {"source_uri", "dataset_id"}
+
+
+def dataset_slot(d: QueryDataset) -> tuple[str, str]:
+    """The source and dataset a slot dataset names."""
+    # Set on every dataset here: `QueryDataset._kind_fields` requires both of a slot
+    # dataset, `handle_knowledge_query` hands a plan with a facets dataset to
+    # `facet_reads.query` and `knowledge.synthesize` refuses one, before any slot read.
+    assert d.source_uri is not None and d.dataset_id is not None
+    return d.source_uri, d.dataset_id
+
+
+def _plan(input: KnowledgeQueryInput, *, facets: bool) -> dict[str, Any]:
+    """The plan the caller asked for, as the receipt names it: without org and namespace,
+    the reply budget's fields, which shape the reply and not the plan, and the dataset
+    fields of the other kind of plan."""
+    return input.model_dump(
+        exclude={
+            "org": True,
+            "namespace": True,
+            "datasets": {"__all__": _SLOT_KEYS if facets else _FACET_KEYS},
+            **dict.fromkeys(ReplyResume.model_fields, True),
+        }
+    )
 
 
 async def _live_versions(input: KnowledgeQueryInput, uris: list[str]) -> dict[str, int]:
     """Each source's live document version. A copy of an assigned source nobody
-    verified within the bound is not read: its datasets answer as those of a source
-    with no live document."""
+    verified within the bound is not read, nor a document the label condition leaves
+    out: their datasets answer as those of a source with no live document."""
     served = await copy_freshness.served(input.org, input.namespace, uris)
-    return await documents_repo.live_versions(input.org, input.namespace, served)
+    versions = await documents_repo.live_versions(input.org, input.namespace, served)
+    hidden = await documents_repo.label_hidden(input.org, input.namespace, list(versions))
+    return {uri: version for uri, version in versions.items() if uri not in hidden}
 
 
 async def _catalogs(
@@ -52,20 +85,21 @@ async def _catalogs(
     """Each alias's catalog row at its source's live document version."""
     out: dict[str, dict[str, Any]] = {}
     for d in input.datasets:
-        missing = NotFoundError(f"no live dataset {d.dataset_id!r} of {d.source_uri!r}")
-        version = versions.get(d.source_uri)
+        uri, dataset_id = dataset_slot(d)
+        missing = NotFoundError(f"no live dataset {dataset_id!r} of {uri!r}")
+        version = versions.get(uri)
         if version is None:
             raise missing
         rows = await datasets_repo.at_version(
-            input.org, input.namespace, d.source_uri, version, dataset_id=d.dataset_id
+            input.org, input.namespace, uri, version, dataset_id=dataset_id
         )
         if not rows:
             # A publish of the source writes its document's new version, then deletes
             # the catalog rows of the one read: that is a change to retry, not a 404.
-            now = await _live_versions(input, [d.source_uri])
-            if now.get(d.source_uri) not in (None, version):
+            now = await _live_versions(input, [uri])
+            if now.get(uri) not in (None, version):
                 raise PreconditionFailedError(
-                    f"{d.source_uri!r} was published again as the query read it; run it again"
+                    f"{uri!r} was published again as the query read it; run it again"
                 )
             raise missing
         catalog = rows[0]
@@ -84,13 +118,14 @@ async def _still_served(input: KnowledgeQueryInput, catalogs: dict[str, dict[str
     publish or a retyping approval serves another and deletes the rows read
     without waiting, an erasure serves none. A metadata edit moves the
     document's version but keeps the snapshot, so it is not a change."""
-    uris = sorted({d.source_uri for d in input.datasets})
+    uris = sorted({dataset_slot(d)[0] for d in input.datasets})
     after = await _live_versions(input, uris)
     for d in input.datasets:
-        now = after.get(d.source_uri)
+        uri, dataset_id = dataset_slot(d)
+        now = after.get(uri)
         served = (
             await datasets_repo.at_version(
-                input.org, input.namespace, d.source_uri, now, dataset_id=d.dataset_id
+                input.org, input.namespace, uri, now, dataset_id=dataset_id
             )
             if now is not None
             else []
@@ -100,14 +135,6 @@ async def _still_served(input: KnowledgeQueryInput, catalogs: dict[str, dict[str
                 f"dataset {d.alias!r} changed while the query ran: the snapshot read no longer"
                 " serves; run it again"
             )
-
-
-def _param_text(v: Any) -> str:
-    """A parameter as the receipt shows it: a decimal in plain digits (not
-    `0E-9`), a list as a JSON array of such text."""
-    if isinstance(v, list):
-        return json.dumps([_param_text(x) for x in v])
-    return format(v, "f") if isinstance(v, Decimal) else str(v)
 
 
 def _snapshot(alias: str, c: dict[str, Any]) -> QuerySnapshot:
@@ -133,11 +160,20 @@ def _incomplete(s: QuerySnapshot) -> str:
 
 
 async def handle_knowledge_query(input: KnowledgeQueryInput) -> KnowledgeQueryOutput:
-    uris = sorted({d.source_uri for d in input.datasets})
+    facets = any(d.kind == "facets" for d in input.datasets)
+    plan = _plan(input, facets=facets)
+    if facets:
+        return await facet_reads.query(input, plan)  # which refuses a plan of any other dataset
+    uris = sorted({dataset_slot(d)[0] for d in input.datasets})
     with own_write_reads():  # a dataset an ingest or approval just published is read
         versions = await _live_versions(input, uris)
+    # A row may join several items, so no one item's values mask it. Refused over the
+    # items the caller reads, before any dataset row: one it cannot read answers as absent.
+    await field_masking.refuse_classed_items(
+        input.org, [(input.namespace, uri) for uri in sorted(versions)], "knowledge.query"
+    )
+    with own_write_reads():
         catalogs = await _catalogs(input, versions)
-    plan = input.model_dump(exclude={"org", "namespace"})
     try:
         resolved = plan_domain.resolve(plan, catalogs)
     except ValueError as e:
@@ -169,6 +205,6 @@ async def handle_knowledge_query(input: KnowledgeQueryInput) -> KnowledgeQueryOu
             snapshots=snapshots,
             plan=plan,
             sql=sql,
-            params={k: _param_text(v) for k, v in params.items()},
+            params={k: plan_domain.param_text(v) for k, v in params.items()},
         ),
     )

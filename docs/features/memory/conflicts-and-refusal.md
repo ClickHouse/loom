@@ -39,13 +39,41 @@ memories](../../architecture/memory-architecture.md#scoped-memories)): a write k
 one session is compared with that session's rows, one kept for a branch with that
 branch's rows, and a write that applies everywhere with the rows that apply everywhere,
 so an override for one session is never merged into, a duplicate of or retired behind
-the standing rule it sets aside, nor the other way round. Each write is judged:
+the standing rule it sets aside, nor the other way round. A row past its
+`valid_to` or `expires_at`, which no search serves, is compared with no write, pinned or not
+(a pinned one still [guards its key](#pinned-facts) from its own writer), and a write that
+is itself past its end answers `clear`, unless it would replace the text of a row its own
+writer pinned. Neither retires another row nor is retired by one: not by key under
+`newest_wins`, by the value-update pass or by a templated pair inside one batch.
+`memory.bulk_set` of the text its own ended key holds writes nothing, as for any unchanged
+entry, so a replayed extraction or import brings no ended fact back; `memory.set` of that
+text does. Each write is judged:
 
-- A canonical-form match is a **merge**: nothing is written.
+- A canonical-form match (the same words, with case and punctuation ignored, so "C++" and
+  "C#" match) is a **merge**: nothing is written.
 - Cosine at or above the duplicate threshold, with the same content words (most
   regular plurals and tenses count as the word), no differing values and the same
   negations on both sides ("doesn't", "does not" and "never" count as the same
   negation), is a **duplicate**; a value update or a negation falls through to the conflict check.
+  So does a text that replaces one span of the other, however short, and keeps the rest:
+  "dark_mode is enabled" / "dark_mode is disabled", "Option A is approved" / "Option B is
+  approved", "theme: dark" / "theme: solarized light", `skill:repo-edits` /
+  `skill:repo-sync`. The rest is at least two words and half of the shorter text, rounded
+  down, or one word when that text has two and the other at most three. A synonym in that
+  span ("likes tea" / "enjoys tea") reads as a new value too. A text that only adds words, a
+  contraction of "be" or "have" ("she's" / "she is") and a swap of function words alone
+  ("a bug" / "the bug") stay a duplicate. The test reads words, not meaning, so a changed
+  value can still be a duplicate in:
+  - the same words in another order ("tea over coffee" / "coffee over tea");
+  - a swap of function words that changes the meaning ("flies to Berlin" / "flies from
+    Berlin", "is on call" / "was on call");
+  - texts that differ in more than one place, when they are short or the changed value has
+    one or two letters ("Priority P1 applies to the login bug" / "Priority P2 applied to
+    the login bug", "The API has no UI" / "The API does not have a CLI");
+  - texts in a script written without spaces, when one has a space or a mark the other
+    lacks ("用户住在柏林" / "用户住在慕尼黑，德国");
+  - two texts of one word each that share few letters ("dark" / "light") or where one only
+    adds letters ("active" / "inactive").
 - Cosine at or above the conflict threshold with a different value is a **conflict**:
   the new row and each peer get `status='conflicted'` and are cross-linked through
   `conflict_with`.
@@ -53,11 +81,27 @@ the standing rule it sets aside, nor the other way round. Each write is judged:
   lease ends in 2025" → "... 2027") is an update: the older row retires (`refines`),
   unless the peer's `valid_at` is later than the new row's (a new row with a `valid_to`
   and no start is dated a second before it), or the peer's source stands above the
-  new row's ([standing](#standing)): either answers `conflict`.
+  new row's ([standing](#standing)): either answers `conflict`. When each key names its
+  own value, the older row is
+  [a member of a set](#members-of-a-set-under-newest_wins), not an earlier value, and
+  stays.
+
+A write merges into, or is a duplicate of, only a row that
+[automatic recall](search-and-ask.md#memories-kept-for-one-session-branch-or-person)
+serves wherever it would serve the write: one with no `repo:` tag, or with every `repo:`
+tag the write has. A write tagged `repo:<b>` that says the same as a row tagged only
+`repo:<a>`, in its words or in others that meet the duplicate test above, is stored as its
+own `active` row, and the pair is no conflict, nor is the write refused when that row is
+pinned (under a token bounded to one user, another user's or a shared pin still refuses it:
+[pinned facts](#pinned-facts)). A write with no `repo:` tag is stored the same way: it
+applies in every repository. The same rule holds for the byte-identical rows
+`memory.bulk_set` folds, for the stored memories a capture leaves out as already known, and
+under `newest_wins` for the same text under one key.
 
 A `decision` row is identified by its key (category and scenario), not its text: in the
 write-time conflict check, a peer under another key is never a merge, a duplicate, a
-refinement or a pinned refusal, only a conflict ([decisions](../tasks-and-decisions.md#decisions)).
+refinement or a pinned refusal, only a conflict, or nothing when it says the same in
+another repository ([decisions](../tasks-and-decisions.md#decisions)).
 `memory.consolidate` takes a decision as it takes any fact, unless the decision has an
 active typed record (`decision.record` wrote one) or a kind status or set-aside tag: a
 merge would retire the key that record is stored under, and its state with it.
@@ -71,9 +115,9 @@ definitions under different keys that hold one name with different text are list
 namespace-wide row is revised only by a write of that row: a write of its key by another
 identity does not retire it, and a negative outcome's quarantine skips it. A
 `memory.bulk_set` entry whose value is byte-identical to a live row of the same agent and
-user, under another key or in another session, folds into that row, unless either is a
-`definition`: a definition is written as its own row and is never the row an entry folds
-into.
+user, under another key or in another session, folds into that row, unless either is past
+its `valid_to` or `expires_at` or is a `definition`: each is written as its own row and is
+never the row an entry folds into.
 
 A `requirement`, `hypothesis` or `experiment` row is judged against no row under another
 key either: no write-time verdict, no supersession by the value-update pass, the
@@ -92,9 +136,13 @@ templated pair inside one batch retires a row behind it. It owes the conflict re
 judgement. A merge, a duplicate, the blacklist and a pinned peer's refusal still apply. A
 decided write leaves every undecided peer, whoever wrote it, out of its conflict and out
 of what it asks the resolver to judge, a key only an idea holds in another session
-included. The idea stays `active` and labelled until someone decides it, unless a decided
-write retires it under `newest_wins` (a templated substitution or the same key) or the
-value-update pass retires it behind a later-dated row. A pinned row is decided.
+included. Nor is it a duplicate of one: a decision that restates an idea in nearly the same
+words is stored as `active`. One with exactly its words
+[merges into it](writing.md#undecided-or-only-for-this-session-or-branch), and automatic
+recall serves neither until the idea is decided. The idea stays `active` and labelled until
+someone decides it, unless a decided write retires it under `newest_wins` (a templated
+substitution or the same key) or the value-update pass retires it behind a later-dated row.
+A pinned row is decided.
 
 An event the observation worker distils from a run (source trace
 `observe.extract:event:…`) disputes nothing either. Events of one run read alike, and
@@ -124,10 +172,50 @@ allowed for ([what an exception binds](#what-an-exception-binds)).
 duplicate threshold follows the same order without the type step, ending at
 `LOOM_DUPLICATE_THRESHOLD` (0.97).
 
+### Members of a set under `newest_wins`
+
+"Alice is allergic to peanuts" and "Alice is allergic to shellfish" have the words of an
+update, and both are true. The keys tell the two apart. A key names the subject and the
+attribute, so a writer that puts the value in it (`alice_allergy_peanuts`,
+`alice_allergy_shellfish`) is listing the members of a set. The older row stays when its
+key holds a word of its own value, the new row's key holds a word of its own value, and
+neither word is in the other key or the other value.
+
+- Against a stored row the pair is a `conflict`: both rows are served, flagged for
+  review, and judged by the conflict resolver where it runs. A write that also replaces
+  another row answers `refines` and flags no pair: its row is marked for the resolver, and
+  where the resolver is off nothing judges the pair.
+- Inside one `memory.bulk_set` both rows are stored `active`, and the later one is marked
+  for the conflict resolver where it runs.
+
+Every other pair of that shape is an update: of "The default timeout is 30s" under
+`timeout` and "... 60s" under `default_timeout`, only the later one stays. The rule reads
+words only, so it has limits:
+
+- An update whose two keys both hold the value (`storage_sqlite`, then `storage_chdb`) is
+  a `conflict`, and both rows are served until it is settled. Write a changed value under
+  the same key, or under one that leaves the value out.
+- Members under keys that do not name them (`allergy_1` and `allergy_2`, `fact-1`, the
+  digests `memory.import` writes under), or where only one of the two does, still replace
+  each other.
+- A key can name the value in its other number or tense (`allergy_peanut`, "peanuts"), but
+  not in another language, spelling or abbreviation. The value must stand as its own word in
+  the key, set off by `_`, `-`, `/`, `:` or `.`: `aliceAllergyPeanuts` does not name
+  "peanuts".
+
+A `memory.set` or a `memory.bulk_set` entry that replaced a row the caller may read says so
+in `next`, with the `memory.restore` call that brings it back. It names no row left live,
+such as a locked one. A `memory.bulk_set` entry that a later entry of the same call replaced
+names that entry in its own `next`, with the same call. The answer of `memory.update` names
+no replaced row; [`memory.auto_retirements`](../../reference/operations/memory.md#memoryauto_retirements)
+lists what it retired.
+
 ### Verdicts
 
 Every write answers with `conflict_verdict`, the `peers` it was judged against (closest
 first, at most five) and a `next` hint such as `memory.update(memory_key=<peer>, ...)`.
+The memories a `clear` answer may list as `older` are not peers: no verdict was reached against
+them ([earlier memories near a new one](./writing.md#earlier-memories-near-a-new-one)).
 
 | Verdict     | Meaning                                                                                                                                                                                                                                        | Row written                                                        |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
@@ -135,13 +223,108 @@ first, at most five) and a `next` hint such as `memory.update(memory_key=<peer>,
 | `merge`     | The same fact after canonicalisation is already stored.                                                                                                                                                                                        | No. The stored row is reinforced; `noop=true`, `merged_into_key`.  |
 | `duplicate` | Near-identical to a peer but not canonically equal.                                                                                                                                                                                            | Yes, `status='duplicate'` with `duplicate_of`.                     |
 | `conflict`  | Close to a peer but different.                                                                                                                                                                                                                 | Yes; both rows `conflicted` and cross-linked.                      |
-| `refines`   | Under `newest_wins`, the same statement with a different fill, unless the peer's `valid_at` is later or its source stands above the new row's.                                                                                                 | Yes; the replaced peer is superseded.                              |
+| `refines`   | Under `newest_wins`, the same statement with a different fill, unless the peer's `valid_at` is later, its source stands above the new row's, or each key [names its own value](#members-of-a-set-under-newest_wins).                           | Yes; the replaced peer is superseded.                              |
 | `rejected`  | Close to a pinned peer (a `decision`, a `definition`, a `requirement`, `hypothesis` or `experiment`, and a restatement of another user's or a shared pinned value under a namespace-wide token excepted), or a changed value for a pinned key. | No. 409 `PINNED_CONFLICT` (a dry run returns the verdict instead). |
+| `pending`   | A new memory under ClickHouse alone, judged after the answer ([below](#a-verdict-reached-after-the-answer)).                                                                                                                                   | Yes, `active`; the verdict lands on the row after.                 |
 
-- Every verdict is deterministic and settled in the response.
-- `dry_run=true` runs the whole check and writes nothing.
+- Every verdict but `pending` is deterministic and settled in the response.
+- `dry_run=true` runs the whole check and writes nothing. A text the
+  [blacklist or an earlier deletion](#refusal-the-blacklist) refuses answers the write's
+  422 in place of a verdict.
 - The verdict is empty when no check ran: a non-searchable type or a `high` sensitivity
   row.
+- A write an [OKF import](../integrations/okf.md#import) makes (its `source_trace` starts
+  with `okf:`) reinforces the row it merges into once: the `evidence` usage event is
+  recorded only while the write's agent has none on that row, since the import sends a
+  merged concept again on every run. In `memory.bulk_set` this holds for a batch whose
+  every entry carries such a trace, and also for the rows that its identity duplicates and
+  restatements reinforce.
+
+### A verdict reached after the answer
+
+Under ClickHouse alone, `memory.set` of a new key (no live row under it) of a searchable
+type and not `high`, with no `relations`, not stored in a derived shadow by its label
+([labels](../../architecture/labels.md#storing-a-labelled-write)), not pinned, not a
+proposal, no `if_match_sha256`, and a value the row's excerpt holds whole (a longer one is
+chunked, and waits) answers once its `loom.memory` row is stored: `conflict_verdict` is
+`pending`, `peers` and `next` are empty, and the row has no search document yet.
+`memory.get` by key reads it at once. The blacklist, the erased-content, review-rule,
+protection and required-suite refusals and a pinned key still answer on the request.
+
+Who waits:
+
+- A call over HTTP gets this answer, one from an SDK or a plugin's hook included.
+  `wait_for_verdict=true` waits and answers with the verdict and peers.
+- A `memory.set` a model calls over MCP waits, as the `loom_memory_set` tool and through
+  `loom_op`: a model acts on the reply in the same turn and does not read the row again.
+  `wait_for_verdict=false` gets the answer above; no tool listing names the argument.
+- The save tools a model or a flow calls over HTTP send `wait_for_verdict` for the same
+  reason: `loom_remember` of the SDKs and the Hermes provider, Remember of the Dify plugin
+  and the n8n node, and the save action of the Langflow component.
+- So do the memory stores the SDKs give an agent framework, since its caller cannot pass
+  the argument and may search right after a save: the LangGraph stores' `put`, the Strands
+  stores' and AutoGen memory's `add`, the Google ADK service's `add_memory` and the CrewAI
+  memory's `remember`.
+- The saves that tell a person what Loom did with the text send it too: **Add memory** in
+  the dashboard, and in the coding plugins `loom: save "<sentence>"` and a memory rewritten
+  in "review Loom memories", which stays waiting when its new text is refused.
+- A revision, a write with `relations`, a write stored in a shadow, a pinned or proposed
+  write (one a namespace's review rule makes a proposal included), a precondition, a dry
+  run, `memory.bulk_set` and every write under the Postgres authority always answer the
+  verdict. A coalesced SDK set travels as `memory.bulk_set`. Loom's own writes that act on
+  the verdict, such as `memory.move`, `loom import` and the promotion of a reviewed
+  learning, ask for it.
+- A write that arrives while its process already holds `LOOM_MEMORY_SET_VERDICT_STEPS_MAX`
+  (64) writes that answer this way waits too, which slows a writer faster than the checks.
+  Each counts from before its insert until its check ends, so writes sent at once cannot
+  pass the limit. At 0 every write waits.
+
+After the answer the write embeds the row and stores its search document, then judges it and
+lands the verdict on the row while the row still holds the value judged; the search document
+takes the status the verdict leaves. A row verified or pinned meanwhile holds that value and
+takes the verdict, except that an agent's save never marks a
+[protected](#protected-memories) one a duplicate; one given another value or redacted does
+not. A conflict flags the row and its peers `conflicted`, a refinement retires the rows it
+refines, a duplicate or a merge marks the row `status='duplicate'` with `duplicate_of` (a
+merge also reinforces the canonical row when the writer may read it), and a close pinned
+row, whether the writer may read it or not, flags the row `conflicted` with the pinned row
+in `conflict_with`, leaving the pinned row as it is. The answer of such a write names no row
+a refinement retired;
+[`memory.auto_retirements`](../../reference/operations/memory.md#memoryauto_retirements)
+lists it, and `memory.restore` brings it back. When the canonical row was itself marked a
+duplicate since the check, the row it duplicates takes its place. A canonical row deleted or
+ended since the check, or an idea nobody decided that the row restates as decided, leaves
+the row as it is. A conflict, a close pinned row or a duplicate the step lands leaves a
+hash-only `memory.set.verdict` audit row, and a refinement leaves `memory.auto_supersede`
+for the rows it retires and `memory.auto_supersede_refused` for a peer of higher standing it
+leaves live ([audit](../observability/audit.md)).
+
+The search document follows the row as it is when the document is stored: an attestation, an
+amended field, a lock or a status that another call wrote meanwhile is on it. A row that
+another write retired or marked a duplicate gets its document too, so a search with
+`include_superseded` or a past time finds it, and is not judged. A row that was deleted, given
+another value or made `high` meanwhile is owed neither.
+
+A walk of the graph (`facts.traverse`) in the same process waits for the step, at most
+`LOOM_MEMORY_FACTS_PROJECTION_WAIT_S`. A step that fails or is cancelled before the search
+document is stored, or a process that stops first, leaves the row to the embedding worker,
+which embeds it with no verdict; a later write close to it is judged against it. After a
+hard stop, or while ClickHouse is down, nothing queues the row, so the worker takes it once
+it is older than `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` (600 by default); until then
+`memory.get` reads it and `memory.search` does not find it. A step that fails records a
+`set.verdict` drop (`step_failed`), and one cancelled at shutdown records one too
+(`cancelled`) ([ingest drops](../../operations/maintenance.md#memory-ingest-drops)).
+
+Such a check judges only the rows stored before its own row, and pinned rows. Of two close
+writes that both answer before their verdict, on any Loom process, the later is judged
+against the earlier once the earlier's search document is stored, which its write does right
+after its embed, and the earlier is never judged against the later. When the earlier's embed
+ends after the later's check, neither flags the other, as with two writes sent at once, and
+`memory.consolidate` finds the pair as it finds other near-duplicates
+([duplicates](#duplicates)). A write that waits for its verdict is judged against the search
+documents stored when its check runs, those of later writes that answered first included. A
+write never retires the row that retired its own since its check, so two writes that each
+refine the other leave one of them served.
 
 ### Namespace conflict policy
 
@@ -151,7 +334,7 @@ first, at most five) and a `next` hint such as `memory.update(memory_key=<peer>,
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `auto_reinforce` (default) | A contradiction is flagged for review; an update the conflict resolver is sure of retires the older row as `superseded` (history kept), and a less sure one is flagged. Two sessions' rows of one key are judged as peers, never those of a `definition`, `requirement`, `hypothesis` or `experiment`. |
 | `manual_review`            | Both stay live and the pair waits for review: the conflict resolver flags or clears, never retires.                                                                                                                                                                                                    |
-| `newest_wins`              | A templated substitution, or an update the conflict resolver is sure of, retires the older row as `superseded` (history kept). A write for a key retires every older live row with that key, whoever wrote it, except a definition's namespace-wide row.                                               |
+| `newest_wins`              | A templated substitution, or an update the conflict resolver is sure of, retires the older row as `superseded` (history kept). A write for a key retires every older live row with that key, whoever wrote it, except a definition's namespace-wide row and a row past its end.                        |
 | `append_only`              | Every write is an event: no merge, duplicate or conflict verdict. A same-key rewrite stays last-writer-wins. The writer owns dedup.                                                                                                                                                                    |
 
 A `memory.bulk_set` reads the namespace's policy and conflict thresholds once per call,
@@ -174,25 +357,187 @@ pinned. A pin is a write-time rule, not a ranking hint:
 
 - A close write against a pinned peer of its own scope is refused with 409
   `PINNED_CONFLICT` (a `decision`, `definition`, `requirement`, `hypothesis` or
-  `experiment` excepted, see above);
-  `pinned_blocker_id` names the row. The check finds a close pinned peer however many
-  nearer rows are retired, of another type or kept for another scope. An override kept
-  for one session or branch beside a pinned rule that applies everywhere is stored;
-  `memory.apply_everywhere` on it is then checked against the rows that apply everywhere
-  and answers 409 `PINNED_CONFLICT`.
-  Under a namespace-wide token, a write that names its user and restates another user's
-  or a shared pinned value contradicts nothing and is written as that user's row; under a
-  token bounded to one user it is refused like any close write, so the answer does not
-  tell which value another user pinned.
-- A changed value for a pinned key is refused the same way unless the write itself pins.
-- A byte-identical restatement passes and keeps the pin.
-- In `memory.bulk_set`, an entry for a pinned key is skipped (`skipped_pinned`); one
+  `experiment` excepted, see above, and a peer the write would merge into or duplicate but
+  for its `repo:` tags);
+  `pinned_blocker_id` names the row. A new key's write answered `pending` is stored and
+  flagged `conflicted` with the pinned row instead
+  ([above](#a-verdict-reached-after-the-answer)). The check finds a close pinned peer
+  however many nearer rows are retired, of another type or kept for another scope. An
+  override kept for one session or branch beside a pinned rule that applies everywhere is
+  stored; `memory.apply_everywhere` on it is then checked against the rows that apply
+  everywhere and answers 409 `PINNED_CONFLICT`. Under a namespace-wide token, a write that
+  names its user and restates another user's or a shared pinned value, or says the same fact
+  as such a pin of another repository in nearly the same words, contradicts nothing and is
+  written as that user's row; under a token bounded to one user it is refused like any close
+  write, so the answer does not tell which value another user pinned.
+- A pinned row guards its key in its scope, whatever agent or session writes: a
+  `memory.set` that does not pin, an update of another row of the key, a restore, a
+  `memory.copy_to` and a `memory.cross_promote` that would put another text there answer
+  the same 409. The row can be the writer's own, the same user's under another agent or
+  session, or a shared one. Another user's own pinned row refuses nothing and is never
+  named. A pinned row of another agent or session that the caller may not read refuses,
+  with `pinned_blocker_id` and `peer_ids` empty, the pinned text itself too. Another
+  agent's or session's write is stored beside the pinned row once that row is past its
+  `valid_to` or `expires_at`, or when the write's own `valid_to` has passed; a `memory.set`
+  by the row's own agent, user and session, which would replace its text, is still refused.
+- A byte-identical restatement passes: of the writer's own pinned row, which keeps its
+  pin, and of the pinned text by another writer, whose row stands beside it. An update
+  that changes only tags or other fields of a row beside the pin passes as well, unless
+  it moves the row into the pinned row's scope, as new scope tags or
+  `memory.apply_everywhere` do, or brings the row's text back to reads, as `revive=true`
+  does for an expired row. A head the caller's label scope leaves out, which a read
+  answers as missing, restates nothing, so its own value is refused as a changed one is,
+  in `memory.set` and in `memory.bulk_set` alike
+  ([labels](../../architecture/labels.md#reading-labelled-rows)).
+- In `memory.bulk_set`, an entry for a pinned key is skipped (`skipped_pinned`, and its
+  result names the row in `pinned_blocker_id`); one
   close to a pinned peer is listed in `rejected_pinned` (a `decision`, `definition`,
   `requirement`, `hypothesis` or `experiment` excepted, see above). Entries for one key
   settle in order, as separate `memory.set` calls would: an entry that is refused or
   merged leaves no value or pin for the next one, and repeating it gets the same verdict.
 
-To change a pinned value, call `memory.update` (keeps the pin) or `memory.set` with `pinned: true` (re-pins).
+The refusal tells an agent to keep following the pinned memory, to tell its user what it
+would change or [put the change in front of a person](#asking-for-a-change), and not to
+save its version under another key. The change is the user's decision: on the pinned row,
+`memory.update` keeps the pin, and a `memory.set` with `pinned: true` pins the new value.
+
+### Protected memories
+
+A namespace's `memory_protection` says who may change a memory a person pinned or verified:
+
+- **`off`** (the default): any writer the rules above let through.
+- **`people`**: only a person, on their own call: from the dashboard, after `loom login`, or
+  with their own token over HTTP. A service account, a background worker, a token made for
+  an agent and a person's token used over MCP are an agent's call.
+
+A memory is protected while a person's pin or a person's verification of its current text
+stands. A pin or a verification an agent makes protects nothing, and the answer to an
+agent's pin says who can: "Pinned. An agent set this pin, so other agents can still change
+it. To protect it, a person opens it in the dashboard and presses Verify."
+
+- **An agent's change is refused** with 423 `LOCKED`, `reason: "memory_protected"`: another
+  text, a delete, a retirement, a rename, an unpin, a lower confidence, an earlier expiry
+  and the sensitivity `high`, which takes it out of search.
+  Saying the same text again, a use, a tag and a conflict mark pass. The refusal carries
+  the call that [asks a person for the change](#asking-for-a-change).
+- **A write that carries a [label](../../architecture/labels.md) is judged as any other.** An
+  agent that read another namespace is refused the same way, and by `memory.copy_to` and
+  `memory.cross_promote` into the namespace. Saying the same text again is refused too, since
+  the labelled memory would have fewer readers than the one it replaces. Where the write's
+  label names a namespace that the memory's label does not, the refusal has no `next`: the
+  request would show the memory's readers a text they may not read. A person's own labelled
+  write passes.
+- **A memory the caller may not read** is held too. The refusal then says that the key is
+  held, and whether by a pin or by a person's verification, with an empty `memory_id`, and
+  nothing else of the memory.
+- **A call over many memories goes on.** It leaves each protected memory it would change in
+  one of those ways and counts it in `skipped_protected`: `memory.apply` (the row answers
+  `refused` with the detail `memory_protected`; an `expire` to a later end and a `demote`
+  that lowers nothing are not refused), `memory.clear`, `blacklist.add` with `sweep`,
+  `blacklist.sweep`, `conflicts.bulk_accept`, `memory.consolidate`,
+  `memory.consolidate_apply`, `namespace.rollback` and, in its `counts`, a restore into an
+  existing namespace. `memory.bulk_set`, `memory.import`,
+  `memory.import_curated`, `memory.set_from_messages` and a `memory.touch` of
+  `memory_keys` list the keys there; a touch of one `memory_key` is refused.
+- **Workers leave it too**: the conflict resolver, the retirement of an older row of a key
+  and a request to forget said in a conversation.
+- **Erasure, redaction, retention and a memory's own expiry date still remove it**, and so
+  does the removal of a source its owner or its provider's terms took away. The sensitivity
+  sweep still labels one that holds a secret `high`.
+- **Reads say so.** `memory.get`, `memory.bulk_get`, `memory.list` and `memory.search`
+  carry `protected: true` on such a row, whoever reads, within 30 seconds of a change of
+  the rule. A read that cannot learn the rule in 200 ms answers without the mark.
+
+A person who administers the namespace turns it on and off under **Protected memories** in
+the namespace's [settings](../dashboard.md), or on their own call, with
+`loom namespace set <namespace> memory_protection=people --apply` or
+`namespace.register`; MCP refuses the field. The `loom` command asks at the terminal before
+it sends the change, and without a terminal sends nothing and exits 2. `people` needs a
+server that requires sign-in (422, `reason: "signed_out"`), and every replica on a build
+that keeps it (503, `reason: "rollout_incomplete"`, until then; `namespace.get` answers
+`memory_protection_ready`). `off` waits for neither. The change leaves an audit row
+`namespace.memory_protection` with the two values. `namespace.get` with
+`protected_counts: true` tells an administrator how many memories `people` covers: those a
+person pinned, and the others a person verified.
+
+On a server whose sign-in is turned off, no call can be told from a person's: the rule
+keeps nothing, and the server logs the namespaces that have it when it starts. It holds
+again once sign-in is required. After a rollback to a build that does not keep the rule,
+check it and set it again
+([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
+
+An agent with a shell and a person's login acts as that person. The question the `loom`
+command asks before a person's act stops a call sent without a terminal; it authorizes
+nothing.
+
+### Asking for a change
+
+An agent refused on a pinned (409 `PINNED_CONFLICT`) or protected (423 `LOCKED`) memory
+gets a `next` with the refusal: a `memory.suggest_change` call that is complete as it
+stands. Sending it unchanged, over HTTP or MCP, files the request. The memory keeps its
+text, its pin and its protection until a person decides. `loom call` prints it under the
+refusal as a command to run:
+
+```text
+loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
+  reason: memory_protected
+  to suggest the change instead: loom call memory.suggest_change --data '{"org": "acme", "namespace": "support", "memory_id": "...", "action": "text", "if_version": "...", "value": "No deploys on Fridays."}'
+```
+
+- **What it asks.** `next` names the memory, the refused `action` (`text`, `delete`,
+  `retire`, `move`, `unpin`, `unverify`, `lower`, `reject` or `expire`), the new text for
+  `text`, and the version the agent was refused on. A text over 16,000 characters is left
+  out, and the refusal says to add it as `value`. An agent can add a `reason`, up to 1,000
+  characters.
+- **No `next`** is sent to a person or a worker, to a repository's member who writes its
+  team rules without the writer role, for a memory the caller may not read, for a memory
+  stored apart from its namespace because of its
+  [label](../../architecture/labels.md#one-current-version-per-key), for a text written from
+  a namespace the memory's readers may not read, for a text that no request stores (below),
+  for a write refused because its text is close to a pinned memory under another key, for
+  one memory of a call over many, or before every replica can store a request.
+- **What is refused.** A memory that is neither pinned nor protected answers 409
+  `NOT_PROTECTED`: the agent changes it itself. A text the [blacklist](#refusal-the-blacklist)
+  refuses is refused here too. So is one that was deleted or erased for the memory's user
+  (422, `reason: "forgotten"`), and one that reads as a secret or that would replace the
+  text of a `high` memory (422, `reason: "high_sensitivity"`). A namespace holds 200 open
+  changes, past which a new one answers 429 `CHANGE_REQUEST_LIMIT`; requests sent at the
+  same moment can pass the limit together.
+- **Asks are counted.** Requests for the same text on one memory, whatever their spacing,
+  are one change with `asked` (sessions) and `agents`. A session that asks twice counts
+  once.
+- **A rejected change stays rejected.** The next refusal of the same change carries
+  `rejected_on` and no `next`, and `memory.suggest_change` answers `recorded: false`.
+- **A change that already happened leaves the list**: the memory holds the text, lost its
+  pin, was set aside, deleted or replaced.
+
+`memory.change_requests` lists the memories with open requests, the one asked about last
+first: the text now, each change asked for with its reason, and who changed the memory
+since the agent read it (`changed_by`, `changed_at`). A memory the caller may not read is
+neither listed nor counted. The text of a memory whose sensitivity is `high` is withheld
+(`current.withheld`), with the text and the reason of each request on it; read the memory
+with `memory.get_by_id`. The worklist counts the same memories as `change_request`. The
+dashboard lists them on the Review queue's **Suggestions** tab, under **Changes agents ask
+for**, where a person accepts or rejects each
+([the Review queue](../dashboard.md#the-review-queue)).
+
+`memory.change_request_decide` is a person's own HTTP call with the writer role; an agent's
+answers 403, and MCP does not serve it. `loom call memory.change_request_decide` asks at
+the terminal before it sends the decision, and without a terminal sends nothing and exits 2.
+The op takes the change's `fingerprint` and the memory's `current.version_text`:
+
+- `accept` writes the suggested text as that person's revision and keeps the pin and the
+  protection. It takes `text` alone, and not one that is withheld: any other change is made
+  on the memory, which settles the request.
+- `reject` writes nothing to the memory.
+- When the memory changed after the person read it, the answer is 409 `MEMORY_MOVED` with
+  the memory as it is now, and nothing is written. A pin on another memory of the key or a
+  lock refuses an accept as it refuses that person's own edit, and the request stays open.
+
+Each decision leaves an audit row `memory.change_request` that names the asking agent and
+holds no text. [Erasure](./retention-and-erasure.md) deletes a request with the memory's
+user, the asker, either session or the namespace, and `memory.redact` deletes every
+request on the memory's key.
 
 ### A replaced value's restatements
 
@@ -222,9 +567,11 @@ Replacements that are judged so:
   batch's one embed request, and the retired rows' texts take one more after the insert.
 
 None is judged when the write is a dry run, a proposal, a `definition`, `requirement`,
-`hypothesis` or `experiment`, an undecided write, an unchanged value, a write the verdict
-made a merge or a duplicate, a pipeline's revision, or under `append_only`, nor when the
-new row or the replaced one has no vector (`high`, or of type `episodic` or `profile`).
+`hypothesis` or `experiment`, an undecided write, a write past its `valid_to` or
+`expires_at`, an unchanged value, a write the verdict made a merge or a duplicate, a
+pipeline's revision, or under `append_only`, nor when the replaced row is past its
+`valid_to` or `expires_at`, nor when the new row or the replaced one has no vector
+(`high`, or of type `episodic` or `profile`).
 A pinned row and an undecided row are never flagged, nor a row the write's own verdict
 already flagged, nor one whose pair is allowed against the new text
 ([what an exception binds](#what-an-exception-binds)). A row whose pair was allowed
@@ -302,7 +649,10 @@ rows is settled as before.
 `reason` goes to the audit trail, with `resolved_by` on a `revise` and a `contract`. An
 `allow` and a `confirm` are recorded under the caller's token: the pair's `allowed_by` is
 the token's actor, and a `resolved_by` in the request is ignored and named in
-`ignored_args`.
+`ignored_args`. Each row a `revise` or a `contract` retires carries the decision in its
+`source_trace` as `resolve:<decision>:<reason>:<resolved_by>`; a user erasure writes
+`<erased>` in place of a `resolved_by` that names the user, with or without a kind
+(`human:`, `process:`) ([erasure](retention-and-erasure.md#the-saga)).
 
 A peer a `revise` supersedes is retired as the conflict resolver retires a row: it is no
 longer served or found by search, `memory.get` of its key answers it with `status:
@@ -451,19 +801,20 @@ A dispute is identified by the names its claims share and is derived at each rea
 writing a definition again or filing a report about one changes the dispute that is
 already listed and makes no second one. Each claim carries what its head row holds about
 its origin: `actor` (who wrote the current version), `source_class` (how its content
-entered memory) and `source_resource_id` (the resource it was lifted from, empty when
-none). It also carries `reports`: the open reports that ask for a correction of the text
-the claim holds now, each as `report_id`, `kind`, `state` and `updated_at`, the latest
-change first and at most twenty, with `reports_incomplete` true when more exist. A
-report is listed on a claim when it is about the claim's key in the row saved for the
-whole namespace, names the claim's current `content_sha256` and is neither `resolved`
-nor `dismissed`; a report about an earlier text of the definition is not listed. An
-administrator of the namespace reads every such report and anyone else reads the ones
-they filed, as [`knowledge.reports.get`](../../architecture/knowledge-reports.md#reading-reports)
+entered memory, `imported` when the row stores no class or one Loom does not know) and
+`source_resource_id` (the resource it was lifted from, empty when none). It also carries
+`reports`: the open reports that ask for a correction of the text the claim holds now,
+each as `report_id`, `kind`, `state` and `updated_at`, the latest change first and at
+most twenty, with `reports_incomplete` true when more exist. A report is listed on a
+claim when it is about the claim's key in the row saved for the whole namespace, names
+the claim's current `content_sha256` and is neither `resolved` nor `dismissed`; a report
+about an earlier text of the definition is not listed. An administrator of the namespace
+reads every such report and anyone else reads the ones they filed, as
+[`knowledge.reports.get`](../../architecture/knowledge-reports.md#reading-reports)
 decides it, so a caller who filed none and administers nothing reads the answer of a
-namespace that holds no report. A report decides nothing about a dispute: its state,
-its order and its counts are the same with and without one. When the reports cannot be
-read, the disputes are served with every `reports` empty and `reports_unread: true`.
+namespace that holds no report. A report decides nothing about a dispute: its state, its
+order and its counts are the same with and without one. When the reports cannot be read,
+the disputes are served with every `reports` empty and `reports_unread: true`.
 
 A correction is requested with `knowledge.reports.submit`, naming the claim as it was
 read: `kind: incorrect`, `target_kind: memory`, the claim's key as `target_key`, agent,
@@ -485,10 +836,14 @@ async with Agent(org="acme", namespace="support", agent="curator") as agent:
 ### The conflict resolver
 
 With `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED` on (the default wherever neither
-`LOOM_LLM_PROVIDER` nor the provider of `LOOM_CONFLICT_RESOLVER_MODEL` is `fake`), a
-leader-only worker judges each write but a `definition` that has a live peer of its type
-at cosine 0.60 or more, or was flagged `conflicted`, against up to eight such peers in
-one call to `LOOM_CONFLICT_RESOLVER_MODEL` (`gpt-6.1-sol`). Per pair:
+`LOOM_LLM_PROVIDER` nor the provider of `LOOM_CONFLICT_RESOLVER_MODEL` is `fake` or
+`none`, and over `none` by the same rule once an LLM saved in Models & keys is in force,
+which does not set `LOOM_CONFLICT_RESOLVER_MODEL`; over any other environment that names
+no real LLM a saved one leaves it off, and health lists `conflict_resolver_off` unless
+the saved one is local), a leader-only worker judges each write
+but a `definition` that has a live peer of its type at cosine 0.60 or more, or was flagged
+`conflicted`, against up to eight such peers in one call to `LOOM_CONFLICT_RESOLVER_MODEL`
+(`gpt-6.1-sol`). Per pair:
 
 - an update it is sure of (confidence 0.98 or more) under `auto_reinforce` (the default)
   or `newest_wins` retires the older row, recorded for Undo (reason `conflict_resolver`),
@@ -534,10 +889,10 @@ architecture](../../architecture/memory-architecture.md#the-conflict-resolver).
 ### The Review queue
 
 The dashboard's Review queue (`<server>/admin/review_queue`, `g r`) lists conflicted pairs and
-applies `conflicts.resolve`. Its tabs include **Learnings**
-([learnings](./procedures-and-learnings.md#learnings-review-queue)), **Auto-resolved** (below)
-and **Exceptions** (the allowlist); [the dashboard](../dashboard.md#the-review-queue) says when
-each is shown.
+applies `conflicts.resolve`. Open **Conflicts** to compare the memories or view
+**Exceptions**, where you can check which pairs may coexist. **Auto-resolved** (below)
+lists automatic retirements. The [dashboard guide](../dashboard.md#the-review-queue)
+also covers [Learnings](./procedures-and-learnings.md#learnings-review-queue).
 
 From a terminal, `loom worklist --namespace <ns> --kind conflict` lists the conflicted rows and
 `loom call conflicts.resolve` settles a pair. Two definitions of one name that disagree have
@@ -554,8 +909,15 @@ one conflict with each, and a conflicted row that no conflicted row in the reade
 back is one conflict on its own. Its summary card and `mentor.brief` report **conflicted rows**,
 grouped by whether a resolver judgement is owed, the resolver judged but left the conflict open,
 or only cosine similarity flagged the row, and the card is left out while every count is zero.
-The summary separates authenticated plugin captures, caller-written rows, and rows with unknown
-provenance. The plugin's SessionStart notice uses the scoped `conflicts.list` row count and links
+A memory compared with one peer can still lack a comparison with another.
+**Show resolver suggestions** checks the loaded pairs. If no update is ready to accept,
+the queue explains which pairs lack a comparison and which need a decision.
+A bulk update can keep only the newer claim. Loom checks when each current value
+first appeared and when the fact took effect. A tag edit cannot make an older claim
+newer. If the order is unclear, both facts name the same day, or a reviewer undid
+the retirement of either unchanged claim, decide the pair individually.
+The summary separates authenticated plugin captures, agent writes, caller writes and rows
+with unknown provenance. The plugin's SessionStart notice uses the scoped `conflicts.list` row count and links
 to that namespace's queue.
 
 A row flagged for restating a replaced value says so: "This memory restates the replaced
@@ -571,10 +933,16 @@ change unseen, so it is decided with a token that reads the whole namespace. The
 reads the namespace's `memory.restates_flagged` audit rows once per visit; without them,
 every row shows the usual view.
 
-**Show resolver suggestions** on the Conflicts tab reads the resolver's recent judgements and
-lists the flagged pairs it judged an update of one entity and attribute whose rows still hold
-the judged values. An admin accepts a page of them with `conflicts.bulk_accept` (up to 100
-pairs). Each pair is settled on its own, as `conflicts.resolve decision=revise` settles it,
+Open either memory key on a conflict to inspect the memory under its writer, user and session.
+**Show resolver suggestions** loads up to 500 more memories to bring peers together. It reads
+the judgements of both sides of each loaded pair with `audit.list` and `resolver_memory_ids`.
+For the next page of `conflicts.list`, pass its decimal `next_version_cursor` as
+`before_version` to preserve every digit even when the reader rounds large numbers.
+Only a flagged update of the same entity and attribute with both judged values still current
+is a candidate. A contradiction needs a person's decision. When the selected memory has no
+update suggestion, the queue also checks the pins and keys of its peers for a rule-based
+suggestion. This check changes nothing. An admin accepts up to 100 resolver updates
+at a time with `conflicts.bulk_accept`. Each pair is settled on its own, as `conflicts.resolve decision=revise` settles it,
 and only while both rows hold the revisions the person reviewed and are still flagged against
 each other. A pair the resolver would not retire itself (the peer's statement is the newer,
 both are dated to one day, the peer's [standing](#standing) is higher, or a person undid a
@@ -595,10 +963,15 @@ When Loom retires memories on its own, each path that retired rows records them 
 - a value update (`value_update`);
 - a keep in review of a session memory in the writer's own namespace, which retires the
   writer's older rows at its key that the Review page showed it replaces
-  (`kept_in_review`).
+  (`kept_in_review`);
 - a `decision.record` that names other decisions in `supersedes`, which retires their rows
   the caller may retire: the namespace's and the caller's own (`decision_supersedes`,
-  [superseding a decision](../tasks-and-decisions.md#superseding-a-decision)).
+  [superseding a decision](../tasks-and-decisions.md#superseding-a-decision));
+- the namespace's automatic clean-up, which expires a memory agents reported as misleading
+  or never used (`clean_up_misleading`, `clean_up_unused`,
+  [automatic clean-up](./retention-and-erasure.md#automatic-clean-up)). Nothing replaces
+  such a memory: its entry has no `superseded_by`, and `detail` holds why it was taken, as
+  "Misled 3 times, used once".
 
 A write that retires rows through several paths leaves one record per path, and a path
 that retires more than 200 rows splits them across several records. A record names each
@@ -669,8 +1042,8 @@ owed the same way.
 
 [`memory.auto_retirements`](../../reference/operations/memory.md#memoryauto_retirements)
 lists the records of the last 30 days (or since `since`), one row per retired memory,
-newest record first: its ids, keys and identity, the reason, `unconfirmed` and the
-conflict resolver's `judge_*` fields. A token narrowed to one session, or to its own user
+newest record first: its ids, keys and identity, the reason, the clean-up's `detail`,
+`unconfirmed` and the conflict resolver's `judge_*` fields. A token narrowed to one session, or to its own user
 without a pin, is refused, since the op takes no `user_id` or `session_id`; any other token
 pinned to one user (`read_user_id`) gets only that user's rows. A page holds about `limit` rows (50 by
 default): a record is never split across pages, and one whose rows the read scope leaves
@@ -691,9 +1064,20 @@ since". A row shows as restored only while
 Undo whose restore failed still offers Undo, and so does a row whose state could not be
 read: a repeat Undo of a restored row answers restored.
 
+A memory the automatic clean-up expired shows its `detail` as the reason and "Nothing
+replaced it" in place of the row it is behind. It offers Undo while `memory.statuses` reads
+it `expired` or `deleted` and `memory.history` shows no version since but a delete. A delete
+made after the expiry and before the sweep reads as the sweep's, so Undo reverses it too. A
+memory that was brought back and then expired or was deleted again reads "Changed since". A
+row reads "Restored" once it is live again, and "Can no longer be restored" when it is
+deleted and its record is 14 days old. It offers nothing while its state is not known.
+
 #### Undo
 
-The tab's Undo calls `memory.restore` with `if_superseded_by`: the row comes back, and
+For a memory the clean-up expired, the tab's Undo reads its state again, and only while the
+memory stands as the clean-up left it calls `memory.touch` with `clear_expiry` until the
+expiry sweep deletes it, and `memory.restore` after. For every other row it calls
+`memory.restore` with `if_superseded_by`: the row comes back, and
 `memory.unsupersede` is recorded, only while it is still retired behind the memory the
 record names; a row deleted, revived or retired again since shows "Changed since". When
 the record cannot be written, the Undo fails and nothing is restored. When the restore's
@@ -747,6 +1131,31 @@ duplicate's slot, `memory.list` skips duplicates, and `memory.get` names the can
 | `memory.consolidate`               | writer | LLM-merge clusters of near-duplicates into one canonical each; `dry_run` previews at the same LLM cost.                                                                                                   |
 | `memory.consolidate_apply`         | writer | Write the clusters chosen from a `memory.consolidate` `dry_run`, each as previewed and named by its `cluster_hash`; no LLM call.                                                                          |
 
+A canonical can itself be a duplicate: after two moves of one fact, the first key names the
+second and the second names the third. No row of such a chain is an orphan while its last
+row is served, and `memory.get` with `follow=true` follows up to three of its links. When
+the last row is deleted or superseded, `memory.resolve_orphan_duplicates` re-activates the
+row that names it, and the rows before that one stay duplicates. It also re-activates rows
+that name one another in a ring, as updates that exchange texts at the same moment leave
+them, and takes a ring whole even past its `limit`. `namespace.validate` reports the same
+rows as `orphan_duplicates`.
+
+On the Review queue's Duplicates tab, **Review all duplicate memories** previews the
+loaded groups. Keep the canonical memory or choose the newest by first write time
+(`canonical_created_at` and each copy's `created_at`). The latter leaves ties and missing
+times for individual review. Only groups with a `bulk_revision` can be selected.
+These have an active canonical with a key the resolver accepts, every copy listed and
+no pinned, locked or sensitive member. A group containing text verified by a person
+needs individual review. The same applies to copies that other memories redirect to
+and groups with any expiry or validity end date, since that date could pass during cleanup.
+Under Postgres, bulk review waits until the namespace's memory changes have reached
+ClickHouse and delivery is confirmed.
+Under that authority, `memory.dedup_list` returns 503 if Postgres is unavailable.
+The preview names each memory to keep and delete. After confirmation, the dashboard
+checks each member’s version and eligibility again and skips changed groups. It settles each pair
+with `memory.dedup_resolve`, replacing the canonical last. A failure
+stops that group. Earlier decisions stand. Documents and model-assisted merges are separate.
+
 `keep_both` only clears the duplicate's tag, so a later write can flag the pair again.
 `memory.restore` brings back the side that `keep_canonical` or `keep_duplicate` deleted,
 within 14 days. A restored duplicate is a duplicate of its canonical again, back in
@@ -776,15 +1185,15 @@ previewed summary and retires the members as a merging call does, with one embed
 for each summary, and records a consolidation run with no model and no tokens. A request
 holds at most 50 clusters, and each is answered with a `status`:
 
-| `status`          | `reason`                                                                   | Meaning                                                                                                                                                                                                 |
-| ----------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `applied`         | none, or `members_left_live`                                               | The summary is stored at `canonical_key` and the keys in `retired_keys` are retired. With `members_left_live`, a member changed while the summary was written and stays beside it.                      |
-| `already_applied` | none                                                                       | An earlier call stored this summary and the members are gone. Nothing is written, so a resend after a lost answer is safe.                                                                              |
-| `skipped`         | `changed`                                                                  | The hash does not verify (an edited text, key or member, or a preview made for another namespace, agent or user), or a member was edited, deleted, pinned, locked, put under review or labelled `high`. |
-| `skipped`         | `unsafe_merge`                                                             | The previewed text drops a date, quantity, identifier or name a member states now, or holds fewer of a negation than a member (every negation word counts as "not", a stop or quit form as that word).  |
-| `skipped`         | `checks_required`                                                          | A required regression suite covers one of the cluster's keys.                                                                                                                                           |
-| `skipped`         | `not_reached`                                                              | The call starts no cluster after 30 seconds. Send these clusters again.                                                                                                                                 |
-| `failed`          | `blacklisted`, `key_taken`, `embed_failed`, `forgotten`, `checks_required` | The summary could not be written. The members stay as they were and a `failed` run records the reason.                                                                                                  |
+| `status`          | `reason`                                                                                                      | Meaning                                                                                                                                                                                                                                      |
+| ----------------- | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `applied`         | none, or `members_left_live`                                                                                  | The summary is stored at `canonical_key` and the keys in `retired_keys` are retired. With `members_left_live`, a member changed while the summary was written and stays beside it.                                                           |
+| `already_applied` | none                                                                                                          | An earlier call stored this summary and the members are gone. Nothing is written, so a resend after a lost answer is safe.                                                                                                                   |
+| `skipped`         | `changed`                                                                                                     | The hash does not verify (an edited text, key or member, or a preview made for another namespace, agent or user), or a member was edited, deleted, pinned, locked, put under review, labelled `high` or became one only a person may change. |
+| `skipped`         | `unsafe_merge`                                                                                                | The previewed text drops a date, quantity, identifier or name a member states now, or holds fewer of a negation than a member (every negation word counts as "not", a stop or quit form as that word).                                       |
+| `skipped`         | `checks_required`                                                                                             | A required regression suite covers one of the cluster's keys.                                                                                                                                                                                |
+| `skipped`         | `not_reached`                                                                                                 | The call starts no cluster after 30 seconds. Send these clusters again.                                                                                                                                                                      |
+| `failed`          | `blacklisted`, `key_taken`, `embed_failed`, `label_pending`, `label_too_wide`, `forgotten`, `checks_required` | The summary could not be written. The members stay as they were and a `failed` run records the reason.                                                                                                                                       |
 
 A skipped cluster writes nothing and records no run: preview again to merge what the
 memories hold now. An edited merged text is never applied, since the hash binds the text
@@ -810,7 +1219,8 @@ bulk and extraction paths skip the entry and count it.
 A value its writer deleted is refused without a pattern
 ([delete is not erase](./retention-and-erasure.md#delete-is-not-erase)). `memory.set` and
 `memory.bulk_set` answer 422 `VALIDATION_FAILED` with `reason: "forgotten"` for a value
-that is, or contains, the deleted one. An extraction skips such a fact:
+that is, or contains, the deleted one, and a `memory.set` with `dry_run=true` and a
+`memory.import` dry run answer the same. An extraction skips such a fact:
 `memory.set_from_messages` lists it in `refused` with the verdict `forgotten` and writes
 the other facts.
 
@@ -851,9 +1261,13 @@ does not, so a pattern for a non-ASCII word, a quote or a line break is added in
 spellings.
 
 `blacklist.add` is a writer op and an MCP tool (`loom_blacklist_add`), so an agent can
-honour "never remember my home address" inside the conversation. A token bounded to one
-user (`read_scope` `own_user` / `own_session`) gets `AUTH_INSUFFICIENT` on every
-`blacklist.*` op: a pattern refuses every user's writes in the namespace.
+honour "never remember my home address" inside the conversation. Over MCP it adds a
+namespace's pattern only: a call with `scope` `org` or `global` answers `OP_NOT_ON_MCP`,
+and an administrator adds that pattern under Settings → Memory → Never save or with
+`loom guardrails never-save add "<pattern>" --namespace <ns> --scope org` (or
+`--scope global`). A token bounded to one user (`read_scope` `own_user` / `own_session`)
+gets `AUTH_INSUFFICIENT` on every `blacklist.*` op: a pattern refuses every user's writes
+in the namespace.
 
 A regex is at most 256 characters, is RE2 syntax (no backreferences or lookaround, `\z`
 rather than `\Z`) and compiles to at most 300 RE2 instructions (a long non-ASCII literal
@@ -884,9 +1298,17 @@ still unchecked at the front of a request as a `memory.set` alone.
 | `blacklist.remove` | admin  | Remove a pattern.                                                                 |
 
 **Sweeping existing rows.** `sweep=true` tombstones matching live rows, up to 5,000 per
-call; `swept_truncated=true` means call `blacklist.sweep(pattern_id)` again. Each sweep
-leaves one `loom.memory_drops` row, so `loom drops` shows what it removed. The sweep runs
-in ClickHouse with RE2, the engine the write path uses.
+call; `swept_truncated=true` means call `blacklist.sweep(pattern_id)` again. The rows a
+person stands behind come last, so in one namespace a page of them hides no other match.
+The sweep of an `org` or `global` pattern puts them last whatever their namespace's
+`memory_protection` says. Once protected rows fill its page, it does not reach a row a
+person stands behind in a namespace whose rule is `off`: add the pattern to that namespace
+with `sweep` to remove it. Each sweep leaves one `loom.memory_drops` row, so `loom drops`
+shows what it removed. The sweep runs in ClickHouse with RE2, the engine the write path
+uses, and judges each row's current text once more before it tombstones it: a row rewritten
+in between stays when the pattern no longer matches it. A server process judges one sweep's
+rows at a time, on a thread that no other request uses, so a costly regex delays other
+sweeps and nothing else.
 
 ```bash
 curl -sX POST http://localhost:7777/v1/blacklist.add \
@@ -941,21 +1363,95 @@ adds one, at once. `loom guardrails never-save remove <pattern_id> --namespace <
 removes a pattern and `loom guardrails never-save sweep <pattern_id> --namespace <ns>`
 deletes the stored memories that match it; both are dry runs until `--apply`.
 
+## Outbound screen
+
+The blacklist keeps a value out of memory; the outbound screen keeps it out of an answer
+that reaches more people than the one who asked. With `outbound_screen_enabled`, an
+`assistant.ask` answer or a chat answer bound for an audience wider than its asker (a
+group, a channel, `everyone`) is screened before its first byte leaves: the answer's text
+is held back, screened with the searches and names it lists, with every field of text or
+names its citations show (a title, a passage, a key, a link, tags, a source), with the
+names its coverage shows and with its charts' titles, columns and values, and only then
+sent. A citation's key, link and namespace, and the links and refs its coverage shows, are
+read by the terms and the email detector only, since an id in a link is often a long run
+of digits. Every number the answer shows, such as a chart's values or a citation's page,
+is read by the terms and the card detector only, since a count or a timestamp is too. A
+citation whose key, link or namespace held a redacted span is left out, with its marker; a
+chart that held one is left out and listed in `charts_dropped` with the reason
+`screened`; a coverage link or ref stays masked in place.
+A host compares `namespaces_read` and `audience` with what it asked for and does not show
+them, so they are not screened. An answer for the asker alone streams unscreened.
+
+The screen finds spans with three detectors (email addresses, phone numbers, and payment
+card numbers that pass the Luhn check) and with the org's own terms. A term matches
+literally and in any case, at word boundaries only: `falcon` matches `Falcon` and `the
+falcon.`, never `falconry`. Each detector and each term has an action:
+
+- `redact` replaces the span with `[removed: <kind>]`, where the kind is `email`,
+  `phone`, `card` or `term`, and sends the rest;
+- `block` withholds the whole answer.
+
+Where spans overlap they join, and `block` wins: with `Falcon` set to block and `Falcon
+project` to redact, `the Falcon project` withholds the answer.
+
+When `outbound_screen_classifier_model` names a model, it reads the answer too and may
+only block. A screen that cannot run (the term list cannot be read or holds more than
+`outbound_screen_terms_max` terms, the screen passes `outbound_screen_timeout_ms`, the
+classifier fails or gives no clear verdict, or the answer is longer than
+`outbound_screen_max_chars`) withholds the answer: it is never sent unscreened. With the
+classifier set, an org whose admin switched its model calls off (`org.set_model_calls`)
+gets no screen: `content.screen` is refused 403 `MODEL_CALLS_DISABLED` whatever the text
+holds, as every model call for that org is, and the org gets no assistant answer either.
+A withheld answer has no text, citations or charts, its outcome is `no_answer`, its
+coverage counts `withheld.screen` and names nothing, and `loom.done` and the
+`assistant.ask` answer carry `screen_withheld` (`block` or `unavailable`). The chat app then tells the asker, in a
+private note, that the screen held the answer back. Health shows
+`outbound_screen_unavailable` while a replica could not run the screen.
+
+The org's admins keep the terms on the dashboard's **Guardrails** page, under **Outbound
+screen terms**, or from a terminal:
+
+```bash
+loom guardrails screen-terms list --file-format > terms.txt   # the whole list, as a file
+loom guardrails screen-terms set --file terms.txt --dry-run   # what would change
+loom guardrails screen-terms set --file terms.txt             # make the list equal the file
+loom guardrails screen-terms add "Project Falcon" --action block
+loom guardrails screen-terms detectors --phone block
+```
+
+A term file holds one entry a line, `term` or `<action><TAB><term>`; blank lines and
+lines starting `#` are skipped. A term is at most 256 characters, holds no control
+character, and starts and ends with a letter, a digit or an underscore. Two spellings
+that differ only in case are one term. A host that posts text itself (a bot, a
+connector) checks it first with `content.screen`, naming where the text goes: it answers
+`pass`, `redact` with the redacted text, or `block`, with each span's place and kind. The
+answer is never cut to a [reply budget](../../reference/read-envelope.md#reply-budget):
+one that does not fit is refused with `reply_budget_too_small`. Over MCP the budget is
+always set, by `mcp_reply_max_chars`, and a `pass` or `redact` answer repeats the whole
+text, so an MCP host screens a long text in parts, split between paragraphs. No screen
+answer names the term that matched, and no refusal, log line or audit row quotes a term
+or the screened text.
+
+A change that would grow the list past `outbound_screen_terms_max` is refused. After the
+setting is lowered under a stored list, removes and action changes still pass, so `set
+--file` can bring the list under the limit in its batches; until it is, every screened
+answer is withheld.
+
 ## Settings
 
-| Setting                                           | Default                                                               | Effect                                                                                               |
-| ------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `LOOM_CONFLICT_THRESHOLD`                         | 0.85                                                                  | Fallback conflict cosine; 1.0 disables flagging.                                                     |
-| `LOOM_DUPLICATE_THRESHOLD`                        | 0.97                                                                  | Fallback duplicate cosine.                                                                           |
-| `LOOM_ADAPTIVE_THRESHOLDS`                        | true                                                                  | Calibrate both thresholds from the live embedder.                                                    |
-| `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED`           | true unless the LLM provider or the resolver model's provider is fake | The background conflict resolver; an explicit value wins. Without its model's key, writes wait owed. |
-| `LOOM_CONFLICT_RESOLVER_MODEL`                    | gpt-6.1-sol                                                           | The resolver's judge.                                                                                |
-| `LOOM_MEMORY_CONFLICT_RESOLVER_MIN_SIMILARITY`    | 0.60                                                                  | Lowest cosine that marks a write and joins its cluster.                                              |
-| `LOOM_MEMORY_CONFLICT_RESOLVER_RETIRE_CONFIDENCE` | 0.98                                                                  | An update retires its predecessor (`auto_reinforce`, `newest_wins`) at this confidence.              |
-| `LOOM_MEMORY_CONFLICT_RESOLVER_FLAG_CONFIDENCE`   | 0.95                                                                  | An update or a contradiction flags the pair (or retires, as above) only at this confidence.          |
-| `LOOM_MEMORY_CONFLICT_RESOLVER_CLEAR_CONFIDENCE`  | 0.90                                                                  | Below it nothing changes; at it a compatible pair clears.                                            |
-| `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES`            | 200                                                                   | Entries per `memory.bulk_set` checked; 0 = none.                                                     |
-| `LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS`   | 2.0                                                                   | Cross-replica pattern refresh bound.                                                                 |
+| Setting                                           | Default                                                              | Effect                                                                                                                                                    |
+| ------------------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_CONFLICT_THRESHOLD`                         | 0.85                                                                 | Fallback conflict cosine; 1.0 disables flagging.                                                                                                          |
+| `LOOM_DUPLICATE_THRESHOLD`                        | 0.97                                                                 | Fallback duplicate cosine.                                                                                                                                |
+| `LOOM_ADAPTIVE_THRESHOLDS`                        | true                                                                 | Calibrate both thresholds from the live embedder.                                                                                                         |
+| `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED`           | true unless the LLM or resolver model's provider is `fake` or `none` | The background conflict resolver; an explicit value wins. Without its model's key it does not run, writes wait owed, and health and the dashboard say so. |
+| `LOOM_CONFLICT_RESOLVER_MODEL`                    | gpt-6.1-sol                                                          | The resolver's judge.                                                                                                                                     |
+| `LOOM_MEMORY_CONFLICT_RESOLVER_MIN_SIMILARITY`    | 0.60                                                                 | Lowest cosine that marks a write and joins its cluster.                                                                                                   |
+| `LOOM_MEMORY_CONFLICT_RESOLVER_RETIRE_CONFIDENCE` | 0.98                                                                 | An update retires its predecessor (`auto_reinforce`, `newest_wins`) at this confidence.                                                                   |
+| `LOOM_MEMORY_CONFLICT_RESOLVER_FLAG_CONFIDENCE`   | 0.95                                                                 | An update or a contradiction flags the pair (or retires, as above) only at this confidence.                                                               |
+| `LOOM_MEMORY_CONFLICT_RESOLVER_CLEAR_CONFIDENCE`  | 0.90                                                                 | Below it nothing changes; at it a compatible pair clears.                                                                                                 |
+| `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES`            | 200                                                                  | Entries per `memory.bulk_set` checked; 0 = none.                                                                                                          |
+| `LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS`   | 2.0                                                                  | Cross-replica pattern refresh bound.                                                                                                                      |
 
 See the [configuration reference](../../reference/configuration.md#conflict-detection).
 
@@ -974,7 +1470,7 @@ See the [configuration reference](../../reference/configuration.md#conflict-dete
   the same words with two short values, it answers from the later-written row whatever
   their sources. A row the read did not serve takes no part, and a flagged pair is left
   as it is.
-- **Fake embedders give string-similarity verdicts.** A checkout's fake embedder does not
+- **Fake embedders give string-similarity verdicts.** A `fake-ngram-*` embedder does not
   model meaning. With adaptivity off, re-bench the fallback thresholds after changing
   the embedder.
 - **`conflicts.resolve` is admin**, but for a workload trust's agent on its own
@@ -985,3 +1481,19 @@ See the [configuration reference](../../reference/configuration.md#conflict-dete
   value's stored JSON text, so a non-ASCII character, a quote or a line break in the value
   is matched by its escape there. An observation's string tool fields and a decision's
   fields are matched as plain text ([the blacklist](#refusal-the-blacklist)).
+
+## Where to use it
+
+- `content.screen_terms.set`
+  ([reference](../../reference/operations/content.md#contentscreen_termsset)): in the
+  dashboard, Guardrails → Outbound screen terms; `loom guardrails screen-terms set --file`
+  makes the list equal a reviewed file, and `loom guardrails screen-terms add`,
+  `loom guardrails screen-terms remove` and `loom guardrails screen-terms detectors`
+  change one term or a detector's action. An org admin's; not served over MCP.
+- `content.screen_terms.list`
+  ([reference](../../reference/operations/content.md#contentscreen_termslist)): in the
+  dashboard, Guardrails → Outbound screen terms; `loom guardrails screen-terms list`. An
+  org admin's; not served over MCP.
+- `content.screen` ([reference](../../reference/operations/content.md#contentscreen)): a
+  host's check of its text before it posts it where more people read it;
+  `loom call content.screen`, the SDKs, or the `loom_op` MCP tool.

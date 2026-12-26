@@ -7,11 +7,17 @@
 // reads the repositories again.
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { type CodeRepoSetAudienceResult, type CodeRepoSummary, setCodeRepoAudienceGrants } from "../api";
+import {
+  type CodeRepoSetAudienceResult,
+  type CodeRepoSummary,
+  listCollections,
+  setCodeRepoAudienceGrants,
+} from "../api";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
+import { invalidateShared } from "../lib/sharedReads";
 import { PUBLIC_TYPED } from "../lib/publicGrantWords";
-import { PUBLIC_REPO_REASON } from "../lib/role";
+import { PUBLIC_REPO_REASON } from "../lib/publicGrantGate";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import { ROLE_NAMESPACE, renderAsRoles, roleState, type TestRole } from "../test/renderAsRoles";
@@ -31,6 +37,7 @@ import {
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   setCodeRepoAudienceGrants: vi.fn(),
+  listCollections: vi.fn(),
 }));
 vi.mock("../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../components/Toast")>()),
@@ -363,6 +370,31 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
     },
   );
 
+  it("names each place whose rows stay withheld from readers outside the org, by its title", async () => {
+    signIn("org_admin_maintainer");
+    invalidateShared();
+    vi.mocked(listCollections).mockResolvedValue({
+      collections: [{ namespace: "col-team", parent: "", personal: false, role: "viewer", title: "Team notes" }],
+      next_cursor: null,
+    } as never);
+    const withheld = [{ namespace: "col-team", rows: 4, counted: true, by_rule: { everyone: 4 } }];
+    set.mockResolvedValueOnce(
+      answer({
+        audience_grants: ["group:eng"],
+        audience_preview: { ...COUNTS, preview_sha256: "a".repeat(64), withheld, withheld_truncated: true },
+      }),
+    );
+    render(view({ audience_grants: ["group:eng"] })());
+    await userEvent.click(publicButton());
+    const step = await screen.findByRole("region", { name: "Make this readable outside the org?" });
+    expect(
+      within(step).getByText(
+        "About 4 rows in Team notes stay withheld from readers outside the org: 4 written from places shared with everyone in the org.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(step).getByText("More places hold such rows than shown.")).toBeInTheDocument();
+  });
+
   it("keeps the confirm open with the changed line, and its dry run previews the list stored now", async () => {
     signIn("org_admin");
     const user = userEvent.setup();
@@ -478,6 +510,42 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Access changed since the dry run. Run it again.");
     expect(set).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole("region", { name: "Make this readable outside the org?" })).toBeNull();
+    expect(reread).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the step and asks once when the list moves under both dry runs after preview_changed", async () => {
+    signIn("org_admin");
+    const user = userEvent.setup();
+    set
+      .mockResolvedValueOnce(answer({ audience_preview: { ...COUNTS, preview_sha256: "b".repeat(64) } }))
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 409,
+          code: "PRECONDITION_FAILED",
+          message: "the repository's access changed since the dry run",
+          detail: { reason: "preview_changed" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        answer({ audience_grants: ["group:a"], audience_preview: { ...COUNTS, preview_sha256: "x" } }),
+      )
+      .mockResolvedValueOnce(
+        answer({ audience_grants: ["group:b"], audience_preview: { ...COUNTS, preview_sha256: "y" } }),
+      );
+    render(view({ audience_grants: [] })());
+    await user.click(publicButton());
+    const step = await screen.findByRole("region", { name: "Make this readable outside the org?" });
+    await user.click(within(step).getByRole("button", { name: "Confirm" }));
+    await user.click(await within(step).findByRole("button", { name: "Dry run" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Make this readable outside the org?" })).toBeNull(),
+    );
+    expect(screen.getAllByText("Access changed since the dry run. Run it again.")).toHaveLength(1);
+    expect(screen.getByRole("alert")).toHaveTextContent("Access changed since the dry run. Run it again.");
+    expect(set).toHaveBeenCalledTimes(4);
+    expect(screen.getByText("group:b")).toBeInTheDocument();
+    expect(reread).toHaveBeenCalledTimes(2);
+    expect(publicButton()).toBeEnabled();
   });
 
   it("words the applied counts by number", () => {

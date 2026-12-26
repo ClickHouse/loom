@@ -18,6 +18,8 @@ import re
 from collections.abc import Collection, Mapping
 from pathlib import Path
 
+from server.core.governance_fields import TABLE_KEYS
+
 ROOT = Path(__file__).resolve().parents[2]
 
 # (file under ROOT, function): a statement at module level under the name it is assigned to.
@@ -47,6 +49,18 @@ _MIRRORS = frozenset({"loom.code_repos", "loom.namespaces"})
 # Each ClickHouse client insert whose table is not named where it is written: the tables
 # it may write (none a census lists, when empty), and why.
 UNRESOLVED: dict[Site, tuple[frozenset[str], str]] = {
+    ("server/cli/deployment_move.py", "_release_source"): (
+        frozenset({"loom.deployment_moves"}),
+        "a move's record in the database of the deployment it releases",
+    ),
+    ("server/cli/deployment_move.py", "_write_move"): (
+        frozenset({"loom.deployment_moves"}),
+        "a move's record in the source's or the target's database",
+    ),
+    ("server/cli/instance_absorb.py", "_record_move"): (
+        frozenset({"loom.deployment_moves"}),
+        "an absorb's record in the source's or the target's database",
+    ),
     ("server/cli/instance_import.py", "_carry"): (
         frozenset(
             {
@@ -57,6 +71,10 @@ UNRESOLVED: dict[Site, tuple[frozenset[str], str]] = {
             }
         ),
         "an imported namespace's types, policies, guide revisions and identity decisions",
+    ),
+    ("server/cli/move_ch.py", "_record"): (
+        frozenset({"loom.move_partitions"}),
+        "a copied partition's record in the database a move keeps its records in",
     ),
     ("server/cli/secrets.py", "_reseal_clickhouse"): (
         _SECRETS,
@@ -74,6 +92,10 @@ UNRESOLVED: dict[Site, tuple[frozenset[str], str]] = {
         frozenset(),
         "the temporary table a fenced insert stages its rows in",
     ),
+    ("server/core/governance_replay.py", "write"): (
+        frozenset(TABLE_KEYS),
+        "a reconcile's planned version rows of a journalled table",
+    ),
     ("server/core/pg_mirrors.py", "_send"): (
         _MIRRORS,
         "a Postgres mirror's rows: the code repositories and the namespace registry",
@@ -82,6 +104,10 @@ UNRESOLVED: dict[Site, tuple[frozenset[str], str]] = {
         _MIRRORS,
         "the twin a mirror's rebuild fills and exchanges for its table",
     ),
+    ("server/core/sealed_keys.py", "insert"): (
+        frozenset({"loom.entity_hash_key", "loom.knowledge_hold_key"}),
+        "a sealed key's one row, in the key's own table",
+    ),
     ("server/identity/app/policy_witness.py", "_write"): (
         frozenset({"loom.agent_events", "loom.memory_exposures"}),
         "a history policy's event and exposure rows",
@@ -89,6 +115,10 @@ UNRESOLVED: dict[Site, tuple[frozenset[str], str]] = {
     ("server/insights/store/usage.py", "write"): (
         frozenset({"loom.usage_meter"}),
         "usage meter rows",
+    ),
+    ("server/insights/store/audit_markers.py", "write_expired"): (
+        frozenset({"loom.audit_removal_markers"}),
+        "the audit chain's expiry markers",
     ),
     ("server/knowledge/store/document_marks.py", "insert"): (
         frozenset({"loom.document_marks", "loom.document_open_marks", "loom.document_mark_events"}),
@@ -130,6 +160,10 @@ UNRESOLVED: dict[Site, tuple[frozenset[str], str]] = {
     ("server/memory/store/read_receipts.py", "insert"): (
         frozenset({"loom.read_receipts", "loom.read_receipts_private"}),
         "a read batch's receipts",
+    ),
+    ("server/memory/store/read_receipts.py", "insert_committed"): (
+        frozenset({"loom.read_receipts", "loom.read_receipts_private"}),
+        "a read's receipts, written before its reply",
     ),
     ("server/observability/otel_exporters.py", "export"): (
         frozenset(),

@@ -117,7 +117,7 @@ async def handle_grants_share_agent(input: GrantsShareAgentInput) -> GrantsShare
                     f"{input.namespace} holds a document source assigned to its agent; "
                     "remove the source before sharing the namespace"
                 )
-            granted_at, _ = await store_grant(
+            granted = await store_grant(
                 GrantsCreateInput(
                     org=input.org, namespace=input.namespace, subject=subject, role=input.role
                 ),
@@ -132,7 +132,7 @@ async def handle_grants_share_agent(input: GrantsShareAgentInput) -> GrantsShare
             requested_role=input.role,
         ) from None
     return GrantsShareAgentOutput(
-        namespace=input.namespace, subject=subject, role=input.role, granted_at=granted_at
+        namespace=input.namespace, subject=subject, role=input.role, granted_at=granted.at
     )
 
 

@@ -18,14 +18,16 @@ import shutil
 import sys
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, Literal
 
-from server.core import pg
+from server.core import pg, secrets_at_rest
 from server.core.ch_errors import error_code
 from server.core.provider_keys import saved_key_presence
 from server.core.vectors import code_tables
 
 if TYPE_CHECKING:
+    from server.embedding.embedder import SavedEmbedder
     from server.observability.egress import EgressRefusal
 
 Severity = Literal["info", "warn", "error"]
@@ -54,6 +56,33 @@ class Problem:
 
 
 @dataclass(frozen=True)
+class CanaryHealth:
+    """The security canary's newest round as this process last read it
+    (`server.insights.app.security_canary.refresh`), at `checked_at`."""
+
+    # On, and the org not another cell's: where another cell holds security_canary_org,
+    # this one reads the canary as off, since that cell runs and reports its rounds.
+    enabled: bool
+    interval_s: int
+    checked_at: datetime
+    # Enabled with security_canary_org empty: no round runs, nothing is read.
+    org_unset: bool = False
+    round_id: str = ""
+    # When the newest round ended; None when none ended within the reads' window.
+    finished_at: datetime | None = None
+    # The newest round's checks that failed, and those that did not run with why.
+    failed: tuple[str, ...] = ()
+    not_run: tuple[tuple[str, str], ...] = ()
+    # When the newest round whose every check passed started; None when none did.
+    last_pass_at: datetime | None = None
+    # '' or why the last read failed (the round above is the one read before it).
+    error: str = ""
+    # '' or why no server takes security_canary_org's work, with no other cell holding it
+    # (the org is suspended, deleted or on no cell): no round runs anywhere.
+    refused: str = ""
+
+
+@dataclass(frozen=True)
 class HealthState:
     """Runtime signals the health handler already has in hand. Every field
     defaults to "unknown" so `loom doctor` (pre-boot, settings only) and the
@@ -76,7 +105,8 @@ class HealthState:
     # booted without a label.
     instance_label: str | None = None
     # How this process differs from the deployment's published configuration
-    # (`deployment_config.drift()`); None = not a server process.
+    # (`deployment_config.drift()`): the embedding endpoint's values only in a platform
+    # admin's `/v1/health`; None = not a server process.
     config_drift: tuple[str, ...] | None = None
     # OTel metrics tables without the `mapValues(Attributes)`
     # skip index the erasure leg needs; `None` = not probed (doctor shell,
@@ -90,6 +120,12 @@ class HealthState:
     revocation_age_s: float | None = None
     # `server.auth.keyring.status()`; None = not a server process.
     keyring: Mapping[str, Any] | None = None
+    # The sealing root's state in this process (`secrets_at_rest.sealing_state()`): `ready`,
+    # `unavailable` (the key manager has not unwrapped it) or `none`; None = not read.
+    sealing_state: str | None = None
+    # Why this process refuses its sealing configuration (`sealing.configuration_refusal()`),
+    # a root the key manager unwrapped after the startup gate passed included; '' = none.
+    sealing_refusal: str = ""
     # Whether repository jobs run inside the sandbox (code/app/index/sandbox.py):
     # None = not probed yet in this process.
     repo_sandbox: bool | None = None
@@ -110,12 +146,23 @@ class HealthState:
     analysis_error: str = ""
     # The finding's own fix, when it has one.
     analysis_fix: str = ""
+    # How insights.query's document sets reach a statement: `external`, `parameter`,
+    # `none` (the analyst user reads neither), or '' before a probe answered.
+    analysis_doc_set_form: str = ""
     # Native assistant configuration readiness; None when disabled.
     assistant_ok: bool | None = None
     assistant_error: str = ""
+    # Why the online answer judge grades nothing while its sample rate is above 0
+    # (`answer_judge.readiness()`): '' when it is ready or off.
+    answer_judge_unready: str = ""
     # Why this process found the SQL surface admitting no row under the Postgres authority
     # (`sql_surface_pg.closed()`): '' when it reads Postgres, None when not looked at.
     sql_surface_closed: str | None = None
+    # Whether the `sql_surface_unprovisioned` message carries that reason, which can name
+    # the Postgres host, database and role, a ClickHouse replica's host and the host
+    # LOOM_CH_ANALYST_HOST names: a platform admin's `/v1/health` alone. Anyone else reads
+    # that the views admit no row.
+    sql_surface_cause_shown: bool = False
     # Whether a sign-in lately found loom.oauth_signin_state at its key limit; under the
     # Postgres authority, whether a device start was refused at its bound.
     oauth_signin_state_full: bool = False
@@ -128,8 +175,10 @@ class HealthState:
     # Cut-off carried writes held past their release or uncountable
     # (`rmt_carry.pinned_overdue()`): None = not a server process.
     carry_pinned: tuple[Mapping[str, Any], ...] | None = None
-    # Why the dashboard's stored model configuration is not applied
-    # (`provider_runtime.refused_configuration()`); '' when it is, or not a server.
+    # Why the dashboard's stored model configuration is not applied: a server's
+    # (`provider_runtime.refused_configuration()`, naming the host it found off the gateway
+    # only in a platform admin's `/v1/health`), or `loom doctor`'s own gateway check of the
+    # saved configuration (`provider_runtime.gateway_refusal`); '' otherwise.
     refused_configuration: str = ""
     # The code-index tiers failing past the warn threshold, one row per entry and
     # tier (`server.code.app.index.tier_health.problem_rows`): org, namespace, tier,
@@ -152,6 +201,9 @@ class HealthState:
     # here, or linking is off.
     memory_links_behind: int | None = None
     document_anchors_behind: int | None = None
+    # Repositories whose operator entry differs from their stored audience grants at the
+    # same configuration generation (`audience_config.drift`). None = not read here.
+    code_audience_drift: int | None = None
     # `<setting> (<formats>)` of each extractor route that takes a checked format and does
     # not detect hidden text (`extractors.hidden_text_missing`). None = not read here.
     extractor_hidden_text_missing: tuple[str, ...] | None = None
@@ -162,9 +214,12 @@ class HealthState:
     # Whether the `out_of_date_checks_*` problems name the repositories and forge hosts and
     # give the operator's own fix (`loom doctor`), or carry counts only (`/v1/health`).
     out_of_date_names: bool = False
-    # Rows of this process's fail-open audit writes that raised, by event type
+    # Audit rows this process could not write, by event type
     # (`audit.stats()["by_event_type"]`); None = not a server process.
     audit_dropped: Mapping[str, int] | None = None
+    # Trace roots this process exported in the last hour that no entry point or registered
+    # origin opened (`roots.orphan_roots_last_hour()`); None = no trace census here.
+    trace_orphans: int | None = None
     # Each model endpoint host this process called over plain HTTP or with no key in the
     # last hour, with the worse of the two: `plain_http` or `keyless`
     # (`endpoint_posture.observed()`). Empty before boot.
@@ -176,15 +231,52 @@ class HealthState:
     # The last hour's calls to hosts the outbound host allowlist does not list, from every
     # replica (`server.observability.egress.refusals_for_health`); () = none, or not read.
     egress_refusals: tuple[EgressRefusal, ...] = ()
-    # Whether the `egress_refused` message names the hosts and components: `hosts` for a
-    # platform admin's `/v1/health` and the doctor, `none` for anyone else.
+    # Whether the `egress_refused` message names the hosts and components, and the
+    # `egress_mode_ignored` one the rule: `hosts` for a platform admin's `/v1/health` and
+    # the doctor, `none` for anyone else.
     egress_names: Literal["none", "hosts"] = "none"
     # outbound_hosts_mode is enforce while a live process runs a release without the
-    # outbound host check (`server.observability.egress.egress_state`).
+    # outbound host check or, with outbound_hosts_implicit false, one that still lists the
+    # endpoint settings' hosts (`server.observability.egress.egress_state`).
     egress_pending: bool = False
+    # Why the stored outbound_hosts_mode override is not in force in this process
+    # (`settings_overrides.ignored`); None = it is in force, or none is stored.
+    egress_mode_ignored: str | None = None
+    # The security canary's newest round (`CanaryHealth`); None = not read here.
+    security_canary: CanaryHealth | None = None
+    # Why this process's outbound screen last could not run, within the last 15 minutes
+    # (`server.knowledge.app.outbound_screen.recent_unavailable`); '' = it could.
+    outbound_screen_unavailable: str = ""
+    # Whether the security canary's problems are listed: a platform admin's `/v1/health`.
+    # `/v1/health` answers anonymous callers, and that a refusal does not hold, or that the
+    # canary does not run, tells an attacker when to try, so anyone else reads none of them.
+    canary_shown: bool = False
     env: Mapping[str, str] = field(default_factory=lambda: os.environ)
     # Saved keys take precedence over the environment, including explicit empty keys.
     saved_keys: Mapping[str, bool] = field(default_factory=saved_key_presence)
+    # Whether the model settings and keys graded here are the ones the deployment serves. A
+    # server process grades what it loaded: True, None while the committed configuration is
+    # held sealed, or False once that configuration opens under no root
+    # (`provider_runtime.configuration_served`). The doctor grades the environment's: True
+    # when no configuration saved in Settings → Models & keys is active, and when one is but
+    # the gateway check refuses it (`refused_configuration`), as a server then keeps the
+    # environment's; False when one is active and the doctor opened it and the gateway check
+    # accepts it, or when the doctor cannot open it; None when it could not read which.
+    models_served: bool | None = True
+    # Where `models_served` is None, why the doctor could not read which configuration
+    # serves (`doctor._read_failure`, or what is not set), or why a server does not know it.
+    models_unread: str = ""
+    # The embedder of the configuration saved in Settings → Models & keys that serves: in
+    # a server, the one it applied (`embedder.applied_saved_embedder`); in the
+    # doctor, where one serves (`models_served` False), as it read it from the envelope.
+    # None where the environment's settings serve, and where no root the doctor holds
+    # opens the envelope.
+    saved_embedder: SavedEmbedder | None = None
+    # Why a server refuses to start on a search rerank default, read from the values the
+    # process started with (`settings_overrides.as_started`), as the boot reads them
+    # before any runtime override applies. The doctor passes it; a server that answers
+    # `/v1/health` started, so it has none.
+    rerank_refusal_at_boot: str = ""
 
 
 def _keyless() -> bool:
@@ -208,63 +300,225 @@ def _llm_key_env(provider: str) -> str | None:
     return KEY_ENV_BY_PROVIDER.get(provider)
 
 
-def _key_env_for_health_name(name: str) -> str | None:
+def _key_env_for_health_name(name: str, state: HealthState) -> str | None:
     """The key behind a provider_health entry (`<provider>:<kind>`, e.g.
-    openai:embeddings, anthropic:messages); None for a name no key backs."""
+    openai:embeddings, anthropic:messages); None for a name no key backs. A provider that
+    embeds without a key (`OPTIONAL_KEY_ENVS`) is backed by its key only where one is set,
+    saved or in the environment."""
+    from server.embedding.embedder import OPTIONAL_KEY_ENVS
+
     provider = name.split(":", 1)[0]
-    return _llm_key_env(provider) or next(iter(_embedder_key_envs(provider)), None)
+    if found := _llm_key_env(provider) or next(iter(_embedder_key_envs(provider)), None):
+        return found
+    optional = OPTIONAL_KEY_ENVS.get(provider, ())
+    if state.saved_keys.get(provider, any(state.env.get(k) for k in optional)):
+        return next(iter(optional), None)
+    return None
 
 
-def _embedder_provider(model: str) -> str:
+def _embedder_provider(settings: Any) -> str:
+    """The provider of the graded `settings`' embedder, from their own
+    `embedding_provider`, which may not be this process's."""
     from server.embedding.embedder import provider_for
 
     try:
-        return provider_for(model)
+        return provider_for(str(settings.embedding_model), str(settings.embedding_provider))
     except ValueError:
         return "unknown"
 
 
 def _fake_severity(settings: Any) -> Severity:
-    """A configured fake is a `warn` so the stock dev stack stays `status: ok`;
-    `LOOM_REQUIRE_REAL_PROVIDERS=true` (production) makes it an `error`."""
+    """A configured fake, or an LLM that falls back to one, is a `warn` so the stock dev
+    stack stays `status: ok`; `LOOM_REQUIRE_REAL_PROVIDERS=true` (production) makes it an
+    `error`."""
     return "error" if bool(settings.require_real_providers) else "warn"
+
+
+def _why_boot_may_start(state: HealthState) -> str:
+    """'' where a process on the graded embedder refuses to start, so its problem is an
+    error, whatever LOOM_REQUIRE_REAL_PROVIDERS says: the graded settings are the ones the
+    deployment serves, and no embedder stands in. Otherwise why the problem is a warn: a
+    saved configuration serves instead, or may (`_saved_serves`); or the gateway check
+    refuses the saved configuration, so model work is held (`model_configuration_refused`,
+    an error), the process starts without the check, and the replacement saved may serve
+    another embedder."""
+    if state.refused_configuration:
+        return (
+            "the configuration saved in Settings → Models & keys is not applied "
+            "(model_configuration_refused)"
+        )
+    return _saved_serves(state)
+
+
+def _saved_serves(state: HealthState) -> str:
+    """'' where the graded settings are the ones served (`models_served` True). Otherwise why a
+    configuration saved in Settings → Models & keys replaces them: it serves (False), naming
+    its embedder where the doctor opened it, and the roots tried where no root opens it, in
+    the doctor or in a server that holds it; or it may (None), as the doctor grades the
+    environment's settings and the server boots on the saved ones, or as a server holds the
+    committed one sealed under a root it does not hold
+    (`provider_runtime.sealed_configuration_unread`). Whether the saved embedder embeds is
+    graded on its own line (`_saved_embedder_problem`)."""
+    if state.models_served is False:
+        if state.saved_embedder is None:
+            from server.core.secrets_at_rest import root_names
+
+            return (
+                "the configuration saved in Settings → Models & keys serves instead, which "
+                f"does not open with {root_names()}, so whether its embedder embeds is not "
+                "checked"
+            )
+        return (
+            "the configuration saved in Settings → Models & keys serves "
+            f"{state.saved_embedder.model} instead"
+        )
+    if state.models_served is None:
+        why = f" ({state.models_unread})" if state.models_unread else ""
+        return (
+            "whether a configuration saved in Settings → Models & keys serves instead "
+            f"could not be read{why}"
+        )
+    return ""
+
+
+def _embedder_key_missing(model: str, keys: tuple[str, ...], state: HealthState) -> Problem:
+    """Graded by `_why_boot_may_start`."""
+    from server.embedding.embedder import missing_key_fix, missing_key_reason
+
+    needs = missing_key_reason(model, keys)
+    saved = _why_boot_may_start(state)
+    if not saved:
+        return Problem(
+            "embedder_key_missing",
+            "error",
+            f"{needs}, which is not set: a server or workers process refuses to start, and "
+            "a running one embeds nothing.",
+            missing_key_fix(keys),
+        )
+    return Problem(
+        "embedder_key_missing",
+        "warn",
+        f"{needs}, which the environment does not set, and {saved}. Without a saved "
+        "configuration a server or workers process refuses to start, and a reset to the "
+        "environment's settings is refused.",
+        f"Set {keys[0]} in the environment of every server and workers process, or choose "
+        "an embedder that needs no key (LOOM_EMBEDDING_MODEL=local).",
+    )
+
+
+def _local_embedder_extra_missing(model: str, state: HealthState) -> Problem:
+    """The boot refuses the local embedder without its package as it refuses a missing
+    key (`embedder.served_refusal`), so it is graded the same (`_why_boot_may_start`), with the
+    fix the refusal prints. Except where a search rerank default runs on the same package:
+    the server refuses that before it reads any saved configuration or applies a runtime
+    override (`boot.require_local_rerank_package`), so it stays an error."""
+    from server.embedding.embedder import LOCAL_EXTRA_FIX, local_extra_missing_reason
+
+    lacks = local_extra_missing_reason(model)
+    if not (saved := _why_boot_may_start(state)):
+        return Problem(
+            "local_embedder_extra_missing",
+            "error",
+            f"{lacks}: a server or workers process refuses to start, and a running one "
+            "embeds nothing.",
+            LOCAL_EXTRA_FIX,
+        )
+    if rerank := state.rerank_refusal_at_boot:
+        return Problem(
+            "local_embedder_extra_missing",
+            "error",
+            f"{lacks}, and {saved}, but a server still refuses to start on its search "
+            f"rerank default ({rerank}).",
+            f"{LOCAL_EXTRA_FIX} Without the package, the search rerank default must name "
+            "another reranker as well.",
+        )
+    return Problem(
+        "local_embedder_extra_missing",
+        "warn",
+        f"{lacks}, and {saved}. A server or workers process still refuses to start without "
+        "a saved configuration, or with one that serves a local model too, and a reset to "
+        "the environment's settings is refused.",
+        LOCAL_EXTRA_FIX,
+    )
+
+
+def _fake_embedder(model: str, settings: Any, state: HealthState) -> Problem:
+    """Graded by `_saved_serves`, as a missing key is: where a saved configuration serves
+    instead, or may, the fake serves only without it or after a reset to the environment's
+    settings, so the problem is a warn that says so, whatever LOOM_REQUIRE_REAL_PROVIDERS
+    says. A refused saved configuration does not change it, as no boot refuses the fake."""
+    from server.embedding.embedder import FAKE_EMBEDDER_FIX
+
+    stub = f"The embedder is the fake n-gram stub (LOOM_EMBEDDING_MODEL={model})"
+    overlap = "search ranks by character overlap, not meaning"
+    if not (saved := _saved_serves(state)):
+        return Problem(
+            "fake_embedder", _fake_severity(settings), f"{stub}: {overlap}.", FAKE_EMBEDDER_FIX
+        )
+    keep = (
+        "Set the embedding settings in the environment of every server and workers "
+        "process (LOOM_EMBEDDING_MODEL, LOOM_EMBEDDING_DIM and the model's key) to those "
+        "the saved configuration serves, so a reset to the environment's settings keeps "
+        "its vectors."
+    )
+    # Unread, the fake may be what serves: the fix covers both.
+    fix = keep if state.models_served is False else f"{keep} If none is saved: {FAKE_EMBEDDER_FIX}"
+    return Problem(
+        "fake_embedder",
+        "warn",
+        f"{stub}, and {saved}. Without a saved configuration, or after a reset to the "
+        f"environment's settings, {overlap}.",
+        fix,
+    )
+
+
+def _saved_embedder_problem(state: HealthState) -> Problem | None:
+    """The problem for the embedder of the saved configuration that serves
+    (`HealthState.saved_embedder`), where it cannot embed: a process loads that
+    configuration and then refuses to start (`boot.require_embedder`), so it is an error
+    whatever the environment's embedder is."""
+    from server.embedding.embedder import saved_embedder_gap
+
+    if state.saved_embedder is None or not (gap := saved_embedder_gap(state.saved_embedder)):
+        return None
+    code, cause, fix = gap
+    return Problem(
+        code,
+        "error",
+        f"{cause[:1].upper()}{cause[1:]}: a server or workers process refuses to start once "
+        "it loads that configuration, and a running one embeds nothing.",
+        fix,
+    )
 
 
 def _embedder_problems(settings: Any, state: HealthState) -> list[Problem]:
     out: list[Problem] = []
     model = str(settings.embedding_model)
-    provider = _embedder_provider(model)
-    fix_real = (
-        "Choose an embedding model in Settings → Models & keys, which re-embeds what is "
-        "stored at the model's width. Or set LOOM_EMBEDDING_MODEL=<a model of the width "
-        "the vector tables store> with its key and run `loom reembed`, which keeps that "
-        "width."
-    )
+    provider = _embedder_provider(settings)
+    saved = _saved_embedder_problem(state)
+    if saved is not None:
+        out.append(saved)
     if provider == "fake":
-        out.append(
-            Problem(
-                "fake_embedder",
-                _fake_severity(settings),
-                f"The embedder is the fake n-gram stub (LOOM_EMBEDDING_MODEL={model}): "
-                "search ranks by character overlap, not meaning.",
-                fix_real,
-            )
-        )
+        out.append(_fake_embedder(model, settings, state))
     else:
-        keys = _embedder_key_envs(provider)
-        missing = keys and not state.saved_keys.get(provider, any(state.env.get(k) for k in keys))
-        missing = missing and not (provider in ("openai", "compatible") and _keyless())
-        if missing:
-            out.append(
-                Problem(
-                    "embedder_key_missing",
-                    _fake_severity(settings),
-                    f"LOOM_EMBEDDING_MODEL={model} needs {' or '.join(keys)}, which is not "
-                    "set — the process falls back to the fake n-gram embedder.",
-                    f"Add the key in Settings → Models & keys, or set {keys[0]}, or "
-                    "LOOM_EMBEDDING_MODEL=fake-ngram-3072 to make the fake explicit.",
-                )
-            )
+        from server.embedding.embedder import KeysMissing, LocalExtraMissing, cannot_embed
+
+        # The embedder's own rule, over this state's saved keys and environment.
+        def key(name: str) -> bool:
+            env = any(state.env.get(k) for k in _embedder_key_envs(name))
+            return state.saved_keys.get(name, env)
+
+        reason = cannot_embed(provider, key)
+        own = None
+        if isinstance(reason, KeysMissing):
+            own = _embedder_key_missing(model, reason.keys, state)
+        if isinstance(reason, LocalExtraMissing):
+            own = _local_embedder_extra_missing(model, state)
+        # Beside the saved embedder's error of the same code, which decides the boot, the
+        # graded settings' own entry (the environment's warn in the doctor, the served
+        # settings' error in a server) would be a second line under that code.
+        if own is not None and (saved is None or own.code != saved.code):
+            out.append(own)
     if state.probed_dim is not None and state.probed_dim != int(settings.embedding_dim):
         out.append(
             Problem(
@@ -303,8 +557,17 @@ def _embedder_problems(settings: Any, state: HealthState) -> list[Problem]:
     return out
 
 
+def _has_llm_key(provider: str, state: HealthState) -> bool:
+    """Whether calls to `provider` can be made: it needs no key, one is saved or in the
+    environment, or a workload token stands in. A key saved empty is no key."""
+    env = _llm_key_env(provider)
+    return not env or state.saved_keys.get(provider, bool(state.env.get(env))) or _keyless()
+
+
 def _llm_problems(settings: Any, state: HealthState) -> list[Problem]:
     provider = str(settings.llm_provider)
+    if provider == "none":
+        return []  # the operator chose no server LLM: not a fake, and nothing is missing
     if provider == "fake":
         return [
             Problem(
@@ -316,8 +579,8 @@ def _llm_problems(settings: Any, state: HealthState) -> list[Problem]:
                 "with OPENAI_API_KEY (or anthropic with ANTHROPIC_API_KEY) and LOOM_LLM_MODEL.",
             )
         ]
-    key_env = _llm_key_env(provider)
-    if key_env and not (state.saved_keys.get(provider, bool(state.env.get(key_env))) or _keyless()):
+    if not _has_llm_key(provider, state):
+        key_env = _llm_key_env(provider)
         # Say how the provider was chosen — an inferred openai
         # with no key is the case worth naming.
         how = (
@@ -338,6 +601,36 @@ def _llm_problems(settings: Any, state: HealthState) -> list[Problem]:
     return []
 
 
+def _job_problems(settings: Any, state: HealthState) -> list[Problem]:
+    """The jobs that do not run for want of a model key, and a conflict resolver left off.
+    None while the graded settings may not be the ones served: a saved configuration sets
+    some of these models itself."""
+    if state.models_served is not True:
+        return []
+    from server.llm.job_models import job_problems
+
+    found = job_problems(settings, lambda provider: _has_llm_key(provider, state))
+    return [Problem(j.code, j.severity, j.message, j.fix) for j in found]
+
+
+# The `sealing_root` problem's fixes, while the key manager has not unwrapped the root and
+# where the sealing configuration is refused; `ops.health`'s session line gives the one that
+# applies for a configuration held sealed too (`ops.sealed_hold_gap`).
+SEALING_ROOT_UNWRAP_FIX = (
+    "Check LOOM_SEALING_KMS_COMMAND and the key manager; stored credentials do not open "
+    "until it answers."
+)
+SEALING_REFUSAL_FIX = "Correct the sealing settings it names, then restart the replicas."
+
+# How to end the hold of a saved configuration the gateway check refuses: the
+# `model_configuration_refused` problem and the session-search gap it leaves
+# (`ops.session_search_checks`) both print it.
+MODEL_CONFIGURATION_REFUSED_FIX = (
+    "Save one whose endpoints are in LOOM_INFERENCE_GATEWAY_HOSTS (Settings, "
+    "Models & keys), or reset it to the environment's."
+)
+
+
 def _runtime_problems(state: HealthState) -> list[Problem]:
     out: list[Problem] = []
     if state.refused_configuration:
@@ -346,13 +639,12 @@ def _runtime_problems(state: HealthState) -> list[Problem]:
                 "model_configuration_refused",
                 "error",
                 "The model configuration saved in the dashboard is not applied: "
-                f"{state.refused_configuration}. Every data-plane request on this server "
-                "is refused (503 GATEWAY_REQUIRED) and it is not ready until a "
+                f"{state.refused_configuration}. A server that reads it refuses every "
+                "data-plane request (503 GATEWAY_REQUIRED) and is not ready until a "
                 "replacement is saved or the configuration is reset; one that needs a "
                 "rebuild is then held as a model change (503 MODEL_CHANGE_IN_PROGRESS) "
                 "until it is applied.",
-                "Save one whose endpoints are in LOOM_INFERENCE_GATEWAY_HOSTS (Settings, "
-                "Models & keys), or reset it to the environment's.",
+                MODEL_CONFIGURATION_REFUSED_FIX,
                 source="runtime",
             )
         )
@@ -375,7 +667,7 @@ def _runtime_problems(state: HealthState) -> list[Problem]:
                 "model availability and project quota"
             )
         else:
-            key_env = _key_env_for_health_name(name)
+            key_env = _key_env_for_health_name(name, state)
             behind = f"{key_env}'s quota" if key_env else f"the key and quota behind {name}"
             fix = f"Check {behind} and the provider's status page"
         out.append(
@@ -484,15 +776,28 @@ def _keyring_problems(state: HealthState) -> list[Problem]:
                 source="runtime",
             )
         )
-    if k.get("unsealable"):
+    if k.get("unsealable") and state.sealing_state == "unavailable":
         out.append(
             Problem(
                 "signing_keys_unsealable",
                 "warn",
-                f"Signing key(s) {', '.join(k['unsealable'])} do not unseal with this "
-                "LOOM_JWT_SECRET: their tokens are refused here.",
-                "Run this process with the LOOM_JWT_SECRET the keys were sealed under, or "
-                "retire a key nothing signs with (`loom signing-key retire <kid>`).",
+                f"Signing key(s) {', '.join(k['unsealable'])} open here once the key manager "
+                "unwraps the sealing root: until then their HS256 tokens answer 503.",
+                "Fix the `sealing_root` problem; the keyring is read again once the key "
+                "manager answers.",
+                source="runtime",
+            )
+        )
+    elif k.get("unsealable"):
+        roots = secrets_at_rest.root_names()
+        out.append(
+            Problem(
+                "signing_keys_unsealable",
+                "warn",
+                f"Signing key(s) {', '.join(k['unsealable'])} do not unseal with {roots} "
+                "here: their tokens are refused, and none of them signs here.",
+                f"Run this process with the {roots} the keys were sealed under, or retire a "
+                "key nothing signs with (`loom signing-key retire <kid>`).",
                 source="runtime",
             )
         )
@@ -509,6 +814,32 @@ def _keyring_problems(state: HealthState) -> list[Problem]:
             )
         )
     return out
+
+
+def _sealing_problems(state: HealthState) -> list[Problem]:
+    """A sealing configuration this process refuses (with auth on, no sealing root among
+    them), and a sealing root the key manager has not unwrapped."""
+    if state.sealing_refusal:
+        return [
+            Problem(
+                "sealing_root",
+                "error",
+                f"The sealing configuration is refused: {state.sealing_refusal}.",
+                SEALING_REFUSAL_FIX,
+            )
+        ]
+    if state.sealing_state != "unavailable":
+        return []
+    return [
+        Problem(
+            "sealing_root",
+            "error",
+            "The key manager has not unwrapped LOOM_SEALING_KMS_KEY: every stored "
+            "credential answers 503 sealing_unavailable.",
+            SEALING_ROOT_UNWRAP_FIX,
+            source="runtime",
+        )
+    ]
 
 
 def _auth_problems(settings: Any) -> list[Problem]:
@@ -815,11 +1146,12 @@ def _otel_problems(settings: Any, state: HealthState) -> list[Problem]:
 
 
 # A run's record of the namespaces it read, on two ClickHouse replicas: its waited insert
-# needs both, so one replica down refuses the reads of every bot that can write.
+# needs both, so one replica down refuses the reads of every bot that can write, and every
+# run.begin whose run is recorded, a person's too, since its begin row is that insert.
 RUN_READS_TWO_REPLICAS: Final = (
-    "two ClickHouse replicas: while one is down, reads of bots that can write are refused "
-    "(run_label_unavailable). Configure the Postgres authority, or add a third replica in a "
-    "third zone."
+    "two ClickHouse replicas: while one is down, reads of bots that can write are refused, "
+    "and so is run.begin for persons and those bots (run_label_unavailable). Configure the "
+    "Postgres authority, or add a third replica in a third zone."
 )
 
 
@@ -844,7 +1176,7 @@ def _drift_problems(settings: Any, state: HealthState) -> list[Problem]:
     if not state.config_drift:
         return []
     # An embedding-only save also takes precedence over what the CLI publishes.
-    if state.refused_configuration or settings._dashboard_embedding:
+    if state.refused_configuration or settings.dashboard_embedding():
         single = (
             "On one server, restore the published environment and recreate the container. "
             "Change the saved model in Settings → Models & keys. If the gateway refused "
@@ -1082,11 +1414,13 @@ def _clickhouse_problems(state: HealthState) -> list[Problem]:
             "Check that ClickHouse at LOOM_CH_HOST and LOOM_CH_PORT is running and accepts "
             "LOOM_CH_USER. OVERLOADED or BACKEND_TIMEOUT usually means it is up and busy: "
             "every pooled connection of this process is taken (LOOM_CH_POOL_MAXSIZE), or "
-            "ClickHouse is slow or short of memory; a DatabaseError whose log line has "
-            "code 202 means ClickHouse is at one of its concurrent-query limits, and "
-            "ClickHouse's line names which ('Requests fail with BACKEND_TIMEOUT or "
-            "OVERLOADED' in docs/operations/troubleshooting.md). This server's log names "
-            "the error.",
+            "ClickHouse is slow or short of memory; BACKEND_TIMEOUT is also what a "
+            "ClickHouse that accepts no connection within LOOM_READINESS_CHECK_TIMEOUT_S "
+            "shows (a paused service, a network that drops packets); a DatabaseError whose "
+            "log line has code 202 means ClickHouse is at one of its concurrent-query "
+            "limits, and ClickHouse's line names which ('Requests fail with "
+            "BACKEND_TIMEOUT or OVERLOADED' in docs/operations/troubleshooting.md). This "
+            "server's log names the error.",
             source="runtime",
         )
     ]
@@ -1141,7 +1475,9 @@ def _assistant_problems(settings: Any, state: HealthState) -> list[Problem]:
             "LOOM_ASSISTANT_PRICE_MODEL for a route alias (model_price_unknown); a "
             "LOOM_ASSISTANT_ANSWER_CEILING_USD above zero (budget_required); the provider's "
             "credentials, and for Bedrock LOOM_BEDROCK_REGION and botocore "
-            "(provider_key_missing, bedrock_configuration_missing). Bedrock and Vertex are "
+            "(provider_key_missing, bedrock_configuration_missing); "
+            "LOOM_ASSISTANT_REASONING_EFFORT, which only the anthropic and openai providers "
+            "take: unset it for any other (effort_unsupported). Bedrock and Vertex are "
             "refused while LOOM_INFERENCE_GATEWAY_REQUIRED, LOOM_INFERENCE_TOKEN_URL or "
             "LOOM_INFERENCE_WORKLOAD_TOKEN_MODE=bearer routes model calls through the gateway "
             "(bedrock_requires_direct_route, vertex_requires_direct_route): to use Bedrock or "
@@ -1165,8 +1501,23 @@ def _analysis_problems(settings: Any, state: HealthState) -> list[Problem]:
     """insights.query runs as the analyst user. A finding (the user missing or
     wider than the allowlist) answers ANALYSIS_UNAVAILABLE; a probe that has had
     no answer from ClickHouse for a while answers OVERLOADED, and its fix is
-    ClickHouse's reachability and load, not access."""
+    ClickHouse's reachability and load, not access. A user that serves statements but
+    reads no document set is a warning of its own."""
     del settings
+    if state.analysis_ok is True and state.analysis_doc_set_form == "none":
+        # Statements without sets keep serving: a warning of its own, not a failing user.
+        return [
+            Problem(
+                "analysis_doc_sets_unavailable",
+                "warn",
+                "insights.query doc_sets are unavailable: the analyst user can read neither "
+                "an external table nor a parameter list",
+                "Let the ClickHouse that runs the analyst user's statements accept external "
+                "data or query parameters (docs/reference/sql-surface.md#document-sets); the "
+                "next probe clears this.",
+                source="runtime",
+            )
+        ]
     if state.analysis_ok is True or not state.analysis_error:
         return []
     if state.analysis_ok is None:
@@ -1379,6 +1730,27 @@ def _memory_link_problems(st: HealthState) -> list[Problem]:
     ]
 
 
+def _code_audience_problems(st: HealthState) -> list[Problem]:
+    """One `code_audience_config_unversioned` warning when an operator entry's audience
+    grants changed without a new configuration generation: only the narrowing applies.
+    A count, since `/v1/health` answers anyone."""
+    count = st.code_audience_drift
+    if not count:
+        return []
+    noun = "repository" if count == 1 else "repositories"
+    return [
+        Problem(
+            "code_audience_config_unversioned",
+            "warn",
+            f"configuration changed without a new generation: the audience grants of {count} "
+            f"{noun} differ from the stored ones at the same generation, and only what both "
+            "allow is served.",
+            "raise configGeneration (Helm) or LOOM_CONFIG_GENERATION, then roll out",
+            source="runtime",
+        )
+    ]
+
+
 def _document_anchor_problems(st: HealthState) -> list[Problem]:
     """One `document_anchors_behind` warning for the repositories whose document anchors
     trail their indexed head: a count, since `/v1/health` answers anyone."""
@@ -1421,6 +1793,27 @@ def _hidden_text_problems(st: HealthState) -> list[Problem]:
             "reference extractor does), then run `loom docs recheck-hidden --org <org> --apply` to "
             "check the documents it extracted.",
             source="settings",
+        )
+    ]
+
+
+def _rerank_problems(settings: Any) -> list[Problem]:
+    """A rerank token or options entry, or a rerank default, that names no endpoint of the
+    URL map in force, from the environment beside a map an override changed, each with its
+    effect. Names only, never a token or URL. Read from the fields, so any object holding
+    the settings' values is checked."""
+    from server.settings.catalog import rerank_unmatched
+
+    unmatched = rerank_unmatched(settings)
+    if not unmatched:
+        return []
+    return [
+        Problem(
+            "rerank_endpoint_unmatched",
+            "warn",
+            "; ".join(unmatched) + ".",
+            "Add the endpoint to LOOM_RERANK_ENDPOINTS_JSON (`loom settings set "
+            "rerank_endpoints_json`), or remove the entry.",
         )
     ]
 
@@ -1519,10 +1912,10 @@ def _out_of_date_problems(st: HealthState) -> list[Problem]:
 
 
 def _audit_problems(st: HealthState) -> list[Problem]:
-    """One `audit_writes_dropped` warning while this process counts a fail-open audit
-    write that raised: the total and the event types with the most rows, which the server
-    names itself, and no tenant, since `/v1/health` answers anyone. A `warn`: the
-    operations succeeded, and an `error` would fail every health gate over a past loss."""
+    """One `audit_writes_dropped` warning while this process counts an audit row it could
+    not write (`audit.stats`): the total and the event types with the most rows, which the
+    server names itself, and no tenant, since `/v1/health` answers anyone. A `warn`: every
+    caller was answered, and an `error` would fail every health gate over a past loss."""
     dropped = st.audit_dropped or {}
     total = sum(dropped.values())
     if not total:
@@ -1535,11 +1928,41 @@ def _audit_problems(st: HealthState) -> list[Problem]:
             "audit_writes_dropped",
             "warn",
             f"This process could not write {total} {noun} since it started ({types}): each "
-            "operation succeeded and its row may be missing from the audit log.",
+            "row may be missing from the audit log. Under the ClickHouse authority a memory "
+            "write that failed with 503 (memory.set.audit) stored its memory and is counted "
+            "under memory.set; every other operation succeeded.",
             "Read this process's log for the `audit.emit` failure lines, which name the "
-            "event type and the error, and ClickHouse's system.asynchronous_insert_log for "
-            "rows that failed after ClickHouse queued them, which this count leaves out. "
-            "The count returns to 0 when the process restarts.",
+            "event type and the error, and for the `memory.set: audit receipt was not "
+            "acknowledged` lines of the memory writes that failed with 503. Read "
+            "ClickHouse's system.asynchronous_insert_log for rows that failed after "
+            "ClickHouse queued them, which this count leaves out. The count returns to 0 "
+            "when the process restarts.",
+            source="runtime",
+        )
+    ]
+
+
+def _trace_problems(st: HealthState) -> list[Problem]:
+    """One `trace_orphans` warning while this process exported trace roots, in the last
+    hour, that no entry point or registered origin opened. A `warn`: every request was
+    served. `/v1/health` answers anyone, so it names a count, never a span or a tenant."""
+    n = st.trace_orphans or 0
+    if n <= 0:
+        return []
+    noun = "trace root" if n == 1 else "trace roots"
+    return [
+        Problem(
+            "trace_orphans",
+            "warn",
+            f"This process exported {n} {noun} in the last hour that no request, worker "
+            "pass or registered origin opened: their spans show apart from the work that "
+            "caused them.",
+            "Find them in the trace store your exporter writes to (otel_exporter: the "
+            "ClickHouse otel_traces table or the OTLP endpoint), by the span attribute "
+            "`loom.trace.orphan` = true; the span name and instrumentation scope name the "
+            "code that opened them, which needs a root or to run untraced. The count is "
+            "this process's; LoomTraceOrphans fires on it above the chart's "
+            "traceOrphansThreshold and clears an hour after the last one.",
             source="runtime",
         )
     ]
@@ -1551,13 +1974,19 @@ _EGRESS_NAMED = 5
 _EGRESS_DONE = {"enforce": "refused", "report": "reported"}
 
 
-def _egress_problems(st: HealthState) -> list[Problem]:
+def _egress_problems(settings: Any, st: HealthState) -> list[Problem]:
     """`egress_refused` while the last hour holds a call to an unlisted host: `warn` when a
     call was refused, `info` when every one was only reported. `/v1/health` answers anyone,
     so only a platform admin's answer and the doctor name the hosts and components. Either
     counts distinct hosts, as "at least" once the read is full (`REFUSALS_READ`).
-    `egress_pending` while enforce waits for a live process that runs no check: a value set
-    in the environment, which the save-time fleet gate cannot see."""
+    `egress_pending` while enforce waits for a live process that runs no check or, with
+    `outbound_hosts_implicit` false, one that runs none or still lists the endpoint
+    settings' hosts (one fleet read answers for both, so the message names both): a
+    value set in a process's startup settings, which the save-time fleet gate cannot see,
+    or an older process started after the save, such as one rolled back.
+    `egress_mode_ignored` while this process leaves a stored outbound_hosts_mode out and
+    runs the mode it started with; only the answers that name hosts carry the rule, which
+    may quote another setting."""
     from server.observability.egress import REFUSALS_READ
 
     problems = []
@@ -1588,18 +2017,133 @@ def _egress_problems(st: HealthState) -> list[Problem]:
             )
         )
     if st.egress_pending:
+        if settings.outbound_hosts_implicit:
+            message = (
+                "outbound_hosts_mode is enforce, but a live process runs a release without "
+                "the outbound host check, so that process still sends to unlisted hosts."
+            )
+            until = "runs the check"
+        else:
+            message = (
+                "outbound_hosts_mode is enforce and outbound_hosts_implicit is false, but a "
+                "live process runs a release that runs no outbound host check or still lists "
+                "endpoint hosts, so that process still sends to hosts the allowlist does not "
+                "name."
+            )
+            until = "reads outbound_hosts_implicit"
         problems.append(
             Problem(
                 "egress_pending",
                 "warn",
-                "outbound_hosts_mode is enforce, but a live process runs a release without "
-                "the outbound host check, so that process still sends to unlisted hosts.",
+                message,
                 "Finish the rollout: `ops.capabilities` reports egress: enforced once every "
-                "live process runs the check.",
+                f"live process {until}.",
+                source="runtime",
+            )
+        )
+    if st.egress_mode_ignored is not None:
+        rule = f" The rule: {st.egress_mode_ignored}." if st.egress_names == "hosts" else ""
+        problems.append(
+            Problem(
+                "egress_mode_ignored",
+                "warn",
+                "This process ignores the stored outbound_hosts_mode and checks outbound "
+                f"hosts as outbound_hosts_mode={settings.outbound_hosts_mode}, the value it "
+                f"started with.{rule}",
+                "Make the stored value hold on every process (enforce needs "
+                "outbound_hosts_allowlist, or outbound_hosts_implicit false in every "
+                "process's settings), or remove it: `loom settings reset "
+                "outbound_hosts_mode`. The process's log line `setting override "
+                "outbound_hosts_mode ignored` carries the rule.",
                 source="runtime",
             )
         )
     return problems
+
+
+def _canary_failed_text(c: CanaryHealth) -> str:
+    """The failed and the not-run checks in two sentences, each only when its list is not
+    empty: a check that did not run fails the round, but is never called failed. The
+    not-run checks are grouped by reason, so a round stopped before its first request
+    names its one reason once."""
+    sentences = []
+    if c.failed:
+        sentences.append(f"The security canary's last round failed: {', '.join(c.failed)}.")
+    if c.not_run:
+        by_why: dict[str, list[str]] = {}
+        for check, why in c.not_run:
+            by_why.setdefault(why, []).append(check)
+        listed = "; ".join(f"{', '.join(checks)} ({why})" for why, checks in by_why.items())
+        sentences.append(f"Did not run: {listed}.")
+    return " ".join(sentences)
+
+
+def _security_canary_problems(st: HealthState) -> list[Problem]:
+    """`security_canary_org_unset` while the canary is on with no org, in place of the
+    others; `security_canary_failed` while the newest round holds a check that failed or
+    did not run; `security_canary_stale` when no server takes the org's work, when no round
+    ended in two intervals before the snapshot was read, or when the read failed. Listed to
+    a platform admin alone (`canary_shown`)."""
+    c = st.security_canary
+    if c is None or not c.enabled or not st.canary_shown:
+        return []
+    if c.org_unset:
+        return [
+            Problem(
+                "security_canary_org_unset",
+                "warn",
+                "The security canary is on, but security_canary_org is empty, so no round runs.",
+                "Set security_canary_org (Deployment settings, or `loom settings set`) to the "
+                "org that holds the canary's principal.",
+                source="security_canary",
+            )
+        ]
+    problems = []
+    if c.failed or c.not_run:
+        problems.append(
+            Problem(
+                "security_canary_failed",
+                "error",
+                _canary_failed_text(c),
+                "Run `loom doctor --security` for each check's status; the alerts runbook "
+                "explains each check.",
+                source="security_canary",
+            )
+        )
+    workers = "Check the security_canary worker under Workers, and `loom doctor --security`."
+    if c.refused:
+        stale = f"The security canary runs no round: {c.refused}."
+        fix = "Set security_canary_org to an active org this deployment holds."
+    elif c.error:
+        stale = f"The security canary's newest round could not be read ({c.error})."
+        fix = "Check that ClickHouse answers; the next read is a minute later."
+    elif c.finished_at is None:
+        stale = "No security canary round has finished since it was turned on or in two intervals."
+        fix = workers
+    elif (c.checked_at - c.finished_at).total_seconds() > 2 * c.interval_s:
+        stale, fix = "No security canary round finished in two intervals.", workers
+    else:
+        return problems
+    problems.append(Problem("security_canary_stale", "warn", stale, fix, source="security_canary"))
+    return problems
+
+
+def _outbound_screen_problems(st: HealthState) -> list[Problem]:
+    """`outbound_screen_unavailable` while a screen of this process could not run in the
+    last 15 minutes: the answers it held were withheld, never sent unscreened."""
+    if not (reason := st.outbound_screen_unavailable):
+        return []
+    return [
+        Problem(
+            "outbound_screen_unavailable",
+            "warn",
+            f"The outbound screen could not run ({reason}); answers for shared audiences are "
+            "withheld while it cannot.",
+            "Check the term count against outbound_screen_terms_max, ClickHouse, and "
+            "outbound_screen_classifier_model.",
+            source="outbound_screen",
+        )
+    ]
 
 
 # Problems about the data a deployment holds, not the deployment: they are listed, and
@@ -1610,16 +2154,75 @@ NOT_DEPLOYMENT_FAULTS = frozenset({"code_tier_failing"})
 
 def _sql_surface_problems(state: HealthState) -> list[Problem]:
     """Under the Postgres authority the SQL surface reads its grants from Postgres; when it
-    cannot, its views admit no row (docs/reference/sql-surface.md)."""
+    cannot, its views admit no row (docs/reference/sql-surface.md). The reason can name the
+    Postgres host, database and role, a ClickHouse replica's host and the host
+    LOOM_CH_ANALYST_HOST names, so only the answers `sql_surface_cause_shown` allows carry
+    it; `loom migrate` names it to the operator."""
     if not state.sql_surface_closed:
+        return []
+    message = "The SQL surface's views admit no row."
+    fix = (
+        "Run `loom migrate`, which opens the views or names why it cannot; `loom doctor` "
+        "checks each replica."
+    )
+    if state.sql_surface_cause_shown:
+        message = f"The SQL surface's views admit no row: {state.sql_surface_closed}"
+        fix = (
+            "Act on the cause above, then run `loom migrate`, which opens the views or names "
+            "why it cannot; `loom doctor` checks each replica."
+        )
+    return [Problem("sql_surface_unprovisioned", "warn", message, fix, source="runtime")]
+
+
+# Each reason the online answer judge is not ready, in words, and what clears it. The
+# calibration fixes name the docs section first: a chart or image install has no `bench/`
+# until its operator takes a source checkout, which that section says.
+_JUDGE_WHY: Final[Mapping[str, str]] = {
+    "llm_disabled": "LOOM_LLM_PROVIDER=none runs no server-side LLM job",
+    "no_model": "no judge model is set",
+    "no_key": "the judge model's provider has no API key",
+    "same_family": "the judge model is of the assistant model's family",
+    "no_calibration": "it has no calibration snapshot",
+    "calibration_mismatch": "its calibration snapshot is for another judge",
+    "calibration_failing": "its calibration snapshot fails the trust thresholds",
+}
+_JUDGE_FIX: Final[Mapping[str, str]] = {
+    "llm_disabled": "Choose an LLM in Settings → Models & keys or set LOOM_LLM_PROVIDER, or "
+    "set answer_judge_sample_rate to 0.",
+    "no_model": "Set a judge model of another family than the assistant's with `loom settings "
+    "set answer_judge_model <model>`, or set answer_judge_sample_rate to 0.",
+    "no_key": "Set the API key of the provider answer_judge_model runs on, or set "
+    "answer_judge_model to a model whose provider key is set.",
+    "same_family": "Set a judge model of another family than the assistant's with `loom "
+    "settings set answer_judge_model <model>`: a model whose name starts with claude is "
+    "anthropic's, with gpt, o1, o3, o4 or chatgpt openai's, and any other is of the "
+    "provider it runs on.",
+    "no_calibration": "Follow docs/architecture/assistant.md#calibrate-the-judge: from a "
+    "source checkout, judge a labelled set with bench/judge_calibration.py --mode "
+    "online-judge, write its snapshot with --mode snapshot, and set "
+    "answer_judge_calibration to it; or set answer_judge_sample_rate to 0.",
+    "calibration_mismatch": "Follow docs/architecture/assistant.md#calibrate-the-judge for "
+    "the fingerprint /v1/health shows under answer_judge, and set answer_judge_calibration "
+    "to its snapshot.",
+    "calibration_failing": "Follow docs/architecture/assistant.md#calibrate-the-judge with "
+    "more labels or another judge model, or set answer_judge_sample_rate to 0.",
+}
+
+
+def _answer_judge_problems(settings: Any, state: HealthState) -> list[Problem]:
+    """An online answer judge that is on but grades nothing, named in words."""
+    del settings
+    reason = state.answer_judge_unready
+    if not reason:
         return []
     return [
         Problem(
-            "sql_surface_unprovisioned",
+            "answer_judge_unready",
             "warn",
-            f"The SQL surface's views admit no row: {state.sql_surface_closed}",
-            "Act on the cause above, then run `loom migrate`, which opens the views or names "
-            "why it cannot; `loom doctor` checks each replica.",
+            f"The online answer judge judges nothing: {_JUDGE_WHY.get(reason, 'it is not ready')}.",
+            _JUDGE_FIX.get(reason, "See docs/architecture/assistant.md#online-answer-judge."),
+            # Readiness is read at run time: the assistant's model and the key, not the
+            # settings alone.
             source="runtime",
         )
     ]
@@ -1632,8 +2235,10 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
     problems = (
         _embedder_problems(settings, st)
         + _llm_problems(settings, st)
+        + _job_problems(settings, st)
         + _runtime_problems(st)
         + _auth_problems(settings)
+        + _sealing_problems(st)
         + _exposure_problems(settings)
         + _revocation_problems(settings, st)
         + _keyring_problems(st)
@@ -1647,18 +2252,24 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _reader_user_problems(settings, st)
         + _analysis_problems(settings, st)
         + _assistant_problems(settings, st)
+        + _answer_judge_problems(settings, st)
         + _sql_surface_problems(st)
         + _oauth_claim_problems(settings, st)
         + _auth_attempt_problems(st)
         + _participant_problems(st)
         + _code_tier_problems(st)
         + _memory_link_problems(st)
+        + _code_audience_problems(st)
         + _document_anchor_problems(st)
         + _hidden_text_problems(st)
         + _out_of_date_problems(st)
         + _audit_problems(st)
+        + _trace_problems(st)
         + _model_endpoint_problems(settings, st)
-        + _egress_problems(st)
+        + _rerank_problems(settings)
+        + _egress_problems(settings, st)
+        + _security_canary_problems(st)
+        + _outbound_screen_problems(st)
     )
     # A failed ping leads, since what needs ClickHouse fails behind it; within a severity,
     # the deployment's own problems first.

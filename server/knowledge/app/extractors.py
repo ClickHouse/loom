@@ -20,11 +20,12 @@ text is kept in a snapshot a background loop refreshes, which health and
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterable, AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
@@ -32,8 +33,10 @@ import httpx
 
 from server.clients._http import new_client
 from server.core.ch import set_query_tag
-from server.core.document_formats import MEDIA_FORMATS, media_type_of, routed_format_of
-from server.knowledge.domain import hidden_text
+from server.core.diagnostics import codes_only
+from server.core.document_formats import MEDIA_FORMATS, routed_format_of, routing_media_type
+from server.knowledge.app import dependency_holds
+from server.knowledge.domain import convert, hidden_text
 from server.knowledge.domain.extract import (
     KNOWN_FORMATS,
     SCHEMA_VERSION,
@@ -44,7 +47,7 @@ from server.knowledge.domain.extract import (
     refuse_past_source,
 )
 from server.knowledge.domain.media import MediaCapabilities, media_capabilities_of
-from server.observability import degradations
+from server.observability import degradations, roots
 from server.settings import settings
 
 logger = logging.getLogger("loom.knowledge.extractors")
@@ -61,6 +64,8 @@ _UNAVAILABLE_CODES = frozenset({"format_unavailable"})
 # The 4xx answers that say nothing about the source: a refused credential (also a
 # proxy's), a request timed out on the way.
 _UNAVAILABLE_4XX = frozenset({401, 403, 407, 408})
+# Among them, the ones that refuse the server's credential (`ExtractorRefused`).
+_REFUSED_4XX = frozenset({401, 403, 407})
 # The wait a 429 asks for in Retry-After, in whole seconds, clamped to these bounds; the
 # default when it names none (or an HTTP date, which is not read).
 _BUSY_WAIT_S = 30.0  # not a setting: the wait when a 429 names none
@@ -71,16 +76,41 @@ class ExtractorUnavailable(Exception):
     """No extractor can take this source now: none is configured for its format,
     none declares it, or the service is unreachable, slow past the timeout,
     refuses the server's token, answers out of contract or fails. Retrying
-    later may succeed."""
+    later may succeed. `url`: the service that did not take it, '' when none was asked.
+    `sent`: the call's body began to go out to it (`_Body`), so the service may have read
+    the source: a hold keeps the attempt of a call that reached its service."""
+
+    failure_dependency: str | None = "extractor"  # a background pass holds on it
+
+    def __init__(self, message: str = "", *, url: str = "", sent: bool = False) -> None:
+        super().__init__(message)
+        self.url = url
+        self.sent = sent
 
 
 class ExtractorBusy(ExtractorUnavailable):
     """The service answered 429: every slot it has is taken (a transcriber runs one long
     job a slot). `retry_after_s` is the wait it asked for."""
 
-    def __init__(self, message: str, retry_after_s: float) -> None:
-        super().__init__(message)
+    def __init__(self, message: str, retry_after_s: float, *, url: str = "") -> None:
+        super().__init__(message, url=url, sent=True)
         self.retry_after_s = retry_after_s
+
+
+class ExtractorRefused(ExtractorUnavailable):
+    """The service refused the server's credential (401, 403, or a proxy's 407): the
+    deployment's configuration, not an outage, so a background pass charges it to the item
+    as it does FormatUnavailable, and the check that confirms an outage counts the service
+    as answering. Still an ExtractorUnavailable: a credential set right makes the source
+    extractable."""
+
+    failure_dependency = None  # the deployment's configuration: no outage to wait out
+
+
+def _not_ok(status: int, message: str, url: str, *, sent: bool = False) -> ExtractorUnavailable:
+    """What a service's answer of `status`, neither 200 nor a refusal of the source, raises."""
+    refused = status in _REFUSED_4XX
+    return (ExtractorRefused if refused else ExtractorUnavailable)(message, url=url, sent=sent)
 
 
 class SourceSizeMismatch(Exception):
@@ -98,6 +128,8 @@ class FormatUnavailable(ExtractorUnavailable):
     A deployment's configuration, not an outage: a caller that retries only
     outages (an ingestion job) fails the source with `format_unavailable` instead.
     Still an ExtractorUnavailable, as adding an extractor makes it extractable."""
+
+    failure_dependency = None  # the deployment's configuration: no outage to wait out
 
 
 class ExtractionFailed(Exception):
@@ -133,9 +165,10 @@ def endpoint_for(fmt: str, media_type: str = "") -> str:
     """The base URL of the service `fmt` goes to, or '' when none is set. A
     media type's route applies only to a source of that media type's format.
     Audio and video take only a route of their own, never
-    LOOM_DOCUMENT_EXTRACTOR_URL: a document extractor transcribes nothing."""
+    LOOM_DOCUMENT_EXTRACTOR_URL: a document extractor transcribes nothing. The media type
+    is read as the queue statements read a job's (`routing_media_type`)."""
     routes = settings.document_extractor_routes()
-    media = media_type_of(media_type)
+    media = routing_media_type(media_type)
     by_media = routes.get(media) if routed_format_of(media) == fmt else None
     default = "" if fmt in MEDIA_FORMATS else settings.document_extractor_url
     return (routes.get(fmt) or by_media or default).rstrip("/")
@@ -172,13 +205,15 @@ def _client(url: str, timeout_s: float) -> httpx.AsyncClient:
     )
 
 
-def _uncompressed(response: httpx.Response) -> None:
-    """A compressed answer (a compressing proxy in front of the service, say) is
-    out of contract whatever its status: the service is unavailable, and no
-    source is refused for it."""
+def _uncompressed(response: httpx.Response, url: str, *, sent: bool = False) -> None:
+    """A compressed answer (a compressing proxy in front of the service at `url`, say)
+    is out of contract whatever its status: the service is unavailable, and no source
+    is refused for it. `sent`: whether the call that drew it sent a source's body."""
     encoding = response.headers.get("content-encoding", "identity").strip().lower()
     if encoding not in ("", "identity"):
-        raise ExtractorUnavailable(f"the extractor answered with {encoding[:20]!r} encoding")
+        raise ExtractorUnavailable(
+            f"the extractor answered with {encoding[:20]!r} encoding", url=url, sent=sent
+        )
 
 
 class _TooLarge(Exception):
@@ -225,32 +260,46 @@ def _capabilities(data: bytes) -> Capabilities:
     )
 
 
+def _cached(url: str) -> Capabilities | None:
+    """What the service at `url` declared to a read within the last minute, if any."""
+    hit = _declared.get(url)
+    return hit[1] if hit is not None and hit[0] > time.monotonic() else None
+
+
 async def capabilities(url: str) -> Capabilities:
     """What the service at `url` declares, read at most once a minute."""
-    hit = _declared.get(url)
-    if hit is not None and hit[0] > time.monotonic():
-        return hit[1]
+    if (cached := _cached(url)) is not None:
+        return cached
     try:
         async with (
             asyncio.timeout(settings.document_extractor_timeout_s),
             _client(url, settings.document_extractor_timeout_s) as client,
             client.stream("GET", f"{url}/v1/capabilities") as r,
         ):
-            _uncompressed(r)
+            _uncompressed(r, url)
             if r.status_code != 200:
-                raise ExtractorUnavailable(f"the extractor's capabilities answered {r.status_code}")
+                raise _not_ok(
+                    r.status_code, f"the extractor's capabilities answered {r.status_code}", url
+                )
             caps = _capabilities(await _read(r, _CAPABILITIES_MAX_BYTES))
     except TimeoutError as e:
-        raise ExtractorUnavailable("the extractor's capabilities took past the timeout") from e
+        raise ExtractorUnavailable(
+            "the extractor's capabilities took past the timeout", url=url
+        ) from e
     except httpx.HTTPError as e:
-        raise ExtractorUnavailable(f"the extractor is unreachable: {type(e).__name__}") from e
+        raise ExtractorUnavailable(
+            f"the extractor is unreachable: {type(e).__name__}", url=url
+        ) from e
     # ValueError: also a body that is not JSON; RecursionError: one nested too deep.
     except (ValueError, RecursionError, _TooLarge) as e:
         raise ExtractorUnavailable(
-            f"the extractor's capabilities are not the contract's: {type(e).__name__}"
+            f"the extractor's capabilities are not the contract's: {type(e).__name__}", url=url
         ) from e
     _declared[url] = (time.monotonic() + _CAPABILITIES_TTL_S, caps)
     _unreadable.pop(url, None)  # read again (by an ingest, say): the listing counts it
+    # It answered, whoever asked: its hold ends, and a hold that ran out is no longer
+    # waiting for a call to ask whether it is back.
+    dependency_holds.service_answered(url)
     return caps
 
 
@@ -295,9 +344,8 @@ async def _declared_within(url: str, timeout_s: float) -> frozenset[str] | None:
     """`_formats_within` for a listing: None for a service not read, which is not
     read again for a minute (unless a capabilities read of it succeeds first)."""
     # A fresh read (an ingest's) wins over a mark a slower read left after it.
-    hit = _declared.get(url)
-    if hit is not None and hit[0] > time.monotonic():
-        return hit[1].formats
+    if (cached := _cached(url)) is not None:
+        return cached.formats
     if _unreadable.get(url, 0.0) > time.monotonic():
         return None
     formats = await _formats_within(url, timeout_s)
@@ -369,6 +417,28 @@ async def configured_services(*, timeout_s: float) -> list[Service]:
     return list(await asyncio.gather(*(read(u, s) for u, s in _setting_names().items())))
 
 
+async def answers(services: Collection[str], *, timeout_s: float) -> dict[str, bool]:
+    """Whether each of `services` answers its capabilities now, by its URL, each read past
+    the minute's cache within `timeout_s` (past it, it does not): the check that confirms
+    an extractor outage before a background pass holds on it, asked of the services the
+    failures came from alone, so one route down never makes another's failures an outage.
+    A service that refuses the server's credential answers (`ExtractorRefused`)."""
+    urls = sorted({u for u in services if u})
+
+    async def answered(url: str) -> bool:
+        _declared.pop(url, None)
+        try:
+            async with asyncio.timeout(timeout_s):
+                await capabilities(url)
+        except ExtractorRefused:
+            return True  # it answered: the credential is the configuration's to mend
+        except (ExtractorUnavailable, TimeoutError):
+            return False
+        return True
+
+    return dict(zip(urls, await asyncio.gather(*map(answered, urls)), strict=True))
+
+
 @dataclass(frozen=True)
 class HiddenTextRoute:
     """One configured service a checked format goes to, as health and
@@ -396,16 +466,23 @@ async def refresh_hidden_text_routes() -> None:
         for url in _endpoints(fmt):
             candidates.setdefault(url, []).append(fmt)
 
+    # Read once: the root below is decided on it, and a service it holds is not read.
+    held = {url: _cached(url) for url in candidates}
+
     async def read(url: str, formats: list[str]) -> HiddenTextRoute | None:
         try:
             async with asyncio.timeout(CAPABILITIES_READ_S):
-                caps = await capabilities(url)
+                caps = held[url] or await capabilities(url)
         except (ExtractorUnavailable, TimeoutError):
             return HiddenTextRoute(named.get(url, ""), tuple(formats), None)
         declared = tuple(f for f in formats if f in caps.formats)
         return HiddenTextRoute(named.get(url, ""), declared, caps.hidden_text) if declared else None
 
-    read_all = await asyncio.gather(*(read(u, f) for u, f in candidates.items()))
+    # A root only around a read that goes out: a tick that reads nothing would export an
+    # empty trace.
+    goes_out = None in held.values()
+    with roots.background("extractor_capabilities") if goes_out else contextlib.nullcontext():
+        read_all = await asyncio.gather(*(read(u, f) for u, f in candidates.items()))
     _hidden_routes = tuple(r for r in read_all if r is not None)
 
 
@@ -457,6 +534,24 @@ def _retry_after(header: str | None) -> float:
     return float(min(max(seconds, _BUSY_MIN_S), _BUSY_MAX_S))
 
 
+@dataclass(slots=True)
+class _Body:
+    """A call's body as the client sends it: `sent` once the client read its first chunk,
+    which it does only once it is connected to the service, so a call that could not
+    reach the service is never `sent`."""
+
+    data: bytes | AsyncIterable[bytes]
+    sent: bool = False
+
+    async def chunks(self) -> AsyncIterator[bytes]:
+        self.sent = True
+        if isinstance(self.data, bytes):
+            yield self.data
+            return
+        async for chunk in self.data:
+            yield chunk
+
+
 async def _sized(chunks: AsyncIterable[bytes], size: int) -> AsyncIterator[bytes]:
     """`chunks` as they are sent; SourceSizeMismatch once they pass `size` bytes, or end
     short of it, so the service never reads a body its Content-Length misstated.
@@ -479,7 +574,10 @@ async def _sized(chunks: AsyncIterable[bytes], size: int) -> AsyncIterator[bytes
         raise SourceSizeMismatch(f"the source gave {sent} of its {size} bytes")
 
 
-def _refusal(status: int, data: bytes) -> ExtractionFailed | ExtractorUnavailable:
+def _refusal(status: int, data: bytes, url: str) -> ExtractionFailed | ExtractorUnavailable:
+    """The service's refusal of a call it answered with `status` and the error `data`:
+    FormatUnavailable for a code of `_UNAVAILABLE_CODES`, `sent` with its `url`, else
+    ExtractionFailed with the code."""
     try:
         err = json.loads(data)["error"]
         code, message = err["code"], err["message"]
@@ -491,8 +589,31 @@ def _refusal(status: int, data: bytes) -> ExtractionFailed | ExtractorUnavailabl
         message = ""
     message = message[:_MESSAGE_CHARS] or f"the extractor answered {status}"
     if code in _UNAVAILABLE_CODES:
-        return FormatUnavailable(message)
+        return FormatUnavailable(message, url=url, sent=True)
     return ExtractionFailed(code, message)
+
+
+async def _refuse_unless_ok(r: httpx.Response, url: str) -> None:
+    """What an extraction answered with `r`, other than 200, raises; an
+    ExtractorUnavailable it raises is `sent`: the service answered the call. ExtractorBusy
+    for a 429, the service's refusal of the source for a 4xx other than a refused token or
+    a timeout, else ExtractorUnavailable (`_not_ok`): a redirect, another 2xx, a refused
+    token, a 5xx. A 429 or a 4xx other than a timeout on the way is the service's own
+    answer, as the outage check counts one: its hold ends (`service_answered`), so a hold
+    that ran out is no longer waiting for a call to ask whether it is back."""
+    if r.status_code == 429 or (400 <= r.status_code < 500 and r.status_code != 408):
+        dependency_holds.service_answered(url)
+    if r.status_code == 429:  # before the unavailable 4xx: the wait is the answer
+        wait = _retry_after(r.headers.get("retry-after"))
+        raise ExtractorBusy(f"the extractor is busy; it asks for {wait:g} s", wait, url=url)
+    if 400 <= r.status_code < 500 and r.status_code not in _UNAVAILABLE_4XX:
+        try:
+            refusal = await _read(r, _ERROR_MAX_BYTES)
+        except _TooLarge:
+            refusal = b""
+        raise _refusal(r.status_code, refusal, url)
+    if r.status_code != 200:
+        raise _not_ok(r.status_code, f"the extractor answered {r.status_code}", url, sent=True)
 
 
 async def extract(
@@ -513,8 +634,8 @@ async def extract(
     `timeout_s` bounds the call in place of LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S.
     ExtractionFailed: the source cannot be extracted (refused by name here or by
     the service, or answered with an artifact out of contract).
-    ExtractorUnavailable: no service could take it now; ExtractorBusy when it
-    answered 429."""
+    ExtractorUnavailable: no service could take it now, `sent` once the body began to
+    go out (`_Body`); ExtractorBusy when it answered 429."""
     if isinstance(data, bytes):
         if size is not None and size != len(data):
             raise ValueError(f"size {size} is not the {len(data)} bytes given")
@@ -539,6 +660,7 @@ async def extract(
     params = {**(options or {}), "format": fmt, "name": name}
     cap = settings.document_extractor_max_artifact_bytes
     timeout = timeout_s or settings.document_extractor_timeout_s
+    body = _Body(data if isinstance(data, bytes) else _sized(data, size))
     try:
         async with (
             asyncio.timeout(timeout),
@@ -547,37 +669,34 @@ async def extract(
                 "POST",
                 f"{url}/v1/extract",
                 params=params,
-                content=data if isinstance(data, bytes) else _sized(data, size),
+                content=body.chunks(),
                 headers={
                     "Content-Type": "application/octet-stream",
                     "Content-Length": str(size),
                 },
             ) as r,
         ):
-            _uncompressed(r)
-            if r.status_code == 429:  # before the unavailable 4xx: the wait is the answer
-                wait = _retry_after(r.headers.get("retry-after"))
-                raise ExtractorBusy(f"the extractor is busy; it asks for {wait:g} s", wait)
+            _uncompressed(r, url, sent=body.sent)
             # The status first: only an artifact is read up to the artifact bound, and a
             # proxy's long error page is not mistaken for one.
-            if 400 <= r.status_code < 500 and r.status_code not in _UNAVAILABLE_4XX:
-                try:
-                    refusal = await _read(r, _ERROR_MAX_BYTES)
-                except _TooLarge:
-                    refusal = b""
-                raise _refusal(r.status_code, refusal)
-            if r.status_code != 200:  # a redirect, another 2xx, a refused token, a 5xx
-                raise ExtractorUnavailable(f"the extractor answered {r.status_code}")
-            body = await _read(r, cap)
+            await _refuse_unless_ok(r, url)
+            answer = await _read(r, cap)
     except TimeoutError as e:
-        raise ExtractorUnavailable("the extraction took past the timeout") from e
+        raise ExtractorUnavailable(
+            "the extraction took past the timeout", url=url, sent=body.sent
+        ) from e
     except httpx.HTTPError as e:
-        raise ExtractorUnavailable(f"the extractor is unreachable: {type(e).__name__}") from e
+        raise ExtractorUnavailable(
+            f"the extractor is unreachable: {type(e).__name__}", url=url, sent=body.sent
+        ) from e
     except _TooLarge as e:  # the artifact, not the original: the service's own code for it
         raise ExtractionFailed("resource_limit", str(e), answered=True) from e
+    # The service served a call, whoever asked (an ingest, a transcription, a source
+    # sync): its hold ends.
+    dependency_holds.service_answered(url)
     try:
         # Off the event loop: decoding and checking up to the artifact bound takes a while.
-        return await asyncio.to_thread(_checked, body, fmt, cap, size)
+        return await asyncio.to_thread(_checked, answer, fmt, cap, size)
     except InvalidArtifact as e:
         raise ExtractionFailed("invalid_artifact", str(e), answered=True) from e
 
@@ -588,3 +707,30 @@ def _checked(body: bytes, fmt: str, cap: int, size: int) -> Artifact:
     artifact = parse_artifact(body, fmt=fmt, max_bytes=cap)
     refuse_past_source(artifact, size)
     return artifact
+
+
+@dataclass(frozen=True)
+class SourceReading:
+    """A source's file read by its extractor: the artifact, its Markdown, and the passages
+    the original hid with whether the extractor checked it."""
+
+    artifact: Artifact
+    content: str
+    hidden: hidden_text.HiddenMarks
+
+
+async def read_source_file(data: bytes, *, name: str, fmt: str, media_type: str) -> SourceReading:
+    """A source's file of format `fmt` read as Markdown, as a source's sync and its
+    worker's batch read one (`extract`, then `convert.artifact_markdown`). `name` is sent
+    as the file's name only where a diagnostic may carry one (`codes_only`)."""
+    artifact = await extract(
+        data,
+        name=f"source.{fmt}" if codes_only() else name,
+        media_type=media_type,
+        declared_format=fmt,
+    )
+    rendered = convert.artifact_markdown(artifact)
+    checked = artifact.attrs.get("hidden_checked") is True
+    return SourceReading(
+        artifact, rendered.content, hidden_text.HiddenMarks(rendered.spans, checked)
+    )

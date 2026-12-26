@@ -15,8 +15,9 @@ setter's name.
 A person is a `human:` actor (`review_actor`, `document_review.is_person`): protection
 holds agents' writes only. The acts only a person may take (changing protection, Agent
 drafts or a collection's document rules, deciding a draft, reading hidden text with
-`include_hidden`, choosing the hidden passages agents read with `hidden_visible`) pass
-one test, `require_person`: the acting actor is a person and the call came over HTTP.
+`include_hidden`, choosing the hidden passages agents read with `hidden_visible`,
+drawing and labelling link-audit samples) pass one test, `require_person`: the acting
+actor is a person and the call came over HTTP.
 """
 
 from __future__ import annotations
@@ -78,7 +79,17 @@ ROLLOUT_RETRY_S = 30  # not a setting: the wait while a replica runs an older bu
 # The acts only a person may take, and the reason and text (a `mark_notes.REFUSALS` key)
 # each act's refusal answers; a `person_only` refusal names its act in `refused_action`.
 PersonAct = Literal[
-    "protection", "prefixes", "include_hidden", "hidden_visible", "policy", "draft", "rules"
+    "protection",
+    "prefixes",
+    "include_hidden",
+    "hidden_visible",
+    "policy",
+    "draft",
+    "rules",
+    "link_audit",
+    "composite",
+    "link_confirm",
+    "mailbox_attestation",
 ]
 PersonRefusal = Literal["person_only", "include_hidden_person_only"]
 _PERSON_REFUSALS: Mapping[PersonAct, tuple[PersonRefusal, str]] = {
@@ -89,6 +100,10 @@ _PERSON_REFUSALS: Mapping[PersonAct, tuple[PersonRefusal, str]] = {
     "policy": ("person_only", "policy_person_only"),
     "draft": ("person_only", "draft_person_only"),
     "rules": ("person_only", "rules_person_only"),
+    "link_audit": ("person_only", "link_audit_person_only"),
+    "composite": ("person_only", "composite_person_only"),
+    "link_confirm": ("person_only", "link_confirm_person_only"),
+    "mailbox_attestation": ("person_only", "attestation_person_only"),
 }
 
 
@@ -830,8 +845,14 @@ async def judge(
     the write stores) replaces are judged with `links`' (`link_targets.judged`).
     `replaces_existing` says whether the write's `replaces` names a live document, for a
     batch, which judges its entries' `replaces` apart (`replaced_refusals`) and sends no
-    `links`. Every text route judges twice: before it embeds, from the row it read then,
-    and inside the source's claim, from the head read there."""
+    `links`. Refused first (`document_review.refuse_reserved_address`): any act but an
+    exempt route's or a removal at a `code:closing/` address, 422 `closing_address`, and a
+    caller's text write that would store a new document at a `catalog://` address, 422
+    `card_address`, or at an `entity:` address, 422 `entity_address`.
+    Every text route judges twice: before it embeds, from the row it read then, and inside
+    the source's claim, from the head read there."""
+    exists = prior is not None and prior.superseded_at is None
+    document_review.refuse_reserved_address(route_name, uri, exists=exists)
     owner = text_owner_of(prior, uri=uri, write_tags=write_tags)
     read: dict[str, ReviewRules] | None = None
     if rules is None:
@@ -849,7 +870,7 @@ async def judge(
         actor=actor,
         owner_kind=owner.kind,
         uri=uri,
-        exists=prior is not None and prior.superseded_at is None,
+        exists=exists,
         protected_by=prior.protected_by if prior is not None else "",
         protected_at=prior.protected_at if prior is not None else None,
         rules=rules,

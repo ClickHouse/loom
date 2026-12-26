@@ -2,14 +2,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import { axeViolations, unlabeledControls } from "../test/axe";
-import { listKnowledgeSources, parseKnowledgeSourceLinks, updateKnowledgeSource } from "../api/knowledgeSources";
-import type { KnowledgeSource } from "../lib/knowledgeSources";
+import {
+  inspectKnowledgeSource,
+  listKnowledgeSources,
+  parseKnowledgeSourceLinks,
+  updateKnowledgeSource,
+} from "../api/knowledgeSources";
+import type { KnowledgeSource, KnowledgeSourceDetail } from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
 import { EditSourceItemsDialog } from "./EditSourceItemsDialog";
 import { ApiError } from "../lib/errors";
 
 vi.mock("../api/knowledgeSources", async (load) => ({
   ...(await load<typeof import("../api/knowledgeSources")>()),
+  inspectKnowledgeSource: vi.fn(),
   listKnowledgeSources: vi.fn(),
   parseKnowledgeSourceLinks: vi.fn(),
   updateKnowledgeSource: vi.fn(),
@@ -65,7 +71,13 @@ beforeEach(() => {
   vi.mocked(parseKnowledgeSourceLinks).mockResolvedValue(PARSED);
   vi.mocked(updateKnowledgeSource).mockResolvedValue(UPDATED);
   vi.mocked(listKnowledgeSources).mockResolvedValue({ enabled: true, sources: [SOURCE] });
+  vi.mocked(inspectKnowledgeSource).mockResolvedValue(boardsDetail());
 });
+
+/** An inspect answer that carries only a github source's boards. */
+function boardsDetail(fields: Partial<KnowledgeSourceDetail> = {}): KnowledgeSourceDetail {
+  return { boards: [], proposed_boards: [], proposals_capped: 0, ...fields } as KnowledgeSourceDetail;
+}
 afterEach(() => {
   cleanup();
   useStore.setState({ whoami: null });
@@ -340,6 +352,94 @@ describe("EditSourceItemsDialog", () => {
     expect(screen.queryByRole("checkbox", { name: "Comments" })).toBeNull();
   });
 
+  it("edits a shared Drive source's rolling window within its bound, and only there", async () => {
+    const shared = {
+      ...SOURCE,
+      credential_mode: "shared" as const,
+      owned_by_caller: false,
+      access: "namespace" as const,
+      mine_decisions: false,
+      kind_options: { author_tags: null, include_comments: false, rolling_days: 28, rolling_rederive: true },
+    };
+    open(shared);
+    const days = screen.getByRole("spinbutton", { name: "Rolling window (days)" });
+    expect(days).toHaveAttribute("max", "30");
+    expect(screen.getByText(/^2 to 30 days\./)).toBeInTheDocument();
+    // A rolling source is not mined: its switch stays off.
+    const mining = screen.getByRole("switch", { name: /decisions/i });
+    expect(mining).toBeDisabled();
+    expect(screen.getByText("Off: rolling sources are not mined")).toBeInTheDocument();
+    fireEvent.input(days, { target: { value: "31" } });
+    expect(screen.getByText(/Rolling window: 2 to 30 days\./)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+    fireEvent.input(days, { target: { value: "14" } });
+    await userEvent.click(screen.getByRole("switch", { name: "Re-derive copies within the window" }));
+    await review();
+    expect(await screen.findByText(/rolling window set to 14 days/)).toBeInTheDocument();
+    expect(unlabeledControls(document.body)).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(NS, "notes", {
+      kind_options: { rolling_days: 14, rolling_rederive: false },
+    });
+    cleanup();
+
+    // A connected or crawl source keeps the defaults: neither control.
+    for (const mode of ["connected", "crawl"] as const) {
+      open({ ...SOURCE, credential_mode: mode, kind_options: null });
+      expect(screen.queryByRole("spinbutton", { name: "Rolling window (days)" })).toBeNull();
+      expect(screen.queryByRole("switch", { name: "Re-derive copies within the window" })).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("sets a page store source's unshare bound in hours and minutes, and says what a refusal names", async () => {
+    const pages = {
+      ...SOURCE,
+      kind: "notion",
+      credential_mode: "shared" as const,
+      owned_by_caller: false,
+      access: "namespace" as const,
+      items: [{ type: "page", id: "0123456789abcdef0123456789abcdef" }],
+      kind_options: { author_tags: null, unshare_bound_s: 21_600 },
+    };
+    vi.mocked(updateKnowledgeSource).mockRejectedValueOnce(
+      new ApiError({
+        status: 422,
+        code: "VALIDATION_FAILED",
+        message:
+          "unshare_bound_s: two id passes a bound must list the 100,000 pages its integration shares within a quarter of its rate budget; set at least 5,340 s",
+        detail: { reason: "cadence_unmeetable", smallest_s: 5340, binds: "rate" },
+      }),
+    );
+    open(pages);
+    const hours = screen.getByRole("spinbutton", { name: "Unshare bound (hours)" });
+    const minutes = screen.getByRole("spinbutton", { name: "Unshare bound (minutes)" });
+    expect(hours).toHaveValue(6);
+    expect(minutes).toHaveValue(0);
+    fireEvent.input(hours, { target: { value: "0" } });
+    fireEvent.input(minutes, { target: { value: "10" } });
+    expect(screen.getByText(/Unshare bound: 15 min to 7 days/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+    fireEvent.input(hours, { target: { value: "2" } });
+    fireEvent.input(minutes, { target: { value: "30" } });
+    await review();
+    expect(await screen.findByText(/unshare bound set to 2 h 30 min/)).toBeInTheDocument();
+    expect(unlabeledControls(document.body)).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(NS, "notes", {
+      kind_options: { unshare_bound_s: 9000 },
+    });
+    // The refusal wrote nothing: the form names the smallest bound in hours and minutes.
+    expect(
+      await screen.findByText(/rate budget holds an unshare bound of 1 h 29 min at the least/),
+    ).toBeInTheDocument();
+    cleanup();
+
+    // Another kind, and a server that does not answer the bound, have no field.
+    open({ ...pages, kind_options: { author_tags: null } });
+    expect(screen.queryByRole("spinbutton", { name: "Unshare bound (hours)" })).toBeNull();
+  });
+
   it("keeps the dialog open while an incremental save is pending", async () => {
     let reject!: (error: Error) => void;
     vi.mocked(updateKnowledgeSource).mockImplementationOnce(
@@ -364,5 +464,295 @@ describe("EditSourceItemsDialog", () => {
     expect(updateKnowledgeSource).toHaveBeenCalledTimes(1);
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(callbacks.onClose).toHaveBeenCalledOnce();
+  });
+});
+
+describe("a GitHub source's edit", () => {
+  const GITHUB: KnowledgeSource = {
+    ...SOURCE,
+    name: "issues",
+    kind: "github",
+    credential_mode: "shared",
+    owned_by_caller: false,
+    access: "namespace",
+    items: [{ type: "repository", id: "acme/api", owner: "acme", name: "api" }],
+    include: [],
+  };
+  const unattested = () =>
+    new ApiError({
+      status: 422,
+      code: "BAD_CONFIG",
+      message:
+        "private repositories need a person's attestation that this namespace's readers are their intended audience: acme/secret",
+      detail: { reason: "private_not_attested", repositories: ["acme/secret"] },
+    });
+  const statement =
+    "I confirm this namespace's readers are the intended audience of these private repositories: acme/secret";
+
+  it("adds a repository by name, and resends a refused one with the statement once ticked", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "ada", org: "acme", roles: ["admin"] } });
+    vi.mocked(updateKnowledgeSource).mockRejectedValueOnce(unattested()).mockResolvedValueOnce(UPDATED);
+    const { onClose } = open(GITHUB);
+    const field = screen.getByLabelText(/^Repositories to add/);
+    fireEvent.input(field, { target: { value: "acme/api" } });
+    expect(screen.getByText(/Already a repository of this source: acme\/api/)).toBeVisible();
+    fireEvent.input(field, { target: { value: "https://github.com/acme/secret" } });
+    await review();
+    expect(parseKnowledgeSourceLinks).not.toHaveBeenCalled();
+    expect(await screen.findByText(/1 repository to add/)).toBeVisible();
+    const save = screen.getByRole("button", { name: "Save changes" });
+    await userEvent.click(save);
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({
+      add_items: [{ type: "repository", owner: "acme", name: "secret" }],
+    });
+    const box = await screen.findByRole("checkbox", { name: statement });
+    expect(save).toBeDisabled();
+    expect(await axeViolations(document.body)).toEqual([]);
+    await userEvent.click(box);
+    expect(save).toBeEnabled();
+    await userEvent.click(save);
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[1]?.[2]).toEqual({
+      add_items: [{ type: "repository", owner: "acme", name: "secret" }],
+      kind_options: { private_repositories_attested: true },
+    });
+  });
+
+  it("names the kind's default author tags", () => {
+    open({ ...GITHUB, kind_options: { author_tags: null } });
+    expect(screen.getByLabelText("Author tags")).toHaveTextContent("Kind default (on for issues)");
+    expect(screen.getByText(/Kind default: on for issues\.$/)).toBeInTheDocument();
+  });
+
+  it("asks again once the repositories change", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "ada", org: "acme", roles: ["admin"] } });
+    vi.mocked(updateKnowledgeSource).mockRejectedValue(unattested());
+    open(GITHUB);
+    const field = screen.getByLabelText(/^Repositories to add/);
+    fireEvent.input(field, { target: { value: "acme/secret" } });
+    await review();
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await userEvent.click(await screen.findByRole("checkbox", { name: statement }));
+    fireEvent.input(field, { target: { value: "acme/secret acme/web" } });
+    expect(screen.queryByRole("checkbox", { name: statement })).toBeNull();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+  });
+
+  it("turns a repository's pull requests on by sending its whole held item with pulls", async () => {
+    const held = { type: "repository", id: "acme/api", owner: "acme", name: "api", ignore_labels: ["wontfix"] };
+    const { onClose } = open({ ...GITHUB, items: [held] });
+    const pulls = screen.getByRole("switch", { name: "Pull requests of acme/api" });
+    expect(pulls).not.toBeChecked();
+    await userEvent.click(pulls);
+    await review();
+    expect(await screen.findByText(/pull requests turned on for acme\/api/)).toBeVisible();
+    expect(screen.queryByText(/Turning pull requests off/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(parseKnowledgeSourceLinks).not.toHaveBeenCalled();
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({ add_items: [{ ...held, pulls: true }] });
+  });
+
+  it("names the stored pull requests that turning them off removes", async () => {
+    const held = { type: "repository", id: "acme/api", owner: "acme", name: "api", pulls: true };
+    const off =
+      "Turning pull requests off removes 3 stored pull requests of acme/api and their links. Turning them back on reads them again.";
+    const { onClose } = open({
+      ...GITHUB,
+      items: [held],
+      sync: {
+        ...GITHUB.sync!,
+        repositories: [
+          {
+            repository: "acme/api",
+            status: "ok",
+            reason: "",
+            reset_at: "",
+            documents: 10,
+            pull_documents: 3,
+            pulls_status: "ok",
+          },
+        ],
+      },
+    });
+    const pulls = screen.getByRole("switch", { name: "Pull requests of acme/api" });
+    expect(pulls).toBeChecked();
+    await userEvent.click(pulls);
+    expect(pulls).toHaveAccessibleDescription(off);
+    await review();
+    expect(await screen.findByText(/pull requests turned off for acme\/api/)).toHaveTextContent(off);
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    const { pulls: _, ...kept } = held;
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({ add_items: [kept] });
+  });
+
+  describe("boards", () => {
+    const held = { type: "repository", id: "acme/api", owner: "acme", name: "api", pulls: true, boards: [3] };
+    const board = (n: number, title: string) => ({
+      board: `acme/${n}`,
+      title,
+      status: "ok" as const,
+      error: "",
+      listed_at: "2026-01-02T00:00:00Z",
+      fields: {},
+      counts: { member: 4 },
+      withheld_by_repository: {},
+    });
+    const proposal = (owner: string, number: number, title: string) => ({
+      owner,
+      number,
+      title,
+      rule: "Roadmap *",
+      first_seen: "2026-01-02T00:00:00Z",
+    });
+    const help =
+      "A board stays proposed while it is open and its title matches a rule. To drop a proposal, narrow the rule.";
+    const withBoards = (items: Record<string, unknown>[] = [held]) => ({
+      ...GITHUB,
+      items,
+      kind_options: { board_rules: ["Roadmap *"] },
+    });
+
+    it("lists the owner's chosen and proposed boards by title, takes another number, and keeps pulls", async () => {
+      vi.mocked(inspectKnowledgeSource).mockResolvedValue(
+        boardsDetail({
+          boards: [board(3, "Roadmap")],
+          proposed_boards: [proposal("acme", 7, "Roadmap Q3"), proposal("beta", 2, "Roadmap beta")],
+        }),
+      );
+      const { onClose } = open(withBoards());
+      const field = screen.getByRole("group", { name: "Boards of acme/api" });
+      expect(await within(field).findByRole("checkbox", { name: "Roadmap #3 · Read" })).toBeChecked();
+      const proposed = within(field).getByRole("checkbox", { name: "Roadmap Q3 #7 · proposed by the rule Roadmap *" });
+      expect(proposed).not.toBeChecked();
+      expect(within(field).queryByRole("checkbox", { name: /Roadmap beta/ })).toBeNull();
+      await userEvent.click(proposed);
+      fireEvent.input(within(field).getByLabelText("Another board number"), { target: { value: "12" } });
+      await userEvent.click(within(field).getByRole("button", { name: "Add board" }));
+      expect(within(field).getByRole("checkbox", { name: "Board #12 · added here" })).toBeChecked();
+      expect(await axeViolations(document.body)).toEqual([]);
+      expect(unlabeledControls(document.body)).toEqual([]);
+      await review();
+      expect(await screen.findByText(/boards 3, 7, 12 read for acme\/api/)).toBeVisible();
+      await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+      await waitFor(() => expect(onClose).toHaveBeenCalled());
+      expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({
+        add_items: [{ ...held, boards: [3, 7, 12] }],
+      });
+    });
+
+    it("says how many boards a source reads when a save selects more", async () => {
+      vi.mocked(updateKnowledgeSource).mockRejectedValue(
+        new ApiError({
+          status: 422,
+          code: "BOARDS_MAX",
+          message: "boards: 51 boards selected; knowledge_boards_per_source_max is 50",
+          detail: { selected: 51, limit: 50 },
+        }),
+      );
+      open(withBoards());
+      const field = screen.getByRole("group", { name: "Boards of acme/api" });
+      fireEvent.input(within(field).getByLabelText("Another board number"), { target: { value: "51" } });
+      await userEvent.click(within(field).getByRole("button", { name: "Add board" }));
+      await review();
+      await userEvent.click(await screen.findByRole("button", { name: "Save changes" }));
+      expect(
+        await screen.findByText(
+          "These changes select 51 boards, and a source reads at most 50. Remove some boards before saving.",
+        ),
+      ).toBeVisible();
+    });
+
+    it("approves a proposed board on the first repository of its owner, sending its held item whole", async () => {
+      const other = { type: "repository", id: "acme/web", owner: "acme", name: "web", boards: [9] };
+      vi.mocked(inspectKnowledgeSource).mockResolvedValue(
+        boardsDetail({ proposed_boards: [proposal("acme", 7, "Roadmap Q3")] }),
+      );
+      vi.mocked(updateKnowledgeSource).mockResolvedValue({
+        ...UPDATED,
+        items: [{ ...held, boards: [3, 7] }, other],
+        boards_added: ["acme/7"],
+      });
+      const { onUpdated } = open(withBoards([held, other]));
+      expect(await screen.findByText(help)).toBeVisible();
+      await userEvent.click(await screen.findByRole("button", { name: "Approve Roadmap Q3 (acme/7)" }));
+      expect(await screen.findByText("Approved acme/7: the next sync reads it.")).toBeVisible();
+      expect(updateKnowledgeSource).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({
+        add_items: [{ type: "repository", id: "acme/api", owner: "acme", name: "api", pulls: true, boards: [3, 7] }],
+      });
+      expect(onUpdated).toHaveBeenCalled();
+    });
+
+    it("disables Approve for a board whose owner has no repository in the source, and sends nothing", async () => {
+      vi.mocked(inspectKnowledgeSource).mockResolvedValue(
+        boardsDetail({ proposed_boards: [proposal("beta", 2, "Roadmap beta")] }),
+      );
+      open(withBoards());
+      const approve = await screen.findByRole("button", { name: "Approve Roadmap beta (beta/2)" });
+      expect(approve).toBeDisabled();
+      expect(approve).toHaveAccessibleDescription("Add a repository of beta first");
+      await userEvent.click(approve);
+      expect(updateKnowledgeSource).not.toHaveBeenCalled();
+    });
+
+    it("reads the boards only of a source that selects one or has board rules", async () => {
+      open(GITHUB);
+      expect(screen.getByRole("group", { name: "Boards of acme/api" })).toBeVisible();
+      expect(inspectKnowledgeSource).not.toHaveBeenCalled();
+      cleanup();
+      open({ ...GITHUB, kind_options: { board_rules: ["Roadmap *"] } });
+      await waitFor(() => expect(inspectKnowledgeSource).toHaveBeenCalledTimes(1));
+    });
+
+    it("keeps an item's boards when its pull requests switch moves", async () => {
+      const item = { type: "repository", id: "acme/api", owner: "acme", name: "api", boards: [7] };
+      const { onClose } = open({ ...GITHUB, items: [item] });
+      await userEvent.click(screen.getByRole("switch", { name: "Pull requests of acme/api" }));
+      await review();
+      await userEvent.click(await screen.findByRole("button", { name: "Save changes" }));
+      await waitFor(() => expect(onClose).toHaveBeenCalled());
+      expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({ add_items: [{ ...item, pulls: true }] });
+    });
+
+    it("sends changed board rules in the kind options", async () => {
+      const { onClose } = open(withBoards());
+      const rules = screen.getByLabelText(/^Board rules/);
+      expect(rules).toHaveValue("Roadmap *");
+      fireEvent.input(rules, { target: { value: "Roadmap *\nPlan *\nPlan *" } });
+      await review();
+      expect(await screen.findByText(/board rules changed/)).toBeVisible();
+      await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+      await waitFor(() => expect(onClose).toHaveBeenCalled());
+      expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({
+        kind_options: { board_rules: ["Roadmap *", "Plan *"] },
+      });
+    });
+  });
+
+  it("tells a repository whose installation cannot read pull requests, and sends nothing for it", () => {
+    open({
+      ...GITHUB,
+      items: [{ type: "repository", id: "acme/api", owner: "acme", name: "api", pulls: true }],
+      sync: {
+        ...GITHUB.sync!,
+        repositories: [
+          {
+            repository: "acme/api",
+            status: "ok",
+            reason: "",
+            reset_at: "",
+            documents: 4,
+            pull_documents: 0,
+            pulls_status: "missing_permission",
+          },
+        ],
+      },
+    });
+    expect(screen.getByRole("switch", { name: "Pull requests of acme/api" })).toHaveAccessibleDescription(
+      "Pull requests not read: the GitHub App installation needs the Pull requests: read permission.",
+    );
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
   });
 });

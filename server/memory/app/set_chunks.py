@@ -1,9 +1,9 @@
 """Verbatim chunks for a long `memory.set` value.
 
-`memory.set` embeds the first `EXCERPT_LIMIT` characters of a value's stored JSON, so the
-rest of a long value (an investigation note, an evidence dump, a report stored as one
-memory) would be findable only through that head. A searchable value whose stored JSON runs
-past the excerpt's room after its key is therefore also written to `loom.memory_chunks`
+`memory.set` embeds the first `EXCERPT_LIMIT` characters of a value's JSON, so the rest of
+a long value (an investigation note, an evidence dump, a report stored as one memory) would
+be findable only through that head. A searchable value whose stored JSON runs past the
+excerpt's room after its key is therefore also written to `loom.memory_chunks`
 in the 800/100 geometry `memory.set_from_messages` uses, with `parent_memory_key` set to
 the memory key so the search's chunk plane lifts the parent fact.
 
@@ -27,7 +27,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -272,6 +272,46 @@ async def tombstone_row_chunks_fail_open(
     )
 
 
+async def relabel_row_chunks(
+    row: Any, *, label_set_id: int, reach_removed: Sequence[str], ch: Any = None
+) -> int:
+    """Store the live chunks of the memory row `row` again with the label columns of its
+    declassified version, each over itself as `_chunk_state_row` puts one back: a chunk
+    keeps no wider label than its row. Every writer of the key shares its chunk session,
+    so only `row`'s own chunks are relabelled: its agent's, under its label before the
+    declassify, holding a passage of its value; another writer's chunk keeps its own
+    label. A failure is logged, never raised: a chunk left with the old label is served
+    to fewer readers, never more. Returns the chunks stored."""
+    from server.core.ch import get_client
+
+    client = ch or get_client()
+    try:
+        rows = await _key_chunks(
+            client,
+            org=row.org,
+            namespace=row.namespace,
+            memory_key=row.memory_key,
+            user_id=str(row.user_id or "-"),
+            strong=True,
+        )
+        own_label = label_scope.carried(row, label_scope.DEPENDENT_COLUMNS)
+        passages = passage_identities(row.value, row.memory_type)
+        relabelled = [
+            _chunk_state_row(r, org=row.org, namespace=row.namespace, live=True)
+            | {"label_set_id": label_set_id, "reach_removed": list(reach_removed)}
+            for r in rows
+            if r.get("agent") == row.agent
+            and label_scope.carried(r, label_scope.DEPENDENT_COLUMNS) == own_label
+            and (int(r.get("chunk_index") or 0), _sha_text(r.get("content_sha256"))) in passages
+        ]
+        if relabelled:
+            await _insert_chunk_states(client, relabelled)
+        return len(relabelled)
+    except Exception as e:  # noqa: BLE001 — the row's own declassified version stands
+        log.warning("chunk relabel failed for %s (non-fatal): %s", row.memory_key, e)
+        return 0
+
+
 def set_chunk_identities(
     value: Any, memory_type: str, memory_key: str, *, at_least: int = 0
 ) -> frozenset[tuple[int, str]]:
@@ -349,6 +389,12 @@ async def _embed_chunks(embedder: Any, chunks: list[str]) -> list[list[float]]:
     return serial
 
 
+def cuts_into_chunks(value: Any, memory_type: str, memory_key: str) -> bool:
+    """Whether `write_set_chunks` writes chunks for `value`: a value of a searchable type
+    that the row's own excerpt does not hold whole."""
+    return bool(_chunked_text(value, memory_type, memory_key, None))
+
+
 def plan_set_chunks(
     value: Any,
     memory_type: str,
@@ -381,9 +427,11 @@ def _chunked_text(value: Any, memory_type: str, memory_key: str, limit: int | No
         limit = EXCERPT_LIMIT
     if not is_searchable_type(memory_type):
         return ""
-    # The excerpt is cut from the stored JSON, where a non-ASCII character takes six (a
-    # short Cyrillic or CJK text already runs past it), and keeps room for the key suffix
-    # `build_excerpt` adds.
+    # Measured on the stored JSON, where a non-ASCII character takes six: never shorter
+    # than the text the excerpt is cut from (`build_excerpt` reads those escapes back), so
+    # every value the excerpt clips is chunked, and a value's chunk identities, which
+    # search checks a chunk against, do not depend on its excerpt. The excerpt keeps room
+    # for the key suffix `build_excerpt` adds.
     if memory_key and not is_import_key(memory_key):
         limit -= len(f" (#{memory_key})")
     embedded = procedural_text_source(memory_type, value) or json.dumps(value)
@@ -397,16 +445,17 @@ def _chunk_sha(chunk: str) -> str:
 async def write_set_chunks(
     input: Any,
     *,
+    head: Mapping[str, Any],
     memory_type: str | None = None,
     limit: int | None = None,
     ch: Any = None,
     embedder: Any = None,
-    head: Mapping[str, Any] | None = None,
 ) -> int:
     """Write the verbatim chunks of a long memory.set value; the number of
     chunk rows written (0 when the value is short, the type is not
-    searchable, or the setting is off). `head`: the memory row the chunks are
-    of, whose label set and removals each chunk carries (none without one).
+    searchable, or the setting is off). Each chunk carries the label set and
+    removals of `head`, the memory row the write committed (the defaults for a row
+    without them).
 
     Called AFTER the fact row and its embedding are committed (on ClickHouse, inserted;
     under Postgres a write answering at its commit may not be published yet): the chunks
@@ -458,6 +507,7 @@ async def write_set_chunks(
     session_id = set_chunk_session_id(input.memory_key)
     run_id = str(getattr(input, "run_id", "") or "-")
     now = naive_utc_now()
+    label = label_scope.carried(head, label_scope.DEPENDENT_COLUMNS)
     rows: list[dict[str, Any]] = []
     for i, ((chunk, line_start, line_end), e) in enumerate(zip(chunks, embedded, strict=True)):
         if not e.written:
@@ -482,7 +532,7 @@ async def write_set_chunks(
                 "source_url": session_id,
                 "created_at": now,
                 "tombstoned_at": None,
-                **label_scope.carried(head or {}, label_scope.DEPENDENT_COLUMNS),
+                **label,
             }
         )
     # The previous value's chunks that this value does not re-assert go
@@ -534,12 +584,14 @@ def _sequential() -> str:
 
 
 async def _head_still_embedded(input: Any, *, ch: Any) -> bool:
-    """The key's live head, read strongly, is a row search may serve."""
+    """The key's live head, read strongly, is a row search may serve: read whatever the
+    caller's label scope leaves out, since the write may have gone above a head its caller
+    cannot read."""
     import server.memory.store as memory_repo
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.domain.memory_types import is_embedded
 
-    head = await memory_repo.get_by_key(
+    head = await memory_repo.get_by_key_for_write(
         memory_repo.Identity(
             org=input.org,
             namespace=input.namespace,
@@ -559,18 +611,18 @@ async def _head_still_embedded(input: Any, *, ch: Any) -> bool:
 async def write_set_chunks_fail_open(
     input: Any,
     *,
+    head: Mapping[str, Any],
     memory_type: str | None = None,
     limit: int | None = None,
     ch: Any = None,
     embedder: Any = None,
-    head: Mapping[str, Any] | None = None,
 ) -> int:
     """`write_set_chunks` for the memory.set write path: the fact row is
     already in, so a chunk failure is logged and the write answers with
     `chunks_written=0`, never an error."""
     try:
         return await write_set_chunks(
-            input, memory_type=memory_type, limit=limit, ch=ch, embedder=embedder, head=head
+            input, head=head, memory_type=memory_type, limit=limit, ch=ch, embedder=embedder
         )
     except Exception as e:  # noqa: BLE001 — the fact row is written
         log.warning(

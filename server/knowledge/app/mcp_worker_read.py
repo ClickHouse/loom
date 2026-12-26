@@ -8,7 +8,7 @@ import json
 import math
 import ssl
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass
 from functools import partial
@@ -47,6 +47,9 @@ _WATCH_PATH = "/v1/watch"
 # the request body that carries them.
 _MAX_WATCH_IDS = 240  # not a setting: the source worker's own bound
 _MAX_WATCH_BODY = 524_288  # not a setting: the source worker's own bound
+_LIVE_OP_PATH = "/v1/live-op"
+# The bytes of the body that carries one mapped live operation's parameters.
+_MAX_LIVE_OP_BODY = 524_288  # not a setting: the source worker's own bound
 _ENROLLMENT_PATH = "/v1/enroll"
 # not a setting: bounds the signed enrollment response and its JSON envelope
 _MAX_ENROLLMENT_BODY = 8192 + 64
@@ -282,6 +285,65 @@ def _issue_watch(
     )
 
 
+@dataclass(frozen=True, repr=False)
+class LiveOpScope:
+    """One run of a live profile's operation for a live registration: the operation by
+    its name and the digest Loom approved it by, and whose credential it is sent with.
+    `account` is the person's own account for a `connected` or `obo` operation, and
+    `actor` the bot acting for that person under `obo`."""
+
+    worker_id: UUID
+    org: str
+    namespace: str
+    registration_id: UUID
+    profile_digest: str
+    requester: str
+    op: str
+    op_sha256: str
+    credential_mode: Literal["service", "connected", "obo", "none"]
+    account: WorkerAccountScope | None = None
+    actor: str | None = None
+
+
+def _issue_live_op(
+    scope: LiveOpScope,
+    body: bytes,
+    *,
+    issuer: str,
+    signing_key: Ed25519PrivateKey,
+    lifetime_seconds: int,
+) -> _Issued:
+    """A grant to run one operation with the parameters `body` carries, whose digest it
+    signs. A signed grant past the source worker's byte bound is `unsupported` and never
+    sent."""
+    issued = _sign(
+        scope.worker_id,
+        {
+            "operation": "live_op",
+            "binding": {
+                "worker_id": str(scope.worker_id),
+                "org": scope.org,
+                "namespace": scope.namespace,
+                "registration_id": str(scope.registration_id),
+                "profile_digest": scope.profile_digest,
+                "requester": scope.requester,
+            },
+            "op": scope.op,
+            "op_sha256": scope.op_sha256,
+            "credential_mode": scope.credential_mode,
+            "account": None if scope.account is None else _account_binding(scope.account),
+            "actor": scope.actor,
+            "body_sha256": hashlib.sha256(body).hexdigest(),
+        },
+        issuer=issuer,
+        signing_key=signing_key,
+        lifetime_seconds=lifetime_seconds,
+    )
+    if len(issued.token) > _MAX_GRANT_BYTES:
+        raise WorkerReadRefused("unsupported")
+    return issued
+
+
 class WorkerDocument(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
 
@@ -409,6 +471,73 @@ class WorkerWatch(BaseModel):
         if not self.watching and (self.resumed or self.changed or self.list_changed):
             raise ValueError("a worker that does not watch names nothing")
         return self
+
+
+class WorkerLiveOpColumn(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
+
+    name: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+    type: Literal["string", "integer", "number", "boolean", "datetime", "json"]
+
+
+# The reason each status of a mapped live operation may carry.
+_LIVE_OP_REASONS: dict[str, frozenset[str | None]] = {
+    "ok": frozenset({None}),
+    "rate_limited": frozenset({None}),
+    "cut_off": frozenset({"bytes"}),
+    "refused": frozenset({"mapping_changed", "param_invalid"}),
+    "unavailable": frozenset({"upstream_error"}),
+}
+
+
+class WorkerLiveOpReply(BaseModel):
+    """What one mapped live operation answers: rows with `ok`, else why there are none.
+    `rate` holds the rate-limit headers of the upstream answer, as the source worker
+    passes them on."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
+
+    status: Literal["ok", "cut_off", "refused", "rate_limited", "unavailable"]
+    request_id: UUID
+    reason: Literal["bytes", "mapping_changed", "param_invalid", "upstream_error"] | None = None
+    parameter: Annotated[str, StringConstraints(max_length=64)] | None = None
+    retry_after_s: Annotated[float, Field(ge=0, le=86_400)] | None = None
+    columns: Annotated[list[WorkerLiveOpColumn], Field(max_length=64)] = []
+    rows: Annotated[list[list[str | int | float | bool | None]], Field(max_length=1000)] = Field(
+        [], repr=False
+    )
+    truncated: bool = False
+    rate: Annotated[
+        dict[
+            Annotated[str, StringConstraints(max_length=64)],
+            Annotated[str, StringConstraints(max_length=64)],
+        ],
+        Field(max_length=16),
+    ] = {}
+
+    @model_validator(mode="after")
+    def _reason_fits_status(self) -> Self:
+        if (
+            self.reason not in _LIVE_OP_REASONS[self.status]
+            or (self.parameter is not None and self.reason != "param_invalid")
+            or (self.retry_after_s is not None and self.status != "rate_limited")
+            or (self.rows and self.status != "ok")
+            or any(len(row) != len(self.columns) for row in self.rows)
+        ):
+            raise ValueError("a live operation's reply holds together")
+        return self
+
+
+def _live_op_reply(payload: bytearray, issued: _Issued) -> WorkerLiveOpReply:
+    """A live operation's reply that Loom can use whole; any other, and one bound to
+    another request, is `denied`."""
+    try:
+        reply = WorkerLiveOpReply.model_validate_json(payload)
+    except ValidationError:
+        raise WorkerReadRefused("denied") from None
+    if reply.request_id != issued.request_id:
+        raise WorkerReadRefused("denied")
+    return reply
 
 
 class ProofCheck(Protocol):
@@ -761,6 +890,53 @@ class WorkerReadChannel:
             self._maximum,
             partial(_account_reply, WorkerWatch),
             unchanged,
+            body=body,
+        )
+
+    async def live_op(
+        self,
+        scope: LiveOpScope,
+        params: Mapping[str, Any],
+        *,
+        require_current: Callable[[], Awaitable[bool]],
+    ) -> WorkerLiveOpReply:
+        """Run one mapped live operation with `params`, which travel as the request's
+        body, `{"params": {...}}`, whose digest the grant signs. The call takes one of
+        the live share's slots. Parameters the source worker would refuse for their
+        bytes are `unsupported` and never sent. `require_current` is checked after the
+        reply, inside the grant's life."""
+        try:
+            body = json.dumps(
+                {"params": dict(params)},
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("utf-8")
+        except (TypeError, ValueError):
+            raise WorkerReadRefused("unsupported") from None
+        if len(body) > _MAX_LIVE_OP_BODY:
+            raise WorkerReadRefused("unsupported")
+
+        def issue() -> _Issued:
+            return _issue_live_op(
+                scope,
+                body,
+                issuer=self._issuer,
+                signing_key=self._key,
+                # As a watch's: the worker's `timeout` for a slow upstream arrives as an
+                # answer before the channel's deadline.
+                lifetime_seconds=self._seconds - 1 - _CLOCK_SKEW_S,
+            )
+
+        return await self._granted(
+            "live",
+            scope.worker_id,
+            issue,
+            _LIVE_OP_PATH,
+            self._maximum,
+            _live_op_reply,
+            require_current,
             body=body,
         )
 

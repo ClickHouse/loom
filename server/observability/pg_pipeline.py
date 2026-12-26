@@ -6,6 +6,7 @@
   from a write to its being searchable. It stops at the read's deadline
   (`outcome=deadline`: LOOM_PG_PROJECTION_WAIT_MS, or what a re-entrant pass has left):
   the op answers 503 PROJECTION_BEHIND, a report that may skip the projection reads on.
+  A proposal queue still missing a row after the wait reports `outcome=unpublished`.
 - `loom.pg.projection_lag_ms`: from a revision's commit transaction's start to its
   delivery clearing its last search target (the document landed, or a claim settled a
   revision no longer served unsent), on Postgres's clock, recorded once that commits
@@ -31,7 +32,8 @@
   from the memory backlog read; `loom.pg.publish_lane_unheld_s` and
   `loom.pg.sync_standbys_dropped` from each process's lane check
   (`server.memory.app.pg_lanes`); `loom.pg.journal_ahead_s` and
-  `loom.pg.journal_past_horizon_s` from the journal's partition worker; and
+  `loom.pg.journal_past_horizon_s` from the journal's partition worker;
+  `loom.pg.published_ahead_s` from the knowledge retention worker; and
   `loom.pg.database.oldest_snapshot_age_s` {holder} from the retention pass's database read.
 - The security mirrors' readings (`server.core.pg_mirrors`): `loom.pg.mirror_owed`,
   `loom.pg.mirror_parked`, `loom.pg.mirror_oldest_owed_age_s`, `loom.pg.mirror_sender_held`
@@ -185,6 +187,11 @@ _stats_reads: dict[str, tuple[None, float]] = {}
 _unconfirmed: dict[str, tuple[tuple[int, float | None], float]] = {}
 _lane_checks: dict[str, tuple[LaneCheck, float]] = {}
 _journal: dict[str, tuple[Journal, float]] = {}
+# The knowledge retention worker's reading of the published copies' partitions: seconds
+# from now to the first hour with none.
+_published: dict[str, tuple[float, float]] = {}
+# The content key retirement's last reading: (overdue_s, suspended_overdue_s).
+_content_keys: dict[str, tuple[tuple[float, float], float]] = {}
 _lock = threading.Lock()
 
 
@@ -246,6 +253,16 @@ def set_lane_check(check: LaneCheck) -> None:
 
 def set_journal(reading: Journal) -> None:
     _put(_journal, "", reading)
+
+
+def set_published_ahead(ahead_s: float) -> None:
+    _put(_published, "", ahead_s)
+
+
+def set_content_keys(overdue_s: float, suspended_overdue_s: float) -> None:
+    """The content key retirement's reading: how long the oldest work it owes has been past
+    due, over the orgs it takes and over the suspended orgs."""
+    _put(_content_keys, "", (overdue_s, suspended_overdue_s))
 
 
 def fresh_readings() -> dict[str, tuple[Backlog, float]]:
@@ -488,6 +505,29 @@ def _register_publication(meter: Any) -> None:
         "s",
         "Seconds from now to the first hour with no memory journal partition",
         lambda: [(j.ahead_s, {}) for j in journals()],
+    )
+    _gauge(
+        meter,
+        "loom.pg.published_ahead_s",
+        "s",
+        "Seconds from now to the first hour with no published document copies partition",
+        lambda: [(r, {}) for r, _ in _fresh(_published).values()],
+    )
+    _gauge(
+        meter,
+        "loom.pg.content_keys.overdue_s",
+        "s",
+        "Seconds the oldest content key retirement or key table rewrite owed has been past "
+        "due, over the orgs the retirement takes, at its last pass; 0 for none",
+        lambda: [(r[0], {}) for r, _ in _fresh(_content_keys).values()],
+    )
+    _gauge(
+        meter,
+        "loom.pg.content_keys.suspended_overdue_s",
+        "s",
+        "Seconds the oldest content key retirement owed by a suspended org has been past due, "
+        "at the retirement's last pass; 0 for none",
+        lambda: [(r[1], {}) for r, _ in _fresh(_content_keys).values()],
     )
     _gauge(
         meter,

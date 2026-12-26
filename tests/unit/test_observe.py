@@ -86,10 +86,46 @@ async def test_record_single_insert_no_llm_no_embedding(install_ch, monkeypatch)
     row = rows[0]
     assert row["memory_type"] == "episodic"
     assert row["source_trace"] == "observe.record"
+    assert row["capture_demote_days"] is out.capture_demote_days is None
+    assert row["expires_at"] is None
+    assert row["on_expire"] == row["expire_reason"] == ""
     assert settings.get("async_insert") == 0
     assert out.kind == "file_edit"
     assert OBSERVATION_TAG in row["tags"]
     assert "file_edit" in row["tags"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run_id", ["-", "closed-run"])
+@pytest.mark.parametrize("ready", [False, True])
+@pytest.mark.parametrize("days", [3, 36500, 2**32])
+async def test_capture_is_independent_of_deletion(install_ch, monkeypatch, run_id, ready, days):
+    from server.settings import settings
+
+    async def fleet_at(migration: int) -> bool:
+        assert migration == observe_handlers._CAPTURE_DEMOTION_MIGRATION
+        return ready
+
+    monkeypatch.setattr(observe_handlers, "fleet_at_cached", fleet_at)
+    monkeypatch.setattr(settings, "memory_run_complete_expire_days", days)
+    ch = install_ch(StubCH())
+    answer = await handle_observe_record(
+        ObserveRecordInput(
+            org="org",
+            namespace="home",
+            agent="assistant",
+            session_id="tools",
+            run_id=run_id,
+            tool_name="Read",
+            demote_after_capture=True,
+        )
+    )
+    assert len(ch.insert_calls) == 1
+    row = ch.insert_calls[0][1][0]
+    expected = days if ready and days < 2**32 else None
+    assert row["capture_demote_days"] == answer.capture_demote_days == expected
+    assert row["expires_at"] is None
+    assert row["on_expire"] == row["expire_reason"] == ""
 
 
 @pytest.mark.asyncio

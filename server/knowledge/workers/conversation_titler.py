@@ -54,7 +54,7 @@ from server.llm import customer
 from server.memory.app import extraction_policy
 from server.memory.app import labels as derivations
 from server.memory.domain.extraction_policy import with_policy
-from server.memory.domain.labels import carried
+from server.memory.domain.labels import removals_of
 from server.memory.domain.sensitivity import reads_high
 from server.observability import cost_accumulator
 from server.observability.genai import llm_stage
@@ -158,7 +158,11 @@ async def _make_title(
     # so later passes do not pay for the same title again.
     refused = reads_high(title)
     await _store_title(
-        row, existing, "" if refused else title, refused=refused, removed=carried(plain)
+        row,
+        existing,
+        "" if refused else title,
+        refused=refused,
+        removed=() if refused else removals_of(plain),
     )
     return "refused" if refused else "titled"
 
@@ -201,7 +205,7 @@ async def _store_title(
     removed: tuple[str, ...] = (),
 ) -> None:
     """Store `title` on the thread's row, with the removals of the turns it was written from
-    (`removed`); a refusal mark stores no text, so none."""
+    (`removed`, none for a refusal mark, which stores no text)."""
     now = naive_utc_now_seconds()
     if existing is not None:
         # A stored row (conversation.create with no title): carry every
@@ -225,7 +229,7 @@ async def _store_title(
     if refused:
         new_row["metadata"] = with_title_refused(metadata_object(new_row["metadata"]))
     # The removals of the turns this title came from, never the replaced title's alone.
-    new_row["reach_removed"] = list(removed if title else ())
+    new_row["reach_removed"] = list(removed)
     await conversation_repo.insert_thread(new_row)
 
 
@@ -256,7 +260,7 @@ async def _make_head_title(
     if not title:
         return None
     refused = reads_high(title)
-    removed = () if refused else carried(kept)
+    removed = () if refused else removals_of(kept)
     if not await _store_head_title(
         row, head, user, author, "" if refused else title, refused=refused, removed=removed
     ):
@@ -408,20 +412,18 @@ async def run_pass(cfg: ConversationTitlerConfig | None = None) -> ConversationT
             # theirs wait, taking no slot
             exclude_orgs=await customer.switched_off_orgs() | set(refused),
         )
-        # A thread of a derived shadow holds labelled turns only: none is titled.
-        candidates = [
-            r
-            for r in cast(list[TitleCandidate], rows)
-            if not derivations.skips_namespace(WORKER, str(r["namespace"]))
-        ]
+        candidates = cast(list[TitleCandidate], rows)
         gated = await derivations.derivation_gated()
         keys = [(str(r["org"]), str(r["namespace"]), str(r["thread_id"])) for r in candidates]
         heads = await pg_threads.fetch_heads(keys) if pg.enabled() else {}
         stored = {} if pg.enabled() else await conversation_repo.thread_rows(keys)
         for row in candidates:
             # A refused thread is written like a titled one (a model call or a mark), so it
-            # takes a slot.
-            if result.titled + result.refused >= cfg.max_threads_per_pass:
+            # takes a slot. Once LOOM_LLM_PROVIDER=none takes effect the rest wait for an LLM.
+            if (
+                result.titled + result.refused >= cfg.max_threads_per_pass
+                or settings.llm_disabled()
+            ):
                 break
             if not org_registry.takes_work(str(row["org"]), refused):
                 continue

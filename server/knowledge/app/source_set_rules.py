@@ -49,6 +49,7 @@ from server.knowledge.app import (
     source_rules,
 )
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app.removal_audit import audit_requester
 from server.knowledge.app.source_controls import (
     DECISION_COUNT_MAX,
     SourceState,
@@ -61,7 +62,7 @@ from server.knowledge.app.source_rules import StoredMatches
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.legal_holds import HeldSet
-from server.knowledge.domain.removal_request import audit_requester, requester_of
+from server.knowledge.domain.removal_request import requester_of
 from server.knowledge.domain.source_controls import (
     PENDING_DELAY,
     PREVIEW_TTL,
@@ -673,9 +674,10 @@ async def _sync_after_rules(src: KnowledgeSource, *, full_turn: bool, clear: Seq
     full sync request (what a removed rule kept out comes back) and the cleared block."""
     state = await source_ops._read_state(src)
     changes: dict[str, Any] = {}
-    if full_turn and not source_ops._full_request_waiting(state):
-        changes |= source_ops._asked(full=True)
-    stored = domain.json_object(state.get("detail", "")).get("blocked")
+    detail = domain.json_object(state.get("detail", ""))
+    if full_turn and (asked := source_ops.request_over(detail, full=True)) is not None:
+        changes |= asked
+    stored = detail.get("blocked")
     merged = merge_blocked(stored, checked=clear, found=())
     if merged != (stored if isinstance(stored, list) else []):
         changes["blocked"] = merged
@@ -1029,7 +1031,7 @@ def set_rules_audit_subject(input: KnowledgeSourceSetRulesInput, response: Any) 
             "index": p["index"],
             "rule_id": p.get("rule_id", ""),
             "kind": p.get("kind", ""),
-            **_asked_by(input.org, input.add[p["index"]]),
+            **_asked_by(input.org, input.namespace, input.add[p["index"]]),
         }
         for p in previews
         if p.get("index") is not None
@@ -1055,12 +1057,13 @@ def set_rules_audit_subject(input: KnowledgeSourceSetRulesInput, response: Any) 
     }
 
 
-def _asked_by(org: str, rule: RuleInput) -> dict[str, str]:
+def _asked_by(org: str, namespace: str, rule: RuleInput) -> dict[str, Any]:
     """A `document` rule's reason and the requester sent, as an audit row names them
     (`audit_requester`); {} for another kind."""
     if rule.kind != "document":
         return {}
-    return {"reason": asked_reason(rule.kind, rule.reason), **audit_requester(org, rule.requester)}
+    asked = audit_requester(org, namespace, rule.requester)
+    return {"reason": asked_reason(rule.kind, rule.reason), **asked}
 
 
 __all__ = [

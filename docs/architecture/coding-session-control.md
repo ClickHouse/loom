@@ -272,6 +272,18 @@ line cannot be kept. The middle it leaves out of a longer transcript may hold th
 transcript, up to 64 MiB, and stays open past that. Once later turns push the line out of
 what the hook reads, the span still stops the note.
 
+### What the server leaves out of a session's text
+
+A session that stays on the record may still write or read a
+[private note](security.md#private-notes), and its hooks then send turns, commands and
+reports that repeat it. The hooks send them as they are: a hook does not know the person's
+notes. The server cuts the sentences that restate one before it stores or queues anything in
+another namespace than the person's own (`server/memory/app/private_echo.py`): what a
+capture and an observed step hold, the session brief, the working-memory notes and the run's
+texts. The facts it distils later from the observed steps leave out a note saved since. While
+it cannot read the notes it answers 503 `OVERLOADED` with
+`reason: "private_notes_unread"` and stores no memory of the call.
+
 ### Lineage at session start
 
 `startSession` in `lib/session-lineage.mjs` resolves the record before the start hook
@@ -434,6 +446,8 @@ no model is called on the client. The body:
 - `tags` are a capture's (`captureTags` in `lib/session-memory.mjs`: `source:<client>`,
   the scope's and the line of work's), `work:<name>` when the session is bound,
   `source_role:user`, so the server reads the row as said by the person, and `save:<id>`;
+- `wait_for_verdict` is true, so the reply says whether another key already holds the text
+  or a pinned memory refuses it;
 - no `proposed`, `pinned` or `sensitivity`: the server's blacklist, sensitivity check and
   the namespace's review rule decide.
 
@@ -566,6 +580,18 @@ stale, and a stale header would serve memories outside their scope. The agent's 
 on its own branch; the hook surfaces (the startup primer, prompt recall, file context,
 `context.pack`) do. The plugin's server instructions tell the agent to pass
 `include_scoped: true` when the user refers to this task, session or branch.
+
+A save with `only_for` needs the line that the connection leaves out. Its session is the
+connection's `X-Loom-Conversation-Id`, which equals the hooks' lineage after a start, a
+`--resume` and a compaction. It does not after a `/clear` or a `/resume` typed in a running
+session, which both keep the open connection, or in a fork, which recalls by its parent's
+lineage, and Codex's connection names no conversation. There the start hook prints the
+lineage for the agent to pass as `session_id` (`onlyForLine` in `lib/run-progress.mjs`), and
+an agent that ignores the line keeps the memory for the session its connection opened with.
+The hook knows a typed `/resume` by the session that the client process published before it
+(`hostContext`). A compaction gets the line too: it drops the one printed earlier. The
+branch is the save's own `branch:<name>` tag, since the agent knows its branch and the
+connection does not ([direct saves](memory-architecture.md#scoped-memories)).
 
 **End of a task.** The `loom-memory` skill lists the session's scoped memories, names the
 ones from this task to the person and asks whether any should apply everywhere, which
@@ -769,8 +795,9 @@ person, once per server, org and namespace, that Loom counts corrections there, 
 while its own switch is on (`LOOM_USER_CORRECTIONS`, the plugin option `user_corrections`,
 `user_corrections` in `~/.loom/config.json`; `lib/user-corrections.mjs`,
 `captureDeclaration`). The keys it sends are the ones the session recalled, read from the
-recalled stash before the session end removes it. Its file-context lookups send the
-session's run in `X-Loom-Run-Id`, so the rows they print are among the run's receipt keys.
+recalled stash before the session end removes it. Its file-context lookups and its recalls
+send the session's run in `X-Loom-Run-Id`, so the rows they print are among the run's
+receipt keys.
 
 **Offers and the mark.** The session start asks for the person's open offers
 (`memory.user_corrections.list` with `offers_only`) and gives them to the agent in the
@@ -841,7 +868,8 @@ so a token that reads the whole namespace decides it. The queue compares
 version + 1, which an epoch-nanosecond version read as a JSON number does not show.
 `memory.health` reports `conflicted` (`conflicts_ops.conflicted_count`): the count the
 session primer's conflicts line reads, and `total` beside the Review queue's
-`open_conflicts`, cached per read scope for `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`.
+`open_conflicts`, cached per read scope, credential and principal set for
+`LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`.
 
 **After the response.** The probe's reads run before the write answers; the mark and
 its audit row run in a task after it (`after_write.schedule`), at most

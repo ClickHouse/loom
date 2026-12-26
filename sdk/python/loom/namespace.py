@@ -1,7 +1,7 @@
 """Namespace registry client.
 
 await agent.namespaces.register(
-    owner_email="ops@example.com",
+    owner_email="ana",  # your own subject, "" for none, or a person of the org
     description="Detector → validator → reviewer pipeline",
     tags=["pipeline", "detection"],
 )
@@ -35,6 +35,7 @@ class NamespaceClient:
         self,
         *,
         owner_email: str,
+        expected_owner_email: str | None = None,
         description: str | None = None,
         tags: list[str] | None = None,
         active: bool | None = None,
@@ -51,6 +52,9 @@ class NamespaceClient:
         tag_registry: list[dict[str, Any]] | None = None,
         retrieval_defaults: dict[str, Any] | None = None,
         review_policy: str | None = None,
+        memory_protection: Literal["off", "people"] | None = None,
+        writer_proposals: Literal["off", "required"] | None = None,
+        clean_up_auto: Literal["", "misleading", "misleading_and_unused"] | None = None,
         curator_mode: str | None = None,
         reminder_inbox: str | None = None,
         proposal_policy: dict[str, Any] | None = None,
@@ -58,9 +62,18 @@ class NamespaceClient:
         link_suggestions: bool | None = None,
         coverage_sweep: bool | None = None,
         document_review: Literal["off", "agent_drafts"] | None = None,
+        facet_person_grouping: Literal["allow", "deny"] | None = None,
         assistant_default_namespaces: list[str] | None = None,
     ) -> dict[str, Any]:
         """Register this Agent's namespace, or rewrite its row.
+
+        `owner_email` is the caller's own subject, "" for no owner, or a
+        person of the org: the subject they hold a grant or a namespace
+        under, or an email verified for their account, which is stored as
+        its login handle. A server that requires a token refuses any other
+        owner (422, `reason` `owner_unknown`). Pass the owner from
+        `namespace.get` as `expected_owner_email` to refuse a save after
+        a transfer, including "" for an unowned namespace.
 
         A setting left None keeps the stored value, and a new namespace
         takes the server's default (private, active, no endpoints,
@@ -95,12 +108,31 @@ class NamespaceClient:
         when the server that answered does not keep the switch);
         `coverage_sweep` turns the extraction coverage sweep on or off.
 
+        `writer_proposals` — `required` holds a writer’s new shared memories for an admin.
+        `memory_protection` — `people` lets only a person, on their own call,
+        change a memory a person pinned or verified; `off` lets any writer.
+        Only a signed-in person who administers the namespace changes it.
+        Raises `NotAppliedError` when the server that answered does not keep it.
+
+        `clean_up_auto` — once a day Loom expires the memories no person wrote, changed,
+        pinned or verified that agents reported as misleading (`misleading`), or those and
+        the ones it served and no agent used (`misleading_and_unused`): at most 50 a day,
+        each restorable for 14 days; "" turns it off. Raises `ValidationError` with code
+        `RETENTION_APPLIES` where the namespace removes memories by age, and
+        `NotAppliedError` when the server that answered does not keep it.
+
         `document_review` — `agent_drafts` holds an agent's text edit of a
         published document as a draft a person publishes or rejects, and
         refuses its other changes to one; `off` publishes them. Only a
         person's call changes it, and the answer's `document_rules` holds
         the rules as stored. Raises `NotAppliedError` when the server that
         answered stored the row without it.
+
+        `facet_person_grouping` — `deny` refuses facet counts and facets
+        group_by over person-typed fields in this namespace (422
+        `person_grouping_denied`); a filter on one person still works.
+        Raises `NotAppliedError` when the server that answered does not
+        keep it.
 
         `assistant_default_namespaces` — the namespaces an assistant answer
         here reads, besides this one, when its request names none; [] reads
@@ -114,6 +146,7 @@ class NamespaceClient:
             "tag_registry": tag_registry or [],
         }
         optional = {
+            "expected_owner_email": expected_owner_email,
             "tags": tags,
             "description": description,
             "active": active,
@@ -128,6 +161,9 @@ class NamespaceClient:
             "default_conflict_policy": default_conflict_policy,
             "retrieval_defaults": retrieval_defaults,
             "review_policy": review_policy,
+            "memory_protection": memory_protection,
+            "writer_proposals": writer_proposals,
+            "clean_up_auto": clean_up_auto,
             "curator_mode": curator_mode,
             "reminder_inbox": reminder_inbox,
             "proposal_policy": proposal_policy,
@@ -135,19 +171,25 @@ class NamespaceClient:
             "link_suggestions": link_suggestions,
             "coverage_sweep": coverage_sweep,
             "document_review": document_review,
+            "facet_person_grouping": facet_person_grouping,
             "assistant_default_namespaces": assistant_default_namespaces,
         }
         payload.update({k: v for k, v in optional.items() if v is not None})
         return await self._agent.transport.post("/v1/namespace.register", payload)
 
-    async def get(self, namespace: str | None = None) -> dict[str, Any] | None:
-        result = await self._agent.transport.post(
-            "/v1/namespace.get",
-            {
-                "org": self._agent.org,
-                "namespace": namespace or self._agent.namespace,
-            },
-        )
+    async def get(
+        self, namespace: str | None = None, *, protected_counts: bool = False
+    ) -> dict[str, Any] | None:
+        """The namespace's row, or None when it is not registered. With
+        `protected_counts` an administrator is also answered how many memories
+        `memory_protection` covers."""
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": namespace or self._agent.namespace,
+        }
+        if protected_counts:
+            payload["protected_counts"] = True
+        result = await self._agent.transport.post("/v1/namespace.get", payload)
         if not result.get("found"):
             return None
         return result
@@ -189,7 +231,9 @@ class NamespaceClient:
         `cursor=rows.next_cursor`. Raises `LoomError` when the server names `cursor`
         in `ignored_args`: it answered the first page. A page whose `degraded` names
         `identity: restricted_unread` holds no row because the restricted set could
-        not be read: it is not an empty org and not the end of a walk."""
+        not be read: it is not an empty org and not the end of a walk. One whose
+        `degraded` names `identity: collections_unread` may leave out collections the
+        caller reads: the read that decides them failed."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "active_only": active_only,

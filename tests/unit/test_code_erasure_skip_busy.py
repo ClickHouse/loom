@@ -1,10 +1,11 @@
 """A code namespace being erased, on best effort (`server.code.app.index.erasing`).
 
 The purge refuses, retryably, while work begun before the erasure was recorded may still
-write the namespace, and succeeds once it has ended; a pass that starts after the record
-skips the namespace; a refusal on a worker's pass ends at that pass's deadline even when
-the worker never reports again. CH-free: the ledger, the leases and the worker-status
-rows are fakes, and the purge runs in the scopes its saga binds."""
+write the namespace, and succeeds once it has ended, and a worker held for an LLM holds
+none; a pass that starts after the record skips the namespace; a refusal on a worker's
+pass ends at that pass's deadline even when the worker never reports again. CH-free: the
+ledger, the leases and the worker-status rows are fakes, and the purge runs in the scopes
+its saga binds."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.code.app import paths_ingest
 from server.code.app.index import erasing
 from server.code.app.index import ingest_pass as w
 from server.code.app.index import pass_budget as ingest_budget
@@ -31,11 +33,13 @@ BEING_ERASED, HOLDER = erasing.being_erased, erasing._holder
 
 
 class _World:
-    """The code index of `indexed`, the leases held, and the workers' newest rows."""
+    """The code index of `indexed`, the staged shipments of `shipped`, the leases held,
+    and the workers' newest rows."""
 
     def __init__(self, recorded: datetime) -> None:
         self.recorded = recorded
         self.indexed = ["code-a"]
+        self.shipped: list[str] = []
         self.held: set[str] = set()
         self.rows: list[dict[str, Any]] = []
         self.purged: list[Any] = []
@@ -56,8 +60,11 @@ class _World:
         )
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-        assert "code_index_state" in sql
-        return [{"namespace": ns} for ns in self.indexed if ns in params["ns"]]
+        assert "code_index_state" in sql and "code_paths_batches" in sql
+        asked = params["ns"]
+        return [{"namespace": ns, "held": "state"} for ns in self.indexed if ns in asked] + [
+            {"namespace": ns, "held": "batch"} for ns in self.shipped if ns in asked
+        ]
 
 
 @pytest.fixture
@@ -69,6 +76,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def has_live_holder(name: str, **_: Any) -> bool:
         return name in world.held
+
+    async def any_live(names: list[str], **_: Any) -> str | None:
+        return next((n for n in names if n in world.held), None)
 
     async def latest_rows(**kw: Any) -> list[dict[str, Any]]:
         if world.unreadable:
@@ -85,6 +95,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return 7
 
     monkeypatch.setattr(leases, "has_live_holder", has_live_holder)
+    monkeypatch.setattr(leases, "any_live", any_live)
     monkeypatch.setattr(status_store, "latest_rows", latest_rows)
     monkeypatch.setattr(registry, "enabled_workers", enabled_workers)
     monkeypatch.setattr(registry, "enabled_worker_names", lambda: list(world.enabled))
@@ -152,7 +163,10 @@ async def test_a_hold_lasts_a_deadline_past_the_recorded_second(
 
 @pytest.mark.parametrize(
     ("lease", "says"),
-    [("scip_entry:o/code-a", "entry lock"), ("code_refresh:o/code-a", "code.refresh")],
+    [
+        ("scip_entry:o/code-a", "entry lock"),
+        ("code_refresh:o/code-a", "the refresh lease of 'code-a' is held"),
+    ],
 )
 async def test_a_lease_on_the_namespace_refuses_the_purge(
     world: _World, lease: str, says: str
@@ -162,6 +176,44 @@ async def test_a_lease_on_the_namespace_refuses_the_purge(
     with pytest.raises(OverloadedError, match=says):
         await _purge(world, ["code-b", "code-a"])
     world.held.clear()
+    assert await _purge(world, ["code-b", "code-a"]) == 7
+
+
+async def test_a_shipment_being_started_refuses_the_purge_of_a_namespace_with_no_row(
+    world: _World,
+) -> None:
+    """An entry's first shipment starts in a namespace that holds no index-state row and
+    no batch yet, so the start lease is looked for on every namespace asked."""
+    world.indexed = []
+    world.held.add(paths_ingest.start_lease_name("o", "code-a"))
+    with pytest.raises(OverloadedError) as refused:
+        await _purge(world, ["code-b", "code-a"])
+    assert "a shipment upload is starting a batch of 'code-a'" in refused.value.message
+    assert "repeat it" in refused.value.message and world.purged == []
+    world.held.clear()
+    assert await _purge(world, ["code-b", "code-a"]) == 7
+
+
+async def test_a_staged_batch_holds_the_purge_while_a_part_begun_before_it_may_land(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A part upload that passed its check under its lease before the erasure was
+    recorded may insert until that lease ends. The purge of a namespace that holds a
+    batch waits that long, and the ledger's clock margin, past the recorded second. No
+    worker pass writes a namespace that holds only a batch."""
+    second = world.recorded = world.recorded.replace(microsecond=0)
+    world.indexed, world.shipped = [], ["code-a"]
+    world.ingest_row(second - timedelta(seconds=200))  # a pass begun before the erasure
+    bound = 1 + paths_ingest.PART_LEASE_TTL_S + ledger_reads.LEDGER_CLOCK_MARGIN_S
+    assert bound == 121
+    monkeypatch.setattr(erasing, "_now", lambda: second + timedelta(seconds=bound - 0.5))
+    with pytest.raises(OverloadedError) as refused:
+        await _purge(world, ["code-b", "code-a"])
+    assert refused.value.message.startswith(
+        "a shipment upload that began before the erasure may still be writing 'code-a'; "
+    )
+    assert world.purged == []
+    monkeypatch.setattr(erasing, "_now", lambda: second + timedelta(seconds=bound))
     assert await _purge(world, ["code-b", "code-a"]) == 7
 
 
@@ -195,6 +247,36 @@ async def test_an_enabled_worker_with_no_finished_row_holds_the_purge_to_its_dea
         await _purge(world)
     world.recorded = datetime.now(UTC) - timedelta(seconds=920)  # its deadline is past
     assert await _purge(world) == 7
+
+
+@pytest.mark.parametrize("last_row", [None, "failed"])
+@pytest.mark.parametrize("provider", ["openai", "none"])
+async def test_a_worker_held_for_an_llm_holds_no_purge(
+    world: _World, monkeypatch: pytest.MonkeyPatch, last_row: str | None, provider: str
+) -> None:
+    """`code_summary` enabled under LOOM_LLM_PROVIDER=none waits for an LLM and starts no
+    pass, so neither a missing row nor an old failed one, whose retry would be due at
+    once, holds the purge; with an LLM both do, to the pass deadline."""
+    monkeypatch.setattr(settings, "llm_provider", provider)
+    monkeypatch.setattr(settings, "llm_model", "gpt-6-luna" if provider == "openai" else "")
+    world.enabled = ["code_ingest", "code_summary"]
+    world.ingest_row(world.recorded + timedelta(seconds=20))  # no ingest pass in flight
+    if last_row is not None:
+        world.rows.append(
+            {
+                "worker": "code_summary",
+                "pass_finished": (world.recorded - timedelta(seconds=200)).isoformat(),
+                "status": last_row,
+                "trigger": "interval",
+                "interval_s": float(7 * 24 * 3600),
+                "deadline_s": 900.0,
+            }
+        )
+    if provider == "none":
+        assert await _purge(world) == 7
+    else:
+        with pytest.raises(OverloadedError, match="code_summary pass that began before"):
+            await _purge(world)
 
 
 @pytest.mark.parametrize("manual_row", [False, True])

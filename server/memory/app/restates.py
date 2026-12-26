@@ -114,13 +114,14 @@ type _Marks = list[tuple[RestateProbe, list[dict[str, Any]]]]
 def retired_text(retired: MemoryRow, new_value: str) -> str:
     """The text memory.set embeds for `retired`'s value, or "" when `new_value` replaces
     nothing searchable: the same value (by content hash, so keys written in another order
-    change nothing), a row judged alone (`JUDGED_ALONE_TYPES`), or a row that has no
-    vector."""
+    change nothing), a row judged alone (`JUDGED_ALONE_TYPES`), a row that has no vector, or
+    a row past its end (`memory_stage.row_ended`), which no search served."""
     stored = memory_repo.stored_value_text(retired)
     if (
         sha256_value_json(stored) == sha256_value_json(new_value)
         or retired.memory_type in JUDGED_ALONE_TYPES
         or not is_embedded(retired.memory_type, str(retired.sensitivity or ""))
+        or memory_stage.row_ended(retired)
     ):
         return ""
     return embedding_texts(retired.memory_type, retired.value, stored, retired.memory_key)[1]
@@ -128,8 +129,8 @@ def retired_text(retired: MemoryRow, new_value: str) -> str:
 
 def set_retired_text(w: _SetWrite) -> str:
     """`retired_text` for a memory.set over its key's live value; "" for a write that
-    probes nothing (a dry run, a proposal, a write judged alone, an undecided write or a
-    distilled event, a new key), so its embed request carries no extra text."""
+    probes nothing (a dry run, a proposal, a write judged alone, one that disputes nothing, a
+    new key), so its embed request carries no extra text."""
     head = w.existing
     if (
         head is None
@@ -192,8 +193,8 @@ def revision_probe(
 
 
 def _disputes(successor: Mapping[str, Any]) -> bool:
-    """Whether the row a replacement built disputes other rows: served, decided, not a
-    distilled event (`memory_stage.disputes_nothing`), and of a type with vectors that is
+    """Whether the row a replacement built disputes other rows: served, not one that
+    disputes nothing (`memory_stage.disputes_nothing`), and of a type with vectors that is
     not judged alone, nor `high`. A row with no vector is never compared with another, as
     memory.set's plain insert compares it with none."""
     return (
@@ -363,7 +364,9 @@ async def _restaters(
         for mt in dict.fromkeys((probe.retired_type, probe.successor_type))
     }
     heads, *typed = await asyncio.gather(
-        memory_repo.heads_by_ids(org, ns, [probe.successor_id], strong=True),
+        # Whatever the caller may read: a write over a head it cannot read keeps that head's
+        # label columns, and the check asks only whether the successor still holds the value.
+        memory_repo.heads_by_ids_for_write(org, ns, [probe.successor_id], strong=True),
         *(
             conflicts.peer_rows(
                 org=org,
@@ -609,7 +612,9 @@ async def _bulk_items(
     room = _bulk_cap(state) - len(items)
     if not pairs or room <= 0:
         return items
-    losers = await memory_repo.heads_by_ids(
+    # Every loser, as a revision's replaced head is read: the batch retired each of them,
+    # whatever its caller may read.
+    losers = await memory_repo.heads_by_ids_for_write(
         input.org, input.namespace, [loser for loser, _ in pairs], strong=True
     )
     lost = []

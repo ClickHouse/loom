@@ -258,6 +258,37 @@ def test_mcp_over_its_rate_with_null_params_gets_a_refusal(world: dict[str, Any]
     _no_slots_left()
 
 
+def test_a_failing_early_charge_answers_a_503_classified_on_mcp_too(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core import limiter_errors
+
+    def _boom(*_a: Any, **_k: Any) -> Any:
+        raise OSError("bucket table unreadable")
+
+    monkeypatch.setattr(limiter_errors, "_gates", {})
+    monkeypatch.setattr(limiter_errors, "_totals", {})
+    monkeypatch.setattr(world["limiter"], "check_caller", _boom)
+    r = _http(world, "bob", {"org": ORG, "namespace": NS})
+    assert r.status_code == 503, r.text
+    detail = r.json()["detail"]
+    assert (detail["reason"], detail["retry_after_s"]) == ("rate_limiter_unavailable", 5)
+    error = _mcp(world, "bob", _tool({"org": ORG, "namespace": NS}))["error"]
+    data = error["data"]
+    assert (data["reason"], data["category"], data["retryable"]) == (
+        "rate_limiter_unavailable",
+        "dependency",
+        True,
+    )
+    assert "did not run" in error["message"]
+    assert world["seen"]["gate"] == [] and world["seen"]["ran"] == []
+    assert world["seen"]["ledger"] == [
+        ("http", "BACKEND_UNAVAILABLE", {}),
+        ("mcp", "BACKEND_UNAVAILABLE", {}),
+    ]
+    _no_slots_left()
+
+
 def test_a_namespace_tier_refusal_leaves_no_audit_row_or_registration(
     world: dict[str, Any],
 ) -> None:

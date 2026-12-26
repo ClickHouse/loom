@@ -95,7 +95,9 @@ Use a project MCP entry to bind code tools to this checkout's indexed repository
 The global `~/.cursor/mcp.json` is shared by every workspace; a static repository scope
 there would send other checkouts to the same index. Cursor merges the project and global
 files, with the project entry taking priority when both use the same server name
-([Cursor configuration](https://cursor.com/help/customization/mcp)).
+([Cursor configuration](https://cursor.com/help/customization/mcp)). What the header
+changes, and the entry for other clients, is in
+[Bind a client to a repository](mcp-clients.md#bind-a-client-to-a-repository).
 
 1. In your signed-in Loom dashboard, open **Settings → Tokens → New token**. Select
    **Only what you choose** and include the repository. Include a memory namespace too
@@ -285,12 +287,12 @@ file is skipped with a message on stderr.
   transcript text and no token.
 - **Manual mode.** `cursor-session-hook.sh <transcript>` ingests one file and exits with
   the CLI's code. `2` is a missing namespace, CLI or `python3`, a `LOOM_INGEST_MAX_BYTES`
-  or `LOOM_INGEST_TIMEOUT` that is not a whole number, or the command's refusal of a run
-  it finds no token for: the hook takes no `--token`, so sign in with `loom login` or set
-  `LOOM_API_KEY`. `3` is a transcript that was skipped. `1` is a transcript the hook
-  could not read, a server that stopped answering part-way, a token that holds a
-  character outside printable ASCII, or a stored `loom login` session that could not give
-  a token. Any other code is the CLI's.
+  or `LOOM_INGEST_TIMEOUT` that is not a whole number, a `.env` the CLI cannot load
+  (`✗ cannot load <file>`), or the command's refusal of a run it finds no token for: the
+  hook takes no `--token`, so sign in with `loom login` or set `LOOM_API_KEY`. `3` is a
+  transcript that was skipped. `1` is a transcript the hook could not read, a server that
+  stopped answering part-way, a token that holds a character outside printable ASCII, or a
+  stored `loom login` session that could not give a token. Any other code is the CLI's.
 
 ## Limits
 

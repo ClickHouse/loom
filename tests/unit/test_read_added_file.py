@@ -5,8 +5,11 @@ kept once, every other field ignored. The dashboard's parser reads the same fixt
 tests/fixtures/added_rows_search.json, to the same pages and words.
 
 A defect these fail on: a pretty-printed answer refused, a duplicate sent twice, a page
-past 500 keys, a memory id sent with a namespace the answer never named, or words other
-than the dashboard's for a file that is no search's."""
+past 500 keys, a memory id sent with a namespace the answer never named, words other
+than the dashboard's for a file that is no search's, a file saved with a byte order mark
+refused, a character JSON does not count as whitespace skipped between answers, `NaN` or
+`Infinity` read, which the dashboard's JSON refuses, or a key that is no string read as
+another or skipped, where the dashboard would read it as its text."""
 
 from __future__ import annotations
 
@@ -24,6 +27,12 @@ def test_the_search_file_reads_as_the_fixtures_pages(tmp_path: Path) -> None:
     path = tmp_path / "rows.json"
     path.write_text(FIXTURE["file"], encoding="utf-8")
     assert erasure.read_added_file(path) == FIXTURE["pages"]
+
+
+def test_a_leading_byte_order_mark_is_dropped_as_the_dashboard_drops_it(tmp_path: Path) -> None:
+    path = tmp_path / "rows.json"
+    path.write_text(FIXTURE["bom_file"]["file"], encoding="utf-8")
+    assert erasure.read_added_file(path) == FIXTURE["bom_file"]["pages"]
 
 
 @pytest.mark.parametrize("case", FIXTURE["errors"], ids=lambda c: c["words"][:24])

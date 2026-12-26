@@ -18,13 +18,23 @@ from server.identity.api.models import NamespaceRegisterInput
 from server.identity.app import namespace as h
 from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
 from server.memory import store
-from server.memory.app import provenance
+from server.memory.api.models_crud import MemoryAmendInput
+from server.memory.app import amend, labels, provenance
 from server.memory.domain import review_policy as rp
+from server.memory.domain import suite_gate as suite_gate_domain
 from server.memory.domain.admission import admit
+from server.memory.domain.labels import Pair
 from server.memory.domain.proposal_review import reviewed_changes
 from server.memory.domain.provenance import EXTRACTION_WORKER_ACTOR, pipeline_actor
 from server.memory.domain.suite_gate import SuiteAnswer
-from server.memory.store import pg_memory, pg_publish, review_gate
+from server.memory.store import (
+    early_admission,
+    pg_memory,
+    pg_publish,
+    protection_gate,
+    review_gate,
+    suite_gate,
+)
 from server.memory.store.rows import identity_key
 from tests.unit.test_memory_verify import _row, _token
 from tests.unit.test_namespace_register_preserve import _CH, _existing
@@ -36,6 +46,7 @@ ON = {SCOPE: rp.INDEPENDENT}
 OFF = {SCOPE: ""}
 BOT = "process:bot"
 ALICE = "human:alice"
+REVIEW = next(rule for rule in h.PERSON_RULES if rule.column == "review_policy")
 # Every writer who is not a person: a service account, a pipeline, a command, a write
 # with no identity (which is also what an unwired seam answers).
 NOT_PEOPLE = [BOT, EXTRACTION_WORKER_ACTOR, "process:cli:import", ""]
@@ -54,7 +65,10 @@ def _refused(rows: list[dict[str, Any]], heads: dict[Any, Any], writer: str, rul
         rp.enforce_policy(rows, heads, writer=writer, rules=rules)
     except AuthInsufficientError as e:
         assert e.extra == {"reason": "review_required"}
-        assert e.message == rp.REVIEW_REQUIRED
+        expected = (
+            rp.MEMBER_REQUIRED if rules.get(SCOPE) == rp.WRITER_PROPOSALS else rp.REVIEW_REQUIRED
+        )
+        assert e.message == expected
         return True
     return False
 
@@ -136,6 +150,113 @@ def test_new_served_content_from_a_non_person_is_refused_without_a_permit(writer
         assert _refused([_next(head, value="other")], _heads(head), writer, ON)
 
 
+def test_a_labelled_row_answers_to_the_rule_of_its_target() -> None:
+    """Fails when a row stored in the derived shadow is judged by the shadow's own rule, which
+    nobody can set, or when one that says what the target serves is refused. The reverse is
+    new content: the target's readers may not read the shadow's text."""
+    head, apart = _row(), _row(namespace="ns~derived")
+    labelled = _next(head, namespace="ns~derived", input_namespaces=["elsewhere"])
+    assert rp.compared(labelled, ON) and not rp.compared(labelled, OFF)
+    assert not _refused([labelled], _heads(head), BOT, ON)
+    assert _refused([labelled], {}, BOT, ON)
+    assert _refused([{**labelled, "value": '"new"'}], _heads(head), BOT, ON)
+    assert not _refused([_next(apart, pinned=True)], _heads(apart), BOT, ON)
+    unlabelled = _next(apart, namespace="ns")
+    assert not rp.compared(unlabelled, ON)
+    assert _refused([unlabelled], _heads(apart), BOT, ON)
+
+
+async def test_a_labelled_text_a_hidden_version_holds_is_refused_as_any_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a labelled row under the rule passes for repeating a version its request is
+    not served, which its commit would let through: the answer would tell that text."""
+    apart = _row(namespace="ns~derived", input_namespaces=["elsewhere"])
+    row = _next(apart, input_namespaces=["another"])
+    assert not _refused([row], _heads(apart), BOT, ON), "the commit compares with that head"
+
+    async def rules_for(*_a: Any, **_k: Any) -> review_gate.CommitRules:
+        return review_gate.CommitRules(ON, frozenset())
+
+    monkeypatch.setattr(review_gate, "rules_for", rules_for)
+
+    async def heads(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return _heads(apart)
+
+    monkeypatch.setattr(early_admission, "memory_rows_by_identity_keys", heads)
+    monkeypatch.setattr(review_gate, "_writer", lambda: BOT)
+    with pytest.raises(AuthInsufficientError):
+        await early_admission.refuse_hidden_text(row, Pair(None, (apart,), (apart,)))
+    await early_admission.refuse_hidden_text(row, Pair(apart, (), (apart,)))
+
+
+@pytest.mark.suite_gate
+@pytest.mark.parametrize("rule", ["review", "suite"])
+@pytest.mark.parametrize(
+    ("status", "held"), [("active", "in five days"), ("duplicate", "in ten days")]
+)
+async def test_a_correction_to_a_hidden_versions_text_is_answered_as_any_other(
+    monkeypatch: pytest.MonkeyPatch, rule: str, status: str, held: str
+) -> None:
+    """Fails when `memory.amend` of a labelled memory answers a text otherwise where the target
+    holds it, in a version its caller is not served, than where the target holds another: over
+    a head that serves another text, or one that serves nothing and holds that text. The
+    commit admits the correction and the head's copy together, and a required suite judges the
+    copy alone."""
+    sent = "in ten days"
+    head = _row(namespace="ns~derived", value=held, status=status, valid_at=NOW)
+    rules = ON if rule == "review" else OFF
+
+    async def answer(value: Any) -> Any:
+        return value
+
+    async def rules_for(*_a: Any, **_k: Any) -> review_gate.CommitRules:
+        return review_gate.CommitRules(rules, frozenset())
+
+    async def suites(rows: Any, _ch: Any) -> SuiteAnswer:
+        asked = suite_gate_domain.pairs(rows)
+        missing = suite_gate_domain.Check("refunds", 1, "missing", passed=0, failed=0)
+        return SuiteAnswer(frozenset(asked), dict.fromkeys(asked, missing), False)
+
+    monkeypatch.setattr(review_gate, "rules_for", rules_for)
+    monkeypatch.setattr(review_gate, "_writer", lambda: BOT)
+    monkeypatch.setattr(suite_gate, "read", suites)
+    monkeypatch.setattr(amend, "get_client", object)
+    monkeypatch.setattr(
+        amend, "live_rows_for_key", lambda *_a: answer([{"memory_id": head.memory_id}])
+    )
+    monkeypatch.setattr(amend, "refuse_blacklisted", lambda *_a: answer(None))
+    monkeypatch.setattr(amend, "update_sensitivity", lambda *_a: answer(("low", [])))
+    monkeypatch.setattr(amend, "_mirror_start", lambda *_a, **_k: answer(None))
+    monkeypatch.setattr(store, "get_by_id", lambda *_a, **_k: answer(head))
+
+    async def said(hidden: Any) -> tuple[Any, ...]:
+        heads = _heads(head, hidden)
+
+        async def commit(rows: Any, *_a: Any, **_k: Any) -> None:
+            suite = await suites(rows, None)
+            admit(rows, heads, writer=BOT, rules=rules, protection=frozenset(), suite=suite)
+
+        pair = Pair(head, (hidden,), (head, hidden))
+        monkeypatch.setattr(labels, "key_pair", lambda *_a, **_k: answer(pair))
+        monkeypatch.setattr(
+            early_admission, "memory_rows_by_identity_keys", lambda *_a, **_k: answer(heads)
+        )
+        monkeypatch.setattr(store, "insert_versions_over_heads", commit)
+        span = {"valid_from": NOW - timedelta(days=9), "valid_to": NOW - timedelta(days=5)}
+        body = MemoryAmendInput(
+            org="o", namespace="ns", memory_key=head.memory_key, value=sent, **span
+        )
+        try:
+            return (200, (await amend.handle_memory_amend(body)).amended)
+        except AuthInsufficientError as e:
+            return (e.status_code, e.code, e.message, e.extra)
+
+    told = await said(_row(value=sent))
+    assert told == await said(_row(value="in a month"))
+    assert told[0] == (403 if rule == "review" else 200), told
+
+
 def test_an_unwired_writer_seam_is_not_a_person() -> None:
     before = review_gate._writer
     review_gate.use_writer(None)
@@ -178,10 +299,14 @@ def test_a_job_queued_by_a_person_writes_as_that_person() -> None:
     with pipeline_actor(ALICE):
         assert provenance.writer_actor() == ALICE
         assert not _refused([revised], _heads(head), provenance.writer_actor(), ON)
-        assert not rp.applies(provenance.writer_actor(), "-", "-")
+        assert _refused(
+            [revised], _heads(head), provenance.writer_actor(), {SCOPE: rp.WRITER_PROPOSALS}
+        )
     with pipeline_actor(BOT):
         assert _refused([revised], _heads(head), provenance.writer_actor(), ON)
-        assert rp.applies(provenance.writer_actor(), "-", "-")
+        assert _refused(
+            [revised], _heads(head), provenance.writer_actor(), {SCOPE: rp.WRITER_PROPOSALS}
+        )
     # A worker's own pass names nobody.
     assert _refused([revised], _heads(head), provenance.writer_actor(), ON)
 
@@ -191,8 +316,8 @@ def test_a_private_scope_write_is_not_covered() -> None:
         row = store.build_memory_version_row(_row(memory_key="mine", **scope))
         assert not rp.candidate(row)
         assert not _refused([row], {}, BOT, ON)
-    assert not rp.applies(BOT, "u1", "-") and not rp.applies(BOT, "-", "s1")
-    assert rp.applies(BOT, "-", "-") and rp.applies("", "-", "-")
+    assert not rp.applies("u1", "-") and not rp.applies("-", "s1")
+    assert rp.applies("-", "-")
 
 
 @pytest.mark.parametrize("status", ["duplicate", "proposed", "rejected", "superseded"])
@@ -215,8 +340,8 @@ def test_a_candidate_without_a_rule_entry_is_refused() -> None:
         assert refused.value.status_code == 503
         assert refused.value.extra == {"retry_after_s": 1}
         assert refused.value.message == rp.RULE_UNREAD
-    # A person's write and a batch with no candidate ask for no rule.
-    rp.enforce_policy([_next(head, value="new")], _heads(head), writer=ALICE, rules={})
+    with pytest.raises(OverloadedError):
+        rp.enforce_policy([_next(head, value="new")], _heads(head), writer=ALICE, rules={})
     rp.enforce_policy([_next(head, tombstoned_at=NOW)], _heads(head), writer=BOT, rules={})
 
 
@@ -224,7 +349,7 @@ def test_the_restore_permit_passes_rows_and_ends_with_its_block() -> None:
     head = _row()
     revised = _next(head, value="new")
     with rp.restoring():
-        assert rp.restoring_now() and not rp.applies(BOT, "-", "-")
+        assert rp.restoring_now() and not rp.applies("-", "-")
         rp.enforce_policy([revised], _heads(head), writer="", rules={})
     assert not rp.restoring_now()
     assert _refused([revised], _heads(head), "", ON)
@@ -238,19 +363,23 @@ def test_the_admission_checks_run_in_order() -> None:
     activation of a pending row is refused by both, and the permit's refusal answers."""
     head = _row(status="proposed", requires_review=True)
     activated = _next(head, status="active", requires_review=0)
+    judged_by: dict[str, Any] = {
+        "writer": BOT,
+        "rules": ON,
+        "protection": frozenset(),
+        "suite": SuiteAnswer(),
+    }
     with pytest.raises(PermissionError, match="independent human administrator"):
-        admit([activated], _heads(head), writer=BOT, rules=ON, suite=SuiteAnswer())
+        admit([activated], _heads(head), **judged_by)
     # Under the reviewer's permit both pass, and the suite check answers last.
     with reviewed_changes([head], [activated]), pytest.raises(Exception) as last:
-        admit([activated], _heads(head), writer=BOT, rules=ON, suite=SuiteAnswer())
+        admit([activated], _heads(head), **judged_by)
     assert last.value.status_code == 503  # type: ignore[attr-defined]
     assert "regression suites" in str(last.value)
     # The rule refuses before the suites are asked.
     served = _row()
     with pytest.raises(AuthInsufficientError, match="requires independent review"):
-        admit(
-            [_next(served, value="new")], _heads(served), writer=BOT, rules=ON, suite=SuiteAnswer()
-        )
+        admit([_next(served, value="new")], _heads(served), **judged_by)
 
 
 def _calls(tree: ast.AST, name: str) -> list[ast.Call]:
@@ -333,10 +462,19 @@ class _Namespaces:
         if self.down:
             raise ConnectionError("the namespace table is unreachable")
         return [
-            {"namespace": n, "review_policy": rule}
+            {"namespace": n, "review_policy": rule, "memory_protection": "", "writer_proposals": ""}
             for n, rule in self.rules.items()
             if n in params["namespaces"]
         ]
+
+
+NO_RULES = review_gate.CommitRules({}, frozenset())
+
+
+@pytest.fixture
+def own_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The request is a person's own call, which no memory protection judges."""
+    monkeypatch.setattr(protection_gate, "_own_call", lambda: True)
 
 
 def _new(namespace: str = "ns", org: str = "o", **over: Any) -> dict[str, Any]:
@@ -347,15 +485,16 @@ def _new(namespace: str = "ns", org: str = "o", **over: Any) -> dict[str, Any]:
 
 @pytest.mark.review_gate
 @pytest.mark.asyncio
-async def test_the_rule_is_read_once_an_organisation_for_the_candidates_namespaces() -> None:
-    """Fails when the read is skipped, repeated, unscoped or not sequential, or when a
-    namespace with no row gets no entry."""
+async def test_the_rule_is_read_once_an_organisation_for_the_judged_namespaces() -> None:
+    """Fails when the read is skipped, repeated, unscoped or not sequential, when a
+    namespace with no row gets no entry, or when an agent's write to a user's own scope,
+    which only the protection judges, is not asked for or earns a review rule."""
     ch = _Namespaces({"ns": "independent"})
     rows = [_new("ns"), _new("other"), _new("mine", user_id="u1"), _new("p", org="p")]
     rules = await review_gate.rules_for(rows, writer=BOT, ch=ch)  # type: ignore[arg-type]
-    assert rules == {("o", "ns"): "independent", ("o", "other"): "", ("p", "p"): ""}
+    assert rules.review == {("o", "ns"): "independent", ("o", "other"): "", ("p", "p"): ""}
     assert [params for _, params in ch.reads] == [
-        {"org": "o", "namespaces": ["ns", "other"], "n": 2},
+        {"org": "o", "namespaces": ["mine", "ns", "other"], "n": 3},
         {"org": "p", "namespaces": ["p"], "n": 1},
     ]
     for sql, _ in ch.reads:
@@ -366,43 +505,50 @@ async def test_the_rule_is_read_once_an_organisation_for_the_candidates_namespac
 
 @pytest.mark.review_gate
 @pytest.mark.asyncio
-async def test_a_person_the_restore_permit_and_a_batch_without_candidates_read_nothing() -> None:
+async def test_only_the_restore_permit_and_batches_without_candidates_skip_the_rule_read(
+    own_call: None,
+) -> None:
     ch = _Namespaces({"ns": "independent"})
-    assert await review_gate.rules_for([_new()], writer=ALICE, ch=ch) == {}  # type: ignore[arg-type]
     with rp.restoring():
-        assert await review_gate.rules_for([_new()], writer=BOT, ch=ch) == {}  # type: ignore[arg-type]
+        assert await review_gate.rules_for([_new()], writer=BOT, ch=ch) == NO_RULES  # type: ignore[arg-type]
     private = [_new(user_id="u1"), _new(status="proposed"), _new(tombstoned_at=NOW)]
-    assert await review_gate.rules_for(private, writer=BOT, ch=ch) == {}  # type: ignore[arg-type]
+    assert await review_gate.rules_for(private, writer=BOT, ch=ch) == NO_RULES  # type: ignore[arg-type]
     assert ch.reads == []
-    assert review_gate.orgs_asked([_new()], writer=ALICE) == []
-    assert review_gate.orgs_asked([_new(), _new(org="p")], writer=BOT) == ["o", "p"]
+    assert review_gate.orgs_asked([_new()]) == ["o"]
+    assert (await review_gate.rules_for([_new()], writer=ALICE, ch=ch)).review == OFF  # type: ignore[arg-type]
+    assert len(ch.reads) == 1
+    assert review_gate.orgs_asked([_new(), _new(org="p")]) == ["o", "p"]
 
 
 @pytest.mark.review_gate
 @pytest.mark.asyncio
 async def test_a_rule_an_operation_already_read_is_not_read_again() -> None:
     ch = _Namespaces({"ns": "", "other": "independent"})
-    with rp.known({("o", "ns"): "independent"}):
+    with rp.known({("o", "ns"): rp.NamespaceRules("independent")}):
         rules = await review_gate.rules_for([_new("ns"), _new("other")], writer=BOT, ch=ch)  # type: ignore[arg-type]
-        assert rules == {("o", "ns"): "independent", ("o", "other"): "independent"}
+        assert rules.review == {("o", "ns"): "independent", ("o", "other"): "independent"}
         assert [params["namespaces"] for _, params in ch.reads] == [["other"]]
     assert rp.known_rules() == {}
 
 
 @pytest.mark.review_gate
 @pytest.mark.asyncio
-async def test_a_failed_rule_read_refuses_with_503() -> None:
-    """Fails when a write by a writer who is not a person goes on without its rule."""
+async def test_a_failed_rule_read_refuses_with_503(own_call: None) -> None:
+    """Fails when a shared write goes on without its rule."""
     ch = _Namespaces({}, down=True)
     with pytest.raises(OverloadedError) as refused:
         await review_gate.rules_for([_new()], writer=BOT, ch=ch)  # type: ignore[arg-type]
     assert refused.value.message == rp.RULE_UNREAD
     assert refused.value.extra == {"retry_after_s": 1}
     assert "unreachable" not in refused.value.message
-    assert await review_gate.rules_for([_new()], writer=ALICE, ch=ch) == {}  # type: ignore[arg-type]
+    with pytest.raises(OverloadedError):
+        await review_gate.rules_for([_new()], writer=ALICE, ch=ch)  # type: ignore[arg-type]
 
 
 # ------------------------------------------------------- the Postgres commit function
+
+
+PROTECTED = frozenset({("o", "ns")})
 
 
 class _Commit:
@@ -417,9 +563,10 @@ class _Commit:
         self.order.append("generations")
         return {("", "*"): 3, (org, "*"): 5}
 
-    async def rules_for(self, rows: Any, *, writer: str, ch: Any) -> dict[tuple[str, str], str]:
+    async def rules_for(self, rows: Any, *, writer: str, ch: Any) -> review_gate.CommitRules:
         self.order.append("rules")
-        return dict(ON) if review_gate.orgs_asked(rows, writer=writer) else {}
+        judged = review_gate.orgs_asked(rows)
+        return review_gate.CommitRules(dict(ON), PROTECTED) if judged else NO_RULES
 
     async def commit_versions(self, rows: Any, audits: Any, **kwargs: Any) -> str:
         self.order.append("commit")
@@ -452,6 +599,7 @@ async def test_a_postgres_commit_holds_the_policy_generations_from_before_the_ru
         assert await pg_publish.commit([_new()]) == "committed"
     assert fake.order == ["generations", "rules", "commit"]
     assert fake.kwargs["writer"] == BOT and fake.kwargs["rules"] == ON
+    assert fake.kwargs["protection"] == PROTECTED
     assert fake.kwargs["admission"].generations == {("", "*"): 3, ("o", "*"): 5}
     # The caller's admission keeps what it captured and is not changed in place. It holds
     # both policy scopes from before the rule read, so the commit reads no generation.
@@ -471,13 +619,13 @@ async def test_a_postgres_commit_holds_the_policy_generations_from_before_the_ru
 
 
 @pytest.mark.asyncio
-async def test_a_persons_postgres_commit_takes_no_generation_and_keeps_its_admission(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_a_persons_postgres_commit_holds_the_generation_for_writer_proposals(
+    monkeypatch: pytest.MonkeyPatch, own_call: None
 ) -> None:
     async with _committing(monkeypatch, ALICE) as fake:
         await pg_publish.commit([_new()])
-    assert fake.order == ["rules", "commit"]
-    assert fake.kwargs["admission"] is None and fake.kwargs["rules"] == {}
+    assert fake.order == ["generations", "rules", "commit"]
+    assert fake.kwargs["admission"].generations == {("", "*"): 3, ("o", "*"): 5}
     assert fake.kwargs["writer"] == ALICE
 
 
@@ -488,7 +636,7 @@ async def test_a_moved_policy_generation_the_commit_added_answers_admission_cont
     """Fails when a rule changed between its read and the commit surfaces as an error
     no caller retries, or when a caller's own moved generation is swallowed."""
     async with _committing(monkeypatch, BOT, moved={("o", "*"): 6}):
-        with pytest.raises(pg_memory.AdmissionContendedError, match="review policy changed"):
+        with pytest.raises(pg_memory.AdmissionContendedError, match="rules changed"):
             await pg_publish.commit([_new()])
     mine = pg_memory.Admission(generations={("", "*"): 3, ("o", "*"): 5})
     async with _committing(monkeypatch, BOT, moved={("o", "*"): 6}):
@@ -534,7 +682,7 @@ async def test_a_service_account_cannot_change_the_policy(
 ) -> None:
     _caller(monkeypatch, _token("bot", sa=True))
     with pytest.raises(AuthInsufficientError, match="Only a person can change") as refused:
-        await h.admit_review_policy_change(after, None)  # type: ignore[arg-type]
+        await h.admit_person_rule(REVIEW, after, None)  # type: ignore[arg-type]
     assert refused.value.status_code == 403
 
 
@@ -545,7 +693,7 @@ async def test_a_signed_out_caller_cannot_change_the_policy(
 ) -> None:
     _caller(monkeypatch, None)
     with pytest.raises(ValidationError, match="Sign in to change") as refused:
-        await h.admit_review_policy_change(after, None)  # type: ignore[arg-type]
+        await h.admit_person_rule(REVIEW, after, None)  # type: ignore[arg-type]
     assert refused.value.extra == {"reason": "signed_out"}
 
 
@@ -555,10 +703,10 @@ async def test_turning_on_without_required_sign_in_is_refused(
 ) -> None:
     asked = _caller(monkeypatch, _token("alice"), sign_in_required=False)
     with pytest.raises(ValidationError, match="does not require sign-in") as refused:
-        await h.admit_review_policy_change("independent", None)  # type: ignore[arg-type]
+        await h.admit_person_rule(REVIEW, "independent", None)  # type: ignore[arg-type]
     assert refused.value.extra == {"reason": "signed_out"} and asked == []
     # Turning it off needs neither required sign-in nor a ready fleet.
-    assert await h.admit_review_policy_change("", None) == ALICE  # type: ignore[arg-type]
+    assert await h.admit_person_rule(REVIEW, "", None) == ALICE  # type: ignore[arg-type]
     assert asked == []
 
 
@@ -570,8 +718,8 @@ async def test_turning_the_policy_on_waits_for_the_fleet(
     """Fails when the rule turns on while a live replica would store what it refuses."""
     asked = _caller(monkeypatch, _token("alice"), fleet=fleet)
     with pytest.raises(OverloadedError, match="not every replica enforces") as refused:
-        await h.admit_review_policy_change("independent", None)  # type: ignore[arg-type]
-    assert refused.value.extra == {"retry_after_s": 30}
+        await h.admit_person_rule(REVIEW, "independent", None)  # type: ignore[arg-type]
+    assert refused.value.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
     assert asked == [rp.REVIEW_POLICY_MIGRATION]
 
 
@@ -583,7 +731,7 @@ async def test_a_person_on_a_ready_fleet_turns_the_policy_on(
 
     asked = _caller(monkeypatch, _token("alice"))
     note_budget_shape("")
-    assert await h.admit_review_policy_change("independent", None) == ALICE  # type: ignore[arg-type]
+    assert await h.admit_person_rule(REVIEW, "independent", None) == ALICE  # type: ignore[arg-type]
     assert asked == [rp.REVIEW_POLICY_MIGRATION]
     assert current_budget_shape() == "review_policy"
     note_budget_shape("")
@@ -613,7 +761,7 @@ async def test_a_turn_on_whose_audit_row_is_not_written_still_moves_the_policy_g
     order: list[Any] = []
     ch = _Registry(_existing(owner_email="o@x", tags=[AUTO_REGISTER_TAG]), order)
 
-    async def admitted(after: str, _ch: Any) -> str:
+    async def admitted(_rule: h.PersonRule, _after: str, _ch: Any) -> str:
         return ALICE
 
     async def unwritten(*_a: Any, **_k: Any) -> str:
@@ -625,7 +773,7 @@ async def test_a_turn_on_whose_audit_row_is_not_written_still_moves_the_policy_g
 
     monkeypatch.setattr(h, "get_client", lambda: ch)
     monkeypatch.setattr(h, "resolve_subject", lambda *_a, **_k: "o@x")
-    monkeypatch.setattr(h, "admit_review_policy_change", admitted)
+    monkeypatch.setattr(h, "admit_person_rule", admitted)
     monkeypatch.setattr(audit, "emit_strict", unwritten)
     monkeypatch.setattr(h.grant_cache, "changed", changed)
     out = await h.handle_namespace_register(
@@ -706,18 +854,16 @@ def test_only_a_dry_run_honours_the_judging_permit() -> None:
     """Inside the permit a dry run is judged as a person's write and a write that
     stores a row is still decided by the rule. Fails when the permit lets a service
     account store a served row, or when it outlives its block."""
-    for writer in NOT_PEOPLE:
-        assert rp.decides(writer, "-", "-", dry_run=True)
-        with rp.judging():
-            assert not rp.decides(writer, "-", "-", dry_run=True)
-            assert rp.decides(writer, "-", "-", dry_run=False)
-        assert rp.decides(writer, "-", "-", dry_run=True)
+    assert rp.decides("-", "-", dry_run=True)
+    with rp.judging():
+        assert not rp.decides("-", "-", dry_run=True)
+        assert rp.decides("-", "-", dry_run=False)
+    assert rp.decides("-", "-", dry_run=True)
     # What the rule never covers stays uncovered, inside the permit and outside it.
-    assert not rp.decides(ALICE, "-", "-", dry_run=False)
-    assert not rp.decides(BOT, "u1", "-", dry_run=False)
-    assert not rp.decides(BOT, "-", "s1", dry_run=False)
+    assert not rp.decides("u1", "-", dry_run=False)
+    assert not rp.decides("-", "s1", dry_run=False)
     with rp.restoring():
-        assert not rp.decides(BOT, "-", "-", dry_run=False)
+        assert not rp.decides("-", "-", dry_run=False)
 
 
 def test_only_the_plans_dry_run_enters_the_judging_permit() -> None:
@@ -734,24 +880,23 @@ def test_a_write_that_replaces_a_row_is_never_stored_as_a_proposal() -> None:
     """A move retires its source for the row it writes. Fails when the rule decides
     that write, which would leave a proposal and nothing served, or when the permit
     outlives its block."""
-    for writer in NOT_PEOPLE:
-        with rp.replacing():
-            assert not rp.decides(writer, "-", "-", dry_run=False)
-            assert not rp.decides(writer, "-", "-", dry_run=True)
-            # The commit check still covers the write.
-            assert rp.applies(writer, "-", "-")
-        assert rp.decides(writer, "-", "-", dry_run=False)
+    with rp.require_publication():
+        assert not rp.decides("-", "-", dry_run=False)
+        assert not rp.decides("-", "-", dry_run=True)
+        # The commit check still covers the write.
+        assert rp.applies("-", "-")
+    assert rp.decides("-", "-", dry_run=False)
 
 
-def test_only_a_move_enters_the_replacing_permit() -> None:
+def test_only_moves_and_approved_corrections_require_publication() -> None:
     """Fails when another module enters the permit: its writes would be refused at the
     commit where the rule stores a proposal."""
     callers = [
         str(path.relative_to(ROOT))
         for path in sorted((ROOT / "server").rglob("*.py"))
-        if _calls(ast.parse(path.read_text()), "replacing")
+        if _calls(ast.parse(path.read_text()), "require_publication")
     ]
-    assert callers == ["server/memory/app/move.py"]
+    assert callers == ["server/knowledge/app/corrections_apply.py", "server/memory/app/move.py"]
 
 
 @pytest.mark.parametrize(
@@ -801,20 +946,23 @@ async def test_a_covered_writers_own_proposal_reads_no_rule(
 
     read: list[tuple[str, ...]] = []
 
-    async def _rule(_ch: Any, org: str, namespaces: Any) -> dict[str, str]:
+    async def _rule(_ch: Any, org: str, namespaces: Any) -> dict[str, rp.NamespaceRules]:
         read.append((org, *namespaces))
-        return dict.fromkeys(namespaces, rp.INDEPENDENT)
+        return dict.fromkeys(namespaces, rp.NamespaceRules(rp.INDEPENDENT))
 
     monkeypatch.setattr(review_gate, "_writer", lambda: BOT)
     monkeypatch.setattr(review_gate, "read", _rule)
     sent = MemorySetInput(org="o", namespace="ns", agent="a", memory_key="k", value="v")
     w: Any = SimpleNamespace(
-        input=sent.model_copy(update={"proposed": True}), existing=None, restated=False
+        input=sent.model_copy(update={"proposed": True}), existing=None, restated=False, label=None
     )
-    assert await write._review_outcome(w, None) == (False, {})
-    assert read == []
-    w.input = sent
-    assert await write._review_outcome(w, None) == (True, ON)
+    with rp.known():
+        assert await write._review_outcome(w, None) == ""
+        assert read == []
+        w.input = sent
+        assert await write._review_outcome(w, None) == rp.INDEPENDENT
+        # The commit check of the pass takes the rule from here.
+        assert rp.known_rules() == {SCOPE: rp.NamespaceRules(rp.INDEPENDENT)}
     assert w.input.proposed is True
     assert read == [("o", "ns")]
 
@@ -980,11 +1128,12 @@ class _NoRead:
         raise AssertionError(f"the pass issued a statement ({name})")
 
 
+@pytest.mark.review_gate
 @pytest.mark.asyncio
 async def test_a_batch_inside_the_restore_permit_takes_no_review_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a batch inside the restore permit, a person's batch, a private-scope
+    """Fails when a batch inside the restore permit, a private-scope
     batch or a strict append reads the rule or the held keys, or builds proposals."""
     from server.memory.api.models_bulk import MemoryBulkSetInput
     from server.memory.app import bulk_set
@@ -1009,7 +1158,8 @@ async def test_a_batch_inside_the_restore_permit_takes_no_review_path(
     assert await bulk_set._bulk_review(_NoRead(), _input(), state) == {}
     monkeypatch.setattr(review_gate, "_writer", lambda: ALICE)
     state = _BulkWriteState(now_utc=NOW)
-    assert await bulk_set._bulk_review(_NoRead(), _input(), state) == {}
+    rules = await bulk_set._bulk_review(_Namespaces({"ns": rp.INDEPENDENT}), _input(), state)
+    assert rules == {SCOPE: rp.NamespaceRules(rp.INDEPENDENT)}
     assert not state.review
 
 
@@ -1027,9 +1177,9 @@ async def test_a_covered_batch_reads_the_rule_once_and_the_held_keys_only_under_
 
     reads: list[tuple[str, ...]] = []
 
-    async def _rule(_ch: Any, org: str, namespaces: Any) -> dict[str, str]:
+    async def _rule(_ch: Any, org: str, namespaces: Any) -> dict[str, rp.NamespaceRules]:
         reads.append(("rule", org, *namespaces))
-        return dict.fromkeys(namespaces, rule)
+        return dict.fromkeys(namespaces, rp.NamespaceRules(rule))
 
     async def _held(org: str, namespace: str, keys: Any, **_kw: Any) -> set[str]:
         reads.append(("held", org, namespace, *keys))
@@ -1041,7 +1191,7 @@ async def test_a_covered_batch_reads_the_rule_once_and_the_held_keys_only_under_
     entries = [{"memory_key": key, "value": "v"} for key in ("facts/held", "facts/new")]
     inp = MemoryBulkSetInput(org="o", namespace="ns", agent="a", entries=entries)
     state = _BulkWriteState(now_utc=NOW)
-    assert await bulk_set._bulk_review(None, inp, state) == {SCOPE: rule}
+    assert await bulk_set._bulk_review(None, inp, state) == {SCOPE: rp.NamespaceRules(rule)}
     assert state.review is review
     assert state.fact_keys == ({"facts/held"} if review else set())
     held = [("held", "o", "ns", "facts/held", "facts/new")] if review else []

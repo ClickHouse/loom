@@ -5,11 +5,12 @@ A request's principals are its subject, the groups that list it, the agent an
 end-user token signs in, everyone in the org and the public principal. On a
 collection, the best role any of them holds on the collection or on one of its
 ancestors decides, but the public principal's: its grant opens only the collection
-it names, at most to read; nothing else does. A token's
-namespace claim or an org admin role reaches no collection, and a scoped or
-delegated token reaches one no further than its own claim (and its creator's
-role) there. A child only adds to what its parents grant: to narrow, it is
-detached.
+it names, at most to read; nothing else does. A token's namespace claim or an org
+admin role opens no collection, though an org admin's own token administers access
+(the grant ops, `authz._administers_access`) on every shared collection the tree
+holds. A scoped or delegated token reaches one no further than its own claim (and
+its creator's role, read as the creator's own requests read it) there. A child
+only adds to what its parents grant: to narrow, it is detached.
 
 A personal collection belongs to the one end user its name is derived from;
 it takes no grant and sits in no tree. A `col-` name that is in no tree (deleted,
@@ -28,9 +29,11 @@ from typing import TYPE_CHECKING, Any
 from server.core import collection_tree, grant_cache, pg, pg_groups
 from server.core.errors import BACKEND_NOT_NOW
 from server.core.listed_names import quoted_name, quoted_scope
+from server.core.logging_config import log_value
 from server.core.principals import (
     COLLECTION_PREFIX,
     EVERYONE,
+    GROUP,
     PERSONAL_PREFIX,
     PUBLIC,
     USER,
@@ -41,7 +44,7 @@ from server.core.principals import (
 from server.operations.base import Role, grant_rank, rank_role
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Collection, Iterable, Sequence
 
     from server.auth.jwt import AuthorizationClaims
 
@@ -158,20 +161,47 @@ async def groups_of(org: str, principal: str) -> list[str]:
     return members.get(principal, [])
 
 
+async def listed_in(org: str, group: str, spellings: Collection[str]) -> frozenset[str]:
+    """Those of `spellings` (principals) the live group `group` (`group:<id>`) lists. Under
+    Postgres one read of the group's member rows for them all; else from the org's
+    memberships, read once for every principal and cached as `groups_of` reads them."""
+    if pg.enabled():
+        listed = await pg_groups.listed(org, principal_id(group, GROUP), list(spellings))
+        return frozenset(listed)
+    members = await grant_cache.org_value(grant_cache.GROUPS, org, _load_groups)
+    return frozenset(p for p in spellings if group in members.get(p, ()))
+
+
+async def holds_own_grant(org: str, subject: str, ceiling: Sequence[str]) -> bool:
+    """Whether `subject`, under any of its verified spellings, holds a live grant of its own
+    of at least viewer on a namespace of `ceiling` (`*` for any of the org's), or on a
+    collection above one. A grant through a group, everyone or the public principal is not
+    the subject's own and counts for nothing. A failed read raises."""
+    viewer = grant_rank("viewer")
+    held = {
+        ns
+        for ns, rank in (await grant_cache.grant_map(org, subject)).ranks.items()
+        if ns and rank >= viewer
+    }
+    if not held or "*" in ceiling:
+        return bool(held)
+    if held.intersection(ceiling):
+        return True
+    collections = await tree(org)
+    return any(held.intersection(collections.lineage(ns)) for ns in ceiling if is_collection(ns))
+
+
 async def members_by_group(org: str, groups: Iterable[str]) -> dict[str, list[str]]:
     """Each of `groups` (`group:<id>` principals) with its members, sorted: the inverse of
     the memberships `groups_of` reads. A deleted group, or one with none, has []. Under
-    Postgres one read of each group, else from the org's memberships read once. A failed
-    read raises."""
+    Postgres one read of every group named, else from the org's memberships read once. A
+    failed read raises."""
     wanted = {g: g.removeprefix("group:") for g in groups if g.startswith("group:")}
     if not wanted:
         return {}
     if pg.enabled():
-        out: dict[str, list[str]] = {}
-        for principal, group_id in wanted.items():
-            row = await pg_groups.group(org, group_id)
-            out[principal] = sorted(str(m) for m in (row or {}).get("members") or ())
-        return out
+        found = await pg_groups.members_of(org, list(wanted.values()))
+        return {principal: found.get(group_id, []) for principal, group_id in wanted.items()}
     members = await grant_cache.org_value(grant_cache.GROUPS, org, _load_groups)
     inverse: dict[str, list[str]] = {g: [] for g in wanted}
     for member, of in members.items():
@@ -188,6 +218,27 @@ async def groups_with_members(org: str) -> frozenset[str]:
         return await grant_cache.org_value(grant_cache.GROUPS, org, _live_groups)
     members = await grant_cache.org_value(grant_cache.GROUPS, org, _load_groups)
     return frozenset(group for groups in members.values() for group in groups)
+
+
+async def group_names(org: str, group_ids: Sequence[str]) -> dict[str, str]:
+    """The display name of each live group of `group_ids` in `org`, '' for one with none;
+    a deleted or unknown group is left out. A read that fails raises."""
+    if pg.enabled():
+        rows = await pg_groups.display_names(org, group_ids)
+    else:
+        from server.core.ch import get_client, own_write_reads
+
+        with own_write_reads():
+            rows = await get_client().query_all(
+                """
+                SELECT group_id, display_name
+                FROM loom.principal_groups FINAL
+                WHERE org = {org:String} AND group_id IN {ids:Array(String)} AND NOT deleted
+                LIMIT {n:UInt32}
+                """,
+                params={"org": org, "ids": list(group_ids), "n": len(group_ids)},
+            )
+    return {str(r["group_id"]): str(r["display_name"] or "") for r in rows}
 
 
 async def _member_groups(org: str, principal: str) -> list[str]:
@@ -217,10 +268,16 @@ async def _load_groups(org: str) -> dict[str, list[str]]:
     return out
 
 
+async def _held_by(org: str, subject: str) -> list[str]:
+    """Every grant subject `subject` holds with no token: its own, its groups', `everyone`
+    and `public`."""
+    return [subject, *await groups_of(org, subject), EVERYONE, PUBLIC]
+
+
 async def principals(auth: AuthorizationClaims, org: str) -> list[str]:
-    """Every grant subject this request holds: its own, its groups', its
-    agent's, `everyone` and `public` (the caller checked it may act in `org`)."""
-    out = [auth.subject, *await groups_of(org, auth.subject), EVERYONE, PUBLIC]
+    """Every grant subject this request holds: those its subject holds (`_held_by`) and
+    its agent (the caller checked it may act in `org`)."""
+    out = await _held_by(org, auth.subject)
     if auth.agent_principal:
         out.append(auth.agent_principal)
     return out
@@ -234,13 +291,13 @@ def owns_personal(auth: AuthorizationClaims, org: str, namespace: str) -> bool:
 def _best(
     maps: list[grant_cache.GrantMap],
     lineage: list[str],
-    own: Sequence[grant_cache.GrantMap] = (),
+    public: Sequence[grant_cache.GrantMap] = (),
 ) -> Role | None:
-    """The highest role `maps` grant on a collection or an ancestor, and `own` on the
-    collection itself, at most viewer: a public grant opens only the collection it
-    names."""
+    """The highest role `maps` grant on a collection or an ancestor, and the public
+    principal's maps (`public`) on the collection itself, at most viewer: a public grant
+    opens only the collection it names."""
     inherited = max((m.rank(ns) or 0 for m in maps for ns in lineage), default=0)
-    direct = max((m.rank(lineage[0]) or 0 for m in own), default=0) if lineage else 0
+    direct = max((m.rank(lineage[0]) or 0 for m in public), default=0) if lineage else 0
     return rank_role(max(inherited, min(direct, grant_rank("viewer"))))
 
 
@@ -250,20 +307,22 @@ async def _subject_maps(
     """`_grant_maps(org, subjects)` with the public principal's map apart: (the others,
     [the public principal's]). A subject is told by its name, wherever it sits."""
     maps = await _grant_maps(org, list(subjects))
-    shared = [m for s, m in zip(subjects, maps, strict=True) if not is_public(s)]
-    own = [m for s, m in zip(subjects, maps, strict=True) if is_public(s)]
-    return shared, own
+    others = [m for s, m in zip(subjects, maps, strict=True) if not is_public(s)]
+    public = [m for s, m in zip(subjects, maps, strict=True) if is_public(s)]
+    return others, public
 
 
 def _shared(
-    collections: Tree, maps: list[grant_cache.GrantMap], own: list[grant_cache.GrantMap]
+    collections: Tree, maps: list[grant_cache.GrantMap], public: list[grant_cache.GrantMap]
 ) -> set[str]:
     """The shared collections `maps` grant, with every collection below them, and those
-    `own` grant themselves, without their children."""
+    the public principal's maps (`public`) grant themselves, without their children."""
     granted = {
         ns for m in maps for ns, rank in m.ranks.items() if rank and ns in collections.parent
     }
-    opened = {ns for m in own for ns, rank in m.ranks.items() if rank and ns in collections.parent}
+    opened = {
+        ns for m in public for ns, rank in m.ranks.items() if rank and ns in collections.parent
+    }
     return collections.with_descendants(granted) | opened
 
 
@@ -325,10 +384,31 @@ async def granted_role(org: str, subject: str, namespace: str) -> Role | None:
     collections = await tree(org)
     if namespace not in collections.parent:
         return None
-    maps, own = await _subject_maps(
-        org, [subject, *await groups_of(org, subject), EVERYONE, PUBLIC]
+    maps, public = await _subject_maps(org, await _held_by(org, subject))
+    return _best(maps, collections.lineage(namespace), public)
+
+
+async def granted_classes_of(org: str, subject: str, namespace: str) -> frozenset[str]:
+    """The field classes `subject`'s grants list on the collection `namespace`, read as
+    `granted_role` reads its role. A failed read raises."""
+    return await granted_classes(org, await _held_by(org, subject), namespace)
+
+
+async def granted_classes(org: str, subjects: Sequence[str], namespace: str) -> frozenset[str]:
+    """The field classes the live grants of `subjects` list on `namespace` and, on a shared
+    collection, on each collection above it, as `_best` reads their roles: the public
+    principal's on the collection itself only. A failed read raises."""
+    lineage = [namespace]
+    if is_collection(namespace):
+        collections = await tree(org)
+        if namespace not in collections.parent:
+            return frozenset()
+        lineage = collections.lineage(namespace)
+    maps, own = await _subject_maps(org, subjects)
+    return frozenset().union(
+        *(m.classes_on(ns) for m in maps for ns in lineage),
+        *(m.classes_on(namespace) for m in own),
     )
-    return _best(maps, collections.lineage(namespace), own)
 
 
 async def role(auth: AuthorizationClaims, org: str, namespace: str) -> Role | None:
@@ -354,10 +434,10 @@ async def roles(
     if not shared:
         return out
     collections = await tree(org)
-    maps, own = await _subject_maps(org, await principals(auth, org))
-    # Every creator holds the public principal as every caller does.
-    creator, creator_own = (
-        await _subject_maps(org, [auth.creator, PUBLIC]) if auth.creator else ([], [])
+    maps, public = await _subject_maps(org, await principals(auth, org))
+    # A child reaches no further than its creator does through grants (`granted_role`).
+    creator, creator_public = (
+        await _subject_maps(org, await _held_by(org, auth.creator)) if auth.creator else ([], [])
     )
     for ns in shared:
         if ns not in collections.parent:
@@ -365,7 +445,7 @@ async def roles(
             continue
         lineage = collections.lineage(ns)
         out[ns] = _capped(
-            auth, org, ns, _best(maps, lineage, own), _best(creator, lineage, creator_own)
+            auth, org, ns, _best(maps, lineage, public), _best(creator, lineage, creator_public)
         )
     return out
 
@@ -408,16 +488,18 @@ async def audience_collections(org: str, principals: Sequence[str]) -> set[str]:
     caller holding exactly them, with no token to cap them; never a personal one. A
     failed read raises."""
     collections = await tree(org)
-    maps, own = await _subject_maps(org, principals)
-    return _shared(collections, maps, own)
+    maps, public = await _subject_maps(org, principals)
+    return _shared(collections, maps, public)
 
 
 async def readable(auth: AuthorizationClaims | None, org: str) -> list[str]:
     """Every collection of `org` the request may read, sorted; none (but the
     user's own) when the tree or a grant cannot be read. Under a request's narrowed
     audience (`reach`) only those the audience reads too, and never a personal one: the
-    rest are noted as withheld."""
-    from server.auth import reach
+    rest are noted as withheld. A collection whose default label the request does not hold
+    is left out, as the gate reads it as missing (`namespace_labels.hidden_names`). Raises
+    `LabelStateUnavailable` when the label state cannot be read."""
+    from server.auth import namespace_labels, reach
     from server.auth.authz import may_act_in_org
     from server.auth.fail_closed import note_unreadable
 
@@ -431,18 +513,24 @@ async def readable(auth: AuthorizationClaims | None, org: str) -> list[str]:
         if auth.has_role(Role.PLATFORM_ADMIN):
             shared = set(collections.parent)
         else:
-            maps, own = await _subject_maps(org, await principals(auth, org))
-            shared = _shared(collections, maps, own)
+            maps, public = await _subject_maps(org, await principals(auth, org))
+            shared = _shared(collections, maps, public)
             if auth.has_ns_roles() or auth.creator:
                 capped = await roles(auth, org, sorted(shared))
                 shared = {ns for ns, r in capped.items() if r is not None}
     except BACKEND_NOT_NOW:
         raise  # an outage answers 503, as for any namespace: never "every share is gone"
     except Exception as e:  # noqa: BLE001 — what cannot be read is not readable
-        log.warning("readable collections of %s in %s not resolved: %s", auth.subject, org, e)
+        log.warning(
+            "readable collections of %s in %s not resolved: %s",
+            log_value(auth.subject),
+            log_value(org),
+            log_value(e),
+        )
         note_unreadable()
         return [] if reach.narrowed() else sorted(found)
-    return sorted(await _for_audience(org, found | shared))
+    kept = await _for_audience(org, found | shared)
+    return sorted(kept.difference(await namespace_labels.hidden_names(auth, org, kept)))
 
 
 async def _for_audience(org: str, names: set[str]) -> set[str]:

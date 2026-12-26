@@ -1,5 +1,6 @@
 """ops.incidents' `source_contract` incidents: a source whose newest clocks row says its
-deletion clock is past twice its bound, or whose newest probe row flags its card, read
+deletion clock is past twice its bound, whose newest probe row flags its card, or whose
+newest contract row says a qualification run lost a word, read
 with the failing sources, for a caller who reads the org whole, in the collections it
 reaches, of active sources only."""
 
@@ -84,10 +85,28 @@ async def test_a_failing_card_probe_is_one_incident_with_the_probes_line(
 
     assert [i.detail for i in out.incidents] == [
         "deletion_lag: no complete listing within twice its 259200 s deletion bound",
-        "card_probe_failing: 1 of 2 examples found nothing; fields missing: severity",
+        "card_probe_failing: 1 of 2 examples failed; fields missing: severity",
     ]
     [read] = ch.statements("loom.knowledge_source_stats")
     assert "'card_probe_failing'" in read.sql and "JSONExtractBool(body, 'failing')" in read.sql
+
+
+@pytest.mark.asyncio
+async def test_a_lost_word_is_one_incident_that_names_the_words(monkeypatch, active) -> None:
+    """Fails when a source whose newest contract row says a qualification run lost a word
+    raises no incident, or its detail does not name the words."""
+    lost = {**LAG, "reason": "requalify_failed", "detail": "listing, removal_evidence"}
+    ch = _ch(monkeypatch, contract=[lost])
+
+    out = await _incidents()
+
+    [incident] = out.incidents
+    assert (incident.kind, incident.subject) == ("source_contract", "team/decks")
+    assert incident.detail == (
+        "requalify_failed: a qualification run no longer proves listing, removal_evidence"
+    )
+    [read] = ch.statements("loom.knowledge_source_stats")
+    assert "kind = 'contract'" in read.sql and "JSONExtractRaw(body, 'requalify')" in read.sql
 
 
 @pytest.mark.asyncio
@@ -107,10 +126,11 @@ async def test_the_read_runs_the_callers_collection_scope(monkeypatch, active) -
 
     await _incidents()
 
-    # The two state reads: the failing sources and the sources waiting for a notice.
+    # The three state reads: the failing sources, the sources waiting for a notice and the
+    # entity catalogues that hold a partition.
     states = ch.statements("loom.code_index_state")
     [read] = ch.statements("loom.knowledge_source_stats")
-    assert len(states) == 2
+    assert len(states) == 3
     for statement in [read, *states]:
         assert statement.params["col_readable"] == ["col-board"]
         assert "startsWith(namespace, {col_prefix:String})" in statement.sql
@@ -144,7 +164,9 @@ async def test_a_source_of_a_deactivated_namespace_raises_none(monkeypatch, acti
     out = await _incidents()
 
     assert [i.subject for i in out.incidents] == ["ops/runbooks"]
-    inactive.assert_awaited_once_with([("acme", "ops"), ("acme", "team")])
+    # The failed imports' read asks the directory too, about no namespace when none failed.
+    asked = [call.args[0] for call in inactive.await_args_list if call.args[0]]
+    assert asked == [[("acme", "ops"), ("acme", "team")]]
     catalog.source_store.coverage_sources_in.assert_awaited_once_with(
         "acme", ["ops", "team"], limit=catalog.catalog_store.STATS_SOURCES_READ_MAX
     )

@@ -27,7 +27,6 @@ import pytest
 from server.auth.context import set_current_auth
 from server.core.errors import CursorFiltersChangedError, OverloadedError, ValidationError
 from server.core.hashing import served_content_sha256
-from server.core.label_scope import LabelScope
 from server.knowledge.app import discussion_reads
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.knowledge.domain.discussion import TurnMap
@@ -38,7 +37,13 @@ from server.memory.api.models_decision import (
 )
 from server.memory.app import decision_trust
 from server.memory.app import review_queue as rq
-from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, MemoryKey, Quote
+from server.memory.domain.lineage import (
+    DISCUSSION_ORIGINS,
+    EXTRACTOR_AGENT,
+    LineageEdge,
+    MemoryKey,
+    Quote,
+)
 from server.memory.domain.review_state import ReviewRecord
 from server.memory.store import MemoryRow
 from server.memory.store import decision_reviews as records_store
@@ -391,6 +396,10 @@ def _filters(**over: Any) -> store.QueueFilters:
     return store.QueueFilters(**base)
 
 
+# The namespace condition the page's caller takes from label_scope.
+_NAMES = "(namespace = {ls_t0:String})"
+
+
 def _cte(sql: str, name: str, following: str) -> str:
     return sql[sql.index(f"{name} AS (") : sql.index(f"{following} AS (")]
 
@@ -398,23 +407,14 @@ def _cte(sql: str, name: str, following: str) -> str:
 # ---- S-Q1 and S-Q2 ----
 
 
-def _page_sql(f: Any, *, after: bool) -> str:
-    return store.queue_keys_sql(f, after=after, label=LabelScope(targets=(NS,)), params={})
-
-
 def test_the_page_statement_reads_decision_rows_under_the_label_condition() -> None:
-    """The decision rows take the whole label condition after FINAL."""
-    params: dict[str, Any] = {}
-    sql = store.queue_keys_sql(
-        _filters(), after=False, label=LabelScope(targets=(NS,)), params=params
-    )
-    m = _cte(sql, "m", "mine")
-    assert "FROM loom.memory FINAL" in m and "(namespace = {ls_t0:String})" in m
-    assert params["ls_t0"] == NS
+    """The decision rows take the namespace condition after FINAL."""
+    m = _cte(store.queue_keys_sql(_filters(), _NAMES, after=False), "m", "mine")
+    assert "FROM loom.memory FINAL" in m and _NAMES in m
 
 
 def test_the_page_statement_reads_narrow_rows_one_per_decision() -> None:
-    sql = _page_sql(_filters(), after=False)
+    sql = store.queue_keys_sql(_filters(), _NAMES, after=False)
     assert sql.count("LIMIT 1 BY memory_key") == 1
     assert len(re.findall(r"\bFROM e\b", sql)) == 1
     assert "FROM n" in _cte(sql, "m", "mine") and "FROM n" in _cte(sql, "mine", "k")
@@ -457,16 +457,16 @@ def test_the_page_parameters_bind_the_privacy_causes_and_the_window() -> None:
 )
 def test_each_filter_binds_its_condition(over: dict[str, Any], fragment: str, times: int) -> None:
     f = _filters(**over)
-    sql = _page_sql(f, after=False)
+    sql = store.queue_keys_sql(f, _NAMES, after=False)
     assert sql.count(fragment) == times, sql
-    assert fragment not in _page_sql(_filters(), after=False)
+    assert fragment not in store.queue_keys_sql(_filters(), _NAMES, after=False)
     params = store.queue_keys_params("o", NS, f, aliases=(), after=None, limit=20)
     for name in ("source_uri", "memory_key", "source"):
         assert (name in params) == bool(over.get(name)), name
 
 
 def test_a_later_page_reads_after_its_position() -> None:
-    sql = _page_sql(_filters(), after=True)
+    sql = store.queue_keys_sql(_filters(), _NAMES, after=True)
     assert "item_time < {ct:DateTime64(3, 'UTC')}" in sql and "memory_key > {ck:String}" in sql
     at = NOW - timedelta(days=2)
     params = store.queue_keys_params(
@@ -501,7 +501,15 @@ async def test_a_page_lists_the_waiting_rows_newest_first_with_its_counts(queue:
     assert (out.total, out.participant_items, out.older_total, out.next_cursor) == (2, 1, 0, "")
     (f, after, limit), *more = queue.queue_calls
     assert (after, limit, more) == (None, 20, [])
-    assert f.since == NOW - timedelta(days=30) and f.origins == ("meeting", "chat")
+    assert f.since == NOW - timedelta(days=30) and f.origins == DISCUSSION_ORIGINS
+
+
+@pytest.mark.parametrize("origin", ["email", "issue"])
+async def test_the_list_filters_to_the_decisions_of_one_kind_of_thread(
+    queue: _Queue, origin: str
+) -> None:
+    await _list(origin=origin)
+    assert {f.origins for f, _after, _limit in queue.queue_calls} == {(origin,)}
 
 
 async def test_each_row_says_to_validate_its_decision_as_a_lead(queue: _Queue) -> None:

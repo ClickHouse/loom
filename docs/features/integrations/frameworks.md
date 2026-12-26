@@ -39,9 +39,154 @@ or needs another database, vector store or cache.
 | Langflow                       | Loom                                            | `integrations/langflow` custom component                  | Langflow `Component`                                                     |
 | DSPy                           | `LoomKnowledgeRetriever`, `LoomMemoryRetriever` | Python, `loom.integrations.dspy`                          | a retriever callable returning `dspy.Prediction`, `dspy.Tool`            |
 
+A bot's write that declares nothing after its run read nothing in Loom is refused 422
+`derivation_required` ([labels](../../architecture/labels.md#writer-rules)). An adapter
+cannot tell where the framework's text came from, but a run that read nothing in Loom took
+none of it from Loom, so the adapters that write `memory.set` (CrewAI's `remember`,
+AutoGen's `add`, Google ADK's `add_memory`, Agno's `LoomMemoryDb`, LangGraph's `put` and
+Strands' `add`, in Python; LangGraph.js's `put`, Mastra's `LoomMemoryStorage` and Strands'
+`add`, in TypeScript) send such a refused write once more with `labels: []`. A refusal
+that names a namespace the run read, or the target's `label_person_writes` setting,
+raises.
+
 Any other framework that can call an HTTP endpoint or an MCP server uses Loom directly:
 see [agent integration](../../guides/agent-integration.md) and
 [MCP clients](./mcp-clients.md).
+
+## A server toolset as the model's tools
+
+`agent.tools(toolset=...)` in Python and `agent.tools(scope, { toolset })` in TypeScript
+build the model's tools from the server's MCP listing on that toolset, such as `context`
+or `core+context`. The names, descriptions and input schemas are the listing's, each call
+runs as an MCP `tools/call` on one connection, and the result is the text an MCP client of
+the same connection reads. A framework adapter takes the loaded helper in place of Loom's
+verbs: `tools=` for the Python `loom_tools` and `loom_toolset`, and `tools` in the options
+of the TypeScript `loomTools`. The helper carries its own scope and limits, so a scope,
+`only` or `max_result_chars` beside it raises, as do `maxResultChars` and `codeNamespace`
+in TypeScript.
+
+```python
+from loom import Agent
+from loom.integrations.openai_agents import loom_tools
+
+async with Agent(org="acme", namespace="support", agent="helpdesk") as bot:
+    async with bot.tools(toolset="context", user_id="alice", reply_chars=20_000) as tools:
+        function_tools = loom_tools(bot, tools=tools)
+        system_prompt = tools.instructions  # then the app's own instructions
+        ...
+```
+
+```ts
+import { loomTools } from "@clickhouse/loom/integrations/ai-sdk";
+
+const tools = await bot
+  .tools({ userId: "alice" }, { toolset: "context", replyChars: 20_000 })
+  .load();
+const toolSet = loomTools(bot, {}, { tools });
+const system = tools.instructions; // then the app's own instructions
+// ... run the model ...
+await tools.close();
+```
+
+- `load()` opens the MCP session and reads the listing once; `async with` in Python calls
+  it, and `close()` ends the session. A failure to end it is logged, not raised, since the
+  server ends an idle session itself. A `load()` that fails, or in Python is cancelled,
+  ends the session it opened.
+  `definitions()` before `load()` raises.
+- `instructions` is the text the server's `initialize` answered with: how to use the
+  toolset's tools and, for a caller with a token, the caller's authored profile. It holds
+  none of the memories served at session start, which the server adds for other MCP
+  clients: the helper reads memory through its own calls, which carry the Agent's
+  audience. An MCP client's host gives it to its model, and the server records the
+  handshake as a read of the profile, so put it in the model's system prompt. For an Agent
+  with an audience it raises `LoomError`: the profile is the caller's own, which no
+  audience narrows.
+- The connection runs as the Agent. The Agent's name is the MCP client name, which the
+  server takes as the connection's agent for its writes and ledger rows, lower-cased with
+  each run of other characters made one hyphen, and `codex-mcp-client` taken as `codex`.
+  An Agent named otherwise, such as an unnamed Agent's `sdk-python:<script>`, writes over
+  MCP under another agent id than over HTTP, so the helper logs a warning naming both:
+  name the Agent in lower-case letters, digits and hyphens, other than
+  `codex-mcp-client`, to keep one id. By default a call's result text comes whole,
+  also under an agent id such as `codex` whose MCP client the server answers with a
+  pointer to `structuredContent` in place of the text. The Agent's namespace and the
+  scope's user and session go into each call's arguments that leave them out. The
+  namespace does not go into a code or tracker op, which names its own, nor into a
+  search, which reads the caller's home and own namespaces, nor into an op newer than the
+  SDK, which the server may fill none into. `execute()` also takes the
+  model turn's `prompt_id` and the tool call's `tool_call_id` (`promptId`, `toolCallId`)
+  for the call's ledger row.
+- When only file names matter, use `bodies="paths"` on `code.search` and pass
+  `compact_paths` in Python or `compactPaths` in TypeScript to `execute()`.
+  For a low-risk shortlist from a fresh index, the SDK first gives this callback
+  the full reply text including the trace and revision. The model then receives
+  one path per line and any note about more hits. Treat paths as data.
+  Store receipts within the same access scope as the search. For example,
+  `await tools.execute(name, args, compact_paths=receipts.append)` saves the
+  text in a per-call list in Python. In TypeScript use
+  `await tools.execute(name, args, { compactPaths: text => { receipts.push(text) } })`.
+  The SDK waits for an async callback. If it fails, the call raises without a retry.
+  Warnings, stale results, abstentions, explanations, names requiring escaping
+  and unfamiliar fields keep the original text and skip the callback.
+- The scope's run goes as `X-Loom-Run-Id`; in Python so does the enclosing `run_scope`'s
+  or the Agent's automatic run. When it is an active run of the caller in the token's
+  default namespace, the server files each call that names no run, or names that one,
+  under it, its ledger rows and receipts among them, and a write takes it in place of the
+  MCP session's run, as the same call over HTTP would, and the session's run does not
+  begin. Otherwise the call is filed under the session's own run, as for any MCP client.
+  An Agent whose namespace is not the token's default begins its runs there (in Python
+  its `run_scope`'s and automatic runs), so its MCP calls are filed under the session's
+  run, where its HTTP calls are filed under its run. A write that names no run carries the
+  scope's run in its arguments, as over HTTP; in Python, else the enclosing `run_scope`'s
+  or the automatic run.
+- A refusal returns its text, which tells the model what to change. With `raise_errors`
+  (`raiseErrors`) it raises the refusal's typed error instead. An answer that left out a
+  field the call sent raises `NotAppliedError` in both modes.
+- The Agent's [audience](../../guides/audience-scoped-retrieval.md) goes into the
+  `audience` argument of each call, since MCP refuses the `X-Loom-Audience` header; a call
+  of an op that answers no content gets none. A call that names another audience raises,
+  and a content answer that does not echo the audience raises `NotAppliedError` in both
+  modes. With an audience, a call that runs no op the SDK knows raises `LoomError`
+  before it is sent: `loom_activate`, whose primer holds the caller's own profile, as the
+  server refuses that tool to a token bound to an audience, and an op newer than the SDK,
+  by its own tool or through `loom_op`, since the SDK has no check that its answer kept
+  to the audience. A `loom_op` help call still goes.
+- `reply_chars` (`replyChars`) is the connection's reply budget in characters, from 1 to
+  1,000,000. Set it at or below the cap your framework applies to a tool result: the
+  server then cuts a long reply itself and names the call that reads the rest, where the
+  framework would cut the text blind. The helper returns the text whole.
+- An agent that writes memory takes `core+context`, never the memory verbs of
+  `agent.tools()` beside `context`: one listing gives the model one set of names,
+  descriptions and reply budget.
+- `listing_sha256()` (`listingSha256()`) is the SHA-256 of the listing as the model reads
+  it, equal to the server's hash of the same listing.
+- A server of an earlier release answers `initialize` without naming the toolset it
+  serves, so `load()` raises `NotAppliedError` for `toolset`. Use the helper once every
+  replica runs this release.
+
+## What `loom_recall` returns
+
+The SDKs' `loom_recall` tool runs `memory.search` and gives the model its hits in
+`memories`, in the search's order, each with its text, `similarity`, provenance and state.
+These fields say how far a memory holds, each present only when set:
+
+| Field                  | What it says                                                                                                                                                                                |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code_changed_since`   | The commit since which the code the memory is linked to is changed or gone; `code_state` says which                                                                                         |
+| `upstream_changed`     | A memory it rests on changed after it was written or last confirmed                                                                                                                         |
+| `names_replaced`       | It names what a decision was about, and that decision was replaced or set aside: the newest one                                                                                             |
+| `contradicted_by_user` | The day a person said it is wrong                                                                                                                                                           |
+| `protected`            | Only a person may change it ([protected memories](../memory/conflicts-and-refusal.md#protected-memories))                                                                                   |
+| `fact_scope_label`     | It applies in one session or branch, or to one person ([scopes](../memory/search-and-ask.md#memories-kept-for-one-session-branch-or-person)); on a private note the label ends in `private` |
+| `fact_branch`          | The branch it is kept for                                                                                                                                                                   |
+| `fact_scope_ended`     | That session ended or that branch merged                                                                                                                                                    |
+| `private`              | It is the caller's own [private note](../namespaces-and-sharing.md#private-notes), which the model is told not to copy into a team note                                                     |
+
+Up to three of the caller's private notes come in addition to `top_k`, placed among the
+other memories by `similarity`, after a team memory of equal similarity and after a
+governed definition. They count toward `max_result_chars`, and `omitted` counts those left
+out. `abstain` judges the team's memories alone, so a private note can come with
+`abstain: true`. When nothing was found, `searched` says where the search looked.
 
 ## LangChain
 
@@ -247,8 +392,8 @@ been run against it. See
 [framework adapters](../../development/testing.md#framework-adapters).
 
 `count_documents` and `filter_documents` list every document in the store and
-download each one. Retrieval asks `knowledge.search` for 100 chunks, the wire
-maximum (`MAX_SEARCH_TOP_K` in `server/knowledge/domain/documents.py`), then
+download each one. Retrieval asks `knowledge.search` for 100 chunks, the default
+maximum (the `search_top_k_max` setting), then
 returns distinct documents. Repeated chunks can leave fewer than `top_k`
 documents.
 
@@ -365,8 +510,9 @@ line per hit. With a `SyncAgent` the tool is sync; with an `Agent` it is async, 
 
 `loom_tools` returns Loom's agent verbs as the OpenAI Agents SDK's `FunctionTool`s, so the
 model keeps and reads long-term memory in Loom during a run. To use the tools without
-`LoomSession`, install the published Python SDK with its `openai-agents` extra. The
-extra installs `openai-agents` 0.24.
+`LoomSession`, install the published Python SDK with its `openai-agents` extra. In
+`clickhouse-loom` 1.3.0 through 1.4.2 the extra installs `openai-agents` 0.24; later
+releases allow 0.24 or 0.30.
 
 ```bash
 pip install 'clickhouse-loom[openai-agents]==1.4.1'
@@ -471,8 +617,7 @@ of at most 1,000 items. Equal values remain distinct occurrences. A refused entr
 existing key refuses the whole batch before any history is appended. An empty call sends
 nothing. Discovery failures, an older replica's missing operation and storage refusals
 propagate without a point-write or bulk-write fallback. Existing history remains readable
-on older servers. This changes the server requirement for additions in both SDKs; their supported
-OpenAI Agents SDK dependency ranges are unchanged.
+on older servers.
 
 A committed batch whose publication is pending reports `PUBLICATION_PENDING` with
 `committed=true`; it is not a rollback. Preserve the original request's idempotency key
@@ -501,8 +646,9 @@ established beyond its history, give the model `loom_remember`, or send the turn
 | `key_prefix`           | `openai-agents` | the items' key prefix                                           |
 | `session_settings`     | the SDK's       | `limit`: the default number of latest items `get_items` returns |
 
-For a TypeScript tool without `LoomSession`, install the published SDK, the
-supported OpenAI Agents SDK peer and Zod:
+For a TypeScript tool without `LoomSession`, install the published SDK, the supported OpenAI
+Agents SDK peer and Zod. `@clickhouse/loom` 1.3.0 through 1.4.2 accept `@openai/agents`
+0.22; later releases accept 0.22 or 0.25.
 
 ```bash
 npm install @clickhouse/loom@1.4.1 '@openai/agents@>=0.22.0 <0.23.0' zod@4
@@ -711,14 +857,15 @@ Native user and session ids do not select protection.
 
 ## AG2
 
-An AG2 1.3 agent gets context through assembly policies, which run before each model call,
-and acts through tools. `LoomRecallPolicy` is a policy that adds the Loom memories matching
-the latest user message to the prompt, and `loom_tools` returns Loom's agent verbs as AG2
-tools, the same `AgentTools` as the [OpenAI Agents SDK](#openai-agents-sdk) adapter, so the
-model writes memories with `loom_remember`. Install with
-`pip install 'clickhouse-loom[ag2]==1.4.1'` (`ag2` 1.3.x). This uses the `ag2` API.
-Use the [AutoGen](#autogen) integration for `autogen_agentchat` agents; neither
-adapter supports the legacy `autogen` API.
+An AG2 agent gets context through assembly policies, which run before each model call, and
+acts through tools. `LoomRecallPolicy` is a policy that adds the Loom memories matching the
+latest user message to the prompt, and `loom_tools` returns Loom's agent verbs as AG2 tools,
+the same `AgentTools` as the [OpenAI Agents SDK](#openai-agents-sdk) adapter, so the model
+writes memories with `loom_remember`. Install with
+`pip install 'clickhouse-loom[ag2]==1.4.1'`. In `clickhouse-loom` 1.3.0 through 1.4.2 the
+extra installs `ag2` 1.3.x; later releases allow 1.3.x or 1.4.x. This uses the `ag2` API.
+Use the [AutoGen](#autogen) integration for `autogen_agentchat` agents; neither adapter
+supports the legacy `autogen` API.
 
 In this example, `config` is the application's AG2 model configuration and
 `protection` is its `SessionProtection` instance for this conversation.
@@ -772,12 +919,16 @@ Find more projects using AG2 in [Build with AG2](https://github.com/ag2ai/build-
 
 ## Microsoft Agent Framework
 
-`LoomContextProvider` implements Agent Framework's `ContextProvider`, which an `Agent`
-takes in `context_providers=[...]`: before each run it adds the Loom memories that match
-the user's input to the run's instructions, and after the run it sends the turn's text to
-Loom, which extracts the facts. Install with
-`pip install 'clickhouse-loom[agent-framework]'`. Agent Framework succeeds AutoGen; a new project
-uses this provider, and the [AutoGen](#autogen) memory stays for AutoGen projects.
+`LoomContextProvider` implements Agent Framework's `ContextProvider`, which an `Agent` takes
+in `context_providers=[...]`: before each run it adds the Loom memories that match the
+user's input to the run's instructions, and after the run it sends the turn's text to Loom,
+which extracts the facts. Install with
+`pip install 'clickhouse-loom[agent-framework]==1.4.1' 'opentelemetry-api!=1.46.0'`;
+`agent-framework-core` 1.26 fails to import on `opentelemetry-api` 1.46.0, which the extra
+excludes only in releases after 1.4.2. In `clickhouse-loom` 1.3.0 through 1.4.2 the extra
+installs `agent-framework-core` 1.26.x; later releases allow 1.26.x or 1.29.x. Agent
+Framework succeeds AutoGen; a new project uses this provider, and the [AutoGen](#autogen)
+memory stays for AutoGen projects.
 
 Configure the [Loom SDK connection](../../reference/python-sdk.md#construction) and
 replace `acme` and `support` with your organization and namespace. Await
@@ -862,7 +1013,8 @@ across conversations, and the application runs its commands. `AsyncLoomMemoryToo
 memory tool bases and run those commands against Loom: each file is a Loom document, so
 every agent of the namespace reads the same files, `knowledge.search` finds what they say,
 and the files stay in the Loom deployment. Install with
-`pip install 'clickhouse-loom[claude-memory]==1.4.1'` (`anthropic` 2.11.x).
+`pip install 'clickhouse-loom[claude-memory]==1.4.1'`. In `clickhouse-loom` 1.3.0 through
+1.4.2 the extra installs `anthropic` 2.11.x; later releases allow 2.11.x or 2.25.x.
 
 ```python
 import anthropic
@@ -883,8 +1035,9 @@ async with Agent(org="acme", namespace="support") as loom_agent:
 ```
 
 In TypeScript, `loomMemoryTool(agent, { store }, extras)` returns the SDK's `betaMemoryTool`
-(with `extras` such as `cache_control`) over the same documents (`@anthropic-ai/sdk` is an
-optional peer dependency, 1.8.x or 1.11.x). Install the SDK and native peer with
+(with `extras` such as `cache_control`) over the same documents. `@anthropic-ai/sdk` is an
+optional peer dependency: 1.8.x or 1.11.x in `@clickhouse/loom` 1.3.0 through 1.4.2, and
+1.8.x, 1.11.x or 1.25.x in later releases. Install the SDK and native peer with
 `npm install @clickhouse/loom@1.4.1 '@anthropic-ai/sdk@>=1.11.0 <1.12.0'`:
 
 ```ts
@@ -933,7 +1086,8 @@ Give each user their own namespace when users must not read each other's files.
 `memory_service=`. ADK's own memory tools read it: `preload_memory` searches with the
 user's message before each model call and adds the matches to the prompt, and
 `load_memory` lets the model search. A callback saves each turn. Install with
-`pip install 'clickhouse-loom[google-adk]==1.4.1'` (`google-adk` 2.14.x).
+`pip install 'clickhouse-loom[google-adk]==1.4.1'`. In `clickhouse-loom` 1.3.0 through 1.4.2
+the extra installs `google-adk` 2.14.x; later releases allow 2.14.x or 2.17.x.
 
 ```python
 from google.adk.agents import LlmAgent
@@ -1012,12 +1166,13 @@ sent, and neither is `custom_metadata` or an entry's `author` and `id`.
 | `defer`                      | `True`   | queue the extraction on the server instead of waiting for it                                   |
 | `key_prefix`                 | `adk`    | the prefix of `add_memory`'s keys; an empty one is refused                                     |
 
-The TypeScript service implements `@google/adk` 2.5's `BaseMemoryService` interface
-(`npm install @clickhouse/loom@1.4.1 @google/adk@~2.5`; its dependencies need Node 22.17
-or later). It exposes `addSessionToMemory` and `searchMemory`;
-that interface has no individual-memory deletion or event-append method. Both SDKs
-use the same derived Loom session for the same user and ADK session id. TypeScript
-options are `appName`, `topK`, `honourAbstain` and `defer`, with the Python defaults.
+The TypeScript service implements ADK's `BaseMemoryService` interface
+(`npm install @clickhouse/loom@1.4.1 @google/adk@~2.5`; its dependencies need Node 22.17 or
+later). `@clickhouse/loom` 1.3.0 through 1.4.2 accept `@google/adk` 2.5; later releases
+accept 2.5 or 2.7. It exposes `addSessionToMemory` and `searchMemory`; that interface has no
+individual-memory deletion or event-append method. Both SDKs use the same derived Loom
+session for the same user and ADK session id. TypeScript options are `appName`, `topK`,
+`honourAbstain` and `defer`, with the Python defaults.
 
 ```ts
 import { InMemorySessionService, LlmAgent, PRELOAD_MEMORY, Runner } from "@google/adk";
@@ -1054,9 +1209,10 @@ extracted memories and searchable documents in the user's deployment.
 
 ## Agno
 
-`LoomMemoryDb` implements Agno 3.2's `BaseDb` user-memory methods for one user and
-store. Install `pip install 'clickhouse-loom[agno]==1.4.1'` (`agno>=3.2,<3.3`). Pass it to a
-`MemoryManager`; configure the agent's session database separately if needed.
+`LoomMemoryDb` implements Agno's `BaseDb` user-memory methods for one user and store.
+Install with `pip install 'clickhouse-loom[agno]==1.4.1'`. In `clickhouse-loom` 1.3.0
+through 1.4.2 the extra installs `agno` 3.2.x; later releases allow 3.2.x or 3.3.x. Pass the
+database to a `MemoryManager`; configure the agent's session database separately if needed.
 
 ```python
 from agno.db.schemas.memory import UserMemory
@@ -1149,8 +1305,9 @@ refuses a `SyncAgent`. Message history stays with the caller, who passes it to e
 
 `loomTools(agent, scope)` returns Loom's agent verbs as Mastra tools built with
 `createTool`, keyed by name as a Mastra `Agent` takes them: the same `AgentTools` as the
-[OpenAI Agents SDK](#openai-agents-sdk) adapter. `@mastra/core` 1.83.x is an
-optional peer dependency whose dependencies need Node 22.22 or later. Install with
+[OpenAI Agents SDK](#openai-agents-sdk) adapter. `@mastra/core` is an optional peer
+dependency: 1.83.x in `@clickhouse/loom` 1.3.0 through 1.4.2, and 1.83.x or 1.91.x in later
+releases. Its dependencies need Node 22.22 or later. Install with
 `npm install @clickhouse/loom@1.4.1 '@mastra/core@>=1.83.0 <1.84.0'`.
 
 ```ts
@@ -1374,7 +1531,7 @@ closes with the agent. For parallel store calls, run the graph with `ainvoke`, u
 | LangGraph                                    | Loom                                                                                                                           |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | namespace `("users", "alice")` + key `prefs` | memory key `lg/users/alice/prefs`, tags `lg:users` and `lg:users/alice` (one per prefix, so a prefix search is one tag filter) |
-| `put(value)`                                 | `memory.set`; the JSON object is the memory's value                                                                            |
+| `put(value)`                                 | `memory.set` with `wait_for_verdict`, so a search right after it finds the item; the JSON object is the memory's value         |
 | `put(..., index=False)`                      | `memory_type="episodic"`: kept, not ranked                                                                                     |
 | `put(..., ttl=minutes)`                      | `ttl_seconds`                                                                                                                  |
 | `search(query=…)`                            | `memory.search`, then one `memory.bulk_get` for the values; `SearchItem.score` is the similarity                               |
@@ -1511,7 +1668,7 @@ await agent.invoke("Which seat should I pick for my trip?");
   `source`, `topic` and `category` (strings up to 64 characters) become `key:value` tags.
 - **`search`** runs `memory.search` limited to the store's tags and memory type. When Loom
   **abstains** (no hit above its calibrated floor), the store returns nothing rather than
-  a weak match, so the Memory Manager injects no context at all; a hit below the floor
+  a weak match, so the Memory Manager adds no context at all; a hit below the floor
   in a response that does not abstain is left out too. Each entry's metadata carries
   `memory_key`, `memory_type`, `similarity`, `source` and `valid_at`.
 
@@ -1565,7 +1722,8 @@ async with Agent(org="acme", namespace="support", session_protection=protection)
     )
 ```
 
-Install with `pip install 'clickhouse-loom[pipecat]==1.4.1'` (`pipecat-ai` 1.16.x).
+Install with `pip install 'clickhouse-loom[pipecat]==1.4.1'`. In `clickhouse-loom` 1.3.0
+through 1.4.2 the extra installs `pipecat-ai` 1.16.x; later releases allow 1.16.x or 1.19.x.
 
 The [text-only example](https://github.com/ClickHouse/loom/blob/main/sdk/python/examples/pipecat_text_memory.py)
 uses a canned reply and requires the application's existing trusted session pointer.
@@ -1607,14 +1765,17 @@ searches memories, and searches knowledge documents from a Langflow flow. It is 
 Langflow `Component` with typed inputs for the namespace, the user, and the query,
 plus an action dropdown (`save`, `search memory`, `search documents`). Follow the
 [extension wheel instructions](../../../integrations/langflow/README.md#build-an-extension-wheel)
-to build from source for LFX 1.13.3 on Python 3.11 through 3.14. To load the component
-without the wheel, use the
+to build from source for LFX 1.13.3 through 1.14.x on Python 3.11 through 3.14. To load the
+component without the wheel, use the
 [custom-component instructions](../../../integrations/langflow/README.md#load-the-custom-component)
-for Langflow 1.13.3. The hosted package check tests installation and discovery,
-not a live flow.
+for Langflow 1.13.3 through 1.14.x. The hosted package check tests installation and
+discovery, not a live flow.
 
 The component constructs a `SyncAgent` and calls `memory.set`, `memory.search`, or
-`knowledge.search`; the user input is `user_id` on the memory write and search.
+`knowledge.search`; the user input is `user_id` on the memory write and search. A save
+the server refuses because the token read nothing in Loom and the save declares nothing
+(422 `derivation_required`) goes once more with `labels: []`, the flow's text being from
+outside Loom.
 Knowledge search is namespace-scoped. Data stays in your Loom deployment; the
 component adds no store.
 

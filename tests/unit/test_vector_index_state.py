@@ -12,27 +12,31 @@ names another migration. Under the Postgres authority (`pg_state`): a reset that
 its rows in the database's collation order, a computed state, stamp or wait that
 differs from what ClickHouse's statement gives on the same rows, a detail value
 Postgres refuses, a statement sent for a name Postgres cannot store, a Postgres
-statement that writes a slot it does not name, and a caller of the document index's
-org state that reads more than its namespace, slot and value columns.
+statement that writes a slot it does not name, a caller of the document index's org
+state that reads more than its namespace, slot and value columns, and a read of the
+rows that hold one value that answers a row a newer one replaced.
 """
 
 from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.core import pg
+from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.vectors.index import budget, pg_state
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, KeptCH, ddl, run
+from tests.unit.pg_state_fake import FakePg
 from tests.unit.schema_ddl import column_names, columns
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,43 +46,55 @@ S = index_state.sql(DOCUMENT_INDEX)
 # Postgres statements, `write_purge` and `write_purge_due`, have names of their own: core's
 # state module sends the document index's purge requests to them under its authority.
 SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
-    # the op that sets a namespace's document method; core's state module sends the
-    # document index's to Postgres under its authority
+    # the switch of a scope's method, which the op that sets it calls, and the upgrade,
+    # which writes one for a namespace from before the staging build that holds none;
+    # core's state module sends the document index's to Postgres under its authority
     vi.METHOD: {
         "write_method": {
+            "server/core/vectors/index/methods.py",
             "server/core/vectors/index/state.py",
-            "server/knowledge/app/vector_search_option.py",
-        }
+        },
+        "write_unset_methods": {
+            "server/core/vectors/index/state.py",
+            "server/knowledge/app/vector_index_upgrade.py",
+        },
     },
     vi.RESET: {
         # the statements, called by the app module that owns the slot
         "write_reset": {"server/core/vectors/index/state.py"},
         "write_reset_every_index": {"server/core/vectors/index/state.py"},
         "write_restore_reset": {"server/core/vectors/index/state.py"},
-        # an erasure's step, a write, a move or a restore that raced an erasure, and
-        # the op that sets the method, before its `hnsw` row
+        # an erasure's step, a write, a move or a restore that raced an erasure, and the
+        # switch of a method to a graph, which writes it before the queued build row
         "request_reset": {
+            "server/core/vectors/index/methods.py",
             "server/erasure/app/saga_steps.py",
             "server/knowledge/app/chunk_writes.py",
-            "server/knowledge/app/vector_search_option.py",
         },
         # the embedding rebuild's publication
         "request_reset_every_index": {"server/insights/app/provider_rebuild_backend.py"},
         # `loom reconcile` after a restore
         "request_restore_reset": {"server/knowledge/app/restore_reconcile.py"},
     },
-    # the index build, which alone says what an index is; core's state module sends the
-    # document index's to Postgres under its authority
+    # the index build, which alone says what an index is and writes the check of a move
+    # to a scan or to clusters (`build.rewrite`), and the switch of a method, which queues
+    # its build before the method row; core's state module sends the document index's to
+    # Postgres under its authority
     vi.BUILD: {
         "write_build": {
             "server/core/vectors/index/build.py",
+            "server/core/vectors/index/methods.py",
             "server/core/vectors/index/state.py",
+            "server/knowledge/app/vector_ivf_build.py",
         }
     },
-    # a redaction and a refusal cleanup that deleted search documents, and the purges of
+    # a redaction, a refusal cleanup and the erasure of rows labelled with an erased
+    # namespace that deleted search documents or documents with vectors, and the purges of
     # documents and decisions asked to finish now
     vi.PURGE: {
         "request_purge": {
+            "server/erasure/app/hold_waits.py",
+            "server/erasure/app/label_reach.py",
             "server/memory/store/redaction.py",
             "server/memory/store/refusals.py",
             "server/knowledge/store/document_purge.py",
@@ -136,6 +152,7 @@ def test_each_slot_has_its_writers() -> None:
     assert writing == {PG_STORE}
     inserts = {
         S.write_method: vi.METHOD,
+        S.write_unset_methods: vi.METHOD,
         S.write_reset: vi.RESET,
         S.write_reset_every_index: vi.RESET,
         S.write_build: vi.BUILD,
@@ -154,6 +171,7 @@ def test_each_slot_has_its_writers() -> None:
     # Beside them, the boot's copy inserts the rows ClickHouse held.
     pg_inserts = {
         pg_state.WRITE_METHOD: vi.METHOD,
+        pg_state.WRITE_UNSET_METHODS: vi.METHOD,
         pg_state.WRITE_RESET: vi.RESET,
         pg_state.WRITE_RESET_EVERY_INDEX: vi.RESET,
         pg_state.WRITE_RESTORE_RESET: vi.RESET,
@@ -193,6 +211,134 @@ def test_the_indexed_namespaces_are_those_whose_method_row_says_hnsw() -> None:
     ]
     assert vi.indexed_namespaces(rows) == frozenset({"a"})
     assert vi.indexed_namespaces([]) == frozenset()
+
+
+def _move_row(ns: str, value: str, target: str, serving: str, **detail: Any) -> dict[str, Any]:
+    """A move's `build` row as ClickHouse's state read returns it, its detail as text."""
+    held = {"method": target, vi.SERVING: serving, **detail}
+    return {"namespace": ns, "slot": vi.BUILD, "value": value, "detail": json.dumps(held)}
+
+
+def test_a_move_that_keeps_its_graph_serving_keeps_its_namespace_indexed() -> None:
+    """Writers copy rows into the graph a move to a scan or to clusters keeps serving
+    until its check passes, as into a graph a build keeps serving; a move whose
+    searches scan meanwhile takes none."""
+    graph = {vi.GRAPH: {"rows": 10}}
+    rows = [
+        {"namespace": "kept", "slot": "method", "value": "exact"},
+        _move_row("kept", vi.QUEUED, "exact", vi.HNSW, **graph),
+        {"namespace": "scanned", "slot": "method", "value": "ivf"},
+        _move_row("scanned", vi.QUEUED, "ivf", vi.BRUTE_FORCE),
+        {"namespace": "passed", "slot": "method", "value": "ivf"},
+        _move_row("passed", vi.READY, "ivf", "ivf", **graph),
+    ]
+    assert vi.indexed_namespaces(rows) == frozenset({"kept"})
+
+
+@pytest.mark.parametrize("store", ["clickhouse", "postgres"])
+def test_a_move_is_read_from_its_build_row_alone(store: str) -> None:
+    """A `build` row names a move while it holds the method it moves from, or once its
+    check passed, by the detail ClickHouse's read returns or the columns Postgres's
+    selects; a failed move whose partitions were dropped says so. A graph build's row,
+    an `ivf` build's and another slot's are none."""
+
+    def row(value: str, detail: dict[str, Any], slot: str = vi.BUILD) -> dict[str, Any]:
+        out: dict[str, Any] = {"namespace": "a", "slot": slot, "value": value}
+        if store == "postgres":
+            return out | {
+                "target": detail.get("method"),
+                "serving": detail.get(vi.SERVING),
+                "dropped": vi.DROPPED_AT in detail,
+            }
+        return out | {"detail": json.dumps(detail)}
+
+    moving = {"method": "codes_first", vi.SERVING: vi.HNSW}
+    assert vi.row_move(row(vi.QUEUED, moving)) == vi.Move("codes_first", vi.HNSW)
+    assert vi.row_move(row(vi.FAILED, moving)) == vi.Move("codes_first", vi.HNSW)
+    passed = {"method": "codes_first", vi.SERVING: "codes_first"}
+    assert vi.row_move(row(vi.READY, passed)) == vi.Move("codes_first", "codes_first")
+    assert vi.row_move(row(vi.QUEUED, passed)) is None  # a failed build set again
+    assert vi.row_move(row(vi.BUILDING, moving)) is None
+    assert vi.row_move(row(vi.QUEUED, {"method": vi.HNSW, vi.SERVING: "exact"})) is None
+    assert vi.row_move(row(vi.READY, {"method": vi.IVF, "generation": 3})) is None
+    assert vi.row_move(row(vi.QUEUED, moving, slot=vi.METHOD)) is None
+    assert not vi.move_dropped(row(vi.FAILED, moving))
+    assert vi.move_dropped(row(vi.FAILED, {**moving, vi.DROPPED_AT: "2031-03-04 06:00:00.000"}))
+
+
+def test_a_move_leaves_its_partitions_to_the_build_until_it_dropped_them() -> None:
+    """An erasure's raced write leaves its index rows to the build's drop while one is to
+    come: of a method turned off and not yet `off`, of any move until a failed one's
+    partitions were dropped, and of an `ivf` namespace only while its row is the move's.
+    A namespace whose method is `hnsw`, or with no `method` row, has none to come."""
+
+    def to_come(method: str | None, build: dict[str, Any] | None) -> bool:
+        rows: list[dict[str, Any]] = []
+        if method is not None:
+            rows.append({"namespace": "a", "slot": vi.METHOD, "value": method})
+        if build is not None:
+            rows.append({**build, "namespace": "a"})
+        rows.append({"namespace": "b", "slot": vi.METHOD, "value": "exact"})
+        return vi.drop_to_come(rows, "a")
+
+    built = {"slot": vi.BUILD, "detail": "{}"}
+    assert to_come("exact", None) and to_come("exact", {**built, "value": vi.READY})
+    assert not to_come("exact", {**built, "value": vi.OFF})
+    assert not to_come(vi.HNSW, {**built, "value": vi.READY}) and not to_come(None, None)
+    assert not to_come(vi.IVF, None) and not to_come(vi.IVF, {**built, "value": vi.READY})
+    assert to_come(vi.IVF, _move_row("a", vi.QUEUED, "ivf", vi.HNSW))
+    assert to_come(vi.IVF, _move_row("a", vi.READY, "ivf", "ivf"))
+    assert to_come("codes_first", _move_row("a", vi.FAILED, "codes_first", vi.BRUTE_FORCE))
+    dropped = {vi.DROPPED_AT: "2031-03-04 06:00:00.000"}
+    assert not to_come("codes_first", _move_row("a", vi.FAILED, "codes_first", "x", **dropped))
+    assert not to_come(vi.IVF, _move_row("a", vi.FAILED, "ivf", vi.BRUTE_FORCE, **dropped))
+
+
+def test_a_move_keeps_a_graph_a_search_may_read_with_when_it_was_vouched_for() -> None:
+    """What a move keeps of the graph it moves from: of a fresh ready row, its figures,
+    warm-ups and its write time as the store stamps one; of a graph a build or a move
+    keeps serving, that graph's figures with its stamp and start. Nothing of a graph of
+    an older reset, with an erasure's drop to come, or vouched for over ten minutes
+    ago."""
+    written = datetime(2031, 3, 4, 6, 0, 0, 123456)
+    ready = {"reset": 2, "model": "m", "width": 4, "rows": 9, "estimate": 5, vi.WARM: {"r": "t"}}
+    row = {"org": "o", "namespace": "a", "method": vi.HNSW, "reset": 2, "build": vi.READY}
+    row |= {"build_detail": json.dumps(ready), "build_age_ms": 30_000}
+    row["build_written_at"] = written
+    kept = vi.kept_graph(vi.index_state(row))
+    assert kept == {
+        "reset": 2,
+        "model": "m",
+        "width": 4,
+        vi.GRAPH: {"rows": 9, "estimate": 5},
+        vi.WARM: {"r": "t"},
+        vi.GRAPH_VERIFIED_AT: "2031-03-04 06:00:00.123",
+    }
+    assert vi.kept_graph(vi.index_state({**row, "reset": 3})) == {}
+    assert vi.kept_graph(vi.index_state({**row, "reset_pending": 1})) == {}
+    stale = {**row, "build_age_ms": (vi.STAMP_FRESH_SECONDS + 1) * 1000}
+    assert vi.kept_graph(vi.index_state(stale)) == {}
+
+    stamp = "2031-03-04 05:59:00.000"
+    serving = {"method": "exact", vi.SERVING: vi.HNSW, vi.GRAPH: {"rows": 7}, "reset": 2}
+    serving |= {vi.GRAPH_VERIFIED_AT: stamp, vi.STARTED_AT: "2031-03-04 05:00:00.000"}
+    moved = {**row, "build": vi.QUEUED, "build_detail": json.dumps(serving)}
+    moved |= {"graph_verified_at_age_ms": 60_000}
+    assert vi.kept_graph(vi.index_state(moved)) == {
+        "reset": 2,
+        vi.GRAPH: {"rows": 7},
+        vi.GRAPH_VERIFIED_AT: stamp,
+        vi.STARTED_AT: "2031-03-04 05:00:00.000",
+    }
+    old = {**moved, "graph_verified_at_age_ms": (vi.STAMP_FRESH_SECONDS + 1) * 1000}
+    assert vi.kept_graph(vi.index_state(old)) == {}
+
+
+def test_a_time_is_written_as_the_state_store_stamps_one() -> None:
+    assert vi.stamp_text(datetime(2031, 3, 4, 6, 0, 0, 9000)) == "2031-03-04 06:00:00.009"
+    aware = datetime(2031, 3, 4, 7, 0, 0, tzinfo=timezone(timedelta(hours=1)))
+    assert vi.stamp_text(aware) == "2031-03-04 06:00:00.000"
+    assert vi.stamp_ms(vi.stamp_text(datetime(2031, 3, 4, 6, 0, 0, 9000))) is not None
 
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
@@ -344,12 +490,18 @@ def test_a_state_write_names_every_column_of_the_table() -> None:
 
 
 def test_the_index_columns_are_listed_once() -> None:
-    """The batch insert and the two statements that copy inside ClickHouse name the
-    same columns, in the table's order."""
-    assert repo._INDEX_COLUMNS == f"({', '.join(docs.INDEX_COLUMNS)})"
-    assert list(docs.INDEX_COLUMNS) == column_names("chunk_vectors")
-    for statement in (repo.COPY_REVISION, repo.FILL_VERSIONS):
-        assert statement.startswith(f"INSERT INTO loom.chunk_vectors {repo._INDEX_COLUMNS} ")
+    """The batch insert and the statements that copy inside ClickHouse name the same
+    columns, in the table's order, the copies with the retention stamps after them: a
+    copy within a namespace copies them, a revision copy gives them."""
+    stamped = [*docs.INDEX_COLUMNS, *STAMP_COLUMNS]
+    assert stamped == column_names("chunk_vectors") and docs.INDEX_COLUMNS[-1] == "created_at"
+    assert repo._COPIED == ", ".join(stamped)
+    copies = (repo.FILL_VERSIONS, repo.FILL_VERSIONS_UNEXPIRED)
+    given = (repo.COPY_REVISION, repo.COPY_REVISION_SHOWN, repo.COPY_REVISIONS)
+    for statement in (*copies, *given):
+        assert statement.startswith(f"INSERT INTO loom.chunk_vectors ({repo._COPIED}) ")
+    for statement in given:
+        assert f"c.embedding, {repo._GIVEN} FROM loom.chunk_ivf AS c " in statement
 
 
 @needs_clickhouse
@@ -370,6 +522,89 @@ def test_an_embedding_rebuild_resets_every_namespace_whose_method_is_hnsw(tmp_pa
         {"org": "o", "namespace": "a", "detail": '{"reason": "reembed"}', "actor": "r"},
         {"org": "p", "namespace": "a", "detail": '{"reason": "reembed"}', "actor": "r"},
     ]
+
+
+@needs_clickhouse
+async def test_the_rows_holding_a_value_are_read_with_their_model_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The newest row of the slot in each namespace, where it holds the value, with the
+    model its detail names: in ClickHouse and in Postgres alike."""
+    rows = [
+        ("o", "a", "copy/documents", vi.BACKFILLING, '{"model": "m1", "cursor": "x"}', -60),
+        ("o", "a", "copy/documents", vi.READY, '{"model": "m1"}', 0),  # ready since
+        ("o", "b", "copy/documents", vi.READY, '{"model": "m1"}', -60),
+        ("o", "b", "copy/documents", vi.BACKFILLING, '{"model": "m1"}', 0),
+        ("p", "c", "copy/documents", vi.BACKFILLING, "{}", 0),
+        ("p", "c", "generation", vi.BACKFILLING, '{"model": "m1"}', 0),
+    ]
+    ch = _Local(tmp_path)
+    for org, ns, slot, value, detail, at in rows:
+        ch.run(
+            "INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, detail, "
+            "written_at) SELECT {org:String}, {ns:String}, {slot:String}, {value:String}, "
+            "{detail:String}, now64(3) + toIntervalSecond({at:Int32})",
+            org=org,
+            ns=ns,
+            slot=slot,
+            value=value,
+            detail=detail,
+            at=at,
+        )
+    held = [("o", "b", "m1"), ("p", "c", "")]
+    kept = KeptCH(tmp_path)
+    found = await index_state.models_holding(
+        DOCUMENT_INDEX, "copy/documents", vi.BACKFILLING, ch=kept
+    )
+    assert sorted(found) == held
+
+    db = FakePg().install(monkeypatch)
+    for org, ns, slot, value, detail, _at in sorted(rows, key=lambda r: r[-1]):
+        db.put(org, ns, slot, value, json.loads(detail))
+    found = await index_state.models_holding(DOCUMENT_INDEX, "copy/documents", vi.BACKFILLING)
+    assert sorted(found) == held
+    assert db.statements() == [pg_state.MODELS_HOLDING]
+
+
+@needs_clickhouse
+async def test_a_search_reads_each_copys_model_and_rows_from_the_org_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read of an org's state gives each row's model and total beside its value, in
+    ClickHouse and in Postgres alike, so a search reads what a copy holds with no other
+    detail of its row: the model it was filled with, and the rows by which the search
+    bounds the copies it reads whole. A row whose detail names no model gives none."""
+    rows = [
+        ("o", "a", "copy/documents", vi.READY, '{"model": "m1", "total": 12, "copied": 11}'),
+        ("o", "b", "copy/documents", vi.BACKFILLING, '{"model": "m1", "cursor": "x"}'),
+        ("o", "c", vi.METHOD, vi.HNSW, "{}"),
+        ("p", "d", "copy/documents", vi.READY, '{"model": "m2", "total": 3}'),
+    ]
+    want = {
+        ("a", "copy/documents"): index_state.SlotVectors("m1", 12),
+        ("b", "copy/documents"): index_state.SlotVectors("m1", 0),
+    }
+    ch = _Local(tmp_path)
+    for org, ns, slot, value, detail in rows:
+        ch.run(
+            "INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, detail, "
+            "written_at) SELECT {org:String}, {ns:String}, {slot:String}, {value:String}, "
+            "{detail:String}, now64(3)",
+            org=org,
+            ns=ns,
+            slot=slot,
+            value=value,
+            detail=detail,
+        )
+    read = await index_state.read_state(DOCUMENT_INDEX, "o", ch=KeptCH(tmp_path))
+    assert index_state._State(read, frozenset(), 0).vectors == want
+
+    db = FakePg().install(monkeypatch)
+    for org, ns, slot, value, detail in rows:
+        db.put(org, ns, slot, value, json.loads(detail))
+    read = await index_state.read_state(DOCUMENT_INDEX, "o")
+    assert index_state._State(read, frozenset(), 0).vectors == want
+    assert db.statements() == [pg_state.STATE]
 
 
 @needs_clickhouse
@@ -481,6 +716,64 @@ def test_the_ready_graphs_are_the_ready_indexes_of_every_namespace(tmp_path: Pat
 
 
 @needs_clickhouse
+def test_a_graph_a_build_keeps_serving_is_read_and_counted_in_place_of_its_own(
+    tmp_path: Path,
+) -> None:
+    """A worn index built again keeps its graph serving: the state read flags its build
+    row (`SlotValues.serving_graphs`), the set op's sums count that graph's recorded
+    figure in place of the build's own, and the pass's room counts it and, once the
+    budget admitted the build, the build's own graphs beside it. A build whose searches
+    scan meanwhile is neither flagged nor counted."""
+    ch = _Local(tmp_path)
+    graph = {"rows": 10, vi.GRAPH_BYTES: 30}
+    merging = {vi.STAGING: True, "phase": vi.PHASE_MERGE, vi.GRAPH_BYTES: 7}
+    serving = {**merging, vi.SERVING: vi.HNSW, vi.GRAPH: graph}
+
+    def index(ns: str, value: str, detail: dict[str, Any]) -> None:
+        ch.run(_METHOD_ROW, org="o", ns=ns, value="hnsw", at=0)
+        ch.run(_GRAPH_ROW, org="o", ns=ns, value=value, detail=json.dumps(detail))
+
+    def room() -> dict[str, int]:
+        states = [vi.index_state(r) for r in ch.run(S.build_states)]
+        return {ns: n for (_, _, ns), n in budget.ready_graphs(DOCUMENT_INDEX, states).items()}
+
+    index("serving", vi.BUILDING, serving)
+    index("held", vi.HELD, {**serving, vi.GRAPH: {**graph, vi.GRAPH_BYTES: 40}})
+    index("scanning", vi.BUILDING, {**merging, vi.SERVING: vi.BRUTE_FORCE})
+    index("ready", vi.READY, {vi.SERVING: vi.HNSW, vi.GRAPH_BYTES: 100})
+
+    values = index_state.SlotValues.of_rows(ch.run(S.state, org="o"))
+    assert values.serving_graphs == {("serving", vi.BUILD), ("held", vi.BUILD)}
+    (held,) = ch.run(S.graph_bytes_held, org="o", ns="serving")
+    assert (int(held["org_bytes"]), int(held["namespace_bytes"])) == (170, 30)
+    assert room() == {"serving": 30, "held": 40, "ready": 100}
+    index("serving", vi.BUILDING, {**serving, "phase": vi.PHASE_VERIFY})  # admitted
+    assert room() == {"serving": 37, "held": 40, "ready": 100}
+
+
+@needs_clickhouse
+def test_a_graph_a_move_keeps_serving_is_read_and_counted(tmp_path: Path) -> None:
+    """A move away from a graph keeps it serving until its check passes: the state read
+    names the move and flags the graph, and the set op's sums count it though the
+    `method` row no longer says `hnsw`. A move whose check passed counts nothing: the
+    build drops the graph once no search reads it."""
+    ch = _Local(tmp_path)
+    graph = {"rows": 10, vi.GRAPH_BYTES: 30}
+    held = {"method": "exact", vi.SERVING: vi.HNSW, vi.GRAPH: graph}
+    ch.run(_METHOD_ROW, org="o", ns="moving", value="exact", at=0)
+    ch.run(_GRAPH_ROW, org="o", ns="moving", value=vi.QUEUED, detail=json.dumps(held))
+    passed = {"method": "ivf", vi.SERVING: "ivf", vi.GRAPH: graph}
+    ch.run(_METHOD_ROW, org="o", ns="moved", value="ivf", at=0)
+    ch.run(_GRAPH_ROW, org="o", ns="moved", value=vi.READY, detail=json.dumps(passed))
+
+    values = index_state.SlotValues.of_rows(ch.run(S.state, org="o"))
+    assert values.serving_graphs == {("moving", vi.BUILD)}
+    assert values.moves == {("moving", vi.BUILD): vi.Move("exact", vi.HNSW)}
+    (bytes_held,) = ch.run(S.graph_bytes_held, org="o", ns="moving")
+    assert (int(bytes_held["org_bytes"]), int(bytes_held["namespace_bytes"])) == (30, 30)
+
+
+@needs_clickhouse
 def test_the_build_state_holds_when_the_build_row_was_written(tmp_path: Path) -> None:
     ch = _Local(tmp_path)
     ch.run(_METHOD_ROW, org="o", ns="a", value="hnsw", at=0)
@@ -502,18 +795,23 @@ def test_a_postgres_reset_locks_its_rows_in_the_byte_order_of_the_key() -> None:
     """Two resets that share rows take their row locks in one order whatever the
     database's collation, so they queue instead of deadlocking; a held reset is kept
     by containment, which is never NULL (tests/integration/test_chunk_vector_state_pg.py
-    runs both). The restore reset alone is written over a pending drop."""
+    runs both). The restore reset alone is written over a pending drop, and resets the
+    `ivf` indexes too: their centroids are in ClickHouse and their `generation` rows in
+    Postgres."""
     assert 'ORDER BY ns COLLATE "C"' in pg_state.WRITE_RESET
     every = pg_state.WRITE_RESET_EVERY_INDEX
+    restore = pg_state.WRITE_RESTORE_RESET
     unless_pending = (
         " WHERE EXCLUDED.detail ? 'drop' OR NOT t.detail @> "
         '\'{"drop": "pending", "reason": "erasure"}\'::jsonb'
     )
-    for sql in (every, pg_state.WRITE_RESTORE_RESET):
+    for sql in (every, restore):
         assert 'ORDER BY m.org COLLATE "C", m.namespace COLLATE "C"' in sql
     for sql in (pg_state.WRITE_RESET, every):
         assert sql.endswith(unless_pending)
-    assert every == pg_state.WRITE_RESTORE_RESET + unless_pending
+    assert "m.value IN ('hnsw') " in every
+    assert "m.value IN ('hnsw', 'ivf') " in restore
+    assert every.replace("('hnsw')", "('hnsw', 'ivf')") == restore + unless_pending
 
 
 @needs_clickhouse
@@ -682,6 +980,7 @@ async def test_a_name_postgres_cannot_store_has_no_state_and_sends_nothing(
 
     monkeypatch.setattr(pg, "fetch", record)
     monkeypatch.setattr(pg, "execute", record)
+    monkeypatch.setattr(pg, "execute_in_transaction", record)
     bad = "a\x00b"
     assert await pg_state.read_state(bad) == []
     assert await pg_state.org_build_states(bad) == []
@@ -705,6 +1004,79 @@ async def test_a_name_postgres_cannot_store_has_no_state_and_sends_nothing(
     assert sent == [(pg_state.WRITE_RESET, ("o", ["b"], {"reason": "x"}, ""))]
 
 
+async def test_a_shadow_keeps_no_build_method_or_slot_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A derived shadow is scanned beside its target, never indexed, clustered or copied:
+    each state writer refuses one before any statement, on either authority. A write that
+    empties a shadow's slot row, keeping and stamping nothing, passes, so a row a build
+    that does not know shadows wrote can be cleared."""
+    sent: list[str] = []
+
+    class _Client:
+        async def execute(self, sql: str, **_: Any) -> None:
+            sent.append(sql)
+
+    async def pg_write(*args: Any, **_: Any) -> None:
+        sent.append("postgres")
+
+    monkeypatch.setattr(index_state, "_default_client", _Client)
+    for name in ("write_build", "write_method", "write_slot"):
+        monkeypatch.setattr(pg_state, name, pg_write)
+    shadow = "docs~derived"
+    for authority in (False, True):
+        monkeypatch.setattr(index_state, "in_postgres", lambda spec, on=authority: on)
+        with pytest.raises(ValueError, match="derived shadow"):
+            await index_state.write_build(
+                DOCUMENT_INDEX, "o", shadow, vi.BUILDING, detail="{}", actor="a"
+            )
+        with pytest.raises(ValueError, match="derived shadow"):
+            await index_state.write_method(DOCUMENT_INDEX, "o", shadow, vi.HNSW, actor="a")
+        with pytest.raises(ValueError, match="derived shadow"):
+            await index_state.write_slot(
+                DOCUMENT_INDEX, "o", shadow, "copy/documents", vi.READY, detail="{}", actor="a"
+            )
+        with pytest.raises(ValueError, match="derived shadow"):
+            await index_state.write_slot(
+                DOCUMENT_INDEX, "o", shadow, "copy/documents", "", detail='{"a": 1}', actor="a"
+            )
+        for kept in ({"keep": ["generation"]}, {"stamp": ["checked_at"]}):
+            with pytest.raises(ValueError, match="derived shadow"):
+                await index_state.write_slot(
+                    DOCUMENT_INDEX,
+                    "o",
+                    shadow,
+                    "copy/documents",
+                    "",
+                    detail="{}",
+                    actor="a",
+                    **kept,
+                )
+    assert sent == []
+    for authority in (False, True):
+        monkeypatch.setattr(index_state, "in_postgres", lambda spec, on=authority: on)
+        await index_state.write_slot(
+            DOCUMENT_INDEX, "o", shadow, "copy/documents", "", detail="{}", actor="a"
+        )
+    assert len(sent) == 2 and sent[1] == "postgres"
+
+
+@needs_clickhouse
+def test_the_copy_backfill_lists_no_shadow() -> None:
+    """`COPY_NAMESPACES`, the back-fill's walk order and the upgrade check's list, names
+    every namespace holding live vectors of the model but a derived shadow, whose chunks
+    the copy never holds."""
+    rows = [("docs", "a", "m"), ("docs", "b", "m"), ("docs~derived", "a", "m"), ("wiki", "a", "x")]
+    insert = (
+        "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, embedding_model, "
+        "embedding_dim, embedding) VALUES "
+        + ", ".join(
+            f"('o', '{ns}', '{uri}', 0, '{model}', 3072, arrayWithConstant(3072, 0.5))"
+            for ns, uri, model in rows
+        )
+    )
+    got = run([EMBEDDINGS[0], ddl("chunks"), insert], vi.COPY_NAMESPACES, {"model": "m"})
+    assert [(r["namespace"], int(r["n"])) for r in got] == [("docs", 2)]
+
+
 async def test_the_document_callers_of_the_org_state_read_its_three_columns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -721,6 +1093,9 @@ async def test_the_document_callers_of_the_org_state_read_its_three_columns(
         {"namespace": "c", "slot": vi.BUILD, "value": vi.OFF},
         {"namespace": "d", "slot": vi.RESET, "value": "", "detail": '{"reason": "erasure"}'},
         {"namespace": "e", "slot": "terms", "value": "ready", "detail": '{"suspects": [1]}'},
+        # an `ivf` namespace's build owns the `build` row, and it holds no graph
+        {"namespace": "f", "slot": vi.METHOD, "value": vi.IVF},
+        {"namespace": "f", "slot": vi.BUILD, "value": vi.CLUSTERING},
     ]
     for r in full:
         r.update(detail=r.get("detail", "{}"), written_at="2026-03-04 05:06:07.089")
@@ -741,14 +1116,14 @@ async def test_the_document_callers_of_the_org_state_read_its_three_columns(
     assert got == await answers(full)
     assert got[2] == dict.fromkeys("abcdef", False) | {"b": True}
     # a purge request is written for a namespace with a method row
-    assert got[3] == dict.fromkeys("abcdef", False) | dict.fromkeys("abc", True)
+    assert got[3] == dict.fromkeys("abcdef", False) | dict.fromkeys("abcf", True)
 
 
 def test_only_the_memory_index_reads_the_build_targets() -> None:
     """`build_targets` reads each build row's detail, which Postgres's read of an org's
     state leaves out: only `index_targets` calls it on the org's rows, and only for the
-    memory index, whose state stays in ClickHouse. A document caller would find no
-    target, so no document write would get an index row."""
+    memory index and the class indexes, whose state stays in ClickHouse. A document
+    caller would find no target, so no document write would get an index row."""
     call = re.compile(r"(?<![\w.])(?:\w+\.)*(index_targets|build_targets)\((\w*)")
     calls = {
         (path, m.group(1), m.group(2))
@@ -760,6 +1135,7 @@ def test_only_the_memory_index_reads_the_build_targets() -> None:
     assert calls == {
         ("server/core/vectors/index/state.py", "build_targets", "state"),
         ("server/memory/store/vector_index.py", "index_targets", "MEMORY_INDEX"),
+        ("server/core/vectors/index/class_index.py", "index_targets", "index"),
     }
     index_targets = (ROOT / STORE).read_text().split("async def index_targets(")[1]
     assert "build_targets(state.rows)" in index_targets.split("\nasync def ")[0]

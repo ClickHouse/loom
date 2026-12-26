@@ -4,12 +4,13 @@ that requires a token (`test_write_label_rules.served`).
 The org's namespace `eng` holds a mirrored source whose mirror holds two copies: `P`,
 whose list names x and l, and `Q`, whose list names x. Bot w's run read `r1`, so each of
 its two `memory.set` calls into `eng` is stored in `eng~derived` under one label set
-naming `r1`. The fixture stores that label set again, carrying the item set of `P`
-(`labels.record_item_set`, then `label_sets.insert_set(..., item_set_id=, item_count=)`),
-as a write that read `P` would store it. x, l and r are people with a verified email who
-read `eng` and `r1`, b is a bot that reads both, and `admin` an admin of every namespace.
-The cases read the stored rows from ClickHouse, so they skip under the Postgres
-authority, as `served` does.
+naming `r1`. The fixture stores the label of that set's entries carrying the item set of
+`P` under its own id (`labels.record_item_set`, `label_scope.label_identity`, then
+`label_sets.insert_set(..., item_set_id=, item_count=)`), as a write that read `P` would
+store it, and the two rows again under that label, a version up. x, l and r are people
+with a verified email who read `eng` and `r1`, b is a bot that reads both, and `admin` an
+admin of every namespace. The cases read the stored rows from ClickHouse, so they skip
+under the Postgres authority, as `served` does.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ import pytest_asyncio
 
 from server.auth import namespace_labels
 from server.core.datetimes import naive_utc_now
-from server.core.label_scope import ItemRef
+from server.core.label_scope import ItemRef, label_identity
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.memory.app import labels, run_reads
 from server.memory.domain.labels import Claims, principal_of
@@ -54,7 +55,8 @@ def email(person: str) -> str:
 @dataclass
 class PerItemWorld:
     """The org, its tokens by name (x, l and r, the people; b, the bot; `admin`; w, the
-    writer), the label set both rows carry, and the copies `p` and `q`."""
+    writer), the label set both rows carry and its entries, and the copies `p` and
+    `q`."""
 
     store: Any
     http: httpx.AsyncClient
@@ -80,18 +82,30 @@ class PerItemWorld:
         return r.json()
 
     async def carry(self, items: Sequence[ItemRef]) -> int:
-        """Store the rows' label set again carrying the item set of `items`, and answer the
-        item set's id."""
+        """Store the label of the rows' entries carrying the item set of `items`, under its
+        own id, and the rows again under it, a version up, as a write that read `items`
+        would store them; answer the item set's id."""
         item_set = await labels.record_item_set(self.org, items)
+        label = label_identity(self.entries, item_set)
         await label_sets.insert_set(
             self.org,
             SHADOW,
-            self.label,
+            label,
             self.entries,
             actor=WRITER.subject,
+            held=None,
             item_set_id=item_set,
             item_count=len(set(items)),
         )
+        # The filter sits in a subquery: beside the REPLACE, `label_set_id` names its alias.
+        await self.store.execute(
+            "INSERT INTO loom.memory SELECT * REPLACE (version + 1 AS version,"
+            " {label:UInt64} AS label_set_id) FROM (SELECT * FROM loom.memory FINAL"
+            " WHERE org = {org:String} AND namespace = {shadow:String}"
+            " AND label_set_id = {held:UInt64})",
+            {"org": self.org, "shadow": SHADOW, "label": label, "held": self.label},
+        )
+        self.label = label
         namespace_labels.drop_shadow_sets(self.org, SHADOW)
         return item_set
 
@@ -100,7 +114,7 @@ class PerItemWorld:
         sets no row carries, which every reader of the entries reads."""
         for label_set_id in ids:
             await label_sets.insert_set(
-                self.org, SHADOW, label_set_id, self.entries, actor=WRITER.subject
+                self.org, SHADOW, label_set_id, self.entries, actor=WRITER.subject, held=None
             )
         namespace_labels.drop_shadow_sets(self.org, SHADOW)
 

@@ -13,15 +13,19 @@ with a subquery on a replicated table. Its step reads the subquery
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Sequence
 from typing import Any
 
+from server.core.pg_registry import folded
 from server.core.principals import SERVICE_ACCOUNT, UNMAPPED, USER
-from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
+from server.erasure.domain.scopes import ERASED, MEMORY_ACTS, PERSON_COLUMNS
 from server.knowledge.domain.addresses import key, person_address
 from server.knowledge.domain.item_links import person_asserter
 from server.memory.domain.curator import REPORT_SOURCE_PREFIX
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+from server.memory.domain.delete_marks import MOVE_MARK
+from server.memory.domain.entity_kinds import PERSON_KEYS_SQL, USER_RECORD_SQL
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
 from server.tasks.domain.questions import QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND
@@ -34,11 +38,22 @@ MIRROR_NS_EQ = "mirror = {ns:String}"
 MIRROR_NS_IN = "mirror IN {ns:Array(String)}"
 
 
-def session_pred(column: str) -> str:
-    """One session's rows of a table that keys the session by `column`
-    (`scopes.SESSION_TABLES`)."""
-    return f"{NS_EQ} AND {column} = {{sid:String}}"
+def session_pred(*columns: str, namespace_column: str = "namespace") -> str:
+    """One session's rows of a table that names the session in one of `columns`
+    (`scopes.session_columns`), in the namespace `namespace_column` names
+    (`scopes.SESSION_NAMESPACE_COLUMNS`)."""
+    named = " OR ".join(f"{column} = {{sid:String}}" for column in columns)
+    match = named if len(columns) == 1 else f"({named})"
+    return f"{namespace_column} = {{ns:String}} AND {match}"
 
+
+# One session's turns in a conversation graph table or its staging table: an index row of
+# a turn holds no session column, and its key leads with the turn's thread id, the
+# session's, as the upper-case hex of its bytes (`classes.item_key`).
+SESSION_TURN_COPIES = (
+    f"{NS_EQ} AND base = 'conversation_embeddings' "
+    "AND startsWith(item_key, concat(hex({sid:String}), '.'))"
+)
 
 ORG_NS = "org = {org:String} AND namespace = {ns:String}"
 # Every row a user wrote in the org, whatever the namespace (the knowledge plane).
@@ -282,6 +297,21 @@ USER_SHARED_COPY_ROWS = (
 # (`verified_at`). The census found no row in the scope, so a copy stamped from that
 # second on was promoted from a row written after the erasure.
 SHARED_VERSION_BEFORE = "version < toUInt64(toUnixTimestamp({verified_at:DateTime})) * 1000000000"
+# The org identity source's membership rows (namespace '', `org-identity` and
+# `org-identity-direct`, `server.knowledge.domain.org_identity`) that name any of the
+# user's spellings (`spellings`, lower-cased, as the members are stored).
+ORG_IDENTITY_MEMBERS = (
+    "namespace = '' AND source_id IN ('org-identity', 'org-identity-direct') "
+    "AND hasAny(members, {spellings:Array(String)})"
+)
+# A copy a person erasure left outside its reach (`loom.speaker_outside_rows`) of one of
+# the user's decisions or memories: a decision's `row_key` is the JSON list `[namespace,
+# agent, user, session, key]`, a memory's or shadow row's the same after its kind, and a
+# document's names no user.
+OUTSIDE_ROW_USER = (
+    "(kind != 'document'"
+    " AND JSONExtractString(row_key, if(kind = 'decision', 3, 4)) = {uid:String})"
+)
 # A miss the user asked, as its asker or as the end user it was filed under, under any
 # of the user's spellings (`spellings`, the user id among them, lower-cased). `asker` is
 # stored lower-cased; `user_id` keeps the case the token gave it, so it is lower-cased
@@ -323,15 +353,9 @@ CORRECTION_IDS = "(namespace, correction_id) IN {pairs:Array(Tuple(String, Strin
 CORRECTION_DECIDED = "has({spellings:Array(String)}, lowerUTF8(decided_by))"
 CORRECTION_PERSON = f"({CORRECTION_PEOPLE} OR {CORRECTION_DECIDED})"
 
-# A consent the user gave a bot or approved, under either spelling of a person's subject:
-# the bare handle a sign-in carries and the `user:` principal.
-CONSENT_PERSON = (
-    "(person_id IN ({uid:String}, concat('user:', {uid:String})) "
-    "OR granted_by IN ({uid:String}, concat('user:', {uid:String})))"
-)
 # A consent that names the namespace, written around `namespace = {ns:String}` so a list
 # scope's rewrite (`ns_list_predicate`) applies to it too.
-CONSENT_NS = f"arrayExists(namespace -> {NS_EQ}, namespaces)"
+CONSENT_NS = f"arrayExists(namespace -> {NS_EQ}, arrayMap(pair -> pair.1, ns_roles))"
 
 
 # The kinds of principal that stand for a user, as `label_actors` lists them: a person,
@@ -349,12 +373,35 @@ def names_user(column: str) -> str:
     )
 
 
+# What a consent column puts before the user's spelling, beyond `names_user`'s kinds. The
+# person, who approves their own consent or opts out of a group consent, is stored as a
+# sign-in names them, bare or as the `user:` principal, as is the org admin who set a group
+# consent; the revoker after `admin:` from the admin routes (a bot's disable revokes its
+# consents), where the operator's subject may itself be `user:<id>`, or after `human:` or
+# `process:` from an op (`trust.actor_for`).
+CONSENT_PREFIXES = f"^(admin:)?({USER})?"
+# A consent the user gave a bot, set for a group, opted out of or revoked, under any of
+# their spellings, as `names_user` compares them.
+CONSENT_PERSON = (
+    "("
+    + " OR ".join(
+        names_user(f"replaceRegexpOne({c}, '{CONSENT_PREFIXES}', '')")
+        for c in ("person_id", "granted_by", "revoked_by")
+    )
+    + ")"
+)
+
+
 # A suggestion naming a row of the user at either end.
 SUGGESTION_PERSON = "(user_id = {uid:String} OR target_user_id = {uid:String})"
 # A suggestion the user decided or whose capture they wrote, under any of their spellings: on
 # a team row (a plugin capture names no user) no other column names them.
 SUGGESTION_ACTOR = f"({names_user('decided_by')} OR arrayExists(o -> {names_user('o')}, owners))"
 SUGGESTION_ERASED = f"({SUGGESTION_PERSON} OR {SUGGESTION_ACTOR})"
+# A change request on the user's memory or that they made, under any of their spellings.
+CHANGE_REQUEST_PERSON = f"(user_id = {{uid:String}} OR {names_user('asked_by')})"
+# A decision of the user's on a request about another's memory.
+CHANGE_REQUEST_DECIDED = names_user("decided_by")
 # Every version of the suggestions a step read, by namespace and fingerprint: a mutation
 # takes no subquery.
 SUGGESTION_FPS = "(namespace, fingerprint) IN {pairs:Array(Tuple(String, FixedString(64)))}"
@@ -371,6 +418,62 @@ DRAFT_PERSON = (
 )
 # A document naming the user in one of `PERSON_COLUMNS`, under any of their spellings.
 DOCUMENT_PERSON = "(" + " OR ".join(names_user(c) for c in PERSON_COLUMNS) + ")"
+
+
+def memory_act(column: str, *, before: bool = False) -> str:
+    """A memory version naming the user as the principal of the act `column` (`MEMORY_ACTS`),
+    under any of their spellings: a check by a person or by a token of their spelling, a
+    lock. With `before`, made before the time bound as `{cut}`."""
+    named = names_user(column)
+    return f"({named} AND {MEMORY_ACTS[column]} < {{cut:DateTime}})" if before else named
+
+
+def pg_names_user(principal: str, param: str) -> str:
+    """In Postgres, the principal `principal` (SQL text, `kind:subject`) naming the user under
+    one of their spellings (`param`, as `pg_spellings` widens them), as `names_user`: folded
+    under "C", whatever the database's locale."""
+    subject = f"regexp_replace({principal}, '{PRINCIPAL_KINDS}', '')"
+    return f"{folded(subject)} = ANY({param}::text[])"
+
+
+# A character ClickHouse's and Postgres's regular expressions both read as itself once a
+# backslash precedes it: ASCII punctuation.
+_PUNCTUATION = re.compile(r"([!-/:-@\[-`{-~])")
+
+
+# What ends a `resolve:` marker: the ` | ` before the next one (`conflicts.settle`), the
+# marker of a later move (`MOVE_MARK`) or the end of the trace. A line of its reason does not.
+_MARKER_END = "|".join((r" \| ", MOVE_MARK.replace("\n", r"\n"), "$"))
+
+
+def resolver_pattern(spellings: Iterable[str]) -> str:
+    """A regular expression ClickHouse and Postgres both read, which finds in a trace each
+    `resolve:` marker (`scopes.RESOLVER`) whose `<by>` names the user under one of
+    `spellings` (lower-cased), in any case: group 1 is the marker up to the name, and group 2
+    what ends the marker (`_MARKER_END`). `<by>` is the marker's last segment, after a
+    reason that may hold colons and lines, with or without a kind (`human:`, `human:user:`,
+    `process:`): `conflicts.resolve` stores it as the request typed it. A service account
+    whose name is a spelling (`process:sa:<name>`) is not the user, so the segment before
+    the name is never `sa`: the expression checks the characters it consumes, as RE2 has no
+    lookbehind. A reason is free text: a spelling in it right before what ends a marker ends
+    the match there, so that name is rewritten and the marker's own `<by>`, with no
+    `resolve:` left ahead of it, waits for the step's next run. `spellings` holds at least
+    one."""
+    names = "|".join(_PUNCTUATION.sub(r"\\\1", s) for s in sorted(set(spellings)))
+    if not names:
+        raise ValueError("a resolver pattern names a spelling")
+    kinds = f"(?:{HUMAN_PREFIX}(?:{USER})?|{PROCESS_PREFIX})?"
+    # Anything but `:sa` ends the text before the colon ahead of `<by>`.
+    not_sa = "(?:[^a]|[^s]a|[^:]sa)"
+    return f"(?is)(resolve:.*?{not_sa}:{kinds})(?:{names})({_MARKER_END})"
+
+
+# The marker `resolver_pattern` matched with `<erased>` in place of the name.
+RESOLVER_ERASED = f"\\1{ERASED}\\2"
+# A memory version whose trace names the user as who settled a conflict, with
+# `resolver_pattern` bound as `{resolver}`, and the trace with each such name rewritten.
+RESOLVED_BY_USER = "match(source_trace, {resolver:String})"
+RESOLVER_SCRUB = "replaceRegexpAll(source_trace, {resolver:String}, {resolver_erased:String})"
 # The audience principal `user:<s>` of each of the user's spellings (`spellings`, as for
 # `MISS_ASKER`).
 _USER_AUDIENCES = f"arrayMap(s -> concat('{USER}', s), {{spellings:Array(String)}})"
@@ -472,6 +575,42 @@ SPEAKER_EVENT_SQL = " AND ".join(
 # counts as later, as for an orphan row link: keeping one receipt is safer than deleting
 # a reused namespace's.
 RECEIPT_NS_BEFORE = f"({NS_EQ} AND ts < {{verified_at:DateTime}})"
+# An answer-feedback row that names the user: their label (`labeler` or `user_id`), the
+# answer they asked (`user_id` or `actor`), or an answer whose audience is the user alone.
+# Compared as MISS_ASKER compares them. `labeler` holds a person's folded key, which
+# `names_user` leaves as it is, or the principal of automation, whose kind it strips.
+# Every term compares a derived value, so no skip index serves it.
+FEEDBACK_PERSON = (
+    "(has({spellings:Array(String)}, lowerUTF8(user_id))"
+    f" OR {names_user('labeler')} OR {names_user('actor')}"
+    f" OR has({_USER_AUDIENCES}, lowerUTF8(audience)))"
+)
+# What a census counts of them: the rows stamped up to the second the erasure was recorded
+# in, as for `RECEIPT_READER_UP_TO`; `ts` holds milliseconds, so it is cut to its second.
+FEEDBACK_PERSON_UP_TO = f"({FEEDBACK_PERSON} AND toStartOfSecond(ts) <= {{recorded_at:DateTime}})"
+# The namespaces an answer read (`namespaces_read`, home first). A namespace list rewrites
+# `has` of one to `hasAny` of the list (`ns_list_predicate`).
+READ_NS_HAS = "has(namespaces_read, {ns:String})"
+READ_NS_HAS_ANY = "hasAny(namespaces_read, {ns:Array(String)})"
+# An answer-feedback row belongs to an erased namespace when its answer was asked there or
+# read it: the answer row's `namespaces_read` and `citations` name that namespace and its
+# items, and every label row copies `namespaces_read`.
+FEEDBACK_NS_EQ = f"({NS_EQ} OR {READ_NS_HAS})"
+# A decision stratum row that names the user: their claim, label or adjudication
+# (`labeller`, the folded person), a row written under their user (`user_id`), or one they
+# wrote (`actor`). Compared as FEEDBACK_PERSON compares them.
+STRATA_PERSON = (
+    "(has({spellings:Array(String)}, lowerUTF8(labeller))"
+    " OR has({spellings:Array(String)}, lowerUTF8(user_id))"
+    f" OR {names_user('actor')})"
+)
+# What a census counts of them: the rows stamped up to the second the erasure was recorded
+# in, as for `FEEDBACK_PERSON_UP_TO`: a person who is still labelling keeps adding rows.
+STRATA_PERSON_UP_TO = f"({STRATA_PERSON} AND toStartOfSecond(ts) <= {{recorded_at:DateTime}})"
+# A decision stratum row belongs to an erased namespace when its task is the namespace's
+# or its item is stored there (a mirror's item of a collection's task). A namespace list
+# rewrites both columns (`ns_list_predicate`).
+STRATA_NS_EQ = f"({NS_EQ} OR item_{NS_EQ})"
 # A usage label the user posted: its principal (`actor`, stamped case-folded) is one of
 # `label_actors(spellings)`. An exact match, so `actor_bloom_idx` serves it.
 LABEL_ACTOR = "actor IN {label_actors:Array(String)}"
@@ -484,6 +623,15 @@ DECISION_PERSON = (
     f"({LABEL_ACTOR} OR {DECISION_REVOKER} OR (actor = '{ERASED}' AND reason != '')"
     f" OR (revoked_by = '{ERASED}' AND revoke_reason != ''))"
 )
+# An entity record of the user: one holding a person key of one of their verified emails
+# (`saga_steps.verified_contact_keys`), or written under their user id. Every version
+# counts: an older version that held the email is theirs too. No one skip index serves the
+# OR of the two columns, so the census counts each branch apart (`Substrate.user_branches`).
+ENTITY_PERSON_BRANCHES = (PERSON_KEYS_SQL, USER_RECORD_SQL)
+ENTITY_PERSON = f"({' OR '.join(ENTITY_PERSON_BRANCHES)})"
+# An entity pair of the user: one naming a record of theirs (a pair copies its records'
+# person keys), or one the user decided or revoked.
+ENTITY_PAIR_PERSON = f"({PERSON_KEYS_SQL} OR {DECISION_PERSON})"
 # A code call the user made: its row is filed under the user id the request named, or
 # stamped with the principal of the token that made it (`actor`, as a usage label's is).
 CODE_CALLER = f"({UID} OR {LABEL_ACTOR})"
@@ -491,6 +639,9 @@ CODE_CALLER = f"({UID} OR {LABEL_ACTOR})"
 # recorded in, as for `RECEIPT_READER_UP_TO`. The step deletes every one it finds; a user
 # who keeps making code calls writes more behind it, and those must not fail the census.
 CODE_CALLER_UP_TO = f"({CODE_CALLER} AND ts <= {{recorded_at:DateTime}})"
+# The pages of the live results the user's calls cut, up to the second the erasure was
+# recorded in, as for `CODE_CALLER_UP_TO`: a user who keeps calling stores more behind it.
+HANDLE_CALLER_UP_TO = f"({CODE_CALLER} AND created_at <= {{recorded_at:DateTime}})"
 # A run's live state the user's runs wrote, up to the second the erasure was recorded in,
 # as for `CODE_CALLER_UP_TO`: a person who keeps running agents writes more behind it.
 RUN_STATE_CALLER_UP_TO = f"({CODE_CALLER} AND updated_at <= {{recorded_at:DateTime}})"
@@ -539,6 +690,22 @@ def label_actors(spellings: Iterable[str]) -> list[str]:
     mutation."""
     kinds = (HUMAN_PREFIX, f"{HUMAN_PREFIX}{USER}", PROCESS_PREFIX)
     return sorted({fold_principal(f"{kind}{s}") for kind in kinds for s in spellings})
+
+
+def user_params(
+    org: str, uid: object, spellings: Sequence[str], contact_keys: Sequence[str]
+) -> dict[str, Any]:
+    """What the user predicates of a user-scope census bind (`census.table_residue`,
+    `census.document_residue`): the user id, the user's spellings lower-cased, the
+    principals their labels carry, their person entity's ends and their entity person
+    keys."""
+    return {
+        "uid": uid,
+        "spellings": list(spellings),
+        "label_actors": label_actors(spellings),
+        **person_ends(org, spellings),
+        "contact_keys": list(contact_keys),
+    }
 
 
 def person_ends(org: str, spellings: Sequence[str]) -> dict[str, list[Any]]:

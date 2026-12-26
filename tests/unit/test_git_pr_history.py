@@ -18,9 +18,16 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from server.code.domain.index.git_history import merged_change, parse_list, parse_numstat
+from server.code.domain.index.git_history import (
+    merged_change,
+    parse_list,
+    parse_numstat,
+    unix_time,
+)
 from server.code.domain.index.remote import pr_web_url
 from server.memory.app.pr_block import _forge
+from tests.unit.code_closing_fakes import REPO, World, issue, ledger_row
+from tests.unit.code_closing_fakes import world as world  # the fixture
 from tests.unit.code_fixtures import repo_config
 from tests.unit.git_repo import git
 
@@ -63,6 +70,9 @@ SINCE = datetime(2025, 1, 1)
         ("Bump the version", "", None),
         ("Bump the version (#0)", "", None),
         ("Merge branch 'feat' into 'main'", "See merge request acme/widgets!19", None),
+        # Digits outside ASCII (fullwidth zeros here) are no number a server writes.
+        ("Add x (#3\uff10\uff10)", "", None),
+        ("Merge pull request #3\uff10\uff10 from acme/feat-x", "Add x", None),
     ],
 )
 def test_merged_change_reads_each_servers_message(
@@ -85,23 +95,68 @@ def test_blame_reads_the_same_forms() -> None:
     assert pr_number_of(backport) == landed_pr_of(backport) == 60
 
 
-def test_a_separator_in_a_message_stays_in_it() -> None:
+def test_a_separator_in_a_name_or_a_message_stays_in_it() -> None:
+    """Fails when the list's fields are split on a character a name or a message can
+    hold: what follows it in a name would stand where the subject does."""
     (commit,) = parse_list(
-        "aaa\x1fp1 p2\x1f1700000000\x1fAna\x1fAdd x (#3)\x1fone\x1ftwo\x1ethree\x00"
-        "broken\x1frecord\x00"
+        "aaa\x00p1 p2\x001700000000\x00Ana\x1fB (#9)\x00Add\x1fx (#3)\x00one\x1ftwo\x1ethree\x00"
+        "cut\x00short\x00"
     )
     assert (commit.sha, commit.parents, commit.at, commit.author) == (
         "aaa",
         ("p1", "p2"),
         1700000000,
-        "Ana",
+        "Ana\x1fB (#9)",
     )
-    assert (commit.subject, commit.body) == ("Add x (#3)", "one\x1ftwo\x1ethree")
-    numstat = "\x1eaaa\x00\n3\t1\tsrc/x\ty.py\x00-\t-\tlogo.png\x00\x1ebbb\x00"
+    assert (commit.subject, commit.body) == ("Add\x1fx (#3)", "one\x1ftwo\x1ethree")
+    numstat = "\x00aaa\x00\n3\t1\tsrc/x\ty.py\x00-\t-\tlogo.png\x00\x00bbb\x00"
     assert parse_numstat(numstat) == {
         "aaa": (["src/x\ty.py", "logo.png"], 3, 1),
         "bbb": ([], 0, 0),
     }
+
+
+def test_a_path_that_holds_a_commit_stays_a_path() -> None:
+    """Fails when the commits of a numstat log are split on a character a path can hold:
+    a path that holds it and a sha after it would end its commit there, and the files
+    after it would be counted for the sha it names, over that commit's own."""
+    forged = "x\x1ebbb"
+    numstat = (
+        f"\x00aaa\x00\n1\t0\t\x1estart.py\x002\t0\t{forged}\x004\t1\tzz-last.py\x00"
+        "\x00bbb\x00\n8\t8\tsrc/b.py\x00"
+    )
+    assert parse_numstat(numstat) == {
+        "aaa": (["\x1estart.py", forged, "zz-last.py"], 7, 1),
+        "bbb": (["src/b.py"], 8, 8),
+    }
+    assert parse_numstat("") == {}
+
+
+def test_a_unix_time_is_one_a_datetime_column_holds() -> None:
+    """Fails when a time past the last second a `DateTime` column holds is read as a
+    time: the history bound would store another in its place, and a path snapshot's
+    header refuses a chain that carries it. Fails too when a zero-padded time, which git
+    prints as the commit holds it, is refused by its length or read past the bound."""
+    assert unix_time("4294967295") == 4294967295
+    assert unix_time("4294967296") is None
+    assert unix_time("0") == 0 and unix_time(" 1700000000\n") == 1700000000
+    assert unix_time("01318447980") == 1318447980 and unix_time("0" * 5000) == 0
+    assert unix_time("0" * 5000 + "4294967296") is None
+
+
+@pytest.mark.parametrize(
+    "when",
+    ["9" * 12, "4294967296", pytest.param("9" * 5000, id="5000 digits"), "\u00b2", ""],
+)
+def test_a_record_whose_time_is_no_unix_time_is_skipped(when: str) -> None:
+    """Fails when a record's time is read with `str.isdigit` alone, which passes digits
+    `int` refuses and sets no length: the list would raise, or date a commit past any
+    time a `datetime` holds, where a record whose fields do not parse is skipped."""
+    (commit,) = parse_list(
+        f"aaa\x00p1\x00{when}\x00Ana\x00Add x (#3)\x00body\x00"
+        "bbb\x00aaa\x001700000000\x00Ana\x00Add y (#4)\x00body\x00"
+    )
+    assert (commit.sha, commit.at) == ("bbb", 1700000000)
 
 
 # ---- choosing the source and linking to it -------------------------------------------
@@ -142,7 +197,7 @@ def test_a_forge_entry_off_github_never_inherits_the_deployment_github_token(
             "namespace": "code-e",
             "repo": "proj/gadgets",
             "forge": "git",
-            "git_remote": "https://jdoe@bitbucket.example.com/scm/proj/gadgets.git",
+            "git_remote": "https://bitbucket.example.com/scm/proj/gadgets.git?ref=main",
         },
         # An alias of github.com reads no history and no API: nothing needs the token.
         {
@@ -306,6 +361,56 @@ async def test_git_history_reads_the_window_up_to_the_indexed_head(
 
 
 @pytest.mark.asyncio
+async def test_a_path_that_holds_a_commit_is_counted_for_its_own_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when git's numstat log is split on a character a path can hold: the path
+    would be cut there, and what follows it read as a commit that changed no file."""
+    work = _init(tmp_path / "w")
+    first = _commit(work, monkeypatch, "Add a (#70)", "a.py", "2026-01-02")
+    odd = f"x\x1e{first}"
+    head = _commit(work, monkeypatch, "Odd name (#71)", odd, "2026-01-03")
+    prs = await _prs(_cfg(work / ".git"), _repo({}), head)
+    assert sorted((p.number, p.files, p.additions) for p in prs) == [
+        (70, ["a.py"], 1),
+        (71, [odd], 1),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_author_name_that_holds_a_separator_lands_the_subjects_own_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when git's list is split on a character an author's name can hold: what
+    follows it in the name would be read as the subject, and the commit would land the
+    number the name ends in."""
+    work = _init(tmp_path / "w")
+    name = "Ana\x1fOther (#99)"
+    head = _commit(work, monkeypatch, "Add\x1fa (#70)", "a.py", "2026-01-02", author=name)
+    (pr,) = await _prs(_cfg(work / ".git"), _repo({}), head)
+    assert (pr.number, pr.title, pr.author) == (70, "Add\x1fa", name)
+
+
+@pytest.mark.asyncio
+async def test_a_tip_with_a_blank_author_name_keeps_every_author(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a record is stripped before it is split: `str.strip` takes the separator
+    of a record whose name is blank, which then splits into one piece and raised out of
+    the read."""
+    from server.code.app.index import gitrepo
+    from server.code.workers import pr_history as w
+
+    blank, named = "a" * 40, "b" * 40
+
+    async def run(git_dir: str, *args: str, **_kw: object) -> str:
+        return f"{blank}\x1f\x00{named}\x1fAna\x00"
+
+    monkeypatch.setattr(gitrepo, "run", run)
+    assert await w._authors("/mirror", [blank, named]) == {blank: "", named: "Ana"}
+
+
+@pytest.mark.asyncio
 async def test_a_cursor_the_head_lost_reads_the_window_and_a_first_pass_is_capped(
     mirror: tuple[Path, dict[str, str]],
 ) -> None:
@@ -446,6 +551,37 @@ async def test_a_release_branch_leaves_out_its_trunks_history(
         assert await w.sync_git(release, repo, w.CodePrHistoryResult())
     rows = [r for c in repo.insert_rows.call_args_list for r in c.args[1]]
     assert sorted(r["pr_number"] for r in rows) == [12, 41, 60]
+
+
+@pytest.mark.asyncio
+async def test_a_cut_description_is_read_again_from_the_mirror_after_a_rules_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, world: World
+) -> None:
+    """The ledger keeps the first 2,000 characters of a merge commit's message. After a
+    rules change the catch-up of an entry read from its mirror reads the message again
+    from the merge commit, so a reference past the cut keeps its link; a commit the
+    mirror no longer holds reads as none, and the excerpt is all there is."""
+    from server.code.app import closing
+    from server.code.domain import pr_links
+    from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS
+    from server.code.workers import pr_history as w
+
+    work = _init(tmp_path / "w")
+    _commit(work, monkeypatch, "Start", "a.py", "2026-01-02")
+    cut = "x" * BODY_EXCERPT_CHARS
+    message = f"Merge pull request #12 from bo/feat\n\nAdd feat\n\n{cut}\nCloses #7"
+    sha = _commit(work, monkeypatch, message, "src/feat.py", "2026-01-03", branch="feat")
+    refetch = await w._refetch(_cfg(work / ".git"))
+    assert refetch is not None
+    assert await refetch({"merge_commit_sha": "f" * 40}) is None
+    entry = SimpleNamespace(org="acme", namespace="code-widgets", repo=REPO, label="widgets")
+    world.rows = {12: {**ledger_row(12, cut), "merge_commit_sha": sha}}
+    await closing.record(entry, [world.rows[12]], {12: f"{cut}\nCloses #7"})
+    monkeypatch.setattr(pr_links, "rules_digest", lambda: "0123456789abcdef")
+    assert await closing.catch_up(entry, world, refetch) == 1
+    assert [a.to_address for a in world.batches[-1][0].assertions] == [issue(7)]
+    # with no mirror on this host the change keeps the links it was derived with
+    assert await w._refetch(_cfg(tmp_path / "gone")) is None
 
 
 @pytest.mark.asyncio

@@ -67,9 +67,23 @@ release before the one that removes it, under "What changed for clients". Until 
 server serves the old field or op; after it, a removed request field is still accepted and named
 in `ignored_args`, so a client sending it learns of the change without failing, and a removed op
 answers `404` (`NotFound`), which `ops.capabilities` tells apart from a missing row.
-`decision.chain` is the exception: it is removed in the release that adds `memory.chain`, with
+`decision.chain` is one exception: it is removed in the release that adds `memory.chain`, with
 no earlier release announcing it. An SDK from an earlier release that calls it gets `404`
 (`NotFound`): upgrade the SDK to a release that has `memory.chain` and call that instead.
+
+What MCP serves of an erasure is the other. Over MCP `erasure.request` serves the `session`
+scope alone, and `collection.delete` and `code.repo.remove`, which erase the namespace they
+remove, are not served there, with no earlier release announcing it: MCP is the transport a
+model calls, and an erasure wider than one session is a person's act, so the change does not
+wait a release. A call answers `OP_NOT_ON_MCP` and names where a person asks. An erasure of a
+user id, of one or more namespaces or of a person's words is asked for with the dashboard's
+**Erase data** or `loom erasure`; a collection is deleted on the dashboard's Documents page
+and a repository index retired on its Repositories page. HTTP and the SDKs serve all of them,
+and `loom call` sends any: an integration that needs one sends it there.
+
+An op with a contract number also needs a deprecation row, carried by a final release before
+the removal: removing one of its fields raises its contract, and removing the op takes a
+`removed` row ([stable contracts](../reference/operations.md#stable-contracts)).
 
 ## Release artifacts
 

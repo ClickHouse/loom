@@ -13,7 +13,7 @@ from typing import Final
 # The migration that adds the registry column. A write that sets the list waits for every
 # live replica to run it, since an older build's registry write resets the column; the
 # build that carries it no longer stores the decision extractor as a mined decision's maker.
-DECISION_CATEGORIES_MIGRATION: Final = 410
+DECISION_CATEGORIES_MIGRATION: Final = 452
 # What a namespace that stores no list sorts its decisions into.
 DEFAULT_CATEGORIES: Final = (
     "product",

@@ -358,7 +358,7 @@ export function ruleRowLine(rule: RuleOut): string {
 }
 
 /** Under a rule's row: what removing it reads again, and what it deleted for good. */
-export function ruleRemovalLine(rule: RuleOut, sourceKind: string): string {
+export function ruleRemovalLine(rule: RuleOut, sourceKind: string, backfillDays?: number): string {
   const items = matchedNoun(rule.kind, sourceKind);
   const what: Record<string, string> = {
     title_contains: `new ${items} with this title`,
@@ -375,7 +375,7 @@ export function ruleRemovalLine(rule: RuleOut, sourceKind: string): string {
   const lead = `Removing it: ${what[rule.kind] ?? "what it excluded"} will be read again.`;
   const n = rule.removed;
   if (n <= 0) return lead;
-  const store = storeStill(sourceKind);
+  const store = storeStill(sourceKind, backfillDays);
   return n === 1
     ? `${lead} The ${deletedNoun(sourceKind, 1)} it removed was deleted for good; it comes back only if ${store.it}.`
     : `${lead} The ${n} ${deletedNoun(sourceKind, n)} it removed were deleted for good; only those ${store.that} come back.`;
@@ -383,9 +383,10 @@ export function ruleRemovalLine(rule: RuleOut, sourceKind: string): string {
 
 /** "2 that Zoom still lists (last 30 days) come back now.": a removal's `returns_now`; ""
  *  for none. */
-export function returnsNowLine(n: number, exact: boolean, sourceKind: string): string {
+export function returnsNowLine(n: number, exact: boolean, sourceKind: string, backfillDays?: number): string {
   if (n <= 0) return "";
-  return `${exact ? n : `At least ${n}`} ${storeStill(sourceKind).that} ${n === 1 ? "comes" : "come"} back now.`;
+  const that = storeStill(sourceKind, backfillDays).that;
+  return `${exact ? n : `At least ${n}`} ${that} ${n === 1 ? "comes" : "come"} back now.`;
 }
 
 /** What a removal confirm says the rule's matches do from the next sync. */

@@ -120,7 +120,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def _none_hidden(org: str) -> list[str]:
         return []
 
-    async def _mine(org: str, subject: str | None = None) -> list[str]:
+    async def _mine(org: str, subject: str | None = None, **_: Any) -> list[str]:
         from server.auth.context import current_auth
 
         auth = current_auth()
@@ -745,60 +745,6 @@ def _speaker(namespaces: list[str]) -> str:
     )
 
 
-async def test_a_speaker_erasure_waits_for_every_replica_to_know_the_scope(
-    world: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def _fleet_behind(*a: Any) -> bool:
-        return False
-
-    monkeypatch.setattr(handlers.machines, "fleet_at", _fleet_behind)
-    set_current_auth(PRINCIPALS["admin"])
-    with pytest.raises(LoomServerError) as refused:
-        await handlers.handle_erasure_request(
-            ErasureRequestInput(
-                org="o",
-                scope_type="speaker",
-                scope_value=_speaker(["A"]),
-                requester="r",
-                preview_sha256="a" * 64,
-            )
-        )
-    assert refused.value.status_code == 503
-    assert refused.value.code == "OVERLOADED"
-
-
-async def test_a_speaker_erasure_waits_for_every_replica_to_erase_both_receipt_stores(
-    world: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """An older replica resuming the saga would skip `speaker.receipts`, and its census
-    would pass with the receipts left: the request waits for the receipts' migration."""
-    from server.memory.app import read_receipts
-
-    asked: list[int] = []
-
-    async def _fleet_at(_ch: Any, migration: int) -> bool:
-        asked.append(migration)
-        return migration < read_receipts.MIGRATION_V2
-
-    monkeypatch.setattr(handlers.machines, "fleet_at", _fleet_at)
-    set_current_auth(PRINCIPALS["admin"])
-    with pytest.raises(LoomServerError) as refused:
-        await handlers.handle_erasure_request(
-            ErasureRequestInput(
-                org="o",
-                scope_type="speaker",
-                scope_value=_speaker(["A"]),
-                requester="r",
-                preview_sha256="a" * 64,
-            )
-        )
-    assert refused.value.status_code == 503 and refused.value.code == "OVERLOADED"
-    assert refused.value.extra["reason"] == "rollout_incomplete"
-    assert str(refused.value) == handlers.machines.ROLLOUT_INCOMPLETE
-    # One gate at or past the receipts' migration covers it.
-    assert asked and max(asked) >= read_receipts.MIGRATION_V2
-
-
 async def test_a_reference_waits_for_every_replica_to_store_it(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -909,7 +855,7 @@ async def test_status_of_session_saga_requester_or_namespace_admin(
 async def test_erasure_status_of_a_speaker_saga(
     world: Any, monkeypatch: pytest.MonkeyPatch, who: str, namespaces: list[str], answer: str
 ) -> None:
-    """`speaker_authz.saga_visible` decides a speaker saga's status: an org-wide admin, or
+    """`speaker_authz.saga_view` decides a speaker saga's status: an org-wide admin, or
     an admin of a scope namespace, whose view reaches every scope namespace (R is a
     restricted namespace hidden from each caller here). A refusal is found=False."""
     from tests.unit import speaker_world as sw

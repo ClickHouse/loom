@@ -1,7 +1,7 @@
 """Rows of the tables derived from one item, for the clickhouse-local tests of their
 builders, erasure and purge: the tables and their views with merges off, so every
 version stays; a typed insert of many rows in one statement, every version kept; and
-row factories, the link and alias rows through the store's builders."""
+row factories, the link, alias and link target check rows through the store's builders."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from server.knowledge.domain import link_checks
 from server.knowledge.domain.addresses import canonical
 from server.knowledge.domain.item_links import (
     STATED_ASSERTER,
@@ -39,13 +40,14 @@ TABLES = (
     "document_facet_items",
     "item_derivations",
     "link_audit_labels",
+    "link_target_checks",
 )
 VIEWS = ("item_link_ends_mv", "address_alias_owners_mv", "document_facet_items_mv")
 _MODIFIERS = re.compile(r"\s+(?:DEFAULT|MATERIALIZED|ALIAS|CODEC|COMMENT)\b.*", re.S)
 
 
 def kept(path: Path, *setup: str) -> KeptCH:
-    """A clickhouse-local database with the eight tables and three views, and `setup`.
+    """A clickhouse-local database with the nine tables and three views, and `setup`.
     A setting, not `SYSTEM STOP MERGES`, which ends with its local process: a merge
     would fold a key's versions into its newest."""
     return KeptCH(
@@ -162,6 +164,8 @@ def facet(
         "actor": f"human:{user}",
         "source_class": "derived",
         "version": version,
+        "label_set_id": 0,
+        "reach_removed": [],
     }
     assert tuple(row) == document_facets.COLUMNS
     return row
@@ -175,9 +179,10 @@ def derivation(
     revision: int = 1,
     state: str = "current",
     version: int = 1,
+    source_name: str = "",
 ) -> dict[str, Any]:
     return derivation_row(
-        ItemRef(ORG, ns, uri, revision),
+        ItemRef(ORG, ns, uri, revision, source_name),
         writer(user),
         content_sha256="ab" * 32,
         profile_version=1,
@@ -225,6 +230,49 @@ def audit(
     }
     assert tuple(row) == link_audits.COLUMNS
     return row
+
+
+def end_of(row: dict[str, Any]) -> link_checks.LinkEnd:
+    """The link version a `link` row is, as a new-links page reads it."""
+    return link_checks.LinkEnd(
+        org=row["org"],
+        namespace=row["namespace"],
+        owner_uri=row["owner_uri"],
+        asserter=row["asserter"],
+        relation=row["relation"],
+        to_key=row["to_key"],
+        from_key=row["from_key"],
+        to_address=row["to_address"],
+        link_version=row["version"],
+        removed=bool(row["removed"]),
+        agent=row["agent"],
+        user_id=row["user_id"],
+        session_id=row["session_id"],
+        actor=row["actor"],
+        source_class=row["source_class"],
+    )
+
+
+def check(
+    owner: str,
+    to: str,
+    *,
+    ns: str = "pub",
+    user: str = "ana",
+    source: str = "tracker",
+    state: link_checks.CheckState = "unresolved",
+    link_version: int = 1,
+    removed: bool = False,
+) -> dict[str, Any]:
+    """A version of the check row of the link `owner` states to `to` (`link`), written by
+    `source` for the link's version `link_version`, at that version; a tombstone when
+    `removed`."""
+    end = end_of(link(owner, to, ns=ns, user=user, version=link_version, removed=removed))
+    if removed:
+        return link_checks.tombstone_row(end, source_name=source, at=AT)
+    return link_checks.check_row(
+        end, source_name=source, state=state, holders=(), mirrored=False, at=AT
+    )
 
 
 async def count(ch: KeptCH, table: str) -> int:

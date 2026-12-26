@@ -46,10 +46,15 @@ OWNED_TABLES = (OwnedTable("loom.qa_link_candidates", namespace_column="qa_names
 
 def due_scope() -> list[tuple[str, str]]:
     """(org, namespace) of every configured tracker namespace this pass writes —
-    restricted ones are skipped by the pass, so they are not in scope."""
+    restricted ones are skipped by the pass, so they are not in scope, and so is a binding
+    on Loom's store, whose link candidates are not computed."""
     from server.tracker.domain.namespaces import configured_namespaces
 
-    return [(cfg.org, cfg.namespace) for cfg in configured_namespaces() if not cfg.restricted]
+    return [
+        (cfg.org, cfg.namespace)
+        for cfg in configured_namespaces()
+        if not cfg.restricted and cfg.store == "external"
+    ]
 
 
 @dataclass
@@ -123,6 +128,8 @@ async def _run(
     refused = await org_registry.work_refused()
     for cfg in org_registry.taken(configured_namespaces(), refused, lambda cfg: cfg.org):
         ns = cfg.namespace
+        if cfg.store != "external":
+            continue  # no candidates over Loom's store (`due_scope`)
         if cfg.restricted:
             # the table would hold the private record's titles in loom; a
             # restricted namespace answers `not_computed` until a title-free
@@ -163,7 +170,7 @@ async def refit_dupcheck(
     """The weekly refit of tracker.duplicate_check's logistic fit
     for this namespace — due when the stored fit is `tracker_dupcheck_refit_interval_s`
     old; the pass counts fits, the rows fitted, the in-sample AUC and the
-    namespaces skipped (fresh, restricted, no gold, off). Raises only a call the
+    namespaces skipped (every outcome but a stored fit). Raises only a call the
     model-call switch holds (`customer.HOLDS`), on which the pass skips the namespace."""
     from server.tracker.app import dupcheck_fit as df
 

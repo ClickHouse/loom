@@ -30,6 +30,7 @@ no environment reward, so its outcome has to be read.
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -46,6 +47,7 @@ from server.memory.domain.trust import subject_of
 from server.memory.store.reads import session_writers
 from server.memory.store.session_outcomes import RunIdentity, insert_outcomes, session_runs
 from server.observability.genai import llm_stage
+from server.settings import settings
 from server.settings.budgets import llm_max_tokens
 
 OUTCOMES = ("unclear", "positive", "negative")
@@ -171,9 +173,11 @@ def parse_judgement(text: str) -> tuple[str, float, str]:
     if outcome not in OUTCOMES:
         outcome = "unclear"
     try:
-        confidence = max(0.0, min(1.0, float(obj.get("confidence") or 0.0)))
-    except (TypeError, ValueError):
+        confidence = float(obj.get("confidence") or 0.0)
+    except (TypeError, ValueError, OverflowError):  # no number, or an integer past a float
         confidence = 0.0
+    # JSON reads NaN and 1e999 as numbers, and `min(1.0, nan)` is 1.0.
+    confidence = max(0.0, min(1.0, confidence)) if math.isfinite(confidence) else 0.0
     if outcome == "unclear":
         confidence = 0.0
     reason = str(obj.get("reason") or "").strip()[:500]
@@ -220,14 +224,14 @@ def _loads(text: str) -> dict[str, Any]:
     try:
         v = json.loads(s)
         return v if isinstance(v, dict) else {}
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):  # no JSON, or nested past the parser's depth
         m = re.search(r"\{.*\}", s, flags=re.S)
         if not m:
             return {}
         try:
             v = json.loads(m.group(0))
             return v if isinstance(v, dict) else {}
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             return {}
 
 
@@ -378,6 +382,8 @@ async def label_sessions(
     writers = await _writers(ch, rows)
     out_rows: list[dict[str, Any]] = []
     for r in rows:
+        if settings.llm_disabled():
+            break  # LOOM_LLM_PROVIDER=none took effect: the rest wait for an LLM
         run = runs.get(_run_identity(r), {})
         try:
             system, user = judge_prompt(
@@ -567,6 +573,8 @@ async def distil_contrasts(
     result.contrast_candidates = len(negatives)
     writers = await _writers(ch, negatives)
     for neg in negatives:
+        if settings.llm_disabled():
+            break  # LOOM_LLM_PROVIDER=none took effect: the rest wait for an LLM
         sid = str(neg.get("session_id") or "")
         try:
             # The pair's LLM call and the reflection's write (which embeds) are

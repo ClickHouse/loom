@@ -97,11 +97,49 @@ def _args(action: str, data: Path, port: int = 7777) -> argparse.Namespace:
         ready_file=None,
         stop_on_stdin_close=False,
         apply=False,
+        local_llm=None,
+        move=False,
+        to_clickhouse=None,
+        to_postgres=None,
+        forget_deleted_orgs=False,
+        release_source=False,
+        abandon=False,
+        export=False,
+        out=None,
+        orgs=None,
+        namespaces=None,
         follow=True,
     )
 
 
-@pytest.mark.parametrize("entry", ["clickhouse-loom-lite", "loom"])
+@pytest.mark.parametrize(
+    ("flags", "named"),
+    [
+        (["--move", "--to-clickhouse", "https://u@ch:8443"], "--move, --to-clickhouse"),
+        (["--move", "--to-postgres", "postgres://h/db"], "--move, --to-postgres"),
+        (
+            ["--export", "--out", "bundle", "--org", "a", "--namespace", "n"],
+            "--export, --out, --org, --namespace",
+        ),
+        (["--restore-cleanup", "--apply"], "--apply, --restore-cleanup"),
+        (["--move", "--release-source"], "--move, --release-source"),
+    ],
+)
+def test_a_service_refuses_the_flags_of_a_run_that_serves_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+    named: str,
+) -> None:
+    """A move's, an export's or a cleanup's flags before `service` would install a service
+    that serves and runs none of them."""
+    monkeypatch.setattr(service, "_manager", lambda: pytest.fail("a service was reached"))
+    assert _entrypoint.main(["lite", *flags, "service", "install"]) == 2
+    assert capsys.readouterr().err.strip() == f"Run service without {named}"
+
+
+@pytest.mark.parametrize("entry", ["clickhouse-loom-lite", "loom", "__main__.py"])
 @pytest.mark.parametrize("platform", ["darwin", "linux"])
 def test_definition_keeps_arguments_and_no_secrets(
     home: Path, monkeypatch: pytest.MonkeyPatch, platform: str, entry: str
@@ -111,14 +149,14 @@ def test_definition_keeps_arguments_and_no_secrets(
     monkeypatch.setenv("LOOM_JWT_SECRET", "never-in-the-unit")
     monkeypatch.setattr(sys, "platform", platform)
     target = service._Config(home / '文\u2028A\u2029B\u0085C & "quotes" \\ $HOME %h %% s', 9123)
-    argv = [
-        str(binary),
-        *([] if entry == "clickhouse-loom-lite" else ["lite"]),
-        "--path",
-        str(target.data),
-        "--port",
-        "9123",
-    ]
+    # `python -m server.cli` names its `__main__.py`: the unit starts that interpreter,
+    # with the directory the service manager starts it in off its module path.
+    start = {
+        "clickhouse-loom-lite": [str(binary)],
+        "loom": [str(binary), "lite"],
+        "__main__.py": [sys.executable, "-P", "-m", "server.cli", "lite"],
+    }[entry]
+    argv = [*start, "--path", str(target.data), "--port", "9123"]
     manager = service._manager()
     definition = manager.definition(target)
     assert "never-in-the-unit" not in definition and "Environment" not in definition
@@ -140,6 +178,29 @@ def test_definition_keeps_arguments_and_no_secrets(
             "KillMode=mixed",
         } <= set(lines)
     assert manager.arguments(definition) == argv
+    manager.path.parent.mkdir(parents=True)
+    manager.path.write_text(definition, encoding="utf-8")
+    assert service._installed(manager) == target
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_a_definition_that_runs_the_module_without_safe_path_is_refused(
+    home: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    """Without `-P` the supervisor would import from the directory the service manager
+    starts it in: a unit whose command has that form is not read as a Lite service."""
+    monkeypatch.setattr(sys, "platform", platform)
+    unsafe = [sys.executable, "-m", "server.cli", "lite"]
+    monkeypatch.setattr(service, "_executable", lambda: unsafe)
+    target = service._Config(home / "data", 9123)
+    manager = service._manager()
+    manager.path.parent.mkdir(parents=True)
+    manager.path.write_text(manager.definition(target), encoding="utf-8")
+    # The unit itself is well formed: the refusal is of its command.
+    read = manager.arguments(manager.path.read_text(encoding="utf-8"))
+    assert read == [*unsafe, "--path", str(target.data), "--port", "9123"]
+    with pytest.raises(service.ServiceError, match="Cannot read"):
+        service._installed(manager)
 
 
 @pytest.mark.parametrize("platform", ["darwin", "linux"])
@@ -255,6 +316,18 @@ def test_logs_follow_the_installed_service(
         assert follow[0] == "tail" and follow[-1] == str(target.log)
     else:
         assert follow[0] == "journalctl" and "--user" in follow and "loom-lite.service" in follow
+
+
+@pytest.mark.parametrize(
+    "flags", [["--open"], ["--restore-cleanup"], ["--local-llm", "ollama"], ["--local-llm", "off"]]
+)
+def test_the_service_refuses_the_flags_of_a_foreground_start(
+    home: Path, capsys: pytest.CaptureFixture[str], flags: list[str]
+) -> None:
+    """A service runs no foreground start's step: it opens no browser, cleans no restore
+    and writes no loom.env (`loom lite --local-llm ollama` does, beside a running one)."""
+    assert _entrypoint.main(["lite", *flags, "service", "status"]) == 2
+    assert "Run service without" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("reason", ["port", "lock", "root", "unsupported", "no-systemd", "no-bus"])

@@ -37,13 +37,17 @@ set -euf
 IFS='
 '
 out=rows.json
+err=$(mktemp)
+trap 'rm -f "$err"' EXIT
 namespaces=''
 cursor=null
 while :; do
   if [ "$cursor" != null ]; then
     page=$(loom call namespace.list limit:=2000 cursor:="$cursor")
-  elif ! page=$(loom call namespace.list limit:=2000); then
-    # Listing the org takes an org admin: search the namespaces you hold a role in.
+  elif ! page=$(loom call namespace.list limit:=2000 2>"$err"); then
+    # Listing the org takes an org admin: refused for that, search the namespaces
+    # you hold a role in; any other failure stops the search with its error.
+    grep -qF '[AUTH_INSUFFICIENT]' "$err" || { cat "$err" >&2; exit 1; }
     echo 'Searching the namespaces you hold a role in.' >&2
     page=$(loom call namespace.list_mine)
     namespaces=$(printf '%s' "$page" | jq -c '.rows[] | select(.status == "active") | .namespace')
@@ -87,9 +91,11 @@ search 'Ana Ruiz'
 ```
 
 It lists every namespace of the org you can read, 2,000 a page, following
-`next_cursor`. Listing the org takes an org admin: for anyone else that call is refused,
-and the script searches the namespaces you hold a role in (`namespace.list_mine`)
-instead. Then, for each form and each namespace:
+`next_cursor`. Listing the org takes an org admin: for anyone else that call is refused
+`AUTH_INSUFFICIENT`, and the script searches the namespaces you hold a role in
+(`namespace.list_mine`) instead. Any other failure stops the script with its error, so
+an outage never narrows an org admin's search without saying so. Then, for each form and
+each namespace:
 
 - `knowledge.grep` matches the form in any case, 1,000 lines a call, and follows
   `next_cursor` until the last page;
@@ -118,13 +124,18 @@ reads each document and memory again and lists it with the lines that name the p
 now and what an erasure does with it: erased whole, only the person's units removed, a
 repository's document kept at its current text with the versions below it purged, or
 left. A key you cannot read or that does not exist is answered "not found, or not
-readable by you", as is a labelled row, which an erasure reaches through the sources it
+readable by you", as is a derived row stored apart from its namespace's own rows (one
+written from reads of other namespaces), which an erasure reaches through the sources it
 was derived from; a row whose current text names the person on no line is not added. A
 file that holds no search answer is refused before anything is sent.
 
 Leave out a row that is not about the person with `--skip-document NS/ADDRESS` or
-`--skip-document NS/MEMORY_ID`, or its checkbox on the dashboard, then erase as for any
-person erasure:
+`--skip-document NS/MEMORY_ID` as its line ends, or its checkbox on the dashboard. A
+memory is listed under the namespace that holds it, and a token that names no added row
+is refused with nothing saved. A row covered by the preview's selection goes or stays
+with its document: the token leaves that document out of the selection too, and the
+dashboard shows no checkbox on such a row, so leave the document out of the preview's
+own list there. Then erase as for any person erasure:
 
 ```bash
 loom erasure speaker erase --preview-file ana.json --reference PRIV-4411 --confirm erase

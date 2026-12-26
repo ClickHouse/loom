@@ -65,6 +65,7 @@ def _list_row(agent: str) -> dict[str, Any]:
         "tags": [],
         "entities": [],
         "source_trace": "",
+        "source_class": "",
         "verified_by": "",
         "verified_sha256": "",
         "content_sha256": "",
@@ -282,6 +283,7 @@ def _row(
         memory_key=key,
         namespace=namespace,
         value={"t": 1} if value is None else value,
+        value_text="",
         memory_type="semantic",
         confidence=1.0,
         version=version,
@@ -298,6 +300,7 @@ def _row(
         pinned=False,
         actor="",
         source_class="",
+        evidence_class="",
         sensitivity="",
         recall_count=0,
         last_recalled_at=None,
@@ -309,6 +312,7 @@ def _row(
         last_reinforced_at=None,
         tags=[],
         entities=[],
+        files=[],
         status=status,
         duplicate_of=duplicate_of,
         source_trace="",
@@ -359,8 +363,14 @@ def follow_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     ) -> set[str]:
         return {i for i in ids if i in e.live}
 
+    async def no_usage(rows: list[Any], **kw: Any) -> list[Any]:
+        # memory.get lays the usage totals over the row it read (`handlers._counted_row`);
+        # none are recorded here, so the row keeps its own counters.
+        return rows
+
     monkeypatch.setattr(memory_repo, "canonical_rows_by_ids", canonical_rows_by_ids)
     monkeypatch.setattr(memory_repo, "live_ids_in_scope", live_ids_in_scope)
+    monkeypatch.setattr(memory_repo, "overlay_usage_totals_many", no_usage)
     monkeypatch.setattr("server.memory.app.query._record_read_exposure", lambda *a, **k: None)
     return e
 

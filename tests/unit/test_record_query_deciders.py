@@ -41,3 +41,10 @@ def test_the_statement_binds_every_value() -> None:
     named = set(re.findall(r"\{(\w+):", sql))
     assert named <= set(params), named - set(params)
     assert "o" not in re.findall(r"'([^']*)'", sql)
+
+
+def test_every_place_holds_the_request_label_condition() -> None:
+    for schema in (SCHEMA_NAME, "invoice"):
+        sql, _params = _sql(schema)
+        assert "/*" not in sql, schema
+        assert f"WHERE {label_scope.namespaces_sql(_LABEL, {})}) AS r" in sql, schema

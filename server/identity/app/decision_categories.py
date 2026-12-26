@@ -9,7 +9,7 @@ live replica to run its migration (`admit`)."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from typing import Any, Final
 
 from pydantic import BaseModel
@@ -25,7 +25,7 @@ def patch_of(request: BaseModel) -> dict[str, Any]:
     """The registry column `request` sets: its list, each category once with its runs of
     spaces collapsed, when sent; a list sent null keeps the stored one, so it is no
     change."""
-    sent = getattr(request, FIELD, None) if FIELD in request.model_fields_set else None
+    sent = getattr(request, FIELD, None)
     if sent is None:
         return {}
     return {FIELD: list(dict.fromkeys(" ".join(c.split()) for c in sent))}
@@ -44,13 +44,8 @@ def stored(row: Mapping[str, Any] | None) -> dict[str, Any]:
     return {FIELD: list((row or {}).get(FIELD) or [])}
 
 
-async def served_rows(org: str, namespaces: Sequence[str]) -> dict[str, list[str]]:
-    """{namespace: its stored list} of each of `namespaces` with a registry row."""
-    return await namespaces_repo.decision_categories(org, namespaces)
-
-
 async def of(org: str, namespace: str) -> tuple[str, ...]:
     """The categories decisions mined into `namespace` take: its stored list, else the
     defaults."""
-    rows = await namespaces_repo.decision_categories(org, [namespace])
-    return categories_of(rows.get(namespace))
+    rows = await namespaces_repo.directory_columns(org, [namespace], ("namespace", FIELD))
+    return categories_of(stored(rows.get(namespace))[FIELD])

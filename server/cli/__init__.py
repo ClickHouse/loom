@@ -9,8 +9,9 @@
   loom demo          # ingest this repo's AGENTS.md and ask it a question
   loom doctor        # diagnose common pre-boot misconfigurations
 
-Ships in the server package (bundled in the Docker image), not on PyPI:
-the published `clickhouse-loom` distribution is the SDK only.
+Ships in the server package, `clickhouse-loom-server`: bundled in the Docker
+image, and published to PyPI by a final release for Loom Lite, which pins it.
+The `clickhouse-loom` distribution is the SDK.
 
 The console entrypoint is `loom = server.cli:main`; `python -m server.cli`
 runs the same `main` through `__main__`. `app` builds the parser tree and
@@ -28,6 +29,7 @@ module and registers its own subcommands:
   doctor         doctor, report
   doctor_client  the `doctor --client` checks of this machine as a client
   native_memory  the native memory beside Loom that `doctor --client` reports
+  evaluate       evaluate
   hygiene        drops, namespaces-gc, namespaces-adopt, erasure-re-verify
   import_*       import-clickgap, import-recall, import-brain, import-native-memory
                  (one module each)

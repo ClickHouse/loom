@@ -6,28 +6,35 @@ journalled and audited."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Final, Protocol
+from typing import TYPE_CHECKING, Any, Final, Protocol
 
-from server.auth import authz, machines, namespace_labels, reach, sharing
+from server.auth import authz, consent, machines, namespace_labels, reach, sharing
 from server.auth.context import current_auth
 from server.auth.namespace_labels import NamespaceLabelFacts
-from server.core import governance_journal, label_scope, naming
-from server.core.background import bounded_gather
-from server.core.errors import AuthInsufficientError, ValidationError
-from server.core.principals import EVERYONE, GROUP, PUBLIC
+from server.core import governance_journal, label_scope
+from server.core.background import bounded_gather, gather_or_cancel
+from server.core.errors import AuthInsufficientError, BackendUnavailableError, ValidationError
+from server.core.logging_config import log_value
+from server.core.principals import AGENT, EVERYONE, GROUP, PUBLIC, SERVICE_ACCOUNT
 from server.identity.api.models_labels import (
     ADMINS_NAMED_MAX,
     LABEL_FIELDS,
+    PERSONS_JUDGED_MAX,
     LabelPreview,
     LabelSettingsOut,
 )
-from server.identity.app import attribution_settings
+from server.identity.app import attribution_settings, registration
 from server.identity.domain import widening
 from server.identity.store import grants as grants_repo
+from server.memory.domain import trust
 from server.observability import audit
-from server.operations.base import Role, grant_rank, rank_role
+from server.operations.base import Role, rank_role
+
+if TYPE_CHECKING:
+    from collections.abc import Collection, Mapping, Sequence
 
 log = logging.getLogger(__name__)
 
@@ -35,12 +42,13 @@ TABLE: Final = "loom.namespace_label_settings"
 CHANGED_EVENT: Final = "namespace.label_settings"
 # The settings whose change answers a dry run first and is confirmed by its hash.
 PREVIEWED: Final = frozenset({"default_label", "working_for"})
-# How the journal reads `declassify_role`, by class: the admins, or a group's role, which
-# widens who may declassify.
-DECLASSIFY_CLASSES: Final = ("admin", "group")
 # not a setting: the reads of what a grant holder reads that a dry run runs at once
 _READS_AT_ONCE: Final = 8
 _DEFAULTS: Final = NamespaceLabelFacts()
+# The delegators of the bots a namespace works for that one dry run reads; past it their
+# count is a lower bound.
+# not a setting: it bounds one preview's work, not who may read
+DELEGATORS_READ_MAX: Final = 5_000
 _ORG_ADMIN = "default_label and working_for are set by an org admin"
 _UNREAD = (
     "Loom couldn't check the namespaces this default label names; nothing was changed. Try "
@@ -114,11 +122,11 @@ async def plan(
     await machines.require_fleet(ch, label_scope.LABEL_READER_MIGRATION)
     if changed & PREVIEWED:
         _require_org_admin(org)
-    reads = await _validated(org, namespace, old, new, collection=collection)
+    await _validated(org, namespace, old, new, collection=collection)
     if not changed & PREVIEWED:
         return Plan(old, new, changed)
     counts, labels_hash = await _preview(
-        org, namespace, old, new, caller=caller, collection=collection, fresh=fresh, reads=reads
+        org, namespace, old, new, caller=caller, collection=collection, fresh=fresh
     )
     return Plan(old, new, changed, counts, labels_hash)
 
@@ -136,23 +144,22 @@ async def _validated(
     new: NamespaceLabelFacts,
     *,
     collection: bool,
-) -> dict[str, bool]:
-    """Refuse a value the namespace may not take; each namespace of the new default label
-    with whether the caller reads it. A namespace or bot the stored settings already name
-    stays."""
+) -> None:
+    """Refuse a value the namespace may not take. Only a namespace or bot the change adds
+    is checked: one the stored settings already name stays."""
     if namespace in new.default_label:
         raise ValidationError(
             "a default label names other namespaces, never its own",
             reason="label_namespace_unreadable",
         )
-    reads: dict[str, bool] = {}
     for name in new.default_label:
-        verdict = await authz.row_reach(org, name) if not naming.is_reserved_name(name) else False
+        if name in old.default_label:
+            continue
+        verdict = await authz.row_reach(org, name)
         if verdict is None:
-            raise namespace_labels.LabelStateUnavailable(_UNREAD)
-        reads[name] = verdict
-    for name in new.default_label:
-        if name not in old.default_label and not reads[name]:
+            # A grant that decides the caller's reach of it could not be read.
+            raise BackendUnavailableError(_UNREAD, retry_after_s=5, reason="label_reach_unread")
+        if not verdict:
             # The words of a namespace that does not exist: they confirm nothing.
             raise ValidationError(
                 f"default_label names {name!r}, which is not a namespace you can read",
@@ -186,7 +193,6 @@ async def _validated(
                 f"declassify_role names {role!r}, which holds no grant on this collection",
                 reason="declassify_group_without_grant",
             )
-    return reads
 
 
 async def _preview(
@@ -198,40 +204,35 @@ async def _preview(
     caller: str,
     collection: bool,
     fresh: bool,
-    reads: dict[str, bool],
 ) -> tuple[dict[str, Any], str]:
     """The change's counts and its hash. Who holds a grant on the namespace, directly or
-    through a group (a collection's: on it or a collection above), and who of them reads
-    it now and would not: a principal reads a namespace of the label when its own grants
-    reach it, as the principal's audience would (`reach.audience_namespaces`); the caller,
-    by the gate's own check. The hash covers the change, the grants, the stored settings
-    and the removal entries a namespace taken out of the label lapses; never a count."""
-    grants = {caller: Role.ADMIN} if fresh else await _grants(org, namespace, collection=collection)
+    through a group (a collection's: on it or a collection above), bots and agents left
+    out, and who of them loses reach (`_losing`), of at most `PERSONS_JUDGED_MAX` judged
+    one by one (`_judged`). A change that sets `working_for` to a new, non-empty list also
+    counts what its bots read there (`_working_for_counts`). The hash covers the change,
+    the grants, the stored settings and the removal entries a namespace taken out of the
+    label lapses; never a count."""
+    if fresh:
+        # The grant the call stores before the label (`insert_admin_grant`), so a retry
+        # after a failed label write hashes the grants it reads back the same.
+        grants = {registration.admin_grantee(namespace, caller): Role.ADMIN}
+    else:
+        grants = await _grants(org, namespace, collection=collection)
     groups = [s for s in grants if s.startswith(GROUP) or s in (EVERYONE, PUBLIC)]
+    grouped = frozenset(groups)
     members = await sharing.members_by_group(org, groups)
     persons: dict[str, Role] = {}
     for subject, role in grants.items():
-        for person in members.get(subject, ()) if subject in groups else (subject,):
+        for person in members.get(subject, ()) if subject in grouped else (subject,):
             key = person.lower()
-            persons[key] = max(role, persons.get(key, role))
+            if not key.startswith((SERVICE_ACCOUNT, AGENT)):  # a bot or an agent is no person
+                persons[key] = max(role, persons.get(key, role))
     me = (caller or str(getattr(current_auth(), "subject", "") or "")).lower()
-
-    async def loses(audience: reach.Audience) -> bool:
-        if not new.default_label:
-            return False
-        read = await reach.audience_namespaces(org, audience)
-        return set(old.default_label) <= read and not set(new.default_label) <= read
-
-    # The caller is judged by the gate's own check; every other grant holder, and each
-    # group, by what its own grants reach, a few reads at once.
-    others = sorted(p for p in persons if p != me)
-    audiences = [reach.Audience("user", p) for p in others] + [_audience(g) for g in groups]
-    lost = await bounded_gather(_READS_AT_ONCE, [loses(a) for a in audiences])
-    persons_lost, groups_lost = lost[: len(others)], lost[len(others) :]
-    losing = [p for p, gone in zip(others, persons_lost, strict=True) if gone]
-    if me in persons and not all(reads.values()):
-        losing = sorted([*losing, me])
-    groups_losing = [g for g, gone in zip(groups, groups_lost, strict=True) if gone]
+    # Only a namespace added to the label takes reach away: nobody loses it otherwise, so
+    # every grant holder is judged without a read.
+    adds = not set(new.default_label) <= set(old.default_label)
+    judged = _judged(persons, me) if adds else list(persons)
+    losing, groups_losing = await _losing(org, old, new, judged, groups, me) if adds else ([], [])
     admins = [p for p in losing if persons[p] >= Role.ADMIN]
     # Both settings at once: a namespace made a working one, with a default label the public
     # reaches whole, lets the public reach it.
@@ -244,6 +245,7 @@ async def _preview(
     lapsing = (await namespace_labels.newly_lapsing(org, change)).get(namespace, [])
     counts = {
         "grant_holders": len(persons),
+        "persons_judged": len(judged),
         "persons_losing": len(losing),
         "groups_losing": len(groups_losing),
         "rows_withheld": sum(r.est_rows for r in lapsing if not r.cleared),
@@ -251,6 +253,11 @@ async def _preview(
         "admins_losing_total": len(admins),
         "caller_keeps": me not in losing,
     }
+    if new.working_for and new.working_for != old.working_for:
+        everyone = EVERYONE in grants or PUBLIC in grants
+        counts |= await _working_for_counts(
+            org, namespace, new.working_for, holders=None if everyone else persons
+        )
     labels_hash = widening.decision_hash(
         {
             "org": org,
@@ -265,6 +272,97 @@ async def _preview(
     return counts, labels_hash
 
 
+def _judged(persons: Mapping[str, Role], me: str) -> list[str]:
+    """The grant holders a dry run judges one by one, at most `PERSONS_JUDGED_MAX`, since
+    each is a read of what that person reaches: the caller first, then by role, admins
+    first, then by subject. Every granted group is still judged whole."""
+    ranked = sorted(persons, key=lambda p: (p != me, -persons[p], p))
+    return ranked[:PERSONS_JUDGED_MAX]
+
+
+async def _losing(
+    org: str,
+    old: NamespaceLabelFacts,
+    new: NamespaceLabelFacts,
+    persons: Collection[str],
+    groups: list[str],
+    me: str,
+) -> tuple[list[str], list[str]]:
+    """Of the grant holders `persons` and the granted `groups`, those who read every
+    namespace of the stored default label and not every one of the new label, sorted.
+    The caller (`me`) is judged as the gate judges its request (`namespace_labels.holds`);
+    every other one by what its own grants reach, as its audience would
+    (`reach.audience_namespaces`), a few reads at once."""
+
+    async def loses(audience: reach.Audience) -> bool:
+        read = await reach.audience_namespaces(org, audience)
+        return set(old.default_label) <= read and not set(new.default_label) <= read
+
+    others = sorted(p for p in persons if p != me)
+    audiences = [reach.Audience("user", p) for p in others] + [_audience(g) for g in groups]
+    lost = await bounded_gather(_READS_AT_ONCE, [loses(a) for a in audiences])
+    persons_lost, groups_lost = lost[: len(others)], lost[len(others) :]
+    losing = [p for p, gone in zip(others, persons_lost, strict=True) if gone]
+    if me in persons and await _caller_loses(org, old, new):
+        losing = sorted([*losing, me])
+    return losing, [g for g, gone in zip(groups, groups_lost, strict=True) if gone]
+
+
+async def _caller_loses(org: str, old: NamespaceLabelFacts, new: NamespaceLabelFacts) -> bool:
+    """Whether the request holds every namespace of the stored default label and not
+    every one of the new label, by the gate's own check; never with auth off. Validation
+    already admitted each namespace the change adds by the caller's `row_reach`, which
+    also takes that namespace's own label step, so this is true only when the caller's
+    reach changed during the call."""
+    auth = current_auth()
+    if auth is None:
+        return False
+    held = await namespace_labels.holds(auth, org, old.default_label)
+    return held and not await namespace_labels.holds(auth, org, new.default_label)
+
+
+async def _working_for_counts(
+    org: str, namespace: str, bots: Sequence[str], *, holders: Collection[str] | None
+) -> dict[str, Any]:
+    """What `bots` read of the namespace in their runs for people once `working_for` names
+    them: its live rows under the caller's label scope, its shadow's included (memory rows,
+    typed records and current documents); those the bots did not write under their own
+    names, every typed record included, since a record keeps no writer; and the people
+    whose live consent lets one of the bots read as them who are not among `holders`, the
+    grant holders in lower case (None when everyone holds one), of at most
+    `DELEGATORS_READ_MAX` read. The four reads run at once over one label scope, built
+    first, and read no person's grants, so a row a bot wrote as a person and a grant held
+    under another spelling of a person's name count against the bots: each count errs
+    towards more read. The first read that fails cancels the others."""
+    from server.knowledge.app.document_reads import document_counts_by_writer
+    from server.memory.app.query import live_row_counts_by_writer
+    from server.memory.app.records import record_tally
+
+    actors = [trust.actor_for(machines.subject(b), is_service_account=True) for b in bots]
+    # Each count reads under this scope: the request keeps it once built, so the reads
+    # started at once share it instead of each building its own.
+    await label_scope.scope(org, [namespace])
+    # Tasks awaited together, so each result keeps its own type.
+    rows = asyncio.ensure_future(live_row_counts_by_writer(org, namespace, not_by=actors))
+    tally = asyncio.ensure_future(record_tally(org, namespace))
+    documents = asyncio.ensure_future(document_counts_by_writer(org, namespace, not_by=actors))
+    consented = asyncio.ensure_future(consent.delegators(org, bots, DELEGATORS_READ_MAX + 1))
+    await gather_or_cancel(rows, tally, documents, consented)
+    memory, memory_others = rows.result()
+    records, _ = tally.result()
+    docs, docs_others = documents.result()
+    delegators = consented.result()
+    counted = delegators[:DELEGATORS_READ_MAX]
+    return {
+        "working_for_rows": memory + records + docs,
+        "working_for_rows_not_by_named_bots": memory_others + records + docs_others,
+        "working_for_delegators_without_grant": (
+            0 if holders is None else sum(p.lower() not in holders for p in counted)
+        ),
+        "working_for_delegators_capped": len(delegators) > DELEGATORS_READ_MAX,
+    }
+
+
 def _audience(principal: str) -> reach.Audience:
     """The audience a grant's group principal reads as."""
     if principal.startswith(GROUP):
@@ -275,15 +373,9 @@ def _audience(principal: str) -> reach.Audience:
 async def _grants(org: str, namespace: str, *, collection: bool) -> dict[str, Role]:
     """Each subject's role on the namespace from its live grants: a collection's on it and
     the collections above, as sharing reads them."""
-    if collection:
-        lineage = (await sharing.tree(org)).lineage(namespace)
-        ranks = sharing.reach_map(namespace, await grants_repo.lineage_grants(org, lineage))
-        return {s: role for s, rank in ranks.items() if (role := rank_role(rank)) is not None}
-    out: dict[str, Role] = {}
-    for g in await grants_repo.active_on(org, namespace):
-        if (role := rank_role(grant_rank(str(g["role"])))) is not None:
-            out[str(g["subject"])] = max(role, out.get(str(g["subject"]), role))
-    return out
+    names = (await sharing.tree(org)).lineage(namespace) if collection else [namespace]
+    ranks = sharing.reach_map(namespace, await grants_repo.lineage_grants(org, names))
+    return {s: role for s, rank in ranks.items() if (role := rank_role(rank)) is not None}
 
 
 async def apply(org: str, namespace: str, change: Plan, preview_sha256: str, *, actor: str) -> None:
@@ -311,19 +403,19 @@ async def apply(org: str, namespace: str, change: Plan, preview_sha256: str, *, 
             "preview_sha256": preview_sha256,
         },
     )
-    log.info("label settings changed on %s/%s", org, namespace)
+    log.info("label settings changed on %s/%s", log_value(org), log_value(namespace))
 
 
 def _journalled(org: str, namespace: str, facts: NamespaceLabelFacts) -> dict[str, Any]:
-    """The row as the journal compares it: `declassify_role` by its class, since who a
-    group's role admits is a grant's to record."""
-    admins, group = DECLASSIFY_CLASSES
+    """The row as the journal compares it: `declassify_role` by its class, `admin` or a
+    `group`'s role, which widens who may declassify; who that group admits is a grant's to
+    record."""
     return {
         "org": org,
         "namespace": namespace,
         "default_label": list(facts.default_label),
         "working_for": list(facts.working_for),
-        "declassify_role": group if facts.declassify_role.startswith(GROUP) else admins,
+        "declassify_role": "group" if facts.declassify_role.startswith(GROUP) else "admin",
         "label_person_writes": facts.label_person_writes,
         "declassify_review": facts.declassify_review,
     }
@@ -336,21 +428,34 @@ def _shown(value: Any) -> Any:
 async def settings_out(
     org: str, namespace: str, facts: NamespaceLabelFacts | None = None
 ) -> LabelSettingsOut | None:
-    """The settings as the caller reads them back, None while each holds its default:
-    the default label's namespaces the caller reads, the others only counted."""
+    """The settings as the caller reads them back, None while each holds its default
+    (`settings_out_of`)."""
     if facts is None:
-        facts = (await namespace_labels.facts(org, [namespace]))[namespace]
-    if _settings(facts) == _settings(_DEFAULTS):
-        return None
-    shown = [k for k in facts.default_label if await authz.row_reach(org, k)]
-    return LabelSettingsOut(
-        default_label=shown,
-        default_label_hidden=len(facts.default_label) - len(shown),
-        working_for=list(facts.working_for),
-        declassify_role=facts.declassify_role,
-        label_person_writes=facts.label_person_writes,
-        declassify_review=facts.declassify_review,
-    )
+        facts = (await namespace_labels.settings_of(org, [namespace]))[namespace]
+    return (await settings_out_of(org, {namespace: facts})).get(namespace)
+
+
+async def settings_out_of(
+    org: str, facts: Mapping[str, NamespaceLabelFacts]
+) -> dict[str, LabelSettingsOut]:
+    """The settings of each namespace of `facts` that sets one, as the caller reads them
+    back: the default label's namespaces the caller reads, the others only counted. Each
+    label namespace is checked once, however many of them name it."""
+    defaults = _settings(_DEFAULTS)
+    kept = {ns: f for ns, f in facts.items() if _settings(f) != defaults}
+    named = sorted({k for f in kept.values() for k in f.default_label})
+    readable = {k for k in named if await authz.row_reach(org, k)}
+    return {
+        ns: LabelSettingsOut(
+            default_label=[k for k in f.default_label if k in readable],
+            default_label_hidden=sum(k not in readable for k in f.default_label),
+            working_for=list(f.working_for),
+            declassify_role=f.declassify_role,
+            label_person_writes=f.label_person_writes,
+            declassify_review=f.declassify_review,
+        )
+        for ns, f in kept.items()
+    }
 
 
 def _settings(facts: NamespaceLabelFacts) -> tuple[Any, ...]:
@@ -359,7 +464,7 @@ def _settings(facts: NamespaceLabelFacts) -> tuple[Any, ...]:
 
 __all__ = [
     "CHANGED_EVENT",
-    "DECLASSIFY_CLASSES",
+    "DELEGATORS_READ_MAX",
     "PREVIEWED",
     "TABLE",
     "Plan",
@@ -368,4 +473,5 @@ __all__ = [
     "plan",
     "sent",
     "settings_out",
+    "settings_out_of",
 ]

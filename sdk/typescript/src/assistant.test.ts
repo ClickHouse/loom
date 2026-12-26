@@ -1,16 +1,17 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import {
-  ASSISTANT_ROUTE,
-  type AskInput,
-  type AssistantChat,
-  type AssistantCitation,
-  type AssistantEvent,
-  type AssistantTurn,
-} from "./assistant.js";
+import type { AskInput, AssistantChat, AssistantCitation, AssistantEvent, AssistantTurn } from "./assistant.js";
 import { LoomClient } from "./client.js";
-import { AuthError, BackendUnavailable, LoomError, NotAppliedError, RateLimited, TimeoutError } from "./errors.js";
+import {
+  AnswerAlreadyStarted,
+  AuthError,
+  BackendUnavailable,
+  LoomError,
+  NotAppliedError,
+  RateLimited,
+  TimeoutError,
+} from "./errors.js";
 import type { TokenProvider } from "./machine.js";
-import { Transport } from "./transport.js";
+import { ASSISTANT_ROUTE, Transport } from "./transport.js";
 
 const CITED = [
   { kind: "memory", text: "[memory:a/b/c@v3]", verified: true, reason: "", ref: "a/b/c", anchor: "" },
@@ -40,9 +41,18 @@ const NO_FIELDS = {
   namespace: "",
   source: "",
   sourceKind: "",
+  discussion: "",
+  topic: "",
   tags: [],
   snippet: "",
   sqlDigest: "",
+  docSets: [],
+  operation: "",
+  operationTitle: "",
+  parameterDigest: "",
+  fetchedAt: "",
+  rowCount: null,
+  decision: null,
 };
 
 function sse(...events: unknown[]): string {
@@ -125,9 +135,21 @@ describe("loom.assistant.stream", () => {
         unknownNames: ["memory.frobnicate"],
         steps: [],
         stepsCut: false,
+        // An older server sends none of these: the answer reads them as empty.
+        searched: [],
+        coverage: null,
+        completion: null,
+        ignoredArgs: [],
+        wrappedUp: false,
+        notChecked: [],
+        historyUsed: null,
         namespacesRead: [],
         namespacesUnreadCount: 0,
         audience: "",
+        live: null,
+        charts: [],
+        chartsDropped: [],
+        screenWithheld: "",
       },
     });
     expect(out).toHaveLength(3);
@@ -157,6 +179,8 @@ describe("loom.assistant.stream", () => {
       namespaces: ["docs", "elsewhere"],
       audience: "group:support",
     });
+    // The audience rides the header too.
+    expect((sent[0].init.headers as Record<string, string>)["X-Loom-Audience"]).toBe("group:support");
     const answer = last?.type === "answer" ? last.answer : undefined;
     expect([answer?.namespacesRead, answer?.namespacesUnreadCount, answer?.audience]).toEqual([
       ["handbook", "docs"],
@@ -165,12 +189,91 @@ describe("loom.assistant.stream", () => {
     ]);
     await collect(loom);
     expect(JSON.parse(String(sent[1].init.body))).not.toHaveProperty("loom");
+    expect(sent[1].init.headers).not.toHaveProperty("X-Loom-Audience");
+  });
+
+  it("answers no text when a server refuses the audience header", async () => {
+    // A server a release behind skips the `loom` object but reads the audience header, and
+    // refuses it before the answer starts.
+    const detail = { code: "AUTH_INSUFFICIENT", message: "no audience", reason: "assistant_audience_unsupported" };
+    const { loom } = client(() => new Response(JSON.stringify({ detail }), { status: 403 }));
+    const out: AssistantEvent[] = [];
+    const refused = await (async () => {
+      for await (const e of loom.assistant.stream({ namespace: "handbook", question: "q", audience: "public" }))
+        out.push(e);
+    })().catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(AuthError);
+    expect(out).toEqual([]);
+  });
+
+  it.each(["user:zoë@example.com", "user:李@example.com", " group:support"])(
+    "refuses the audience %j, which no header carries, before anything is sent",
+    async (audience) => {
+      const { loom, sent } = client(() => new Response(body(ANSWER)));
+      const refused = await collect(loom, { namespace: "handbook", question: "q", audience }).catch((e: unknown) => e);
+      expect(refused).toBeInstanceOf(LoomError);
+      expect((refused as LoomError).message).toContain("not sent: audience must be printable ASCII");
+      expect(sent).toEqual([]);
+    },
+  );
+
+  it("sends live: false in the loom object and reads the answer's echo of it", async () => {
+    const stream = sse(chunk("Seven."), { object: "loom.citations", id: "chatcmpl-1", citations: [], live: false });
+    const { loom, sent } = client(() => new Response(body(stream)));
+    const last = (await collect(loom, { namespace: "handbook", question: "q", live: false })).at(-1);
+    expect(JSON.parse(String(sent[0].init.body)).loom).toEqual({ live: false });
+    expect(last?.type === "answer" && last.answer.live).toBe(false);
+  });
+
+  const CHART = {
+    title: "Documents per month",
+    mark: "bar",
+    x: "month",
+    y: "n",
+    color: null,
+    receipt: `sha256:${"ab".repeat(32)}/40`,
+    points: 2,
+    lower_bound: false,
+    spec: { mark: { type: "bar" }, data: { values: [{ x: "2026-01", y: 4 }] } },
+  };
+
+  it("folds each chart event into the answer, skips a malformed one and reads the dropped charts", async () => {
+    const stream = sse(
+      chunk("Seven."),
+      { object: "loom.text_done", id: "chatcmpl-1", choices: [] },
+      { object: "loom.chart", id: "chatcmpl-1", choices: [], chart: CHART },
+      { object: "loom.chart", id: "chatcmpl-1", choices: [], chart: { title: 3 } },
+      {
+        object: "loom.citations",
+        id: "chatcmpl-1",
+        citations: [],
+        charts_dropped: [{ title: "Per author", reason: "missing_column" }],
+      },
+    );
+    const { loom } = client(() => new Response(body(stream)));
+    const out = await collect(loom);
+    expect(out.slice(0, -1)).toEqual([{ type: "text", text: "Seven." }]);
+    const last = out.at(-1);
+    const answer = last?.type === "answer" ? last.answer : undefined;
+    expect(answer?.text).toBe("Seven.");
+    const { lower_bound: _, ...shared } = CHART;
+    expect(answer?.charts).toEqual([{ ...shared, lowerBound: false }]);
+    expect(answer?.chartsDropped).toEqual([{ title: "Per author", reason: "missing_column" }]);
+  });
+
+  it("sends charts: false in the loom object and leaves the default unsent", async () => {
+    const { loom, sent } = client(() => new Response(body(ANSWER)));
+    await collect(loom, { namespace: "handbook", question: "q", charts: false });
+    await collect(loom, { namespace: "handbook", question: "q", charts: true });
+    expect(JSON.parse(String(sent[0].init.body)).loom).toEqual({ charts: false });
+    expect(JSON.parse(String(sent[1].init.body)).loom).toBeUndefined();
   });
 
   it.each([
     [{ namespaces: ["docs"] }, {}, ["namespaces"]],
     [{ audience: "public" }, { namespaces_read: ["handbook"] }, ["audience"]],
     [{ namespaces: ["docs"], audience: "public" }, {}, ["namespaces", "audience"]],
+    [{ live: false }, { namespaces_read: ["handbook"] }, ["live"]],
   ])(
     "throws NotAppliedError in place of the answer from a server that did not apply %j",
     async (named, echo, fields) => {
@@ -187,10 +290,22 @@ describe("loom.assistant.stream", () => {
   );
 
   it("carries the steps on the answer and yields nothing for a step or end-of-text event", async () => {
-    const step = { op: "namespace.audit", text: "Read the audit", ok: true };
-    const failed = { op: "memory.search", text: "Couldn't search memories", ok: false };
+    const step = { op: "namespace.audit", ok: true, origin: "host_context", duration_ms: 12, phase: "reading" };
+    const failed = { op: "memory.search", ok: false, origin: "model_tool", duration_ms: 4, phase: "searching" };
+    const read = { ...step, label: "Reading the audit" };
+    const query = {
+      op: "insights.query",
+      ok: true,
+      origin: "model_tool",
+      duration_ms: 9,
+      phase: "counting",
+      label: "Running a SQL query",
+      statement: "-- doc_set a: {}\nSELECT count() FROM docs_a",
+    };
+    // A step as an older server sends it, with no label, is left out.
+    const older = { op: "help.get", text: "Read a page of Loom's docs", ok: true };
     const stream = sse(
-      { object: "loom.step", id: "", choices: [], steps: [step] },
+      { object: "loom.step", id: "", choices: [], steps: [read] },
       chunk("Seven."),
       // The end of the text, before the checks: no choices, so no text.
       { object: "loom.text_done", id: "chatcmpl-1", choices: [] },
@@ -198,7 +313,7 @@ describe("loom.assistant.stream", () => {
         object: "loom.citations",
         id: "chatcmpl-1",
         citations: [],
-        steps: [step, failed],
+        steps: [read, { ...failed, label: "A search failed" }, query, { ...query, statement: 7 }, older],
         steps_cut: true,
       },
     );
@@ -206,9 +321,236 @@ describe("loom.assistant.stream", () => {
     const out = await collect(loom);
     expect(out).toHaveLength(2);
     const last = out.at(-1);
-    expect(last?.type === "answer" && last.answer.steps).toEqual([step, failed]);
+    expect(last?.type === "answer" && last.answer.steps).toEqual([
+      {
+        op: "namespace.audit",
+        ok: true,
+        origin: "host_context",
+        durationMs: 12,
+        phase: "reading",
+        label: "Reading the audit",
+        statement: "",
+      },
+      {
+        op: "memory.search",
+        ok: false,
+        origin: "model_tool",
+        durationMs: 4,
+        phase: "searching",
+        label: "A search failed",
+        statement: "",
+      },
+      {
+        op: "insights.query",
+        ok: true,
+        origin: "model_tool",
+        durationMs: 9,
+        phase: "counting",
+        label: "Running a SQL query",
+        statement: "-- doc_set a: {}\nSELECT count() FROM docs_a",
+      },
+      // A statement that is not text reads as none.
+      {
+        op: "insights.query",
+        ok: true,
+        origin: "model_tool",
+        durationMs: 9,
+        phase: "counting",
+        label: "Running a SQL query",
+        statement: "",
+      },
+    ]);
     expect(last?.type === "answer" && last.answer.stepsCut).toBe(true);
     expect(last?.type === "answer" && last.answer.runId).toBe("chatcmpl-1");
+  });
+
+  it("reads what the answer searched and its coverage", async () => {
+    const coverage = { complete: false, legs: [{ leg: "knowledge", state: "partial" }], summary: "Partly." };
+    const stream = sse(chunk("No answer."), {
+      object: "loom.citations",
+      id: "chatcmpl-1",
+      citations: [],
+      searched: ["team-wiki", "all sources (kind wiki; under docs/)", 7],
+      coverage,
+    });
+    const { loom } = client(() => new Response(body(stream)));
+    const last = (await collect(loom)).at(-1);
+    expect(last?.type === "answer" && last.answer.searched).toEqual([
+      "team-wiki",
+      "all sources (kind wiki; under docs/)",
+    ]);
+    expect(last?.type === "answer" && last.answer.coverage).toEqual(coverage);
+  });
+
+  it("reads whether the answer wrapped up and what it did not check", async () => {
+    const stream = sse(chunk("Deploys freeze on Fridays."), {
+      object: "loom.citations",
+      id: "chatcmpl-1",
+      citations: [],
+      wrapped_up: true,
+      not_checked: [
+        { op: "memory.search", label: "Searching memories" },
+        { op: "knowledge.search" },
+        "Searching documents",
+      ],
+    });
+    const { loom } = client(() => new Response(body(stream)));
+    const last = (await collect(loom)).at(-1);
+    expect(last?.type === "answer" && last.answer.wrappedUp).toBe(true);
+    // An entry without a label is skipped.
+    expect(last?.type === "answer" && last.answer.notChecked).toEqual([
+      { op: "memory.search", label: "Searching memories" },
+    ]);
+  });
+
+  it("skips a loom event it does not know, so a newer server's event changes nothing", async () => {
+    const known = [
+      chunk("Seven."),
+      { id: "chatcmpl-1", choices: [], usage: { prompt_tokens: 9, completion_tokens: 4 } },
+    ];
+    const citations = { object: "loom.citations", id: "chatcmpl-1", citations: [], searched: ["all sources"] };
+    const future = {
+      object: "loom.future",
+      id: "x",
+      model: "other",
+      choices: [{ index: 0, delta: { content: "never shown" } }],
+      usage: { prompt_tokens: 999 },
+    };
+    const answerOf = async (...events: unknown[]) => {
+      const { loom } = client(() => new Response(body(sse(...events))));
+      return collect(loom);
+    };
+    expect(await answerOf(future, ...known, future, citations, future)).toEqual(await answerOf(...known, citations));
+  });
+
+  it("carries the completion and the ignored options on the answer, with no event of their own", async () => {
+    const completion = {
+      cost_usd: 0.0123,
+      cost_status: "estimated",
+      duration_ms: 4100,
+      queue_ms: 12,
+      usage: { input: 900, output: 120, cache_read: 4000, cache_write: 300, reasoning: null },
+      steps: 2,
+      tool_calls: 1,
+      run_id: "chatcmpl-1",
+      model: "m",
+      request_id: "req-1",
+      effort_applied: true,
+      outcome: "ok",
+    };
+    const done = { object: "loom.done", id: "chatcmpl-1", completion, ignored_args: ["loom.colour"] };
+    const { loom } = client(
+      () => new Response(body(ANSWER.replace("data: [DONE]", `data: ${JSON.stringify(done)}\n\ndata: [DONE]`))),
+    );
+    const out = await collect(loom);
+    expect(out.map((e) => e.type)).toEqual(["text", "text", "answer"]);
+    const last = out.at(-1);
+    expect(last?.type === "answer" && last.answer.completion).toEqual({
+      costUsd: 0.0123,
+      costStatus: "estimated",
+      durationMs: 4100,
+      queueMs: 12,
+      usage: { input: 900, output: 120, cacheRead: 4000, cacheWrite: 300, reasoning: null },
+      steps: 2,
+      toolCalls: 1,
+      runId: "chatcmpl-1",
+      model: "m",
+      requestId: "req-1",
+      effortApplied: true,
+      outcome: "ok",
+    });
+    expect(last?.type === "answer" && last.answer.ignoredArgs).toEqual(["loom.colour"]);
+  });
+
+  it("carries why the outbound screen withheld the answer, '' when it did not", async () => {
+    const withheld = async (fields: Record<string, unknown> = {}) => {
+      const done = { object: "loom.done", id: "chatcmpl-1", completion: { steps: 1 }, ...fields };
+      const { loom } = client(() => new Response(body(sse(chunk("Seven."), done))));
+      const last = (await collect(loom)).at(-1);
+      return last?.type === "answer" ? last.answer.screenWithheld : undefined;
+    };
+    expect(await withheld({ screen_withheld: "block" })).toBe("block");
+    expect(await withheld({ screen_withheld: "unavailable" })).toBe("unavailable");
+    expect(await withheld()).toBe("");
+    expect(await withheld({ screen_withheld: 1 })).toBe("");
+  });
+
+  it("reads an unknown cost, or a status it does not know, as null and unknown, never 0", async () => {
+    const answerWith = async (cost: unknown, status: unknown) => {
+      const done = { object: "loom.done", id: "chatcmpl-1", completion: { cost_usd: cost, cost_status: status } };
+      const { loom } = client(() => new Response(body(sse(chunk("Seven."), done))));
+      const last = (await collect(loom)).at(-1);
+      return last?.type === "answer" ? last.answer.completion : undefined;
+    };
+    for (const [cost, status] of [
+      [null, "unknown"],
+      [0, "unknown"],
+      [0.5, "guessed"],
+      [null, "reported"],
+    ]) {
+      const completion = await answerWith(cost, status);
+      expect([completion?.costUsd, completion?.costStatus]).toEqual([null, "unknown"]);
+    }
+    expect((await answerWith(0, "reported"))?.costUsd).toBe(0);
+  });
+
+  it("sends the length hint and the effort in the loom object, and no loom object without them", async () => {
+    const { loom, sent } = client(() => new Response(body(ANSWER)));
+    await collect(loom, { namespace: "handbook", question: "q", answerChars: 400 });
+    await collect(loom, { namespace: "handbook", question: "q", effort: "high" });
+    await collect(loom, { namespace: "handbook", question: "q" });
+    await collect(loom, { namespace: "handbook", question: "q", answerChars: 400, historyBudgetChars: 5000 });
+    const [hinted, effort, plain, budgeted] = sent.map(({ init }) => JSON.parse(String(init.body)));
+    expect(hinted.loom).toEqual({ answer_chars: 400 });
+    expect(effort.loom).toEqual({ effort: "high" });
+    expect(plain).not.toHaveProperty("loom");
+    expect(budgeted.loom).toEqual({ answer_chars: 400, history_budget_chars: 5000 });
+  });
+
+  it("sends each turn's labels and reads what the answer did with the history", async () => {
+    const used = { object: "loom.citations", id: "chatcmpl-1", history_used: { read: 3, left_out: 2, cut: 1 } };
+    const { loom, sent } = client(() => new Response(body(sse(chunk("Seven."), used))));
+    const history: AssistantTurn[] = [
+      { role: "user", content: "hi", name: "Ada", speaker: "person" },
+      { role: "assistant", content: "Hello.", speaker: "assistant" },
+    ];
+    const last = (await collect(loom, { namespace: "handbook", question: "q", history })).at(-1);
+    expect(last?.type === "answer" && last.answer.historyUsed).toEqual({ read: 3, leftOut: 2, cut: 1 });
+    expect(JSON.parse(String(sent[0].init.body)).messages).toEqual([...history, { role: "user", content: "q" }]);
+  });
+
+  it("sends the turn key in the loom object beside the other options", async () => {
+    const { loom, sent } = client(() => new Response(body(ANSWER)));
+    await collect(loom, { namespace: "handbook", question: "q", turnKey: "chat-42:3" });
+    await collect(loom, { namespace: "handbook", question: "q", turnKey: "chat-42:4", answerChars: 400 });
+    const [keyed, both] = sent.map(({ init }) => JSON.parse(String(init.body)));
+    expect(keyed.loom).toEqual({ turn_key: "chat-42:3" });
+    expect(both.loom).toEqual({ answer_chars: 400, turn_key: "chat-42:4" });
+  });
+
+  it("throws a repeated turn key as AnswerAlreadyStarted naming the run, and never resends it", async () => {
+    const runId = `assistant-${"d".repeat(32)}`;
+    const detail = { code: "ANSWER_ALREADY_STARTED", message: "m", reason: "completed", run_id: runId };
+    const { loom, sent } = client(() => new Response(JSON.stringify({ detail }), { status: 409 }));
+    const err = await collect(loom, { namespace: "handbook", question: "q", turnKey: "chat-42:3" }).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(AnswerAlreadyStarted);
+    expect([(err as AnswerAlreadyStarted).reason, (err as AnswerAlreadyStarted).runId]).toEqual(["completed", runId]);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("reads whether the turn key was checked, absent when the server sends no boolean", async () => {
+    const checkedOf = async (value: unknown) => {
+      const done = { object: "loom.done", id: "chatcmpl-1", completion: { turn_key_checked: value } };
+      const { loom } = client(() => new Response(body(sse(chunk("Seven."), done))));
+      const last = (await collect(loom)).at(-1);
+      return last?.type === "answer" ? last.answer.completion : undefined;
+    };
+    expect((await checkedOf(false))?.turnKeyChecked).toBe(false);
+    expect((await checkedOf(true))?.turnKeyChecked).toBe(true);
+    expect(await checkedOf("yes")).not.toHaveProperty("turnKeyChecked");
+    expect(await checkedOf(undefined)).not.toHaveProperty("turnKeyChecked");
   });
 
   it("reads every display field of a verified citation", async () => {
@@ -233,6 +575,8 @@ describe("loom.assistant.stream", () => {
       namespace: "handbook",
       source: "team-wiki",
       source_kind: "wiki",
+      discussion: "chat",
+      topic: "#deploys",
       tags: ["deploys", "policy"],
       snippet: "Deploys freeze from Friday noon until Monday morning.",
       sql_digest: "sha256:5d1c",
@@ -262,16 +606,220 @@ describe("loom.assistant.stream", () => {
         namespace: "handbook",
         source: "team-wiki",
         sourceKind: "wiki",
+        discussion: "chat",
+        topic: "#deploys",
         tags: ["deploys", "policy"],
         snippet: "Deploys freeze from Friday noon until Monday morning.",
         sqlDigest: "sha256:5d1c",
+        docSets: [],
+        operation: "",
+        operationTitle: "",
+        parameterDigest: "",
+        fetchedAt: "",
+        rowCount: null,
+        decision: null,
       },
+    ]);
+  });
+
+  it("reads every filter of each document set a statement citation read, and a value of another shape as its default", async () => {
+    const cited = {
+      kind: "sql",
+      text: "```sql\nSELECT count() FROM docs_a\n```",
+      verified: true,
+      doc_sets: [
+        {
+          name: "a",
+          predicate: "out of memory",
+          contains_whole: true,
+          tags: ["incident"],
+          prefix: ["runbooks/"],
+          window: { since: "2026-01-01T00:00:00+00:00", until: "", date: "created" },
+          documents: 10000,
+          truncated: true,
+          cut: "cap",
+        },
+        {
+          name: "b",
+          query: "slow page load",
+          match: "all",
+          tags: ["incident", "web"],
+          tags_every: true,
+          sources: ["team-wiki"],
+          kinds: ["wiki"],
+          window: { since: "", until: "2026-06-30T00:00:00+00:00", date: "event" },
+          documents: 2,
+        },
+        { name: "c", match: "some", window: "2026", documents: "many" },
+        "d",
+      ],
+    };
+    const stream = sse(chunk("Seven."), { object: "loom.citations", id: "chatcmpl-1", citations: [cited] });
+    const { loom } = client(() => new Response(body(stream, [])));
+    const last = (await collect(loom)).at(-1);
+    expect(last?.type === "answer" && last.answer.citations[0]?.docSets).toEqual([
+      {
+        name: "a",
+        predicate: "out of memory",
+        containsWhole: true,
+        query: "",
+        match: "any",
+        tags: ["incident"],
+        tagsEvery: false,
+        prefix: ["runbooks/"],
+        sources: [],
+        kinds: [],
+        window: { since: "2026-01-01T00:00:00+00:00", until: "", date: "created" },
+        documents: 10000,
+        truncated: true,
+        cut: "cap",
+      },
+      {
+        name: "b",
+        predicate: "",
+        containsWhole: false,
+        query: "slow page load",
+        match: "all",
+        tags: ["incident", "web"],
+        tagsEvery: true,
+        prefix: [],
+        sources: ["team-wiki"],
+        kinds: ["wiki"],
+        window: { since: "", until: "2026-06-30T00:00:00+00:00", date: "modified" },
+        documents: 2,
+        truncated: false,
+        cut: "",
+      },
+      {
+        name: "c",
+        predicate: "",
+        containsWhole: false,
+        query: "",
+        match: "any",
+        tags: [],
+        tagsEvery: false,
+        prefix: [],
+        sources: [],
+        kinds: [],
+        window: null,
+        documents: 0,
+        truncated: false,
+        cut: "",
+      },
+    ]);
+  });
+
+  it("reads what a verified live citation names of its call", async () => {
+    const shown = {
+      kind: "live",
+      text: "[live:0123456789ab]",
+      verified: true,
+      ref: "handbook/tickets/status",
+      complete: false,
+      namespace: "handbook",
+      source: "tickets",
+      operation: "handbook/tickets/status",
+      operation_title: "Ticket status",
+      parameter_digest: "9f2c",
+      fetched_at: "2026-03-02T09:30:00Z",
+      row_count: 3,
+    };
+    const stream = sse(chunk("Seven."), { object: "loom.citations", id: "chatcmpl-1", citations: [shown] });
+    const { loom } = client(() => new Response(body(stream, [])));
+    const last = (await collect(loom)).at(-1);
+    expect(last?.type === "answer" && last.answer.citations).toEqual([
+      {
+        ...NO_FIELDS,
+        kind: "live",
+        text: shown.text,
+        verified: true,
+        reason: "",
+        ref: "handbook/tickets/status",
+        anchor: "",
+        namespace: "handbook",
+        source: "tickets",
+        operation: "handbook/tickets/status",
+        operationTitle: "Ticket status",
+        parameterDigest: "9f2c",
+        fetchedAt: "2026-03-02T09:30:00Z",
+        rowCount: 3,
+      },
+    ]);
+  });
+
+  it("reads a decision citation's decision, and a field or decision of another shape as none", async () => {
+    const decision = {
+      origin: "meeting",
+      source_title: "Weekly planning",
+      speaker: "Ana Diaz",
+      said_at: "2026-03-04T10:12:34+00:00",
+      offset_ms: 754000,
+      recording_file: 0,
+      decision_maker: "Ana Diaz",
+      decision_maker_basis: "stated",
+      decision_maker_resolved: true,
+      owner: "Bo Chen",
+      owner_basis: "field",
+      owner_resolved: false,
+      version: "7",
+      line: 'Decision, meeting: Weekly planning, said by "Ana Diaz" on 4 Mar 2026 (at 12:34); decided by Ana Diaz; owner "Bo Chen" (unconfirmed)',
+    };
+    const cited = { kind: "memory", text: "[memory:decision:0a1b@v7]", verified: true, ref: "decision:0a1b" };
+    const older = {
+      ...cited,
+      decision: { line: "Decision", offset_ms: "12", owner_basis: null, owner_resolved: "yes" },
+    };
+    const odd = [-1000, 1.5].map((offset_ms) => ({ ...cited, decision: { ...decision, offset_ms } }));
+    const stream = sse(chunk("Seven."), {
+      object: "loom.citations",
+      id: "chatcmpl-1",
+      citations: [{ ...cited, decision }, older, ...odd, { ...cited, decision: "a decision" }],
+    });
+    const { loom } = client(() => new Response(body(stream, [])));
+    const last = (await collect(loom)).at(-1);
+    const read = last?.type === "answer" ? last.answer.citations.map((c) => c.decision) : [];
+    const sent = {
+      origin: "meeting",
+      sourceTitle: "Weekly planning",
+      speaker: "Ana Diaz",
+      saidAt: "2026-03-04T10:12:34+00:00",
+      offsetMs: 754000,
+      recordingFile: 0,
+      decisionMaker: "Ana Diaz",
+      decisionMakerBasis: "stated",
+      decisionMakerResolved: true,
+      owner: "Bo Chen",
+      ownerBasis: "field",
+      ownerResolved: false,
+      version: "7",
+      line: decision.line,
+    };
+    expect(read).toEqual([
+      sent,
+      {
+        origin: "",
+        sourceTitle: "",
+        speaker: "",
+        saidAt: "",
+        offsetMs: null,
+        recordingFile: 0,
+        decisionMaker: "",
+        decisionMakerBasis: "",
+        decisionMakerResolved: false,
+        owner: "",
+        ownerBasis: "",
+        ownerResolved: false,
+        version: "",
+        line: "Decision",
+      },
+      ...odd.map(() => ({ ...sent, offsetMs: null })),
+      null,
     ]);
   });
 
   it("reads display fields an older server leaves out, or sends in another shape, as empty", async () => {
     const older = { kind: "doc", text: "[doc:a.md]", verified: true, ref: "a.md" };
-    const odd = { ...older, origin: "page 3", tags: "deploys", date_kind: "event", complete: "yes" };
+    const odd = { ...older, origin: "page 3", tags: "deploys", date_kind: "event", complete: "yes", row_count: "3" };
     const stream = sse(chunk("Seven."), { object: "loom.citations", id: "chatcmpl-1", citations: [older, odd] });
     const { loom } = client(() => new Response(body(stream, [])));
     const last = (await collect(loom)).at(-1);
@@ -531,6 +1079,33 @@ describe("loom.assistant.stream", () => {
     expect(err).toBeInstanceOf(LoomError);
     expect(err).not.toBeInstanceOf(BackendUnavailable);
     expect((err as LoomError).message).toMatch(/aborted by caller/);
+  });
+
+  it.each([
+    [{}, undefined, undefined],
+    [{ feedback_recorded: false, feedback_note_chars: 0 }, false, 0],
+    [{ feedback_recorded: true, feedback_note_chars: 2000 }, true, 2000],
+    [{ feedback_recorded: "yes", feedback_note_chars: 5 }, undefined, undefined],
+  ])("reads whether the answer's run takes a label from the completion %j", async (fields, recorded, chars) => {
+    const done = { object: "loom.done", id: "chatcmpl-1", completion: fields };
+    const { loom } = client(() => new Response(body(sse(chunk("Seven."), done))));
+    const last = (await collect(loom)).at(-1);
+    const completion = last?.type === "answer" ? last.answer.completion : undefined;
+    expect([completion?.feedbackRecorded, completion?.feedbackNoteChars]).toEqual([recorded, chars]);
+    if (recorded === undefined) expect(completion).not.toHaveProperty("feedbackRecorded");
+  });
+
+  it("posts a label on an answer's run for the given org", async () => {
+    const runId = `assistant-${"a".repeat(32)}`;
+    const stored = { run_id: runId, label: "wrong", labeler_kind: "person", recorded_at: "2026-03-01T12:00:00" };
+    const { loom, sent } = client(() => new Response(JSON.stringify(stored)));
+    expect(await loom.assistant.feedback(runId, "wrong", { note: "Off by a week.", org: "acme" })).toEqual(stored);
+    await loom.assistant.feedback(runId, "correct", { org: "acme" });
+    expect(sent.map((s) => s.url)).toEqual(Array(2).fill("http://loom.test/v1/assistant.feedback.submit"));
+    expect(sent.map((s) => JSON.parse(String(s.init.body)))).toEqual([
+      { org: "acme", run_id: runId, label: "wrong", note: "Off by a week." },
+      { org: "acme", run_id: runId, label: "correct" },
+    ]);
   });
 
   it("keeps the generated op beside the stream", () => {

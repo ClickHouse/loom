@@ -23,6 +23,7 @@ from server.memory.api.models_lifecycle import MemoryDefinitionsDisputesInput
 from server.memory.app import definition_disputes as disputes
 from server.memory.app.sensitivity_level import ON_LOOP_CHARS
 from server.memory.domain import definition_disputes as domain
+from server.memory.domain import prompt_fence
 from server.memory.domain.definition_check import SharedDefinition, Source, source_lapse
 from server.memory.domain.definition_disputes import Claim, dispute_candidates, name_groups
 from server.memory.domain.promotion_source import promotion_source
@@ -32,6 +33,7 @@ from server.observability.event_args import IDENTIFIER_KEYS, TEXT_KEYS, project_
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.memory_rows import bulk_located
 
 NOW = datetime(2026, 10, 1)
 THIRTY = {"term": "Active user", "body": "Signed in during the last 30 days."}
@@ -222,6 +224,53 @@ async def test_two_definitions_of_one_name_with_different_text_are_one_dispute(
     assert _shape(out) == [(["active user"], ["definition/a", "definition/b"])]
     assert [c.body for c in out.disputes[0].claims] == [THIRTY["body"], NINETY["body"]]
     assert (out.compared, out.skipped, out.capped, out.unread_names) == (2, 0, False, [])
+
+
+@pytest.mark.parametrize(
+    ("stored", "named_class"),
+    [
+        ("", "imported"),
+        ("a-class-of-a-later-build", "imported"),
+        ("imported", "imported"),
+        ("external", "external"),
+        ("asserted", "asserted"),
+        ("derived", "derived"),
+        ("extracted", "extracted"),
+        ("observed", "observed"),
+    ],
+    ids=[
+        "unclassed",
+        "unknown",
+        "imported",
+        "external",
+        "asserted",
+        "derived",
+        "extracted",
+        "observed",
+    ],
+)
+def test_a_claim_names_its_heads_class_for_the_fence(stored: str, named_class: str) -> None:
+    """Every read that serves a claim serves this class, and a reader fences the claim's
+    text by it. Fails when a head that stores no class, or one this build does not
+    know, makes a claim a reader takes for text written in Loom."""
+    claim = _claim("definition/a", THIRTY, source_class=stored)
+    assert claim is not None and claim.source_class == named_class
+
+
+async def test_a_dispute_read_serves_an_unclassed_heads_claim_so_that_a_reader_fences_it(
+    namespace: dict[str, Any],
+) -> None:
+    """`memory.definitions.disputes` renders no text of its own, so the class it serves a
+    claim under is all a reader fences the claim by. Fails when the claim of a head that
+    stores no class is served so that a reader leaves its text as written."""
+    _put(namespace, ("definition/a", THIRTY), source_class="asserted")
+    _put(namespace, ("definition/b", NINETY), source_class="")
+    out = await _read()
+    assert [c.source_class for c in out.disputes[0].claims] == ["asserted", "imported"]
+    answer, _ = prompt_fence.fence_untrusted(out.model_dump(mode="json"), "nonce")
+    written, copied = answer["disputes"][0]["claims"]
+    assert written["body"] == THIRTY["body"]
+    assert copied["body"].startswith("<<data body nonce>>") and NINETY["body"] in copied["body"]
 
 
 def test_two_definitions_sharing_a_term_and_an_alias_are_served_once() -> None:
@@ -1389,7 +1438,7 @@ async def test_the_read_takes_no_names_a_search_kept_and_keeps_none(
 
 
 async def test_the_read_issues_no_insert_and_no_mutation(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The store functions themselves, on a recording client: five reads and no write."""
+    """The store functions themselves, on a recording client: six reads and no write."""
     heads = [_head("definition/a", THIRTY), _head("definition/b", NINETY)]
     ch = RecordingCH()
     ch.on(
@@ -1398,8 +1447,12 @@ async def test_the_read_issues_no_insert_and_no_mutation(monkeypatch: pytest.Mon
     )
     ch.on("written_term", [_located(h) for h in heads])
     ch.on(
-        "memory_key IN",
+        "(memory_id, version) IN {pairs:",
         [{**h.model_dump(), "value": json.dumps(h.value)} for h in heads],
+    )
+    ch.on(
+        "memory_key IN",
+        [bulk_located(h.model_dump()) for h in heads],
     )
     ch.on("loom.conflict_allowlist", [])
     ch.on("loom.knowledge_reports", [])
@@ -1407,14 +1460,15 @@ async def test_the_read_issues_no_insert_and_no_mutation(monkeypatch: pytest.Mon
     monkeypatch.setattr(disputes, "naive_utc_now", lambda: NOW)
     out = await _read()
     assert len(out.disputes) == 1
-    # The located heads, their names, the claims, the allowed pairs of the dispute's
-    # keys and the open requests on its claims.
-    assert [s.kind for s in ch.calls] == ["query_all"] * 5
+    # The located heads, their names, the claims located and fetched, the allowed pairs
+    # of the dispute's keys and the open requests on its claims.
+    assert [s.kind for s in ch.calls] == ["query_all"] * 6
     assert ch.calls[1].params["heads"] == [(str(h.memory_id), 1) for h in heads]
+    assert ch.calls[3].params["pairs"] == [(str(h.memory_id), 1) for h in heads]
     assert all(s.sql.lstrip().startswith(("SELECT", "WITH")) for s in ch.calls)
-    allowed = ch.calls[3]
+    allowed = ch.calls[4]
     assert "FROM loom.conflict_allowlist FINAL" in allowed.sql
-    assert "FROM loom.knowledge_reports FINAL" in ch.calls[4].sql
+    assert "FROM loom.knowledge_reports FINAL" in ch.calls[5].sql
     assert not out.reports_unread
     assert allowed.params == {
         "org": "o",
@@ -1442,5 +1496,5 @@ def test_the_ledger_keeps_no_name_of_a_definition() -> None:
     named `term`, which is neither, so only the request's digest is kept."""
     fields = {"term", "disputes", "names", "unread_names", "claims", "aliases"}
     assert not fields & (IDENTIFIER_KEYS | TEXT_KEYS)
-    kept = project_args({"org": "o", "namespace": "n", "term": "Active user"})
+    kept = project_args({"org": "o", "namespace": "n", "term": "Active user"}, None)
     assert set(kept) == {"_sha256"} and "Active user" not in json.dumps(kept)

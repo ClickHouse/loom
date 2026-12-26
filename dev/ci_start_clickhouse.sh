@@ -13,6 +13,9 @@
 #
 # A second ClickHouse beside a running one (one per worktree) takes its own
 # name and host ports: LOOM_CH_CONTAINER, LOOM_CH_HOST_PORT, LOOM_CH_NATIVE_HOST_PORT.
+# LOOM_CH_BACKUPS_DIR, a host directory, holds the backups disk instead, so two servers
+# started with the same one restore each other's backups
+# (tests/integration/test_restore_drill.py).
 set -euo pipefail
 
 ROOT="${GITHUB_WORKSPACE:-$(pwd)}"
@@ -28,6 +31,10 @@ esac
 NAME="${LOOM_CH_CONTAINER:-loom-ch}"
 HTTP_PORT="${LOOM_CH_HOST_PORT:-8123}"
 NATIVE_PORT="${LOOM_CH_NATIVE_HOST_PORT:-9000}"
+BACKUPS=()
+if [ -n "${LOOM_CH_BACKUPS_DIR:-}" ]; then
+  BACKUPS=(-v "$LOOM_CH_BACKUPS_DIR:/var/lib/clickhouse/backups")
+fi
 
 # A failed start must not fall through to the readiness probe: another
 # server already on the port would answer it.
@@ -54,6 +61,7 @@ docker run -d --pull "$PULL" --name "$NAME" \
   -v "$ROOT/dev/clickhouse-ci/log_queries_readonly.xml:/etc/clickhouse-server/users.d/log_queries_readonly.xml:ro" \
   -v "$ROOT/dev/clickhouse-ci/custom_settings_prefixes.xml:/etc/clickhouse-server/config.d/custom_settings_prefixes.xml:ro" \
   -v "$ROOT/dev/clickhouse-ci/backups.xml:/etc/clickhouse-server/config.d/backups.xml:ro" \
+  ${BACKUPS[@]+"${BACKUPS[@]}"} \
   "$IMAGE"
 # named_collections.xml is intentionally omitted: it's gitignored (built from a
 # template against an operator secret) and only powers CH SQL ai* functions,

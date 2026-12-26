@@ -25,18 +25,17 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import math
 from collections.abc import Set
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 import server.memory.store as memory_repo
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.ch import own_write_reads, statement_timeout
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import ValidationError
-from server.core.ttl_cache import TtlCache
+from server.core.ttl_cache import ENTRY_LIFE_MAX_S, TtlCache
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app.reports import open_requests_on_claims
@@ -357,11 +356,13 @@ class _Kept:
 #   read returns whether each head is redacted, and that is compared with its pair;
 # - a definition past `expires_at` or `valid_to` lapses with no write: liveness is
 #   judged against the mark's own time (`_Walked.at`).
+# The heads a mark compares are the ones its own locate read under its label condition, so
+# an entry read under another label scope answers only a mark that located the same heads.
 # At most 256 namespaces (by org and read scope) are kept, the least recently read leaving
 # first. An entry holds at most `DEFINITION_WORK_CHARS` of names and as much stored text of
-# claims.
+# claims, so it lives no longer than the server caches' erasure bound.
 _kept: TtlCache[tuple[str, str, ReadFilters], _Kept] = TtlCache(
-    math.inf, name="memory.definition_names", maxsize=256
+    ENTRY_LIFE_MAX_S, name="memory.definition_names", maxsize=256
 )
 
 
@@ -388,21 +389,31 @@ async def _locate_kept(org: str, namespace: str, scope: ReadFilters, now: dateti
     return kept.walked.at(now)
 
 
-# The locates running for `disputes_holding` in this process, by org, namespace and read
-# scope. Fifty searches of one namespace at once share one read of the heads and, when
-# a head changed, one read of the names.
-_locating: dict[tuple[str, str, ReadFilters], asyncio.Task[_Located]] = {}
+# A running locate's key: the org, the namespace, the read scope and the label scope
+# (`LabelScope.cache_key`) of the caller that started it.
+_LocateKey = tuple[str, str, ReadFilters, tuple[Any, ...]]
+
+# The locates running for `disputes_holding` in this process. A locate's statements take
+# the label condition of the caller that started it, so only a caller whose label scope
+# renders that condition takes its answer: fifty searches of one namespace at once by
+# readers of one read scope and one label scope share one read of the heads and, when a
+# head changed, one read of the names.
+_locating: dict[_LocateKey, asyncio.Task[_Located]] = {}
 
 
 async def _locate_once(org: str, namespace: str, now: datetime, timeout_s: float) -> _Located:
     """`_locate_kept` inside `timeout_s`, or the answer of the one already running for
-    this org, namespace and read scope, which started at most its own deadline ago. A
+    this org, namespace, read scope and label scope, which started at most its own
+    deadline ago. The caller's label scope is read first, inside the same bound, and
+    nothing is awaited between the look for a running locate and the start of one. A
     caller whose deadline passes first leaves it running for the others, and it fails
     for each caller that took it. The answer is shared, so no caller writes to it."""
-    key = (org, namespace, request_scope())
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    with statement_timeout(timeout_s):
+        labels = await label_scope.scope(org, [namespace])
+    key = (org, namespace, request_scope(), labels.cache_key)
     running = _locating.get(key)
     if running is None or running.done():
-        deadline = asyncio.get_running_loop().time() + timeout_s
         running = asyncio.create_task(_bounded_locate(org, namespace, key[2], now, deadline))
         _locating[key] = running
         running.add_done_callback(lambda ended: _located_ended(key, ended))
@@ -423,7 +434,7 @@ async def _bounded_locate(
             return await _locate_kept(org, namespace, scope, now)
 
 
-def _located_ended(key: tuple[str, str, ReadFilters], ended: asyncio.Task[_Located]) -> None:
+def _located_ended(key: _LocateKey, ended: asyncio.Task[_Located]) -> None:
     if _locating.get(key) is ended:
         del _locating[key]
     if not ended.cancelled():
@@ -459,12 +470,13 @@ async def disputes_holding(
     a name with one, and the recorded pairs of the disputes found. The statements run
     one after another inside `timeout_s`, each with the time left as its deadline, and
     a TimeoutError ends the read once none is left. The locate is shared with the other
-    calls for the namespace that are running (`_locate_once`), so it may have started
-    up to its own deadline before this call, and it reads the definitions' names only
-    when a head changed (`_locate_kept`). A claim kept for its located head is not read
-    again (`_ClaimHeads`); under Postgres every claim is read from it at every call. No
-    statement reads sequentially and none waits for the Postgres projection: the caller
-    was admitted with the memory rows it owes."""
+    calls for the namespace that are running under the same read scope and label scope
+    (`_locate_once`), so it may have started up to its own deadline before this call,
+    and it reads the definitions' names only when a head changed (`_locate_kept`). A
+    claim kept for its located head is not read again (`_ClaimHeads`); under Postgres
+    every claim is read from it at every call. No statement reads sequentially and none
+    waits for the Postgres projection: the caller was admitted with the memory rows it
+    owes."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_s
 

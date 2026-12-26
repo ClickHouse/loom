@@ -50,7 +50,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let saved = client.set(
         SetRequest::new("deploy_window", "Deploy Tue/Thu")
             .tags(["deployment"])
-            .ttl_seconds(300),
+            .ttl_seconds(300)
+            .wait_for_verdict(true), // answers once a search finds the memory
     ).await?;
     println!("saved={:?}", saved);
     let memory = client.get("deploy_window").await?;
@@ -238,6 +239,16 @@ available metadata. `Error::Api` retains status, code, category, retry hints and
 raw detail. `Error::Transport` reports transport failures; `Error::Protocol`
 reports an invalid successful response.
 
+`ApiError::kind` picks the class by the detail's `reason` first, where the reason has a
+kind of its own under its code, then by the code, then by the HTTP status, and
+`ApiError::reason` returns the reason. `ErrorKind::DelegationRequired` (`AUTH_INVALID`
+with reason `delegation_required`) carries `ApiError::consent_link`, the page to show the
+person the call acts for and no one else; the client neither renews the token nor resends
+the call for it. `ErrorKind::LabelRefused` (`VALIDATION_FAILED` with a label refusal
+reason) carries `ApiError::namespaces`, what the refused write read. `ErrorKind::is_auth`
+and `ErrorKind::is_validation` count each with its code's kind
+([refusal reasons](./errors.md#refusal-reasons)).
+
 Calls do not follow redirects. An operation call, `request_json`, a file upload
 and a file download answer a response with status 301, 302, 303, 307 or 308
 with an `Error::Api` that keeps the status and holds one fixed message that
@@ -256,6 +267,13 @@ write was stored without them, so sending it again writes it again. It is
 metadata keeps the answer's `ignored_args`. For an operation whose checked fields
 include `audience`, an answer that does not echo the audience the request sent
 is not applied either.
+
+`Error::PastTimeNotAnswered { op, fields }` reports an answer with no past-time
+`coverage` block to a request that carried a time field (`known_as_of`, `as_of`):
+the server that answered did not read the field and served today's state, as an
+older build does during a rolling upgrade. `fields` names the time fields sent.
+It is `Dependency` and retryable
+([past-time reads](../features/memory/past-time-reads.md#a-client-checks-the-coverage)).
 
 The default timeout is 60 seconds per HTTP attempt, including the response
 body. Call options override client defaults for one call. Retries after
@@ -405,6 +423,19 @@ conversation. Clones share it: `with_retry`, `with_automatic_capture` and a run
 handle. The blocking client has the same three methods: `session_protection`
 and `declare_session_protection` on its builder, and `with_automatic_capture`.
 
+## Labelled writes
+
+`.require_write_labels(true)` on the builder sends `memory.set`, `memory.pin`,
+`knowledge.upsert`, the working-memory writes and the bulk writes `memory.bulk_set`,
+`memory.import` and `knowledge.bulk_add` only once `ops.capabilities` reads `write_labels`
+`enforced`. Until then
+such a call fails with `Error::NotApplied` whose `fields` is `["write_labels"]` and whose
+`stored` is false, and sends nothing. `enforced` is kept for the client's life and its
+clones, `pending` for `WRITE_LABELS_PENDING_FOR` (30 s). `Capabilities::write_labels`
+holds the value a `permissions` call read. Every other write of content (`knowledge.add`,
+`memory.update`, `memory.update_by_id`) computes no label and is sent and stored
+unlabelled whatever the option. The blocking builder takes the same option.
+
 ## Blocking client
 
 Enable the optional feature:
@@ -437,6 +468,16 @@ It reports missing operations, missing request fields and server operations
 unknown to the SDK. Probe does not run automatically at
 construction; see the
 [probe contract](https://github.com/ClickHouse/loom/blob/main/sdk/rust/README.md#capability-probe).
+
+`client.tools()` runs a model's tool calls. A memory `loom_recall` returns carries the marks
+that say how far it holds, and the caller's private notes are among the memories
+([the fields](../features/integrations/frameworks.md#what-loom_recall-returns)).
+
+`client.start_run(...)` returns a run handle: `run.used(keys)` names the memories the run
+used, and `RunFinishOptions::memories_misled(keys)` those that sent it the wrong way, both
+sent in the one completion ([served is not used](../features/runs.md#served-is-not-used)).
+A server that predates `memories_misled` refuses a completion that carries it with 422
+`UNKNOWN_ARGUMENT` and closes nothing: the handle stays active, so finish again without it.
 
 The [examples guide](https://github.com/ClickHouse/loom/blob/main/sdk/rust/examples/README.md)
 covers async and blocking memory, document search, code lookup and multi-agent

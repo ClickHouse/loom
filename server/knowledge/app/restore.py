@@ -28,7 +28,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from server.auth.authz import row_in_scope
-from server.core import governance_journal, org_quota
+from server.core import audit_label, governance_journal, org_quota
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import (
@@ -61,7 +61,11 @@ from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.domain.assigned_source import copy_source_id
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.removals import privacy_removal, record_doc_id, restorable_removal
-from server.knowledge.domain.sources import MIRRORED_ACCESS, SYNC_WORKER_ACTOR
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    SYNC_WORKER_ACTOR,
+    require_live_card_writer,
+)
 from server.knowledge.store import blobs, deletions
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import documents as documents_repo
@@ -95,7 +99,9 @@ class _Call:
 async def handle_knowledge_restore(input: KnowledgeRestoreInput) -> KnowledgeRestoreOutput:
     """The restore, and the one audit row a call leaves: the record `_write_back` writes
     before its first write, or for a call that ends before it a row that names why
-    nothing was restored."""
+    nothing was restored. A live source's schema card is refused before anything is read
+    (`LIVE_CARD_LOCKED`): its cards writer writes it again."""
+    require_live_card_writer(input.source_uri, writer_actor())
     call = _Call(asyncio.Event())
     output = await _restore(input, call)
     if not call.recorded:
@@ -134,6 +140,7 @@ async def _record(doc: DocumentRow, at: datetime, restored_version: int) -> None
                 "revision": doc.revision,
                 "deleted_at": at.replace(tzinfo=UTC, microsecond=0).isoformat(),
                 "restored_version": restored_version,
+                **audit_label.subject_field(doc),
             },
             request_id=request_id_var.get() or "",
         )
@@ -270,6 +277,13 @@ async def _claimed(doc: DocumentRow, at: datetime, call: _Call) -> KnowledgeRest
         # The row written back is the one read under the claim: a user erasure writes
         # ERASED over a name in place, which moves no version.
         doc = current
+        # A tombstone a reconcile published again with no text, its text past the restore
+        # horizon (`pg_documents.hold_tombstones`): its hash names the text it lost.
+        if not doc.content and doc.content_sha256 not in (
+            "",
+            sha256_document_text(f"{doc.title}\n{doc.content}"),
+        ):
+            return _answer(doc, restored=False, reason="not_restorable")
         # A move writes its row under this claim, right after its tombstone: a restore that
         # read the tombstone before that row lands finds it here.
         if (moved_to := await _moved_to(doc)) is not None:

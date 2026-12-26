@@ -8,12 +8,14 @@ adds the source on the dashboard, the server CLI, HTTP and the SDKs.
 
 ## What is read
 
-| Read                                                                                                     | Never read                                                                              |
-| -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| Public channels of your workspace that you name and invite the app to                                    | Private channels, direct messages and group messages                                    |
-| Public channels the app is in whose names a follow item matches, each once its notice is confirmed       | A channel you did not name, even when the app is in it, unless a follow item matches it |
-| Threads started in each channel from the time you add it, and those started up to `backfill_days` before | File contents                                                                           |
-| Names and email addresses of members, when the app has `users:read` and `users:read.email`               | A channel shared with another organisation                                              |
+| Read                                                                                                                                            | Never read                                                                              |
+| ----------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Public channels of your workspace that you name and invite the app to                                                                           | Direct messages and group messages                                                      |
+| Private channels the app is in, when the operator allows it and the source is on a restricted namespace ([private channels](#private-channels)) | Private channels, for any other source                                                  |
+| Public channels the app is in whose names a follow item matches, each once its notice is confirmed                                              | A channel you did not name, even when the app is in it, unless a follow item matches it |
+| Public channels a propose item offered, each once an admin confirms it and a person adds the app                                                | A channel the app is not in: Loom never joins one                                       |
+| Threads started in each channel from the time you add it, and those started up to `backfill_days` before                                        | File contents                                                                           |
+| Names and email addresses of members, when the app has `users:read` and `users:read.email`                                                      | A channel shared with another organisation                                              |
 
 A thread started before a channel's window is never read, even when people reply to it
 later. The window can be widened or narrowed later
@@ -111,7 +113,8 @@ Switching decision mining on or off, changing the retention or setting the opt-o
 reaction changes the notice: the dialog that saved the change shows the new text once,
 under "The notice changed. Post the new text in …", with **Copy notice**; the update's
 answer, `list` and Source details give it too. Post it again in each channel. Loom
-records nothing about posting a changed notice.
+records nothing about posting a changed notice, except when decision mining is turned
+on: see [Turning mining on](#turning-mining-on).
 
 Where the notice is shown:
 
@@ -291,6 +294,82 @@ goes on reading the confirmed channels it listed, and a channel it read that tur
 private or was deleted has its copies removed all the same. Over MCP a confirmation is
 refused, as it sends `members_notified`.
 
+## Propose channels by name
+
+A propose item offers the public channels of the workspace whose names its patterns
+match, the app in them or not, and joins and reads none of them. An admin confirms each
+offer the way a waiting channel is confirmed, then a person adds the app to the channel,
+and only then is it read. Loom never joins a channel: the app's token holds no scope
+that could, so a channel is read only where a person put the app. `include` and
+`exclude` take the follow item's patterns, and `include` names at least one, since a
+rule that names no channel would offer them all. A source holds one propose item beside
+its channels and its follow item, and a source of private channels takes none.
+
+On the dashboard, **Add a source** and a source's **Edit items** have a **Propose
+channels by name** switch with a **Names to propose** and a **Names never to propose**
+list, one pattern a line; the form is not checked or saved until **Names to propose**
+holds a pattern, and turning the switch off in **Edit items** removes the item. With the
+CLI:
+
+```bash
+loom knowledge source add --namespace eng --name eng-slack --kind slack \
+  --item-json '{"type": "propose", "include": ["eng-*"], "exclude": ["eng-social"]}' \
+  --credential-file app-token.txt
+```
+
+An add or an update of the propose item alone needs no `--members-notified`. At most
+once an hour, and at a sync you ask for, a sync lists the workspace's public channels
+that are neither archived nor shared with another organisation (`conversations.list`,
+which the `channels:read` scope already allows), and each one the patterns match that no
+channel item, follow item or older Slack source of the namespace reads or offers becomes
+an offer (`proposed`). The offers and the follow item's channels share
+`knowledge_source_follow_max_channels`: the follow item's read channels take their
+places first, then the channels read from offers, then the follow item's waiting ones;
+offers past the limit are counted, not made. A listing that fails or runs past 20 pages
+offers and drops nothing; the source's details and `inspect` (`read: failed`) show it
+until a listing is tried again.
+
+`loom knowledge source list` counts the offers and the confirmed ones that wait for the
+app or for a place under the follow limit, and `loom knowledge source inspect` names
+them beside the channels waiting for their notice, with one command that confirms both:
+
+```bash
+loom knowledge source update --namespace eng --name eng-slack \
+  --confirm-channel C0456EFGH --notice-sha256 <hex> --members-notified
+```
+
+A confirmed offer waits for the app (`awaiting_member`), and the source's details and
+`inspect` print the step left: `add the app to the channel: /invite @<app>`, or, when
+the app is already in the channel, the next sync, or, once a sync found no free place, a
+place under `knowledge_source_follow_max_channels`. The first sync after a person adds
+the app reads the channel from the confirmation, with its `backfill_days`, while the
+confirmation still names the notice as it reads now and a place is free. When the notice
+changes before the channel is read, it waits for its notice again at once, the app in it
+or not, and is confirmed again the same way. On the dashboard the offers are listed
+under **Channels waiting for their notice** with the waiting channels, each with a
+checkbox and the time it was offered, and **Confirm…** confirms both kinds together; a
+confirmed one shows its step left and no checkbox. Offers go to an admin of the
+namespace alone: a reader below admin is shown neither the channels nor their count. The
+work list names each offer to an admin as kind `channel_proposed`:
+
+```bash
+loom worklist --namespace eng --kind channel_proposed
+```
+
+A channel not to be read is settled by an `exclude` pattern, which drops its offer from
+the answers and the work list at once, nothing joined or read. An offer whose channel is
+archived, shared or deleted leaves at the next listing, and one another item or an older
+source takes leaves at the next sync, nothing of it read; a read channel an older source
+takes, or that a pattern no longer matches, stops at the next sync, its copies retired,
+and one the app left stops after two syncs without it. A confirmed offer the app is in
+waits until the follow limit leaves it a place: a confirmation takes no place a channel
+already read or waiting holds. A lower limit leaves the follow item's waiting channels
+out first, then the channels read from offers (`follow_capped`, their copies kept),
+before any channel the follow item reads; a later sync reads a channel read from an
+offer again once a place is free, ahead of the follow item's waiting ones. Removing the
+propose item drops its offers. The `knowledge.source.update` audit row names the
+confirmed offers by id in `proposed_channels`, beside `confirmed_channels`.
+
 ## Change how far back a source reads
 
 A wider window changes the notice, so it asks for the notice the same way, in every
@@ -356,6 +435,47 @@ The notice tells the members so. To have Loom remove such copies about when Slac
 set the source's retention to Slack's retention period (Loom counts it from a thread's
 last message); to remove one copy, exclude it with a rule.
 
+## Turning mining on
+
+Each channel the source reads records whether the notice its members were told named
+decision mining. A channel added, read again or confirmed while the source mines was told
+so; one confirmed while mining was off was not. Turning a source's mining on
+(`mine_decisions: true`) changes nothing for the first kind. A channel of the second kind
+keeps being read, and none of its documents is mined, until an admin posts the new
+notice, which says a language model reads the channel, and confirms it.
+
+On the dashboard, the mining switch in **Edit items** saves at once, or with the channels
+the same save adds, then shows the new notice with "Post this notice in each listed
+channel, then confirm them; until then they sync without being mined." and a link,
+"N channels wait for the mining notice", that opens the source's **Channels waiting for
+their notice** at its **Waiting for the mining notice** group. Choose the channels there and confirm them with the notice, as for a
+followed channel. With the server CLI:
+
+```bash
+loom knowledge source update --namespace eng --name eng-slack --mining
+```
+
+prints the notice, the waiting channels and the command that confirms them once the
+notice is posted (`--confirm-channel` for each, pinned to the notice by `--notice-sha256`,
+and `--members-notified`); `inspect` prints "Waiting for the mining notice: N channels"
+and the same command. Over HTTP, the update's answer lists each such channel with status
+`mining_pending_notice` and `pending_since` (when mining was turned on, or when its
+reading started if later), with the notice in `notice` and the step left in `hint`.
+Confirm them with `confirm_channels` and `members_notified: true`, as for a followed
+channel (`expected_notice_sha256` pins the notice). A confirmed channel is mined from the
+next sync pass, from where its reading stands: its history is not read again.
+
+A waiting channel is listed in the namespace's worklist under `channel_pending_notice`,
+with state `mining_pending_notice`, to its admins. It opens no incident: it is read. A
+channel of the second kind that Loom does not read now (past the follow limit, archived,
+or the app removed from it) keeps its copies unmined until it is read again: it is then
+listed, or mined after a **Read again**, which confirms the new notice.
+`loom decisions extract` refuses a copy of a channel whose members were not told, a dry
+run too. To leave such a channel unmined, turn the source's mining off; turning it on
+again leaves each channel as it was. Mining is turned on only once every Loom process runs
+a build that holds these channels back; until then the update is refused, retryable, with
+reason `rollout_incomplete`.
+
 ## Retention, exclusion rules and the opt-out reaction
 
 A Slack source takes a retention period and exclusion rules, at add or later, as any
@@ -402,6 +522,10 @@ is checked once the thread is read, before it is stored.
   loom sources rules add --namespace eng --name eng-slack --min-length 200 --dry-run
   ```
 
+- **Threads no person wrote in**: a namespace admin can have the source leave out each
+  thread in which only bots, apps, integrations or webhooks wrote, keeping those of named
+  channels and authors, and copy it once a person replies
+  ([threads no person wrote in](../features/provenance.md#threads-no-person-wrote-in)).
 - Legal holds and speaker erasure apply to Slack documents as to any other: a removal of
   a held thread waits for the hold's end, and speaker erasure finds a person by Slack
   member ID or email.
@@ -441,6 +565,140 @@ to `knowledge.source.update`; without `confirm` a new reaction is answered
 reaction the call stored (`""` when it cleared one), null when the call left it as it was.
 Adding channels and Read again stay the server CLI's `loom knowledge source update`. An
 agent on MCP cannot set a reaction: MCP refuses `optout_reaction` with `OP_NOT_ON_MCP`.
+
+## Private channels
+
+A `slack` source reads the private channels the app is in, instead of public channels,
+when three things hold:
+
+1. The operator sets `LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED=true`. Off, every
+   private-channel option is refused with `private_channels_disabled`, and a private
+   source's sync turns stop, a requested sync's included.
+2. The namespace is restricted. A person with a direct admin grant there restricts it with
+   `loom namespace set <namespace> classification=restricted --apply`, which cannot be
+   undone ([restrict a namespace](tokens-and-grants.md#restrict-a-namespace)). Otherwise
+   the add is refused with `namespace_not_restricted`. A repository's or a tracker's
+   namespace is refused even when restricted (`restrict_repository`,
+   `restrict_tracker`): its own settings can make it standard again. If a source's
+   namespace is no longer restricted, its sync turns stop.
+3. The namespace reads either the public or the private channels of one workspace: an add
+   next to a source of the same workspace with the other audience is refused with
+   `workspace_audience_mixed`.
+
+The app also needs `groups:history`, `groups:read`, `users:read` and `users:read.email`,
+beside `channels:history` and `channels:read`:
+
+```yaml
+oauth_config:
+  scopes:
+    bot:
+      - channels:history
+      - channels:read
+      - groups:history
+      - groups:read
+      - users:read
+      - users:read.email
+      - reactions:read # optional: the opt-out reaction
+```
+
+A public source's token that holds `groups:read` or `groups:history` is still refused.
+A private channel's id starts with `C` or `G`; give it as an item (`--item channel:G…`)
+or an id on the dashboard. Invite the app first: a private channel the app is not in is
+refused with `not_in_channel`.
+
+Who can find the copies is set when the source is added, and an update never changes it:
+
+| Access      | Who finds the copies                                                                                                            |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `members`   | Each copy only by the channel's current human members, matched by their confirmed email. Needs sign-in and mirrored sources.    |
+| `namespace` | Every reader of the namespace, including people who are not members of the channel. A person states that they are the audience. |
+
+Member access keeps the copies in the namespace's mirror, so the operator also sets
+`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED=true` once every Loom client and hook declares
+session protection ([mirrored sources](../architecture/document-sources.md#the-session-rule)).
+Off, a members add is refused with `mirrored_sources_off` (`members_need_auth` without
+sign-in), and `knowledge.source.list` answers `slack_private_channel_members: false`, so
+the dashboard offers namespace access alone. A source added before keeps its turns.
+
+```bash
+loom knowledge source add --namespace research --name research-chat --kind slack \
+  --item channel:G0123ABCD --credential-file app-token.txt \
+  --private-channels members --dry-run
+loom knowledge source add --namespace research --name research-chat --kind slack \
+  --item channel:G0123ABCD --credential-file app-token.txt \
+  --private-channels namespace --audience-attested --dry-run
+```
+
+Over HTTP the same choices are `kind_options.private_channels: {"access": "members"}` and,
+for namespace access, `kind_options.audience_attested: true`, which only a person sends:
+MCP refuses it. On the dashboard, **Private channels** appears in the Slack form only
+where the deployment allows them and the namespace is restricted; on a standard
+namespace it shows the command that restricts it.
+
+The notice names who finds the copies, and nothing of a channel is read before it is
+confirmed, as for a public channel.
+
+- **Members access.** The copies live in the namespace's mirror. Each sync pass reads the
+  reading channels' members again, before their history, and writes each copy's access
+  list from them: bots, app users, deactivated people and an unconfirmed email are left
+  out, and a member who leaves loses the copies at the next pass that reads the channel.
+  The member reads use at most a quarter of the source's time in a pass; a source with
+  more channels than that reads goes on from where it stopped in the next pass, and a
+  pass reads the history of the channels whose members it read. Who a member is (their
+  email, and whether they are a person) is read at most
+  `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` before it is used, one member at a time or,
+  for many members, from the workspace's member list. A member not read yet is left out
+  of the list until a later pass reads them, so a large channel's first passes may admit
+  only part of its members. Mining is off for these copies. In a pass, a channel's
+  copies are:
+  - **Kept** with their lists when the pass's member reads did not reach the channel,
+    when Slack failed its check, or when Slack's channel listing failed or missed a
+    followed channel with no lookup settling it, for as long as the channel holds the
+    listing back (below). None of its history is read until a pass reads its members.
+  - **Admitting nobody** when the source does not read the channel (stopped, past the
+    follow limit, no longer an item, or left by the app), when its members read failed,
+    or when it has more members than `LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES`
+    (`members_over_limit`, and none of its history is read). The source's other channels
+    stay readable.
+  - **Holding the listing back** when the channel's check, Slack's channel listing or
+    its members read failed, until half of `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` passed since its
+    members were last read; then its copies admit nobody and the listing goes on without
+    it. A channel whose members no pass read, or whose last read found it past the
+    member limit, never holds it back.
+
+  The source's listing is recorded once every channel's members were read and every
+  copy's list written, with none of its writes still waiting to be published. Once the
+  source's last listing is older than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, its
+  copies admit nobody.
+
+- **Namespace access.** The copies live in the namespace and every reader of it finds
+  them. Decisions are mined only when the source mines them.
+- A channel that turns public, is shared with another organisation or is a group message
+  is stopped and its copies are removed.
+- Slack answers a private channel the app is not in as one that does not exist, so a
+  deleted channel and one the app was removed from look the same, and both are taken as
+  the app removed: the channel is stopped and nothing is removed; with members access its
+  copies admit nobody. A followed one stops after two syncs, its copies retired, and is
+  read again if the app rejoins. To remove a deleted channel's copies, remove the channel
+  from the source.
+- On `knowledge.source.list` and `inspect`, a member of a private channel sees that
+  channel and its item in full, with the copies they may read in `documents`, and a
+  platform admin sees every channel, with every copy counted. A namespace admin sees each
+  other channel's id, name, status, follow state, waiting and confirmation times and
+  access list state, without a document count, so they can confirm a waiting channel,
+  and the items with each channel's id alone. Anyone else sees neither the channel nor
+  its id, and the follow item's counts without its patterns or the names of the channels
+  past the follow limit or read by an older source. With namespace access every reader
+  of the namespace sees the channels it reads, and only an admin sees a followed channel
+  it does not read: one waiting for its notice, past the follow limit before it was read,
+  read by an older source, or stopped
+  ([channels per viewer](../features/knowledge.md#channels-per-viewer)). With sign-in
+  off every caller is that admin, as for confirming a waiting channel.
+- The work list names a private source's waiting channels to the namespace's admins, as
+  for a public source.
+- The incident for a private channel waiting for its notice names the source and how long
+  it has waited, never the channel. A confirmation clears it at the next sync pass, so the
+  incident can outlast a confirmation by one pass.
 
 ## Refusals
 
@@ -503,6 +761,10 @@ paused method's first, which it does not send.
 | The app was removed from the channel            | Stops reading it and removes nothing; invite the app back, then read it again.                       |
 | The channel was deleted                         | Removes the threads it read from it; remove the channel from the source.                             |
 | The channel was archived                        | Keeps its threads and reads nothing new.                                                             |
+| The channel was renamed                         | Reads on, and names the channel anew in the titles of the documents it writes from then on.          |
+
+On a source of private channels, a deleted channel is handled as one the app was removed
+from ([private channels](#private-channels)).
 
 Removal runs up to 500 documents a turn, and a document under a legal hold waits for the
 hold's end.
@@ -559,18 +821,108 @@ answer about the token, a rate limit or a Slack outage, keeps the clock. Once th
 deletion has begun, a rotation stops it and lets Loom read the source again, and
 `knowledge.restore` cannot bring back what it deleted.
 
+## Import older history
+
+A source reads each channel back to its read floor. Older history, such as what Slack no
+longer returns, comes from the workspace's export: `loom knowledge source import-archive`
+uploads it, previews what it would write and, once you confirm, writes it at the
+addresses live sync writes. Only a namespace admin imports, and only the public channels
+the source reads live: the export's direct messages, group messages and private channels
+are never read.
+
+A workspace owner or admin exports the workspace from its settings (**Import/Export
+Data → Export**) and downloads the ZIP file. Then preview the import:
+
+```bash
+loom knowledge source import-archive --namespace eng --name eng-slack slack-export.zip --dry-run
+```
+
+Before it uploads anything, the command checks that the source is a Slack source with no
+import job under way (it names that job and the commands that follow and stop it), that
+you are a namespace admin, that every Loom server runs a version that imports archives,
+that the org does not already run its limit of import jobs
+(`knowledge_source_archive_jobs_max_per_org`, 2 by default: run the command again once one
+ends), and that the file is within the server's limits: `knowledge_source_archive_max_bytes`
+(20 GiB by default) and 1,024 parts of 32 MiB. Over the size limit, export a shorter date
+range, or ask an operator to raise `knowledge_source_archive_max_bytes`; over 1,024 parts,
+which no setting raises, export a shorter date range. It then uploads the file in
+32 MiB parts, one at a time, sending a part again when the server gives no answer or is
+busy. `--channel` (a channel's ID or its name in the export, repeatable), `--since` and
+`--until` narrow the import.
+
+The source's sync turns read the export for the preview, and the command follows it,
+printing how many day files it has checked. A Loom process reads one export at a time, in
+about 1 GiB of memory at most. The preview then prints:
+
+- the channels found and importable, the messages read and their threads, the documents
+  the import would write and those live sync already holds;
+- the messages skipped, by reason, in the dashboard's words with each reason's code: for
+  example `live_window` (live sync reads from the channel's read floor on), `exists_live`
+  and `already_imported` (an address that holds a copy is skipped, so importing the same
+  export twice writes nothing), the source's exclusion list, rules, opt-out reaction and
+  retention, `secret_refused`, `source_full` (the source's document bound) and
+  `org_full` (the org's documents limit), each with what raises its limit: the setting
+  `knowledge_source_max_documents` for the source, and for the org its own limit
+  (`/v1/admin/tenant_quota.set`) or, for an org without one, the setting
+  `org_default_max_documents`, which is no limit by default;
+- the day files never read, by reason: direct and group conversations, and every day file
+  of a channel the import does not read;
+- each channel the source does not read live, and what to do: add it to the source,
+  confirm its notice, or follow it again, then import again.
+
+A preview takes its confirm for 24 hours, and a newer dry run of the source replaces it.
+Without `--dry-run`, the command asks for the source's name at a terminal; `--confirm
+eng-slack` confirms without asking. After `--dry-run`, or once you leave the command with
+Ctrl-C (the job goes on), the command it prints picks the job up: `--job` waits for the
+preview if it still runs, prints its counts and asks for the name.
+
+```bash
+loom knowledge source import-archive --namespace eng --name eng-slack \
+  --job ai_0123456789abcdef01234567
+```
+
+The source's sync turns then write the documents, as the `imported` source class, and
+`--wait` follows the import to its end. Library → Sources shows the job in the source's
+**Jobs** section with the same counts, and `loom knowledge source inspect` lists up to
+five of the source's jobs: the open one, a preview waiting for its confirm and those that
+changed last. `--cancel <job>` stops a job, and what it wrote stays.
+`--undo <job>` counts the documents the job wrote that nothing has rewritten since, asks for
+the source's name and removes them, restorably, at most 2,000 documents per sync turn of
+the source; a document live sync rewrote stays, and so does one a legal hold covers.
+Importing the archive again brings removed documents back. The **Jobs** section offers
+**Cancel** and **Undo** too, and its Undo asks for the source's name.
+
+An imported thread follows the source's retention, exclusion rules, opt-out reaction and
+keep-out entries as live history does, and leaves when its channel turns private, is
+shared with another organisation or is deleted. Live sync does not check an imported thread
+against Slack again, so a single message deleted in Slack afterwards stays as the export
+held it: exclude the thread to take it out.
+
+An author rule keeps an app's own posts out of the import as it keeps them out of live
+sync. Add it with the app's member ID before the dry run
+([author rules](#retention-exclusion-rules-and-the-opt-out-reaction)): it leaves out the
+threads the app started and the app's messages in a channel-day. The rule reads the
+writer's ID, which the export keeps even where it leaves out message metadata.
+
 ## Sizing
 
-A Slack turn's calls take at most a quarter of a sync pass's 450-second start window, and
-the sources on one Slack app token turn one after another, up to 16 tokens side by side.
-At the default settings that is about 5 typical sources (20 channels, about 500 messages
-a day) per token, and about 80 in all. Past that, each source turns less often than once
-a pass, its follow times fall behind, and the alert `LoomSlackFollowBehind` fires:
+A Slack turn's calls take at most a quarter of a sync pass's 450-second start window.
+Each workers pod runs up to `knowledge_source_sync_concurrency` sync turns at once (4 by
+default), Slack sources and every other kind alike, and the upstream budget paces each
+token's requests across them ([upstream budgets](../architecture/upstream-budgets.md)).
+At the default settings a pass's start window holds about 5 typical Slack turns (a source
+of 20 channels and about 500 messages a day) one after another. A pod runs 4 turns at
+once, so it turns about 20 of those sources a pass. Past that, each source turns less
+often than once a pass, its follow times fall behind, and the alert
+`LoomSlackFollowBehind` fires:
 
-- split the sources over more Slack apps, each with its own token and its own Slack
-  limits;
-- raise `knowledge_source_sync_max_pass_seconds`: each 600 seconds more turns about 5
-  more sources per token;
+- raise `knowledge_source_sync_concurrency`, or add a workers pod: under the Postgres
+  authority every workers pod runs sync turns;
+- split the sources over more Slack apps when one token's turns end `rate_limited`: each
+  app has its own token and its own Slack limits;
+- raise `knowledge_source_sync_max_pass_seconds`: each 600 seconds more holds about 5
+  more Slack turns one after another, about 20 more sources a pass on a pod at the
+  default concurrency;
 - lower `knowledge_source_sync_full_interval_seconds`, so each channel's daily read
   starts sooner;
 - set a retention period: a channel's daily read lists no day before its cut-off,
@@ -587,10 +939,81 @@ day and a 3,650-day window without retention lists about 91,000 messages every d
 does not finish within `knowledge_source_sync_full_interval_seconds` goes on in later
 turns, so the next one starts late, `slack_changes_reflected_at` falls behind, and the
 Sources row warns once it is more than 26 hours old. Set a retention period to bound such
-a source's daily reads. Writes count against `knowledge_source_sync_documents_per_pass`
-(40 by default) with every other source's: a busy thread is rewritten at most once an
-hour, and the first reading of a channel's earlier threads writes them all, as does the
-reading a wider window starts. Set it to what the other sources need plus about 20 for
-each busy Slack source, and about N / 60 more while the first reading of N earlier
-threads and days runs. When sources stop at the per-pass document limit (`cut_reason`
-`documents`), raise it.
+a source's daily reads. Writes count against the turn's own
+`knowledge_source_sync_documents_per_turn` (500 by default): a busy thread is rewritten
+at most once an hour, and the first reading of a channel's earlier threads writes them
+all, as does the reading a wider window starts, over as many turns as that takes. When a
+source's turns stop at the document limit (`cut_reason` `documents`) and its follow
+times fall behind, raise it.
+
+## Acceptance pass
+
+`scripts/gates/slack_acceptance.py` runs a `slack` source against a test workspace and
+checks what a fake Slack cannot show: Slack's real scopes header, rate limits and
+`Retry-After`, edits, deletions, reactions and channel changes made through Slack's Web
+API. It runs by hand, from a checkout with its development environment, and is not part
+of CI. Each item of its results names the unit tests that check the same behaviour
+against a fake Slack.
+
+It needs:
+
+- A test workspace, and in it a public channel used for nothing else.
+- The app of [step 1](#1-create-an-internal-app) with every optional scope, installed
+  and invited to the channel. Its bot token goes in `SLACK_ACCEPT_BOT_TOKEN`, the
+  channel's ID in `SLACK_ACCEPT_CHANNEL`.
+- A test member in the channel whose profile has an email address, and their user token
+  (`xoxp-`) from a second internal app with the user scopes `chat:write`,
+  `reactions:write` and `channels:write`, in `SLACK_ACCEPT_WRITER_TOKEN`. The pass posts,
+  edits, deletes and reacts as that member, and creates, renames and archives one channel
+  a run. Before it adds a channel to the source, the member posts there the notice Loom
+  answers, and the pass then attests that it was posted (`members_notified`), as the
+  person adding a source does.
+- Optionally, in `SLACK_ACCEPT_WIDE_TOKEN`, the bot token of a third app that also holds
+  `chat:write`, which Loom must refuse; and `SLACK_ACCEPT_BACKFILL_DAYS`, the source's
+  window, 3 by default.
+- A ClickHouse that is empty or that only this pass has used, in `LOOM_CH_HOST`,
+  `LOOM_CH_PORT`, `LOOM_CH_USER` and `LOOM_CH_PASSWORD`: the sync worker reads every
+  source it holds. Under the Postgres authority, also `LOOM_STORAGE_AUTHORITY` and
+  `LOOM_PG_DSN`, and `LOOM_PG_DURABILITY=local` for a Postgres with no synchronous
+  standby.
+
+```bash
+export SLACK_ACCEPT_BOT_TOKEN=xoxb-… SLACK_ACCEPT_WRITER_TOKEN=xoxp-… SLACK_ACCEPT_CHANNEL=C0123ABCD
+export LOOM_CH_HOST=localhost LOOM_CH_PORT=18123 LOOM_CH_USER=loom LOOM_CH_PASSWORD=…
+python scripts/gates/slack_acceptance.py --work /tmp/slack-accept-1 --out slack-accept.json
+```
+
+The script starts this checkout's server on a free loopback port with sign-in off, the
+sync worker on with a 60-second interval, and no language model. The server applies the
+migrations as it starts, gets none of the caller's other `LOOM_*` variables, and writes
+its logs to the `--work` directory, which must not exist yet. The items run in this order:
+
+| Item                       | What the pass does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scopes`                   | Reads the bot token's `x-oauth-scopes`, checks them against the allowed list and dry-runs the add; with `SLACK_ACCEPT_WIDE_TOKEN`, the add must be refused `scope_refused`, naming the scope.                                                                                                                                                                                                                                                                                                                              |
+| `pacing`                   | Sends `conversations.info` (Tier 3) and `users.info` (Tier 4) through Loom's Slack client and the upstream budget for over a minute each: neither may go more than 5% faster than its tier, and Slack must answer none of them with a rate limit.                                                                                                                                                                                                                                                                          |
+| `backfill_restart`         | Adds the source with `knowledge_source_sync_documents_per_turn` at 3 over six threads the pass keeps in the channel, older than the last two days every sync lists, so that the channel's first daily read alone writes them. Once a recorded turn wrote some of them, it restarts the server without that cap: the daily read must go on where it stopped and end dated by its start before the restart, with each thread written once. The first run posts those threads; the item is skipped until they are old enough. |
+| `participant_email`        | A thread the pass posts must name the test member with the email `users.info` answers: the email a [participant's review](../features/memory/history-and-provenance.md#reviewing-a-decision-decisionreview) matches.                                                                                                                                                                                                                                                                                                       |
+| `edits_deletions`          | Edits and deletes thread starters, replies and channel-day messages: the copies must change at the next sync, a reply edit must be held once `slack_reply_edits_reflected_at` passes it, and a full sync must move `slack_changes_reflected_at` past them.                                                                                                                                                                                                                                                                 |
+| `old_reply_edits`          | Edits the reply of a thread more than eight days old and waits for `slack_old_reply_edits_reflected_at`. The first run posts that thread and keeps it; the item is skipped until it is old enough.                                                                                                                                                                                                                                                                                                                         |
+| `optout_reaction`          | Sets the opt-out reaction, reacts on one thread before it is read and on another after it is read, takes the second reaction off, then clears the setting: the first thread must stay out until then, and the second must leave and come back, as [the opt-out reaction](#the-opt-out-reaction) says.                                                                                                                                                                                                                      |
+| `channel_renamed_archived` | Creates a channel, adds it, renames it and archives it, checking each change as [when a channel changes](#when-a-channel-changes) says.                                                                                                                                                                                                                                                                                                                                                                                    |
+| `retry_after`              | Sends `conversations.history` until Slack answers 429, and keeps it limited while a sync turn runs: the turn must end `rate_limited` with `sync.paused_until` near the `Retry-After`, and the turn after the pause must end `ok`.                                                                                                                                                                                                                                                                                          |
+| `channel_made_private`     | Manual: Slack's Web API makes a public channel private only through its admin methods, on an Enterprise org.                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `participant_confirms`     | Manual: confirming a mined decision needs a person signed in and a language model.                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `org_install`              | Manual: an app installed for a whole org needs an Enterprise org.                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+
+The results file holds, for each item, its status (`pass`, `fail`, `skipped` with the
+reason, or `manual` with a person's steps), when it started, how many seconds it took,
+what it saw and the unit tests that cover it; the script exits 1 when an item failed. An
+item is skipped, not failed, when Slack refuses a request of the pass's own, such as a
+workspace that does not let members create channels, or answers it with something other
+than a Slack answer, such as an error page. A reply round re-reads about one thread with
+a message in the last 7 days a sync turn on a small channel, so `edits_deletions` waits
+up to an hour for it. At the end the pass removes the source, archives the channel it
+created if `channel_renamed_archived` did not, and deletes what it posted in the test
+channel, except the threads it keeps for later runs: the older thread and the six
+threads of `backfill_restart`. The source's window is
+`SLACK_ACCEPT_BACKFILL_DAYS`, widened to reach the kept threads the run uses. A run whose
+kept threads are more than 30 days old posts a new set beside them, which later runs use
+once it is old enough, so the window stays a few weeks long.

@@ -68,8 +68,37 @@ def test_a_payload_names_entries_and_removals_in_their_stored_forms() -> None:
     for bad in ({"input_namespaces": ["ops"]}, {"reach_removed": ["hr#2:anyone"]}):
         with pytest.raises(ValidationError):
             _payload_row("k", **bad)
+    # An incarnation past what Postgres stores as a bigint is refused here, not by the
+    # store's insert after the restore began.
+    for past in (2**63, 2**64 - 1, 10**20 - 1):
+        for bad in (
+            {"input_namespaces": [f"ops#{past}"]},
+            {"reach_removed": [f"hr#{past}:everyone"]},
+        ):
+            with pytest.raises(ValidationError):
+                _payload_row("k", **bad)
     row = _payload_row("k", input_namespaces=["user:alice@example.com", ENTRY])
     assert row.input_namespaces == ["user:alice@example.com", ENTRY]
+
+
+def test_a_payload_takes_the_widest_label_a_row_can_store() -> None:
+    """A derived row's label is the union of its sources': a snapshot of the widest one
+    restores, so no row stored is refused by its own snapshot."""
+    from server.core.naming import NAMESPACE_MAX_LEN
+    from server.memory.api.models_labels import LABELS_MAX
+    from server.memory.domain.run_reads import READS_MAX
+
+    long_ns = "n" * (NAMESPACE_MAX_LEN - 5)
+    entries = [f"{long_ns}{i:05d}#{2**63 - 1}" for i in range(LABELS_MAX * 2)]
+    person = f"user:{'p' * 320}/sa:{'b' * 400}"
+    removals = [f"{long_ns}{i:05d}#{2**63 - 1}:everyone" for i in range(READS_MAX + 1)]
+    row = _payload_row("wide", input_namespaces=[person, *entries], reach_removed=removals)
+    assert len(row.input_namespaces) == LABELS_MAX * 2 + 1
+    assert len(row.reach_removed) == READS_MAX + 1
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        _payload_row("k", input_namespaces=[f"{long_ns}123456#1"])
 
 
 async def test_a_restore_stores_each_label_once_before_its_rows_and_no_incarnation(
@@ -131,11 +160,26 @@ async def test_a_labelled_restore_waits_for_every_build_to_store_labels(
     await snapshot_rows.record_labels("o", "dest", _rows(_payload_row("p")), actor="x")
 
 
-async def test_a_postgres_snapshot_reads_the_namespace_and_its_shadow(
+@pytest.mark.parametrize(
+    ("shadow_sets", "read_names", "keys"),
+    [
+        ((1,), ["team", "team~derived"], ["1", "2"]),
+        # A shadow holding no set the caller reads is not paged.
+        ((), ["team"], ["1"]),
+    ],
+)
+async def test_a_postgres_snapshot_reads_the_namespace_and_the_shadow_it_may(
     monkeypatch: pytest.MonkeyPatch,
+    shadow_sets: tuple[int, ...],
+    read_names: list[str],
+    keys: list[str],
 ) -> None:
+    """Every row read carries its label: once every build restores labels, a labelled row
+    refuses nothing, and before, it refuses the snapshot as an older build's does."""
     from server.core import label_scope, pg
+    from server.core.errors import PreconditionFailedError
     from server.core.label_scope import LabelScope
+    from server.memory.app import labels
     from server.memory.store import pg_memory
 
     def head(namespace: str, key: str) -> dict[str, Any]:
@@ -148,21 +192,26 @@ async def test_a_postgres_snapshot_reads_the_namespace_and_its_shadow(
             "memory_key": key,
             "created_at": key,
             "label_set_id": 0,
-            "reach_removed": [],
+            "input_namespaces": [],
+            "reach_removed": [REMOVAL],
         }
 
     heads = {"team": [head("team", "1")], naming.shadow_of("team"): [head("team~derived", "2")]}
     read: list[str] = []
+    gate = {"at": True}
 
     async def live_heads_in(org: str, namespace: str, *, after: Any = None) -> list[Any]:
         read.append(namespace)
-        return [] if after is not None else heads[namespace]
+        return [] if after is not None else [dict(h) for h in heads[namespace]]
 
     ceilings: list[bool] = []
 
     async def scope(org: str, targets: Any) -> LabelScope:
         ceilings.append(label_scope.lets_in_per_item())
-        return LabelScope(targets=("team",))
+        return LabelScope(targets=("team",), shadows={"team~derived": shadow_sets})
+
+    async def derivation_gated() -> bool:
+        return gate["at"]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "live_heads_in", live_heads_in)
@@ -173,10 +222,134 @@ async def test_a_postgres_snapshot_reads_the_namespace_and_its_shadow(
         return True
 
     monkeypatch.setattr(label_scope, "admits", admits)
+    monkeypatch.setattr(labels, "derivation_gated", derivation_gated)
     rows = await snapshot_rows.read_namespace(None, org="o", namespace="team")
-    assert [r["memory_key"] for r in rows] == ["1", "2"]
-    assert sorted(set(read)) == ["team", "team~derived"]
+    assert [r["memory_key"] for r in rows] == keys
+    assert sorted(set(read)) == read_names
+    assert all(r["reach_removed"] == [REMOVAL] for r in rows)
     # A row whose label carries items is not exported, and no item is checked for one: the
     # scope and every row are read under the `none` ceiling, as the payload carries no items.
     assert ceilings and not any(ceilings)
     assert label_scope.lets_in_per_item()
+    gate["at"] = False
+    with pytest.raises(PreconditionFailedError) as refused:
+        await snapshot_rows.read_namespace(None, org="o", namespace="team")
+    assert refused.value.extra["reason"] == "labels_not_in_release"
+
+
+@pytest.mark.parametrize("gated", [True, False])
+async def test_a_clickhouse_snapshot_carries_a_labelled_row_once_labels_restore(
+    monkeypatch: pytest.MonkeyPatch, gated: bool
+) -> None:
+    """The statement reads the shadow the caller may read; a labelled row it finds is
+    carried with its entries once every build restores labels, and refuses the snapshot
+    before. A namespace of plain rows snapshots either way."""
+    from server.core import label_scope, pg
+    from server.core.errors import PreconditionFailedError
+    from server.core.label_scope import LabelScope
+    from server.memory.app import labels
+
+    seen: list[dict[str, Any]] = []
+    found = [{"memory_key": "1", "input_namespaces": [ENTRY], "reach_removed": []}]
+
+    class CH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            seen.append(params)
+            return [dict(r) for r in found]
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=("team",), shadows={"team~derived": (1,)})
+
+    async def derivation_gated() -> bool:
+        return gated
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(labels, "derivation_gated", derivation_gated)
+    if gated:
+        (row,) = await snapshot_rows.read_namespace(CH(), org="o", namespace="team")
+        assert row["input_namespaces"] == [ENTRY]
+    else:
+        with pytest.raises(PreconditionFailedError) as refused:
+            await snapshot_rows.read_namespace(CH(), org="o", namespace="team")
+        assert refused.value.extra["reason"] == "labels_not_in_release"
+    assert any("team~derived" in str(v) for p in seen for v in p.values())
+    found[0] = {"memory_key": "2", "input_namespaces": [], "reach_removed": []}
+    (row,) = await snapshot_rows.read_namespace(CH(), org="o", namespace="team")
+    assert row["memory_key"] == "2"
+
+
+def _head(namespace: str, **extra: Any) -> dict[str, Any]:
+    return {"namespace": namespace, "content_sha256": "c" * 64, "value": '"v"', **extra}
+
+
+@pytest.mark.parametrize(
+    ("restored", "held"),
+    [
+        # The target holds the plain key, and the payload brings it labelled.
+        ({"input_namespaces": [ENTRY]}, "dest"),
+        # The shadow holds the labelled key, and the payload brings it plain.
+        ({}, naming.shadow_of("dest")),
+    ],
+)
+async def test_a_restored_key_retires_its_version_under_the_other_name(
+    monkeypatch: pytest.MonkeyPatch, restored: dict[str, Any], held: str
+) -> None:
+    """One current version per key across the target and its shadow: the restored row's
+    key under the other name is tombstoned as superseded, whichever name the payload
+    brings it under. A head a person pinned there stays, as the restore keeps it under its
+    own name."""
+    import server.memory.store as memory_repo
+    from server.memory.app import handlers
+
+    asked: list[Any] = []
+    retired: list[Any] = []
+    pinned = {"value": False}
+
+    async def heads(keys: Any, **_: Any) -> dict[Any, Any]:
+        asked.extend(keys)
+        return {
+            k: _head(k[1], pinned=pinned["value"], pinned_by="human:ana")
+            for k in keys
+            if k[1] == held
+        }
+
+    async def tombstone(rows: Any, *, trace: str, op: str, superseded: bool) -> list[Any]:
+        assert (trace, op, superseded) == ("superseded:label", "namespace.restore", True)
+        retired.extend(rows)
+        return list(rows)
+
+    monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
+    monkeypatch.setattr(handlers, "tombstone_unannounced", tombstone)
+    rows = _rows(_payload_row("k", **restored))
+    assert await snapshot_rows.supersede_other_names(rows) == 1
+    assert asked == [("o", held, "a", "-", "-", "k")]
+    assert [r["namespace"] for r in retired] == [held]
+    pinned["value"] = True
+    assert await snapshot_rows.supersede_other_names(rows) == 0
+    assert len(retired) == 1
+
+
+async def test_a_payload_with_a_key_under_both_names_keeps_its_newest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A snapshot taken between a keyed write and its supersede holds the key under both
+    names: the newer restored row stands, and the other is retired."""
+    import server.memory.store as memory_repo
+    from server.memory.app import handlers
+
+    asked: list[Any] = []
+
+    async def heads(keys: Any, **_: Any) -> dict[Any, Any]:
+        asked.extend(keys)
+        return {}
+
+    async def tombstone(rows: Any, **_: Any) -> list[Any]:
+        raise AssertionError("nothing to retire")
+
+    monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
+    monkeypatch.setattr(handlers, "tombstone_unannounced", tombstone)
+    rows = _rows(_payload_row("k"), _payload_row("k", input_namespaces=[ENTRY]))
+    assert await snapshot_rows.supersede_other_names(rows) == 0
+    # The labelled row is the newer (`restore_rows` versions in payload order).
+    assert asked == [("o", "dest", "a", "-", "-", "k")]

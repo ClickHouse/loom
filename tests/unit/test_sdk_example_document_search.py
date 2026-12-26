@@ -1,6 +1,7 @@
 """sdk/python/examples/document_search.py runs end to end against a scripted server,
 deletes both documents even when a step in the middle fails, and exits non-zero
-when a check fails."""
+when a check fails. Without LOOM_NAMESPACE it registers a new namespace with no owner,
+and a refused registration ends the run."""
 
 from __future__ import annotations
 
@@ -43,14 +44,20 @@ def _install(
     *,
     search_fails: bool = False,
     off_topic_hit: bool = False,
-) -> tuple[list[str], list[dict[str, Any]]]:
+    refuse_register: bool = False,
+) -> tuple[list[str], list[dict[str, Any]], list[tuple[str, dict[str, Any]]]]:
     deleted: list[str] = []
     searches: list[dict[str, Any]] = []
+    calls: list[tuple[str, dict[str, Any]]] = []
     stored: dict[str, str] = {}
 
     def server(req: httpx.Request) -> httpx.Response:
         op = req.url.path.removeprefix("/v1/")
         body = json.loads(req.content or b"{}")
+        calls.append((op, body))
+        if op == "namespace.register" and refuse_register:
+            detail = {"code": "VALIDATION_FAILED", "reason": "owner_unknown"}
+            return httpx.Response(422, json={"detail": detail})
         if op == "knowledge.add":
             stored[body["source_uri"]] = body["content"]
             return httpx.Response(200, json={"source_uri": body["source_uri"], "chunks": 2})
@@ -74,22 +81,26 @@ def _install(
             return httpx.Response(200, json={"deleted": True, "chunks_tombstoned": 2})
         return httpx.Response(200, json={})
 
+    monkeypatch.delenv("LOOM_NAMESPACE", raising=False)
     monkeypatch.setenv("LOOM_API_KEY", "k")
     monkeypatch.setattr(
         httpx,
         "AsyncClient",
         functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(server)),
     )
-    return deleted, searches
+    return deleted, searches, calls
 
 
 async def test_every_check_passes_and_both_documents_are_deleted(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    deleted, searches = _install(monkeypatch)
+    deleted, searches, calls = _install(monkeypatch)
     example = load_example()
     assert await example.main() == 0
     assert deleted == list(example.DOCS)
+    (register,) = [body for op, body in calls if op == "namespace.register"]
+    assert register["namespace"].startswith("py-example-")
+    assert register["owner_email"] == "" and register["kind"] == "bench"
     # every search reads only the example's own namespace
     assert len(searches) == 3 and all(s["namespace_scope"] == "this" for s in searches)
     out = capsys.readouterr().out
@@ -100,7 +111,7 @@ async def test_every_check_passes_and_both_documents_are_deleted(
 async def test_a_failed_step_still_deletes_both_documents(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    deleted, _ = _install(monkeypatch, search_fails=True)
+    deleted, _, _ = _install(monkeypatch, search_fails=True)
     example = load_example()
     with pytest.raises(ValidationError):
         await example.main()
@@ -110,8 +121,27 @@ async def test_a_failed_step_still_deletes_both_documents(
 async def test_an_off_topic_passage_fails_the_run(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    deleted, _ = _install(monkeypatch, off_topic_hit=True)
+    deleted, _, _ = _install(monkeypatch, off_topic_hit=True)
     example = load_example()
     assert await example.main() == 1
     assert deleted == list(example.DOCS)
     assert "1 check(s) failed" in capsys.readouterr().out
+
+
+async def test_a_refused_registration_ends_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    deleted, searches, calls = _install(monkeypatch, refuse_register=True)
+    with pytest.raises(ValidationError):
+        await load_example().main()
+    assert [op for op, _ in calls] == ["namespace.register"]
+    assert not deleted and not searches
+
+
+async def test_a_namespace_loom_namespace_names_is_not_registered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deleted, _, calls = _install(monkeypatch)
+    monkeypatch.setenv("LOOM_NAMESPACE", "team")
+    example = load_example()
+    assert await example.main() == 0
+    assert "namespace.register" not in [op for op, _ in calls]
+    assert deleted == list(example.DOCS)

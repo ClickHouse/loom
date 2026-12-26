@@ -31,11 +31,13 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from server.knowledge.app.source_corpus import LostCorpus
 from server.memory.domain.excerpt import readable_excerpt
+from server.memory.domain.prompt_fence import FENCE_NOTE, fence, new_nonce
 from server.observability import degradations
 from server.settings.budgets import llm_max_tokens
 
@@ -69,7 +71,8 @@ _SYSTEM = (
     'Respond with ONE JSON object and nothing else: {"label": "entailed" | '
     '"neutral" | "contradicted", "p_entail": 0.0-1.0, "p_contradict": '
     '0.0-1.0, "contradicted_key": "<memory_key or empty>", "span": "<the '
-    'offending phrase from the answer, or empty>"}.'
+    'offending phrase from the answer, or empty>"}. '
+    f"{FENCE_NOTE}"
 )
 
 
@@ -145,16 +148,36 @@ def parse_verdict(text: str) -> Verdict:
     )
 
 
+def _judged_excerpt(m: Any, key: str) -> str:
+    """A memory's excerpt as the judge reads it (`readable_excerpt`), capped."""
+    excerpt = str(getattr(m, "content_excerpt", "") or "")
+    memory_type = str(getattr(m, "memory_type", "") or "")
+    return readable_excerpt(excerpt, memory_type=memory_type, memory_key=key)[:_JUDGE_EXCERPT_CHARS]
+
+
+def _fenced_memories(
+    question: str, memories: list[Any], label: Callable[[Any, str], str]
+) -> list[str]:
+    """Each memory as a judge reads it: `[key]`, what `label` says of it, then its excerpt
+    fenced, as `memory.ask` fences every memory, under one nonce drawn from the question
+    and the excerpts, so the same prompt renders the same bytes."""
+    keyed = [(str(getattr(m, "memory_key", "") or ""), m) for m in memories]
+    excerpts = [_judged_excerpt(m, key) for key, m in keyed]
+    nonce = new_nonce(question, *excerpts)
+    return [
+        f"[{key}]{label(m, key)}\n{fence(key, excerpt, nonce)}"
+        for (key, m), excerpt in zip(keyed, excerpts, strict=True)
+    ]
+
+
+def _dated(m: Any, _key: str) -> str:
+    date = str(getattr(m, "valid_at", "") or "")[:10]
+    return f" [{date}]" if date else ""
+
+
 def build_user_prompt(question: str, answer: str, cited: list[Any]) -> str:
     parts = [f"Question: {question}", f"Answer under audit:\n{answer}", "Cited memories:"]
-    for m in cited[:_JUDGE_MAX_MEMORIES]:
-        key = str(getattr(m, "memory_key", "") or "")
-        excerpt = readable_excerpt(str(getattr(m, "content_excerpt", "") or ""), memory_key=key)[
-            :_JUDGE_EXCERPT_CHARS
-        ]
-        date = str(getattr(m, "valid_at", "") or "")[:10]
-        stamp = f" [{date}]" if date else ""
-        parts.append(f"[{key}]{stamp} {excerpt}")
+    parts += _fenced_memories(question, cited[:_JUDGE_MAX_MEMORIES], _dated)
     return "\n\n".join(parts)
 
 
@@ -227,7 +250,8 @@ _PREMISE_SYSTEM = (
     'Respond with ONE JSON object and nothing else: {"conflict": true | false, '
     '"memory_key": "<key of the trusted memory contradicted, or empty>", '
     '"premise": "<the assumption in the question, or empty>", "correction": '
-    '"<what the trusted memory says instead, one clause, or empty>"}.'
+    '"<what the trusted memory says instead, one clause, or empty>"}. '
+    f"{FENCE_NOTE}"
 )
 
 
@@ -275,12 +299,9 @@ def trusted_rows(rows: list[dict[str, Any]], pool_keys: list[str]) -> list[Trust
 def build_premise_prompt(question: str, trusted: list[Any], rows: list[TrustedRow]) -> str:
     label = {t.memory_key: t.label for t in rows}
     parts = [f"Question: {question}", "Trusted memories:"]
-    for m in trusted[:_JUDGE_MAX_MEMORIES]:
-        key = str(getattr(m, "memory_key", "") or "")
-        excerpt = readable_excerpt(str(getattr(m, "content_excerpt", "") or ""), memory_key=key)[
-            :_JUDGE_EXCERPT_CHARS
-        ]
-        parts.append(f"[{key}] ({label.get(key, 'trusted')}) {excerpt}")
+    parts += _fenced_memories(
+        question, trusted[:_JUDGE_MAX_MEMORIES], lambda _m, key: f" ({label.get(key, 'trusted')})"
+    )
     return "\n\n".join(parts)
 
 

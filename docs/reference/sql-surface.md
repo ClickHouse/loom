@@ -164,8 +164,10 @@ turn as `conversation.get` does, above. None of them shows:
 - any row of a mirror (a namespace named `acl-` and 24 hex digits), whatever the grant:
   each of its documents is shown only to a reader its store's permission list admits
   ([document sources](../architecture/document-sources.md#the-mirror)), which a view
-  cannot check; and any row of a namespace named `crs-` and 24 hex digits, which is
-  reserved for code stores;
+  cannot check; any row of a namespace named `crs-` and 24 hex digits, which is
+  reserved for code stores; and any row of a namespace whose name ends in `~derived`
+  after at least one character, a derived shadow whose
+  [labels](../architecture/labels.md#derived-namespaces) a view cannot check;
 - tables outside the six views: tokens, grants, secrets, the audit log, documents,
   embeddings and request arguments; and a view the user's grant does not name;
 - the `system` tables that show other users' statements, such as `system.query_log`,
@@ -186,6 +188,8 @@ experimental, and its rows
 are ClickHouse's copy, as the views' are: under the Postgres memory authority a
 document's commit is in Postgres first, and a count can miss a commit ClickHouse does
 not hold yet ([knowledge documents](../architecture/storage-authority.md#knowledge-documents)).
+To count the documents a search would find, mirrored ones included, the statement reads
+a [document set](#document-sets).
 
 The memory and conversation views read the tables the
 [erasure saga](../features/memory/retention-and-erasure.md) deletes from and its residue
@@ -193,6 +197,95 @@ census counts, so an erased user's or namespace's rows leave them with the table
 the runs view: a deleted run row stops showing, and an erased user's runs leave it with
 their rows. The ledger views keep their rows, which hold no content: a user erasure rewrites
 the user's `user_id` to `<erased>`, as it does in `loom.agent_events`.
+
+## Document sets
+
+An `insights.query` statement can read named document sets. `doc_sets` names each set
+with the filters of a `knowledge.search` ordered by date (`query`, `match`, `contains`,
+`contains_whole`, `tags`, `tags_every`, `uri_prefix`, `sources`, `kinds`, `since`,
+`until`, `date` and [`facets`](../features/knowledge.md#facets)), and the statement reads
+the set as the table `docs_<name>`:
+
+```json
+{
+  "sql": "SELECT count() FROM docs_oom",
+  "doc_sets": { "oom": { "contains": "out of memory", "tags": ["incident"] } }
+}
+```
+
+Loom resolves each set as the caller before the statement runs. A set holds the
+documents of the namespace, and the mirrored copies the caller may read, that a
+`knowledge.search` with the same filters and `order: "recent"` would list, newest first,
+each document once; a call that sends `include_per_item` `false` or `"own"` holds no
+mirrored copy in any set. It holds no text, only what names each document:
+
+| Column        | Type                 | Holds                                                      |
+| ------------- | -------------------- | ---------------------------------------------------------- |
+| `source_uri`  | `String`             | the document's address                                     |
+| `title`       | `String`             | its title, up to 512 characters                            |
+| `tags`        | `Array(String)`      | its tags                                                   |
+| `source_link` | `String`             | its link at the source, empty when it has none             |
+| `dated_at`    | `Nullable(DateTime)` | when its source last changed it, else when Loom wrote it   |
+| `created_at`  | `Nullable(DateTime)` | when its source says it was created; null when it does not |
+
+A set has six columns, so `source_uri IN docs_oom` fails: join on
+`source_uri IN (SELECT source_uri FROM docs_oom)`. The `loom.documents` table holds only
+the namespace's own documents, so count a set's mirrored members from the set's own
+columns.
+
+A set's titles and tags, and those of `loom.documents`, are served as stored. So where
+the namespace has a facet field of a [field class](../architecture/sharing.md#field-classes)
+that the caller's grant does not list, and the caller is no admin of the namespace, a call
+with `doc_sets`, or whose statement holds `documents` anywhere in its text (literals and
+comments included, in any case) or a backslash, answers `AUTH_INSUFFICIENT` with `reason`
+`field_class_not_granted` before anything is read. A statement over the other tables that
+spells neither runs.
+
+A name is a lower-case letter followed by up to 30 lower-case letters, digits or
+underscores. The statement must read every set it names after `FROM` or `JOIN`, and name
+every `docs_<name>` it reads that way; otherwise the call answers `VALIDATION_FAILED` with
+`reason` `doc_set_unreferenced` or `doc_set_unsupplied` and the set's `name`. A call names
+at most `insights_doc_sets_max` sets (8 by default, up to 32), and past it answers
+`limit_exceeded` naming the setting. A set's filters are refused as the search refuses
+them, with the set's `name`, and a `query` with no letter or digit answers `reason`
+`doc_set_no_word`: a search ordered by date reads it as no query and would list every
+document. A [key kind](../features/knowledge.md#searching-by-key-kind) in a set's
+`kinds` keeps the documents with a chunk that holds a term of its `query` as that kind's
+key, so a set that sends one needs a `query` (`key_kind_needs_query`). A set's `facets`
+are checked against the fields the namespace's sources declare, those its `sources` and
+`kinds` select when it sends them, and refused as the search refuses them
+(`unknown_facet` and the other facet reasons), before any document is read. A set matches a query's words as that search does, so `query: "UI"` matches
+the word `ui`.
+
+The answer's `doc_sets` reports each set: `documents`, its rows; `from_mirrors`, the
+members only a mirror holds; `form` (below); and `resolve_ms`. A set holds at most
+`insights_doc_set_max_documents` documents (10,000 by default) and an equal share of
+64 MiB across the call's sets; a set cut there answers `truncated: true` and
+`cut.reason: "cap"`. The sets resolve within `insights_doc_set_resolve_timeout_s`
+(5 seconds by default), and a set still resolving then is read with what it holds, with
+`cut.reason: "deadline"`. The statement runs in both cases, and `coverage` says what the
+reads left out. The answer's `statement` is the SQL headed by one comment line per set,
+`-- doc_set <name>: <filters as JSON>`, and `sql_digest` is that statement's digest, so a
+citation names the sets as well as the SQL. Without `doc_sets`, the answer has no
+`statement`, and `sql_digest` is the digest of the SQL alone. An assistant answer binds its
+citation of a statement to the call that returned it
+([citing a document-set statement](../architecture/assistant.md#citing-a-document-set-statement)),
+so `statement`, `sql_digest`, `columns`, `rows` and `truncated` keep their names and
+meaning.
+
+A set reaches the statement in one of two forms. Neither needs a grant:
+
+- `external`: a table sent with the statement, which needs the ClickHouse the analyst
+  user's statements run on (`LOOM_CH_ANALYST_HOST`, else the serving one) to accept
+  external data, as its HTTP interface does.
+- `parameter`: a query parameter the statement unrolls into the table, which needs that
+  ClickHouse to accept query parameters. A set in this form holds at most 1,500 documents
+  and 100,000 bytes.
+
+Each replica tries the external form first, then the parameter form, whenever its probe
+of the analyst user passes. Until the first try answers, a call with `doc_sets` answers
+`OVERLOADED`. Where neither form works, it answers `ANALYSIS_UNAVAILABLE`, statements
+without sets keep serving, and `/v1/health` reports `analysis_doc_sets_unavailable`.
 
 ## Freshness
 
@@ -336,6 +429,17 @@ loom sql-access revoke --user acme_bi
   refused, the views are already set and the command exits 2. It refuses a name already
   taken by a ClickHouse user that is on neither profile, and Loom's own users
   (`LOOM_CH_USER`, the reader user, `loom_analyst`, `default`).
+- A statement ClickHouse or Postgres fails, or a store that cannot answer, ends `grant`,
+  `revoke` or `list` with one line on stderr and exit status 1: ClickHouse's error code and
+  the first line of its message, Postgres's message, or Loom's words naming the store. A
+  refusal whose cause is such an error prints it the same way on the line after the
+  reason, and exits 2. A data error (SQLSTATE class 22) or a constraint error (class 23)
+  Postgres refuses is in Loom's words too: `Postgres refused the statement:`, the error
+  and its SQLSTATE, and for a constraint error the constraint, table or column Postgres
+  reports, never the row. If a syntax error quotes a `CREATE USER` or `ALTER USER`
+  statement, Loom replaces the password with `'…'`, including any doubled or
+  backslash-escaped quotes. If shutdown fails after the command returns, Loom names
+  the retirement to run.
 - Drop a user with `revoke`, not with `DROP USER`: its scope rows stay granted until
   `revoke` writes them again, and a later user of the same name with `SELECT` on the views
   would read them.
@@ -526,12 +630,22 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
 A setup that fails leaves both source views reading no table and admitting no row, so every
 SQL user reads nothing and no query opens a Postgres session, until a later `loom migrate`
 succeeds; boots do not try again. The boot and `loom migrate` go on, `/v1/health` reports
-`sql_surface_unprovisioned` with the cause, and `loom doctor` checks each replica's read of
-both views (`sql_surface`) and the session it opens to Postgres (`sql_surface_link`: it
-fails unless the DSN asks `sslmode=verify-full`, the session is TLS and it carries the
-role's bounds, and warns for a client address that is globally routable). Each serving
-process reads the views' state again on every heartbeat (`LOOM_INSTANCE_HEARTBEAT_SECONDS`),
-so its `/v1/health` follows a `loom migrate` that opened or closed them.
+`sql_surface_unprovisioned`, and `loom doctor` checks each replica's read of both views
+(`sql_surface`) and the session it opens to Postgres
+(`sql_surface_link`: it fails unless the DSN asks `sslmode=verify-full`, the session is TLS
+and it carries the role's bounds, and warns for a client address that is globally
+routable). Each serving process reads the views' state again on every heartbeat
+(`LOOM_INSTANCE_HEARTBEAT_SECONDS`), so its `/v1/health` follows a `loom migrate` that
+opened or closed them.
+
+The cause of a failed setup is Loom's reason (the link and its CA, the compute
+`LOOM_CH_ANALYST_HOST` names, the replicas' collection storage, the split of the connection
+limit, the role or the probe) or the error line of the store that failed, ClickHouse's or
+Postgres's, with any password it quotes cut out. It can name the Postgres host, database
+and role, a ClickHouse replica's host and the host `LOOM_CH_ANALYST_HOST` names, so
+`/v1/health` carries it only in a platform admin's answer: anyone else reads that the views
+admit no row and that `loom migrate` opens them or names why it cannot.
+`loom migrate` prints the cause, and so does the log line `the SQL surface admits no row`.
 
 Under ClickHouse-only nothing here runs: the source views read `loom.sql_access`, the
 directory and the code repo registry in ClickHouse.

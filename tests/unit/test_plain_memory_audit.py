@@ -17,6 +17,7 @@ from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import set_commit
 from server.memory.app.high_fence import CommitAnswer
 from server.memory.store.pg_memory import AUDIT_ROW, MEMORY_ROW
+from server.memory.store.rows import MemoryRow
 from server.observability import audit
 
 _SECRET = "private value that must never enter the audit receipt"
@@ -106,10 +107,12 @@ async def test_plain_ch_write_emits_one_hash_only_receipt(
             "subject": {
                 "memory_key": w.input.memory_key,
                 "memory_id": w.memory_id,
-                "content_sha256": sha256_value(_SECRET),
+                # A `high` row's receipt keeps no hash: any viewer reads the audit log.
+                **({} if high else {"content_sha256": sha256_value(_SECRET)}),
                 "source_class": "external",
                 "verdict": "",
                 "pinned": True,
+                "row_labels": [],  # the stored row is not labelled
             },
         }
     ]
@@ -120,12 +123,18 @@ async def test_plain_ch_write_emits_one_hash_only_receipt(
 async def test_plain_dry_run_has_no_receipt(plain: Any, monkeypatch: Any, postgres: bool) -> None:
     writes, receipts = plain
     commit = AsyncMock()
+    # The one read a dry run makes of the store: its row, asked of the commit's check of
+    # deleted values.
+    refused = AsyncMock()
     monkeypatch.setattr(set_commit.pg, "enabled", lambda: postgres)
     monkeypatch.setattr(set_commit, "commit_set_rows", commit)
-    out = await set_commit._set_plain_insert(_write(dry_run=True), object())
+    monkeypatch.setattr(set_commit.refusals, "check_rows", refused)
+    w, ch = _write(dry_run=True), object()
+    out = await set_commit._set_plain_insert(w, ch)
     assert out.dry_run and out.noop and out.version == 0
     assert writes == receipts == []
     commit.assert_not_awaited()
+    refused.assert_awaited_once_with(ch, [w.memory_row])
 
 
 async def test_refused_plain_insert_has_no_receipt(plain: Any, monkeypatch: Any) -> None:
@@ -324,7 +333,9 @@ async def test_failed_receipt_still_retires_a_high_revisions_graph(plain, monkey
     monkeypatch.setattr(set_commit, "project_stated_relations", reconcile)
     w = _write(kind="semantic", high=True)
     w.had_existing_row = True
-    w.existing = SimpleNamespace(sensitivity="low", entities=[])
+    w.existing = MemoryRow.from_snapshot(
+        {**w.memory_row, "memory_type": "semantic", "sensitivity": "low", "value": "public"}
+    )
     task = asyncio.create_task(set_commit.finished(w, set_commit._set_plain_insert(w, object())))
     await entered.wait()
     if cancel:

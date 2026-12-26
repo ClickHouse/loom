@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.code.api.models_search import CodeAskInput, CodeAskOutput
 from server.code.app.common import (
+    AsOfAcross,
+    as_of_watch,
     cache_outcome_label,
-    index_as_of,
     new_trace_run_id,
     record_code_ask_cache,
     require_code_intel,
@@ -25,6 +26,9 @@ from server.embedding.embedder import served_model_label
 from server.llm import customer
 from server.observability import degradations
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.llm.client import LLMClient
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +53,35 @@ def _ask_search_kwargs(
     }
 
 
+async def head_before(repo: CodeRepo, org: str, ns: str) -> tuple[AsOfAcross, dict[str, Any], str]:
+    """(the answer's block across its reads, the block when it is read here, the index
+    head that keys the negative cache). For an entry this deployment indexes itself the
+    block is the 30 s per-namespace one the output carries, read here, and the head is
+    its commit. For an entry another Loom instance indexes, the head is the one named by
+    the state read here before the answer, and the block is made after the answer, across
+    it; while that read names an unfinished shipment no head keys the cache."""
+    across = await as_of_watch(repo, org, ns)
+    if across.watch is None:
+        as_of = await across.after()
+        return across, as_of, str(as_of.get("commit") or "")
+    return across, {}, "" if across.watch.unfinished else across.watch.head
+
+
+async def _ask_llm(input: CodeAskInput, org: str, ns: str) -> LLMClient | None:
+    """The client a `code.ask` call synthesizes with: LOOM_CODE_ASK_LLM_MODEL's where set,
+    else the default one; None without synthesis or with the namespace over its cost cap.
+    The caller asks only while server-side LLM jobs are on."""
+    if not input.synthesize:
+        return None
+    from server.llm.client import get_llm_client, get_llm_client_for_model
+    from server.observability.budget import namespace_over_cap
+
+    if await namespace_over_cap(org, ns, user_id=input.user_id or ""):
+        return None
+    override = settings.code_ask_llm_model
+    return get_llm_client_for_model(override) if override else get_llm_client()
+
+
 async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
     require_code_intel()
     if input.synthesize:
@@ -68,21 +101,14 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
         logger.warning("code.ask embedding provider unavailable: %s", error_kind(exc))
         embedder = None
 
-    llm = None
-    if input.synthesize:
-        from server.llm.client import get_llm_client, get_llm_client_for_model
-        from server.observability.budget import namespace_over_cap
-
-        if not await namespace_over_cap(org, ns, user_id=input.user_id or ""):
-            override = settings.code_ask_llm_model
-            llm = get_llm_client_for_model(override) if override else get_llm_client()
+    llm_off = input.synthesize and settings.llm_disabled()
+    llm = None if llm_off else await _ask_llm(input, org, ns)
 
     abstain_threshold, noise_floor, confident_similarity = await resolve_code_thresholds(org, ns)
     from server.code.app.answers import ask
+    from server.code.app.answers_cache import cited_namespace
 
-    # The index head keys the negative cache; the block is the 30 s per-namespace one the
-    # output carries anyway.
-    as_of = await index_as_of(repo, org, ns)
+    across, as_of, head = await head_before(repo, org, ns)
     res = await ask(
         repo,
         org,
@@ -95,8 +121,15 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
         ),
         allow_synthesis=input.synthesize,
         no_cache=input.no_cache,
-        index_head=str(as_of.get("commit") or ""),
+        index_head=head,
+        across=across if across.watch is not None else None,
     )
+    if across.watch is not None:
+        as_of = await across.after()
+    if llm_off and res.source == "synthesized" and not res.answer:
+        # A cache hit still serves the answer an earlier model wrote, since a cache read
+        # calls none; on a miss the units come back as citations, and the note says why.
+        degradations.partial("llm", "answer_not_synthesized", "LOOM_LLM_PROVIDER=none")
     record_code_ask_cache(
         cache=res.cache,
         saved_ms=res.cache_saved_ms,
@@ -166,7 +199,7 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
         retrieval_risk=ask_risk,
         consumer=input.consumer,
     )
-    return CodeAskOutput(
+    out = CodeAskOutput(
         answer=res.answer,
         partial=res.partial,
         partial_reason=res.partial_reason,
@@ -188,3 +221,6 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
         ),
         trace_run_id=trace_run_id,
     )
+    # The namespace the citations' read receipts are filed in.
+    out._cited_namespace = await cited_namespace(org, ns, res.reused_from)
+    return out

@@ -199,10 +199,10 @@ class _World:
         return str(auth.subject)
 
     async def _own_subject(self, auth: Any) -> tuple[str, str]:
-        from server.core.errors import AuthInsufficientError
+        from server.knowledge.app.connected_accounts import no_own_session
 
         if auth is None or auth.is_service_account:
-            raise AuthInsufficientError("a personal signed-in identity is required")
+            raise no_own_session()
         return auth.org, auth.subject
 
     def provision(self, *, person_authorization: bool, copies: bool = False) -> None:

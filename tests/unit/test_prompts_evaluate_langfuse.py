@@ -56,8 +56,11 @@ def _health(version: str) -> _Resp:
     return _Resp(200, {"status": "OK", "version": version})
 
 
+_NO_VALUE = object()  # a score row sent without `value`
+
+
 def _scores(*values: Any) -> _Resp:
-    return _Resp(200, {"data": [{"value": v} for v in values]})
+    return _Resp(200, {"data": [{} if v is _NO_VALUE else {"value": v} for v in values]})
 
 
 @pytest.fixture
@@ -133,8 +136,13 @@ async def test_langfuse_3_lists_traces_by_tag_and_reads_the_v1_scores(langfuse: 
             "/api/public/v3/scores": _Resp(401, {}),
         },
         {"/api/public/health": _Resp(200, {"status": "OK"})},
+        {
+            "/api/public/health": _health("4.76.0"),
+            "/api/public/v2/observations": _Resp(200, {"data": [{"traceId": "t1"}]}),
+            "/api/public/v3/scores": _Resp(200, ["no", "page"]),  # type: ignore[arg-type]
+        },
     ],
-    ids=["trace lookup fails", "score read fails", "no server version"],
+    ids=["trace lookup fails", "score read fails", "no server version", "scores no page"],
 )
 async def test_a_failed_langfuse_read_answers_502_not_a_verdict(
     langfuse: Any, routes: dict[str, _Resp]
@@ -146,6 +154,23 @@ async def test_a_failed_langfuse_read_answers_502_not_a_verdict(
     assert ei.value.detail["code"] == "BACKEND_UNAVAILABLE"
     cause = ei.value.detail["message"].removeprefix("Langfuse read failed: ").split(":")[0]
     assert cause in {"HTTPStatusError", "ErasureBackendError"}
+
+
+@pytest.mark.asyncio
+async def test_a_score_that_is_no_finite_number_is_not_counted(langfuse: Any) -> None:
+    """Fails when a score sent as an integer past a float, as null, or with no value
+    raises out of the route, or an infinite one enters the mean."""
+    langfuse(
+        {
+            "/api/public/health": _health("3.227.0"),
+            "/api/public/traces": _Resp(200, {"data": [{"id": "t1"}], "meta": {"totalPages": 1}}),
+            "/api/public/scores": _scores(
+                0.9, float("inf"), 10**400, float("nan"), None, _NO_VALUE
+            ),
+        }
+    )
+    out = await admin_routes.admin_prompts_evaluate(_input())
+    assert (out.eval_count, out.mean_score) == (1, 0.9)
 
 
 @pytest.mark.asyncio

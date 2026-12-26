@@ -11,8 +11,8 @@ Under the
 [Postgres memory authority](../architecture/storage-authority.md#why-two-stores),
 Postgres holds live memory and knowledge state. The code index keeps bare git mirrors on
 disk, a cache of the remotes ClickHouse records. A deployment moves with ClickHouse (and
-Postgres, under that authority), its env config, `LOOM_JWT_SECRET` and, while rows name
-objects in it, the document bucket
+Postgres, under that authority), its env config, `LOOM_JWT_SECRET`, the sealing root and,
+while rows name objects in it, the document bucket
 ([moving a deployment](./backup-and-recovery.md#moving-a-deployment)). The compose files
 under `dev/` are the supported production files. Every setting named here is in the
 generated [configuration reference](../reference/configuration.md).
@@ -131,8 +131,9 @@ version against Loom's floor as `clickhouse_version`.
 ### Local stack from a clone
 
 `loom up` (or `make dev`) creates `.env` from `.env.example` (or gives an existing one
-without an extractor token one) and `deploy/clickhouse-config/named_collections.xml` from
-its template, then runs:
+without an extractor token one and, with auth off, an existing one without a sealing root
+its `LOOM_JWT_SECRET` as one, which keeps what the stack stored opening) and
+`deploy/clickhouse-config/named_collections.xml` from its template, then runs:
 
 ```bash
 docker compose --env-file .env -f compose.yaml -f dev/docker-compose.dev.yml --profile bundled up -d --build
@@ -270,8 +271,9 @@ LOOM_CH_PASSWORD=...
 LOOM_AUTH_REQUIRED=true
 LOOM_IDENTITY_PROVIDER=trust-network        # or gateway
 LOOM_JWT_SECRET=<32+ random bytes>          # python -c 'import secrets; print(secrets.token_urlsafe(32))'
+LOOM_SEALING_SECRET=<32+ random bytes>      # another draw: never the LOOM_JWT_SECRET value
 LOOM_PLATFORM_ADMINS=alice                  # SSO emails, or login handles once their account exists
-LOOM_REQUIRE_REAL_PROVIDERS=true            # a fake or keyless provider makes /v1/health degraded
+LOOM_REQUIRE_REAL_PROVIDERS=true            # a fake provider or a keyless LLM makes /v1/health degraded
 # providers: see below
 ```
 
@@ -315,46 +317,71 @@ back.
 | `LOOM_SELF_SIGNUP_ORG`   | `dev`                                  | You want signed-up accounts in your own org.                                                                            |
 | `LOOM_DEFAULT_NAMESPACE` | `local`                                | Choosing where a `single-user` call naming no namespace lands and the dashboard opens. Ignored when auth is required.   |
 | `LOOM_JWT_SECRET`        | the checked-in development secret      | Always, when auth is on.                                                                                                |
+| `LOOM_SEALING_SECRET`    | empty                                  | Always, when auth is on: at least 32 bytes, different from `LOOM_JWT_SECRET`.                                           |
 | `LOOM_PLATFORM_ADMINS`   | empty                                  | Naming the operators. With SSO, `LOOM_OIDC_PLATFORM_ADMIN_GROUP` also confers `platform_admin`.                         |
 | `LOOM_TRUSTED_CALLERS`   | empty                                  | In `gateway` mode, a subject may send `X-Loom-On-Behalf-Of` to act for an end user.                                     |
 
-- **`LOOM_JWT_SECRET`** is the root secret: it signs tokens as kid `default` (HS256)
-  and seals every stored credential and every signing key in `loom.signing_keys`. It is
-  the one secret to carry when the deployment moves. A deployment
-  (`LOOM_DEPLOYMENT=1`, set by the compose files) with auth on refuses to start with the
-  checked-in value. Only the local stack (`LOOM_INSTANCE_LABEL=deploy:dev`) may use it;
-  other processes are flagged by `/v1/health` (`dev_jwt_secret`) and `loom doctor`.
+- **`LOOM_JWT_SECRET`** is the signing root: it signs tokens as kid `default` (HS256)
+  and seals the cookies and cursors a caller hands back; it opens no stored value. A
+  deployment (`LOOM_DEPLOYMENT=1`, set by the compose files) with auth on refuses to
+  start with the checked-in value. Only the local stack (`LOOM_INSTANCE_LABEL=deploy:dev`)
+  may use it; other processes are flagged by `/v1/health` (`dev_jwt_secret`) and
+  `loom doctor`.
+- **`LOOM_SEALING_SECRET`** is the sealing root: stored credentials, signing keys and the
+  audit key are sealed under it and open under it alone, so a leaked signing root opens
+  none of them, and replacing `LOOM_JWT_SECRET` leaves every stored value opening
+  ([the sealing root](../architecture/security.md#the-sealing-root)). At least 32 bytes,
+  different from `LOOM_JWT_SECRET`; a server with auth on does not start without one. With
+  auth off and none set, nothing sealed can be stored, and each write that would store it
+  answers 422 `NO_ROOT_SECRET`: a credential, the model settings, a document whose
+  screening holds a span. The insights analyst's secrets cannot be drawn either, so
+  insights queries are unavailable. The installer draws one into a new `.env`. A root
+  held by an external key manager is `LOOM_SEALING_KMS_KEY`, unwrapped by
+  `LOOM_SEALING_KMS_COMMAND`, in its place. Carry both roots when the deployment moves.
 - **Rotating the signing key.** `loom signing-key rotate [--algorithm HS256|RS256]`
   writes a new key to ClickHouse; it starts signing `--activate-in` seconds (300) later,
   once every process has loaded it. Old tokens verify by
   the `kid` in their header until `loom signing-key retire <kid>`. No env change or
   restart is needed ([tokens and grants](../guides/tokens-and-grants.md#revoke-and-rotate)).
-  Replacing `LOOM_JWT_SECRET` itself re-keys everything. Tokens it signed (kid
-  `default`) stop verifying: mint new ones. The keyring keys and stored credentials
-  (repository tokens, tracker-source and query-history passwords, document-source
-  credentials, provider keys) sealed under it keep opening only while the old value is
-  set as `LOOM_JWT_SECRET_PREVIOUS`, which never verifies a token. The order: put the new root
-  in `LOOM_JWT_SECRET` and the old one in `LOOM_JWT_SECRET_PREVIOUS` in `.env`; in a
-  container with that env run
-  `loom secrets reseal --dry-run && loom signing-key record-root && loom deployment publish --yes`
-  (the dry run checks the previous root while the old one is still recorded); recreate
-  the containers; run `loom secrets reseal`; and remove `LOOM_JWT_SECRET_PREVIOUS` once
-  `loom secrets reseal --check` exits 0, since a value still sealed under the old root
-  stops opening without it (under the Postgres authority up to 30 days later: the SSO
-  sessions signed in before the rotation are not resealed, and lapse). The reseal and its
-  check do not reach a tracker feed's token or API key, which is kept in the team's own
-  record database: a successful `loom tracker-feed sync` turn seals it again, so let one
-  finish for every feed repository with a sealed credential before removing the previous
-  root ([GitHub feed](../features/tracker/github-feed.md#with-a-sealed-token)). Each
-  `loom secrets reseal` refuses while a model change is pending: let a rebuild finish, and
-  retry or discard a failed one in Admin › Models first. Under the Postgres authority it
-  also refuses, `--dry-run` and `--check` included, until the upgrade's first boot or
-  `loom migrate` has copied the signing keys, the sessions' refresh grants and the model
-  provider configurations into Postgres, so the upgrade that copies them publishes no root
-  change ([the full stop from 1.4](./upgrades.md#the-full-stop-from-14)). The keyring
+  Replacing `LOOM_JWT_SECRET` itself re-keys the tokens it signed (kid `default`), which
+  stop verifying: mint new ones. No stored value is under it, so nothing else changes.
+  The order: put the new root in `LOOM_JWT_SECRET` in `.env`; in a container with that env
+  run `loom signing-key record-root && loom deployment publish --yes`; and recreate the
+  containers.
+- **Replacing the sealing root.** Put the new root in `LOOM_SEALING_SECRET_PREVIOUS` beside
+  the current `LOOM_SEALING_SECRET` and recreate the containers; swap the two and recreate
+  them again; run `loom secrets reseal`; and remove `LOOM_SEALING_SECRET_PREVIOUS` once
+  `loom secrets reseal --check` exits 0. Each replica then holds the new root before any
+  replica seals under it. The check also fails while a value opens under neither root,
+  naming it: a previous root that is not the one replaced opens none of the values under
+  that one. Keep the previous root until each named value is entered again, or until the
+  reseal moves it with the replaced root as `LOOM_SEALING_SECRET_PREVIOUS`.
+- **Before removing a previous root,** the operator who runs the tracker feed syncs it:
+  the reseal and its check do not reach a feed's token, which is kept in the team's own
+  record database, and `--check`, `--dry-run`, `--check-open` and `loom doctor` each say
+  so in one line. For each tracker source a feed writes, run
+  `loom tracker-feed sync --repo <repo>` once for every repository
+  `loom tracker-feed documents --source <source>` lists (a record written before issue
+  documents is brought up first with `loom tracker-feed init`, as that command's refusal
+  says). A run reseals only the token of the repository it writes, so each repository's own successful run is the evidence; the tracker
+  source's row on Users › Credentials shows only the last run of any of its
+  repositories. A repository on an application key reseals nothing, and its run does no
+  harm; an allowlisted repository the feed does not configure, and a tracker source no
+  feed writes, need no run. This release opens no token sealed under `LOOM_JWT_SECRET`,
+  so run the same syncs on the previous release, once its sealing root is set, before
+  upgrading ([GitHub feed](../features/tracker/github-feed.md#with-a-sealed-token)).
+- **Refusals.** Each `loom secrets reseal` refuses with exit 3 while a model change is
+  pending, writing nothing: let a rebuild finish, and retry or discard a failed one in
+  Admin › Models first. It refuses with exit 2 while no sealing root is set or the key
+  manager has not unwrapped it. Under the Postgres authority it also refuses, `--dry-run`
+  and `--check` included, until the upgrade's first boot or
+  `loom migrate` has copied the signing keys, the sessions' refresh grants, the model
+  provider configurations, the repository fetch tokens and the audit keys into Postgres,
+  so the upgrade that copies them publishes no root change ([the full stop from 1.4](./upgrades.md#the-full-stop-from-14)). The keyring
   commands and `loom mint-token` refuse to run with any other root secret than the one
-  recorded; `/v1/health` (`keyring_root_mismatch`, `signing_keys_unsealable`) and
-  `loom doctor` (`signing_keyring`) flag a process that holds another.
+  recorded; `/v1/health` (`keyring_root_mismatch`, `signing_keys_unsealable`,
+  `sealing_root`) and `loom doctor` (`signing_keyring`, `sealing_root`) flag a process
+  that holds another.
 - **`LOOM_PLATFORM_ADMINS`.** Tokens and grants carry only `viewer`, `writer` or
   `admin` on namespaces. A login handle promotes that password account; an email
   promotes only an OIDC sign-in whose provider verified it (a self-signup email never
@@ -419,6 +446,18 @@ Loom sets the table settings it relies on in `032_table_settings.sql`. By defaul
   change through them, so below 4 GiB an erasure takes several times as long.
   [Loom Lite](../architecture/loom-lite.md#the-engine-directory) sets its engine's merge
   pool to a server's 16 and needs a machine with 4 GiB as well.
+  For a server, the 4 GiB is the memory it sees: its container's limit, or what its
+  machine's kernel reports, which is less than the size the machine is sold with.
+  `loom doctor` warns on its `clickhouse_memory` line while the memory limit of the
+  ClickHouse server that answers it is below 3686 MiB, the nine tenths of 4 GiB that a
+  server seeing 4 GiB sets itself. The limit is `max_server_memory_usage` as the server
+  applies it: by default nine tenths of the memory it sees. A configuration changes it
+  with another share (`max_server_memory_usage_to_ram_ratio`) or a lower limit, and a
+  higher share passes the line on less memory. A server that recomputes the limit while
+  it runs (`memory_worker_dynamic_hard_limit`) lowers it while other processes on its
+  machine hold that memory. A server alone in a container of 4 GiB reads 3686 MiB, idle
+  and under load, and passes.
+  For Loom Lite the line reads nothing and passes as skipped.
 - **Newer servers.** Features a server may hold off are probed where they are used:
   `enable_quantized_codec`, `aiEmbed`, lightweight `UPDATE` (Loom falls back to a mutation
   where it is off). Before 26.12 a read can return too few rows after another statement
@@ -426,6 +465,13 @@ Loom sets the table settings it relies on in `032_table_settings.sql`. By defaul
   or `LIMIT BY` on a join side. Every Loom connection to an older server turns the cache
   off when it connects, and on every release a statement that decides access, erasure or
   existence runs with it off ([decision statements](../architecture/clickhouse.md#decision-statements)).
+- **Nothing sends a request again.** Nothing between a Loom process and ClickHouse may
+  send a request again by itself, to the same server or to another replica: no proxy or
+  service-mesh sidecar that retries, and no forward proxy that does, which the driver
+  takes from `HTTPS_PROXY` or `HTTP_PROXY`, in either case, in the process's environment.
+  A second send hides the first from Loom, which then cannot tell a refused memory write
+  from one that may have landed
+  ([publication](../architecture/storage-authority.md#publication)).
 - **Run id claims.** A claim key lives only while a `run.begin` runs; one
   left by a begin that failed or died before writing its row stays until the same user
   and session re-begin and complete that id, or an erasure of its namespace or user.
@@ -472,12 +518,15 @@ create MergeTree-family tables with replicated engines.
    the name of `LOOM_CH_DATABASE`. Loom reads every replica through this cluster, even
    when `LOOM_CH_CLUSTER` names a different cluster: a [view
    cutover](../development/migrations.md#runner-directives) checks for running refreshes,
-   and the [compaction
+   the [compaction
    pass](../features/memory/retention-and-erasure.md#the-compaction-pass) reads each
-   replica's parts and mutations. The user on each remote replica needs `SELECT` on
-   `system.view_refreshes`, `system.parts` and `system.mutations`, and permission to see
-   the tables of both Loom databases, such as `SHOW TABLES` on `loom.*` and
-   `loom_telemetry.*`. Every compaction pass fails (code 497) while a remote user lacks
+   replica's parts and mutations, and the `patch_fold` worker and
+   [`loom backup run`](./backup-and-recovery.md#native-backups) read each replica's patch
+   parts, mutations, part log, running queries and backups, and flush its part log. The
+   user on each remote replica needs `SELECT` on `system.view_refreshes`, `system.parts`,
+   `system.mutations`, `system.part_log`, `system.processes` and `system.backups`, and
+   permission to see the tables of both Loom databases, such as `SHOW TABLES` on `loom.*`
+   and `loom_telemetry.*`. Every compaction pass fails (code 497) while a remote user lacks
    `SELECT` on `system.parts` or `system.mutations`.
 
 Once the refreshable views exist, run this query as the migration user. Replace both
@@ -496,6 +545,18 @@ or uses another engine.
 Later migrations follow the engine of `_migrations` even if you omit the setting.
 Loom rejects an explicit value that conflicts with that engine. Changing the setting
 does not convert existing tables.
+
+Set `LOOM_CH_HOST` of every Loom process (each server, the workers and the command
+line) to the same ClickHouse replica, through an address that does not spread
+connections over replicas, and move every process together when that replica fails. On
+self-managed `ReplicatedMergeTree` tables a read with sequential consistency waits only
+for inserts written with `insert_quorum` and `insert_quorum_parallel = 0`, which most
+of Loom's inserts do not use, so a read on one replica can miss a row that another
+replica acknowledged a moment before. Two servers on different replicas then disagree
+for that moment: a skill archived through one can still be served by the other.
+[Read-your-writes](../architecture/clickhouse.md#read-your-writes) lists the guarantees
+that need one replica, and the `replica_consistency` line of `loom doctor` warns while a
+table they rest on has more than one replica.
 
 ### Recommended ClickHouse settings
 
@@ -575,10 +636,13 @@ then drop the copy by hand. To keep the change only the copy holds, run
 `--rollback --yes`.
 
 1. Check that Loom's ClickHouse user gets the settings above before starting the rebuild.
-2. Rebuild each coded table with `scripts/ops/vector_codec_rebuild.py`. The tool is not in
-   the image: run it from a clone of the repository at the deployed version, after
-   `uv sync --locked`, with the deployment's `LOOM_*` environment (its `.env`), so
-   `LOOM_CH_*` and `LOOM_EMBEDDING_DIM` match the running Loom. Run the block in bash.
+2. Rebuild each coded table with `scripts/ops/vector_codec_rebuild.py`, run from a clone
+   of the repository at the deployed version, after `uv sync --locked`, with the
+   deployment's `LOOM_*` environment (its `.env`), so `LOOM_CH_*` and `LOOM_EMBEDDING_DIM`
+   match the running Loom. The image carries the tool too, but no Loom container serves
+   during the window, and a run keeps the record a later run reads in `LOOM_REBUILD_DIR`
+   (default the directory you run from), which a one-off container drops. Run the block in
+   bash.
    `mode` holds the action: run the block with `mode=--dry-run` to see each plan, then
    again with `mode=--yes` to rebuild. Set `cluster` to your cluster's name, or to `''` to
    check this server only:
@@ -595,7 +659,7 @@ then drop the copy by hand. To keep the change only the copy holds, run
    rebuild --table entity_vectors --columns entity_embedding --chain LZ4
    rebuild --table session_summaries --columns summary_embedding
    rebuild --table conversation_embeddings --columns embedding
-   rebuild --table chunks --columns embedding
+   rebuild --table chunks --columns embedding --plain
    rebuild --table entity_summaries --columns summary_embedding
    rebuild --table code_answers --columns question_embedding
    rebuild --table categories --columns embedding
@@ -605,14 +669,20 @@ then drop the copy by hand. To keep the change only the copy holds, run
    ```
 
    Check the list against `CODED_TABLES` (`server/core/schema/vector_codec_ddl.py`), which
-   names every coded table and its vector columns, before you run it. The
+   names every coded table and its vector columns, before you run it. The `chunks` line
+   moves the other way, off the codec: `chunks.embedding` holds the vectors of access
+   mirrors and derived shadows alone, every other one being in `chunk_ivf`
+   ([moving `chunks` off the codec](./maintenance.md#moving-chunks-off-the-codec)); on a
+   plain `chunks` it does nothing. The
    `--gate-fetch-multiplier` values are the defaults the search legs serve. Where the
-   deployment sets one (its environment, `.env`, the settings file, or a live override for
-   `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER`), pass that value on its line:
-   `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER` on `memory_embeddings`,
-   `LOOM_CODE_SEARCH_CARDS_FETCH_MULTIPLIER` on `code_summaries`,
-   `LOOM_TRACKER_EMBED_FETCH_MULTIPLIER` on `qa_item_embeddings`, and
-   `LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER` on the rest. Where
+   deployment sets one (its environment, `.env`, the settings file, or a live override),
+   pass that value on its line: `LOOM_CODE_SEARCH_CARDS_FETCH_MULTIPLIER` on
+   `code_summaries`, `LOOM_TRACKER_EMBED_FETCH_MULTIPLIER` on `qa_item_embeddings`, and on
+   every other line the `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_<CLASS>` of the column's vector
+   class (`server/core/vectors/index/classes.py`): `MEMORY` for `memory_embeddings` and
+   `memory_chunks`, `CODE` for `code_chunks` and `code_answers`, `CONVERSATIONS` for
+   `session_summaries` and `conversation_embeddings`, `ENTITIES` for `entity_vectors` and
+   `entity_summaries`, `DOCUMENTS` for `chunks` and `OTHER` for `categories`. Where
    `allow_suspicious_codecs` cannot be on, the tool refuses `--chain`. Skip the
    `entity_vectors` line and it stays as it is, plain or coded without the chain; or,
    where it is plain, rebuild it without `--chain` and keep quantization without the
@@ -621,7 +691,7 @@ then drop the copy by hand. To keep the change only the copy holds, run
    An empty table is rebuilt too. A table with rows but no real vectors (only the zero
    placeholders of rows without an embedding) fails the recall gate (exit 5) and keeps its
    layout. This query, with the line's first column and the dry run's `dimension <n>`,
-   counts the real vectors the gate can probe (leave out `FINAL` for `chunks`):
+   counts the real vectors the gate can probe:
    `SELECT countIf(length(<column>) = <n> AND arrayExists(x -> x != 0, <column>)) FROM loom.<table> FINAL`.
    Skip this table's line while the query returns 0 on a table with rows. Placeholders
    beside real vectors do not affect the gate. The tool refuses (exit 3), `--dry-run`
@@ -732,9 +802,10 @@ of ClickHouse (`config.xml`), not of Loom:
 | `max_build_vector_similarity_index_thread_pool_size` | 16      | The threads that build graphs during merges. More threads shorten a build and take CPU from queries while it runs.                                                                              |
 
 `knowledge.vector_search_status` answers the bytes one namespace's graphs take loaded
-(`memory_bytes`, `observed` or from the block model, and `estimate.memory_bytes` before
-it is built). The memory is the ClickHouse server's: size its memory limit for the cache
-beside what queries use. Read both with:
+(the documents scope's `memory_bytes`, `observed` or from the block model), and a dry
+run of `knowledge.vector_search_set` the bytes before it is built. The memory is the
+ClickHouse server's: size its memory limit for the cache beside what queries use. Read
+both with:
 
 ```sql
 SELECT name, value FROM system.server_settings
@@ -753,6 +824,14 @@ budget](../features/document-vector-search.md#the-vector-index-memory-budget)).
 its administrator may set `hnsw`. The index needs the `knowledge_vector_index` worker,
 and `hnsw` is refused while a replica runs a ClickHouse release older than 26.8.66.20,
 the oldest release Loom runs on.
+
+A search reads a namespace's graphs only once every replica of `LOOM_CH_CLUSTER` has
+loaded them, and the build and the search read that list through `clusterAllReplicas`
+([warm-up](../features/document-vector-search.md#warm-up-after-a-restart)). A ClickHouse
+of more than one replica sets `LOOM_CH_CLUSTER` to the cluster that holds
+`loom.chunk_vectors`, or document graphs do not serve on every replica: under a name the
+server does not know, the check covers only the server each read reaches, and a cluster
+with a replica that does not answer leaves every graph cold.
 
 ### Check the vector indexes at cell scale
 
@@ -937,7 +1016,9 @@ For ready-to-use configurations and the distinction between agent subscriptions 
 server API keys, start with [Configure models and API keys](../getting-started/models-and-keys.md).
 
 The embedder turns text into vectors. The LLM extracts facts, tags entities, judges
-conflicts and writes `memory.ask` answers. Both default to fakes that need no network.
+conflicts and writes `memory.ask` answers. With nothing set, both are fakes that need no
+network; the stack's `env.example` and a checkout's `.env.example` embed with `local` and
+keep the fake LLM.
 
 | Embedder (`LOOM_EMBEDDING_MODEL`) | Width (`LOOM_EMBEDDING_DIM`) | Needs                                                  |
 | --------------------------------- | ---------------------------- | ------------------------------------------------------ |
@@ -945,27 +1026,42 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
 | `local` / `local:bge-small`       | 384                          | the `local-embedder` extra (fastembed, CPU); see below |
 | `local:bge-base`                  | 768                          | same                                                   |
 | `local:minilm`                    | 384                          | same                                                   |
+| `local:arctic-m-v2`               | 768                          | same; [larger](#local-embedding-models)                |
+| `local:qwen3-0.6b`                | 1024                         | same; [larger](#local-embedding-models)                |
 | `text-embedding-3-small`          | 1536                         | `OPENAI_API_KEY`                                       |
 | `text-embedding-3-large`          | 3072                         | `OPENAI_API_KEY`                                       |
 | `gemini-embedding-001`            | 3072                         | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`)                 |
 
-| LLM (`LOOM_LLM_PROVIDER`) | Needs                                                          | Default `LOOM_LLM_MODEL` |
-| ------------------------- | -------------------------------------------------------------- | ------------------------ |
-| `fake`                    | nothing; extraction produces nothing                           | `fake-echo-1`            |
-| `openai`                  | `OPENAI_API_KEY`                                               | `gpt-6-luna`             |
-| `anthropic`               | `ANTHROPIC_API_KEY`                                            | `claude-sonnet-5-5`      |
-| `local`                   | a chat-completions server at `LOOM_LOCAL_LLM_BASE_URL`, no key | `qwen2.5:3b`             |
+| LLM (`LOOM_LLM_PROVIDER`) | Needs                                                          | Default `LOOM_LLM_MODEL`        |
+| ------------------------- | -------------------------------------------------------------- | ------------------------------- |
+| `fake`                    | nothing; extraction produces nothing                           | `fake-echo-1`                   |
+| `openai`                  | `OPENAI_API_KEY`                                               | `gpt-6-luna`                    |
+| `anthropic`               | `ANTHROPIC_API_KEY`                                            | `claude-sonnet-5-5`             |
+| `local`                   | a chat-completions server at `LOOM_LOCAL_LLM_BASE_URL`, no key | `qwen3:4b-instruct-2507-q4_K_M` |
+| `none`                    | nothing; no server-side LLM job runs (see below)               | no model; leave it unset        |
 
+- **No server-side LLM.** `none` turns off fact extraction, entity tagging, conflict
+  resolution, summaries and generated answers, and the server refuses to start with a
+  `LOOM_LLM_MODEL` beside it ([no server-side
+  LLM](../getting-started/models-and-keys.md#no-server-side-llm)).
 - **Width.** `LOOM_EMBEDDING_DIM` must equal the model's width. It is fixed when the
   tables are created. The server probes the embedder at boot; a mismatch shows as the
   `embedding_dim_mismatch` problem.
 - **Local embedder.** The image includes it and the default model's files (`bge-small`),
-  pinned to one revision and checked by sha256 at build and at load, so a server with no
-  network embeds. The image keeps them in `/app/models`, outside `/app/var`, which the
-  Helm chart mounts its cache volume over. The stack's `env.example` embeds with it. A
-  file that does not match its pin is refused.
-- **Another local alias.** `local:bge-base` and `local:minilm` are fetched at their pinned
-  revision into `LOOM_LOCAL_EMBEDDING_MODEL_DIR` on the first embed, which needs network.
+  pinned to one revision and checked by sha256 at build and at a process's first load,
+  and again once a file's stat changes (at every load on Windows or where the file's
+  change time is a whole second, and within two seconds of its last change), so a server
+  with no network embeds ([run with no network](run-with-no-network.md) gives the
+  settings and the copy of a model directory). The image keeps them in `/app/models`,
+  outside `/app/var`, which the Helm chart mounts its cache volume over. The stack's
+  `env.example` embeds with it. A file that does not match its pin is refused, and a
+  server with a `local` model and no `fastembed` installed refuses to start, which
+  `loom doctor` reports as `local_embedder_extra_missing`, graded as a missing key is,
+  except that it stays an error where the environment's search rerank default names
+  `builtin:local`.
+- **Another local alias.** `local:bge-base`, `local:minilm`, `local:arctic-m-v2` and
+  `local:qwen3-0.6b` are fetched at their pinned revision into
+  `LOOM_LOCAL_EMBEDDING_MODEL_DIR` on the first embed, which needs network.
   In the image that directory is in the container's own layer, so a recreated container
   fetches again. Under the chart, set `LOOM_LOCAL_EMBEDDING_MODEL_DIR: /app/var/models` in
   `env`: the image sets the variable, so a `settingsFile` key does not apply. Each new pod
@@ -973,9 +1069,9 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   (`cache.ephemeral.dataSourceRef`). The variable moves every alias, `bge-small` too, so
   a pod set this way fetches `bge-small` instead of using the copy the image carries;
   leave it at `/app/models` to embed with `bge-small` and no network. The files come from
-  `huggingface.co` directly, with no mirror setting. A file it answers 429 or 503 for is
-  asked for twice more, after its `Retry-After` (at most 10 s), else after 1 s and 2 s;
-  any other error fails the fetch at once.
+  `huggingface.co` directly, with no mirror setting. A file it or its gateway answers 429,
+  502, 503 or 504 for is asked for twice more, after its `Retry-After` (at most 10 s),
+  else after 1 s and 2 s; any other error fails the fetch at once.
 - **Local reranker.** `LOOM_LOCAL_RERANKERS` lists the `builtin:local` aliases the
   deployment serves: `jina-v1-tiny` by default, `jina-v1-tiny,jina-v1-turbo` for both, or
   none when empty. A request or namespace naming another gets a 422 naming the setting,
@@ -1006,45 +1102,275 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   higher while it scored 30 candidates of 300 to 800 characters one at a time, as a
   process with up to six threads does; with more threads it scores them four at a time,
   which peaked about 155 MB higher on dense text. ONNX Runtime keeps that working
-  memory. Multiply by `LOOM_WEB_WORKERS` and the aliases in use. A process runs one
-  inference at a time over the first 30 candidates, on its share of the CPUs (the CPUs
-  divided by `LOOM_WEB_WORKERS`), and lets one more search wait for it; a search that
-  finds both taken, whose rerank timeout passes while it waits, or whose `search.query`
-  section deadline comes within 500 ms meanwhile, keeps its fused order and names `busy`
-  in `degraded`, which counts no provider failure. So does one that waited and has less
-  time left than the alias's last inference took for as much text: it starts none, which
-  would end past its deadline and hold the slot from the next search. The inference and
-  the one wait are shared by every org the process serves, with no share per org, so one
-  org's steady stream of reranked searches can leave another org's searches in that
-  process keeping their fused order as `busy`. A `code.search`
-  `deadline_ms` that ends first cuts the rerank as it cuts any stage, named in
-  `partial_reason`. Text dense in tokens costs more than prose: hashes and symbols run to
-  a token every character or two, and code is denser than prose too. The aliases share a
-  tokenizer that reads about seven dashes a token (27 for a table rule of 190), so docs
-  with tables cost less than prose. On one thread, as in a pod of two CPUs and two web
-  workers, `jina-v1-tiny` took 1.0 s for 30 excerpts of 300 characters of prose and 0.8 s
-  for docs with tables, 2.4 s and 1.8 s for knowledge.search's 30 of 800, and 6.3 s with
-  every excerpt at the 512-token limit its tokenizer files state; `jina-v1-turbo` takes
-  about one and a half times as long (9.4 s at that limit), and four threads under a
-  third of the time. So on one thread `jina-v1-turbo` can pass knowledge.search's 8 s
-  rerank timeout when most excerpts are dense, and the search then serves its fused order
-  with a partial note in `degraded`. To serve it, give each web process more threads
-  (fewer web workers per pod, or more CPUs) or raise
-  `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S`.
+  memory. Multiply by `LOOM_WEB_WORKERS` and the aliases in use. Text dense in tokens
+  costs more than prose: hashes and symbols run to a token every character or two, and
+  code is denser than prose too. The aliases share a tokenizer that reads about seven
+  dashes a token (27 for a table rule of 190), so docs with tables cost less than prose.
+  On one thread, as in a pod of two CPUs and two web workers, `jina-v1-tiny` took 1.0 s
+  for 30 excerpts of 300 characters of prose and 0.8 s for docs with tables, 2.4 s and
+  1.8 s for knowledge.search's 30 of 800, and 6.3 s with every excerpt at the 512-token
+  limit its tokenizer files state; `jina-v1-turbo` takes about one and a half times as
+  long (9.4 s at that limit), and four threads under a third of the time. So on one
+  thread `jina-v1-turbo` cannot score 30 mostly dense excerpts within knowledge.search's
+  8 s rerank timeout. The first search after the alias loads stops before a candidate it
+  expects to end past it, with as few as about 25 scored, and later ones score the head
+  the last inference's rate fits. Either names `partly_reranked` in `degraded`. A
+  candidate slower than expected can still pass the timeout, and the search then serves
+  its fused order and names `rerank:local: input_order_kept (TimeoutError)` in
+  `degraded`. That timeout is knowledge.search's own deadline, so it counts no provider
+  failure there. Memory search counts one, as code.search does unless its `deadline_ms`
+  cuts the stage first, which names `rerank cut at the deadline` in `partial_reason`
+  instead. To score every candidate, give each web process more threads (fewer web
+  workers per pod, or more CPUs) or raise `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S`.
+- **Local reranker turns.** A process runs one inference at a time over at most the
+  first 30 candidates, on its share of the CPUs (the CPUs divided by
+  `LOOM_WEB_WORKERS`), and lets one more search wait for it; a search from another org
+  than the running inference's takes the wait from a waiter of the running org. A
+  search's deadline is its rerank timeout counted from the rerank's call, or, in
+  `code.search`, what the request's `deadline_ms` (`LOOM_CODE_SEARCH_DEADLINE_MS` when
+  it sends none) leaves the rerank stage when that is sooner. Once the alias has run in
+  the process, a search scores only as many of its first candidates as the last
+  inference's speed says will finish in time, and an inference that runs slower stops
+  between batches with the scores it has. A search that finds the slot taken keeps its
+  fused order and names `busy` in `degraded` at once when another search holds the wait
+  and it may not take it, or when the last inference's rate says not even its first
+  candidate would finish, after the running one, before its deadline or a fixed cut of
+  its caller's less 500 ms, or, for a search of another org than the running
+  inference's, when its wait would end before the running inference should; a waiting
+  search does the same when its time runs out. A search that finds the slot free scores
+  at least its first candidate, unless the time spent before it, such as a store read,
+  left too little for even that, where the time from the rerank's call to its end would
+  have been enough; it then names
+  `rerank:local: input_order_kept (timeout spent before inference)` in `degraded`, or
+  `cut spent before inference` when its caller's cut set the end, or, when
+  `code.search`'s deadline set the end, only
+  `rerank scored no candidate in the time left` in `partial_reason`. None of these
+  counts a provider failure. To have searches score more of their candidates, give each
+  web process more CPUs (memory and CPU, above), or raise
+  `LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S` (`LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` for
+  `knowledge.search`) or, for a `code.search` over several namespaces,
+  `LOOM_CODE_SEARCH_FANOUT_TIMEOUT_MS`. A `code.search` that names its rerank in
+  `partial_reason` needs a longer `deadline_ms`, or `LOOM_CODE_SEARCH_DEADLINE_MS`, and
+  not a longer rerank timeout. The rules for each check are in
+  [local reranker turns](../architecture/llm-architecture.md#local-reranker-turns).
+  - **A short head.** A search that scores fewer than the candidates it reads keeps the
+    rest in fused order and names `rerank:local: partly_reranked (first K of N scored)`
+    in `degraded`, whether its rerank timeout or a caller's fixed cut, such as a
+    fan-out's timeout, set its end. One exception is a `code.search` head that its
+    deadline shortened, the end it set coming before the rerank timeout and any fixed
+    cut, in one namespace or several. That head is the request's budget at work, named
+    in `partial_reason` (`rerank first 12 of 30 scored`) and not in `degraded`. A
+    `context.pack` section's share of the pack's `deadline_ms` is a request deadline
+    too, but a head it shortens is `partly_reranked`: memory search has no `partial` to
+    name it in, and the section finishes, so nothing else would say the head is short.
+    No answer with a short head is cached.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the
   model name (`gpt*`, `o1*`, `o3*`, `o4*`, `chatgpt*` → openai, `claude*` → anthropic,
   `fake*` → fake), else from the key present (`OPENAI_API_KEY`, then
   `ANTHROPIC_API_KEY`), else fake. An explicit value is never overridden. The boot log
   and `loom doctor` (`llm_provider`) say what was chosen and why.
-- **Missing key.** A configured provider without its key falls back to the fake client
-  and reports `embedder_key_missing` or `llm_key_missing`. With
-  `LOOM_REQUIRE_REAL_PROVIDERS=true` those become errors and `/v1/health` reads
-  `status: degraded`.
+- **Missing key.** An embedder without its key (`text-embedding-3-*` without
+  `OPENAI_API_KEY` and no keyless inference gateway, `gemini-embedding-001` without
+  `GEMINI_API_KEY` or `GOOGLE_API_KEY`) refuses to start: the server and workers log the
+  missing key's name and stop. They start anyway while model work is held: the gateway
+  check refuses the configuration saved in Settings → Models & keys
+  (`model_configuration_refused`), or that configuration is sealed under a sealing root
+  they do not hold (`sealing_root`: the key manager has not unwrapped it, or the root it
+  answered is refused). The configuration refresh applies a configuration held sealed once
+  the root opens, with no embedder check: where its embedder lacks its key, model work
+  resumes, each embedding call answers 503 `PROVIDER_REFUSED` and `/v1/health` reports
+  `embedder_key_missing` as an error, until a restart refuses. A server stops right after
+  connecting to ClickHouse, before it enrolls as a provider participant, where neither the
+  environment's embedder nor a configuration saved in Settings → Models & keys can embed
+  and the server could read the saved configurations; otherwise, including a read that
+  failed or a configuration committed after that read, and in the workers, the refusal
+  comes once the saved configuration loads. `loom doctor` reports `embedder_key_missing`:
+  an error when the embedder that serves lacks its key, the environment's or the saved
+  configuration's, which the doctor opens with its sealing root; a warn when only the
+  environment's embedder lacks one while a saved configuration serves, when the doctor
+  cannot open that configuration or read which serves, or while the gateway check refuses
+  the saved configuration. `/v1/health` reports it as a warn while model work is held
+  either way, and once a configuration a server holds sealed opens under no root. An LLM
+  without its key falls back to the fake client and reports `llm_key_missing`, a warn
+  that `LOOM_REQUIRE_REAL_PROVIDERS=true` makes an error (`/v1/health` then reads
+  `status: degraded`). A `compatible` embedding endpoint takes
+  `LOOM_EMBEDDING_API_KEY` only if it asks for one.
 - **Fallback.** `LOOM_LLM_FALLBACK_MODEL` names a second model (any provider) that
-  answers when the primary keeps failing after retries.
+  answers when the primary keeps failing after retries. Set its provider's key too: a
+  model that has its key gets no fallback without one, with a warning in the log and
+  `job_model_key_missing:llm_fallback_model` in `/v1/health`.
 - **Changing defaults.** Run `make bench-quick` before changing the model or embedder
   ([benchmarks](../benchmarks/running.md)). A new embedder is a new vector space: run
   `loom reembed` afterwards ([maintenance](./maintenance.md#re-embed-and-re-extract)).
+
+### Local embedding models
+
+`local:arctic-m-v2` and `local:qwen3-0.6b` are multilingual and an order of magnitude
+larger than `bge-small`. Each server process that embeds loads its own copy, so size the
+container by its process count (`LOOM_WEB_WORKERS`; the image's default starts one per
+CPU and at most one per GiB of memory, which is too many for these models).
+
+| Alias               | Download | Memory per server process, loaded and at its peak | Input limit | One text, 4 threads (Arm CPU)                         |
+| ------------------- | -------- | ------------------------------------------------- | ----------- | ----------------------------------------------------- |
+| `local:arctic-m-v2` | 1.23 GB  | about 2.2 GB, up to 3.8 GB                        | 512 tokens  | under 0.4 s for 64 tokens, under 1.4 s for 510        |
+| `local:qwen3-0.6b`  | 1.12 GB  | about 2 GB, up to 3.2 GB                          | 2048 tokens | about 0.5 s for 63 tokens, 3 s for 511, 27 s for 2048 |
+
+The memory was measured on a 32-CPU Arm (aarch64) machine at 4 threads, in a server
+process with a workers child beside it, as in a pod that leads the workers: loaded is
+after the boot, and the peak is the process's while it embedded texts of up to 90% of the
+input limit (16 at a time for `local:arctic-m-v2`) with searches beside them, plus what
+the last 10% added in a bare process. A workers child loads about 0.2 GB less and peaks at
+about 2.8 GB for `local:qwen3-0.6b` and 3.7 GB for `local:arctic-m-v2`. A process keeps
+its peak resident after the embed ends. In a bare process, `local:qwen3-0.6b` loads at
+about 1.7 GB and a 2048-token text adds about 0.9 GB, the same at 2 threads as at 4. The
+times were measured on a shared Arm server and are upper bounds. On x86 the only memory
+measured is `local:arctic-m-v2`'s, in a bare process: 2 GB loaded, and up to
+2.66 GB and 3.3 GB with 8 and 16 texts embedded at once, one thread each (the backfill's
+[streams](./code-index-operations.md#first-index)). On a CPU, a long text costs far more
+than a short one: attention memory and time grow with the square of the input.
+
+- **Prefetch.** The first check of either model downloads over a gigabyte. Fetch the
+  files ahead, checked against their pins, with
+  `python -m server.embedding.local_models fetch <alias>` in the server's environment,
+  into the same `LOOM_LOCAL_EMBEDDING_MODEL_DIR` the server reads.
+- **Batches.** `local:arctic-m-v2` pads a batch to its longest text: a batch of 16 texts
+  of 510 tokens (the default `LOOM_LOCAL_EMBEDDING_BATCH_SIZE`, and code chunks come near
+  that length) adds about 1.4 GB to a bare process on Arm, at 2, 4 or 32 threads, and
+  took 11 s at 4 (a server process goes from about 2.2 GB to 3.8 GB in the table above).
+  A process embeds one such batch at a time, on every thread it has, so that batch is
+  the most a process adds whichever requests and workers send batches, plus about 0.1 GB
+  for each query embedded beside it: a query, one text, does not wait for the batch,
+  and a rebuild embeds up to eight stored queries at once. The next batch waits its
+  turn. A lower batch size lowers the peak. `local:qwen3-0.6b`
+  [splits each batch](../architecture/llm-architecture.md#selection) so it holds at most
+  2048 padded tokens and runs one inference at a time in a process, so its activations
+  stay within about one 2048-token text's: the 0.9 GB above in a bare process, and from
+  about 2 GB to 3.2 GB in a server process (the table). A search's short query adds
+  little beside them (below). On either model, a batch embedded while serving a
+  request takes its turn too, one turn per batch of its own: before each, it waits for
+  the batches already queued in its process, one for each document embed in flight
+  there (other requests' writes and request-time batches, and the background workers'
+  only where they run in the serving process: Loom Lite, `LOOM_WORKERS_PROCESS=inline`
+  or `LOOM_BACKGROUND_WORKERS=on`). The vectors
+  `loom_search`'s profile section makes for values that have none yet and
+  `memory.instructions_plan`'s close-match check fall back at their own timeouts. A
+  knowledge search with `narrow_spans` has none, so a page of hits waits that long once
+  per batch of its sentence windows, and nor do `tracker.similar` or
+  `tracker.duplicate_check` given an `issue_number` whose item has no stored vector, or
+  `namespace.register_category`, which each wait it once.
+- **Searches beside a long text.** A long text holds `local:qwen3-0.6b`'s one inference
+  for seconds (3 s for 511 tokens and 27 s for 2048 in the table above), longer than the
+  2.5 s a search gives each try at its query's vector (`LOOM_MEMORY_SEARCH_EMBED_BOUND_S`).
+  So a search cuts its query to 96 tokens, its instruction (20 tokens) included, which
+  leaves about 60 English words, and runs it on a second thread beside that inference,
+  sharing the process's threads with it: a search does not wait behind a document that
+  any request of the process sends. In a bare process the query adds under 0.05 GB to
+  the 0.9 GB above.
+- **A query's time beside a long text.** Beside a 2048-token text at 4 threads, a query
+  of 30 tokens took 0.6 to 1.1 s and one of 96 tokens 1.0 to 1.5 s (2.0 s at 2 threads,
+  and 2.1 s at 1 thread with a core to itself, as long as with no text beside it), where
+  one of 255 tokens took up to 3.4 s.
+- **What the cut leaves out.** With `local:qwen3-0.6b`, a longer query searches by its
+  head, without the dates a search appends to a query that names some. So does a search
+  with HyDE on (`hyde: true`, the `quality` recipe, some searches of a `deep` budget),
+  which embeds its query, a hypothetical answer of up to 128 tokens and then those
+  dates, and a `knowledge.search` with `rewrite: "on"`, which embeds its query and the
+  model's answer: the answer keeps what the query leaves of the lane. `local:arctic-m-v2`
+  cuts such a query at its 512-token input limit instead.
+- **Searches at once.** With `local:qwen3-0.6b`, at 1 thread a query takes most of the
+  2.5 s and queries take turns on their thread, so a second query at the same moment, a
+  slower host, or cores the other processes hold may need a higher
+  `LOOM_MEMORY_SEARCH_EMBED_BOUND_S`. One search can itself make several:
+  `memory.search` embeds its query with the dates it names, a respelled identifier or a
+  HyDE passage where other legs embed it bare, and embeds its sub-queries and the
+  entities it boosts. At any thread count a process runs these queries one at a time on
+  that thread, whichever search sends them, and a try's wait for it counts in the try's
+  bound, so searches that arrive together on one process queue there: to serve several
+  at once, run more processes on more CPUs (`LOOM_WEB_WORKERS` divides the container's
+  CPUs between its processes) or more replicas. A retry after the bound takes the vector
+  of the inference its cancelled try queued, which the org's requests share, or the
+  request alone under [private work](../architecture/live-broker.md#private-work): it
+  waits for the queries ahead of that inference and for the inference itself, not for a
+  second one behind it, and a query whose callers have all been gone for one bound when
+  its turn comes does not run. In the chart's default (`workers.enabled: false`) the web
+  pod that leads the workers runs the workers child beside its server processes, each
+  process with its own session on the pod's CPUs, so a search's query shares the CPUs
+  with the child's document inferences. On 4 Arm CPUs, with one server process and the
+  workers child each embedding a long text in windows of 90% of the input limit with
+  `local:qwen3-0.6b` (4 threads each, so 8 ONNX threads on the 4 CPUs), a search sent
+  one at a time took 3.3 to 4.95 s at a bound of 4 s, and none of 30 failed. At the
+  2.5 s bound up to 4 of 30 failed, each after 5.1 to 5.16 s, and the slowest answer
+  took 5.35 s. Sent one a second, each queued behind the ones before it on the query
+  thread: up to 29 of 30 failed at 2.5 s, the slowest after about 5.2 s, and up to 28 of
+  30 at 4 s and at 5 s. To keep that pod's searches within the bound, set
+  `workers.enabled` to move the workers to pods of their own, give the web pods more
+  CPUs, or, where searches arrive one at a time, raise
+  `LOOM_MEMORY_SEARCH_EMBED_BOUND_S`.
+- **Legs that cut a search's query.** With `local:qwen3-0.6b`, every leg that embeds a
+  search's query cuts it to the query lane, inside that bound or not: `memory.search`,
+  `memory.search_trace` and `knowledge.search`, the memory, knowledge, catalogue,
+  conversations and profile sections of `loom_search`, `context.pack` and `memory.stack`,
+  `conversation.search`, `memory.ask`, `procedure.match`'s goal and
+  `namespace.search_categories`; `local:arctic-m-v2` has no lane, so they send its query
+  whole, up to the input limit. They share one vector where `memory.search` embeds the
+  bare query: across the org's requests, or, under private work on a model with a query
+  lane (`local:qwen3-0.6b`), within the request while its inference is queued or running,
+  or, if a caller left without the vector, until one search bound after the inference's
+  last caller left (a caller that takes the kept vector does not extend that).
+- **Queries up to the input limit.** Other callers embed a query up to the input limit:
+  `code.ask`'s question, `code.search`'s query (an issue body it searches by its first
+  512 words) and hypothetical passage, `tracker.similar`'s pasted text, the duplicate
+  check's draft (which `loom_search`'s tracker section builds from a query shaped like a
+  defect report), a bisect's report and extraction's context, and the queries no
+  request waits on: the curator's question searched against the shared documents,
+  calibration's query side and `loom code backfill`'s credential check. With
+  `local:qwen3-0.6b`, a query within 96 tokens runs on the second thread; a longer one
+  takes its turn with the documents and may wait behind them, so a tracker section can
+  reach its deadline while the process ingests. `local:arctic-m-v2` runs every query
+  beside its document batches.
+- **Memory under the chart.** The chart's default `resources.limits.memory` is 4Gi with
+  2 CPUs, so the image starts 2 server processes, and the pod that leads the workers runs
+  them in a third, a child process that loads its own copy of the model. Any web pod can
+  take the lead, so size every web pod for it. Neither model fits: with one server
+  process, it and the workers child held 5.6 GB together with `local:qwen3-0.6b` and
+  7.1 GB with `local:arctic-m-v2`, embedding texts up to 90% of the input limit. Give
+  each server process about 4 GiB with `local:qwen3-0.6b` and 4.5 GiB with
+  `local:arctic-m-v2`, and the workers child 3.5 GiB and 4 GiB. Each figure is the
+  process's peak above, plus 256 MiB in a server process for its cache of live results
+  (an eighth of its share of the limit, at most 256 MiB; the child serves no requests
+  and fills none), plus 0.5 GiB for what a busy process holds beyond the measured one,
+  rounded up to half a GiB. With the default 2 server processes the limit is then
+  11.5 GiB for `local:qwen3-0.6b` and 13 GiB for `local:arctic-m-v2`. `webWorkers: "1"`
+  lowers the count to one server process, two in the pod that leads the workers: 7.5 GiB
+  and 8.5 GiB. With `workers.enabled` the workers run in their own pods, and a web pod
+  holds only its server processes, in its memory and on its CPUs: the workers' document
+  inferences then take no CPU from a search's query (searches at once, above).
+- **Rebuilds.** A rebuild to a local model loads the target model beside the one being
+  served, in whichever process runs each of its steps (one step at a time in the
+  deployment), so leave room for both in one process. A Models & keys save that keeps
+  the local embedder (a new LLM, a rotated key) keeps each process's loaded model, and
+  the check before each such save embeds on it, so it needs no room for a second copy.
+  A rebuild to either model embeds each stored text in an inference of its own, one at a
+  time, but for `local:arctic-m-v2`'s stored queries, up to eight at once (above), and for
+  `local:qwen3-0.6b`'s stored `code.ask` questions, one within 96 tokens beside one past
+  it. It lasts about the stored texts times the table's time for their length, where a
+  memory has two, its text and its key: with `local:qwen3-0.6b` about 7,000 texts of 63
+  tokens an hour, or 1,200 of 511, and with `local:arctic-m-v2` about 9,000 of 64 tokens
+  or 2,500 of 510, at the table's upper bounds. Those are at 4 threads: a step embeds on
+  its process's share of the CPUs, and at 1 thread, as with the chart's 2 CPUs and 2
+  server processes, a text takes about three times as long. Each step embeds a page of 64
+  rows after the 3 s wait between configuration refreshes, and loads the target model
+  again for it: on a 32-CPU Arm machine, at 4 threads or 32, 2 to 2.7 s where its process
+  loaded the model before (up to 5.4 s right after a cold load), and 3.1 to 5.4 s at the
+  process's first step (16 to 19 s from a cold page cache). With the wait, a page takes 5
+  to 6 s beyond its texts' embedding time: at the table's times a rebuild of a table of
+  short texts, one to a row, takes about a fifth longer, and about twice as long where a
+  short text embeds in 0.09 s (`local:arctic-m-v2` on a lightly loaded host), longer on a
+  faster one. A process's first page and the page after a cold load take up to 8.4 s
+  beyond that time, and a first page from a cold page cache 19 to 22 s. Until the rebuild
+  ends, data-plane requests get a retryable maintenance response ([provider
+  reconfiguration](../architecture/provider-reconfiguration.md)), so switch a large store
+  when it can wait.
 
 ### Models per job
 
@@ -1054,6 +1380,13 @@ of them in `.env` to move that job to another model. The provider comes from the
 so a job can run on Claude while the rest run on GPT, as long as both keys are set; a
 job naming `LOOM_LLM_MODEL` itself, or a name with no provider prefix, runs on
 `LOOM_LLM_PROVIDER`. An empty value uses `LOOM_LLM_MODEL`.
+
+The calls of a job whose model has no key are refused; the job does not move to the main
+model. Only the session brief does. `/v1/health` lists each such job as
+`job_model_key_missing:<setting>`, with what stops and the ways out. The conflict
+resolver does not move because it can retire memories and its confidence limits were set
+on its own model
+([the rule](../architecture/memory-architecture.md#the-conflict-resolver)).
 
 | Job                                   | Setting                                 | Default           |
 | ------------------------------------- | --------------------------------------- | ----------------- |
@@ -1091,17 +1424,17 @@ Provider internals (retry, fallback, caching) are in
 These defaults decide what a user sees first: whether a write is flagged and whether a
 search abstains.
 
-| Variable                                      | Default                                                                   | Effect                                                                                                                                                                                                                                                                                                                        |
-| --------------------------------------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_ADAPTIVE_THRESHOLDS`                    | `true`                                                                    | Derives the search and conflict gates from the embedder's cosine distribution at boot. Leave it on.                                                                                                                                                                                                                           |
-| `LOOM_CONFLICT_THRESHOLD`                     | `0.85`                                                                    | Fallback cosine at or above which a write is flagged `conflicted`. `1.0` disables. A namespace can override it.                                                                                                                                                                                                               |
-| `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED`       | `true` unless the LLM provider or the resolver model's provider is `fake` | The leader's conflict resolver judges each write that has a live peer of its type at cosine 0.60 or more, or a `conflicted` flag, once per written version: about $0.005 a judged row on `gpt-6.1-sol`, inside a quarter of the namespace's daily cost cap (`LOOM_MEMORY_CONFLICT_RESOLVER_CAP_SHARE`). `false` turns it off. |
-| `LOOM_MEMORY_SEARCH_MIN_SIMILARITY`           | `0.22`                                                                    | Fallback cosine floor under which hits are dropped.                                                                                                                                                                                                                                                                           |
-| `LOOM_MEMORY_SEARCH_ABSTAIN_THRESHOLD`        | `0.3`                                                                     | Fallback top-hit similarity under which a search abstains.                                                                                                                                                                                                                                                                    |
-| `LOOM_MEMORY_SEARCH_TRUST_WEIGHT`             | `0.0`                                                                     | Weight of provenance (`source_class`, `verified`) in ranking; `0` is off.                                                                                                                                                                                                                                                     |
-| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | `true`                                                                    | Keeps unattested `external` rows out of `memory.ask` synthesis; they still appear as hits.                                                                                                                                                                                                                                    |
-| `LOOM_ENTITY_EXTRACT_ENABLED`                 | `true`                                                                    | Background LLM entity tagging. Turn it off to save LLM spend on a quiet instance.                                                                                                                                                                                                                                             |
-| `LOOM_DEFAULT_DAILY_COST_CAP_USD`             | `1.0`                                                                     | Per-namespace LLM spend cap over the current hour and the 24 before it; `0` disables. A namespace overrides it with `daily_cost_cap_usd`.                                                                                                                                                                                     |
+| Variable                                      | Default                                                                   | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| --------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_ADAPTIVE_THRESHOLDS`                    | `true`                                                                    | Derives the search and conflict gates from the embedder's cosine distribution at boot. Leave it on.                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `LOOM_CONFLICT_THRESHOLD`                     | `0.85`                                                                    | Fallback cosine at or above which a write is flagged `conflicted`. `1.0` disables. A namespace can override it.                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED`       | `true` unless the LLM provider or the resolver model's provider is `fake` | The leader's conflict resolver judges each write that has a live peer of its type at cosine 0.60 or more, or a `conflicted` flag, once per written version: about $0.005 a judged row on `gpt-6.1-sol`, inside a quarter of the namespace's daily cost cap (`LOOM_MEMORY_CONFLICT_RESOLVER_CAP_SHARE`). `false` turns it off. The default is resolved from the environment: an LLM saved in Models & keys turns it on only over `LOOM_LLM_PROVIDER=none`, and over `fake` or no provider it stays off, and health lists `conflict_resolver_off` unless that LLM is local. |
+| `LOOM_MEMORY_SEARCH_MIN_SIMILARITY`           | `0.22`                                                                    | Fallback cosine floor under which hits are dropped.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `LOOM_MEMORY_SEARCH_ABSTAIN_THRESHOLD`        | `0.3`                                                                     | Fallback top-hit similarity under which a search abstains.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `LOOM_MEMORY_SEARCH_TRUST_WEIGHT`             | `0.0`                                                                     | Weight of provenance (`source_class`, `verified`) in ranking; `0` is off.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | `true`                                                                    | Keeps unattested `external` rows, and the chunks, session digests, observations and shared-scope lifted facts that repeat one, out of `memory.ask` synthesis; they still appear as hits.                                                                                                                                                                                                                                                                                                                                                                                  |
+| `LOOM_ENTITY_EXTRACT_ENABLED`                 | `true`                                                                    | Background LLM entity tagging. Turn it off to save LLM spend on a quiet instance.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `LOOM_DEFAULT_DAILY_COST_CAP_USD`             | `1.0`                                                                     | Per-namespace LLM spend cap over the current hour and the 24 before it; `0` disables. A namespace overrides it with `daily_cost_cap_usd`.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 The fallback gates apply when adaptive thresholds are off or the embedder is a fake. If
 you pin `LOOM_ADAPTIVE_THRESHOLDS=false`, re-bench them after every embedder change.
@@ -1374,16 +1707,17 @@ serves HTTPS only, which encrypts the hop from the proxy to Loom
 
 Carry the choices in `deploy/proxy/nginx.conf` over to your own front end:
 
-| Setting                                    | Why                                                                                           |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| `client_max_body_size 64m`                 | Above `LOOM_MAX_REQUEST_BYTES` (32 MiB), so Loom's own JSON 413 answers an oversized request. |
-| `proxy_read_timeout 600s`                  | A strong-tier `memory.ask` can run for minutes.                                               |
-| `proxy_request_buffering` on (the default) | A body reaches Loom whole, so a client that stalls mid-body holds none of Loom's body pools.  |
-| `proxy_buffering off`                      | Streams responses as Loom writes them.                                                        |
-| `proxy_next_upstream off`                  | Never replays a POST on another upstream.                                                     |
-| `X-Forwarded-For $remote_addr`             | Replaces any client-sent chain, which this hop cannot tell from a forged one.                 |
-| `X-Forwarded-Proto` from the terminator    | Keeps the client-facing scheme, so Loom hands clients `https://` URLs.                        |
-| `access_log off`                           | The request ledger (`loom.agent_events`) is the access log.                                   |
+| Setting                                             | Why                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `client_max_body_size 64m`                          | Above `LOOM_MAX_REQUEST_BYTES` (32 MiB), so Loom's own JSON 413 answers an oversized request.                                                                                                                                                                                                                                                                                                                                         |
+| `client_max_body_size 2g` on `/v1/knowledge.upload` | Loom bounds an upload itself (`LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES`, a source worker's original `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES`, at most 2 GiB) and answers its own 413. The proxy spools each body to its temp path before Loom, and so its auth, sees the request: give that disk room for the uploads in flight at this size, or lower it to your largest upload cap, or bound each client's uploads (`limit_conn`). |
+| `proxy_read_timeout 600s`                           | A strong-tier `memory.ask` can run for minutes.                                                                                                                                                                                                                                                                                                                                                                                       |
+| `proxy_request_buffering` on (the default)          | A body reaches Loom whole, so a client that stalls mid-body holds none of Loom's body pools.                                                                                                                                                                                                                                                                                                                                          |
+| `proxy_buffering off`                               | Streams responses as Loom writes them.                                                                                                                                                                                                                                                                                                                                                                                                |
+| `proxy_next_upstream off`                           | Never replays a POST on another upstream.                                                                                                                                                                                                                                                                                                                                                                                             |
+| `X-Forwarded-For $remote_addr`                      | Replaces any client-sent chain, which this hop cannot tell from a forged one.                                                                                                                                                                                                                                                                                                                                                         |
+| `X-Forwarded-Proto` from the terminator             | Keeps the client-facing scheme, so Loom hands clients `https://` URLs.                                                                                                                                                                                                                                                                                                                                                                |
+| `access_log off`                                    | The request ledger (`loom.agent_events`) is the access log.                                                                                                                                                                                                                                                                                                                                                                           |
 
 ### TLS on the Loom port
 
@@ -1429,15 +1763,15 @@ serve` refuses to start with the settings set.
 
 The repository [`Dockerfile`](../../Dockerfile) builds the server image every rung uses:
 
-| Stage              | Produces                                                                                                                                                                                     |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `py-builder`       | the server with the `aws`, `code`, `lemma` and `local-embedder` extras                                                                                                                       |
-| `local-models`     | the pinned files of `bge-small` and of the `jina-v1-tiny` reranker, fetched and checked by sha256 (`python -m server.embedding.local_models fetch bge-small`, `fetch-reranker jina-v1-tiny`) |
-| `frontend-builder` | the dashboard bundle in `frontend/dist/` (without it its pages return 503; `/v1/admin/*` still answers)                                                                                      |
-| `go-builder`       | a pinned, checksum-verified Go toolchain and scip-go for the Go compiler tier                                                                                                                |
-| `node-builder`     | pinned Node and npm, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                              |
-| `jvm-builder`      | the pinned, checksum-verified JDK, Maven and scip-java in `/opt/loom-jvm` for the JVM harness (`scripts/install-jvm-toolchain.sh`)                                                           |
-| runtime            | Python 3.12, non-root user `loom` (uid/gid 999), `git`, the `dev/` operator tools, the migrations, `bench/fixtures` for `code.calibrate`, the `local-models` files in `/app/models`          |
+| Stage              | Produces                                                                                                                                                                                                                                                                                          |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `py-builder`       | the server with the `aws`, `code`, `lemma` and `local-embedder` extras                                                                                                                                                                                                                            |
+| `local-models`     | the pinned files of `bge-small` and of the `jina-v1-tiny` reranker, fetched and checked by sha256 (`python -m server.embedding.local_models fetch bge-small`, `fetch-reranker jina-v1-tiny`)                                                                                                      |
+| `frontend-builder` | the dashboard bundle in `frontend/dist/` (without it its pages return 503; `/v1/admin/*` still answers)                                                                                                                                                                                           |
+| `go-builder`       | a pinned, checksum-verified Go toolchain and scip-go for the Go compiler tier                                                                                                                                                                                                                     |
+| `node-builder`     | pinned Node and npm, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                                                                                                                                   |
+| `jvm-builder`      | the pinned, checksum-verified JDK, Maven and scip-java in `/opt/loom-jvm` for the JVM harness (`scripts/install-jvm-toolchain.sh`)                                                                                                                                                                |
+| runtime            | Python 3.12, non-root user `loom` (uid/gid 999), `git`, the `dev/` operator tools, the `scripts/ops` tools the server names (`table_rebuild`, `vector_codec_rebuild`, `materialize_partitions`), the migrations, `bench/fixtures` for `code.calibrate`, the `local-models` files in `/app/models` |
 
 The runtime exposes 7777, has a built-in `/v1/health/ready` healthcheck (10 s interval,
 over HTTPS when `LOOM_TLS_CERT_FILE` is in its environment), and
@@ -1572,11 +1906,11 @@ loaded, configuration drift, warm-up) or draining. In production, put the replic
 behind a balancer that probes `/v1/health/ready`: a Kubernetes readiness probe, HAProxy,
 Envoy, a cloud load balancer's target group or nginx Plus.
 
-| Probe     | Path               | Configure                                                                                                                                                               |
-| --------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Startup   | `/v1/health/ready` | Allow 900 s: a boot can wait that long on another replica's migration lease.                                                                                            |
-| Liveness  | `/v1/health/live`  | After startup only. No ClickHouse call, so a ClickHouse outage does not restart healthy replicas.                                                                       |
-| Readiness | `/v1/health/ready` | Every 5 s. 503 lists the failing checks; `/v1/health` shows the same list under `readiness`. It checks ClickHouse and the migrations ledger only until they first pass. |
+| Probe     | Path               | Configure                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| --------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Startup   | `/v1/health/ready` | Allow 900 s: a boot can wait that long on another replica's migration lease.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Liveness  | `/v1/health/live`  | After startup only. No ClickHouse call, so a ClickHouse outage does not restart healthy replicas.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Readiness | `/v1/health/ready` | Every 5 s, with a probe timeout above `LOOM_READINESS_CHECK_TIMEOUT_S` (2 s): a probe waits up to that bound for a required check whose read does not answer, and a prober that gives up sooner counts a failure, on every replica when the store they share is what does not answer. 503 lists the failing checks; `/v1/health` shows the same list under `readiness`. The ClickHouse ping and the migrations ledger are checked only until they first pass; a check that is reported, not required (`keeper`, which keeps reading ClickHouse, `governance_journal` and `restore_recovery_target`), answers a probe from its last answer while one read replaces it. The probe waits for that read only as the first probe of a web process or when that process's last answer is more than 60 s past the check's cache time. Each web process takes its share of the probes, so the gap one process sees is on average the probe period times the web processes; where that exceeds the check's cache time plus that minute, many probes wait, within the same bound. |
 
 A replica that passed its startup checks stays in rotation through a ClickHouse outage,
 and its requests answer the retryable 503 `BACKEND_UNAVAILABLE` with `Retry-After`. With
@@ -1594,14 +1928,17 @@ Kubernetes (the container's probes; the [Helm chart](./kubernetes.md) sets them)
 startupProbe:
   httpGet: { path: /v1/health/ready, port: 7777 }
   periodSeconds: 10
+  timeoutSeconds: 3
   failureThreshold: 90 # 900 s
 livenessProbe:
   httpGet: { path: /v1/health/live, port: 7777 }
   periodSeconds: 10
+  timeoutSeconds: 3
   failureThreshold: 3
 readinessProbe:
   httpGet: { path: /v1/health/ready, port: 7777 }
   periodSeconds: 5
+  timeoutSeconds: 3
   failureThreshold: 2
 ```
 
@@ -1759,19 +2096,19 @@ proxy (`docker compose -p loom-proxy -f dev/docker-compose.proxy.yml up -d`).
 
 ## Production checklist
 
-| Step            | Do                                                                                                                                                                                                                                                                                                                                                                            |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ClickHouse      | Cloud or a self-managed server with a Keeper, 26.8.66.20 or later, prepared with `loom ch-setup` ([requirements](#clickhouse-requirements)). `LOOM_CH_*` set; TLS on. Across a WAN, `LOOM_LATENCY_BUDGET_MULTIPLIER≈20`. On a self-managed server, `system_logs.xml` in `config.d/` ([log retention](#log-retention)).                                                        |
-| Providers       | Real embedder and LLM with keys; `LOOM_REQUIRE_REAL_PROVIDERS=true`. Choose the embedder once. Only the LLM workers you want; check the cost cap.                                                                                                                                                                                                                             |
-| Identity        | `LOOM_AUTH_REQUIRED=true` and `LOOM_IDENTITY_PROVIDER` set explicitly. Platform admins named with `loom set-host`. Know `loom claim-release` before you need it.                                                                                                                                                                                                              |
-| Keys and tokens | A generated `LOOM_JWT_SECRET`, stored where a moved deployment can get it; a rotation plan (`loom signing-key rotate`). Service tokens minted with `--ttl-days` and a re-mint schedule; a token without `exp` is retired only by `loom revoke-token`.                                                                                                                         |
-| Proxy           | TLS terminator in front; container port not reachable directly; the nginx choices above; CORS off or listed. `LOOM_TRUSTED_PROXIES` set to the proxy or load balancer.                                                                                                                                                                                                        |
-| Replicas        | Identical replicas with `LOOM_BACKGROUND_WORKERS=auto`; startup, liveness and readiness probes as in [N identical replicas](#n-identical-replicas); 75 s stop grace. `.env` validated with `docker compose … config`.                                                                                                                                                         |
-| Deploys         | A pinned image or commit. With the pair, keep the stopped colour. Read the [upgrade procedure](./upgrades.md#upgrade-procedure) once before the first cut.                                                                                                                                                                                                                    |
-| Host            | For the pair, an AppArmor host with `deploy/apparmor/loom-repo-sandbox` loaded and its throwaway-container check passed ([repository-job sandbox](./code-index-operations.md#repository-job-sandbox)).                                                                                                                                                                        |
-| Backups         | Cloud's native backups, or `BACKUP DATABASE` / a backup tool on OSS ([choosing a backup](./backup-and-recovery.md#choosing-a-backup)). Rehearse with `./scripts/ops/backup_drill.sh`, and with `--postgres` on a restored copy or point-in-time clone of a cell's Postgres (`LOOM_PG_DRILL_DSN`) to time its restore; after a restore run `python dev/verify_audit_chain.py`. |
-| Monitoring      | Route on `/v1/health/ready`, alert on `/v1/health` ([watch](./monitoring.md#watch)); run `loom doctor` after each configuration change; wire [the alerts](./monitoring.md#what-to-alert-on); set `LOOM_OTEL_EXPORTER` and `LOOM_LOG_FORMAT=json`.                                                                                                                             |
-| Size            | Scale web replicas and `LOOM_WEB_WORKERS` by signal. The live `loom.instances` rows count the replicas the rate limits divide by; `LOOM_REPLICA_COUNT` is only their floor ([failure and recovery](../architecture/failure-and-recovery.md), [performance tuning](../guides/performance-tuning.md)).                                                                          |
+| Step            | Do                                                                                                                                                                                                                                                                                                                                                                        |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ClickHouse      | Cloud or a self-managed server with a Keeper, 26.8.66.20 or later, prepared with `loom ch-setup` ([requirements](#clickhouse-requirements)). `LOOM_CH_*` set; TLS on; nothing between Loom and it retries a request. Across a WAN, `LOOM_LATENCY_BUDGET_MULTIPLIER≈20`. On a self-managed server, `system_logs.xml` in `config.d/` ([log retention](#log-retention)).     |
+| Providers       | Real embedder and LLM with keys; `LOOM_REQUIRE_REAL_PROVIDERS=true`. Choose the embedder once. Only the LLM workers you want; check the cost cap.                                                                                                                                                                                                                         |
+| Identity        | `LOOM_AUTH_REQUIRED=true` and `LOOM_IDENTITY_PROVIDER` set explicitly. Platform admins named with `loom set-host`. Know `loom claim-release` before you need it.                                                                                                                                                                                                          |
+| Keys and tokens | A generated `LOOM_JWT_SECRET`, stored where a moved deployment can get it; a rotation plan (`loom signing-key rotate`). Service tokens minted with `--ttl-days` and a re-mint schedule; a token without `exp` is retired only by `loom revoke-token`.                                                                                                                     |
+| Proxy           | TLS terminator in front; container port not reachable directly; the nginx choices above; CORS off or listed. `LOOM_TRUSTED_PROXIES` set to the proxy or load balancer.                                                                                                                                                                                                    |
+| Replicas        | Identical replicas with `LOOM_BACKGROUND_WORKERS=auto`; startup, liveness and readiness probes as in [N identical replicas](#n-identical-replicas); 75 s stop grace. `.env` validated with `docker compose … config`.                                                                                                                                                     |
+| Deploys         | A pinned image or commit. With the pair, keep the stopped colour. Read the [upgrade procedure](./upgrades.md#upgrade-procedure) once before the first cut.                                                                                                                                                                                                                |
+| Host            | For the pair, an AppArmor host with `deploy/apparmor/loom-repo-sandbox` loaded and its throwaway-container check passed ([repository-job sandbox](./code-index-operations.md#repository-job-sandbox)).                                                                                                                                                                    |
+| Backups         | Cloud's native backups, or `BACKUP DATABASE` / a backup tool on OSS ([choosing a backup](./backup-and-recovery.md#choosing-a-backup)). Rehearse with `./scripts/ops/backup_drill.sh`, and with `--postgres` on a restored copy or point-in-time clone of a cell's Postgres (`LOOM_PG_DRILL_DSN`) to time its restore; after a restore run `loom compliance verify-chain`. |
+| Monitoring      | Route on `/v1/health/ready`, alert on `/v1/health` ([watch](./monitoring.md#watch)); run `loom doctor` after each configuration change; wire [the alerts](./monitoring.md#what-to-alert-on); set `LOOM_OTEL_EXPORTER` and `LOOM_LOG_FORMAT=json`.                                                                                                                         |
+| Size            | Scale web replicas and `LOOM_WEB_WORKERS` by signal. The live `loom.instances` rows count the replicas the rate limits divide by; `LOOM_REPLICA_COUNT` is only their floor ([failure and recovery](../architecture/failure-and-recovery.md), [performance tuning](../guides/performance-tuning.md)).                                                                      |
 
 ## Related
 

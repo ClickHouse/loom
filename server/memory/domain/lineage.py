@@ -26,6 +26,8 @@ from server.memory.domain.provenance import cli_actor
 # One identity for every row the extractor writes: `loom.memory` keys rows by identity, so
 # a key written from another would be a second live row beside the first.
 EXTRACTOR_AGENT: Final = "loom-decisions"
+# The writer identity (agent, user_id, session_id) of every row the extractor writes.
+EXTRACTOR_WRITER: Final = (EXTRACTOR_AGENT, "-", "-")
 # The actor read-back of merged pull request descriptions writes as.
 PR_DECISIONS_ACTOR: Final = "worker:code-pr-decisions"
 # The actors whose versions never freeze a row (frozen rule 3): the sync worker, the
@@ -39,8 +41,15 @@ CASCADE_ACTOR: Final = "worker:decision-cascade"
 MemoryKey = tuple[str, str, str, str, str]  # (namespace, agent, user_id, session_id, memory_key)
 # A PR description's edge reads `document`: every read serves `origin` as this closed list.
 ORIGINS: Final = ("meeting", "chat", "email", "issue", "document", "recorded")
+# The origins of a written thread, whose quotes fall in messages, each with its own link.
+THREAD_ORIGINS: Final = ("chat", "email", "issue")
 # The origins of a discussion: a meeting and every written thread, whose quotes fall in turns.
-DISCUSSION_ORIGINS: Final = ("meeting", "chat", "email", "issue")
+DISCUSSION_ORIGINS: Final = ("meeting", *THREAD_ORIGINS)
+# The edge states that support a version: a live source, or one a removal kept.
+SUPPORTING_STATES: Final = ("live", "kept")
+# The stances of an edge whose document stated a version: '' is an edge an earlier build
+# wrote, which stated its row's decision.
+AUTHOR_STANCES: Final = ("states", "changes", "")
 ITEM_TYPES: Final = (
     "meeting_transcript",
     "slack_thread",
@@ -59,6 +68,10 @@ _PR_ADDRESS: Final = re.compile(PR_ADDRESS_PATTERN)
 # item_time_of answers None outside [ITEM_TIME_MIN, ITEM_TIME_MAX): a writer's error.
 ITEM_TIME_MIN: Final = datetime(1970, 1, 1, tzinfo=UTC)
 ITEM_TIME_MAX: Final = datetime(2100, 1, 1, tzinfo=UTC)
+# The source kinds whose documents date by their creation (a meeting by its start), as the
+# knowledge kinds declare (`kinds.created_date_kinds`, which this layer cannot import). A
+# tuple, as ITEM_TYPES is: membership compares a caller's unhashable value without raising.
+CREATED_DATE_KINDS: Final = ("recording",)
 EDGE_STATES: Final = ("live", "retired", "deleted", "kept", "refused")
 REMOVAL_CAUSES: Final = (
     "deleted",
@@ -75,6 +88,8 @@ REMOVAL_CAUSES: Final = (
     "optout",
     "erasure",
     "credential_revoked",
+    "rolling_expired",
+    "excluded_author",
     "unknown",
 )
 KEPT_BY: Final = ("pinned", "attested", "edited", "outcome", "restored")
@@ -154,7 +169,8 @@ class LineageEdge:
     # The stored version this copy was read at; 0 for an edge not read from the store. A
     # rewrite of a stored edge names it and lands only over it.
     version: int = 0
-    # The latest time the source said the decision; None when unknown.
+    # When the source said the decision (`quote_turns.said_time`): its outcome quote's
+    # time, else its item time; None when unknown.
     said_at: datetime | None = None
     # The outcome quote's speaker as the source holds it, and the speaker's person keys.
     speaker: str = ""
@@ -177,16 +193,15 @@ def origin_of(md: Mapping[str, Any], *, widened: bool) -> str:
     """Where a document's words were said: a meeting transcript, a chat, or a document;
     with `widened` (every live server serves the email and issue origins), an issue thread
     reads `issue` and an email thread `email`. Without it an issue or email thread reads
-    `chat`, as `discussion_kind` answers, and any other kind `document`, so no row holds an
-    origin an older server refuses."""
-    kind: str = discussion_kind(md)
+    `chat`, as `discussion_kind` answers, so no row holds an origin an older server
+    refuses."""
     if widened:
         stated = md.get(ITEM_TYPE_KEY)
         if stated == "issue_thread":
             return "issue"
-        if stated == "email_thread" or kind == "email":
+        if stated == "email_thread":
             return "email"
-    return kind if kind in ("meeting", "chat") else "document"
+    return discussion_kind(md) or "document"
 
 
 def item_type_of(md: Mapping[str, Any]) -> str:
@@ -199,8 +214,16 @@ def item_type_of(md: Mapping[str, Any]) -> str:
 
 
 def item_time_of(md: Mapping[str, Any]) -> datetime | None:
-    """`source_modified_at` as a UTC time; None when absent, unreadable or out of range."""
-    raw = md.get("source_modified_at")
+    """A document's item time as a UTC time: a meeting copy's `source_created_at` (its
+    start) when that reads, else `source_modified_at`; None when absent, unreadable or out
+    of range."""
+    if md.get("source_kind") in CREATED_DATE_KINDS and (at := _time_at(md, "source_created_at")):
+        return at
+    return _time_at(md, "source_modified_at")
+
+
+def _time_at(md: Mapping[str, Any], key: str) -> datetime | None:
+    raw = md.get(key)
     if not isinstance(raw, str):
         return None
     try:

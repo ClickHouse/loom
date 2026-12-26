@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -222,6 +223,42 @@ async def test_a_window_read_that_raised_is_named_and_fuses_nothing(window: str)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("held", ["refused", "deferred", "endpoint"])
+async def test_only_an_embed_held_for_its_endpoint_drops_the_vector_rank(
+    monkeypatch, caplog, held: str
+) -> None:
+    """A report embedding the gateway refused (403) or deferred (503) for its identity is
+    the request's answer; one held for its endpoint sent nothing, and the other signals
+    rank without it, with no log line of its own."""
+    from server.core.errors import ModelCallDeferred, ModelCallRefused, ModelEndpointInsecure
+    from server.observability import degradations
+
+    error = {
+        "refused": ModelCallRefused("the agent is over its budget"),
+        "deferred": ModelCallDeferred("too many of the agent's requests in progress"),
+        "endpoint": ModelEndpointInsecure("A model endpoint is plain HTTP", hold_s=300.0),
+    }[held]
+
+    class _Refusing:
+        async def embed(self, text: str) -> list[float]:
+            raise error
+
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: _Refusing())
+    with degradations.unit():
+        if held == "endpoint":
+            with caplog.at_level(logging.INFO, logger=cbf.logger.name):
+                assert await cbf._embed("crash in the join") == []
+            assert [n.split(" (")[0] for n in degradations.current()] == [
+                "embedder: fusion_vector_leg_dropped"
+            ]
+            assert [r for r in caplog.records if r.name == cbf.logger.name] == []
+        else:
+            with pytest.raises(type(error)):
+                await cbf._embed("crash in the join")
+            assert degradations.current() == []
+
+
+@pytest.mark.asyncio
 async def test_rerank_is_off_by_default_and_keeps_order_on_failure(monkeypatch) -> None:
     pool = [_cand(1), _cand(2)]
     got, info = await cbf.rerank_stage(pool, text="report", carried=())
@@ -250,3 +287,78 @@ async def test_rerank_puts_the_models_pick_first(monkeypatch) -> None:
     got, info = await cbf.rerank_stage([_cand(1), _cand(2)], text="report", force=True, carried=())
     assert [c.pr_number for c in got] == [2, 1] and got[0].why[0] == "llm_rerank"
     assert info["reranked"] == 1
+
+
+def _replies(monkeypatch, text: str) -> None:
+    """The rerank model answers `text`, as a fallback of the configured model does."""
+
+    class Reply:
+        async def complete(self, **_kw):
+            return SimpleNamespace(text=text, model="the-model-that-answered")
+
+    monkeypatch.setattr("server.llm.client.get_llm_client_for_model", lambda _m: Reply())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", ["{}", '{"answer": "2"}', '{"ranking": "2"}'])
+async def test_a_reply_with_no_ranking_is_a_failed_rerank(monkeypatch, reply: str) -> None:
+    from server.observability import degradations
+
+    _replies(monkeypatch, reply)
+    pool = [_cand(1), _cand(2)]
+    with degradations.unit():
+        got, info = await cbf.rerank_stage(pool, text="report", force=True, carried=())
+        notes = degradations.current()
+    assert got == pool and info == {"status": "failed", "trigger": "asked"}
+    assert notes == ["llm: bisect_rerank_skipped (ValueError)"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("ranking", "reranked"), [("[]", 0), ('[{"i": 2, "p": 0.8}]', 1)])
+async def test_a_rerank_names_the_model_that_answered(
+    monkeypatch, ranking: str, reranked: int
+) -> None:
+    """An empty ranking is an answer too."""
+    from server.observability import degradations
+
+    _replies(monkeypatch, f'{{"ranking": {ranking}}}')
+    with degradations.unit():
+        _, info = await cbf.rerank_stage(
+            [_cand(1), _cand(2)], text="report", force=True, carried=()
+        )
+        assert degradations.current() == []
+    assert info["model"] == "the-model-that-answered" and info["reranked"] == reranked
+
+
+async def _reranked(monkeypatch, ranking: str) -> tuple[list[int], dict]:
+    """The order and the answer of a rerank of PRs 1 and 2 whose model replies `ranking`."""
+
+    _replies(monkeypatch, f'{{"ranking":[{ranking}]}}')
+    got, info = await cbf.rerank_stage([_cand(1), _cand(2)], text="report", force=True, carried=())
+    return [c.pr_number for c in got], info
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "index", ['"\u00b2"', pytest.param('"' + "9" * 5000 + '"', id="5000 digits")]
+)
+async def test_a_ranking_entry_whose_index_is_no_ascii_number_is_skipped(
+    monkeypatch, index: str
+) -> None:
+    """Fails when an entry's `i` is read with `str.isdigit` alone, which passes digits
+    `int` refuses and sets no length: the reply would raise out of a rerank that keeps
+    its order on any failure, where an entry that names no candidate is skipped."""
+    order, info = await _reranked(monkeypatch, f'{{"i":{index},"p":0.9}},{{"i":2,"p":0.8}}')
+    assert order == [2, 1] and info["reranked"] == 1 and info["top_p"] == 0.8
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("p", ['"high"', "[0.9]", "NaN", "1e999"])
+async def test_a_ranking_entry_whose_confidence_is_no_finite_number_has_none(
+    monkeypatch, p: str
+) -> None:
+    """Fails when an entry's `p` is converted unchecked: text or a list would raise out of
+    the rerank, and a non-finite number would be answered as `top_p`, where an entry with
+    no `p` has 0."""
+    order, info = await _reranked(monkeypatch, f'{{"i":2,"p":{p}}}')
+    assert order == [2, 1] and info["reranked"] == 1 and info["top_p"] == 0.0

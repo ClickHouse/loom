@@ -61,7 +61,7 @@ on any other file `transcription` has no effect, and `knowledge.ingest` names it
 deployment's `max_media_seconds` plus 600 seconds (7,200 seconds stand in when
 `knowledge.formats` names no bound), polling less often while the job is in its
 `transcribe` stage. A job that waits for quota or spend may outlast any wait: the
-`TimeoutError` names the job's state and stage, and the job goes on on the server.
+`TimeoutError` names the job's state and stage, and the job continues on the server.
 
 `language` is a tag such as `en` or `pt-BR`, or `auto` (the default) to detect it; a
 transcriber that does not know it detects it. `diarize` labels speakers, on by default
@@ -145,11 +145,31 @@ A WebVTT file is read exactly as a recording source reads a meeting store's tran
 so the same file gives the same text and turns either way:
 
 - A cue's speaker is its `<v Name>` span, or a leading `Name: ` when most cues start that
-  way.
+  way. Zoom writes the display name, which may carry an organisation
+  (`Ana Ruiz (Example Corporation): `), and the speaker is that name as written.
+  WhisperX writes `[SPEAKER_00]: `, and the brackets around such a label are dropped, so
+  its `.vtt` file names the speakers its JSON names. Any other name keeps its brackets: a
+  meeting participant named `[Guest]` is matched by that name.
 - A cue with no text is dropped and counted in the job's warnings; a cue whose timing
   cannot be read is skipped.
-- A cue's times are its offsets in the recording. The file gives no meeting start, so
-  turns have no UTC time, and no confidence.
+- A cue's times are its offsets in the recording, with or without leading zeros
+  (`0:0:5.320`). The file gives no meeting start, so turns have no UTC time, and no
+  confidence.
+- Cue identifiers, cue settings, `NOTE` and `STYLE` blocks and the tags inside a cue are
+  skipped. Cues are laid out in the order of their start, so cues that overlap follow
+  each other.
+- Cues in a row with one speaker, or with none, are one turn: a file that names no
+  speakers, as Whisper writes it or as a Teams recording's transcript downloads without
+  speaker names, has one turn per five-minute section.
+
+Loom's tests read a real Zoom transcript and a real Teams transcript, each cut to a few
+cues, besides files in each format's documented shape (`tests/fixtures/transcripts/`).
+Teams also downloads a transcript as a `.docx` file, which an upload reads as a Word
+document with no turns: upload the `.vtt` file. Google documents no `.vtt` file for
+Meet. A Meet transcript is a Google Docs file, which the Drive source reads. The Meet
+REST API also serves its entries, which the [Google Meet recipe](#google-meet) converts.
+The tests hold no real Meet transcript under a licence they can use, so they run that
+recipe on entries written after the API's reference.
 
 ## Low-confidence words
 
@@ -174,14 +194,21 @@ What reads them:
 - Each turn's `asr_confidence`: the mean of its scored words.
 
 The score is the service's own, and Loom does not recalibrate it: services differ in how
-their scores spread, so pick the threshold for the service you use. The reports are made
-when the transcript is stored. A new threshold applies to transcripts ingested after it;
-ingest a file again to report it at the new threshold.
+their scores spread, so pick the threshold for the service you use. On a four-minute
+excerpt of a four-person meeting from the AMI Meeting Corpus, the small Whisper model
+scores 116 of its 661 words below 0.6, about one word in six. Of those, 48 are the first
+word of a segment, so at 0.6 most of its 59 segments open with a report. A threshold of
+0.3 reports 44 words, about one in fifteen.
+
+The reports are made when the transcript is stored. A new threshold applies to
+transcripts ingested after it; ingest a file again to report it at the new threshold.
 
 ## Convert a service's output
 
-Each recipe reads the service's JSON result and writes a `.transcript.json` file. Check
-the field names against the version of the service you use.
+Each recipe reads the service's JSON result and writes a `.transcript.json` file. Loom's
+tests run each one on a file in its service's documented format
+(`tests/fixtures/transcripts/`), and the Whisper recipe also on real Whisper output;
+check the field names against the version of the service you use.
 
 ### Deepgram
 
@@ -221,14 +248,15 @@ with open("standup.transcript.json", "w") as f:
 
 ### AssemblyAI
 
-With speaker labels on, `utterances[]` holds each turn. Its times are milliseconds, so
-divide them by 1,000; `words[].confidence` is the word's score.
+With speaker labels on, `utterances[]` holds each turn. Its `speaker` is a letter (`A`,
+`B`), or the name or role that speaker identification gave it. Its times are
+milliseconds, so divide them by 1,000; `words[].confidence` is the word's score.
 
 ```python
 def assemblyai(result: dict, title: str) -> dict:
     turns = [
         {
-            "speaker": f"Speaker {u['speaker']}",
+            "speaker": u["speaker"] if len(u["speaker"]) > 1 else f"Speaker {u['speaker']}",
             "start": u["start"] / 1000,
             "end": u["end"] / 1000,
             "text": u["text"],
@@ -248,25 +276,77 @@ def assemblyai(result: dict, title: str) -> dict:
     return {"title": title, "turns": turns}
 ```
 
-### WhisperX
+### Whisper and WhisperX
 
-After alignment and diarization, `segments[]` holds each turn, with times in seconds. A
-word's `score` is the probability of its alignment to the audio, not a recognition
-confidence, so this recipe sends no confidence: a low alignment score marks a word placed
-badly in time, not a word heard wrongly. A word whose time could not be aligned, such as
-a number, has no `start`.
+Whisper and WhisperX write their JSON output with the speech in `segments[]` and times in
+seconds. Run Whisper with word timestamps on:
+`--output_format json --word_timestamps True` for the `whisper` command and the commands
+built on faster-whisper. Convert WhisperX's output after alignment and diarization, which
+label segments with speakers such as `SPEAKER_00`. Whisper names no speakers, so the
+segments of a section are one turn, as in its `.vtt` file.
+
+A Whisper word's `probability` is the model's probability of the word, a recognition
+confidence, and this recipe sends it. A WhisperX word has a `score` instead, the
+probability of its alignment to the audio, which the recipe does not send: a low
+alignment score marks a word placed badly in time, not a word heard wrongly. A WhisperX
+word that could not be aligned, such as a number, has no `score`. It takes the times of
+the nearest aligned word of its sentence, and has none when no word of its sentence was
+aligned.
 
 ```python
-def whisperx(result: dict, title: str) -> dict:
+def whisper(result: dict, title: str) -> dict:
     turns = [
         {
             "speaker": s.get("speaker", ""),
             "start": s["start"],
             "end": s["end"],
             "text": s["text"],
-            "words": [{"text": w["word"], "start": w.get("start")} for w in s.get("words", [])],
+            "words": [
+                {"text": w["word"], "start": w.get("start"), "confidence": w.get("probability")}
+                for w in s.get("words", [])
+            ],
         }
         for s in result["segments"]
     ]
     return {"title": title, "turns": turns}
+```
+
+### Google Meet
+
+The Meet REST API serves a transcript's entries (`conferenceRecords.transcripts.entries.list`)
+for 30 days after the meeting ends. An entry is one participant's speech, with its start
+and end as UTC times and no score. Pass the recipe one object: the transcript
+(`conferenceRecords.transcripts.get`) as `transcript`, and the `participants` of
+`conferenceRecords.participants.list` and the `transcriptEntries` of the entries list,
+each joined over every page. A turn's times count from the transcript's start, which is
+also the file's `started_at`. Its speaker is the participant's display name: a signed-in
+user's name, the name an anonymous user typed, or a phone user's partly hidden number.
+`datetime.fromisoformat` reads the API's times from Python 3.11 on.
+
+```python
+from datetime import datetime
+
+
+def meet(result: dict, title: str) -> dict:
+    started = result["transcript"]["startTime"]
+    zero = datetime.fromisoformat(started)
+    names = {}
+    for p in result["participants"]:
+        user = p.get("signedinUser") or p.get("anonymousUser") or p.get("phoneUser")
+        names[p["name"]] = user["displayName"]
+    turns = [
+        {
+            "speaker": names[e["participant"]],
+            "start": (datetime.fromisoformat(e["startTime"]) - zero).total_seconds(),
+            "end": (datetime.fromisoformat(e["endTime"]) - zero).total_seconds(),
+            "text": e["text"],
+        }
+        for e in result["transcriptEntries"]
+    ]
+    return {
+        "title": title,
+        "started_at": started,
+        "participants": [{"name": name} for name in names.values()],
+        "turns": turns,
+    }
 ```

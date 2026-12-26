@@ -35,10 +35,13 @@ const pack = new Datapack("dev", "local", {
 });
 const bot = pack.agent("assistant");
 
-// write: dedup, conflict detection and bitemporal validity are the server's job
+// write: dedup, conflict detection and validity dates are the server's job; `labels: []`
+// says the value was not read through Loom, which a bot's write that read nothing declares
 await bot.remember("seat_pref", "Prefers an aisle seat on long flights.", {
   userId: "u-42",
   tags: ["travel"],
+  labels: [],
+  wait_for_verdict: true, // so the search below finds it
 });
 
 // read: semantic search over every agent's memories in the namespace
@@ -355,11 +358,13 @@ A bot registered with `loom bot create` needs no long-lived secret. With `LOOM_C
 - a key, set by exactly one of `LOOM_CLIENT_KEY_FILE` (a PEM file), `LOOM_CLIENT_KEY` (the PEM itself) or `LOOM_CLIENT_KEY_SECRET` (an AWS Secrets Manager id or ARN; install `@aws-sdk/client-secrets-manager`). The key is read again for each token, so rotation is picked up. P-256, Ed25519 and RSA keys sign as ES256, EdDSA and RS256.
 - a workload token: `LOOM_WORKLOAD_TOKEN`, or the file `LOOM_WORKLOAD_TOKEN_FILE` (re-read for each token), or, in GitHub Actions (`permissions: id-token: write`), one asked for `LOOM_WORKLOAD_AUDIENCE`.
 
+With `LOOM_DPOP=1` (or `dpop: true`) the bot also proves a key of its own, made for the process and never exported; a server that binds bot tokens to proof keys answers a DPoP token, and every request then goes as `Authorization: DPoP <token>` with a fresh proof ([tokens bound to the bot's key](https://github.com/ClickHouse/loom/blob/main/docs/operations/sso.md#tokens-bound-to-the-bots-key-dpop)).
+
 Bot sign-in is Node-only. `transport.apiKeyHint` reads `bot:<client id>`; pass `tokenProvider: new MachineLogin({...})`, or any `{ token(refused?) }`, to choose it in code.
 
 ### Your tokens
 
-`loom.account` (and `bot.account` on an `Agent`) makes, lists and revokes your own tokens, as the dashboard's Settings → Tokens does. A new token is never wider than your own grants. `namespaces` is `"*"` by default: every namespace you belong to, now and later. A list without `"*"` reads exactly those, in read order, each a bare name or `{ namespace, role }`. `ttlDays` defaults to 90, `0` never expires. The token is in the answer once, with `saves_to` and each MCP client's setup in `clients`.
+`loom.account` (and `bot.account` on an `Agent`) makes, lists and revokes your own tokens, as the dashboard's Settings → Tokens does. A new token is never wider than your own grants. `namespaces` is `"*"` by default: every namespace you belong to, now and later. A list without `"*"` reads exactly those, in read order, each a bare name or `{ namespace, role }`. `ttlDays` defaults to 90, `0` never expires. The token is in the answer once, with `saves_to` and each MCP client's setup in `clients`. `toolset` names the MCP listing those setups mount, such as `"context"` or `"coding+context"`; it is a setup, never a grant, and an answer that does not echo it throws `NotAppliedError` whose `answer` holds the token. `personal: true` makes a "My coding agent" token, which acts as you, from a sign-in session, and searches your connected accounts live unless `liveAccounts: false`, which only a personal token takes; a personal token's answer that does not echo `live_accounts: true` throws `NotAppliedError` the same way, unless `liveAccounts: false` was given.
 
 ```ts
 const loom = new LoomClient({ baseUrl, apiKey });
@@ -369,7 +374,8 @@ const ci = await loom.account.createToken(["support", { namespace: "docs", role:
   role: "writer",
   ttlDays: 30,
 });
-console.log(ci.token, ci.saves_to, ci.expires_at);
+const reader = await loom.account.createToken(["docs"], { name: "reader", toolset: "context" });
+console.log(ci.token, ci.saves_to, ci.expires_at, reader.clients["claude-code"].command);
 for (const t of await loom.account.tokens()) console.log(t.name, t.namespaces, t.revoked_at);
 await loom.account.revokeToken("ci");
 ```
@@ -427,7 +433,13 @@ for (const call of completion.choices[0].message.tool_calls ?? []) {
 can correct. `loom_remember` preserves the server receipt, including no-op merges,
 canonical keys and conflict peers; `stored` confirms a persisted row. `loom_recall`
 preserves abstention, code freshness, row status, provenance and verification metadata
-when supplied. `retrieval_risk` and `retrieval_confidence` score non-governed hits;
+when supplied. A memory says how far it holds in `code_changed_since`, `upstream_changed`,
+`names_replaced`, `contradicted_by_user`, `protected`, `fact_scope_label`, `fact_branch`
+and `fact_scope_ended`, each present only when set. The caller's own
+[private notes](https://github.com/ClickHouse/loom/blob/main/docs/features/namespaces-and-sharing.md#private-notes)
+are placed among the memories by similarity, each with `private: true`; `abstain` judges
+the team's memories alone. `searched` says where a search that found nothing looked.
+`retrieval_risk` and `retrieval_confidence` score non-governed hits;
 `governed` identifies authoritative definitions and `term_leg` reports the definition
 lookup status. Memory results remain valid JSON under `maxResultChars`: whole omitted
 memories are counted in `omitted`, and metadata that cannot fit returns `insufficient`
@@ -503,6 +515,49 @@ if (await bot.canCall("cost.budget_status")) …        // the Agent's own names
 caps.callable(namespace);                             // every served op this token may call there
 ```
 
+## Push documents from your own service
+
+A push source is a document source your own service sends to Loom; a namespace admin
+assigns it to the service account your service runs as, with reader `push` and
+`PUSH_PROFILE_DIGEST`. `PushSession.run` runs one turn: it skips each document already
+stored at its revision, sends the rest in batches and records the progress. A full
+session (`full: true`) replaces the source's set: `finish()` retires every copy it did
+not name. A turn lasts the server's `knowledge_source_sync_max_pass_seconds`, so load a
+large set with incremental sessions, then run one full session that names the unchanged
+documents with `keep()`. On a source assigned `mirrored`, `keep()` returns the ids whose
+stored access list is older than half the source's `permission_lag_bound_s`: send those
+again with `put()`, with their current `access`.
+
+```ts
+import { type Agent, PushSession } from "@clickhouse/loom";
+
+type Page = { id: string; title: string; text: string; etag: string; changed: boolean };
+const doc = (p: Page) => ({ id: p.id, title: p.title, text: p.text, revision: p.etag });
+
+async function pushPages(bot: Agent, pages: Page[]) {
+  for (let i = 0; i < pages.length; i += 20_000) {
+    // the first load, a turn each
+    await PushSession.run(bot, { namespace: "handbook", source: "pages" }, async (push) => {
+      for (const page of pages.slice(i, i + 20_000)) await push.put(doc(page));
+      return push.finish();
+    });
+  }
+  return PushSession.run(
+    bot,
+    { namespace: "handbook", source: "pages", full: true },
+    async (push) => {
+      const due = new Set(await push.keep(pages.filter((p) => !p.changed).map((p) => p.id)));
+      for (const page of pages.filter((p) => p.changed || due.has(p.id))) await push.put(doc(page));
+      return push.finish(); // status "ok", or "held" when the share guard holds a loss
+    },
+  );
+}
+```
+
+A dependency the server reports down throws `PushError` with its `retryAfterS`: run the
+session again after it. See
+[documents an owner's service pushes](https://github.com/ClickHouse/loom/blob/main/docs/guides/document-worker-as-a-service.md#documents-an-owners-service-pushes).
+
 ## Pagination
 
 ```ts
@@ -534,7 +589,7 @@ import { loomMemoryTool } from "@clickhouse/loom/integrations/claude-memory";
 const memory = loomMemoryTool(bot, { store: "u-42" }); // client.beta.messages.toolRunner({ tools: [memory], ... })
 ```
 
-The Claude API memory tool's commands (`view`, `create`, `str_replace`, `insert`, `delete`, `rename`) over Loom documents: each file under `/memories` is the document `loom-memory://<store>/memories/<path>`, the same documents the Python `loom.integrations.claude_memory` tools read. Built with `betaMemoryTool` from `@anthropic-ai/sdk`, an optional peer dependency (1.8.x or 1.11.x). `loomMemoryHandlers(bot, { store })` returns the command handlers alone, for a loop that dispatches the calls itself.
+The Claude API memory tool's commands (`view`, `create`, `str_replace`, `insert`, `delete`, `rename`) over Loom documents: each file under `/memories` is the document `loom-memory://<store>/memories/<path>`, the same documents the Python `loom.integrations.claude_memory` tools read. Built with `betaMemoryTool` from `@anthropic-ai/sdk`, an optional peer dependency (1.8.x, 1.11.x or 1.25.x). `loomMemoryHandlers(bot, { store })` returns the command handlers alone, for a loop that dispatches the calls itself.
 
 ## LangChain.js
 
@@ -592,7 +647,7 @@ import { loomTools } from "@clickhouse/loom/integrations/mastra";
 const tools = loomTools(bot, { userId: "u-42" }); // new Agent({ id, name, model, instructions, tools }) from @mastra/core/agent
 ```
 
-Loom's agent verbs (`AgentTools`) as Mastra tools keyed by name, built with `createTool` from `@mastra/core`, an optional peer dependency (1.83.x, whose dependencies need Node 22.22 or later).
+Loom's agent verbs (`AgentTools`) as Mastra tools keyed by name, built with `createTool` from `@mastra/core`, an optional peer dependency (1.83.x or 1.91.x, whose dependencies need Node 22.22 or later).
 
 `LoomMemoryStorage` implements Mastra's native memory storage domain for one resource:
 

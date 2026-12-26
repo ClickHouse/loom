@@ -13,6 +13,7 @@ import hashlib
 import json
 import time
 import uuid
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -30,6 +31,8 @@ from server.core.errors import (
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
+    ProviderUnavailableError,
+    ValidationError,
 )
 from server.core.pg import PostgresUnavailableError
 from server.erasure.domain.scopes import ERASED
@@ -39,10 +42,14 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeIngestOptions,
     KnowledgeIngestStatusInput,
 )
-from server.knowledge.app import ingest, ingest_run
+from server.knowledge.app import dependency_checks, dependency_holds, extractors, ingest, ingest_run
+from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import ingestions, pg_jobs, pg_uploads
 from server.knowledge.store.documents import DocumentRow
 from tests.unit.source_claims_fake import heads_from_reads
+
+# The store's own delete of a version's datasets, which `world` replaces.
+_FORGET = datasets_repo.forget
 
 SQL = b"-- raw events\nCREATE TABLE events (id UInt64) ENGINE = MergeTree ORDER BY id;\nSELECT 1;\n"
 
@@ -64,6 +71,7 @@ class World:
     superseded: list[tuple[str, int]] = field(default_factory=list)
     retired: list[int] = field(default_factory=list)  # one chunk version each
     dead: set[int] = field(default_factory=set)  # every chunk version retired, however
+    deleted: list[tuple[str, int]] = field(default_factory=list)  # (uri, chunk version) deleted
     cancels: list[str] = field(default_factory=list)  # ingestion ids with a cancel
     # loom.knowledge_jobs: each job's row, its run token, whether a run's lease on it is
     # ahead (`leased`, its `lease_until`) and whether a cancel was asked.
@@ -144,8 +152,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     from server.core.vectors import codes_state
     from server.knowledge.store import blobs
     from server.knowledge.store import chunks as chunks_repo
-    from server.knowledge.store import datasets as datasets_repo
     from server.knowledge.store import documents as documents_repo
+    from server.knowledge.store import vector_copy as copy_repo
 
     async def insert_ingestion(row: dict[str, Any], **_: Any) -> None:
         w.jobs.append(dict(row))
@@ -248,6 +256,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.superseded.append((uri, before_version or 0))
         w.retire_source(uri, before_version)
         w.log.append("supersede")
+
+    async def delete_versions(org: str, ns: str, versions: Any, **_: Any) -> None:
+        pairs = [(str(u), int(v)) for u, v in versions]
+        w.deleted.extend(pairs)
+        # In place: a case may hold the list's own `extend`.
+        w.chunks[:] = [c for c in w.chunks if (c["source_uri"], c["doc_version"]) not in pairs]
+        w.log.append("delete")
 
     async def refuse_width(*a: Any, **k: Any) -> None:
         return None
@@ -386,7 +401,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(blobs, "read", read)
     monkeypatch.setattr(blobs, "put", put)
     monkeypatch.setattr(blobs, "locate", locate)
-    monkeypatch.setattr(chunks_repo, "vectors_by_input", vectors_by_input)
+    monkeypatch.setattr(copy_repo, "vectors_by_input", vectors_by_input)
     monkeypatch.setattr(chunks_repo, "insert_chunks", insert_chunks)
 
     async def count_active_for_doc(org: str, ns: str, uri: str, **_: Any) -> int:
@@ -419,6 +434,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     monkeypatch.setattr(chunks_repo, "count_version", count_version)
     monkeypatch.setattr(chunks_repo, "mark_doc_superseded", mark_doc_superseded)
+    monkeypatch.setattr(chunks_repo, "delete_versions", delete_versions)
 
     async def mark_docs_superseded(org: str, ns: str, before: Any, **kw: Any) -> None:
         for uri, bound in before.items():
@@ -580,6 +596,43 @@ def test_an_ingest_names_its_upload_and_carries_its_options_and_authorship(world
     assert job["sha256"] == world.uploads[job["upload_id"]]["sha256"]
 
 
+@pytest.mark.parametrize(
+    ("filename", "content_type", "declared", "stored"),
+    [
+        ("retention.sql", "application/sql", "", "sql"),
+        ("deck", "application/pdf", "", "pdf"),
+        ("table.bin", "application/octet-stream", "csv", "csv"),
+        ("Notes.MD", "text/plain", "", "markdown"),
+        ("call.transcript.json", "application/json", "", ""),
+    ],
+)
+def test_a_queued_job_stores_the_format_its_run_routes_by(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    filename: str,
+    content_type: str,
+    declared: str,
+    stored: str,
+) -> None:
+    """The job an ingest queues stores the format its run sends to the extractor service,
+    and routes to the service that format goes to; '' for a file the server converts,
+    which calls none."""
+    sent: list[tuple[str, str]] = []
+
+    async def extract(data: bytes, *, name: str, media_type: str, declared_format: str, **_: Any):
+        fmt = extractors.format_of(name, media_type, declared_format)
+        sent.append((fmt, extractors.endpoint_for(fmt, media_type)))
+        raise extractors.ExtractionFailed("invalid_source", "not read here")
+
+    monkeypatch.setattr(ingest_run, "extract", extract)
+    upload = _upload(world, filename=filename, content_type=content_type, format="")
+    job_id = _ingest(world, upload, options=KnowledgeIngestOptions(format=declared))
+    job = world.job(job_id)
+    assert job is not None and job["route_format"] == stored
+    _run(world, job_id)
+    assert sent == ([(stored, ingest_run.route_of(job))] if stored else [])
+
+
 def test_an_ingest_refuses_a_missing_foreign_or_expired_upload(world: World) -> None:
     with pytest.raises(NotFoundError):
         _ingest(world, "not-a-uuid")
@@ -712,24 +765,121 @@ def test_an_ingest_reads_stored_vectors_at_its_own_address_once_it_holds_a_docum
     assert seen == [("o", "ns", [], [uri], "ingest"), ("o", "ns", [uri], [uri], "ingest")]
 
 
-def test_an_extractor_that_cannot_be_reached_leaves_the_job_to_retry(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """An outage, not the source: the job goes back with a delay, nothing is
-    published, and the earlier revision keeps serving."""
+_EXTRACTOR = "http://extractor:8790"  # the route every format of these jobs takes
+
+
+def _unreachable_transport() -> Any:
+    """A service that takes no connection: each call fails before its body is read. Its
+    `extractions` counts the extraction calls sent."""
     import httpx
 
+    class Unreachable(httpx.AsyncBaseTransport):
+        extractions = 0
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            self.extractions += request.url.path.endswith("/v1/extract")
+            raise httpx.ConnectError("unreachable", request=request)
+
+    return Unreachable()
+
+
+def _exits_on_upload(reference: Any) -> Any:
+    """The reference service, which an extraction's body knocks out: it reads the body and
+    exits before it answers, and takes no connection until it is `up` again (restarted).
+    Its `extractions` counts the extraction calls sent."""
+    import httpx
+
+    class ExitsOnUpload(httpx.AsyncBaseTransport):
+        extractions = 0
+        up = True
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if not self.up:
+                raise httpx.ConnectError("unreachable", request=request)
+            if not request.url.path.endswith("/v1/extract"):
+                return await reference.handle_async_request(request)
+            self.extractions += 1
+            self.up = False
+            await request.aread()
+            raise httpx.RemoteProtocolError("the server disconnected", request=request)
+
+    return ExitsOnUpload()
+
+
+def _held_until_past(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The holds' clock moved past the end of the jobs' extractor's hold."""
+    held = dependency_holds.service_held(_EXTRACTOR)
+    assert held is not None
+    later = held.until + timedelta(seconds=1)
+    monkeypatch.setattr(dependency_holds, "utc_now", lambda: later)
+
+
+def test_an_extractor_that_cannot_be_reached_holds_the_job(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An outage, not the source: confirmed by a capabilities read that goes unanswered
+    too, the job goes back held until the hold ends, its attempt refunded, since its call
+    never reached the service, and nothing is published. The hold is the service's, never
+    the process's: another job of the route waits for it with no call and no attempt.
+    Once the hold ended and the extractor answers, the job's next run extracts and
+    publishes, and that extraction ends the hold."""
     from server.knowledge.app import extractors
 
-    def unreachable(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("unreachable", request=request)
-
-    monkeypatch.setattr(extractors, "transport", httpx.MockTransport(unreachable))
+    reference = extractors.transport
+    unreachable = _unreachable_transport()
+    monkeypatch.setattr(extractors, "transport", unreachable)
     job_id = _ingest(world, _upload(world))
     assert _run(world, job_id) == "pending"
     job = world.job(job_id)
-    assert job is not None and job["attempts"] == 1 and job["error_code"] == "retrying"
+    assert job is not None and job["attempts"] == 0 and job["error_code"] == "dependency_hold"
+    assert job["failure_class"] == "dependency" and job["next_attempt_at"] > _now()
     assert world.documents == [] and world.chunks == []
+    assert dependency_holds.service_held(_EXTRACTOR) is not None
+    assert dependency_holds.held_shared() is None, "no pass is held"
+
+    other = _ingest(world, _upload(world), source_uri="repo://other.sql")
+    assert _run(world, other) == "pending" and unreachable.extractions == 0
+    waiting = world.job(other)
+    assert waiting is not None and (waiting["attempts"], waiting["error_code"]) == (
+        0,
+        "dependency_hold",
+    )
+    assert waiting["error_message"].startswith("the extractor"), "inspect's extractor class"
+
+    monkeypatch.setattr(extractors, "transport", reference)
+    _held_until_past(monkeypatch)
+    assert _run(world, job_id) == "ready"
+    assert dependency_holds.service_held(_EXTRACTOR) is None
+    assert dependency_holds.recovered_since(None) == {"extractor"}
+
+
+def test_a_job_whose_upload_knocks_its_extractor_out_spends_its_attempts(
+    world: World, monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """A call whose body reached the service before it went down may be what knocked it
+    out: each hold after one keeps the run's attempt, so knowledge_ingest_max_attempts
+    ends the job `retries_exhausted`, class `dependency`, however long the service stays
+    down."""
+    from server.knowledge.app import extractors
+
+    settings_override(knowledge_ingest_max_attempts=2)
+    exits = _exits_on_upload(extractors.transport)
+    monkeypatch.setattr(extractors, "transport", exits)
+    job_id = _ingest(world, _upload(world))
+    for attempts in (1, 2):
+        exits.up = True  # restarted since: its capabilities answer until the upload
+        assert _run(world, job_id) == "pending"
+        job = world.job(job_id)
+        assert job is not None and (job["attempts"], job["error_code"]) == (
+            attempts,
+            "dependency_hold",
+        )
+        _held_until_past(monkeypatch)
+    exits.up = True
+    assert _run(world, job_id) == "failed" and exits.extractions == 2
+    job = world.job(job_id)
+    assert job is not None
+    assert (job["error_code"], job["failure_class"]) == ("retries_exhausted", "dependency")
 
 
 @pytest.mark.parametrize(
@@ -854,6 +1004,18 @@ def test_an_ingest_of_a_repositorys_document_is_refused_at_submit(world: World) 
     with pytest.raises(DocumentLockedError) as e:
         _ingest(world, _upload(world), source_uri=REPO_DOC)
     assert (e.value.status_code, e.value.extra["reason"]) == (423, "mirrored_from_repository")
+    assert len(world.jobs) == jobs
+
+
+def test_an_ingest_of_a_new_document_at_a_card_address_is_refused_at_submit(
+    world: World,
+) -> None:
+    """Fails when a new document is queued at an address `knowledge.get` reads as a
+    catalogue card's: the call answers 422 and no job is written."""
+    jobs = len(world.jobs)
+    with pytest.raises(ValidationError) as e:
+        _ingest(world, _upload(world), source_uri="catalog://ns/handbook")
+    assert (e.value.status_code, e.value.extra["reason"]) == (422, "card_address")
     assert len(world.jobs) == jobs
 
 
@@ -985,7 +1147,7 @@ def test_a_job_whose_holds_cannot_be_read_waits_to_retry(
     job_id = _ingest(world, _upload(world), tags=["team"])
     _hold(monkeypatch, readable=False)
     assert _run(world, job_id) == "pending"
-    assert world.job(job_id)["error_code"] == "retrying"  # type: ignore[index]
+    assert world.job(job_id)["error_code"] == "dependency_hold"  # type: ignore[index]
     assert len(world.documents) == 1
 
 
@@ -1039,11 +1201,23 @@ def test_a_missing_original_fails_original_gone(world: World) -> None:
     assert _run(world, job_id) == "failed" and world.job(job_id)["error_code"] == "original_gone"  # type: ignore[index]
 
 
+def _answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every dependency answers its check: a dependency failure is charged to the job."""
+
+    async def up(dep: str, **_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(dependency_checks, "down", up)
+
+
 def test_a_transient_failure_retries_with_a_growing_delay_then_fails(
-    world: World, settings_override: Any
+    world: World, settings_override: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A dependency failure whose dependency answers its check is the job's own: each
+    attempt is spent, and the last fails the job."""
     settings_override(knowledge_ingest_max_attempts=2)
-    world.fail_embed = BackendUnavailableError("provider down")
+    _answers(monkeypatch)
+    world.fail_embed = ProviderUnavailableError("no answer", provider="openai", model="m")
     job_id = _ingest(world, _upload(world))
     assert _run(world, job_id) == "pending"
     job = world.job(job_id)
@@ -1051,6 +1225,27 @@ def test_a_transient_failure_retries_with_a_growing_delay_then_fails(
     assert _run(world, job_id) == "failed"
     assert world.job(job_id)["error_code"] == "retries_exhausted"  # type: ignore[index]
     assert world.documents == []
+
+
+def test_a_store_failure_whose_store_answers_its_check_is_charged_to_the_job(
+    world: World, settings_override: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store failure past which the stores answer their check is the job's own (a
+    statement only it sends fails): each attempt is spent, the last fails the job, and
+    nothing holds the process."""
+
+    async def answers() -> bool:
+        return True
+
+    monkeypatch.setattr(dependency_checks, "_stores_answer", answers)
+    settings_override(knowledge_ingest_max_attempts=2)
+    world.fail_document = PostgresUnavailableError("lock timeout")
+    job_id = _ingest(world, _upload(world))
+    assert _run(world, job_id) == "pending"
+    assert world.job(job_id)["error_code"] == "retrying"  # type: ignore[index]
+    assert _run(world, job_id) == "failed"
+    assert world.job(job_id)["error_code"] == "retries_exhausted"  # type: ignore[index]
+    assert dependency_holds.held_shared() is None
 
 
 def test_a_defect_fails_the_job_instead_of_stalling_the_queue(
@@ -1438,6 +1633,38 @@ def test_an_upload_past_the_size_limit_is_refused_before_it_is_stored(
     assert world.uploads == {} and hashlib.sha256(SQL).hexdigest() not in world.originals
 
 
+class _Declared:
+    """A request that declares `size` for a body of three bytes, or for `body`."""
+
+    def __init__(self, size: str, body: bytes = b"abc") -> None:
+        self.headers = {"content-length": size}
+        self.body = body
+
+    async def stream(self) -> AsyncIterator[bytes]:
+        yield self.body
+
+
+async def test_a_declared_size_is_read_from_ascii_digits_of_a_bounded_length() -> None:
+    """Fails when the declared size is read with `str.isdigit` alone, which passes digits
+    `int` refuses and sets no length: the route would raise an error that is no answer,
+    where text that is no size declares none, with the body held to the limit as it
+    streams, and a run of more than nineteen digits is a size past the limit."""
+    from fastapi import HTTPException
+
+    from server.knowledge.app.upload_routes import _read_body
+
+    assert await _read_body(_Declared("3"), 10) == b"abc"  # type: ignore[arg-type]
+    assert await _read_body(_Declared("0" * 18 + "3"), 10) == b"abc"  # type: ignore[arg-type]
+    assert await _read_body(_Declared("\u00b2"), 10) == b"abc"  # type: ignore[arg-type]
+    with pytest.raises(HTTPException) as refused:
+        await _read_body(_Declared("\u00b2", b"a" * 11), 10)  # type: ignore[arg-type]
+    assert refused.value.status_code == 413
+    for size in ("9" * 19, "9" * 20, "0" * 19 + "3", "9" * 5000):
+        with pytest.raises(HTTPException) as refused:
+            await _read_body(_Declared(size), 10)  # type: ignore[arg-type]
+        assert refused.value.status_code == 413, size[:24]
+
+
 def test_an_upload_over_the_request_cap_is_stored_whole_under_its_own_limit(
     client: Any, world: World
 ) -> None:
@@ -1497,10 +1724,11 @@ def test_an_upload_is_admitted_as_an_op_is(
     assert world.uploads == {} and hashlib.sha256(SQL).hexdigest() not in world.originals
 
 
-def test_an_upload_is_admitted_when_the_limiter_fails_and_the_failure_is_counted(
+def test_an_upload_the_limiter_cannot_meter_is_refused_unless_an_operator_opts_in(
     client: Any, world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.core import fail_open, ratelimit
+    from server.core import limiter_errors, ratelimit
+    from server.settings import settings
 
     class _Broken:
         def check(self, *a: Any, **k: Any) -> Any:
@@ -1509,10 +1737,21 @@ def test_an_upload_is_admitted_when_the_limiter_fails_and_the_failure_is_counted
         check_caller = check
 
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: _Broken())
-    before = fail_open.counts().get("rate_limit", 0)
+    monkeypatch.setattr(limiter_errors, "_gates", {})
+    monkeypatch.setattr(limiter_errors, "_totals", {})
+    r = _post(client, SQL)
+    assert r.status_code == 503
+    assert r.json()["detail"]["reason"] == "rate_limiter_unavailable"
+    assert world.uploads == {}
+    assert limiter_errors.totals() == {("knowledge.add", "refused"): 1}
+    monkeypatch.setattr(settings, "ratelimit_on_error", "admit")
     assert _post(client, SQL).status_code == 201
-    # The early charge and the namespace tier each fail open and are each counted.
-    assert fail_open.counts()["rate_limit"] == before + 2
+    # The early charge and the namespace tier each meet the error and are each counted,
+    # under the op whose buckets the route draws.
+    assert limiter_errors.totals() == {
+        ("knowledge.add", "refused"): 1,
+        ("knowledge.add", "admitted"): 2,
+    }
 
 
 def test_a_job_erased_while_it_runs_publishes_nothing_and_writes_no_row(
@@ -1836,10 +2075,13 @@ def test_a_rerun_of_a_published_job_after_a_text_write_publishes_nothing_more(
     assert [d["revision"] for d in world.documents][-1] == 2
 
 
-def test_the_retry_delay_stops_doubling_at_an_hour(world: World, settings_override: Any) -> None:
+def test_the_retry_delay_stops_doubling_at_an_hour(
+    world: World, settings_override: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Many attempts never push a retry toward the job row's 30-day TTL."""
     settings_override(knowledge_ingest_max_attempts=30)
-    world.fail_embed = BackendUnavailableError("provider down")
+    _answers(monkeypatch)
+    world.fail_embed = ProviderUnavailableError("no answer", provider="openai", model="m")
     job_id = _ingest(world, _upload(world))
     job = world.job(job_id)
     assert job is not None
@@ -1935,7 +2177,7 @@ def test_a_postgres_refusal_that_committed_nothing_retries_the_job(world: World)
     world.fail_document = PostgresUnavailableError("lock timeout")
     job_id = _ingest(world, _upload(world))
     assert _run(world, job_id) == "pending" and world.left_to_expire == 0
-    assert world.job(job_id)["error_code"] == "retrying"  # type: ignore[index]
+    assert world.job(job_id)["error_code"] == "dependency_hold"  # type: ignore[index]
 
 
 def test_a_cancel_after_an_uncertain_insert_waits_for_the_job_to_settle(world: World) -> None:
@@ -1957,19 +2199,200 @@ def test_a_cancel_after_an_uncertain_insert_waits_for_the_job_to_settle(world: W
     assert _run(world, job_id) == "ready" and world.job(job_id)["revision"] == 2  # type: ignore[index]
 
 
-def test_a_job_erased_after_its_chunks_writes_no_document_row(world: World) -> None:
-    """An erasure that deletes the job's row between its chunk insert and its
-    document row: no document row is written for the erased scope."""
-    job_id = _ingest(world, _upload(world))
-    real_insert = world.chunks.extend
+_DELETED = "knowledge_ingest: job {} was deleted while it ran"
+_LEASE_LOST = "knowledge_ingest: lost the lease of job {}"
 
-    def erase_job(rows: Any) -> None:
+
+def _run_logged(w: World, caplog: pytest.LogCaptureFixture, job_id: str) -> list[tuple[str, str]]:
+    """Run the job to an answer of None: the (level, text) of each record its run logged."""
+    with caplog.at_level("INFO", logger=ingest_run.log.name):
+        assert _run(w, job_id) is None
+    return [(r.levelname, r.getMessage()) for r in caplog.records if r.name == ingest_run.log.name]
+
+
+def _deleted_after_its_chunks(w: World, job_id: str) -> list[int]:
+    """The job's row is deleted between its chunk insert and its next read of it: the
+    chunk version the run inserted, once it has."""
+    versions: list[int] = []
+    real_insert = w.chunks.extend
+
+    def delete_job(rows: Any) -> None:
         real_insert(rows)
-        world.jobs[:] = [j for j in world.jobs if j["ingestion_id"] != job_id]
+        versions.extend(sorted({r["doc_version"] for r in rows}))
+        w.held.pop(job_id, None)
+        w.jobs[:] = [j for j in w.jobs if j["ingestion_id"] != job_id]
 
-    world.on_chunks = erase_job
-    assert _run(world, job_id) is None
+    w.on_chunks = delete_job
+    return versions
+
+
+def _deleted_before_its_save(w: World, monkeypatch: pytest.MonkeyPatch, job_id: str) -> None:
+    """The job's row is deleted once its run has cut its chunk rows, just before the run
+    saves their version on the job at the publish stage."""
+    chunk_rows = ingest_run._chunk_rows
+
+    def delete_job(job: dict[str, Any], *a: Any, **k: Any) -> Any:
+        if job["ingestion_id"] == job_id:
+            w.held.pop(job_id, None)
+            w.jobs[:] = [j for j in w.jobs if j["ingestion_id"] != job_id]
+        return chunk_rows(job, *a, **k)
+
+    monkeypatch.setattr(ingest_run, "_chunk_rows", delete_job)
+
+
+def test_a_job_erased_after_its_chunks_writes_no_document_row(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An erasure that deletes the job's row between its chunk insert and its
+    document row: no document row is written for the erased scope, and the run deletes
+    the chunk version it saved as its own clock stamp, retiring nothing."""
+    job_id = _ingest(world, _upload(world))
+    versions = _deleted_after_its_chunks(world, job_id)
+    logged = _run_logged(world, caplog, job_id)
     assert world.documents == [] and world.job(job_id) is None
+    [version] = versions
+    assert world.chunks == [] and world.deleted == [("repo://retention.sql", version)]
+    assert world.retired == [] and world.superseded == []
+    assert logged == [("INFO", _DELETED.format(job_id))]
+
+
+def test_a_run_whose_job_row_is_gone_leaves_a_version_numbered_one_past_the_row_it_read(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The source's latest row carries a version ahead of this host's clock, so the run
+    numbers its chunk version one past it, a number another writer that read the same
+    row takes too: the run notes no version, and once its job's row is gone it deletes
+    nothing and leaves the chunks as stored. A version that is the run's own clock stamp
+    is deleted (`test_a_job_erased_after_its_chunks_writes_no_document_row`)."""
+    _run(world, _ingest(world, _upload(world)))
+    ahead = time.time_ns() + 10**12  # written by a host 1000 s ahead
+    world.documents[-1] = {**world.documents[-1], "version": ahead}
+    job_id = _ingest(world, _upload(world))
+    versions = _deleted_after_its_chunks(world, job_id)
+    forgotten = list(world.forgotten)
+    logged = _run_logged(world, caplog, job_id)
+    assert versions == [ahead + 1] and world.job(job_id) is None
+    assert world.deleted == [] and world.forgotten == forgotten and world.retired == []
+    assert [c for c in world.chunks if c["doc_version"] == ahead + 1]
+    assert logged == [("INFO", _DELETED.format(job_id))]
+
+
+@pytest.mark.parametrize("insert", ["returns", "raises"])
+def test_a_job_gone_after_the_document_row_was_sent_deletes_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, insert: str
+) -> None:
+    """Once the run has sent its document row the version is no longer the run's to
+    delete: a published version keeps its chunks when the next read of the job finds it
+    gone, whether the insert returned or raised with the row in (the retirement of the
+    older chunks failed), so the note is dropped before the row is sent."""
+    job_id = _ingest(world, _upload(world))
+    insert_one = ingest_run.documents_repo.insert_one
+    if insert == "raises":
+        world.fail_retire_older = RuntimeError("a defect")
+
+    async def sent_as_the_job_goes(row: dict[str, Any], **kw: Any) -> None:
+        try:
+            await insert_one(row, **kw)
+        finally:
+            world.jobs[:] = [j for j in world.jobs if j["ingestion_id"] != job_id]
+
+    monkeypatch.setattr(ingest_run.documents_repo, "insert_one", sent_as_the_job_goes)
+    *after_row, ended = _run_logged(world, caplog, job_id)
+    [doc] = world.documents
+    assert world.deleted == [] and doc["version"] not in world.dead
+    assert world.chunks and {c["doc_version"] for c in world.chunks} == {doc["version"]}
+    assert ended == ("INFO", _DELETED.format(job_id))
+    if insert == "raises":  # the row is in: the run goes on as a published job's
+        [(level, text)] = after_row
+        assert level == "WARNING" and "published; a step after its row failed" in text
+    else:
+        assert after_row == []
+
+
+def test_a_job_gone_before_its_chunk_version_is_saved_notes_and_deletes_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A run notes its chunk version once the save that records it has answered: a job
+    whose row is gone at that save holds no note, inserts no chunk and deletes nothing."""
+    job_id = _ingest(world, _upload(world))
+    _deleted_before_its_save(world, monkeypatch, job_id)
+    logged = _run_logged(world, caplog, job_id)
+    assert world.deleted == [] and world.forgotten == [] and world.chunks == []
+    assert world.documents == [] and world.job(job_id) is None
+    assert logged == [("INFO", _DELETED.format(job_id))]
+
+
+@pytest.mark.parametrize("row", ["there", "gone"])
+def test_a_run_with_no_token_that_lost_its_lease_reads_its_job_once(
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, row: str
+) -> None:
+    """Under the ClickHouse authority a run holds no token: one that lost its lease reads
+    its job once, with sequential consistency. With the row there it deletes nothing and
+    logs the lost lease; with no row it deletes the chunk version it saved as its own
+    clock stamp and logs that the job was deleted."""
+    from server.core import ch
+
+    job_id = _ingest(world, _upload(world))
+    get_ingestion = ingestions.get_ingestion
+    reads: list[bool] = []
+
+    async def read(*a: Any, **k: Any) -> Any:
+        reads.append(ch.sequential_reads_active())
+        return await get_ingestion(*a, **k)
+
+    def claimed() -> None:  # the run's last check of its lease follows, and finds it lost
+        reads.clear()
+        if row == "gone":
+            world.jobs[:] = [j for j in world.jobs if j["ingestion_id"] != job_id]
+
+    monkeypatch.setattr(ingestions, "get_ingestion", read)
+    world.lose_lease_in_claim, world.in_claim = True, claimed
+    logged = _run_logged(world, caplog, job_id)
+    assert reads == [True] and world.documents == [] and world.retired == []
+    if row == "gone":
+        [(uri, version)] = world.deleted
+        assert uri == "repo://retention.sql" and (uri, 0, version) in world.forgotten
+        assert world.chunks == [] and logged == [("INFO", _DELETED.format(job_id))]
+    else:
+        assert world.deleted == [] and world.forgotten == [] and world.chunks
+        assert logged == [("WARNING", _LEASE_LOST.format(job_id))]
+
+
+def test_a_cancel_during_the_delete_leaves_it_to_finish(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancel of the run's task that lands while its chunk version is deleted is raised
+    to the task at once, and both deletes still run to their end."""
+    from server.core import shielded
+    from server.knowledge.store import chunks as chunks_repo
+
+    job_id = _ingest(world, _upload(world))
+    versions = _deleted_after_its_chunks(world, job_id)
+    delete_versions = chunks_repo.delete_versions
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def held_delete(*a: Any, **k: Any) -> None:
+        started.set()
+        await release.wait()
+        await delete_versions(*a, **k)
+
+    async def cancelled_mid_delete() -> None:
+        run = asyncio.create_task(ingest_run.take_and_run(world.job(job_id)))  # type: ignore[arg-type]
+        reached = asyncio.create_task(started.wait())
+        await asyncio.wait({run, reached}, return_when=asyncio.FIRST_COMPLETED)
+        assert started.is_set()  # the run is inside its delete
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+        assert world.deleted == [] and world.forgotten == []
+        release.set()
+        assert await shielded.drain() == []
+
+    monkeypatch.setattr(chunks_repo, "delete_versions", held_delete)
+    asyncio.run(cancelled_mid_delete())
+    [version] = versions
+    assert world.deleted == [("repo://retention.sql", version)] and world.chunks == []
+    assert ("repo://retention.sql", 0, version) in world.forgotten
 
 
 def test_a_document_insert_the_claims_deadline_cut_off_stops_the_run(
@@ -1994,7 +2417,8 @@ def test_a_store_out_of_slots_puts_the_job_back(world: World) -> None:
     world.fail_embed = OverloadedError("no slot")
     job_id = _ingest(world, _upload(world))
     assert _run(world, job_id) == "pending"
-    assert world.job(job_id)["error_code"] == "retrying"  # type: ignore[index]
+    job = world.job(job_id)
+    assert job is not None and (job["error_code"], job["attempts"]) == ("dependency_hold", 0)
 
 
 def test_a_rerun_comes_only_after_an_uncertain_insert_has_settled(world: World) -> None:
@@ -2201,7 +2625,7 @@ def test_a_publish_that_fails_midway_through_a_tables_rows_deletes_them(
     world.fail_dataset_rows = 2  # the first batch lands, the second fails
     job_id = _csv_job(world)
     assert _run(world, job_id) == "pending"
-    assert world.job(job_id)["error_code"] == "retrying"  # type: ignore[index]
+    assert world.job(job_id)["error_code"] == "dependency_hold"  # type: ignore[index]
     # The empty catalog row written first names the dataset, so its rows are found.
     assert world.dataset_rows == [] and world.catalog == []
 
@@ -2256,6 +2680,11 @@ def test_an_erasure_between_a_tables_batches_stops_its_rows(
     monkeypatch.setattr(datasets.datasets_repo, "insert_rows", erased_after_one)
     assert _run(world, job_id) is None  # JobGone: the run writes nothing more
     assert inserted == 1 and world.dataset_rows == []
+    # The run deletes the chunk version it saved as its own clock stamp and forgets that
+    # version's datasets.
+    [(uri, version)] = world.deleted
+    assert uri == "repo://sales.csv" and (uri, 0, version) in world.forgotten
+    assert world.chunks == [] and world.catalog == [] and world.retired == []
 
 
 def test_a_delete_during_a_first_ingest_leaves_the_running_jobs_datasets_whole(
@@ -2267,7 +2696,6 @@ def test_a_delete_during_a_first_ingest_leaves_the_running_jobs_datasets_whole(
     from server.knowledge.api.models_knowledge import KnowledgeDeleteInput
     from server.knowledge.app import datasets
     from server.knowledge.app.writes import handle_knowledge_delete
-    from server.knowledge.store import datasets as datasets_repo
 
     monkeypatch.setattr(datasets, "_BATCH", 1)
     retired: list[dict[str, int]] = []
@@ -2315,11 +2743,52 @@ def test_a_delete_of_a_deleted_source_clears_a_snapshot_left_behind(world: World
 
 
 def test_forget_takes_one_version_bound() -> None:
-    from server.knowledge.store import datasets as datasets_repo
-
     for bounds in ({}, {"before": 2, "only": 1}):
         with pytest.raises(ValueError, match="before or only"):
             asyncio.run(datasets_repo.forget("o", "ns", ["u"], **bounds))
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+def test_a_publish_forgets_the_earlier_datasets_inside_their_journal_path(
+    world: World,
+    authority: str,
+    monkeypatch: pytest.MonkeyPatch,
+    census_guard: Callable[[Any], None],
+    pooled_guard: Callable[[Any], Any],
+) -> None:
+    """A publish deletes the datasets of the address's earlier versions with the store's
+    own statements, in ClickHouse and under the Postgres authority in its catalog first,
+    while the guard refuses a delete outside a journal path that holds its table: the run
+    ends ready and the guard counted nothing."""
+    from server.core import governance_journal, pg
+    from tests.unit.ch_fake import RecordingCH
+
+    ch = RecordingCH().on("SELECT DISTINCT dataset_id", [{"dataset_id": "ds_x"}])
+    census_guard(ch)
+    in_postgres: list[str] = []
+
+    class Conn:
+        async def fetch(self, sql: str, *_: Any) -> list[dict[str, Any]]:
+            in_postgres.append(sql)
+            return [{"dataset_id": "ds_x"}]
+
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[Conn]:
+        yield pooled_guard(Conn())
+
+    monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(datasets_repo, "_default_client", lambda: ch)
+    monkeypatch.setattr(datasets_repo, "forget", _FORGET)
+
+    job_id = _ingest(world, _upload(world))
+    assert _run(world, job_id) == "ready"
+
+    assert governance_journal.bypasses() == []
+    deleted = [s.sql.split()[2] for s in ch.statements("DELETE FROM", kind="execute")]
+    assert deleted == ["loom.dataset_rows", "loom.datasets"]
+    catalog = ["loom.knowledge_datasets"] if authority == "postgres" else []
+    assert [sql.split()[2] for sql in in_postgres] == catalog
 
 
 def test_a_metadata_edit_keeps_serving_the_datasets_and_their_approval(world: World) -> None:
@@ -2465,15 +2934,11 @@ def _gzipped(response: Any) -> Any:
 
 
 def _fault(name: str, w: World, monkeypatch: pytest.MonkeyPatch, settings_override: Any) -> None:
-    import httpx
-
     from server.core.errors import EmbedTimeoutError, ProviderUnavailableError
     from server.core.object_store import ObjectStoreError
+    from server.embedding.embedder import EmbedderExtraMissing, EmbedderKeyMissing
     from server.knowledge.app import extractors
     from server.knowledge.store import blobs
-
-    def unreachable(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("unreachable", request=request)
 
     async def bucket_fails(*a: Any, **k: Any) -> bytes:
         raise ObjectStoreError("get failed: ServiceUnavailable", operation="read")
@@ -2482,7 +2947,8 @@ def _fault(name: str, w: World, monkeypatch: pytest.MonkeyPatch, settings_overri
         raise ObjectStoreError("put failed: ServiceUnavailable", operation="put")
 
     if name == "extractor down":
-        monkeypatch.setattr(extractors, "transport", httpx.MockTransport(unreachable))
+        # No connection, so no call's body went out: a hold refunds its attempt.
+        monkeypatch.setattr(extractors, "transport", _unreachable_transport())
     elif name == "extractor past the timeout":
         settings_override(document_extractor_timeout_s=0.2)
         _extract_answers(monkeypatch, lambda r: _answer(200, r.content), slow_s=1.0)
@@ -2519,14 +2985,29 @@ def _fault(name: str, w: World, monkeypatch: pytest.MonkeyPatch, settings_overri
         w.fail_embed = EmbedTimeoutError("embedding took past its deadline")
     elif name == "embedder down after its client's retries":
         w.fail_embed = ProviderUnavailableError("no answer", provider="openai", model="m")
+    elif name in ("embedder without its key", "local embedder without its package"):
+        refusal = (
+            EmbedderKeyMissing("m", "openai", "OPENAI_API_KEY is not set")
+            if name == "embedder without its key"
+            else EmbedderExtraMissing("local:bge-small", "fastembed is not installed")
+        )
+
+        def builds_none() -> Any:
+            raise refusal
+
+        # This process builds no embedder: the job's build of it and the dependency
+        # check's both meet the refusal, before anything is embedded.
+        monkeypatch.setattr("server.embedding.get_embedder", builds_none)
     elif name == "embedder defect":
         w.fail_embed = ValueError("the provider answered 3 vectors for 4 inputs")
     else:
         raise AssertionError(name)
 
 
+# A fault whose dependency does not answer its check holds the job (`dependency_hold`,
+# still pending, its attempt refunded) instead of failing it.
 FAULTS = [
-    ("extractor down", "retries_exhausted"),
+    ("extractor down", "dependency_hold"),
     ("extractor past the timeout", "retries_exhausted"),
     ("service timed the source out", "timeout"),
     ("service has no parser for the format", "format_unavailable"),
@@ -2538,11 +3019,13 @@ FAULTS = [
     ("block marked with a screen reason", "invalid_artifact"),
     ("compressed answer", "retries_exhausted"),
     ("no extractor configured", "format_unavailable"),
-    ("bucket fails the original's read", "retries_exhausted"),
-    ("bucket refuses the artifact's write", "retries_exhausted"),
-    ("embedder down", "retries_exhausted"),
+    ("bucket fails the original's read", "dependency_hold"),
+    ("bucket refuses the artifact's write", "dependency_hold"),
+    ("embedder down", "dependency_hold"),
     ("embedder past its deadline", "retries_exhausted"),
-    ("embedder down after its client's retries", "retries_exhausted"),
+    ("embedder down after its client's retries", "dependency_hold"),
+    ("embedder without its key", "dependency_hold"),
+    ("local embedder without its package", "dependency_hold"),
     ("embedder defect", "internal"),
     ("document row refused after the chunks", "internal"),
 ]
@@ -2563,10 +3046,16 @@ def test_a_fault_on_the_next_revision_fails_typed_and_the_earlier_one_keeps_serv
     settings_override(knowledge_ingest_max_attempts=1)
     _fault(fault, world, monkeypatch, settings_override)
     job_id = _ingest(world, _upload(world, SQL + b"SELECT 2;\n"))
-    assert _run(world, job_id) == "failed"
+    queued = world.job(job_id)
+    assert queued is not None
+    attempts = queued["attempts"]
+    state = "pending" if code == "dependency_hold" else "failed"
+    assert _run(world, job_id) == state
     job = world.job(job_id)
-    assert job is not None and (job["state"], job["error_code"]) == ("failed", code)
+    assert job is not None and (job["state"], job["error_code"]) == (state, code)
     assert job["error_message"], "a failed job says why"
+    if code == "dependency_hold":
+        assert job["attempts"] == attempts, "a hold refunds the attempt"
     # Revision 1 is the live row, and only its chunks are served.
     assert world.documents == [first]
     live = [
@@ -3057,6 +3546,221 @@ def test_a_projection_that_fails_leaves_the_committed_job_and_warns(
         asyncio.run(pg_jobs.insert(row))
         assert asyncio.run(pg_jobs.save(row, 1)) == "saved"
     assert sum("not projected" in r.getMessage() for r in caplog.records) == 2
+
+
+def _job_row_stand_ins(
+    monkeypatch: pytest.MonkeyPatch, renewal: dict[str, int] | None
+) -> tuple[list[tuple[str, tuple[Any, ...]]], list[Any]]:
+    """`pg_jobs._write` over one job row whose take answers token 7 and whose renewals
+    answer `renewal`, and the thread renewals' `add` as a recorder, so no thread and no
+    ClickHouse client start: the statements sent, and the leases given to a thread."""
+    from server.core import leases
+
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+    on_thread: list[Any] = []
+
+    async def write(sql: str, *args: Any) -> Any:
+        sent.append((sql, args))
+        if sql is pg_jobs._TAKE:
+            return {"lease_token": 7, "row": {}}
+        return renewal if sql is pg_jobs._RENEW else None
+
+    monkeypatch.setattr(pg_jobs, "_write", write)
+    monkeypatch.setattr(leases._thread_renewals, "add", on_thread.append)
+    return sent, on_thread
+
+
+def test_under_postgres_a_run_renews_its_job_s_lease_on_the_row_past_its_ttl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each renewal is the job row's `_RENEW` under the take's token, sent from the event
+    loop: the run keeps its job past the lease's TTL, and the lease is given to no
+    renewal thread."""
+    sent, on_thread = _job_row_stand_ins(monkeypatch, {"?column?": 1})
+    key, ttl_s = ("org-a", "a", str(uuid.uuid4())), 1.2
+
+    async def run() -> None:
+        lease = await pg_jobs.take(*key, ttl_s=ttl_s)
+        assert lease is not None
+        async with lease.renewed():  # LeaseLost here is a lease no renewal reached
+            await asyncio.sleep(ttl_s * 1.25)
+
+    asyncio.run(run())
+    take, *renewals, release = sent
+    assert take == (pg_jobs._TAKE, (*key, ttl_s))
+    assert renewals and set(renewals) == {(pg_jobs._RENEW, (*key, 7, ttl_s))}
+    assert release == (pg_jobs._RELEASE, (*key, 7))
+    assert on_thread == []
+
+
+def test_under_postgres_a_renewal_that_finds_no_row_under_its_token_loses_the_lease(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another run took the job, or its row is gone: the renewal finds nothing, the block
+    is cancelled with LeaseLost and no later renewal is sent."""
+    from server.core import leases
+
+    sent, _ = _job_row_stand_ins(monkeypatch, None)
+    key, ttl_s = ("org-a", "a", str(uuid.uuid4())), 1.2
+
+    async def run() -> None:
+        lease = await pg_jobs.take(*key, ttl_s=ttl_s)
+        assert lease is not None
+        with pytest.raises(leases.LeaseLost):
+            async with lease.renewed():
+                await asyncio.sleep(ttl_s)
+        await asyncio.sleep(ttl_s / 3)  # two renewal periods past the loss
+
+    asyncio.run(run())
+    assert [sql for sql, _ in sent] == [pg_jobs._TAKE, pg_jobs._RENEW, pg_jobs._RELEASE]
+
+
+def test_under_postgres_a_run_whose_job_row_is_gone_deletes_the_chunk_version_it_saved(
+    world: World, on_pg: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The job's row is deleted between the run's chunk insert and its next read of it:
+    the run deletes the chunk version it saved as its own clock stamp and writes no
+    retirement and no document row."""
+    job_id = _ingest(world, _upload(world))
+    versions = _deleted_after_its_chunks(world, job_id)
+    logged = _run_logged(world, caplog, job_id)
+    [version] = versions
+    assert world.chunks == [] and world.deleted == [("repo://retention.sql", version)]
+    assert world.retired == [] and world.superseded == [] and world.documents == []
+    assert logged == [("INFO", _DELETED.format(job_id))]
+
+
+def _lease_lost_at_the_datasets(monkeypatch: pytest.MonkeyPatch, change: Callable[[], Any]) -> None:
+    """The run loses its lease at its dataset step, with no clock: `change` alters the job
+    Postgres holds, a renewal then finds no row under the run's token, the lease reads
+    lost and the run's task is cancelled, as the renewal loop and its `on_lost` do."""
+
+    async def lost(
+        job: dict[str, Any], parsed: Any, version: int, revision: int, prior: Any, lease: Any
+    ) -> Any:
+        change()
+        assert await lease.renew() is False
+        lease.lost = True
+        task = asyncio.current_task()
+        assert task is not None
+        task.cancel()
+        await asyncio.sleep(0)
+        raise AssertionError("the run went on past its lost lease")
+
+    monkeypatch.setattr(ingest_run, "_publish_datasets", lost)
+
+
+def test_a_renewal_that_finds_no_job_row_ends_the_run_as_a_deleted_jobs(
+    world: World, on_pg: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A renewal that finds no row loses the lease: the run reads its job once, finds no
+    row, deletes the chunk version it saved as its own clock stamp and logs that the job
+    was deleted."""
+    job_id = _ingest(world, _upload(world))
+    _lease_lost_at_the_datasets(monkeypatch, lambda: world.held.pop(job_id))
+    logged = _run_logged(world, caplog, job_id)
+    [(uri, version)] = world.deleted
+    assert uri == "repo://retention.sql" and (uri, 0, version) in world.forgotten
+    assert world.chunks == [] and world.retired == [] and world.documents == []
+    assert logged == [("INFO", _DELETED.format(job_id))]
+
+
+@pytest.mark.parametrize("read", ["taken", "refused"])
+def test_a_lease_another_run_took_deletes_nothing(
+    world: World,
+    on_pg: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    read: str,
+) -> None:
+    """A run that lost its lease to another run, or cannot read its job after the loss,
+    deletes nothing: the job's row is there, and its next run retires the version."""
+    job_id = _ingest(world, _upload(world))
+
+    async def refused(*_: Any) -> Any:
+        raise PostgresUnavailableError("connection refused")
+
+    def taken() -> None:
+        world.held[job_id]["token"] += 1
+        if read == "refused":
+            monkeypatch.setattr(pg_jobs, "read", refused)
+
+    _lease_lost_at_the_datasets(monkeypatch, taken)
+    logged = _run_logged(world, caplog, job_id)
+    assert world.deleted == [] and world.forgotten == [] and world.chunks
+    assert world.retired == [] and world.documents == []
+    assert logged[-1] == ("WARNING", _LEASE_LOST.format(job_id))
+    assert _DELETED.format(job_id) not in [text for _, text in logged]
+    assert len(logged) == (2 if read == "refused" else 1)
+
+
+def test_under_postgres_a_lost_lease_whose_job_is_still_the_runs_deletes_nothing(
+    world: World, on_pg: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A run that lost its lease and reads its job under its own token deletes nothing:
+    the job's row is there, and its next run retires the version."""
+    world.lose_lease_in_claim = True
+    job_id = _ingest(world, _upload(world))
+    logged = _run_logged(world, caplog, job_id)
+    assert world.held[job_id]["token"] == 1  # the take's: no other run took the job
+    assert world.deleted == [] and world.forgotten == [] and world.chunks
+    assert world.retired == [] and world.documents == []
+    assert logged == [("WARNING", _LEASE_LOST.format(job_id))]
+
+
+def test_a_run_holds_no_note_of_the_job_its_task_ran_before(
+    world: World, on_pg: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One task runs two jobs in turn, as a worker pass does. The first loses its lease to
+    another run after its chunk insert and ends with its chunk version noted; the second
+    finds its row gone before it saves a version. The second run holds no note of the
+    first's version and deletes nothing."""
+    first = _ingest(world, _upload(world))
+    second = _ingest(world, _upload(world), source_uri="repo://other.sql")
+
+    def taken() -> None:
+        world.held[first]["token"] += 1
+
+    _lease_lost_at_the_datasets(monkeypatch, taken)
+    _deleted_before_its_save(world, monkeypatch, second)
+
+    async def one_after_the_other() -> list[str | None]:
+        return [await ingest_run.take_and_run(world.job(job)) for job in (first, second)]  # type: ignore[arg-type]
+
+    assert asyncio.run(one_after_the_other()) == [None, None]
+    assert world.job(second) is None and world.deleted == []
+    assert {c["source_uri"] for c in world.chunks} == {"repo://retention.sql"}
+
+
+@pytest.mark.parametrize("failing", ["chunks", "datasets"])
+def test_a_delete_that_fails_is_logged_and_the_other_still_runs(
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, failing: str
+) -> None:
+    """A run whose job row is gone ends the same way when a delete of its chunk version
+    fails: the failure is a warning that names the job, its org and namespace and the
+    version, and not the address; the other delete still runs, and nothing is raised."""
+    from server.knowledge.store import chunks as chunks_repo
+
+    job_id = _ingest(world, _upload(world))
+    versions = _deleted_after_its_chunks(world, job_id)
+
+    async def refused(*_a: Any, **_k: Any) -> None:
+        raise BackendUnavailableError("ClickHouse is down", operation="delete")
+
+    if failing == "chunks":
+        monkeypatch.setattr(chunks_repo, "delete_versions", refused)
+    else:
+        monkeypatch.setattr(datasets_repo, "forget", refused)
+    logged = _run_logged(world, caplog, job_id)
+    [(level, text), last] = logged
+    assert level == "WARNING" and job_id in text and "BackendUnavailableError" in text
+    assert f"job {job_id} of o/ns: " in text and f"version {versions[0]} " in text
+    assert "retention.sql" not in text
+    assert last == ("INFO", _DELETED.format(job_id))
+    if failing == "chunks":
+        assert world.deleted == [] and len(world.forgotten) == 1
+    else:
+        assert len(world.deleted) == 1 and world.forgotten == []
 
 
 def test_under_postgres_an_expired_job_is_not_run(world: World, on_pg: None) -> None:

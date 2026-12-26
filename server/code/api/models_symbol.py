@@ -32,14 +32,17 @@ from server.code.api.models_common import (
     _PrPostImage,
     _ResultLessons,
     _trim_namespaces,
+    _WorkingTree,
+    _WorkingTreeOut,
 )
 from server.code.api.models_grep import GrepText
 from server.code.api.models_repo_groups import CrossRepoBlock
 from server.code.domain.units import CodeUnit
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 EDIT_TEST_CONTEXT_LINES = 10
 # An edit-context batch reads at most this many names, files, git diffs and caller lessons
@@ -56,24 +59,34 @@ _EditName = Annotated[
 ]
 
 
-class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyChars, AudienceInput):
+class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemInput, AudienceInput):
     name: str = Field(
         default="",
-        description="Name, path:symbol, path:line, or file with clues.",
+        description="Name, path:symbol or path:line.",
     )
+    flow_to: str = Field(
+        default="",
+        max_length=EDIT_NAME_CHARS,
+        description="Trace calls from name.",
+    )
+    # Literal text fragments or exact declarations.
     clues: list[GrepText] = Field(
         default_factory=list,
         max_length=255,
-        description="Text fragments or exact declarations.",
     )
+    # Batch of exact names or locations.
     names: list[_EditName] = Field(
         default_factory=list,
         max_length=EDIT_CONTEXT_MAX_NAMES,
-        description="Exact names or locations.",
     )
+    source_mode: Literal["inline", "numbered", "local_read"] = Field(
+        default="inline",
+        description="Return raw bodies by default, numbered lines or local read locations.",
+        json_schema_extra=MCP_HIDDEN,
+    )
+    # Set false to omit related bodies.
     include_related_source: bool = Field(
         default=True,
-        description="Set false after reading extra bodies.",
     )
     # A commit (4 to 40 hex chars) the `path:line` and `path:symbol` names are read at,
     # such as a merged PR's merge commit: each is answered at the indexed head, its file
@@ -99,8 +112,34 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyChars, AudienceIn
     diff: str = Field(default="", max_length=200_000, json_schema_extra=MCP_HIDDEN)
     # Estimated-token cap on the definitions and candidates of a `diff` or `names`, but
     # the first read is answered whatever its size; 0 (default) is no cap. The names past
-    # the cap are listed in `names_not_read`. Not with `name` or `clues`.
-    token_budget: int = Field(default=0, ge=0, json_schema_extra=MCP_HIDDEN)
+    # the cap are listed in names_not_read. A single edit counts its entire answer.
+    token_budget: int = Field(default=0, ge=0, description="Reply or batch token cap.")
+
+
+class RegistrationWire(BaseModel):
+    """One place that puts a function in a table, an event emitter or a list."""
+
+    # The registration as a sentence, with its place.
+    text: Annotated[str, CONTENT]
+    # table: an entry of a C or C++ table, or an argument of a macro | on: a handler of an
+    # event, of a signal or of an observer's method | list_add: an element of a list
+    role: str
+    # What it is found by: `T.f` or `T#i` (a member of a struct, by name or by position),
+    # `name[]` (an array), `MACRO()`, the event's name, `signal:name`, `method()`,
+    # `Class.field` or `[]name` (a list).
+    key: Annotated[str, CONTENT]
+    # The table's variable, or the event emitter as the source writes it.
+    container: Annotated[str, CONTENT] = ""
+    path: Annotated[str, CONTENT]
+    line: int
+
+
+def _drop_empty_sites(data: dict[str, Any]) -> dict[str, Any]:
+    """Leave empty lists of sites and zero counts off the wire."""
+    for key in ("registrations", "registrations_more", "boundaries", "boundaries_more"):
+        if not data.get(key):
+            data.pop(key, None)
+    return data
 
 
 # ============================================================
@@ -108,7 +147,7 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyChars, AudienceIn
 # ============================================================
 
 
-class CodeSymbolInput(_NamedNamespace, ReplyChars, AudienceInput):
+class CodeSymbolInput(_NamedNamespace, _WorkingTree, ReplyResume, PerItemInput, AudienceInput):
     # bare, qualified, or partially qualified name — or `path:line` / `path:symbol`
     # ("src/Foo.cpp:123"), which resolves to the innermost function
     # containing that line: a grep hit or review comment becomes the whole
@@ -126,8 +165,19 @@ class CodeSymbolInput(_NamedNamespace, ReplyChars, AudienceInput):
         description="Include retained implementation source when available; "
         "false returns metadata.",
     )
+    source_mode: Literal["inline", "numbered"] = Field(
+        default="inline",
+        description="Return raw bodies by default or prefix source lines with their numbers.",
+        json_schema_extra=MCP_HIDDEN,
+    )
     # Attach `recent_prs` (merged PRs over the definitions' paths) to the first definition.
     include_history: bool = True
+    include_relationships: bool = Field(
+        default=True,
+        description="Include citations, type hierarchy, registrations and fan-in by default, "
+        "keeping fan-in for filtering and sorting even when false.",
+        json_schema_extra=MCP_HIDDEN,
+    )
     # Attach `examples` (call sites that use the symbol) to the first definition.
     include_examples: bool = True
     test_examples_only: bool = Field(
@@ -148,7 +198,10 @@ class CodeSymbolInput(_NamedNamespace, ReplyChars, AudienceInput):
     # `first_written` (the day it was first written) and, when the memory was written
     # against another path or symbol than the definition has now, `code_moved`: where it
     # is (`path`, `symbol`, `start_line`, `end_line`) and what the memory's text still
-    # calls it (`was_path`, `was_symbol`).
+    # calls it (`was_path`, `was_symbol`). On the trunk, what that code calls or reads that
+    # changed since the memory was written: `dependencies_changed` (the last recorded first;
+    # for several matched members, in their order), `dependencies_changed_more` and, as a
+    # sentence, `dependencies_note`.
     # `lessons_unread: true` when the read, or one matched member's, failed or ran
     # past its bound; the lessons then served may be incomplete.
     include_lessons: bool = True
@@ -259,7 +312,7 @@ class CodeEditContextTarget(BaseModel):
         data: dict[str, Any] = handler(self)
         if not data.get("picked_by"):
             data.pop("picked_by", None)
-        return data
+        return _drop_empty_sites(data)
 
     name: str
     status: Literal["resolved", "ambiguous", "dependency", "not_found"]
@@ -276,6 +329,11 @@ class CodeEditContextTarget(BaseModel):
     # same_file | same_dir when the files of the batch's other names placed this bare
     # name on one of several definitions. "" and off the wire otherwise.
     picked_by: str = ""
+    # As on the answer of a single name: where the definition is registered, when its
+    # `callers` counts none.
+    registrations: list[RegistrationWire] = Field(default_factory=list)
+    # How many registrations were read and not listed; off the wire when 0.
+    registrations_more: int = 0
 
 
 class CodeEditReadSite(BaseModel):
@@ -295,7 +353,7 @@ class CodeEditReadSource(BaseModel):
     sites: list[CodeEditReadSite]
 
 
-class CodeSymbolOutput(AudienceEcho):
+class CodeSymbolOutput(_WorkingTreeOut, AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_empty_presence(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # presence / summary (and the other optional blocks) ride only when
@@ -305,6 +363,10 @@ class CodeSymbolOutput(AudienceEcho):
         )
         if not data.get("lessons_left_out"):
             data.pop("lessons_left_out", None)
+        if not data.get("flow"):
+            data.pop("flow", None)
+        if not data.get("edit_budget"):
+            data.pop("edit_budget", None)
         if not data.get("edit_targets"):
             data.pop("edit_targets", None)
         if not data.get("read_sources"):
@@ -315,7 +377,7 @@ class CodeSymbolOutput(AudienceEcho):
             data.pop("names_not_read", None)
         if not data.get("names_not_listed"):
             data.pop("names_not_listed", None)
-        return _lead_first(data)
+        return _lead_first(_drop_unset_overlay(_drop_empty_sites(data)))
 
     # code.symbol only (code.edit_context never reads it), first on the wire: for the
     # first function, method, class or type definition outside test files and documents,
@@ -350,7 +412,17 @@ class CodeSymbolOutput(AudienceEcho):
     # tier, confidence, path, line}. Absent for functions and when the seed has no hierarchy
     # edge.
     hierarchy: Annotated[dict[str, list[dict[str, Any]]], CONTENT] = Field(default_factory=dict)
-    # Source pointers when nothing resolved, or other hits outside a file-clue target.
+    # Where the first definition, a function, is put in a table, an event emitter or a list,
+    # at most 20: what calls through those can call it, so it is not dead code when it has no
+    # caller. In no count and no verdict. Absent when it is registered nowhere the index
+    # knows of. code.edit_context lists them for a name that resolved to one definition whose
+    # `callers` counts none; in a batch they are on the name's `edit_targets` entry.
+    registrations: list[RegistrationWire] = Field(default_factory=list)
+    # How many registrations were read and not listed, a floor when more than 200 rows have
+    # the name; off the wire when 0.
+    registrations_more: int = 0
+    # Source pointers when nothing resolved, or other hits outside a file-clue target. With
+    # `working_files`, first the definition that stands where the edits removed the one asked.
     candidates: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # Estimated tokens of the answer: lead, definitions, uses, cited documents,
     # neighbours and hierarchy blocks together.
@@ -407,6 +479,11 @@ class CodeSymbolOutput(AudienceEcho):
     # Presence summary: {present, absent, unknown} lists of namespaces; also filled
     # from the entry's `depends_on` namespaces when the name is not defined here.
     summary: dict[str, list[str]] = Field(default_factory=dict)
+    # With flow_to, the directed static path from name. Includes status, stop, ordered hops,
+    # symbols with numbered source, and any unresolved sites or override signatures.
+    flow: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
+    # File revision, anchor and omitted lines or blocks for a budgeted single edit.
+    edit_budget: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # Per-requested-name resolution for batched edit context only. Definitions are shared.
     edit_targets: list[CodeEditContextTarget] = Field(default_factory=list)
     # code.edit_context with `at_commit` below the head: {sha, head, names: [{name,
@@ -434,6 +511,14 @@ class CodeSymbolOutput(AudienceEcho):
     names_not_listed: int = 0
     # Edit context only. Cross-file source for indexed member reads and typed forwarding calls.
     read_sources: list[CodeEditReadSource] | None = None
+    # code.symbol only, on the wire when a working tree was sent: true = a definition of a
+    # file in `working_files` has its lines, signature and body from that text (tier
+    # `overlay`, no `body_hash`) and the ids of its index row, and one in `working_deleted`
+    # is not answered. The `lead` counts the callers of the sent text, and of the index in a
+    # file of `overlay_unused`; every other block describes the indexed code.
+    overlay: bool = False
+    # `working:` and a digest of what was sent.
+    overlay_head_sha: str = ""
 
 
 # ============================================================
@@ -441,7 +526,15 @@ class CodeSymbolOutput(AudienceEcho):
 # ============================================================
 
 
-class CodeCallersInput(_CodeIdentity, _PrPostImage, _ResultLessons, ReplyChars, AudienceInput):
+class CodeCallersInput(
+    _CodeIdentity,
+    _PrPostImage,
+    _WorkingTree,
+    _ResultLessons,
+    ReplyResume,
+    PerItemInput,
+    AudienceInput,
+):
     # Bare, qualified or partly qualified name of the seed symbol, or `path:line` for the
     # innermost function containing that line.
     name: str = ""
@@ -472,9 +565,9 @@ class CodeCallersInput(_CodeIdentity, _PrPostImage, _ResultLessons, ReplyChars, 
         default=None, ge=0.0, le=1.0, json_schema_extra=MCP_HIDDEN
     )
     # An OPEN pull request whose head the mirror holds (`refs/pull/N/head`). Its
-    # post-image is parsed and merged over the index for this read: a function the PR
-    # adds resolves as a seed, and the call sites the PR itself introduces are edges
-    # (tier `overlay`). The answer says `overlay: true` and names the head; 0 = the
+    # post-image is parsed and laid over the index for this read: a function the PR adds
+    # resolves as a seed, and the calls of a file it changes are those of the file's text at
+    # the head (tier `overlay`). The answer says `overlay: true` and names the head; 0 = the
     # index only.
     pr_number: int = Field(default=0, ge=0)
     # The edge kinds the walk follows — a subset of calls | inherits | overrides |
@@ -492,12 +585,14 @@ class CodeEdgeWire(BaseModel):
     @model_serializer(mode="wrap")
     def _drop_empty_via(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # `via_override` is on the wire only when dispatch put the edge there;
-        # `via` only when the caller is a registration function
+        # `via` only when the caller is a registration function; `resolved` only when false
         data: dict[str, Any] = handler(self)
         if not data.get("via_override"):
             data.pop("via_override", None)
         if not data.get("via"):
             data.pop("via", None)
+        if data.get("resolved"):
+            del data["resolved"]
         return data
 
     edge_kind: str
@@ -518,27 +613,35 @@ class CodeEdgeWire(BaseModel):
     # reached through a registry that constructs it and drives its interface,
     # not through a call site. "" and off the wire otherwise.
     via: str = ""
+    # False when the pull request removes or renames the definition this call names. Off
+    # the wire otherwise.
+    resolved: bool = True
 
 
 class CodeCandidateSiteWire(BaseModel):
-    """One declined call site that MAY call (callers) or MAY be called by
-    (callees) the seed. Not an edge: the resolver did not bind it."""
+    """One call site that MAY call (callers) or MAY be called by (callees) the seed: one the
+    resolver declined, or one that calls what a table, an event or a list holds. Not an
+    edge: nothing binds it."""
 
     path: Annotated[str, CONTENT]
     line: int
-    # the enclosing function of the site (callers) / the callee name as
-    # written at the site (callees)
+    # the enclosing function of the site, and the callee name as written there; of a site
+    # through a registration, the key it calls through (callers) or the function registered
+    # there (callees)
     caller: Annotated[str, CONTENT] = ""
     callee_text: Annotated[str, CONTENT] = ""
-    # ambiguous_overload | virtual_dispatch | unresolved_name
+    # ambiguous_overload | virtual_dispatch | unresolved_name, or through a registration:
+    # same_field (a struct's member) | same_event | same_list
     reason: str
     # 1/|candidates| floored at 0.1 for an ambiguous site; 0.5 for an
     # unresolved name (the index had no definition of the name when the file
     # was indexed — the seed being the one definition now says something
-    # about the table, not about the call)
+    # about the table, not about the call) or for a site through a registration
     confidence: float
+    # ambiguous | unresolved | registration
     disposition: str
-    # how many definitions of the bare name the resolver saw at the site
+    # how many definitions of the bare name the resolver saw at the site; of a site through a
+    # registration, how many functions are registered at its key
     candidates: int = 0
 
 
@@ -556,10 +659,10 @@ class CodeCandidateGroupWire(BaseModel):
 class CodeCandidateSitesWire(BaseModel):
     """The `include_ambiguous` block of code.callers / code.callees. Always `epistemic:
     lower_bound`: these are sites the resolver could not bind, filtered to the seed's
-    language and to the qualification the call was written with, minus the sites `edges`
-    already hold. `total` counts what passed the filters before `max_nodes` cut the list
-    (`truncated`); `read_capped` says the keyed read itself stopped at its row cap, so
-    `total` is a floor too."""
+    language and to the qualification the call was written with, and calls through what the
+    seed is registered in, minus the sites `edges` already hold. `total` counts what passed
+    the filters before `max_nodes` cut the list (`truncated`); `read_capped` says the keyed
+    read itself stopped at its row cap, so `total` is a floor too."""
 
     epistemic: str = "lower_bound"
     total: int = 0
@@ -571,7 +674,7 @@ class CodeCandidateSitesWire(BaseModel):
     note: str = ""
 
 
-class CodeCallersOutput(_LessonsOut, AudienceEcho):
+class CodeCallersOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_unrequested_candidates(
         self, handler: SerializerFunctionWrapHandler
@@ -582,7 +685,8 @@ class CodeCallersOutput(_LessonsOut, AudienceEcho):
         for key in ("candidate_sites", "cross_repo"):
             if data.get(key) is None:
                 data.pop(key, None)
-        return _drop_empty_lessons(_drop_unset_overlay(_drop_unset_resolved_by(data)))
+        data = _drop_empty_sites(_drop_unset_resolved_by(data))
+        return _drop_empty_lessons(_drop_unset_overlay(data))
 
     # The call-graph edges found, hop by hop; the far end (`from_*` for callers, `to_*`
     # for callees) is the answer. Empty when the seed is ambiguous or nothing was recorded.
@@ -590,13 +694,15 @@ class CodeCallersOutput(_LessonsOut, AudienceEcho):
     # Qualified names of the definitions the walk started from; empty when refused as
     # ambiguous.
     seed_symbols: Annotated[list[str], CONTENT]
-    # On the wire only when `pr_number` was given. `overlay` true = the PR's post-image
-    # was merged over the index (edges of tier `overlay` are the PR's own call sites; a
-    # seed the PR adds has no index row); `overlay_head_sha` the head parsed;
-    # `overlay_added` how many functions the PR adds in its parsed files; `overlay_note`
-    # why the overlay is off or how many changed files a live one did not fully read.
+    # On the wire only when `pr_number` or `working_files` was given. `overlay` true = the
+    # PR's post-image, or the working tree, was laid over the index (edges of tier `overlay`
+    # are the calls of the files it changes; a seed it adds has no index row);
+    # `overlay_head_sha` the head parsed; `overlay_added` how many functions it adds in its
+    # parsed files; `overlay_note` why the overlay is off or how many changed files a live
+    # one did not fully read.
     overlay: bool = False
-    # The PR head commit whose post-image was parsed; "" when there is no overlay.
+    # The PR head commit whose post-image was parsed, `posted:` or `working:` and a digest of
+    # the text for one sent without its commit; "" when there is no overlay.
     overlay_head_sha: str = ""
     # How many functions the PR adds in its parsed files.
     overlay_added: int = 0
@@ -604,7 +710,7 @@ class CodeCallersOutput(_LessonsOut, AudienceEcho):
     # gap (`no_git_mirror: ...`, `no_git_history: ...`), or `error` when a mirror or store
     # read failed or its load raised, which `degraded` names; when it is on, "" or how many
     # changed files it did not fully read (a file over `code_ingest_max_file_bytes` only when
-    # a brief would place its added lines).
+    # a brief would place its added lines) or compare with the index.
     overlay_note: str = ""
     # How a read-side name spelling bound —
     # `anonymous_namespace` (`(anonymous namespace)::` segments stripped) or `tail` (a
@@ -650,8 +756,8 @@ class CodeCallersOutput(_LessonsOut, AudienceEcho):
     ambiguous_calls: int = 0
     # Epistemic envelope. `epistemic` is "exact" when the compiler tier
     # covers every seed file, no call site named like a seed was declined,
-    # and no override seed lacks its base — the edges ARE the callers
-    # (static dispatch only). Otherwise "lower_bound", and `causes` says
+    # every override seed has its base and the index has finished repairing
+    # dependent files. Otherwise "lower_bound", and `causes` says
     # why, from {unresolved_calls, ambiguous_calls, dispatch_seeds_missing,
     # treesitter_only_files, external_calls, ctor_edges_absent (a
     # constructor seed with no edge in an index that may lack constructor
@@ -659,6 +765,7 @@ class CodeCallersOutput(_LessonsOut, AudienceEcho):
     # served from a file changed since that tier last ran, or one it skipped; a seed in
     # such a file; for callees past one hop, a symbol the walk expanded that is defined
     # in such a file; for callers, any file the namespace holds marked skipped),
+    # repair_pending or repair_state_unread (dependent files may have stale links),
     # truncated (the walk stopped short of the graph), contract_match (`repo_group` was
     # given and the seed carries a contract: callers in other repositories may exist),
     # cross_repo_not_searched:<group> (a group holds the namespace beside another
@@ -669,10 +776,24 @@ class CodeCallersOutput(_LessonsOut, AudienceEcho):
     # Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}.
     # The true size of the radius when `truncated` says the rows are a page.
     by_hop_counts: dict[int, int] = Field(default_factory=dict)
-    # Declined call sites as ranked candidates, on request only (`include_ambiguous`).
-    # None (and absent from the wire) otherwise. Never merged into `edges`; its own
-    # `epistemic` is always lower_bound while the edges block keeps its own label above.
+    # Calls that may reach the seed (callers) or that it may make (callees), ranked: those
+    # the resolver declined and those through an event or a signal. None (and absent from the
+    # wire) with `include_ambiguous: false`. Never merged into `edges`; its own `epistemic`
+    # is always lower_bound while the edges block keeps its own label above.
     candidate_sites: CodeCandidateSitesWire | None = None
+    # code.callers: where the seeds are put in a table, an event emitter or a list, at most
+    # 20: what calls through those can call them, so a seed without an edge is not dead code.
+    # In no count and no verdict. Absent when no seed is registered anywhere the index
+    # knows of.
+    registrations: list[RegistrationWire] = Field(default_factory=list)
+    # code.callers: how many registrations were read and not listed, a floor when more than
+    # 200 rows have the name; off the wire when 0.
+    registrations_more: int = 0
+    # Dynamic dispatch in the indexed body. Each row names its owner, path, line,
+    # form, literal key when visible, and one line of source.
+    boundaries: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
+    # Sites read beyond the eight shown.
+    boundaries_more: int = 0
     # With `repo_group`: callers in the group's other members through HTTP routes, IDL and
     # published packages. Without it, when a group holds the namespace beside another
     # repository and the seed carries a contract: no rows, the
@@ -688,7 +809,15 @@ class CodeCallersOutput(_LessonsOut, AudienceEcho):
 # ============================================================
 
 
-class CodeImpactInput(_CodeIdentity, _PrPostImage, _ResultLessons, ReplyChars, AudienceInput):
+class CodeImpactInput(
+    _CodeIdentity,
+    _PrPostImage,
+    _WorkingTree,
+    _ResultLessons,
+    ReplyResume,
+    PerItemInput,
+    AudienceInput,
+):
     """Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast
     radius. Diff-shaped is the CI/pre-commit question — "I changed these
     files: what feels it, which tests reach it, and what usually changes
@@ -743,13 +872,16 @@ class CodeImpactInput(_CodeIdentity, _PrPostImage, _ResultLessons, ReplyChars, A
     repo_group: str = ""
 
 
-class CodeImpactOutput(_LessonsOut, AudienceEcho):
+class CodeImpactOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
         if data.get("cross_repo") is None:
             data.pop("cross_repo", None)
-        return _drop_empty_lessons(_drop_unset_overlay(_drop_unset_resolved_by(data)))
+        if not data.get("note"):
+            data.pop("note", None)
+        data = _drop_empty_sites(_drop_unset_resolved_by(data))
+        return _drop_empty_lessons(_drop_unset_overlay(data))
 
     # Each row {qualified_name, path, hop, tier}; a row whose function is a
     # registration function (`REGISTER_FUNCTION(X)`, `registerStorageFoo`)
@@ -815,13 +947,14 @@ class CodeImpactOutput(_LessonsOut, AudienceEcho):
     ambiguous_calls: int = 0
     # Epistemic envelope. `epistemic` is "exact" when the compiler tier
     # covers every seed file, no call site named like a seed was declined,
-    # and no override seed lacks its base — the edges ARE the callers
-    # (static dispatch only). Otherwise "lower_bound", and `causes` says
+    # every override seed has its base and the index has finished repairing
+    # dependent files. Otherwise "lower_bound", and `causes` says
     # why, from {unresolved_calls, ambiguous_calls, dispatch_seeds_missing,
     # treesitter_only_files, external_calls, ctor_edges_absent (a
     # constructor seed with no edge in an index that may lack constructor
     # calls through factories), scip_stale_files (a file the namespace holds
-    # marked skipped may hold a caller), truncated (the walk or its page stopped short
+    # marked skipped may hold a caller), repair_pending or repair_state_unread
+    # (dependent files may have stale links), truncated (the walk or its page stopped short
     # of the graph), unmapped_changes (diff shape: a changed source line sits in
     # no function and is placed on no definition, such as module-level code, a class
     # body line that is no member line, a file with no definition, or a line the diff
@@ -856,8 +989,9 @@ class CodeImpactOutput(_LessonsOut, AudienceEcho):
     # functions for — test-only / data-file diffs; the graph is untouched),
     # `no_seeds_in_hunks` (indexed source, but every hunk falls outside every
     # function), `no_static_callers` (the touched functions resolved and
-    # nothing in either tier calls, inherits or overrides them — treat it as
-    # the answer; `epistemic`/`causes` say whether it is exact or a floor).
+    # nothing in either tier calls, inherits or overrides them — the answer
+    # about static calls; `epistemic`/`causes` say whether it is exact or a
+    # floor; read `registrations` before you delete).
     # Abstains (`abstain: true`): `not_covered` (a source path the index does
     # not hold), `no_match` (the diff parsed to no path — or a request that
     # named no symbol, no files and no diff — a verdict rather than a 404).
@@ -869,11 +1003,29 @@ class CodeImpactOutput(_LessonsOut, AudienceEcho):
     # the gap analyst), and that verdict is `epistemic: exact` whenever no path is
     # `src`. Empty for the symbol shape.
     paths_seen: Annotated[list[dict[str, str]], CONTENT] = Field(default_factory=list)
+    # With the verdict `no_static_callers`: where the symbol's definitions, or the functions
+    # the change touches, the first 5 of them, are put in a table, an event emitter or a list,
+    # at most 20: what calls through those can call them, so they are not dead code. In no
+    # count, verdict or test selection. Absent when none of them is registered anywhere the
+    # index knows of, and with any other verdict.
+    registrations: list[RegistrationWire] = Field(default_factory=list)
+    # How many registrations were read and not listed, a floor when more than 200 rows have
+    # the name; off the wire when 0.
+    registrations_more: int = 0
+    # Dynamic dispatch in the indexed body. Each row names its owner, path, line,
+    # form, literal key when visible, and one line of source.
+    boundaries: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
+    # Sites read beyond the eight shown.
+    boundaries_more: int = 0
+    # Says that a function without a direct call is registered, so it can be called
+    # indirectly; "" and off the wire when no entry of `registrations` is surely about one
+    # of the functions.
+    note: str = ""
     # On the wire only when `pr_number` was given — see CodeCallersOutput.
     # `overlay_added` counts the functions the PR adds in its parsed post-image files;
     # each is a `touched_symbols` seed.
     overlay: bool = False
-    # The PR head commit whose post-image was parsed; "" when there is no overlay.
+    # As on code.callers: the head parsed, or `working:` and a digest of the files sent.
     overlay_head_sha: str = ""
     # How many functions the PR adds in its parsed files, each a `touched_symbols` seed.
     overlay_added: int = 0
@@ -881,7 +1033,7 @@ class CodeImpactOutput(_LessonsOut, AudienceEcho):
     # gap (`no_git_mirror: ...`, `no_git_history: ...`), or `error` when a mirror or store
     # read failed or its load raised, which `degraded` names; when it is on, "" or how many
     # changed files it did not fully read (a file over `code_ingest_max_file_bytes` only when
-    # a brief would place its added lines).
+    # a brief would place its added lines) or compare with the index.
     overlay_note: str = ""
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""

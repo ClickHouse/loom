@@ -33,10 +33,10 @@ Log one chat turn (role + content) to a thread.
 | --- | --- | --- |
 | `msg_id` | `str` | The message id: the one sent, or the content hash the server derived. |
 | `ts` | `datetime` | Server time of this call; the message's timestamp when it was written. |
-| `stored` | `bool` | False when recording is off, a new import is older than the namespace's retention, or the turn was deleted, before this call or while it ran. |
+| `stored` | `bool` | False when recording is off, a new import is older than the namespace's retention, or the turn was deleted before this call or, for an import, while it ran. |
 | `reason` | `Literal['', 'duplicate', 'logging_disabled', 'deleted']` | "" (written), "duplicate" (this msg_id already landed and is live; stored=True), "logging_disabled" or "deleted" (stored=False). |
-| `indexed` | `bool` | True when the turn holds a search vector after this call (written now, or already there on a duplicate); false when it is not stored or has none. |
-| `not_indexed` | `Literal['', 'embed_failed', 'high_sensitivity', 'role']` | "embed_failed": no vector under the current embedder (the embed raised or did not finish; a re-sent conversation.import within retention embeds it); "high_sensitivity" or "role" (system or tool turn): never embedded; "" otherwise. |
+| `indexed` | `bool` | True when the turn holds a search vector after this call: an import's, written now, or one already there on a duplicate; false when it is not stored or has none yet. |
+| `not_indexed` | `Literal['', 'pending', 'embed_failed', 'high_sensitivity', 'role']` | "pending": an appended turn's vector is built after this answer, and conversation search finds the turn by meaning once it lands (a turn left without one is embedded by a worker); "embed_failed": no vector under the current embedder (the… |
 
 ## `conversation.compact`
 
@@ -58,9 +58,9 @@ Summarize old turns into one embedded system turn and tombstone the originals.
 | `compacted` | `bool` | True when a summary was written and the originals tombstoned; `reason` says why not. |
 | `messages_summarized` | `int` | How many older messages the summary replaced, not counting an earlier summary; 0 when not compacted. |
 | `summary_msg_id` | `str` | Id of the synthetic `system` summary message; empty when not compacted. |
-| `tokens_in` | `int` | Prompt tokens the summarizer LLM call used; 0 when no call was made. |
-| `tokens_out` | `int` | Completion tokens of the summary; 0 when no call was made. |
-| `reason` | `str` | Why compacted=False: nothing-to-compact, below-min-to-compact, already-compacted, summarizer-empty, embed-failed (retry once the embedder answers), summary-high-sensitivity (do not retry: the same window gets the same summary). |
+| `tokens_in` | `int` | Prompt tokens the model that answered the summarizer LLM call was billed, a re-sent request included (a fallback model's alone when one answered); 0 when no call was made. |
+| `tokens_out` | `int` | Completion tokens the model that answered the summarizer LLM call was billed, hidden reasoning and a re-sent request included (a fallback model's alone when one answered); 0 when no call was made. |
+| `reason` | `str` | Why not compacted: nothing-to-compact, below-min-to-compact, already-compacted, llm-disabled, summarizer-empty, embed-failed (retry once the embedder answers), summary-high-sensitivity (do not retry: the same window gets the same summary). |
 
 ## `conversation.create`
 
@@ -116,8 +116,11 @@ Fetch one thread by id, or the turns around a search hit's `ref`.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | "*" or "-" reads every agent's turns in the thread (a turn two agents both logged once), for a caller that has only its id, as conversation.search reads "*" and "-"; any other value reads that one agent's. |
@@ -129,6 +132,7 @@ Fetch one thread by id, or the turns around a search hit's `ref`.
 | `limit` | `int` | `100` | At most this many messages when `include_messages` is set (1-1000). |
 | `offset` | `int` | `0` | Messages to skip from the end `order` counts from. |
 | `order` | `Literal['asc', 'desc']` | `'asc'` | Which end of the thread the page is counted from. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -177,10 +181,10 @@ Historical turn import payload (keeps `conversation.append` wire-unchanged).
 | --- | --- | --- |
 | `msg_id` | `str` | The message id: the one sent, or the content hash the server derived. |
 | `ts` | `datetime` | Server time of this call; the message's timestamp when it was written. |
-| `stored` | `bool` | False when recording is off, a new import is older than the namespace's retention, or the turn was deleted, before this call or while it ran. |
+| `stored` | `bool` | False when recording is off, a new import is older than the namespace's retention, or the turn was deleted before this call or, for an import, while it ran. |
 | `reason` | `Literal['', 'duplicate', 'logging_disabled', 'deleted']` | "" (written), "duplicate" (this msg_id already landed and is live; stored=True), "logging_disabled" or "deleted" (stored=False). |
-| `indexed` | `bool` | True when the turn holds a search vector after this call (written now, or already there on a duplicate); false when it is not stored or has none. |
-| `not_indexed` | `Literal['', 'embed_failed', 'high_sensitivity', 'role']` | "embed_failed": no vector under the current embedder (the embed raised or did not finish; a re-sent conversation.import within retention embeds it); "high_sensitivity" or "role" (system or tool turn): never embedded; "" otherwise. |
+| `indexed` | `bool` | True when the turn holds a search vector after this call: an import's, written now, or one already there on a duplicate; false when it is not stored or has none yet. |
+| `not_indexed` | `Literal['', 'pending', 'embed_failed', 'high_sensitivity', 'role']` | "pending": an appended turn's vector is built after this answer, and conversation search finds the turn by meaning once it lands (a turn left without one is embedded by a worker); "embed_failed": no vector under the current embedder (the… |
 
 ## `conversation.list`
 
@@ -190,8 +194,11 @@ Enumerate stored conversation threads for an agent / namespace.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | "*" or "-" reads every agent's turns in the thread (a turn two agents both logged once), for a caller that has only its id, as conversation.search reads "*" and "-"; any other value reads that one agent's. |
@@ -199,6 +206,7 @@ Enumerate stored conversation threads for an agent / namespace.
 | `run_id` | `str \| None` | `None` | optional filter; None or "-" = every run |
 | `limit` | `int` | `100` | At most this many messages per page (1-1000). |
 | `cursor` | `str \| None` | `None` | opaque (ts, msg_id) |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -214,8 +222,11 @@ Page through the messages a user saved, newest first, with no query: the first v
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -224,6 +235,7 @@ Page through the messages a user saved, newest first, with no query: the first v
 | `limit` | `int` | `50` | At most this many messages per page (1-200). |
 | `cursor` | `str \| None` | `None` | Opaque; pass the previous page's `next_cursor`. |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model; an unknown name is a 422); unset, every field. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -265,6 +277,9 @@ Which of a conversation's messages a user has saved, in one call: a chat client 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -284,7 +299,7 @@ Find past-session user and assistant turns by words, phrase or meaning.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -304,6 +319,8 @@ Find past-session user and assistant turns by words, phrase or meaning.
 | `top_k` | `int` | `20` | At most this many hits (1-200). |
 | `namespace_scope` | `Literal['this', 'all_mine']` | `'all_mine'` | "all_mine" also reads the caller's own namespaces, up to `memory_search_fanout_max_namespaces`. |
 | `lexical_weight` | `float` | `1.0` | Weight of the words ranking in hybrid fusion (0-1); the meaning ranking weighs 1. |
+| `page` | `str` | `''` | A page an earlier answer's `cut.next` names: the turns a reply budget left out of it, each read again by its ref under the caller's access now, with no search. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -321,8 +338,11 @@ Hybrid search over only the messages one user saved with conversation.save_messa
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -333,6 +353,7 @@ Hybrid search over only the messages one user saved with conversation.save_messa
 | `top_k` | `int` | `20` |  |
 | `search_mode` | `Literal['hybrid', 'semantic', 'lexical']` | `'hybrid'` | hybrid: the vector leg and a BM25 leg over each message's whole text, fused by reciprocal rank; semantic: vector only; lexical: BM25 only. |
 | `lexical_weight` | `float` | `1.0` | Weight of the BM25 leg in the fusion (hybrid mode); 1.0 = equal weight. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -365,8 +386,11 @@ Recent conversation threads of a namespace, newest first.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'*'` | "*" or "-" lists every agent's threads |
@@ -374,6 +398,7 @@ Recent conversation threads of a namespace, newest first.
 | `limit` | `int` | `30` | At most this many threads (1-200). |
 | `offset` | `int` | `0` | Threads to skip before the page (0-100,000); default 0, the first page. |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model; an unknown name is a 422); unset, every field. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

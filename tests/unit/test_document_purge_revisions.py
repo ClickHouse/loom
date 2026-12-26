@@ -104,7 +104,7 @@ def _client() -> RecordingCH:
 
 async def test_the_named_revisions_go_and_the_head_and_the_others_stay(world: _World) -> None:
     ch = _client()
-    plan = await document_purge.purge_revisions(ORG, NS, {URI: [1, 3, 9]}, vectors="now", ch=ch)
+    plan = await document_purge.purge_revisions(ORG, NS, {URI: [1, 3, 9]}, ch=ch)
     # Revision 3 is the head and 9 is past it: neither is named.
     assert plan.pairs == [(URI, 1)]
     assert plan.vpairs == [(URI, 10)] and plan.ppairs == [(URI, 11)]
@@ -114,9 +114,9 @@ async def test_the_named_revisions_go_and_the_head_and_the_others_stay(world: _W
     deletes = [s for s in ch.statements(kind="execute") if s.sql.startswith("DELETE FROM")]
     tables_hit = [s.sql.split(" WHERE ")[0].removeprefix("DELETE FROM ") for s in deletes]
     assert tables_hit[-1] == "loom.documents"
-    # Every table the residue counts, but the chunks `delete_versions` takes, and the
-    # extractor audit samples.
-    named = {t for t, _p, _w in document_purge._NAMED} - {"loom.chunks"}
+    # Every table the residue counts, but the chunks and their vector copies
+    # `delete_versions` takes, and the extractor audit samples.
+    named = {t for t, _p, _w in document_purge._NAMED} - {"loom.chunks", "loom.chunk_ivf"}
     assert named | {document_purge.AUDIT_TABLE} == set(tables_hit)
     for s in deletes:
         bound = {k: v for k, v in s.params.items() if k in ("pairs", "vpairs", "ppairs", "rows")}
@@ -130,7 +130,7 @@ async def test_the_named_revisions_go_and_the_head_and_the_others_stay(world: _W
 
 async def test_a_head_revision_alone_purges_nothing(world: _World) -> None:
     ch = _client()
-    plan = await document_purge.purge_revisions(ORG, NS, {URI: [3]}, vectors="now", ch=ch)
+    plan = await document_purge.purge_revisions(ORG, NS, {URI: [3]}, ch=ch)
     assert plan.pairs == []
     assert not ch.statements(kind="execute")
     assert world.versions == []
@@ -151,9 +151,45 @@ async def test_the_residue_counts_the_plans_rows_still_stored(world: _World) -> 
     )
 
 
-def test_the_revision_purge_names_every_floored_table_of_the_whole_purge() -> None:
+def test_the_revision_purge_names_each_table_by_the_pairs_its_predicate_binds() -> None:
     known = {f"loom.{t}" for t in tables()}
-    named = [t for t, _p, _w in document_purge._NAMED]
-    assert set(named) <= known
-    # Every floored table of the whole purge loses a named revision's rows too.
-    assert sorted(named) == sorted(t for t, _f, _w in document_purge._FLOORED)
+    assert {t for t, _p, _w in document_purge._NAMED} <= known
+    assert all(f"{{{pairs}:" in where for _t, pairs, where in document_purge._NAMED)
+
+
+async def test_under_postgres_the_named_revisions_deliveries_and_copies_go_first(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a revision purge under the Postgres authority leaves a named revision's
+    published copy, whose text would stay for the restore horizon, or its residue does not
+    count one."""
+    pg_documents = document_purge.pg_documents
+    sent: list[tuple[Any, ...]] = []
+
+    async def deleted(
+        org: str, ns: str, pairs: list[tuple[str, int]], *, sagas: list[str]
+    ) -> list[float]:
+        sent.append(("deliveries and copies", list(pairs), list(sagas)))
+        return [0.5]
+
+    async def waited(leases: list[float]) -> None:
+        sent.append(("wait_out", leases))
+
+    async def left(org: str, ns: str, pairs: list[tuple[str, int]]) -> int:
+        return len(pairs)
+
+    monkeypatch.setattr(document_purge.pg, "enabled", lambda: True)
+    monkeypatch.setattr(document_purge.pg, "wait_out", waited)
+    monkeypatch.setattr(pg_documents, "delete_revisions", deleted)
+    monkeypatch.setattr(pg_documents, "revision_deliveries_left", left)
+    monkeypatch.setattr(pg_documents, "revision_copies_left", left)
+    ch = _client()
+    plan = await document_purge.purge_revisions(ORG, NS, {URI: [1, 3]}, ch=ch, sagas=["e1"])
+    assert sent == [("deliveries and copies", [(URI, 1)], ["e1"]), ("wait_out", [0.5])]
+
+    ch = RecordingCH()
+    ch.on("SELECT count() AS n FROM", [{"n": 0}])
+    assert await document_purge.revision_residue(ORG, NS, plan, ch=ch) == {
+        "pg:loom.knowledge_deliveries": 1,
+        "pg:loom.knowledge_published": 1,
+    }

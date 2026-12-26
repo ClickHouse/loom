@@ -20,11 +20,6 @@ class AnswerSet:
     unread_count: int = 0
     audience: str = ""
 
-    @classmethod
-    def alone(cls, home: str) -> AnswerSet:
-        """The set of an answer that reads its home namespace alone."""
-        return cls(home, (home,))
-
 
 class OverLimit(Exception):
     """The request names more namespaces, home included, than one answer reads."""
@@ -39,12 +34,19 @@ class HomeLeftOut(Exception):
 
 
 def candidates(declared: Sequence[str], *, home: str, limit: int) -> tuple[str, ...]:
-    """Home first, then the declared names, stripped, without blanks and deduplicated in
-    order. More than `limit`, home included, raises OverLimit."""
-    out = tuple(dict.fromkeys([home, *(n for n in (s.strip() for s in declared) if n)]))
+    """Home first, then the declared names, which the caller stripped, without blanks and
+    deduplicated in order. More than `limit`, home included, raises OverLimit."""
+    out = tuple(dict.fromkeys([home, *filter(None, declared)]))
     if len(out) > limit:
         raise OverLimit(len(out), limit)
     return out
+
+
+def names_to_check(candidates: Sequence[str]) -> list[str]:
+    """The declared names the asker's gate checks: every candidate but the home namespace
+    (`candidates[0]`), which is authorized as an ask is, and `*`, a token's claim on every
+    namespace, which names no one namespace of a set and is left out and counted."""
+    return [n for n in candidates[1:] if n != "*"]
 
 
 def assemble(candidates: Sequence[str], kept: Collection[str], *, audience: str) -> AnswerSet:
@@ -57,4 +59,4 @@ def assemble(candidates: Sequence[str], kept: Collection[str], *, audience: str)
     return AnswerSet(home, members, len(candidates) - len(members), audience)
 
 
-__all__ = ["AnswerSet", "HomeLeftOut", "OverLimit", "assemble", "candidates"]
+__all__ = ["AnswerSet", "HomeLeftOut", "OverLimit", "assemble", "candidates", "names_to_check"]

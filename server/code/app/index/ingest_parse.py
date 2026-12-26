@@ -3,7 +3,6 @@ language's islands, or a line-window lane) and the facts that ride its symbols."
 
 from __future__ import annotations
 
-import functools
 import logging
 from typing import Any
 
@@ -27,6 +26,7 @@ from server.code.domain.extract.lang_shell_islands import include_targets
 from server.code.domain.extract.lang_sql import is_sql_path, parse_sql
 from server.code.domain.extract.lang_sql_model import SQL_LANG
 from server.code.domain.extract.treesitter import ParsedFile, lang_for_path, parse_cpp
+from server.core.ttl_cache import memo
 
 logger = logging.getLogger("loom.code_index.ingest")
 
@@ -221,7 +221,7 @@ def _parse_host(path: str, source: bytes) -> ParsedFile:
     return pf
 
 
-@functools.lru_cache(maxsize=8)
+@memo(maxsize=8)
 def host_units_of(path: str, source: bytes) -> HostUnits | None:
     """`host_units` of a host file's text, kept process-wide for the last 8 host texts,
     so the parse and chunk steps of one ingest usually read its shell once. Callers copy

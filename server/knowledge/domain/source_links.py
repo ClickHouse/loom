@@ -15,11 +15,12 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import SplitResult, parse_qs, urlsplit
 
 from server.core.errors import BadConfigError
 from server.knowledge.domain import slack
-from server.knowledge.domain.sources import parse_items
+from server.knowledge.domain.kinds import github
+from server.knowledge.domain.sources import page_store_id, parse_items
 
 _DRIVE_FOLDER_RE = re.compile(r"/drive(?:/u/\d+)?(?:/mobile)?/folders/([^/]+)")
 _DRIVE_FILE_RE = re.compile(r"/file(?:/u/\d+)?/d/([^/]+)")
@@ -70,6 +71,42 @@ def kind_of_host(host: str) -> str:
         if any(host.endswith(h) if h.startswith(".") else host == h for h in hosts):
             return kind
     return ""
+
+
+def _web_url(link: str) -> SplitResult | None:
+    """`link` split, when it is an http(s) link; None for anything else."""
+    try:
+        url = urlsplit(link)
+    except ValueError:
+        return None
+    return url if url.scheme in ("https", "http") else None
+
+
+def _document_kind(host: str) -> str:
+    """The native kind whose links to one document live on `host`: one whose links are
+    read as items (`KIND_HOSTS`), or the code host, whose issue and pull request links
+    each name one document (`github.LINK_HOSTS`); '' for none."""
+    return kind_of_host(host) or (github.SPEC.kind if host in github.LINK_HOSTS else "")
+
+
+def web_link(text: str) -> str:
+    """`text` as an http(s) link: itself, trimmed, when it is one, and with `https://`
+    before it when it has no scheme and starts with a host a native kind's links live on
+    (`_document_kind`), as a pasted link is read; '' for anything else, a stored address
+    included."""
+    typed = text.strip()
+    if _web_url(typed) is not None:
+        return typed
+    pasted = f"https://{typed}"
+    url = _web_url(pasted) if "://" not in typed else None
+    return pasted if url is not None and _document_kind(url.hostname or "") else ""
+
+
+def link_kind(link: str) -> str:
+    """The native kind whose host the web link `link` is on (`_document_kind`); '' for
+    another host and for anything but an http(s) link."""
+    url = _web_url(link)
+    return _document_kind(url.hostname or "") if url is not None else ""
 
 
 def _parse(link: str) -> ParsedLink:
@@ -141,6 +178,15 @@ def _notion(path: str, query: dict[str, list[str]]) -> tuple[str, dict[str, Any]
     # A database's link opens one of its views.
     item_type = "database" if query.get("v") else "page"
     return "notion", {"type": item_type, "id": m.group(1)}
+
+
+def notion_id(value: str) -> str:
+    """The dashed lower-case id `value` names: an id with or without its dashes, or the
+    one a page-store link names; '' for anything else, another host's link included."""
+    if found := page_store_id(value):
+        return found
+    link = _parse(value)
+    return str(link.item["id"]) if link.kind == "notion" else ""
 
 
 def _linear(path: str) -> tuple[str, dict[str, Any]] | str:
@@ -241,6 +287,9 @@ __all__ = [
     "ParsedLink",
     "document_addresses",
     "is_slack_message_link",
+    "link_kind",
+    "notion_id",
     "parse_links",
     "slack_link_addresses",
+    "web_link",
 ]

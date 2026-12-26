@@ -11,6 +11,7 @@ import { useStore, type View } from "../../lib/state";
 /** Each page as its title (or its tab, where one page has several) names it. */
 export const PAGE_NAMES: Record<View, string> = {
   memories: "Memories",
+  "clean-up": "Clean up",
   recall: "Recall",
   "copy-rules": "Copy rules",
   profile: "Profile",
@@ -38,6 +39,7 @@ export const PAGE_NAMES: Record<View, string> = {
   "admin:orgs": "Orgs",
   "admin:settings": "Deployment settings",
   "admin:transfers": "Instance transfers",
+  "admin:deployment": "Stores and moves",
 };
 
 /** What one question carries about the page: the chip's words and the line sent with it. */

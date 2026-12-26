@@ -10,8 +10,9 @@ issue that a served knowledge hit and a general tracker row both name is served
 once, as the hit (`drop_documented_issues`). A failed section returns
 `{"error": ..., "results": []}` and one the deadline cut returns
 `{"results": [], "cut_off": "deadline"}`; the others still answer. A section that
-cannot apply a literal filter the request sets (`contains`, `match: "all"`,
-`uri_prefix`) reports itself skipped, so no section serves a hit lacking the literal.
+cannot apply a literal or facet filter the request sets (`contains`, `match: "all"`,
+`uri_prefix`, `facets`, which only knowledge applies) reports itself skipped, so no
+section serves a hit the filter would leave out.
 Typed input refusals propagate instead of producing partial results. The MCP
 `loom_search` tool renders this payload as its text and lean result; the `search`
 operation returns it as is.
@@ -19,26 +20,32 @@ operation returns it as is.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
-from urllib.parse import urlsplit
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict
 
 from server.auth import reach
-from server.core import cut_deadline, request_tail, request_work, scan_slots
+from server.core import cut_deadline, leg_work, request_tail, request_work, scan_slots
+from server.core.background import gather_or_cancel
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError, VectorInputTooLargeError
 from server.core.read_envelope import (
+    LEG_CHARS,
     SERVED_STATES,
     Applied,
     Coverage,
     CoverageNotes,
+    Cut,
     LegCoverage,
     LegState,
     NextCall,
+    RerankLeg,
+    VectorLeg,
     WithheldReason,
     audience_marked,
     coverage_add_leg,
@@ -46,13 +53,18 @@ from server.core.read_envelope import (
     coverage_trim,
     coverage_withhold,
     fanout_leg,
+    live_leg_name,
 )
 from server.identity.app.request_scope import request_scope
-from server.knowledge.api.models_docset import LiteralOutcome, LiteralPass
+from server.knowledge.api.models_docset import LiteralOutcome, LiteralPass, shaping_arguments
+from server.knowledge.api.models_live_search import LiveSourceRef
 from server.knowledge.app import (
+    catalog_section,
     coverage_sources,
     coverage_tally,
+    hit_copies,
     live_search,
+    permission_recheck,
     repo_docs,
     source_publication,
 )
@@ -60,16 +72,28 @@ from server.knowledge.app.knowledge_search import knowledge_leg, literal_coverag
 from server.knowledge.app.lexical_leg import first_path
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain import mark_notes
+from server.knowledge.domain.conversations import label_turn
+from server.knowledge.domain.hit_folding import CopyRank, canonical_link
+from server.live.app import search_ops
 from server.live.domain.model import LegResult
 from server.memory.api.models_loom_search import (
     SOURCE_TITLE_CHARS,
     DecisionQuoteHit,
+    LiveRowHit,
     LiveSearchHit,
     LiveSearchResults,
+    MemoryFilter,
+    SearchInput,
+    memory_filter,
 )
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.app import private_notes, served_reads
 from server.memory.app.agent_rules import request_rule_agent, served_hits
-from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, render_reader_block
+from server.memory.app.ask.reader_render import (
+    READER_EXCERPT_CHARS,
+    reader_block,
+    reader_instructions,
+)
 from server.memory.app.decision_trust import TrustFields
 from server.memory.app.loom_search.answer_first import (
     HELD_BACK,
@@ -79,6 +103,7 @@ from server.memory.app.loom_search.answer_first import (
     held_back_of,
 )
 from server.memory.app.loom_search.repo_decisions import memory_with_repo_decisions
+from server.memory.app.loom_search.section_audience import label_sections
 from server.memory.app.loom_search.sections import (
     Deadline,
     Earlier,
@@ -88,23 +113,34 @@ from server.memory.app.loom_search.sections import (
     filter_skip,
     finish_section,
     note_dropped,
+    order_skip,
     register_section,
     run_sections,
+    time_skip,
 )
 from server.memory.app.loom_search.tracker_leg import tracker_leg
 from server.memory.app.profile_search import search_profile
+from server.memory.app.search.hit_labels import label_memory_hits
 from server.memory.app.serve_line import drop_off_line_search_hits
+from server.memory.app.served_superseded import replaced_facts
+from server.memory.app.type_filter import EntityTypesUnread, OntologyUnread
 from server.memory.domain import code_change
+from server.memory.domain.assistant_rules import serves_agent
 from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.cut_mark import marked
+from server.memory.domain.fact_scope import rank_reasons
 from server.memory.domain.memory_kinds import kind_tags, serve_kinds_first
+from server.memory.domain.search_types import Looked
+from server.observability import degradations, metrics
+from server.observability.assistant_call import assistant_call
 
 if TYPE_CHECKING:
+    from server.core.past_time import Instants, Kind
     from server.knowledge.api.models_conversations import (
         ConversationSearchInput,
         ConversationSearchOutput,
     )
-    from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
 
 log = logging.getLogger(__name__)
 
@@ -200,15 +236,36 @@ _FLOOR_EXEMPT: dict[LiteralPass, frozenset[str]] = {
     "auto": frozenset({"literal", "words", "key"}),
     "off": frozenset({"literal"}),
 }
+# The match kinds that answer a query at any similarity, as `knowledge.search` counts
+# them (`knowledge_search.answered`): the knowledge-gap rule of `search.query`.
+ANSWER_MATCHES = _FLOOR_EXEMPT["off"] | {"key"}
+
+
+def clears_floor(
+    similarity: float | None, matched_by: Iterable[str], floor: float, exempt: frozenset[str]
+) -> bool:
+    """Whether a hit clears the similarity floor `floor`: it has no similarity, a match
+    kind in `exempt` found it, or its similarity reaches the floor; 0 clears every hit."""
+    return (
+        floor <= 0
+        or similarity is None
+        or not exempt.isdisjoint(matched_by)
+        or float(similarity) >= floor
+    )
 
 
 def knowledge_above_floor(
-    knowledge: dict[str, Any], min_similarity: float, *, literal: LiteralPass
+    knowledge: dict[str, Any],
+    min_similarity: float,
+    *,
+    literal: LiteralPass,
+    copies: Mapping[str, Sequence[CopyRank]] = MappingProxyType({}),
 ) -> tuple[dict[str, Any], int]:
     """The knowledge section without the hits under `min_similarity`, and how many it
     left out. A literal match is never left out; under `literal` auto neither is a hit
-    the words leg or the exact-key leg matched. A hit with no similarity stays; 0 keeps
-    every hit."""
+    the words leg or the exact-key leg matched. A hit with no similarity stays, and so
+    does a hit one of whose folded copies would (`copies`, their ranks by the hit's ref:
+    `_SearchHit._copy_ranks`); 0 keeps every hit."""
     hits = knowledge.get("results")
     if not isinstance(hits, list) or min_similarity <= 0:
         return knowledge, 0
@@ -217,9 +274,11 @@ def knowledge_above_floor(
         h
         for h in hits
         if not isinstance(h, dict)
-        or h.get("similarity") is None
-        or not exempt.isdisjoint(h.get("matched_by") or ())
-        or float(h.get("similarity") or 0.0) >= min_similarity
+        or clears_floor(h.get("similarity"), h.get("matched_by") or (), min_similarity, exempt)
+        or any(
+            clears_floor(*rank, min_similarity, exempt)
+            for rank in copies.get(str(h.get("ref")), ())
+        )
     ]
     return {**knowledge, "results": kept}, len(hits) - len(kept)
 
@@ -244,30 +303,23 @@ def drop_flagged_hits(memory: dict[str, Any]) -> dict[str, Any]:
     when at least one row is not flagged. The floor (`floor_mode`) and the abstain
     calibration are two thresholds: `drop` removes rows under the similarity floor,
     while the calibration flags rows under its own, higher bar — the reader is told to
-    ignore those, so the agent surface does not serve them. The reader block loses their
+    ignore those, so the agent surface does not serve them. A flagged replaced fact whose
+    successor stays is served last (`replaced_facts`) without the flag: it is what the
+    question asks for, not a weak hit to ignore. The reader block loses the dropped rows'
     paragraphs when `search_sections` renders the block from the final rows. When
     every row is flagged the section is left as is: an abstain-shaped answer keeps its
     evidence."""
     hits = memory.get("results")
     if not isinstance(hits, list) or not hits:
         return memory
-    flagged = [h for h in hits if isinstance(h, dict) and h.get("below_threshold")]
-    if not flagged or len(flagged) == len(hits):
-        return memory
     kept = [h for h in hits if not (isinstance(h, dict) and h.get("below_threshold"))]
-    return {**memory, "results": kept, "below_threshold_dropped": len(flagged)}
-
-
-def _address(link: object) -> str:
-    """`link` as two sections compare it: without its fragment or the trailing slash of
-    its path; "" for no link or one that does not parse, which equals no other."""
-    if not isinstance(link, str) or not link:
-        return ""
-    try:
-        parts = urlsplit(link)
-    except ValueError:
-        return ""
-    return parts._replace(path=parts.path.rstrip("/"), fragment="").geturl()
+    if not kept or len(kept) == len(hits):
+        return memory
+    replaced = replaced_facts(hits, kept)
+    for h in replaced:
+        del h["below_threshold"]  # in place: `_served_models` finds a row's model by its id
+    kept += replaced
+    return {**memory, "results": kept, "below_threshold_dropped": len(hits) - len(kept)}
 
 
 def drop_documented_issues(tracker: dict[str, Any], knowledge: dict[str, Any]) -> dict[str, Any]:
@@ -281,8 +333,10 @@ def drop_documented_issues(tracker: dict[str, Any], knowledge: dict[str, Any]) -
     rows, hits = tracker.get("results"), knowledge.get("results")
     if tracker.get("mode") != "search" or not isinstance(rows, list) or not isinstance(hits, list):
         return tracker
-    served = {_address(h.get("source_link")) for h in hits if isinstance(h, dict)} - {""}
-    kept = [r for r in rows if not isinstance(r, dict) or _address(r.get("url")) not in served]
+    served = {canonical_link(h.get("source_link")) for h in hits if isinstance(h, dict)} - {""}
+    kept = [
+        r for r in rows if not isinstance(r, dict) or canonical_link(r.get("url")) not in served
+    ]
     if len(kept) == len(rows):
         return tracker
     return {**tracker, "results": kept, "duplicate_dropped": len(rows) - len(kept)}
@@ -312,10 +366,16 @@ BELOW_FLOOR_DROPPED = "below_floor_dropped"
 
 class _Knowledge(NamedTuple):
     """The knowledge section as served, how the keyword ranking of the searches it was
-    built from scored (`lexical_leg.first_path`) and what their literal passes did,
-    which its coverage leg names (`knowledge_leg`), and the coverage notes, the options
-    served otherwise than sent and the archived hits left out of the search whose hits
-    it serves; the section carries none of them."""
+    built from scored (`lexical_leg.first_path`), what their literal passes did and
+    whether their vector reads were warm or cold (`leg_work.colder`), which its
+    coverage leg names (`knowledge_leg`), and the coverage notes, the options served
+    otherwise than sent and the archived hits left out of the search whose hits it
+    serves, with those that held no creation date under `date: "created"`, why the
+    reranker did not run, the passages `collapse_documents` folded into each of its
+    hits, by ref, the namespaces the search ended before (`_unreached`) and whether the
+    repository's documents were dropped from it (`_repo_dropped`), the first search's
+    facet counts leg and whether they lost the mirrored copies, and how the served
+    search's vector leg ranked each namespace; the section carries none of them."""
 
     section: dict[str, Any]
     lexical: str | None
@@ -323,6 +383,15 @@ class _Knowledge(NamedTuple):
     applied: tuple[Applied, ...] = ()
     archived: int = 0
     literal: LiteralOutcome | None = None
+    no_created_at: int = 0
+    rerank: RerankLeg | None = None
+    documents_folded: Mapping[str, int] = MappingProxyType({})
+    tier: str | None = None
+    unreached: tuple[str, ...] = ()
+    repo_dropped: bool = False
+    facet_leg: LegCoverage | None = None
+    facet_mirrors_unread: bool = False
+    vector: tuple[VectorLeg, ...] = ()
 
 
 async def _filtered_knowledge(
@@ -333,32 +402,64 @@ async def _filtered_knowledge(
 ) -> _Knowledge:
     know = first.model_dump()
     know.pop("applied", None)
-    lexical = first._lexical
+    lexical, tier = first._lexical, first._tier
     # A dump drops the coverage notes, so they are taken from the search whose hits are
     # served: the widened one once its hits answer; its applied options, archived trims
     # and literal passes too.
     notes, applied, archived = first._coverage_notes, first.applied, first._archived_trimmed
-    literal = first._literal
+    literal, uncreated, rerank = first._literal, first._no_created_at, first._rerank
+    served = first
 
     async def expanded(k: int) -> list[dict[str, Any]]:
-        nonlocal lexical, notes, applied, archived, literal
+        nonlocal lexical, tier, notes, applied, archived, literal, uncreated, rerank, served
         found = await widen(k)
         notes, applied, archived = found._coverage_notes, found.applied, found._archived_trimmed
-        literal = found._literal
+        literal, uncreated, rerank = found._literal, found._no_created_at, found._rerank
+        served = found
         wider = found.model_dump()
         # Widening changes the served reranker, and a wider ranking that read a sample
-        # leaves the answer incomplete; other metadata belongs to the first pass.
+        # leaves the answer incomplete, as a cold wider read makes it cold; other metadata
+        # belongs to the first pass, and the copies' count is the served hits'
+        # (`_note_folds_of_served`).
         know["reranked_by"] = wider["reranked_by"]
         lexical = first_path([lexical, found._lexical])
+        tier = leg_work.colder([tier, found._tier])
         return list(wider["results"])
 
-    know["results"] = await served_hits(
-        know["results"], expanded, lambda hit: hit["tags"], request_rule_agent(plan.agent), top_k
-    )
-    section, below = knowledge_above_floor(know, plan.min_similarity, literal=plan.input.literal)
+    agent = request_rule_agent(plan.agent)
+    if plan.order == "recent":
+        # A page in date order is continued by its cursor, which is past the hits dropped
+        # here: a wider read would serve documents the next page lists again.
+        know["results"] = [h for h in know["results"] if serves_agent(h["tags"], agent)]
+    else:
+        know["results"] = await served_hits(
+            know["results"], expanded, lambda hit: hit["tags"], agent, top_k
+        )
+    # A page ordered by date is unscored: no similarity to hold a floor against.
+    floor = 0.0 if plan.order == "recent" else plan.min_similarity
+    copies = {h.ref: h._copy_ranks for h in served.results if h._copy_ranks}
+    section, below = knowledge_above_floor(know, floor, literal=plan.input.literal, copies=copies)
     if below:
         section[BELOW_FLOOR_DROPPED] = below
-    return _Knowledge(section, lexical, notes, tuple(applied), archived, literal)
+    # The facet counts are the first search's: a wider one counts none.
+    documents = {h.ref: h._documents_folded for h in served.results if h._documents_folded}
+    return _Knowledge(
+        section=section,
+        lexical=lexical,
+        notes=notes,
+        applied=tuple(applied),
+        archived=archived,
+        literal=literal,
+        no_created_at=uncreated,
+        rerank=rerank,
+        documents_folded=documents,
+        tier=tier,
+        unreached=served._unreached,
+        repo_dropped=served._repo_dropped,
+        facet_leg=first._facet_leg,
+        facet_mirrors_unread=first._facet_mirrors_unread,
+        vector=tuple(served._vector),
+    )
 
 
 async def _ordinary_knowledge(
@@ -376,7 +477,7 @@ async def _ordinary_knowledge(
             await wider.ordinary()
             served_wider = True
             return wider.output
-        request = first.request.wider(k)
+        request = first.wider(k)
         # The saved authorized scopes run without any new mirror discovery.
         ordinary = await repo_docs.run_repo_search(request, ReadPlan(request.base.input.org))
         return await ordinary.current()
@@ -398,7 +499,7 @@ async def _knowledge_section(
 
     async def expanded(k: int) -> KnowledgeSearchOutput:
         nonlocal wider
-        wider = await repo_docs.run_repo_search(first.request.wider(k), read)
+        wider = await repo_docs.run_repo_search(first.wider(k), read)
         return wider.output
 
     async def eager(k: int) -> KnowledgeSearchOutput:
@@ -467,34 +568,43 @@ async def _published_knowledge(
         return knowledge
 
 
-# The section of a leg `reviewed_only` did not run. Its plane records no review by another
-# person, so the leg is not started: the answer names the section instead of serving it
-# unfiltered.
-NOT_SEARCHED: dict[str, Any] = {"results": [], "skipped": "reviewed_only"}
+def not_searched(narrowed: MemoryFilter) -> dict[str, Any]:
+    """The section of a leg a memory filter did not run. Its plane records no review by
+    another person or entity type, so the leg is not started: the answer names the section
+    and the filter instead of serving it unfiltered."""
+    return {"results": [], "skipped": narrowed}
+
+
 # The section of a corpus the request's `sections` left out.
 NOT_SELECTED: dict[str, Any] = {"results": [], "skipped": "sections"}
 
 
 def _conversations_section(conv: ConversationSearchOutput) -> dict[str, Any]:
     """The thread-history section, bundled so "have we discussed X" lands in the same
-    call: the search's dump with its hits under `results` alone. Its coverage block's
-    leg is the answer's conversations leg (`_ConversationsSection`)."""
+    call: the search's dump with its hits under `results` alone, a turn of a namespace
+    that records no conversations labelled `personal` (`label_turn`). Its coverage
+    block's leg is the answer's conversations leg (`_ConversationsSection`)."""
     conv_dump = conv.model_dump()
-    conv_hits = conv_dump.get("results") or conv_dump.get("hits") or []
     # One list, not the same hits twice under `hits` and `results`.
-    conv_dump.pop("hits", None)
+    conv_hits = conv_dump.pop("hits")
+    for hit, dumped in zip(conv.hits, conv_hits, strict=True):
+        label_turn(dumped, hit._recorded)
     conv_dump.pop("coverage", None)
     return {**conv_dump, "results": conv_hits}
 
 
-def _raise_fatal(results: Iterable[SectionResult], *, reviewed_only: bool) -> None:
+def _raise_fatal(results: Iterable[SectionResult], *, input: SearchInput) -> None:
     """Raise the first section error that is the call's answer rather than its section's:
-    a query too long to embed, a refusal of the memory leg under `reviewed_only`, or a
+    a query too long to embed, a refusal of the memory leg under a memory filter
+    (`memory_filter`), its unread vocabulary or entity types under `entity_type`, or a
     cancellation."""
+    narrowed = memory_filter(input) is not None
+    unread = (OntologyUnread, EntityTypesUnread) if input.entity_type is not None else ()
     for error in (r.error for r in results if r.error is not None):
         if (
             isinstance(error, VectorInputTooLargeError)
-            or (reviewed_only and isinstance(error, ValidationError))
+            or (narrowed and isinstance(error, ValidationError))
+            or isinstance(error, unread)
             or not isinstance(error, Exception)
         ):
             raise error
@@ -503,6 +613,8 @@ def _raise_fatal(results: Iterable[SectionResult], *, reviewed_only: bool) -> No
 # The literal filters the conversation section applies: `contains`, as its search's
 # word-bounded `phrase`.
 _CONVERSATION_FILTERS: frozenset[PlanFilter] = frozenset({"contains"})
+# Why the conversation section is empty when every turn its search found is excluded.
+SEEN_TURNS_NOTE = "Every past-session turn that matched is in `exclude`."
 
 
 def _searched(
@@ -522,10 +634,21 @@ def _exact_text(plan: SearchPlan) -> bool:
     return plan.input.contains is not None or plan.input.recipe == "verbatim"
 
 
+def memory_home(plan: SearchPlan) -> str:
+    """The namespace the memory search is addressed to and its answer is judged by: the
+    request's, or under a named set whose memory read leaves it out (unlisted, or listed
+    past the memory limit) the set's first name. A memory search also reads its addressed
+    namespace by itself (its term leg, its graph seeds), so it is addressed to one its leg
+    reads."""
+    if plan.named and plan.namespace not in plan.namespaces:
+        return plan.named[0]
+    return plan.namespace
+
+
 def _memory_input(plan: SearchPlan) -> MemorySearchInput:
     asked = MemorySearchInput(
         org=plan.org,
-        namespace=plan.namespace,
+        namespace=memory_home(plan),
         # Cross-agent: a search spans what every tool wrote; one agent's would miss most hits.
         agent="*",
         query=plan.query,
@@ -535,7 +658,6 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
         exclude_tags=list(plan.input.exclude_tags),
         namespace_scope=plan.namespace_scope,
         recipe=plan.input.recipe,
-        bodies=plan.input.bodies,
         # A summary is read by its head; memory.get holds the rest.
         short_summaries=True,
         # The agent surface always gets the "there is more" affordance.
@@ -547,87 +669,242 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
         # excerpts), rebuilt below from the rows kept; this render gives its instructions.
         render="reader",
         reviewed_only=plan.input.reviewed_only,
+        entity_type=plan.input.entity_type,
+        include_superseded=plan.input.include_superseded,
         since=plan.input.since,
         until=plan.input.until,
+        exclude_keys=list(plan.exclude.keys),
+        **_memory_mode(plan.input),
+        **memory_shaping(plan.input),
+        **_memory_usage(),
     )
     # Each decision hit of the first page says where its outcome quote was said.
     asked._serve_quotes = True
+    asked._private_notes = asked._names_replaced = asked._follow_replaced = True
+    asked._ranks_settled = rank_reasons(plan.input.tags, include_scoped=plan.input.include_scoped)
     asked._parked = plan.parked
     return asked
 
 
-def _conversation_input(plan: SearchPlan) -> ConversationSearchInput:
-    from server.knowledge.api.models_conversations import ConversationSearchInput
+def _memory_usage() -> dict[str, Any]:
+    """`auto_touch: false` on the assistant toolset, whose `memory.search` is forced to it:
+    this op takes no argument the connection could force. Elsewhere nothing, so the
+    namespace's retrieval defaults decide whether the search records usage."""
+    return {"auto_touch": False} if assistant_call() else {}
 
-    literal = plan.input.contains
+
+def _memory_mode(input: SearchInput) -> dict[str, Any]:
+    """The memory search's mode for `input`: its `search_mode` when sent as lexical or
+    semantic, which memory ranks alike; else none, and memory keeps its own default."""
+    sent = "search_mode" in input.model_fields_set and input.search_mode != "hybrid"
+    return {"search_mode": input.search_mode} if sent else {}
+
+
+def memory_shaping(input: SearchInput) -> dict[str, Any]:
+    """What `input` asks each memory hit to carry, as memory.search takes it: `bodies`, an
+    unset one pinned to `full`, so every page serves the write-time clip whatever `bodies`
+    the namespace's retrieval defaults set, as memory.ask's leg does; and
+    `body_budget_tokens` and a true `explain`, each only when sent, so memory.search's own
+    default serves the rest (its body budget, no ranking terms)."""
+    shaping: dict[str, Any] = {"bodies": input.bodies or "full"}
+    if input.body_budget_tokens is not None:
+        shaping["body_budget_tokens"] = input.body_budget_tokens
+    if input.explain:
+        shaping["explain"] = True
+    return shaping
+
+
+# The kinds a search with no time field returns and the memory section at another time
+# does not: documents too when the knowledge section does not read at the record time.
+_LEFT_OUT_BESIDE_DOCUMENTS: tuple[Kind, ...] = ("conversations", "tracker")
+_LEFT_OUT_ALONE: tuple[Kind, ...] = ("documents", "conversations", "tracker")
+
+
+async def _memory_at(plan: SearchPlan, instants: Instants) -> SectionResult:
+    """The memory section at another time: `memory.search` at `instants` over the
+    addressed namespace and every agent, without the memory keys `exclude` names, the
+    namespace's shared copies at that time among its hits, each with its audience label.
+    Its past-time block names the kinds it leaves out; the answer's coverage merges it."""
+    from server.memory.app.search.past_time import search_at
+
+    left_out = _LEFT_OUT_ALONE if plan.knowledge_at is None else _LEFT_OUT_BESIDE_DOCUMENTS
+    with degradations.unit():
+        found = await search_at(
+            MemorySearchInput(
+                org=plan.org,
+                namespace=plan.namespace,
+                agent="*",
+                query=plan.query,
+                top_k=plan.top_k,
+                tags=list(plan.input.tags),
+                tags_every=plan.input.tags_every,
+                exclude_tags=list(plan.input.exclude_tags),
+                exclude_keys=list(plan.exclude.keys),
+                include_superseded=plan.input.include_superseded,
+                **_memory_mode(plan.input),
+                **memory_shaping(plan.input),
+            ),
+            instants,
+            searched=left_out,
+        )
+    await label_memory_hits(plan.org, plan.namespace, served_reads.served_hits(found))
+    leg = LegCoverage(leg="memory", state="searched")
+    return SectionResult("memory", found, leg, past=found.coverage)
+
+
+def conversation_words(input: SearchInput) -> tuple[str, str | None]:
+    """The query and the phrase the conversation section of `input` searches with: the
+    literal alone when it names one, since with the question's words session search would
+    also want one of them in each turn, and a turn holding only the literal would be
+    lost."""
+    literal = input.contains
+    return ("" if literal is not None else input.query), literal
+
+
+def _conversation_input(plan: SearchPlan) -> ConversationSearchInput:
+    from server.knowledge.api.models_conversations import (
+        CONVERSATION_TOP_K_MAX,
+        ConversationSearchInput,
+    )
+
+    query, phrase = conversation_words(plan.input)
     return ConversationSearchInput(
         org=plan.org,
         namespace=plan.namespace,
         agent="*",
-        # The literal alone: with the question's words, session search would also want one
-        # of them in each turn, and a turn holding only the literal would be lost.
-        query="" if literal is not None else plan.query,
-        phrase=literal,
-        search_mode="lexical" if _exact_text(plan) else "hybrid",
-        top_k=plan.top_k,
+        query=query,
+        phrase=phrase,
+        # In date order by words alone, as the knowledge section reads: a turn found by
+        # meaning may hold none of them.
+        search_mode="lexical"
+        if _exact_text(plan) or plan.order == "recent"
+        else plan.input.search_mode,
+        # Unset lists the turns holding the literal newest first, as without a query.
+        order="recent" if plan.order == "recent" and query else None,
+        # One more turn for each excluded one, which the section leaves out
+        # (`_unseen_turns`); past the search's own bound the page may come back short.
+        top_k=min(plan.top_k + len(plan.exclude.turns), CONVERSATION_TOP_K_MAX),
         namespace_scope=plan.namespace_scope,
     )
 
 
+def _unseen_turns(found: ConversationSearchOutput, plan: SearchPlan) -> ConversationSearchOutput:
+    """`found` without the turns `exclude` names, cut at the section's `top_k`, saying why
+    when it leaves none (`SEEN_TURNS_NOTE`). The conversation search takes no exclusion
+    of its own, so the section asks it for as many more turns (`_conversation_input`)."""
+    from server.knowledge.api.models_conversations import CONVERSATION_TOP_K_MAX
+
+    if not plan.exclude.turns:
+        return found
+    hits = [hit for hit in found.hits if hit.ref not in plan.exclude.turns]
+    update: dict[str, Any] = {"hits": hits[: min(plan.top_k, CONVERSATION_TOP_K_MAX)]}
+    if found.hits and not hits:
+        update["empty_note"] = SEEN_TURNS_NOTE
+    return found.model_copy(update=update)
+
+
 class _MemorySection:
-    """The memory search plus the scoped repository's decisions. Its value is the
-    search's output, which `search_sections` renders after the answer-first rules. Its
-    leg names the namespaces the fan-out's limit left unread, then those its search left
-    past the scope ceiling, which name the reason when the limit left none."""
+    """The memory search plus the scoped repository's decisions, each hit with its
+    audience label. Its value is the search's output, which `search_sections` renders
+    after the answer-first rules. Its leg names the namespaces the fan-out's limit left
+    unread, then those its search left past the scope ceiling, which name the reason when
+    the limit left none."""
 
     name = "memory"
 
     def applies(self, plan: SearchPlan) -> LegCoverage | None:
-        return filter_skip(self.name, plan)
+        return filter_skip(self.name, plan) or order_skip(self.name, plan)
 
     async def run(self, plan: SearchPlan) -> SectionResult:
+        if plan.instants is not None:
+            return await _memory_at(plan, plan.instants)
         # A later page continues the home search alone; the knowledge leg re-runs on
         # every page and keeps the repository's documents.
         page = plan.input.page.strip()
-        found = await memory_with_repo_decisions(
-            _memory_input(plan), repo_namespace="" if page else plan.repo_namespace
-        )
-        await drop_off_line_search_hits(
-            plan.org, plan.namespace, found.results, plan.input.include_scoped
-        )
+        # Its own tally: what its reads withheld for the audience, the label scope its hits
+        # are labelled from included, is the memory leg's count and no other leg's.
+        with coverage_tally.collect() as tally:
+            found = await memory_with_repo_decisions(
+                _memory_input(plan), repo_namespace="" if page else plan.repo_namespace
+            )
+            for hits in (found.results, found.private_results):
+                await drop_off_line_search_hits(
+                    plan.org, memory_home(plan), hits, plan.input.include_scoped
+                )
+            await label_memory_hits(plan.org, memory_home(plan), served_reads.served_hits(found))
         fanned = list(plan.namespaces_skipped)
         unread = list(dict.fromkeys([*fanned, *found.namespaces_skipped]))
-        return _searched(self.name, found, unread, "fanout_limit" if fanned else "scope_ceiling")
+        result = _searched(self.name, found, unread, "fanout_limit" if fanned else "scope_ceiling")
+        result.withheld = tally.counts()
+        result.looked = found._looked
+        # Only a first page of the fan-out counts what the audience cost it.
+        if plan.namespace_scope == "all_mine" and not page:
+            result.audience_lost = tally.audience_uncounted
+        return result
 
 
 class _KnowledgeSection:
     """The knowledge search plus the scoped repository's documents, over the scope
     `build_plan` prepared, less the rules promoted for another bot. Over mirrored items
-    its value is the search before its publication check, which `search_sections` runs
-    once every section has answered (`finish_section`), so a permission revoked
-    meanwhile is caught. Its leg names the namespaces the knowledge search's own limit
-    left unread."""
+    its value is the search before its publication check and the section's tally;
+    `search_sections` runs the check once every section has answered (`finish_section`),
+    so a permission revoked meanwhile is caught. Its leg names the namespaces the
+    knowledge search's own limit left unread. At a record time it reads the addressed
+    namespace's passages then (`_knowledge_at`); documents have no validity time, so
+    under `as_of` it is skipped."""
 
     name = "knowledge"
 
     def applies(self, plan: SearchPlan) -> LegCoverage | None:
         # Its plane records no review by another person; it applies every literal filter.
-        return _skipped(self.name, "filtered_out") if plan.input.reviewed_only else None
+        if memory_filter(plan.input) is not None:
+            return _skipped(self.name, "filtered_out")
+        if plan.instants is not None and plan.knowledge_at is None:
+            return _skipped(self.name, "not_at_record_time")
+        return None
 
     async def run(self, plan: SearchPlan) -> SectionResult:
-        assert plan.knowledge is not None  # build_plan prepares it whenever the section runs
-        prepared, read = plan.knowledge
-        # The source states of the coverage are read while the search runs.
-        first, sources = await coverage_sources.beside(
-            _run_knowledge(prepared, read),
-            plan.org,
-            prepared.namespaces if isinstance(prepared, repo_docs.RepoSearchRequest) else [],
-            mirrors=read.searched_sources,
-            left=cut_deadline.left_s,
-        )
-        if read.marked:
-            return _searched(self.name, (first, sources))
-        return await _knowledge_result(first, read, plan, sources)
+        # Its own tally, which the publication check over mirrored items counts into too
+        # (`_published_section`): what its reads withheld is the knowledge leg's count.
+        with coverage_tally.collect() as tally:
+            if plan.knowledge_at is not None:
+                return _counted(await _knowledge_at(plan, plan.knowledge_at), tally)
+            assert plan.knowledge is not None  # build_plan prepares it whenever the section runs
+            prepared, read = plan.knowledge
+            # The source states of the coverage are read while the search runs.
+            first, sources = await coverage_sources.beside(
+                _run_knowledge(prepared, read),
+                plan.org,
+                prepared.namespaces if isinstance(prepared, repo_docs.RepoSearchRequest) else [],
+                mirrors=read.searched_sources,
+                selection=plan.selection,
+                left=cut_deadline.left_s,
+            )
+            if read.marked:
+                return _searched(self.name, (first, sources, tally))
+            return _counted(await _knowledge_result(first, read, plan, sources), tally)
+
+
+async def _published_section(
+    first: repo_docs.RepoSearch,
+    read: ReadPlan,
+    plan: SearchPlan,
+    sources: coverage_sources.Sources,
+    tally: coverage_tally.Tally,
+) -> SectionResult:
+    """`_knowledge_result` of a search over mirrored items once every section answered,
+    its publication check counted into the section's `tally`."""
+    with coverage_tally.collect(tally):
+        return _counted(await _knowledge_result(first, read, plan, sources), tally)
+
+
+def _counted(result: SectionResult, tally: coverage_tally.Tally) -> SectionResult:
+    """`result` with what the knowledge section's reads withheld (`tally`): the copies left
+    out for their state, the chunks left out for the audience, and whether part of what
+    the audience cost them went uncounted."""
+    result.withheld = tally.counts()
+    result.audience_lost = tally.audience_uncounted
+    return result
 
 
 async def _knowledge_result(
@@ -643,20 +920,80 @@ async def _knowledge_result(
     did rides on the result, for the leg to name once the answer is trimmed
     (`_coverage`)."""
     knowledge = await _published_knowledge(first, read, plan)
-    section, lexical, notes, applied, archived, literal = knowledge
+    section = knowledge.section
     leg = knowledge_leg(
-        lexical,
+        knowledge.lexical,
         section.get("namespaces_skipped") or [],
-        sources_unread=isinstance(sources, coverage_sources.SourcesUnread),
+        # A mirror check the facet counts lost drops the hits' mirrored copies too.
+        sources_unread=isinstance(sources, coverage_sources.SourcesUnread)
+        or knowledge.facet_mirrors_unread,
+        tier=knowledge.tier,
     )
-    result = SectionResult("knowledge", section, leg, applied=list(applied), literal=literal)
-    result.notes.add(notes)
+    leg.rerank = knowledge.rerank
+    leg.vector = list(knowledge.vector) or None
+    result = SectionResult(
+        "knowledge",
+        section,
+        leg,
+        applied=list(knowledge.applied),
+        literal=knowledge.literal,
+        documents_folded=knowledge.documents_folded,
+        looked=Looked(knowledge.unreached, repo_dropped=knowledge.repo_dropped),
+    )
+    if knowledge.facet_leg is not None:
+        result.legs.append(knowledge.facet_leg)
+    result.notes.add(knowledge.notes)
     result.trimmed["below_floor"] = int(section.get(BELOW_FLOOR_DROPPED) or 0)
-    if archived:
-        result.trimmed["archived"] = archived
+    if knowledge.archived:
+        result.trimmed["archived"] = knowledge.archived
+    if knowledge.no_created_at:
+        result.trimmed["no_created_at"] = knowledge.no_created_at
     if not isinstance(sources, coverage_sources.SourcesUnread):
         result.sources = list(sources)
     return result
+
+
+async def _knowledge_at(plan: SearchPlan, asked: KnowledgeSearchInput) -> SectionResult:
+    """The knowledge section at the request's record time: `knowledge.search` with
+    `known_as_of` over the addressed namespace (`asked`, which `build_plan` checked), its
+    hits less the rules promoted for another bot and those under the similarity floor,
+    as today's are. Its past-time block, of the search whose hits it serves, is the
+    answer's coverage to merge, for documents alone."""
+    from server.knowledge.app.knowledge_search import handle_knowledge_search
+
+    blocks: list[Coverage | None] = []
+
+    async def search(top_k: int) -> KnowledgeSearchOutput:
+        found = await handle_knowledge_search(asked.model_copy(update={"top_k": top_k}))
+        blocks.append(found.coverage)
+        return found
+
+    first = await search(asked.top_k)
+    knowledge = await _filtered_knowledge(first, search, plan, asked.top_k)
+    section = knowledge.section
+    section.pop("coverage", None)  # the answer's coverage merges it
+    leg = knowledge_leg(knowledge.lexical, [], sources_unread=False, tier=knowledge.tier)
+    past = blocks[-1]
+    if past is not None:
+        # It answers for documents; the kinds the search leaves out are the memory
+        # section's block to name, not every kind a document read leaves out.
+        past = past.model_copy(
+            update={"kinds": [k for k in past.kinds or () if k.kind == "documents"]}
+        )
+    result = SectionResult("knowledge", section, leg, applied=list(knowledge.applied), past=past)
+    result.notes.add(knowledge.notes)
+    result.trimmed["below_floor"] = int(section.get(BELOW_FLOOR_DROPPED) or 0)
+    return result
+
+
+class ProfileSection(TypedDict, total=False):
+    """The `profile` section of a search answer: the profile sections that match the
+    question (`_ProfileSection`), or none with why (`skipped`, `error`, `cut_off`)."""
+
+    results: list[dict[str, Any]]
+    skipped: str
+    error: str
+    cut_off: str
 
 
 class _ProfileSection:
@@ -666,9 +1003,13 @@ class _ProfileSection:
     name = "profile"
 
     def applies(self, plan: SearchPlan) -> LegCoverage | None:
-        if plan.input.reviewed_only:
+        if memory_filter(plan.input) is not None:
             return _skipped(self.name, "filtered_out")
-        return filter_skip(self.name, plan)
+        return (
+            time_skip(self.name, plan)
+            or filter_skip(self.name, plan)
+            or order_skip(self.name, plan)
+        )
 
     async def run(self, plan: SearchPlan) -> SectionResult:
         rows = await search_profile(  # By words, then by meaning
@@ -679,7 +1020,8 @@ class _ProfileSection:
             lexical=profile_hit_matches,
             scope=request_scope(),
         )
-        return _searched(self.name, {"results": list(rows)}, plan.namespaces_skipped)
+        section: ProfileSection = {"results": list(rows)}
+        return _searched(self.name, section, plan.namespaces_skipped)
 
 
 class _ConversationsSection:
@@ -689,23 +1031,29 @@ class _ConversationsSection:
     leg could apply, so a read scoped below the namespace gets no conversations. Its
     search matches a literal word-bounded, never as a whole identifier, and keeps no
     document address or every-word filter: under `contains_whole`, `match: "all"` or
-    `uri_prefix` it is skipped."""
+    `uri_prefix`, and under a source filter, it is skipped. A search ordered by date lists
+    the turns that hold its words newest first, by words alone, which it matches as
+    `conversation.search` does: a query whose every word is shorter than three bytes
+    finds no turn. With no word it lists the turns that hold its literal, else it is
+    skipped (`no_query`)."""
 
     name = "conversations"
 
     def applies(self, plan: SearchPlan) -> LegCoverage | None:
-        if plan.input.reviewed_only:
+        if memory_filter(plan.input) is not None:
             return _skipped(self.name, "filtered_out")
+        if (skipped := time_skip(self.name, plan)) is not None:
+            return skipped
         if plan.narrowed:
             return _skipped(self.name, "identity")
         if (skipped := filter_skip(self.name, plan, _CONVERSATION_FILTERS)) is not None:
             return skipped
-        if not (plan.query.strip() or plan.input.contains):
+        if plan.listing and plan.input.contains is None:
             return _skipped(self.name, "no_query")
         return None
 
     async def run(self, plan: SearchPlan) -> SectionResult:
-        found = await _conversation_leg(_conversation_input(plan))
+        found = _unseen_turns(await _conversation_leg(_conversation_input(plan)), plan)
         assert found.coverage is not None  # the conversation search always finishes one
         # The search's own leg names what its own fan-out left unread; the hits are
         # counted once the answer-first rules served them.
@@ -720,11 +1068,18 @@ class _TrackerSection:
     name = "tracker"
 
     def applies(self, plan: SearchPlan) -> LegCoverage | None:
-        if plan.input.reviewed_only:
+        if memory_filter(plan.input) is not None:
             return _skipped(self.name, "filtered_out")
+        if (skipped := time_skip(self.name, plan)) is not None:
+            return skipped
         if plan.narrowed:
             return _skipped(self.name, "identity")
-        return filter_skip(self.name, plan)
+        if (skipped := filter_skip(self.name, plan) or order_skip(self.name, plan)) is not None:
+            return skipped
+        if plan.named is not None and plan.tracker is None:
+            # The named set holds none of the caller's tracker namespaces.
+            return _skipped(self.name, "filtered_out")
+        return None
 
     async def run(self, plan: SearchPlan) -> SectionResult:
         if isinstance(plan.tracker, Exception):
@@ -734,57 +1089,54 @@ class _TrackerSection:
 
 
 class _LiveSection:
-    """The asker's connected sources, read live and never stored, each source its own
-    leg (`live:<name>`) listed after the section's. A caller with no connected source
-    to search is skipped. The section's leg is searched when every source's leg was,
-    partly searched when some were, and otherwise reads as its first source's leg; a
-    source whose leg failed, missed its deadline or lost its hits in the publication
-    check cuts only its own hits. Each leg carries its wait for a rate limit or a
-    breaker, and the section's leg the longest of them."""
+    """The asker's connected sources and the search operations of the live sources of the
+    namespaces read (`search_ops`), all read live and stored only as the live handle of the
+    connected-source hits a reply budget cuts (`parked.park_live`), each source its own
+    leg (`live:<name>`) listed after the section's, the connected ones first. A caller
+    with neither to search is skipped, for the connected sources' reason. The section's
+    leg is searched when every source's leg was, partly searched when some were, and
+    otherwise reads as its first source's leg; a source whose leg failed, missed its
+    deadline or lost its hits in the publication check cuts only its own hits. Under an
+    audience that narrows the request no connected source is searched, so a section leg
+    searched whole reads partly searched for the audience. Each leg carries its wait for
+    a rate limit or a breaker, and the section's leg the longest of them."""
 
     name = "live"
 
     def applies(self, plan: SearchPlan) -> LegCoverage | None:
-        return filter_skip(self.name, plan)
+        return (
+            time_skip(self.name, plan)
+            or filter_skip(self.name, plan, sources=True)
+            or order_skip(self.name, plan)
+        )
 
     async def run(self, plan: SearchPlan) -> SectionResult:
         namespaces = (
             [*plan.namespaces, plan.repo_namespace] if plan.repo_namespace else plan.namespaces
         )
-        found = await live_search.search(
-            plan.org,
-            list(namespaces),
-            plan.query,
-            top_k=plan.top_k,
-            deadline_s=plan.live_deadline_s,
-        )
-        if found is None:
-            return SectionResult(self.name, None, _skipped(self.name, "not_configured"))
-        if found.reason:
-            why = "audience" if reach.narrowed() else "not_permitted"
-            return SectionResult(self.name, None, _skipped(self.name, why))
-        with private_work() if request_work.mirror_marked() else nullcontext():
-            found = await live_search.publish(found)
-            bodies = plan.input.bodies != "none"
-            hits = [
-                LiveSearchHit(
-                    id=hit.id,
-                    title=hit.title,
-                    url=hit.url,
-                    provider=hit.provider,
-                    content=hit.content if bodies else "",
-                )
-                for hit in found.hits
-            ]
-        legs = found.legs
+        bodies = plan.input.bodies != "none"
+        connected = asyncio.ensure_future(self._connected(plan, namespaces, bodies))
+        operations = asyncio.ensure_future(self._operations(plan, namespaces, bodies))
+        await gather_or_cancel(connected, operations)
+        hits, connected_legs, skipped = connected.result()
+        rows, row_legs = operations.result()
+        if skipped and not row_legs:
+            return SectionResult(self.name, None, _skipped(self.name, skipped))
+        legs = (*connected_legs, *row_legs)
         state, reason = _live_state(legs)
-        value = LiveSearchResults(results=hits) if hits else None
+        value = LiveSearchResults(results=hits, op_results=rows) if hits or rows else None
         waits = [r.retry_after_s for r in legs if r.retry_after_s is not None]
         return SectionResult(
             self.name,
             value,
-            LegCoverage(
-                leg=self.name, state=state, reason=reason, retry_after_s=max(waits, default=None)
+            audience_marked(
+                LegCoverage(
+                    leg=self.name,
+                    state=state,
+                    reason=reason,
+                    retry_after_s=max(waits, default=None),
+                ),
+                skipped == "audience",
             ),
             withheld={"unplaceable": sum(r.withheld.get("unplaceable", 0) for r in legs)},
             legs=[
@@ -801,6 +1153,67 @@ class _LiveSection:
             live_legs=legs,
         )
 
+    async def _connected(
+        self, plan: SearchPlan, namespaces: Sequence[str], bodies: bool
+    ) -> tuple[list[LiveSearchHit], tuple[LegResult, ...], str | None]:
+        """The hits and legs of the asker's connected sources, and the reason none was
+        searched, which the section is skipped for when no search operation has a leg:
+        `audience` under an audience that narrows the request, whether or not the caller
+        has a connected source there, `not_permitted` when the request cannot carry the
+        search otherwise, `not_configured` when the caller has no connected source there;
+        None when they were searched."""
+        # Under a source filter only the selected sources are asked.
+        found = await live_search.search(
+            plan.org,
+            list(namespaces),
+            plan.query,
+            top_k=plan.top_k,
+            selection=(
+                None
+                if plan.selection is None
+                else [(s.namespace, s.name) for s in plan.selection.sources]
+            ),
+            deadline_s=plan.live_deadline_s,
+        )
+        if found is None:
+            return [], (), "not_configured"
+        if found.reason:
+            return [], (), "audience" if reach.narrowed() else "not_permitted"
+        with private_work() if request_work.mirror_marked() else nullcontext():
+            found = await live_search.publish(found)
+            hits = [
+                LiveSearchHit(
+                    id=hit.id,
+                    title=hit.title,
+                    url=hit.url,
+                    provider=hit.provider,
+                    content=hit.content if bodies else "",
+                    source=LiveSourceRef(
+                        namespace=part.authority.source.namespace,
+                        name=part.authority.source.name,
+                    ),
+                )
+                for part in found.contributions
+                for hit in part.hits
+            ]
+        return hits, found.legs, None
+
+    async def _operations(
+        self, plan: SearchPlan, namespaces: Sequence[str], bodies: bool
+    ) -> tuple[list[LiveRowHit], list[LegResult]]:
+        """The rows and legs of the live sources' search operations (`search_ops`); none
+        under a source filter, which selects no live source."""
+        if plan.selection is not None:
+            return [], []
+        return await search_ops.search(
+            plan.org,
+            namespaces,
+            plan.query,
+            top_k=plan.top_k,
+            deadline_s=plan.live_deadline_s,
+            bodies=bodies,
+        )
+
 
 def _live_state(legs: Sequence[LegResult]) -> tuple[LegState, str | None]:
     """The live section's state: `searched` when every source's leg searched (or there
@@ -813,31 +1226,24 @@ def _live_state(legs: Sequence[LegResult]) -> tuple[LegState, str | None]:
     return legs[0].state, legs[0].reason
 
 
-# not a setting: the coverage leg name's length bound (`LegCoverage.leg`)
-_LEG_NAME_MAX = 80
-
-
 def _live_leg_names(legs: Sequence[LegResult]) -> list[str]:
     """`live:<source name>` for each leg, or `live:<namespace>/<source name>` for names
     two legs share, the namespace cut from the left to fit the leg name's bound. Names
     the cut leaves equal end in `#<n>`, the n-th of them; a source name has no `#`."""
     shared = Counter(r.source_name for r in legs)
-    names = [_live_leg_name(r, shared[r.source_name] > 1) for r in legs]
+    names = [
+        live_leg_name(r.namespace, r.source_name)
+        if shared[r.source_name] > 1
+        else f"live:{r.source_name}"[:LEG_CHARS]
+        for r in legs
+    ]
     equal = Counter(names)
     seen: Counter[str] = Counter()
     for i, (r, name) in enumerate(zip(legs, names, strict=True)):
         if equal[name] > 1:
             seen[name] += 1
-            names[i] = _live_leg_name(r, True, f"#{seen[name]}")
+            names[i] = live_leg_name(r.namespace, r.source_name, f"#{seen[name]}")
     return names
-
-
-def _live_leg_name(r: LegResult, qualified: bool, tag: str = "") -> str:
-    name = f"live:{r.source_name}"
-    if qualified:
-        room = _LEG_NAME_MAX - len(name) - len(tag) - 1
-        name = f"live:{r.namespace[-room:] if room > 0 else ''}/{r.source_name}"
-    return name[: _LEG_NAME_MAX - len(tag)] + tag
 
 
 for _section in (
@@ -846,6 +1252,7 @@ for _section in (
     _ProfileSection(),
     _ConversationsSection(),
     _TrackerSection(),
+    catalog_section.CatalogSection(),
     _LiveSection(),
 ):
     register_section(_section)
@@ -857,7 +1264,8 @@ def _unserved(plan: SearchPlan, result: SectionResult | None) -> dict[str, Any]:
     if result is None:
         return dict(NOT_SELECTED)
     if result.value is None:
-        return dict(NOT_SEARCHED) if plan.input.reviewed_only else {"results": []}
+        narrowed = memory_filter(plan.input)
+        return not_searched(narrowed) if narrowed is not None else {"results": []}
     return dict(result.value)
 
 
@@ -881,9 +1289,9 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
     sections then stop `PUBLICATION_RESERVE_S` before the deadline, so one that runs to
     it leaves the check its time.
 
-    Under `reviewed_only` the memory section alone runs, with the field, so its check
-    filters the rows before the cut; the others report themselves skipped, and
-    knowledge, profile and conversations answer `NOT_SEARCHED`. A refusal of the
+    Under `reviewed_only` or `entity_type` the memory section alone runs, with the field,
+    so its check filters the rows before the cut; the others report themselves skipped,
+    and knowledge, profile and conversations answer `not_searched`. A refusal of the
     memory leg is raised, since a section error would read as an empty filtered answer;
     so are a query too long to embed and a cancellation.
 
@@ -894,27 +1302,30 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
     leading home fact withholds none of the turns a search for exact text found."""
     # The source access of a read of mirrored items, None for any other read.
     mirrored = plan.knowledge[1] if plan.knowledge and plan.knowledge[1].marked else None
-    reviewed_only = plan.input.reviewed_only
     sections_deadline = deadline if mirrored is None else Earlier(deadline, PUBLICATION_RESERVE_S)
     # Under the Postgres authority all the sections' reads count on one scan slot claim.
+    # The knowledge section's renders recheck one page, whose asks they count together.
+    # Each counting section opens its own tally: what one leg's reads withheld for the
+    # audience marks no other leg.
     with (
         nullcontext() if mirrored is None else private_work(),
         scan_slots.counting(plan.org),
-        coverage_tally.collect() as tally,
+        permission_recheck.one_page(),
     ):
         results = {r.name: r for r in await run_sections(plan, sections_deadline)}
-        _raise_fatal(results.values(), reviewed_only=reviewed_only)
+        _raise_fatal(results.values(), input=plan.input)
         knowledge = results.get("knowledge")
         if mirrored is not None and knowledge is not None and knowledge.leg.state in SERVED_STATES:
-            (first, sources), read = knowledge.value, mirrored
+            (first, sources, tally), read = knowledge.value, mirrored
             knowledge = await finish_section(
-                knowledge, lambda: _knowledge_result(first, read, plan, sources), deadline
+                knowledge, lambda: _published_section(first, read, plan, sources, tally), deadline
             )
-            _raise_fatal([knowledge], reviewed_only=reviewed_only)
+            _raise_fatal([knowledge], input=plan.input)
             results["knowledge"] = knowledge
-        if knowledge is not None and knowledge.leg.state in SERVED_STATES:
-            # The copies the documents leg's reads left out for their state.
-            knowledge.withheld = tally.counts()
+        if plan.repo_cut:
+            # Neither leg counted the repository's documents or decisions it lost.
+            for result in results.values():
+                result.audience_lost = True
         note_dropped(results.values())
 
         # The QA verdict leads when the question is a defect report.
@@ -929,9 +1340,10 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
         payload["memory"], models, settled, moved = _served_memory(plan, results.get("memory"))
         _serve_the_others(plan, results, payload)
 
+        home = memory_home(plan)
         lead = answer_first(
             payload,
-            plan.namespace,
+            home,
             explain=plan.input.explain,
             moved=moved,
             keep_conversations=None if _exact_text(plan) else TURNS_BESIDE_A_LEAD,
@@ -940,27 +1352,35 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
         if "tracker" in payload:
             # After the trimming: only a knowledge hit the answer serves stands for its issue.
             payload["tracker"] = drop_documented_issues(payload["tracker"], payload["knowledge"])
+        # The memory, document, catalogue and tracker hits carry their labels from their legs.
+        await label_sections(plan.org, payload, namespace=plan.namespace)
         read_in = _served_models(payload, models)  # memory.ask's order, not `kinds_first`'s
         # `kinds_first` does not reorder a later page
         page = plan.input.page.strip()
         _serve_kinds_first(payload, models, [] if page else plan.input.kinds_first, lead)
         _note_code_of_served(payload["memory"])
         _note_marks_of_served(payload["knowledge"])
+        _note_folds_of_served(payload["knowledge"], knowledge)
         if settled is not None:
-            # The block is rendered from the rows left after trimming, through their models:
-            # the dumps hide the score_components the restatement notes read. The
-            # repository's rows are labelled, unless the search is addressed to it.
-            label = "" if plan.repo_namespace == plan.namespace else plan.repo_namespace
-            payload["memory"]["reader_block"] = render_reader_block(
-                [marked(m, READER_EXCERPT_CHARS) for m in read_in],
-                settled.query,
-                label_namespace=label,
-                namespace=plan.namespace,
-            )
+            _render_reader(payload, read_in, plan, settled.query)
         payload[SERVED_MEMORY_HITS] = _served_models(payload, models)
+        if payload["memory"].get("private_results"):
+            payload[SERVED_PRIVATE_HITS] = results["memory"].value.private_results
+        if (memory := results.get("memory")) is not None and memory.leg.state in SERVED_STATES:
+            payload[SERVED_PASS_TYPE_CHECK] = memory.value._pass_type_check
         payload[SERVED_APPLIED] = [
             a for r in results.values() if r.leg.state in SERVED_STATES for a in r.applied
         ]
+        payload[SERVED_PAST] = [
+            r.past for r in results.values() if r.leg.state in SERVED_STATES and r.past
+        ]
+        payload[SERVED_LOOKED] = {r.name: r.looked for r in results.values()}
+        if knowledge is not None:
+            # The rechecks are named for the hits the answer serves, after every step
+            # above that leaves hits out.
+            knowledge.notes = permission_recheck.served_notes(
+                knowledge.notes, [hit["ref"] for hit in payload["knowledge"].get("results", ())]
+            )
         return payload, _coverage(
             results.values(),
             payload,
@@ -968,6 +1388,33 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
             cut=reach.audience_cut(),
             withheld=reach.withheld_counts(),
         )
+
+
+def _render_reader(
+    payload: dict[str, Any], rows: list[_MemorySearchHit], plan: SearchPlan, query: str
+) -> None:
+    """Render the memory section's reader block from `rows`, those left after trimming,
+    through their models: the dumps hide the score_components the restatement notes read.
+    The repository's rows are labelled, unless the search is addressed to it. When private
+    notes of another namespace are among them, `SERVED_TEAM_BLOCK` holds the block without."""
+    memory, home = payload["memory"], memory_home(plan)
+
+    def fields(rows: list[_MemorySearchHit]) -> dict[str, str]:
+        block, fenced = reader_block(
+            [marked(m, READER_EXCERPT_CHARS) for m in rows],
+            query,
+            label_namespace="" if plan.repo_namespace == home else plan.repo_namespace,
+            namespace=home,
+        )
+        if not memory.get("reader_instructions"):
+            return {"reader_block": block}
+        # Said of the block as rendered here: the rows trimmed may hold every copy.
+        return {"reader_block": block, "reader_instructions": reader_instructions(fenced=fenced)}
+
+    team = private_notes.team_rows(rows, plan.namespace)
+    if len(team) < len(rows):
+        payload[SERVED_TEAM_BLOCK] = fields(team)
+    memory.update(fields(rows))
 
 
 # Each dumped memory row and its search model, by the row's id. Holding the row keeps its
@@ -986,20 +1433,62 @@ def _served_memory(
         return _unserved(plan, result), {}, None, frozenset()
     found = result.value
     dumped = found.model_dump()
+    dumped.pop("coverage", None)  # at another time, the answer's coverage merges it
     models: _Models = {}
     for d, m in zip(dumped["results"], found.results, strict=True):
         models[id(d)] = (d, m)
         if (quote := decision_quote(m._quote)) is not None:
             d["quote"] = quote.model_dump()
     moved = frozenset(i for i, (_, m) in models.items() if code_change.moved_for_stale_code(m))
-    return drop_flagged_hits(dumped), models, found._settled_input, moved
+    # The next page names the readable names alone: the answer names no other, and is
+    # shaped as this one is.
+    section = memory_section(
+        dumped, plan.query, memory_home(plan), plan.named or (), request=plan.input
+    )
+    return drop_flagged_hits(section), models, found._settled_input, moved
+
+
+def memory_section(
+    dumped: dict[str, Any],
+    query: str,
+    namespace: str,
+    namespaces: Sequence[str] = (),
+    *,
+    request: SearchInput | None = None,
+) -> dict[str, Any]:
+    """A dumped `memory.search` answer as the memory section of a `search.query` answer
+    to `query`, the memory search addressed to `namespace`: its `next_page` handle as the
+    section's `cut`, whose `next` reads the memory leg's next page there, where it is
+    parked, over the same named `namespaces`, shaped as `request` asks
+    (`shaping_arguments`), for the `entity_type` it named, which the page's `type_check`
+    is read against, and for the audience the search named (`reach.sent_argument`); no
+    `cut` when it has none."""
+    out = dict(dumped)
+    if next_page := out.pop("next_page", ""):
+        arguments: dict[str, Any] = {
+            "page": next_page,
+            "query": query,
+            "namespace": namespace,
+            "sections": ["memory"],
+            **reach.sent_argument(),
+        }
+        if namespaces:
+            arguments["namespaces"] = list(namespaces)
+        if request is not None:
+            arguments.update(shaping_arguments(request))
+            if request.entity_type:
+                arguments["entity_type"] = request.entity_type
+        cut = Cut(reason="limit", next=NextCall(op="search.query", arguments=arguments))
+        out["cut"] = cut.model_dump(exclude_none=True)
+    return out
 
 
 def decision_quote(t: TrustFields | None) -> DecisionQuoteHit | None:
     """Where a decision hit's outcome quote was said, from its trust fields read with the
-    quote, and the read of the quoted document; None for a hit with no quote or whose
-    document the caller cannot read (`TrustFields.quote_source`). The quoted words are
-    left out: memory.get of the decision serves them."""
+    quote, and the read of the quoted document, for the audience the search named
+    (`reach.sent_argument`); None for a hit with no quote or whose document the caller
+    cannot read (`TrustFields.quote_source`). The quoted words are left out: memory.get
+    of the decision serves them."""
     if t is None or t.quote is None or t.quote_source is None:
         return None
     q, (namespace, uri) = t.quote, t.quote_source
@@ -1012,20 +1501,28 @@ def decision_quote(t: TrustFields | None) -> DecisionQuoteHit | None:
         offset_text=q.offset_text,
         link=q.link,
         link_kind=q.link_kind,
-        next=NextCall(op="knowledge.get", arguments={"source_uri": uri, "namespace": namespace}),
+        next=NextCall(
+            op="knowledge.get",
+            arguments={"source_uri": uri, "namespace": namespace, **reach.sent_argument()},
+        ),
     )
 
 
 def _serve_the_others(
     plan: SearchPlan, results: dict[str, SectionResult], payload: dict[str, Any]
 ) -> None:
-    """The knowledge, profile, conversations and live sections of `payload`."""
+    """The knowledge, profile, conversations, catalog and live sections of `payload`. The
+    catalog section is absent when the plan left it out."""
     for name in ("knowledge", "profile", "conversations"):
         section = results.get(name)
         if section is not None and section.leg.state in SERVED_STATES:
             payload[name] = section.value
         else:
             payload[name] = _unserved(plan, section)
+    catalog = results.get(catalog_section.SECTION)
+    if catalog is not None:
+        served = catalog.leg.state in SERVED_STATES
+        payload[catalog_section.SECTION] = catalog.value if served else _unserved(plan, catalog)
     live = results.get("live")
     if live is not None and live.leg.state in SERVED_STATES:
         payload[SERVED_LIVE_LEGS] = live.live_legs
@@ -1047,8 +1544,10 @@ def _coverage(
     section and reason), which count as trims of the answer. Every section's coverage
     notes join the block in the same order. `cut`: the request's audience cut a namespace
     some section would have read, so every leg searched whole reads partly searched for
-    the audience (`audience_marked`), once every section finished. `withheld`: what the
-    request withheld beyond its sections (`reach.withheld_counts`)."""
+    the audience (`audience_marked`), once every section finished, but a section's that
+    counted what the audience cost it, which reads so when part of that went uncounted
+    (`SectionResult.audience_lost`). `withheld`: what the request withheld beyond its
+    sections (`reach.withheld_counts`)."""
     cov = Coverage(complete=True, summary="")
     for reason, n in (withheld or {}).items():
         coverage_withhold(cov, reason, n)
@@ -1060,7 +1559,8 @@ def _coverage(
             if result.literal is not None:
                 leg.literal = literal_coverage(result.literal, _first_matched_by(served))
         leg.held_back = held_back_of(held.get(result.name, {}))
-        coverage_add_leg(cov, audience_marked(leg, cut))
+        lost = cut if result.audience_lost is None else result.audience_lost
+        coverage_add_leg(cov, audience_marked(leg, lost))
         for extra in result.legs:
             coverage_add_leg(cov, audience_marked(extra, cut))
         for reason, n in result.withheld.items():
@@ -1096,11 +1596,25 @@ def _first_matched_by(section: Any) -> Sequence[str]:
 # models on the output (`SearchOutput._memory_hits`). The models ride in the payload, not
 # beside it, so a function that stands in for the fan-out returns sections alone.
 SERVED_MEMORY_HITS = "_memory_hits"
+# The same for the caller's private notes beside them (`SearchOutput._private_hits`).
+SERVED_PRIVATE_HITS = "_private_hits"
+# The same for the type check of the memory search's own pass
+# (`SearchOutput._memory_type_check`).
+SERVED_PASS_TYPE_CHECK = "_pass_type_check"
+# The section's reader fields without the private notes among its rows, set when it holds
+# any (`SearchOutput._team_part`).
+SERVED_TEAM_BLOCK = "_team_block"
 # The same for the live legs the live section served (`SearchOutput._live_legs`).
 SERVED_LIVE_LEGS = "_live_legs"
 # The payload key of the request options the served sections served otherwise than sent,
 # which the answer's `applied` names.
 SERVED_APPLIED = "_applied"
+# The payload key of the past-time blocks of the sections served at the request's time,
+# which the answer's coverage merges (`past_time.merged_coverage`).
+SERVED_PAST = "_past"
+# The payload key of what each section did not read (`SectionResult.looked`), by its name,
+# for the sentence of an answer that found nothing.
+SERVED_LOOKED = "_looked"
 
 
 def _served_models(
@@ -1139,6 +1653,21 @@ def _note_code_of_served(memory: dict[str, Any]) -> None:
     if "code_note" in memory:
         states = (str(h.get("code_state") or "") for h in memory["results"])
         memory["code_note"] = code_change.compared(states)
+
+
+def _note_folds_of_served(knowledge: dict[str, Any], result: SectionResult | None) -> None:
+    """Set the knowledge section's `dedupe_collapsed` from the hits left after trimming,
+    and count those with the passages `collapse_documents` folded into them (`result`'s
+    `documents_folded`) in `loom.search.collapsed_total`: a copy of a hit the trims left
+    out is not served."""
+    hits = [h for h in knowledge.get("results") or () if isinstance(h, dict)]
+    if folded := hit_copies.dumped_folds(hits):
+        knowledge["dedupe_collapsed"] = folded
+    else:
+        knowledge.pop("dedupe_collapsed", None)
+    by_ref: Mapping[str, int] = result.documents_folded if result is not None else {}
+    documents = sum(by_ref.get(str(h.get("ref")), 0) for h in hits)
+    metrics.record_search_collapsed({**folded, "document": documents})
 
 
 def _note_marks_of_served(knowledge: dict[str, Any]) -> None:

@@ -27,6 +27,11 @@ ORG, NS = "clickhouse", "tracker-clickhouse"
 
 
 class _Repo:
+    on_loom = False  # an external database's source
+
+    async def reads_loom(self) -> bool:
+        return self.on_loom
+
     def __init__(self) -> None:
         self.calls: list[tuple[str, Any]] = []
 

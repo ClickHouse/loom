@@ -3,7 +3,8 @@ job, its preview decision and a sync turn under the org's claim and the sources 
 cancel stops a job the worker has not finished; and every refusal comes before anything is
 written, in the order the fleet gate, the mode, the source's kind, the upload parts, the
 export's size, the source's open job and the org's job cap. A source's removal ends its
-open jobs, and inspect lists the newest jobs to the namespace's admins alone."""
+open jobs, and inspect lists its open job, a preview waiting for its confirm and those that
+changed last to the namespace's admins alone."""
 
 from __future__ import annotations
 
@@ -29,6 +30,8 @@ from server.core.errors import (
     PreconditionFailedError,
     SourceReplacedError,
     ValidationError,
+    classified,
+    handler_failure_detail,
 )
 from server.knowledge.api.models_archive_import import (
     KnowledgeSourceImportArchiveInput,
@@ -325,19 +328,29 @@ async def test_an_expired_upload_is_refused_with_its_index(w: World) -> None:
         {"dry_run": True},
         {"dry_run": True, "upload_ids": [uuid.uuid4()]},
         {"cancel_job": "ai_" + "0" * 24},
+        {"undo_job": "ai_" + "0" * 24, "dry_run": True},
+        {"undo_job": "ai_" + "0" * 24, "confirm": NAME, "preview_sha256": "ab" * 32},
         {},
     ],
-    ids=["probe", "dry run", "cancel", "no mode"],
+    ids=["probe", "dry run", "cancel", "undo dry run", "undo confirm", "no mode"],
 )
 async def test_an_older_fleet_refuses_every_call_before_any_read(
     w: World, mode: dict[str, Any]
 ) -> None:
+    """Fails when the op, which is not idempotent, answers the fleet gate as a call that
+    may have written (`retryable: false`): the gate is its first step in every mode. The
+    body is built as HTTP builds it."""
     w.fleet = False
 
     e = await _refused(**mode)
 
     assert isinstance(e, OverloadedError) and e.status_code == 503
-    assert e.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
+    assert e.extra == {"retry_after_s": 30, "reason": "rollout_incomplete", "retryable": True}
+    (op,) = OPERATIONS
+    body = classified(handler_failure_detail(e.to_detail(), 503, op.idempotent), 503)
+    assert (op.idempotent, body["code"]) == (False, "OVERLOADED")
+    assert (body["reason"], body["next_step"]) == ("rollout_incomplete", "Retry after 30 seconds.")
+    assert (body["retryable"], body["retry_after_s"]) == (True, 30)
     assert w.order == ["fleet"] and not w.uploads.batches and not w.jobs.inserts
 
 
@@ -348,7 +361,7 @@ async def test_an_empty_dry_run_answers_the_limits_and_writes_nothing(w: World) 
     assert e.to_detail() == {
         "code": "MODE_REQUIRED",
         "message": "a dry run needs upload_ids",
-        "modes": ["dry_run", "cancel_job"],
+        "modes": ["dry_run", "confirm", "cancel_job", "undo_job"],
         "max_bytes": settings.knowledge_source_archive_max_bytes,
         "max_parts": MAX_ARCHIVE_PARTS,
     }
@@ -369,17 +382,26 @@ async def test_a_call_names_one_mode() -> None:
     with pytest.raises(ValidationError) as none:
         archive_import.mode_of(_input())
     assert _code(none.value) == "MODE_REQUIRED"
-    assert none.value.extra["modes"] == ["dry_run", "cancel_job"]
+    assert none.value.extra["modes"] == ["dry_run", "confirm", "cancel_job", "undo_job"]
     assert "no default mode" in none.value.message
 
     for over in (
         {"dry_run": True, "cancel_job": "ai_" + "0" * 24},
         {"cancel_job": "ai_" + "0" * 24, "upload_ids": [uuid.uuid4()]},
         {"cancel_job": "ai_" + "0" * 24, "channels": ["C0000001"]},
+        {"confirm": NAME, "dry_run": True},
+        {"preview_sha256": "ab" * 32, "cancel_job": "ai_" + "0" * 24},
+        {"confirm": NAME, "preview_sha256": "ab" * 32, "upload_ids": [uuid.uuid4()]},
+        {"confirm": NAME, "since": NOW},
     ):
         with pytest.raises(ValidationError) as both:
             archive_import.mode_of(_input(**over))
         assert _code(both.value) == "MODES_CONFLICT", over
+
+
+def test_either_confirm_field_asks_for_a_confirm() -> None:
+    assert archive_import.mode_of(_input(confirm=NAME)) == "confirm"
+    assert archive_import.mode_of(_input(preview_sha256="ab" * 32)) == "confirm"
 
 
 @pytest.mark.parametrize(
@@ -389,6 +411,10 @@ async def test_a_call_names_one_mode() -> None:
         {"channels": ["C0000001", "C0000001"]},
         {"since": NOW, "until": NOW},
         {"since": datetime(2026, 1, 1)},  # a naive time
+        {"preview_sha256": "a" * 65},
+        {"preview_sha256": "ab" * 31},
+        {"preview_sha256": "AB" * 32},
+        {"preview_sha256": "\u00e9" * 64},  # not ASCII, on which the hash comparison raises
         {"channels": ["not a channel"]},
         {"cancel_job": "job-1"},
         {"upload_ids": [uuid.uuid4() for _ in range(MAX_ARCHIVE_PARTS + 1)]},
@@ -523,6 +549,182 @@ async def test_an_unreadable_job_table_refuses_and_writes_nothing(w: World) -> N
     assert not w.jobs.inserts and not w.audits and not w.turns()
 
 
+# ---- confirm ----------------------------------------------------------------------------
+
+SHA = "ab" * 32
+
+
+def _preview_counts() -> str:
+    return ArchiveCounts(channels_found=2, messages=6, threads=1, documents=4).to_json()
+
+
+def _confirm_row(job: JobRow, sha256: str = SHA) -> DecisionRow:
+    return replace(_decision(job, "confirm"), decided_sha256=sha256)
+
+
+async def test_a_confirm_starts_the_previewed_job_and_asks_for_a_turn(w: World) -> None:
+    job = w.jobs.seed(_previewed(preview=_preview_counts()))
+
+    out = await _call(confirm=f" {NAME.upper()} ", preview_sha256=SHA)
+
+    assert w.jobs.inserts == [("confirm", job.job_id)]
+    confirm = w.jobs.of(job.job_id).decisions["confirm"]
+    assert (confirm.decided_by, confirm.decided_sha256, confirm.created_at) == (FOLDED, SHA, NOW)
+    assert effective_state(w.jobs.of(job.job_id), NOW) == "queued"
+    assert (out.job.state, out.job.confirmed_by) == ("queued", FOLDED)
+    assert out.job.confirmed_at == sources._iso(NOW)
+    assert out.starts_after == STARTS and out.name == NAME
+    # Checked again under the org's claim and the sources lease, as a dry run is.
+    assert [s for s in w.order if s.startswith(("claim", "lease", "turn"))] == [
+        f"claim knowledge_archive_import:{ORG}",
+        f"lease {ORG}/{NS}",
+        "turn",
+    ]
+    ((event, kw),) = w.audits
+    assert event == "knowledge.source.archive_import.confirm" and kw["actor"] == ADMIN
+    assert kw["subject"] == {
+        "source_name": NAME,
+        "job_id": job.job_id,
+        "documents": 4,
+        "messages": 6,
+    }
+
+
+@pytest.mark.parametrize("typed", ["", "ops-chat", "eng-chat-2"])
+async def test_a_confirm_without_the_source_s_name_answers_the_job_and_writes_nothing(
+    w: World, typed: str
+) -> None:
+    job = w.jobs.seed(_previewed(preview=_preview_counts()))
+
+    e = await _refused(confirm=typed, preview_sha256=SHA)
+
+    assert isinstance(e, ValidationError) and _code(e) == "CONFIRM_REQUIRED"
+    assert e.message == f"Type the source's name ({NAME!r}) in `confirm` to import this archive."
+    assert e.extra["job"]["job_id"] == job.job_id
+    assert e.extra["job"]["preview"]["documents"] == 4
+    assert not w.jobs.inserts and not w.audits and not w.turns()
+
+
+@pytest.mark.parametrize(
+    ("sent", "seeded"),
+    [
+        ("cd" * 32, lambda: (_previewed(),)),
+        ("", lambda: (_previewed(),)),
+        (SHA, lambda: (replace(_previewed(), expires_at=NOW - timedelta(minutes=1)),)),
+        (SHA, lambda: (job := _previewed(), _decision(job, "cancel", reason="superseded"))),
+        (SHA, lambda: (job := _previewed(), _decision(job, "cancel", reason="cancelled"))),
+        (SHA, lambda: (_job("previewing"),)),
+    ],
+    ids=["another hash", "no hash", "expired", "superseded", "cancelled", "not previewed yet"],
+)
+async def test_a_stale_confirm_answers_the_job_as_it_reads_now(
+    w: World, sent: str, seeded: Any
+) -> None:
+    job = w.jobs.seed(*seeded())
+
+    e = await _refused(confirm=NAME, preview_sha256=sent)
+
+    assert isinstance(e, PreconditionFailedError) and e.status_code == 409
+    assert e.message == (
+        "the archive import preview expired or no longer matches; run the dry run again and "
+        "confirm its preview_sha256"
+    )
+    assert e.extra["reason"] == "preview_stale"
+    assert e.extra["job"] == archive_import.view(w.jobs.of(job.job_id), NOW).model_dump(mode="json")
+    assert not w.jobs.inserts and not w.audits and not w.turns()
+
+
+@pytest.mark.parametrize(
+    "seeded",
+    [lambda: (), lambda: (_previewed(source_id=str(uuid.uuid4())),)],
+    ids=["no job", "an earlier source's"],
+)
+async def test_a_confirm_with_no_preview_of_the_source_is_stale_with_no_job(
+    w: World, seeded: Any
+) -> None:
+    for row in seeded():
+        w.jobs.seed(row)
+
+    e = await _refused(confirm=NAME, preview_sha256=SHA)
+
+    assert isinstance(e, PreconditionFailedError) and "job" not in e.extra
+    assert e.extra["reason"] == "preview_stale" and not w.jobs.inserts
+
+
+async def test_a_repeated_confirm_answers_the_job_again_and_writes_nothing(w: World) -> None:
+    job = _previewed()
+    w.jobs.seed(job, _confirm_row(job))
+
+    out = await _call(confirm=NAME, preview_sha256=SHA)
+
+    assert (out.job.job_id, out.job.state, out.starts_after) == (job.job_id, "queued", "")
+    assert not w.jobs.inserts and not w.audits and not w.turns()
+    assert not any(s.startswith(("claim", "lease")) for s in w.order)
+
+
+async def test_a_confirm_sent_twice_at_once_writes_one_row(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = w.jobs.seed(_previewed())
+
+    @asynccontextmanager
+    async def sources_lease(org: str, namespace: str, **_: Any) -> AsyncIterator[None]:
+        # The other request's confirm landed while this one waited for the lease.
+        w.jobs.seed(job, _confirm_row(job))
+        yield
+
+    monkeypatch.setattr(sources, "sources_lease", sources_lease)
+
+    out = await _call(confirm=NAME, preview_sha256=SHA)
+
+    assert (out.job.state, out.starts_after) == ("queued", "")
+    assert not w.jobs.inserts and not w.audits and not w.turns()
+
+
+async def test_a_confirm_at_the_org_s_cap_answers_busy(w: World) -> None:
+    job = w.jobs.seed(_previewed())
+    w.jobs.seed(_job("running", ns="ops", name="ops-chat"))
+    w.jobs.seed(_job("previewing", ns="sales", name="sales-chat"))
+
+    e = await _refused(confirm=NAME, preview_sha256=SHA)
+
+    assert isinstance(e, OverloadedError) and e.extra == {"retry_after_s": 60, "reason": "busy"}
+    assert not w.jobs.inserts and "confirm" not in w.jobs.of(job.job_id).decisions
+
+
+async def test_a_confirm_while_another_job_of_the_source_is_open_is_refused(w: World) -> None:
+    w.jobs.seed(_previewed())
+    undoing = w.jobs.seed(_job("undoing", moved=timedelta(hours=2)))
+
+    e = await _refused(confirm=NAME, preview_sha256=SHA)
+
+    assert isinstance(e, ImportInProgressError)
+    assert e.extra == {"job_id": undoing.job_id, "state": "undoing"}
+    assert not w.jobs.inserts
+
+
+async def test_a_confirm_of_a_source_added_again_meanwhile_is_refused(w: World) -> None:
+    w.jobs.seed(_previewed())
+    w.replaced = True
+
+    e = await _refused(confirm=NAME, preview_sha256=SHA)
+
+    assert isinstance(e, SourceReplacedError) and not w.jobs.inserts
+
+
+def test_a_job_answers_who_confirmed_it_and_the_channels_that_changed() -> None:
+    counts = ArchiveCounts()
+    counts.extra["changed_channels"] = ["C0000002", "C0000001"]
+    job = _job("done", counts=counts.to_json(), preview_sha256=SHA)
+
+    out = archive_import.view(JobView(job, {"confirm": _confirm_row(job)}), NOW)
+
+    assert out.confirmed_by == OTHER
+    assert out.confirmed_at == sources._iso(job.changed_at + timedelta(minutes=1))
+    assert out.changed_channels == ["C0000002", "C0000001"]
+    assert archive_import.view(JobView(_job("done"), {}), NOW).changed_channels == []
+
+
 @pytest.mark.parametrize("state", ["previewed", "queued"])
 async def test_a_cancel_of_a_job_no_worker_runs_ends_it_without_a_turn(
     w: World, state: str
@@ -554,7 +756,7 @@ async def test_a_cancel_of_a_job_the_worker_runs_asks_for_the_turn_that_stops_it
     assert w.turns() == 1
 
 
-@pytest.mark.parametrize("state", ["done", "cancelling", "undoing"])
+@pytest.mark.parametrize("state", ["done", "cancelling", "undone"])
 async def test_a_cancel_of_a_job_that_cannot_stop_answers_it_unchanged(
     w: World, state: str
 ) -> None:
@@ -724,6 +926,35 @@ async def test_inspect_lists_the_newest_jobs_to_the_namespace_s_admins_alone(
     gdrive = replace(w.src, kind="gdrive")
     admins.add((ORG, NS))
     assert await sources._archive_imports(gdrive, sources._WorkerViewer(sources._Caller())) == []
+
+
+async def test_inspect_keeps_an_older_job_an_undo_moves(w: World) -> None:
+    """Fails when inspect lists only the newest jobs: an undo of the sixth-newest would be
+    out of the list while it blocks a new import and once it ends, so the command line
+    could neither stop before an upload the server refuses nor tell how the undo ended. Or
+    when it ranks a preview waiting for its confirm by its last change alone: undos moving
+    five jobs past it would drop a preview the server still confirms."""
+    seeded = [w.jobs.seed(_job("done", moved=timedelta(days=i + 1))) for i in range(7)]
+    sixth, oldest = seeded[5], seeded[6]
+
+    async def listed() -> list[str]:
+        return [j.job_id for j in await archive_import.jobs_for_inspect(w.src)]
+
+    newest = [j.job_id for j in seeded[:5]]
+    assert await listed() == newest
+    for state in ("undoing", "undone"):  # newest first, the four newest beside it
+        w.jobs.seed(replace(sixth, state=state, changed_at=NOW - timedelta(minutes=1)))
+        assert await listed() == [*newest[:4], sixth.job_id], state
+    # An open job is listed however long ago it last moved.
+    w.jobs.seed(replace(oldest, state="running", changed_at=NOW - timedelta(days=6)))
+    assert await listed() == [*newest[:3], sixth.job_id, oldest.job_id]
+    # A preview waiting for its confirm is not open, so undos of the five newest jobs may
+    # run while it waits; it stays listed however many of them moved since.
+    w.jobs.seed(replace(oldest, state="done"))
+    waiting = w.jobs.seed(_previewed(moved=timedelta(hours=2)))
+    for i, older in enumerate(seeded[:5]):
+        w.jobs.seed(replace(older, state="undone", changed_at=NOW - timedelta(minutes=i + 2)))
+    assert await listed() == [waiting.job_id, *newest[:3], sixth.job_id]
 
 
 def test_a_job_s_counts_list_the_busiest_channels_first() -> None:

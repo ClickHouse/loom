@@ -59,7 +59,8 @@ def _naive(at: datetime) -> datetime:
 async def test_three_sources_of_one_decision_keep_one_row(org: str) -> None:
     """Fails when a decision three documents state is held as more than one row or record,
     when a later source writes it again instead of adding an edge that names the version
-    it restates, or when the edges do not read in the order they were said."""
+    it restates, when the first source's edge does not name the version it stated once
+    another restates it, or when the edges do not read in the order they were said."""
     key = v.key()
     uris = [f"design/retries-{n}.md" for n in range(3)]
     first = await v.mine(org, NS, uris[0], v.doc(v.THREE), at=_days_ago(3))
@@ -77,8 +78,27 @@ async def test_three_sources_of_one_decision_keep_one_row(org: str) -> None:
     )
     assert [e["source_uri"] for e in got] == uris
     assert [e["stance"] for e in got] == ["states", "restates", "restates"]
-    assert [list(e["record_ids"]) for e in got] == [[], [rid], [rid]]
+    assert [list(e["record_ids"]) for e in got] == [[rid], [rid], [rid]]
     assert {e["state"] for e in got} == {"live"}
+
+
+async def test_a_documents_change_is_placed_by_item_time(org: str) -> None:
+    """Fails when a change one document states is placed against another document's
+    decision on two clocks, the first version said at its ingest time and the change at
+    its item time: a change made after the first document was modified but before it was
+    mined would join the history."""
+    key = v.key()
+    first, second = _days_ago(3), _days_ago(2)
+    report = await v.mine(org, NS, "design/a.md", v.doc(v.THREE), at=first)
+    assert v.action(report, key) == "written", report.records
+    recs = await v.records_of(org, NS, key)
+    assert recs[v.active(recs)]["valid_at"] == _naive(first)
+
+    report = await v.mine(org, NS, "design/b.md", v.doc(v.FIVE), at=second)
+    assert v.action(report, key) == "version", report.records
+    recs = await v.records_of(org, NS, key)
+    current = recs[v.active(recs)]
+    assert (current["record"]["outcome"], current["valid_at"]) == (v.FIVE, _naive(second))
 
 
 async def test_a_change_is_a_version_and_a_change_to_a_pinned_decision_waits(org: str) -> None:
@@ -101,7 +121,7 @@ async def test_a_change_is_a_version_and_a_change_to_a_pinned_decision_waits(org
     assert v2 != v1 and recs[v1]["state"] == "superseded"
     assert recs[v2]["record"]["outcome"] == v.FIVE
     assert await v.ordinal(org, NS, key) == before + 1
-    assert v.FIVE in (await v.head(org, NS, key)).value
+    assert (await v.head(org, NS, key)).value == v.statement(recs[v2])
     edges = await v.edges_of(org, NS, key)
     assert list(edges["design/a.md"]["record_ids"]) == [v1]
     assert list(edges["design/b.md"]["record_ids"]) == [v2]

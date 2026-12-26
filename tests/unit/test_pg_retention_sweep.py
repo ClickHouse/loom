@@ -12,7 +12,7 @@ import asyncio
 import functools
 import json
 import pathlib
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -76,12 +76,6 @@ def wall(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     for store in ("_sweep_backlogs", "_sweep_rescans", "_tables", "_database", "_stats_reads"):
         monkeypatch.setattr(pg_pipeline, store, {})
     return wall
-
-
-@pytest.fixture(autouse=True)
-def _no_pass() -> Iterator[None]:
-    yield
-    pass_context.clear()
 
 
 def _pass(cursor: str = "") -> pass_context.PassContext:
@@ -240,6 +234,9 @@ def _connection(monkeypatch: pytest.MonkeyPatch, error: BaseException) -> list[A
             if args[1] is None:
                 raise error
             return [(0, None)]
+
+        async def execute(self, sql: str, *args: Any) -> str:
+            return "DELETE 0"  # the delete of past days' answer keys
 
     @asynccontextmanager
     async def connection() -> AsyncIterator[_Conn]:
@@ -772,7 +769,11 @@ def _fetchrow(monkeypatch: pytest.MonkeyPatch, answer: Any) -> list[tuple[str, t
         seen.append((sql, args))
         return answer
 
+    async def execute(sql: str, *args: Any) -> str:
+        return "DELETE 0"  # the expiry sweep's delete of past days' answer keys
+
     monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    monkeypatch.setattr(pg, "execute", execute)
     return seen
 
 

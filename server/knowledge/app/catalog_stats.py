@@ -24,25 +24,32 @@ own. A source with more than STATS_ROWS_MAX item and access-list groups gets no 
 at all (`too_many`), never a partial figure, and is not counted again for STATS_REWRITE_S.
 Nothing is written until every live replica runs the table's migration
 (`require_stats_fleet`).
+
+The pass also writes a `contract` row for each source assigned to a worker subject whose
+qualification lost a word (`write_contracts`), in the source's own namespace, which
+`catalog_store.contract_incidents` and the `loom.source.requalify_sources` gauge read.
 """
 
 from __future__ import annotations
 
+import asyncio
+import bisect
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, get_args
 
-from server.auth import machines
-from server.core import ch
-from server.core.datetimes import as_aware_utc, parse_iso_aware
+from server.code.app.index.pass_budget import PassBudget
+from server.core import ch, instances
+from server.core.datetimes import as_aware_utc, parse_iso_aware, to_whole_ms, utc_now
 from server.core.errors import BackendUnavailableError
-from server.knowledge.app import catalog_tags
+from server.knowledge.app import catalog_tags, conformance, slack_sources
 from server.knowledge.app.catalog_tags import Owner
-from server.knowledge.domain import catalog_card, modes, slack
+from server.knowledge.domain import catalog_card, contract_choice, modes, slack, slack_follow
 from server.knowledge.domain import source_worker_schedule as schedule
+from server.knowledge.domain.kinds.linear import TEAMS_STATE, team_held
 from server.knowledge.domain.source_contract import (
     ClockName,
     LagBounds,
@@ -50,19 +57,27 @@ from server.knowledge.domain.source_contract import (
     default_bounds,
 )
 from server.knowledge.domain.sources import (
+    CHAT_KIND,
     NAMESPACE_ACCESS,
     KnowledgeSource,
+    always_withholds,
+    follow_item,
+    is_assigned,
     is_worker_source,
     item_key,
     json_object,
+    private_slack,
+    propose_item,
+    reads_issues,
     sync_of_state,
 )
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import source_access as access_store
 from server.knowledge.store import sources as source_store
-from server.knowledge.store.catalog import StatRow, stat_row
+from server.knowledge.store.catalog import ShownStat, StatRow, stat_row
 from server.observability.metrics import record_source_clock_lag
 from server.settings import settings
+from server.workers import pass_context
 
 ROUTE = "knowledge.catalog.refresh"
 STATS_ROWS_MAX = 20_000  # not a setting: item and access-list groups one source's count reads
@@ -71,14 +86,13 @@ STATS_TTL_S = 7 * 86_400  # not a setting: the stats table's TTL, which its migr
 STANDS_MAX_S = STATS_TTL_S - 86_400  # not a setting: a generation stands a day short of the TTL
 REFRESH_AFTER_S = 900  # not a setting: the worker's cadence; a newer clocks row is not refreshed
 CLOCKS: tuple[ClockName, ...] = get_args(ClockName)
-CHAT_KIND = "slack"
 
 
 async def require_stats_fleet() -> bool:
     """Whether every live replica runs the stats table's migration, so every build that
     erases a namespace deletes its rows. Until then nothing is written. Heartbeats that
     could not be read raise, so the pass notes the failure rather than skip in silence."""
-    upgraded = await machines.fleet_state(ch.get_client(), catalog_store.STATS_MIGRATION)
+    upgraded = await instances.fleet_state(ch.get_client(), catalog_store.STATS_MIGRATION)
     if upgraded is None:
         raise BackendUnavailableError("the replicas' heartbeats could not be read")
     return upgraded
@@ -97,13 +111,26 @@ class Item:
     name: str
     follow_state: str = ""
     content_at: datetime | None = None
+    confirmation: str = catalog_card.CONFIRMED
+    pending_since: datetime | None = None
+    # Whether the source keeps the item's copies for its namespace's readers: false for a
+    # followed channel it does not read (`slack_follow.holds_copies`) and for a tracker's
+    # private team whose issues it withholds or no longer sees (`linear.team_held`), which
+    # `catalog_card.private_item` judges.
+    held: bool = True
 
 
-def items_of(src: KnowledgeSource, detail: Mapping[str, Any]) -> list[Item]:
+def items_of(
+    src: KnowledgeSource, detail: Mapping[str, Any], *, notice_sha256: str = ""
+) -> list[Item]:
     """The items the source is configured with, each named by its `name` or id, a chat
-    source's channels by the name, status and last recent listing its sync state holds;
-    an item with no `<type>:<id>` key (a filter) is none."""
+    source's channels by the name, status and last recent listing its sync state holds, a
+    tracker source's teams by the name its sync state holds, a private team whose issues
+    it withholds or no longer sees not held; an item with no `<type>:<id>` key (a filter)
+    is none. Then a chat source's followed channels (`followed_items`), `notice_sha256`
+    naming its current notice."""
     channels = detail.get("slack_channels") if src.kind == CHAT_KIND else None
+    teams = detail.get(TEAMS_STATE) if reads_issues(src) else None
     out: dict[str, Item] = {}
     for raw in src.items:
         key = item_key(raw)
@@ -111,6 +138,7 @@ def items_of(src: KnowledgeSource, detail: Mapping[str, Any]) -> list[Item]:
             continue
         name = str(raw.get("name") or raw.get("id") or key)
         entry = channels.get(str(raw.get("id"))) if isinstance(channels, Mapping) else None
+        team = teams.get(str(raw.get("id"))) if isinstance(teams, Mapping) else None
         if isinstance(entry, Mapping):
             out[key] = Item(
                 key,
@@ -118,9 +146,107 @@ def items_of(src: KnowledgeSource, detail: Mapping[str, Any]) -> list[Item]:
                 follow_state=str(entry.get("status") or ""),
                 content_at=slack.parse_ts(str(entry.get("since") or "")),
             )
+        elif raw.get("type") == "team" and isinstance(team, Mapping):
+            held = team_held(str(team.get("status") or ""), bool(team.get("private")))
+            out[key] = Item(key, str(team.get("name") or name), held=held)
         else:
             out[key] = Item(key, name)
+    follow = follow_item(src.items) if src.kind == CHAT_KIND else None
+    if follow is not None and isinstance(channels, Mapping):
+        confirmed = detail.get("follow_confirmed")
+        for item in followed_items(channels, follow, confirmed, notice_sha256):
+            out.setdefault(item.key, item)
+    offer = propose_item(src.items) if src.kind == CHAT_KIND else None
+    if offer is not None and isinstance(channels, Mapping):
+        for item in offered_read(channels, offer):
+            out.setdefault(item.key, item)
     return list(out.values())
+
+
+def offered_read(channels: Mapping[str, Any], offer: Mapping[str, Any]) -> list[Item]:
+    """The channels a propose item offered that its source reads, or that the follow limit
+    left out after they were read, by id, while its patterns still match: an offer no turn
+    reads yet is an admin's to confirm, never an item of the catalogue."""
+    rule = slack_follow.FollowItem.of(offer)
+    out: list[Item] = []
+    for cid, raw in sorted(channels.items()):
+        if not isinstance(raw, Mapping) or raw.get("origin") != slack_follow.PROPOSE:
+            continue
+        entry = slack.channel_entry(dict(raw))
+        state = entry["follow"]
+        if state in ("reading", "follow_capped") and slack_follow.still_matches(entry, rule):
+            out.append(
+                Item(
+                    catalog_card.CHANNEL_ITEM + cid,
+                    entry["name"] or cid,
+                    follow_state=state if state == "follow_capped" else entry["status"],
+                    content_at=slack.parse_ts(entry["since"]),
+                )
+            )
+    return out
+
+
+def followed_items(
+    channels: Mapping[str, Any], follow: Mapping[str, Any], confirmed: Any, notice_sha256: str
+) -> list[Item]:
+    """The channels a follow item follows, by id: each one it reads or the follow limit
+    left out, and each one waiting for its notice (`slack_follow.waits`, the rule every
+    reader of them applies: its patterns still match and no confirmation of the current
+    notice, `notice_sha256`, was given since it began to wait), with when it began. A
+    confirmed one is read from the next sync turn on, so it waits no longer here; one the
+    patterns no longer match is dropped by the next resolution, nothing of it read. Only
+    a read one, one the limit left out after it was read, and one confirmed for the
+    current notice, which is read from its confirmation, keep their copies (`held`). A
+    channel a propose item offered is its own (`offered_read`)."""
+    rule = slack_follow.FollowItem.of(follow)
+    given = slack_follow.confirmations(confirmed)
+    out: list[Item] = []
+    for cid, raw in sorted(channels.items()):
+        if not isinstance(raw, Mapping) or raw.get("follow") not in slack_follow.FOLLOWED:
+            continue
+        if raw.get("origin") == slack_follow.PROPOSE:
+            continue
+        entry = slack.channel_entry(dict(raw))
+        state = entry["follow"]
+        if state == catalog_card.PENDING_NOTICE:
+            if slack_follow.waits(entry, given.get(cid), rule, notice_sha256):
+                out.append(
+                    Item(
+                        catalog_card.CHANNEL_ITEM + cid,
+                        entry["name"] or cid,
+                        follow_state=state,
+                        confirmation=catalog_card.PENDING_NOTICE,
+                        pending_since=parse_iso_aware(entry["pending_since"]),
+                        held=False,
+                    )
+                )
+                continue
+            if not slack_follow.still_matches(entry, rule):
+                continue
+        out.append(
+            Item(
+                catalog_card.CHANNEL_ITEM + cid,
+                entry["name"] or cid,
+                follow_state=state if state == "follow_capped" else entry["status"],
+                content_at=slack.parse_ts(entry["since"]),
+                # A waiting one past this point is confirmed: it is read from its
+                # confirmation, as list and inspect show it.
+                held=state == catalog_card.PENDING_NOTICE or slack_follow.holds_copies(entry),
+            )
+        )
+    return out
+
+
+async def _notice_sha256(src: KnowledgeSource, detail: Mapping[str, Any]) -> str:
+    """The hash of the notice a confirmation of the source's followed channels names now,
+    built only for a chat source with a follow item and a waiting channel confirmed since
+    it began to wait (`slack_follow.confirmed_waiting`, as the worklist builds it); ''
+    for any other, whose waiting channels no notice decides."""
+    if src.kind != CHAT_KIND or follow_item(src.items) is None:
+        return ""
+    if not slack_follow.confirmed_waiting(detail):
+        return ""
+    return await slack_sources.follow_notice_sha256(src, dict(detail))
 
 
 def bounds_for(src: KnowledgeSource) -> LagBounds:
@@ -151,12 +277,14 @@ def clocks_of(
     *,
     listed_at: datetime | None,
     now: datetime,
+    deletion_action: modes.DeletionAction,
 ) -> modes.Clocks:
     """The four clocks: content from the last complete turn (else the last sync, a
     worker's last verified turn); permissions, for a mirrored source, from its mirror's
     listing start (`listed_at`); discoverability, which no source has yet; deletion from
     the last complete listing (a worker's last verified turn), which always withholds for
-    mirrored and worker copies."""
+    mirrored and worker copies, and for a native source under its card's
+    `deletion_action`."""
     worker = is_worker_source(src)
     mirrored = src.access != NAMESPACE_ACCESS
     bounds = bounds_for(src)
@@ -169,9 +297,12 @@ def clocks_of(
         "discoverability": (None, bounds.discoverability_s, False),
         "deletion": (deletion_at, bounds.deletion_s, True),
     }
+    withhold = always_withholds(src)
     return modes.Clocks(
         **{
-            name: _clock(name, at, bound, now, applies=applies, withhold=mirrored or worker)
+            name: _clock(
+                name, at, bound, now, applies=applies, withhold=withhold, action=deletion_action
+            )
             for name, (at, bound, applies) in evidence.items()
         }
     )
@@ -185,9 +316,11 @@ def _clock(
     *,
     applies: bool,
     withhold: bool,
+    action: modes.DeletionAction,
 ) -> modes.Clock:
     """One clock judged at `now`: its time when it applies, its bound and its state, the
-    deletion clock withheld past its bound when the copies always withhold (`withhold`)."""
+    deletion clock withheld past its bound when the copies always withhold (`withhold`) or
+    the admin chose `withhold` as its `action`."""
     return modes.Clock(
         at if applies else None,
         bound_s,
@@ -197,22 +330,34 @@ def _clock(
             bound_s,
             now,
             applies=applies,
-            deletion_action="flag",
+            deletion_action=action,
             always_withhold=withhold,
         ),
     )
 
 
-def judged(src: KnowledgeSource, clocks: modes.Clocks, now: datetime) -> modes.Clocks:
+def judged(
+    src: KnowledgeSource,
+    clocks: modes.Clocks,
+    now: datetime,
+    *,
+    deletion_action: modes.DeletionAction,
+) -> modes.Clocks:
     """The clocks a clocks row holds, each state judged again at `now` from its time and
-    bound, so a state never outlives the refresh that wrote it; one that did not apply
-    still does not."""
-    withhold = src.access != NAMESPACE_ACCESS or is_worker_source(src)
+    bound and the card's `deletion_action`, so a state never outlives the refresh that
+    wrote it; one that did not apply still does not."""
+    withhold = always_withholds(src)
     stored = {name: getattr(clocks, name) for name in CLOCKS}
     return modes.Clocks(
         **{
             name: _clock(
-                name, c.at, c.bound_s, now, applies=c.state != "not_applicable", withhold=withhold
+                name,
+                c.at,
+                c.bound_s,
+                now,
+                applies=c.state != "not_applicable",
+                withhold=withhold,
+                action=deletion_action,
             )
             for name, c in stored.items()
         }
@@ -222,7 +367,8 @@ def judged(src: KnowledgeSource, clocks: modes.Clocks, now: datetime) -> modes.C
 def content_clock(at: datetime | None, bound_s: int, now: datetime) -> modes.Clock:
     """A content clock judged at `now`: it applies to every source, and past its bound it
     reads behind, whoever holds the copies."""
-    return _clock("content", at, bound_s, now, applies=True, withhold=False)
+    # The action judges the deletion clock alone.
+    return _clock("content", at, bound_s, now, applies=True, withhold=False, action="flag")
 
 
 def content_state(at: datetime | None, content: modes.Clock, now: datetime) -> modes.ClockState:
@@ -318,6 +464,79 @@ def standing(body: str) -> Standing:
     return Standing(_generation(found.get("items")), counts)
 
 
+# A generation's namespace, source id and kind, which its `computed_at` completes to the
+# key its rows are read by.
+GenerationOf = tuple[str, str, catalog_store.StatKind]
+
+
+async def latest_and_pinned[T](
+    read: Callable[[datetime | None], Awaitable[T]], pin: datetime | None
+) -> tuple[T, T]:
+    """What `read` answers of the newest rows, and of the newest written at or before
+    `pin` (the same with none), read at once."""
+    if pin is None:
+        latest = await read(None)
+        return latest, latest
+    return await asyncio.gather(read(None), read(pin))
+
+
+@dataclass(frozen=True, slots=True)
+class HeldRows:
+    """What `read_held` serves: the rows, in key order, and the generations it read whole.
+    A STATS_READ_MAX cut (`cut`) leaves out every row of the (namespace, source id) the
+    row past the bound belongs to and of each later one, and none of their generations is
+    whole."""
+
+    rows: list[ShownStat]
+    whole: frozenset[GenerationOf]
+    cut: bool = False
+
+
+def _identity(r: ShownStat) -> tuple[str, str, str, str, str]:
+    """What a row stands for in its generation: its item and its access list."""
+    return (r["namespace"], r["source_id"], r["kind"], r["item_key"], r["access_json"])
+
+
+async def read_held(
+    org: str, read: Mapping[GenerationOf, datetime], current: Mapping[GenerationOf, datetime]
+) -> HeldRows:
+    """The rows of the generations `read` names that the generations standing now
+    (`current`) still hold: every row of one that still stands, none of one with no
+    generation now, and of one replaced since, the rows whose item and access list its
+    successor holds too. A later page of a catalogue reads its first page's generations,
+    so its entries sort by the same counts, and serves none of their rows the newest no
+    longer holds: an item removed since, or an access list its copies no longer carry,
+    admits no reader. One read when no generation was replaced."""
+    replaced = {g: at for g, at in current.items() if read.get(g, at) != at}
+    found = catalog_store.read_stats(org, [(*g, at) for g, at in read.items()])
+    successors: list[ShownStat] = []
+    if replaced:
+        newer = catalog_store.read_stats(org, [(*g, at) for g, at in replaced.items()])
+        rows, successors = await asyncio.gather(found, newer)
+    else:
+        rows = await found
+    # Rows come in key order: the (namespace, source id) of the row past the bound, and
+    # every later one, may be cut.
+    cuts = [
+        (part[-1]["namespace"], part[-1]["source_id"])
+        for part in (rows, successors)
+        if len(part) > catalog_store.STATS_READ_MAX
+    ]
+    cut_from = min(cuts, default=None)
+    kept = {_identity(r) for r in successors}
+
+    def whole(g: tuple[str, str, str]) -> bool:
+        return g in current and (cut_from is None or g[:2] < cut_from)
+
+    def served(r: ShownStat) -> bool:
+        row = _identity(r)
+        return whole(row[:3]) and (row[:3] not in replaced or row in kept)
+
+    return HeldRows(
+        [r for r in rows if served(r)], frozenset(g for g in read if whole(g)), cut=bool(cuts)
+    )
+
+
 def _generation_json(g: Generation | None) -> dict[str, Any]:
     return {"at": _iso(g.at), "digest": g.digest} if g is not None else {"at": None}
 
@@ -351,24 +570,6 @@ def clocks_body(
             else None
         ),
     }
-
-
-def clocks_from_body(body: str) -> modes.Clocks | None:
-    """The clocks a clocks row's body holds; None for a body this build cannot read."""
-    raw = json_object(body).get("clocks")
-    if not isinstance(raw, Mapping):
-        return None
-    try:
-        return modes.Clocks(
-            **{
-                name: modes.Clock(
-                    parse_iso_aware(raw[name]["at"]), int(raw[name]["bound_s"]), raw[name]["state"]
-                )
-                for name in CLOCKS
-            }
-        )
-    except (KeyError, TypeError, ValueError):
-        return None
 
 
 def digest(rows: Sequence[Mapping[str, Any]]) -> str:
@@ -498,32 +699,136 @@ def deletion_incident_at(
     return as_aware_utc(since) + timedelta(seconds=2 * bound)
 
 
+# The body of a contract row of a source whose qualification lost no word.
+NO_REQUALIFY = json.dumps({"requalify": None})
+
+
+def contract_body(src: KnowledgeSource, detail: Mapping[str, Any]) -> str:
+    """A contract row's body: the `requalify` of the source's assigned spec, the words a
+    qualification run lost, or null."""
+    held = conformance.requalify_of(detail, conformance.spec_digest(src))
+    return json.dumps({"requalify": dict(held) if held is not None else None}, sort_keys=True)
+
+
+def contract_due(newest: catalog_store.Clocked | None, body: str, now: datetime) -> bool:
+    """Whether a contract row of `body` is written over the source's `newest` one: the
+    body changed, no row reading as NO_REQUALIFY, or one that sets `requalify` is
+    STATS_REWRITE_S old, so the table's TTL never takes the row of a source still owed."""
+    if body != (newest[1] if newest is not None else NO_REQUALIFY):
+        return True
+    aged = newest is not None and now - as_aware_utc(newest[0]) >= timedelta(
+        seconds=STATS_REWRITE_S
+    )
+    return aged and body != NO_REQUALIFY
+
+
+# The key of the governance pass's cursor that holds the [org, namespace] whose sources
+# `write_contracts` reads first on the next pass: the first one this pass did not read.
+CONTRACT_CURSOR = "contract"
+
+
+def _contracts_from(places: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+    """`places`, sorted, from the first at or after the one the last pass left in its
+    cursor (`CONTRACT_CURSOR`), the ones before it moved to the end."""
+    ordered = sorted(places)
+    left = pass_context.resume_key(CONTRACT_CURSOR)
+    if not (isinstance(left, list) and len(left) == 2 and all(isinstance(p, str) for p in left)):
+        return ordered
+    at = bisect.bisect_left(ordered, (left[0], left[1]))
+    return ordered[at:] + ordered[:at]
+
+
+async def write_contracts(srcs: Sequence[KnowledgeSource], *, budget: PassBudget) -> bool:
+    """A `contract` row for each source among `srcs` assigned to a worker subject whose
+    `requalify` changed since its newest one, or is set on one STATS_REWRITE_S old
+    (`contract_due`), in its own namespace: the words a run lost hold nothing of a
+    mirror. Their newest contract rows are read in one statement across orgs, then their
+    sync states one namespace at a time, from where the last pass stopped
+    (`_contracts_from`), none read once `budget` is spent; then one insert of the rows
+    due. The next pass starts at the first namespace this one did not read, or where this
+    one started when its insert failed. False when one was left. The caller waits for
+    `require_stats_fleet`."""
+    workers: dict[tuple[str, str], dict[str, KnowledgeSource]] = {}
+    for s in srcs:
+        if is_assigned(s):
+            workers.setdefault((s.org, s.namespace), {})[s.name] = s
+    if not workers:
+        return True
+    newest = await catalog_store.newest_contracts(sorted({org for org, _ in workers}))
+    now = to_whole_ms(utc_now())
+    rows = []
+    left: list[str] | None = None
+    for org, namespace in _contracts_from(list(workers)):
+        if budget.exhausted():
+            left = [org, namespace]
+            break
+        named = workers[(org, namespace)]
+        states = await source_store.read_states(
+            org, namespace, {name: s.source_id for name, s in named.items()}
+        )
+        for name, s in named.items():
+            body = contract_body(s, json_object((states.get(name) or {}).get("detail", "")))
+            if contract_due(newest.get((org, namespace, s.source_id)), body, now):
+                rows.append(
+                    stat_row(
+                        org,
+                        namespace,
+                        s.source_id,
+                        home_namespace=namespace,
+                        source_name=name,
+                        kind="contract",
+                        computed_at=now,
+                        body=body,
+                    )
+                )
+    await catalog_store.write_stats(rows)
+    # Only once the rows landed: a failed insert leaves the cursor where this pass began.
+    pass_context.set_cursor_key(CONTRACT_CURSOR, left)
+    return left is None
+
+
+async def _deletion_action(src: KnowledgeSource) -> modes.DeletionAction:
+    """The deletion action the source's card holds, under which its deletion clock is
+    judged; `flag`, with no read, for copies that always withhold past the bound."""
+    if always_withholds(src):
+        return "flag"
+    key = (src.name, src.source_id)
+    cards = await catalog_store.read_shown_cards(src.org, src.namespace, [key])
+    return contract_choice.card_contract(cards.get(key)).deletion_lag_action
+
+
 async def refresh(
-    src: KnowledgeSource,
-    *,
-    now: datetime,
-    counted: Counted | None = None,
-    read_counts: bool = True,
+    src: KnowledgeSource, *, counted: Counted | None = None, read_counts: bool = True
 ) -> int:
     """One generation of the source's rows, in its copies' namespace (`domain.home`): its
     items, its copies counted when due, and its clocks; the rows it wrote. `counted` is a
     count the caller read for it; without one, `read_counts` counts the copies here when
     their count is due. A source whose newest clocks row is younger than REFRESH_AFTER_S,
-    or whose copies have no known namespace, writes nothing."""
+    or whose copies have no known namespace, writes nothing. The rows are stamped once
+    everything they hold is read: a catalogue's later pages read the rows stamped by
+    their first page's time (`catalog`), so a row stamped before a long count would land
+    after that page yet be read by the pages after it."""
     owner = catalog_tags.source_owner(src)
     if owner is None:
         return 0
     at = owner.copies[0]
     mirrored = src.access != NAMESPACE_ACCESS
-    now = now.replace(microsecond=now.microsecond // 1000 * 1000)  # the column's precision
+    judged = to_whole_ms(utc_now())  # the column's precision
     newest = (await catalog_store.newest_clocks_of(src.org, [at], [src.source_id])).get(
         (at, src.source_id)
     )
-    if not refresh_due(newest[0] if newest else None, now):
+    if not refresh_due(newest[0] if newest else None, judged):
         return 0
     before = standing(newest[1]) if newest else Standing()
     detail = await _state(src, at)
-    clocks = clocks_of(src, detail, listed_at=await _listed_at(src, at), now=now)
+    listed_at = await _listed_at(src, at)
+    notice = await _notice_sha256(src, detail)
+    if counted is None and read_counts:
+        found = await count_owners(src.org, at, [(owner, before.counts)], judged)
+        counted = found.get(src.source_id)
+    action = await _deletion_action(src)
+    now = to_whole_ms(utc_now())
+    clocks = clocks_of(src, detail, listed_at=listed_at, now=now, deletion_action=action)
 
     def row(kind: catalog_store.StatKind, **columns: Any) -> StatRow:
         return stat_row(
@@ -538,19 +843,25 @@ async def refresh(
         )
 
     listed = listing_state(clocks, mirrored)
+    # A source that may hold items its namespace's readers do not read: a chat source's
+    # private channels, a tracker's withheld private teams.
+    private_source = private_slack(src) or reads_issues(src)
     items = [
         row(
             "item",
             item_key=i.key,
             item_name=i.name,
-            item_private=mirrored,
+            item_private=catalog_card.private_item(
+                mirrored=mirrored, private_source=private_source, held=i.held
+            ),
             follow_state=i.follow_state,
-            confirmation="confirmed",
+            confirmation=i.confirmation,
+            pending_since=i.pending_since,
             listing_state=listed,
             content_at=i.content_at,
             content_state=content_state(i.content_at, clocks.content, now),
         )
-        for i in items_of(src, detail)
+        for i in items_of(src, detail, notice_sha256=notice)
     ]
     out: list[StatRow] = []
     item_digest = digest(items)
@@ -559,9 +870,6 @@ async def refresh(
         out += items
         shown_items = Generation(now, item_digest)
 
-    if counted is None and read_counts:
-        found = await count_owners(src.org, at, [(owner, before.counts)], now)
-        counted = found.get(src.source_id)
     last = kept(before.counts, now)
     if counted is not None and counted.groups is None:
         last = CountRead(counted.read_at, counted.mark, None)  # too many groups

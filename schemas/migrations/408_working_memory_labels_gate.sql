@@ -1,0 +1,7 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- reads a working-memory block under its namespace and the namespace's derived shadow
+-- (LABELLED_BLOCKS_MIGRATION in server/core/label_scope.py). A working-memory
+-- write whose label names a namespace is stored only once every live process runs this
+-- version (machines.fleet_at): an older build reads and writes a block under its
+-- namespace alone, so its append over a block stored in the shadow would keep only its
+-- own text.

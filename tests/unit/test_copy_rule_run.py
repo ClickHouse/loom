@@ -26,12 +26,13 @@ from server.core.errors import (
 from server.core.naming import shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_crud import MemorySetInput
-from server.memory.app import copy_rules
+from server.memory.app import copy_rules, labels
 from server.memory.app.copy_ops import copied_memory_row
 from server.memory.domain.copy_outcome import Outcome
 from server.memory.domain.copy_rules import MAX_CANDIDATES, MAX_PENDING
 from server.memory.domain.delete_marks import caller_trace, copy_rule_trace, set_aside_trace
 from server.memory.domain.labels import LabelSet
+from server.memory.store.copy_rules import candidates as read_candidates
 from server.memory.store.pg_memory import AdmissionContendedError
 from tests.unit.clickhouse_local import LocalCH, ddl
 from tests.unit.principals import ORG, acting_as, principal
@@ -42,8 +43,12 @@ from tests.unit.test_copy_rule_preview import (
     NOW,
     SOURCE,
     TEAM,
+    _labelled,
     _memory,
     _rule,
+    _serves_set_7,
+    _setup,
+    _source,
     mid,
     needs_clickhouse,
     run,
@@ -52,10 +57,13 @@ from tests.unit.test_copy_rule_preview import preview as preview
 from tests.unit.test_copy_rule_preview import stubbed as stubbed
 
 BOTH = (TEAM, SOURCE)
+SHADOW = f"{SOURCE}~derived"
 # The rule's owner, signed in; another person; and the owner's own service account.
 ALICE = principal("writer", subject="alice", namespaces=BOTH, service_account=False)
 BOB = principal("admin", subject="bob", namespaces=BOTH, service_account=False)
 ROBOT = principal("admin", subject="alice", namespaces=BOTH, service_account=True)
+# The copy's label as the server computes it, which the `one` fixture stubs.
+_LABEL_FOR_COPY = labels.label_for_copy
 
 
 @pytest.fixture
@@ -197,6 +205,24 @@ async def test_a_rule_too_wide_writes_nothing(writes: Any) -> None:
     assert (await run(ALICE)).truncated is True
 
 
+@needs_clickhouse
+async def test_a_run_reads_no_row_of_the_derived_shadow(
+    writes: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner's run reads the source's own rows: a row of the source's shadow the owner
+    is served is neither proposed nor counted, so the owner's run and the worker's, which
+    reads no shadow, judge one rule alike. Fails when the run's read takes the shadow."""
+    monkeypatch.setattr(copy_rules.repo, "candidates", read_candidates)
+    monkeypatch.setattr(copy_rules.label_scope, "_loader", _serves_set_7)
+    writes.ch = LocalCH(
+        *_setup(_source("a/new")),
+        _labelled("b/served", SHADOW, "label_set_id, input_namespaces", "7, ['r1#0']"),
+    )
+    out = await real()
+    assert (out.matched, out.applied, out.refused, out.reasons) == (1, 1, 0, {})
+    assert [key for key, _, _ in writes.written] == ["a/new"]
+
+
 # ---------------------------------------------------------------- the writes
 
 
@@ -333,11 +359,21 @@ async def test_a_read_that_fails_fails_the_run_and_nothing_is_written(
 async def test_one_refused_row_does_not_fail_the_run(writes: Any) -> None:
     """Each refusal of a row's write is that row's outcome and the run goes on: a 403,
     409, 422 or 423 is `refused` with a code, anything else is `failed`."""
-    keys = ["a-removed", "b-blacklisted", "c-held", "d-moved", "e-held-back", "f-broke", "g-ok"]
+    keys = [
+        "a-removed",
+        "b-blacklisted",
+        "b-labelled",
+        "c-held",
+        "d-moved",
+        "e-held-back",
+        "f-broke",
+        "g-ok",
+    ]
     writes.read = [_memory(key) for key in keys]
     writes.raises = {
         "a-removed": ValidationError("refused by a previous deletion", reason="forgotten"),
         "b-blacklisted": HTTPException(422, detail={"code": "BLACKLISTED", "message": "m"}),
+        "b-labelled": ValidationError("the label is too wide", reason="label_too_wide"),
         "c-held": HTTPException(423, detail={"code": "LOCKED", "message": "m"}),
         "d-moved": AdmissionContendedError("the memory changed while it was read"),
         "e-held-back": BackendUnavailableError("intake waits for an unfinished erasure"),
@@ -348,13 +384,14 @@ async def test_one_refused_row_does_not_fail_the_run(writes: Any) -> None:
     assert {r.memory_key: (r.status, r.reason) for r in out.rows} == {
         "a-removed": ("refused", "removed"),
         "b-blacklisted": ("refused", "blacklisted"),
+        "b-labelled": ("refused", "label_too_wide"),
         "c-held": ("refused", "held"),
         "d-moved": ("failed", "admission_contended"),
         "e-held-back": ("failed", "backend_unavailable"),
         "f-broke": ("failed", "internal_error"),
         "g-ok": ("applied", ""),
     }
-    assert (out.applied, out.refused, out.failed, out.matched) == (1, 3, 3, 7)
+    assert (out.applied, out.refused, out.failed, out.matched) == (1, 4, 3, 8)
     assert "another row's text" not in out.model_dump_json()
 
 
@@ -442,6 +479,24 @@ def test_a_copy_of_a_rule_made_copy_carries_no_rule_origin() -> None:
     assert (plain["status"], plain["requires_review"]) == ("active", 0)
 
 
+async def test_a_labelled_candidate_is_proposed_as_any_other(writes: Any) -> None:
+    """A copy computes its own label from the row it copies, so the evaluation judges a
+    candidate that carries a label or a removal as any other: it takes a slot under the
+    bound and is proposed. Fails when a labelled candidate is left out of the run."""
+    writes.read = [
+        _memory("a1", reach_removed=["r1#0:everyone"]),
+        _memory("a2", reach_removed=[f"{TEAM}#2:everyone"]),
+        _memory("b1"),
+    ]
+    writes.copies = {"pending": MAX_PENDING - 2, "stopped": 0, "stopped_rows": []}
+    seen = await run(ALICE)
+    assert (seen.would_apply, seen.noop, seen.reasons) == (2, 1, {"deferred": 1})
+    out = await real()
+    assert [key for key, _, _ in writes.written] == ["a1", "a2"]
+    assert (out.applied, out.refused) == (2, 0)
+    assert ("rows_at_keys", ORG, TEAM, ["a1", "a2", "b1"]) in writes.calls
+
+
 # ---------------------------------------------------------------- one proposal's write
 
 
@@ -459,7 +514,8 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
         inserts=[],
         audits=[],
         checked=[],
-        label=LabelSet((), (), "bot", "workload"),
+        head_reads=[],
+        label=LabelSet((), (), "person", "person"),
     )
 
     async def get_by_key(identity: Any, key: str, **named: Any) -> Any:
@@ -468,6 +524,7 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
         return state.source
 
     async def heads(keys: list[Any], **named: Any) -> dict[Any, Any]:
+        state.head_reads.append(keys)
         # The copy's identity under the name it is stored in, then under the other one.
         names = (TEAM, shadow_of(TEAM))
         assert keys == [
@@ -477,8 +534,9 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
         held = zip(keys, (state.head, state.other), strict=True)
         return {key: row for key, row in held if row is not None}
 
-    async def label_for_copy(org: str, src: Any, target: str) -> LabelSet:
-        assert (org, src.memory_key, target) == (ORG, "a", TEAM)
+    async def label_for_copy(org: str, src: Any, target: str, writer: Any) -> LabelSet:
+        # The copy is the rule owner's, whoever asked for the run.
+        assert (org, src.memory_key, target, writer) == (ORG, "a", TEAM, "alice")
         return state.label
 
     async def insert(rows: list[Any], read: list[Any], **named: Any) -> int:
@@ -575,11 +633,10 @@ async def test_a_new_match_is_written_as_the_owners_proposal(one: Any) -> None:
         "trigger": "request",
         "executed_as": "copy_rule:runbooks@3",
         "authorized_by": "alice",
-        # The copy's label, as a write's audit row carries it: a workload's write.
-        "writer_rule": "bot",
-        "writer_kind": "workload",
+        # The copy's label, as a write's audit row carries it: the owner's copy.
+        "writer_rule": "person",
+        "writer_kind": "person",
         "label_checked": True,
-        "label_unchecked_reason": "",
         "declaration": "",
         "derived_from_run": "",
     }
@@ -593,10 +650,23 @@ async def test_a_new_match_is_written_as_the_owners_proposal(one: Any) -> None:
         _memory("a", sensitivity="high"),
         _memory("a", tags=[]),
         _memory("a", memory_id=mid("another")),
+        # A newer row of the source's derived shadow at the same identity and key, which
+        # the read picks over the evaluated row: it is another row, not a labelled source.
+        _memory("a", version=9, namespace=SHADOW, label_set_id=7, input_namespaces=["r1#0"]),
+        _memory(
+            "a",
+            version=9,
+            memory_id=mid("another"),
+            namespace=SHADOW,
+            label_set_id=7,
+            input_namespaces=["r1#0"],
+        ),
     ],
-    ids=["gone", "edited", "excluded", "unselected", "replaced"],
+    ids=["gone", "edited", "excluded", "unselected", "replaced", "shadow", "shadow_another_id"],
 )
 async def test_a_source_that_changed_since_the_evaluation_is_refused(one: Any, source: Any) -> None:
+    """A row of the source's shadow the read picks over the evaluated row is another row:
+    fails when it is copied in place of the row the evaluation judged."""
     one.source = source
     assert await one.copy() == Outcome("refused", "changed", "")
     assert (one.inserts, one.audits, one.checked) == ([], [], [])
@@ -632,25 +702,40 @@ async def test_a_labelled_copy_supersedes_the_version_under_the_other_name(
     """A labelled copy is stored in the destination's shadow. Fails when the live version
     of the key under the destination's own name is left served beside it, or is
     tombstoned with another trace than every other write's supersede."""
-    from server.memory.app import labels
+    from server.memory.app import handlers
 
-    superseded: list[tuple[list[Any], str]] = []
+    tombstoned: list[tuple[list[Any], str, str, bool]] = []
 
-    async def supersede(rows: list[Any], *, trace: str) -> int:
-        superseded.append((rows, trace))
-        return len(rows)
+    async def tombstone(rows: list[Any], *, trace: str, op: str, superseded: bool) -> list[Any]:
+        tombstoned.append((list(rows), trace, op, superseded))
+        return list(rows)
 
     async def record_write(*args: Any, **named: Any) -> None:
         return None
 
-    monkeypatch.setattr(labels, "supersede", supersede)
+    monkeypatch.setattr(handlers, "tombstone_unannounced", tombstone)
     monkeypatch.setattr(labels, "record_write", record_write)
-    one.label = LabelSet(("k#0",), (), "bot", "workload")
+    one.label = LabelSet(("k#0",), (), "person", "person")
     one.other = _held(status="rejected", content_sha256=H2)
     out = await one.copy()
     [(row, _, _)] = one.inserts
     assert (out.status, row["namespace"]) == ("applied", shadow_of(TEAM))
-    assert superseded == [([one.other], labels.SUPERSEDED_TRACE)]
+    assert tombstoned == [([one.other], labels.SUPERSEDED_TRACE, "memory.copy_rule.run", True)]
+
+
+async def test_a_single_user_servers_copy_lands_in_the_destination_unlabelled(
+    one: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With auth off the one user reads every namespace, under the plain filter, which
+    reads no shadow. Fails when a copy rule's copy of a labelled source is labelled, so
+    stored in the destination's shadow where the user can neither review nor read it."""
+    monkeypatch.setattr(labels, "label_for_copy", _LABEL_FOR_COPY)
+    serve(monkeypatch)
+    one.source = _memory("a", input_namespaces=["r1#0"], reach_removed=["n#0:everyone"])
+    out = await one.copy()
+    [(row, _, _)] = one.inserts
+    assert (out.status, row["namespace"]) == ("applied", TEAM)
+    assert (row["input_namespaces"], row["label_set_id"], row["reach_removed"]) == ([], 0, [])
 
 
 async def test_a_locked_head_is_not_replaced(one: Any) -> None:

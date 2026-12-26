@@ -22,7 +22,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceUpdateInput,
 )
-from server.knowledge.app import slack_sources, source_sync_slack
+from server.knowledge.app import slack_sources, source_sync_slack, source_unread
 from server.knowledge.app import sources as app
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.sources import SLACK_FOLLOW_MIGRATION, KnowledgeSource
@@ -49,6 +49,8 @@ from tests.unit.test_knowledge_source_slack import (
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
 from tests.unit.test_knowledge_source_sync_slack import (
+    _alert_thread,
+    _bot_rule,
     _Docs,
     _requests_of,
     _thread,
@@ -309,7 +311,7 @@ def test_a_follow_change_that_cannot_apply_is_refused(
 def test_removing_every_channel_and_the_follow_item_is_refused(world: _World) -> None:
     _following(world)
     detail = _refusal(app.handle_knowledge_source_update(_update(remove_items=[FOLLOW])))
-    assert "removes every channel and the follow item" in detail["message"]
+    assert "removes every channel and the follow and propose items" in detail["message"]
 
 
 # ---- the turn ---------------------------------------------------------------------------
@@ -334,6 +336,58 @@ def test_a_followed_channel_waits_for_its_notice_and_nothing_of_it_is_read(
     assert state["follow_pending_oldest"] == {"id": ENG_API, "name": "eng-api", "since": since}
     assert "follow_confirmed" not in state and docs.items == []
     assert (_follow(world).pending, _follow(world).oldest_pending_since) == (2, since)
+
+
+def test_a_turn_notes_the_channels_it_does_not_read_for_the_listing_s_unread_record(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a channel the follow item refuses, or one waiting for its notice, is
+    missing from the listing's notes, or a channel the turn reads is among them."""
+    src = _following(world)
+    with source_unread.collecting(src) as col:
+        result = _turn(world, src, monkeypatch)
+    assert result.status == "ok"
+    team = result.kind_state["slack_config"]["team_id"]
+    noted = {
+        e.item_key: (e.reason, e.rule_id, e.address)
+        for entries in col.shared.per_reason.values()
+        for e in entries
+    }
+    assert noted[f"channel:{ENG_OLD}"] == (
+        "excluded",
+        "follow_exclude",
+        slack_domain.channel_prefix(team, ENG_OLD),
+    )
+    assert (
+        noted[f"channel:{ENG_API}"][:2]
+        == noted[f"channel:{ENG_WEB}"][:2]
+        == (
+            "pending_notice",
+            "",
+        )
+    )
+    assert col.shared.counts["pending_notice"] == 2
+    assert not col.private.counts and not col.uncounted
+
+
+@pytest.mark.parametrize("failure", ["refused", "past_the_pages"])
+def test_a_follow_listing_that_failed_or_was_cut_leaves_excluded_uncounted(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Fails when a turn whose follow listing failed, or stopped at its page limit, lets
+    its listing's record count `excluded` as if it held every channel the patterns
+    refuse."""
+    src = _following(world)
+    if failure == "refused":
+        world.slack.queue("users.conversations", refused("internal_error"))
+    else:
+        _past_the_pages(world)
+    with source_unread.collecting(src) as col:
+        result = _turn(world, src, monkeypatch)
+    assert result.kind_state["follow_read"] == "failed"
+    assert col.uncounted == {"excluded"}
+    if failure == "refused":  # no listing, so no channel its patterns refuse is noted
+        assert "excluded" not in col.shared.counts
 
 
 def test_a_confirmed_channel_is_read_from_its_confirmation(
@@ -442,6 +496,28 @@ def test_a_channel_item_the_follow_item_matches_is_read_once_as_the_item(
     entries = _entries(world)
     assert entries[DESIGN]["follow"] == "" and _read(world) == {DESIGN}
     assert [cid for cid, e in entries.items() if e["follow"]] == ["C0123ABCF"]
+
+
+def test_a_failed_follow_listing_keeps_the_threads_the_bot_thread_rule_left_out(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn whose follow listing failed, which resolves no followed channel and
+    so knows none's walk floor, drops the threads the rule left out in one: the next
+    listing would fetch each of them again. The thread starts the day before the channel's
+    stored copy, so no stored day holds the floor down to it."""
+    _reading(world, docs, monkeypatch)
+    _bot_rule(world, _stored(world), monkeypatch)
+    at = slack_domain.day_start(world.now[0].date()) - timedelta(hours=6)
+    ts = _alert_thread(world, ENG_API, at, [at + timedelta(minutes=30)])
+    world.advance(900)
+    assert _turn(world, _stored(world), monkeypatch).kind_state["bot_threads_left_out"] == 1
+    item = f"{ENG_API}/{ts}"
+    assert item in _detail(world)[source_sync_slack.BOT_THREADS_SEEN]
+    world.slack.queue("users.conversations", refused("internal_error"))
+    world.advance(900)
+    result = _turn(world, _stored(world), monkeypatch)
+    assert result.kind_state["follow_read"] == "failed"
+    assert item in _detail(world)[source_sync_slack.BOT_THREADS_SEEN]
 
 
 @pytest.mark.parametrize("failure", ["refused", "past_the_pages", "no_notice"])

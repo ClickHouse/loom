@@ -45,6 +45,7 @@ const api = vi.hoisted(() => ({
       namespace: id.namespace,
       archived_on: null,
       preferred_namespaces: [],
+      facet_person_grouping: "allow",
       attribution_opt_out: [],
     }),
   ),
@@ -206,7 +207,7 @@ describe("LibraryCollections", () => {
       expect(await settings(ROWS[0]!)).not.toHaveAttribute("aria-disabled");
     });
 
-    it("opens the collection's settings on four tabs for its admin, reading only its settings", async () => {
+    it("opens the collection's settings on four tabs for its admin, reading its settings, and what Answers lists once shown", async () => {
       useStore.setState({ whoami: { authenticated: true, subject: "a@example.com", org: "acme", roles: ["writer"] } });
       const reads = api.listCollections.mock.calls.length;
       await userEvent.click(await settings(ROWS[1]!));
@@ -223,6 +224,13 @@ describe("LibraryCollections", () => {
         "Nothing to set here yet.",
       );
       expect(api.listCollections.mock.calls.length).toBe(reads);
+      // Answers lists the collections the admin reads: one read, without the Library's counts.
+      fireEvent.mouseDown(within(dialog).getByRole("tab", { name: "Answers" }));
+      await waitFor(() =>
+        expect(api.listCollections.mock.calls.slice(reads).map(([, opts]) => opts?.includeDocumentCounts)).toEqual([
+          undefined,
+        ]),
+      );
       expect(await axeViolations(dialog)).toEqual([]);
       // The footer's Close, after the title bar's.
       await userEvent.click(within(dialog).getAllByRole("button", { name: "Close" }).at(-1)!);

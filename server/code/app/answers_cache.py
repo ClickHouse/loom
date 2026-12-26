@@ -21,6 +21,7 @@ from server.code.app.answers_entry import (
     entry_id,
     normalize_question,
 )
+from server.code.app.shipments import SHIPMENT_UNFINISHED
 from server.code.store.index import CodeRepo, build_row
 from server.core import governance_journal
 from server.core.shielded import shielded
@@ -127,6 +128,7 @@ def _served(row: dict[str, Any], sim: float, outcome: str, ns: str) -> AskResult
         cache_saved_ms=int(row.get("latency_ms") or 0),
         cache_saved_usd=round(float(row.get("cost_usd") or 0.0), 6),
         cache_entry={"namespace": ns, "question_id": str(row.get("question_id") or "")},
+        reused_from=str(row.get("reused_from") or ""),
     )
 
 
@@ -184,8 +186,17 @@ async def _semantic(
     return outcome or "miss", None, 0.0
 
 
+def _negative_key(ctx: _AskCtx) -> str:
+    """A cached abstain's `cache_key`: the key's digest, and for an entry another Loom
+    instance indexes the shipment applied last before the ask, since the abstain of the
+    index before a shipment is not the answer of the index after it."""
+    applied = ctx.across.applied if ctx.across is not None else ""
+    return f"{ctx.key.digest()}/{applied}" if applied else ctx.key.digest()
+
+
 async def _negative(ctx: _AskCtx) -> AskResult | None:
-    """The exact question's cached abstain: same key, same index head, younger than the
+    """The exact question's cached abstain: same key, same index head, for an entry another
+    Loom instance indexes the same last shipment (`_negative_key`), younger than the
     negative TTL. Never matched semantically."""
     ttl = int(settings.code_ask_negative_cache_ttl_s)
     if not ttl or not ctx.index_head:
@@ -198,6 +209,8 @@ async def _negative(ctx: _AskCtx) -> AskResult | None:
     if normalize_question(str(row.get("question") or "")) != normalize_question(ctx.question):
         return None
     if _fixed(row.get("indexed_commit")) != ctx.index_head or int(row.get("age_s") or 0) > ttl:
+        return None
+    if ctx.across is not None and str(row.get("cache_key") or "") != _negative_key(ctx):
         return None
     return AskResult(
         source="abstained",
@@ -247,6 +260,25 @@ async def reuse_allowed(org: str, branch: str, trunk: str) -> bool:
         return False
 
 
+async def cited_namespace(org: str, ns: str, reused_from: str) -> str:
+    """The namespace whose units a served answer's citations name, for their read
+    receipts: the trunk a cached copy was synthesized on (`reused_from`) when the caller
+    reads it, else `ns`, the namespace it read. A later hit on a branch's copy checks the
+    branch alone, and a grant on a branch need not reach its trunk, so a receipt is filed
+    in the trunk only after its own check."""
+    if not reused_from or reused_from == ns:
+        return ns
+    try:
+        from server.auth.authz import row_in_scope
+        from server.operations.base import Role
+
+        reads = await row_in_scope(org, reused_from, Role.VIEWER, hides_answer=False)
+    except Exception as e:  # noqa: BLE001 — a receipt's namespace never fails the answer
+        logger.debug("code.ask trunk reach unread: %s", e)
+        reads = False
+    return reused_from if reads else ns
+
+
 async def _reuse_from_trunk(ctx: _AskCtx) -> _Lookup | None:
     """A release-branch namespace that misses reads its `embed_reuse_from` trunk's
     cache; the entry is served only when every cited and shown file hashes the same in
@@ -286,6 +318,7 @@ async def _reuse_from_trunk(ctx: _AskCtx) -> _Lookup | None:
     except Exception as e:  # noqa: BLE001 — a cache write never sinks the ask
         logger.warning("code.ask branch copy write failed: %s", e)
     served = _served(row, sim, label, ctx.ns)
+    served.reused_from = served.reused_from or trunk
     served.cache_entry = {
         "namespace": ctx.ns,
         "question_id": entry_id(ctx.question, ctx.key.digest()),
@@ -360,6 +393,8 @@ async def _remember(ctx: _AskCtx, res: AskResult, llm: Any) -> None:
         cited = sorted({str(c["path"]) for c in res.citations})
         shown = [p for p in res.shown_paths if p not in cited][:_MAX_RETRIEVAL_PATHS]
         hashes = await _current_hashes(ctx.repo, ctx.org, ctx.ns, cited + shown)
+        if await _shipment_between(ctx):
+            return
         row = _entry_row(
             ctx,
             answer=res.answer,
@@ -376,6 +411,15 @@ async def _remember(ctx: _AskCtx, res: AskResult, llm: Any) -> None:
         await shielded(_store_then_check(ctx, row), name="code-ask-answer-store")
     except Exception as e:  # noqa: BLE001 — the answer is served whether or not it is memoized
         logger.warning("code.ask cache write failed: %s", e)
+
+
+async def _shipment_between(ctx: _AskCtx) -> bool:
+    """Whether a shipment may have been applied to an entry another Loom instance indexes
+    during the answer's reads, the hashes' read the last: such an answer is not kept."""
+    if ctx.across is None or ctx.across.watch is None:
+        return False
+    block = await ctx.across.after()
+    return not block or block.get("stale_reason") == SHIPMENT_UNFINISHED
 
 
 async def _erasure_may_have_passed(ctx: _AskCtx) -> bool:
@@ -428,12 +472,16 @@ async def _check_stored(ctx: _AskCtx, row: dict[str, Any]) -> None:
 
     tombstoned = await _tombstone_entry(ctx.repo, row)
     try:
-        if memory_keys:
-            await delete_code_answers_quoting(ctx.org, memory_keys)
-        else:
-            await ctx.repo.delete_answer_entry(
-                str(row["org"]), str(row["namespace"]), str(row["question_id"])
-            )
+        # No record of its own: the erasure or the redact that may have passed the answer
+        # recorded its removal. The check fires too on a ledger it could not read, where
+        # none is known: what goes then is a cached answer, which the next ask stores again.
+        with governance_journal.not_journalled("code.answer_cache"):
+            if memory_keys:
+                await delete_code_answers_quoting(ctx.org, memory_keys)
+            else:
+                await ctx.repo.delete_answer_entry(
+                    str(row["org"]), str(row["namespace"]), str(row["question_id"])
+                )
     except Exception as e:  # noqa: BLE001 — the answer is served either way
         # a tombstone hides the row; its text stays in the part until a merge
         logger.error(
@@ -480,7 +528,7 @@ def _entry_row(
         llm_model=llm_model or ctx.key.synth_model,
         retrieval_confidence=confidence,
         indexed_commit=ctx.index_head[:40],
-        cache_key=digest,
+        cache_key=_negative_key(ctx) if kind == "negative" else digest,
         prompt_version=ctx.key.prompt_version,
         entry_kind=kind,
         abstain_reason=abstain_reason,

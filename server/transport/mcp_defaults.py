@@ -12,7 +12,7 @@ and a model that wants the rest passes `brief: false`.
 
 `code.search` runs with the same body mode and token budget over MCP and HTTP:
 automatic bodies by default, with no token cap unless configured or supplied by the caller.
-The reply is then shaped as places unless the call asks for source
+The reply is then shaped as places unless the call asks for source, paths or a preview
 (`server.transport.code_lean`); the bodies the op read supply the matching lines, so
 for that reply the op runs without a budget and the call's bounds the places
 (`server.transport.mcp_call._validated_input`).
@@ -22,10 +22,13 @@ a definition's tokens): they serve a review, not a where/how lookup, and a model
 wants them passes `include_history`. The `lead` block still names the definition's
 changing PRs, at most three with their titles and merge dates. The lessons stay: up to
 three complete memories linked to that symbol within `code_result_lessons_tokens`
-(unlimited by default). `code.search`, `code.callers`, `code.callees`, `code.impact`,
-`code.outline` and a task's `code.context_pack` carry
-the memories of their top files (`server.code.app.result_lessons`): as many as fit in
-`code_result_lessons_tokens` (unlimited by default), each whole or left out.
+(unlimited by default). `code.search`, `code.grep`, `code.read`, `code.callers`,
+`code.callees`, `code.impact`, `code.enclosing`, `code.outline` and a task's
+`code.context_pack` carry the memories of their top files
+(`server.code.app.result_lessons`): as many as fit in `code_result_lessons_tokens`
+(unlimited by default), each whole or left out. All but the task pack's take only the room
+the rest of the reply leaves, and a search's at most what its places, or its page with
+`bodies: "auto"`, leave of the call's `token_budget`; `lessons_left_out` counts the others.
 Coding connections also default to indexed tests with source excerpts at the definition.
 
 `code.grep` over MCP answers ten matches a page (each with its enclosing
@@ -34,6 +37,14 @@ index cost about three times the shell grep it stood in for.
 Coding connections give distinct literal patterns a first-page slot and ask for related
 source on a call expression miss or a call prefix. An excerpt can use its line budget
 for a complete short declaration when the indexed source covers it.
+
+`memory.set` over MCP waits for its conflict verdict. A model acts on the reply of its save
+in the same turn (a duplicate, a conflict's `peers`, the `next` call) and does not read the
+row again later, so an answer of `pending` would never reach it. HTTP, SDK and hook writers
+keep the op's own default, the fast answer (`server.memory.app.set_after_answer`). The
+field is left out of every listing, and a call that sends `wait_for_verdict: false` is
+answered before its verdict. It says how the answer comes, not what is saved, so a value
+filled here is no part of the hash an idempotency key is checked against.
 """
 
 from __future__ import annotations
@@ -41,12 +52,14 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.api.models_symbol import EDIT_TEST_CONTEXT_LINES
+from server.core.read_envelope import Applied
 from server.operations.toolsets import resolve_toolset, toolset_parts
 
 MCP_DEFAULT_ARGUMENTS: dict[str, dict[str, Any]] = {
     "code.index_status": {"brief": True},
     "code.symbol": {"include_history": False},
     "code.grep": {"limit": 10},
+    "memory.set": {"wait_for_verdict": True},
 }
 
 _CODING_ARGUMENT_DEFAULTS: dict[str, dict[str, Any]] = {
@@ -119,34 +132,49 @@ _LAST_LINE = 2**32 - 1
 
 
 def _whole_number(value: Any) -> int | None:
-    """`value` as an int when it is a non-negative one or up to ten decimal digits,
-    else None. Ten digits hold every line number, and `int()` refuses a string past
-    4,300."""
+    """`value` as an int when it is a non-negative int, a non-negative float with no
+    fractional part (`8000.0`, as a client that writes every number as a float sends it)
+    or up to ten decimal digits, else None. Ten digits hold every line number, and `int()`
+    refuses a string past 4,300."""
     if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
         return value
+    if isinstance(value, float) and value.is_integer() and value >= 0:
+        return int(value)
     if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 10:
         return int(value)
     return None
 
 
-def coerce_search_arguments(arguments: dict[str, Any]) -> None:
+def coerce_search_arguments(arguments: dict[str, Any]) -> list[Applied]:
     """`loom_search`'s options clamped in place to values `search.query`
-    accepts, where HTTP would refuse them: a model's `top_k: 500` reads 100,
-    an unknown `recipe` the server's default, an unknown `bodies` an excerpt,
-    any scope but `this` the fan-out, a `tags` that is not a list none, a
-    `page` handle trimmed to its bound, and a blank `contains` none. Bodies
-    default to a 200-character excerpt over MCP, a decision or constraint as
-    stored (`memory.get` returns a full body on demand)."""
+    accepts, where HTTP would refuse them: a `top_k` past `search_top_k_max`
+    reads the setting and one below 1 reads 1, an unknown `recipe` the
+    server's default, an unset or unknown `bodies` none (each section's stored
+    unit), a `body_budget_tokens` into its bounds or none when it is no whole
+    number, any scope but `this` the fan-out, a `tags` that is not a list none,
+    a `page` handle trimmed to its bound, and a blank `contains` none. The
+    `top_k` and `body_budget_tokens` clamps are returned, for the reply's `applied`."""
     from typing import get_args
 
-    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.api.models_loom_search import BODIES, SearchInput
+    from server.memory.api.models_search import SEARCH_BODY_BUDGET_MAX, SEARCH_BODY_BUDGET_MIN
+    from server.settings import settings
 
     fields = SearchInput.model_fields
+    applied: list[Applied] = []
+    cap = settings.search_top_k_max
     try:
-        top_k = int(arguments.get("top_k", 5))
+        sent = int(arguments.get("top_k", 5))
     except (TypeError, ValueError):
-        top_k = 5
-    arguments["top_k"] = max(1, min(100, top_k))
+        sent = 5
+    top_k = max(1, min(cap, sent))
+    if sent > cap:
+        applied.append(
+            Applied(field="top_k", requested=sent, served=top_k, setting="search_top_k_max")
+        )
+    elif sent < 1:
+        applied.append(Applied(field="top_k", requested=sent, served=top_k))
+    arguments["top_k"] = top_k
     # A search at another time reads one namespace: with a time field an unset scope is
     # `this`, and a scope the caller named is kept for the op to refuse.
     timed = arguments.get("known_as_of") is not None or arguments.get("as_of") is not None
@@ -158,9 +186,19 @@ def coerce_search_arguments(arguments: dict[str, Any]) -> None:
     arguments["tags"] = [str(t) for t in raw_tags if t] if isinstance(raw_tags, list) else []
     recipe = str(arguments.get("recipe") or "")
     arguments["recipe"] = recipe if recipe in get_args(fields["recipe"].annotation) else ""
-    bodies = str(arguments.get("bodies") or "excerpt")
-    arguments["bodies"] = bodies if bodies in get_args(fields["bodies"].annotation) else "excerpt"
+    if arguments.get("bodies") not in BODIES:
+        arguments.pop("bodies", None)
+    if "body_budget_tokens" in arguments:
+        budget = _whole_number(arguments["body_budget_tokens"])
+        if budget is None:
+            del arguments["body_budget_tokens"]
+        else:
+            served = max(SEARCH_BODY_BUDGET_MIN, min(SEARCH_BODY_BUDGET_MAX, budget))
+            if served != budget:
+                applied.append(Applied(field="body_budget_tokens", requested=budget, served=served))
+            arguments["body_budget_tokens"] = served
     arguments["explain"] = bool(arguments.get("explain") or False)
     arguments["page"] = str(arguments.get("page") or "").strip()[:120]
     if not str(arguments.get("contains") or "").strip():
         arguments.pop("contains", None)
+    return applied

@@ -179,7 +179,9 @@ export type LoomClientGroups = { readonly [G in Exclude<Groups, "knowledge" | "a
  * `default`) for that server and `~/.loom/token`.
  */
 export function readEnv(opts: LoomClientOptions = {}): TransportOptions {
-  const { profile, ...rest } = opts;
+  const { profile, ...given } = opts;
+  // Who every answer will reach: the option, else `LOOM_AUDIENCE`.
+  const rest = { ...given, audience: opts.audience ?? envVar("LOOM_AUDIENCE") };
   if (profile) return withProfile(rest, profile);
   const baseUrl = (opts.baseUrl || envVar("LOOM_BASE_URL") || "").trim() || DEFAULT_SERVER;
   // Checked before a credential provider reads the address, so a refused address raises this error.

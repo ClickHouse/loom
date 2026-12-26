@@ -234,12 +234,12 @@ def _actor(fallback: str) -> str:
 
 
 def _caller_is_human() -> bool:
-    from server.auth.context import current_auth
+    from server.auth.context import current_auth, process_caller
 
     auth = current_auth()
     if auth is None:
         return False
-    return not auth.is_service_account
+    return not process_caller(auth)
 
 
 async def _owner_check(org: str, namespace: str) -> tuple[bool, bool]:

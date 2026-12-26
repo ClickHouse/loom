@@ -235,9 +235,13 @@ def claims(token: str) -> dict[str, str]:
     return {k: v for k, v in found.items() if isinstance(v, str)}
 
 
-def bearer(authorization: str) -> str:
+def bearer(authorization: str, *, proof_bound: bool = False) -> str:
+    """The token of a `Bearer` header; with `proof_bound`, of a `DPoP` one too: a token bound
+    to a proof key, which `decide` routes by its issuer alike. A cell or operator credential
+    is a bearer one only."""
     scheme, _, token = authorization.partition(" ")
-    return token.strip() if scheme.lower() == "bearer" else ""
+    schemes = ("bearer", "dpop") if proof_bound else ("bearer",)
+    return token.strip() if scheme.lower() in schemes else ""
 
 
 def reads_revoked(table: Table, host: str, path: str) -> bool:
@@ -277,7 +281,8 @@ def decide(
     # The shared host. Until the first cell serves, rule 4's cell verifies everything.
     if not table.first_serving:
         return _to(table.rule4(), _rule4_missing(table))
-    named = claims(revoked if path.rstrip("/") == "/oauth/revoke" else bearer(authorization))
+    revoking = path.rstrip("/") == "/oauth/revoke"
+    named = claims(revoked if revoking else bearer(authorization, proof_bound=True))
     iss = named.get("iss", "")
     scim = path == "/scim/v2" or path.startswith("/scim/v2/")
     if scim and not (path.startswith("/scim/v2/Groups") and iss):

@@ -1,5 +1,6 @@
 import { Agent as MastraAgent } from "@mastra/core/agent";
 import { describe, expect, it } from "vitest";
+import { FakeMcp, LISTING, toolResult } from "../../test/fake-mcp.js";
 import { Agent } from "../agent.js";
 import { LOOM_TOOL_SPECS } from "../tools.js";
 import { loomTools } from "./mastra.js";
@@ -63,6 +64,17 @@ describe("loomTools (Mastra adapter)", () => {
       const { $schema: _draft, ...input } = schema["~standard"].jsonSchema.input({ target: "draft-07" });
       expect(input).toEqual(spec.parameters);
     }
+  });
+
+  it("serves a loaded toolset helper's tools under their listed names", async () => {
+    const fake = new FakeMcp({ onCall: () => toolResult({ found: true }, "listed result") });
+    const agent = fake.agent();
+    const tools = await agent.tools({}, { toolset: "context" }).load();
+    const keyed = loomTools(agent, {}, { tools });
+    expect(Object.keys(keyed)).toEqual(LISTING.map((t) => t.name));
+    expect(keyed.loom_search.description).toBe(LISTING[0].description);
+    expect(await keyed.loom_search.execute?.({ query: "q" }, {} as never)).toBe("listed result");
+    expect(fake.calls()).toHaveLength(1);
   });
 
   it("keeps a subset with only", () => {

@@ -34,6 +34,9 @@ class Kind:
     rule_version: int = 1
 
 
+# The kind of the memories agents reported as misleading more often than used, the first
+# group of the clean-up report (`server.memory.app.clean_up`).
+MISLEADING_MEMORY = "misleading_memory"
 # The kind of the served facts whose cited document changed or is gone. Its rows are not
 # found by a predicate over the row: the citing rule names them
 # (`server.memory.app.curator_citing.stale_citing`), and the ranking statement lists
@@ -47,10 +50,16 @@ STALE_TERM = "stale_term"
 # The kind of the rows that rest on a memory that changed after they were written or last
 # confirmed (`server.memory.app.upstream_worklist`): one entry a row and edge.
 UPSTREAM_CHANGED = "upstream_changed"
+# The kind of the memories that name something a replaced or set-aside decision was about
+# (`server.memory.app.names_replaced_worklist`): one entry a memory.
+NAMES_REPLACED = "names_replaced"
+# The kind of the entity suggestions waiting for a namespace admin
+# (`server.memory.app.entity_suggestions`): one entry an entity kind.
+ENTITY_SUGGESTION = "entity_suggestion"
 # The kind of the agents' document drafts waiting for a person, listed by the knowledge
 # plane.
 DOCUMENT_DRAFT = "document_draft"
-# The kind of the meeting and chat decisions no person confirmed yet, listed as
+# The kind of the decisions of meetings and threads no person confirmed yet, listed as
 # `decision.review_queue` lists them by default.
 DISCUSSION_DECISION = "discussion_decision"
 # The kind of the rows stored as a duplicate of another live row.
@@ -61,9 +70,27 @@ LEARNING = "learning"
 # The kind of the pending link and kind suggestions the suggestion pass made
 # (`server.memory.app.link_suggestions`).
 LINK_SUGGESTION = "link_suggestion"
+# The kind of the memories agents ask a person to change
+# (`server.memory.app.change_requests`): one entry a memory.
+CHANGE_REQUEST = "change_request"
 # The kind of the Slack channels a follow item matched that wait for their notice, listed
 # by the knowledge plane: one entry a channel.
 CHANNEL_PENDING_NOTICE = "channel_pending_notice"
+# The kind of the public Slack channels a propose item offered that wait for an admin's
+# confirmation, listed by the knowledge plane: one entry a channel.
+CHANNEL_PROPOSED = "channel_proposed"
+# The kind of the source extractor versions whose links serve as leads until their audit
+# passes, listed by the knowledge plane: one entry a version.
+EXTRACTOR_AUDIT_DUE = "extractor_audit_due"
+# The kind of the labels people gave assistant answers that wait for the home namespace's
+# admins, listed by the assistant plane: one entry a run and labeler.
+ANSWER_REPORT = "answer_report"
+
+# The kind of a run's labelled rows, or its Declared complete writes, in a target that asks
+# for review (`declassify_review`), listed by `server.memory.app.labelled_list`: one entry
+# a run and target. Its target kind is `labelled_rows` or `declared_complete`, its target
+# key the target and its ref the run.
+LABELLED_OUTPUT = "labelled_output"
 
 # Who else settles a kind whose settling op the owner rule lists (`agents.OWNER_OPS`):
 # the agent is admitted by that rule, not by a role, so `settle_role` does not name it.
@@ -108,6 +135,17 @@ KINDS: tuple[Kind, ...] = (
         row=False,
     ),
     Kind(
+        kind=MISLEADING_MEMORY,
+        reason=(
+            "Agents reported more than once that this memory misled them, and more often than "
+            "it helped. A writer corrects it, expires it or, when it is right, verifies it; "
+            "each takes it off this list."
+        ),
+        settle_op="memory.update_by_id",
+        settle_role="writer",
+        row=False,
+    ),
+    Kind(
         kind=EVIDENCE_CHANGED,
         reason=(
             "The fact cites a document whose title or text has changed since it was "
@@ -140,6 +178,18 @@ KINDS: tuple[Kind, ...] = (
         settle_op="memory.link",
         settle_role="writer",
         row=False,
+    ),
+    Kind(
+        kind=ENTITY_SUGGESTION,
+        reason=(
+            "Entity suggestions of one kind wait for a namespace admin: name-only mentions and "
+            "records that share a name or a reused key. Same or Different through "
+            "entity.decide, after a dry run, settles each pair."
+        ),
+        settle_op="entity.decide",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
     ),
     Kind(
         kind=STALE_SECTION,
@@ -177,6 +227,19 @@ KINDS: tuple[Kind, ...] = (
             "a reason."
         ),
         settle_op="knowledge.reports.update",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
+        kind=ANSWER_REPORT,
+        reason=(
+            "A person labelled an assistant answer wrong, partly correct or unsure and wrote a "
+            "note. A namespace admin reads the label in Review queue, Reports, Answers, opens "
+            "the reports of the items the answer cited, and closes it; only an admin who "
+            "reads every namespace the answer read reads the note and closes it."
+        ),
+        settle_op="assistant.feedback.close",
         settle_role="admin",
         row=False,
         listing_role="admin",
@@ -251,6 +314,20 @@ KINDS: tuple[Kind, ...] = (
         listing_role="viewer",
     ),
     Kind(
+        kind=CHANGE_REQUEST,
+        reason=(
+            "An agent asks to change a memory that a person pinned or verified, or that is "
+            "pinned, and its own write was refused. A person who may write to the namespace "
+            "reads what it asks with memory.change_requests and rejects it, or accepts a new "
+            "text, which is then their own change and keeps the pin. They make any other "
+            "change on the memory, which settles the request."
+        ),
+        settle_op="memory.change_request_decide",
+        settle_role="writer",
+        row=False,
+        listing_role="viewer",
+    ),
+    Kind(
         kind=DUPLICATE,
         reason=(
             "The row was stored as a duplicate of another live row of the namespace, the "
@@ -290,8 +367,8 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind="skill_draft",
         reason=(
-            "A saved revision of one of the namespace's skills is a draft: no reader is "
-            "served it until an admin publishes it or sends it back."
+            "Writers can approve another person's skill draft. An administrator can publish it, "
+            "send it back or approve it so the author can publish that revision."
         ),
         settle_op="skill.decide",
         settle_role="admin",
@@ -323,13 +400,44 @@ KINDS: tuple[Kind, ...] = (
         listing_role="admin",
     ),
     Kind(
+        kind=EXTRACTOR_AUDIT_DUE,
+        reason=(
+            "A source extractor version serves its links as leads because its audit has too "
+            "few labels or its precision's Wilson lower bound is below the floor. A namespace "
+            "admin labels samples on Review queue → Link audits until the bound passes, or "
+            "changes the rule and applies a new version."
+        ),
+        settle_op="knowledge.links.audit",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
         kind=CHANNEL_PENDING_NOTICE,
         reason=(
             "The source's app joined a channel its follow item matches, and nothing of the "
             "channel is read until a namespace admin posts the source's notice in it and "
             "confirms it with knowledge.source.update confirm_channels and members_notified. A "
             "channel not to be read leaves the list, with nothing read, after two syncs once the "
-            "app is removed from it, or at once under an exclude pattern."
+            "app is removed from it, or at once under an exclude pattern. A channel read "
+            "before the source's decision mining was turned on waits too, with state "
+            "mining_pending_notice: it is read, and none of its documents is mined until an "
+            "admin posts the notice, which now says a model reads the channel, and confirms "
+            "it the same way."
+        ),
+        settle_op="knowledge.source.update",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
+        kind=CHANNEL_PROPOSED,
+        reason=(
+            "A public channel the source's propose item matches. Loom never joins a channel: "
+            "a namespace admin who wants it read posts the source's notice there, confirms "
+            "it with knowledge.source.update confirm_channels and members_notified, and adds "
+            "the app. A channel not to be read leaves the list at once under an exclude "
+            "pattern."
         ),
         settle_op="knowledge.source.update",
         settle_role="admin",
@@ -361,13 +469,39 @@ KINDS: tuple[Kind, ...] = (
         row=False,
         listing_role="writer",
     ),
+    Kind(
+        kind=LABELLED_OUTPUT,
+        reason=(
+            "A run wrote rows labelled with this namespace, or declared rows complete, into "
+            "a target that asks for review. A holder of the label's declassify role "
+            "declassifies labelled rows; the target's admins or declassify-role holders mark "
+            "a declared-complete run reviewed."
+        ),
+        settle_op="governance.declassify",
+        settle_role="viewer",
+        row=False,
+        listing_role="viewer",
+    ),
+    Kind(
+        kind=NAMES_REPLACED,
+        reason=(
+            "The memory names something a replaced or set-aside decision was about. Read the "
+            "decision, then correct the memory; if a person says it still holds, confirm it "
+            "with memory.verify."
+        ),
+        settle_op="memory.verify",
+        settle_role="writer",
+        row=False,
+    ),
 )
 
 # The kinds that count a caller below admin less than an admin: only its own corrections
-# and questions, and no drafted definition among the learnings, as `learnings.list` shows
-# none below admin. A stored count is an admin's read, so `finding_history.shown_worklist`
-# shows it to an admin alone.
-NARROWED_BELOW_ADMIN: frozenset[str] = frozenset({"correction", LEARNING, "question"})
+# and questions, no drafted definition among the learnings, as `learnings.list` shows
+# none below admin, and only the labelled outputs whose declassify role it holds. A stored
+# count is an admin's read, so `finding_history.shown_worklist` shows it to an admin alone.
+NARROWED_BELOW_ADMIN: frozenset[str] = frozenset(
+    {"correction", LABELLED_OUTPUT, LEARNING, "question"}
+)
 
 # What the served count holds, said once on every answer.
 SERVED_COVERS = (
@@ -512,13 +646,16 @@ class Listed:
 
 @dataclass(frozen=True)
 class Entry:
-    """One waiting thing that is not a memory row. It holds no count and no value or
-    text of the thing it names."""
+    """One waiting thing that is not a memory row. It holds no value or text of the
+    thing it names, and no count but an entity kind's open suggestions."""
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
-    # `correction`, `task`, `channel` (its key is the Slack source) or `ontology` (a
-    # vocabulary term; its key is `<kind>/<name>`).
+    # `correction`, `task`, `channel` (its key is the Slack source), `ontology` (a
+    # vocabulary term; its key is `<kind>/<name>`), `extractor` (a source extractor
+    # version; its key is `<source>/<id>@<version>`), `entity_kind` (its key is the
+    # kind), `answer` (an assistant answer; its key is the run id), or `labelled_rows` or
+    # `declared_complete` (its key is the target).
     target_kind: str
     target_key: str
     # '-' when the target has no agent.
@@ -541,7 +678,7 @@ class Entry:
     # edge's newest change as the wire lists it, how many rows at the upstream key changed
     # on the edge, how many notes the upstream's change raises, and the dependent row's
     # kind (`record_kinds`) and its own state, refuted or set aside, each None unless it
-    # has one. None under every other kind.
+    # has one. None under every other kind, but the identity under `NAMES_REPLACED`.
     user_id: str | None = None
     session_id: str | None = None
     upstream: Mapping[str, Any] | None = None
@@ -549,9 +686,18 @@ class Entry:
     upstream_dependents_flagged: int | None = None
     dependent_kind: str | None = None
     dependent_state: str | None = None
+    # Under `NAMES_REPLACED`, with the memory's `user_id` and `session_id`, the newest
+    # replaced decision it names something of, as the wire lists it; None under every other
+    # kind.
+    replaced: Mapping[str, Any] | None = None
+    # Under `NAMES_REPLACED`, the memory's source class, by which the MCP fence tells a
+    # copied memory's mark; None under every other kind.
+    source_class: str | None = None
     # On a stale section, to a writer of the namespace: the document's open drafts, each
     # with the marks publishing it clears; None to another reader and on other kinds.
     open_drafts: tuple[OpenDraft, ...] | None = None
+    # Under `ENTITY_SUGGESTION`, the kind's open suggestions; None under every other kind.
+    open_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -585,15 +731,19 @@ def may_list(kind: Kind, caller: Caller) -> bool:
 class Counted:
     """One kind read for the caller, with its whole count. `capped`: the read stopped
     at a scan cap, so `total` is a floor. `groups`: under `UPSTREAM_CHANGED` the changed
-    upstream keys with an open note, a floor too when capped; None under every other
-    kind. `open_conflicts`: under `conflict` the open conflicts, two rows that name each
-    other being one; None under every other kind."""
+    upstream keys with an open note, and under `NAMES_REPLACED` the decisions its memories
+    are listed under, a floor too when capped; None under every other kind.
+    `open_conflicts`: under `conflict` the open conflicts, two rows that name each other
+    being one; None under every other kind. `open_total`: under `ENTITY_SUGGESTION` the
+    open suggestions across its entity kinds, whose number is `total`; None under every
+    other kind."""
 
     kind: Kind
     total: int
     capped: bool
     groups: int | None = None
     open_conflicts: int | None = None
+    open_total: int | None = None
 
 
 @dataclass(frozen=True)

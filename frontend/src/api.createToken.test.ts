@@ -57,6 +57,31 @@ describe("createToken", () => {
     expect(out.personal).toBe(true);
   });
 
+  it("sends a personal token's live accounts choice and keeps the answer's", async () => {
+    const fetch = answer({ token: "tok", name: "laptop", namespaces: ["*"], live_accounts: false });
+    const out = await createToken({ namespaces: ["*"], ttl_days: 90, personal: true, live_accounts: false });
+    const [, init] = fetch.mock.calls[0];
+    expect(JSON.parse(String(init?.body))).toEqual({ namespaces: ["*"], ttl_days: 90, live_accounts: false });
+    expect(out.live_accounts).toBe(false);
+  });
+
+  it("reads a previous build's answer without live accounts as off only when off was asked", async () => {
+    answer({ token: "tok", name: "laptop", namespaces: ["*"] });
+    const off = await createToken({ namespaces: ["*"], ttl_days: 90, personal: true, live_accounts: false });
+    expect(off.live_accounts).toBe(false);
+    answer({ token: "tok", name: "laptop", namespaces: ["*"] });
+    const on = await createToken({ namespaces: ["*"], ttl_days: 90, personal: true, live_accounts: true });
+    expect(on.live_accounts).toBeUndefined();
+  });
+
+  it("sends no live accounts choice to the general route", async () => {
+    const fetch = answer({ token: "tok", name: "ci", namespaces: ["*"] });
+    await createToken({ namespaces: ["*"], ttl_days: 90, live_accounts: true });
+    const [url, init] = fetch.mock.calls[0];
+    expect(String(url)).toContain("/v1/me/service_accounts.create");
+    expect(JSON.parse(String(init?.body))).toEqual({ namespaces: ["*"], ttl_days: 90 });
+  });
+
   it("capture token posts to service_accounts.create with capture_origin", async () => {
     const fetch = answer({ token: "tok", name: "cc", namespaces: ["team"] });
     const out = await createToken({

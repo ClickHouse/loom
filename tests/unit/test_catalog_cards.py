@@ -4,39 +4,74 @@ viewer sees of a mirrored item, the card's parts and filters, and the envelope."
 from __future__ import annotations
 
 import asyncio
+import base64
 import dataclasses
 import json
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pydantic
 import pytest
 
+from server.auth import reach
 from server.auth.jwt import AuthInfo
-from server.core import gcra
+from server.code.domain import units
+from server.core import cursor_envelope, gcra
+from server.core.errors import (
+    BackendUnavailableError,
+    CursorFiltersChangedError,
+    CursorInvalidError,
+    ReplyBudgetTooSmallError,
+)
+from server.core.read_envelope import NextCall, ReplyBudget, bind_budget
 from server.core.upstream_budget import BudgetKey
 from server.knowledge.api.models_catalog import (
     CATALOG_FIELDS,
     CatalogCard,
+    CostView,
     KnowledgeCatalogInput,
     KnowledgeCatalogOutput,
+    LiveCardView,
+    LiveOperationView,
+    LiveParamView,
+    ModeView,
+    RungView,
 )
+from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerQualification
-from server.knowledge.app import catalog, catalog_probe, conformance, sync_health
+from server.knowledge.app import (
+    catalog,
+    catalog_page,
+    catalog_probe,
+    composites,
+    conformance,
+    lifecycle,
+    sync_health,
+)
+from server.knowledge.app.catalog_sets import SetsRead
 from server.knowledge.domain import kinds
 from server.knowledge.domain.assigned_source import (
     AssignedItem,
     AssignedSourceConfig,
     encode_assigned_source,
 )
-from server.knowledge.domain.catalog_card import access_digest, parse_examples
+from server.knowledge.domain.catalog_card import (
+    CardType,
+    access_digest,
+    card_uri,
+    parse_examples,
+)
 from server.knowledge.domain.coverage_state import source_state
 from server.knowledge.domain.source_contract import WORDS
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
+from server.knowledge.store import composites as composite_store
 from server.knowledge.store.catalog import stat_row
+from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit.test_composite_cards import _row as composite_row
 from tests.unit.upstream_budget_fake import FakeBudgets
 
 ORG, NS, OTHER = "acme", "support", "finance"
@@ -207,23 +242,49 @@ class _World:
     cards_fail: bool = False
     probes_fail: bool = False
     probe_reads: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
+    pins: list[datetime | None] = field(default_factory=list)  # each clocks read's pin
+    sets: SetsRead = field(default_factory=SetsRead)
+    sets_reads: int = 0
+    now: datetime = NOW  # the catalogue's clock
+    # The ledger's spend by source id, of the namespace's rows and of the mirror rows, and
+    # each read of it: (table, the source ids asked for).
+    costs: dict[str, tuple[float, float]] = field(default_factory=dict)
+    mirror_costs: dict[str, tuple[float, float]] = field(default_factory=dict)
+    cost_reads: list[tuple[str, list[str]]] = field(default_factory=list)
+    costs_fail: bool = False
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> _World:
+        # The world holds document sources alone: no provider the composition root
+        # registers, such as the live sources', adds cards to it.
+        monkeypatch.setattr(catalog, "_providers", [])
+
         async def list_sources(org: str, namespace: str) -> list[KnowledgeSource]:
             return list(self.sources.get(namespace, []))
 
         async def read_states_of(org: str, keys: Any) -> Any:
             return {k: {"detail": json.dumps(self.states[k])} for k in keys if k in self.states}
 
-        async def newest_clocks_of(org: str, nss: Any, ids: Any) -> Any:
+        async def newest_clocks_of(
+            org: str, nss: Any, ids: Any, *, at_or_before: datetime | None = None
+        ) -> Any:
             self.stats_reads.append((list(nss), ("clocks",)))
+            self.pins.append(at_or_before)
             if self.mirror_fails and MIRROR in nss:
                 raise RuntimeError("the mirror read failed")
-            return {
-                (r["namespace"], r["source_id"]): (r["computed_at"], r["body"])
-                for r in self.stats
-                if r["kind"] == "clocks" and r["namespace"] in nss and r["source_id"] in ids
-            }
+            newest: dict[tuple[str, str], tuple[datetime, str]] = {}
+            for r in self.stats:
+                key = (r["namespace"], r["source_id"])
+                if r["kind"] != "clocks" or key[0] not in nss or key[1] not in ids:
+                    continue
+                if at_or_before is not None and r["computed_at"] > at_or_before:
+                    continue
+                if key not in newest or newest[key][0] < r["computed_at"]:
+                    newest[key] = (r["computed_at"], r["body"])
+            return newest
+
+        async def read_sets(org: str, nss: Any, *, at_or_before: datetime | None) -> SetsRead:
+            self.sets_reads += 1
+            return self.sets
 
         async def read_stats(org: str, keys: Any) -> Any:
             if not keys:
@@ -290,9 +351,23 @@ class _World:
             self.marks += 1
             return True
 
+        def spend(table: str) -> Any:
+            async def read(org: str, *args: Any) -> dict[str, tuple[float, float]]:
+                ids = list(args[-1])
+                if not ids:
+                    return {}
+                self.cost_reads.append((table, ids))
+                if self.costs_fail:
+                    raise RuntimeError("the ledger read failed")
+                held = self.costs if table == "home" else self.mirror_costs
+                return {i: held[i] for i in ids if i in held}
+
+            return read
+
         monkeypatch.setattr(catalog.source_store, "list_sources", list_sources)
         monkeypatch.setattr(catalog.source_store, "read_states_of", read_states_of)
         monkeypatch.setattr(catalog.catalog_store, "newest_clocks_of", newest_clocks_of)
+        monkeypatch.setattr(catalog.catalog_sets, "read", read_sets)
         monkeypatch.setattr(catalog.catalog_store, "read_stats", read_stats)
         monkeypatch.setattr(catalog.catalog_store, "newest_of", newest_of)
         monkeypatch.setattr(
@@ -306,9 +381,12 @@ class _World:
         monkeypatch.setattr(catalog.mirrors, "live_mirror", live_mirror)
         monkeypatch.setattr(catalog.access, "prepare", prepare)
         monkeypatch.setattr(catalog.request_work, "mark_mirrored", mark_mirrored)
+        store = catalog.catalog_costs.catalog_store
+        monkeypatch.setattr(store, "source_costs", spend("home"))
+        monkeypatch.setattr(store, "mirror_costs_of", spend("mirror"))
         monkeypatch.setattr(catalog, "current_auth", lambda: AUTH)
         monkeypatch.setattr(settings, "auth_required", True)
-        monkeypatch.setattr(catalog, "utc_now", lambda: NOW)
+        monkeypatch.setattr(catalog, "utc_now", lambda: self.now)
         return self
 
 
@@ -465,7 +543,9 @@ def test_a_namespace_admin_reads_why_a_worker_sources_word_is_unproven(world: _W
             "ran_at": (NOW - timedelta(hours=1)).isoformat(),
         }
     )
-    detail, _ = conformance.recorded({}, report, profile_digest=digest, done=True, now=NOW)
+    detail, _ = conformance.recorded(
+        {}, report, profile_digest=digest, done=True, now=NOW, claimed_at=NOW
+    )
     world.sources[NS] = [SHARED, worker]
     world.states[(NS, "docs")] = detail
 
@@ -640,11 +720,12 @@ def test_fields_fill_only_the_parts_listed(world: _World) -> None:
     card = _card(_ask(fields=["items"]), "chat")
     assert card.mode is None and card.clocks is None and card.capabilities == {}
     assert len(card.items) == 3
+    assert world.sets_reads == 1  # the document sets are counts, read with the items'
 
     world.stats_reads.clear()
     world.plans.clear()
     card = _card(_ask(fields=["rate"]), "chat")
-    assert world.stats_reads == [] and world.plans == []
+    assert world.stats_reads == [] and world.plans == [] and world.sets_reads == 1
     assert card.items == [] and card.mode is None and card.documents is None
 
     # The clocks alone read no count: a card with a count generation is not counted.
@@ -819,30 +900,219 @@ def test_the_full_card_is_the_catalogs_card_of_one_source(world: _World) -> None
     assert asyncio.run(catalog.full_card(ORG, NS, "absent")) is None
 
 
-def test_a_registered_provider_adds_its_cards_in_namespace_and_name_order(
+def test_a_registered_providers_cards_follow_the_sources_by_type(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A registration follows the sources of its namespace, a repository set goes in
+    `repository_sets`, and a card of a namespace the answer does not read is left out."""
+
+    def card(kind: Any, name: str, namespace: str = NS) -> CatalogCard:
+        return CatalogCard(
+            type=kind,
+            name=name,
+            namespace=namespace,
+            kind="repository",
+            engine="native",
+            owner="namespace",
+            state="current",
+        )
+
+    class _Registrations:
+        card_type = "registration"
+
+        async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+            return [card(self.card_type, "aaa"), card(self.card_type, "elsewhere", OTHER)]
+
+        async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
+            return []
+
     class _Sets:
-        async def cards(self, org: str, namespaces: Any) -> list[CatalogCard]:
-            return [
-                CatalogCard(
-                    type="repository_set",
-                    name="api",
-                    namespace=NS,
-                    kind="repository",
-                    engine="native",
-                    owner="namespace",
-                    state="current",
-                )
-            ]
+        card_type = "repository_set"
+
+        async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+            return [card(self.card_type, "api")]
+
+        async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
+            return []
 
     monkeypatch.setattr(catalog, "_providers", [])
     catalog.register_provider(_Sets())
-    assert [(c.type, c.name) for c in _ask().sources] == [
-        ("repository_set", "api"),
+    catalog.register_provider(_Registrations())
+    out = _ask()
+    assert [(c.type, c.name) for c in out.sources] == [
         ("source", "chat"),
         ("source", "private"),
+        ("registration", "aaa"),
     ]
+    assert [(c.type, c.name) for c in out.repository_sets] == [("repository_set", "api")]
+
+
+class _Live:
+    """A provider of two live sources' cards, one named as the document source `chat` is,
+    each built only when no name or its own is asked for."""
+
+    card_type = "registration"
+
+    async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+        live = RungView(name="live")
+        return [
+            CatalogCard(
+                type=self.card_type,
+                name=name,
+                namespace=NS,
+                kind="live_clickhouse",
+                engine="native",
+                owner="namespace",
+                state="current",
+                mode=ModeView(computed=live, capability_ceiling=live, terms_ceiling=live),
+                quality_tier="live",
+            )
+            for name in ("chat", "events")
+            if not names or name in names
+        ]
+
+    async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
+        return []
+
+
+def test_a_providers_cards_follow_the_requests_filters(world: _World) -> None:
+    """Fails when `sources`, `kinds` or `fields` leave a provider's cards as they are: a
+    filter keeps only the names or kinds it lists, and `fields` without `mode` leaves out
+    the mode and the tier."""
+    catalog.register_provider(_Live())
+
+    def shown(**over: Any) -> list[tuple[str, str]]:
+        return sorted((c.type, c.name) for c in _ask(**over).sources)
+
+    assert shown(sources=["events"]) == [("registration", "events")]
+    assert shown(sources=["chat"]) == [("registration", "chat"), ("source", "chat")]
+    assert shown(kinds=["live_clickhouse"]) == [
+        ("registration", "chat"),
+        ("registration", "events"),
+    ]
+    assert shown(kinds=["slack"]) == [("source", "chat"), ("source", "private")]
+    live = [c for c in _ask(fields=["mode"]).sources if c.type == "registration"]
+    assert len(live) == 2 and all(c.mode is not None and c.quality_tier == "live" for c in live)
+    live = [c for c in _ask(fields=["clocks"]).sources if c.type == "registration"]
+    assert len(live) == 2 and all(c.mode is None and c.quality_tier is None for c in live)
+
+
+def test_a_fields_read_leaves_the_cards_a_provider_keeps_as_they_are(world: _World) -> None:
+    """Fails when `fields` without `mode` clears the mode of the cards a provider keeps,
+    which its next reader would then be shown without one."""
+
+    class _Kept(_Live):
+        def __init__(self) -> None:
+            self.kept: list[CatalogCard] = []
+
+        async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+            if not self.kept:
+                self.kept = await super().cards(org, namespaces)
+            return self.kept
+
+    provider = _Kept()
+    catalog.register_provider(provider)
+    live = [c for c in _ask(fields=["clocks"]).sources if c.type == "registration"]
+    assert len(live) == 2 and all(c.mode is None for c in live)
+    assert all(c.mode is not None and c.quality_tier == "live" for c in provider.kept)
+
+
+def test_the_full_card_of_a_type_is_never_a_card_of_another_type(world: _World) -> None:
+    """Fails when a provider's card is found by its name alone: a source and a live
+    source of one name each answer their own address."""
+    catalog.register_provider(_Live())
+    source = asyncio.run(catalog.full_card(ORG, NS, "chat"))
+    live = asyncio.run(catalog.full_card(ORG, NS, "chat", "registration"))
+    assert source is not None and source.type == "source" and source.kind == "slack"
+    assert live is not None and live.type == "registration" and live.mode is not None
+    assert asyncio.run(catalog.full_card(ORG, NS, "events")) is None
+    assert asyncio.run(catalog.full_card(ORG, NS, "events", "repository_set")) is None
+
+
+@pytest.mark.parametrize(
+    ("name", "card_type", "shown"),
+    [
+        ("private", "source", True),
+        ("events", "registration", True),
+        ("events", "source", False),
+        ("events", "repository_set", False),
+    ],
+)
+def test_whether_a_card_is_shown_is_read_without_its_parts(
+    world: _World, name: str, card_type: CardType, shown: bool
+) -> None:
+    """Fails when the look-up a field a card refuses asks for (`card_shown`) answers
+    otherwise than the full card, or reads a stats, probe or cost row or a mirror's plan,
+    which marks the reader's request as one that read a mirror."""
+    catalog.register_provider(_Live())
+    world.admitted = frozenset({M_LIST})
+    assert (asyncio.run(catalog.full_card(ORG, NS, name, card_type)) is not None) is shown
+    assert bool(world.plans) is (name == "private")  # the full card reads the mirror's plan
+    world.plans.clear()
+    world.stats_reads.clear()
+    world.probe_reads.clear()
+    world.cost_reads.clear()
+    assert asyncio.run(catalog.card_shown(ORG, NS, name, card_type)) is shown
+    assert world.plans == [] and world.stats_reads == []
+    assert world.probe_reads == [] and world.cost_reads == []
+
+
+def _unverified_composite(world: _World, monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The live provider and the composite provider registered, with an approved
+    composite `weekly` in NS, whose reach the reader's grant cannot verify; the names each
+    read of the composites asked for."""
+    row = composite_row(NS, "weekly", "approved")
+    asked: list[list[str]] = []
+
+    async def serving(
+        org: str, namespaces: Any, *, names: Any = (), cap: int
+    ) -> list[composite_store.CompositeRow]:
+        asked.append(sorted(names))
+        return [row] if NS in namespaces and (not names or "weekly" in names) else []
+
+    monkeypatch.setattr(composites.store, "serving", serving)
+    catalog.register_provider(_Live())
+    catalog.register_provider(composites.CompositeCards())
+    world.unverified = {NS}
+    return asked
+
+
+@pytest.mark.parametrize("card_type", ["registration", "repository_set"])
+def test_a_card_look_up_asks_only_the_provider_of_its_type(
+    world: _World, monkeypatch: pytest.MonkeyPatch, card_type: CardType
+) -> None:
+    """Fails when a look-up of a provider's card asks every provider: a composite of the
+    name in a namespace whose reach could not be verified then notes that reach
+    (`authz.readable_among`), though no card of the type looked up is shown."""
+    asked = _unverified_composite(world, monkeypatch)
+    with degradations.scoped() as notes:
+        assert asyncio.run(catalog.card_shown(ORG, NS, "weekly", card_type)) is False
+        assert asyncio.run(catalog.full_card(ORG, NS, "weekly", card_type)) is None
+    assert notes == [] and asked == []
+    # The composite's own look-up reads it and notes the reach it could not verify.
+    with degradations.scoped() as notes:
+        assert asyncio.run(catalog.card_shown(ORG, NS, "weekly", "composite")) is False
+    assert notes == ["identity: composite_reach_unverified"] and asked == [["weekly"]]
+
+
+def test_the_example_check_takes_a_call_of_a_registration_a_composite_shares_the_name_of(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the check of a card write's example call (`check_shown`) answers 503, to
+    retry, for a call of a registration address no card is shown at, because a composite
+    of that name lies in a namespace whose reach could not be verified: the registration's
+    absence is certain, so the call reads a document, which takes the field. A call of the
+    composite's address still answers 503."""
+    _unverified_composite(world, monkeypatch)
+
+    def call(card_type: CardType) -> KnowledgeGetInput:
+        address = card_uri(NS, "weekly", card_type)
+        return KnowledgeGetInput(org=ORG, namespace=NS, source_uri=address, revision=2)
+
+    asyncio.run(catalog_probe.check_shown(SHARED, call("registration")))
+    with pytest.raises(BackendUnavailableError) as e:
+        asyncio.run(catalog_probe.check_shown(SHARED, call("composite")))
+    assert e.value.extra["reason"] == catalog_probe.CARD_SHOWN_UNVERIFIED
 
 
 @pytest.mark.parametrize(
@@ -885,6 +1155,43 @@ def test_an_admin_reads_the_budget_pause_on_the_card_a_viewer_reads_none(
     assert rate.paused_until == sync_health.paused_text(datetime.fromtimestamp(until, UTC))
     assert _card(_ask(fields=["clocks"]), "chat").rate is None
     assert _card(_ask(fields=["rate"]), "private").rate is not None
+
+
+# Fails when a viewer's card carries spend or reads the ledger, a namespace admin's sums a
+# mirror's rows or does not say a mirrored source's copies are left out, a platform admin's
+# leaves them out, or a card asked without `cost_30d` reads the ledger.
+def test_an_admin_reads_each_sources_spend_and_a_viewer_reads_none(world: _World) -> None:
+    world.costs = {SHARED.source_id: (0.3, 0.05), PRIVATE.source_id: (0.01, 0.0)}
+    world.mirror_costs = {PRIVATE.source_id: (0.2, 0.1)}
+    assert all(c.cost_30d is None for c in _ask().sources) and world.cost_reads == []
+    world.admin = {NS}
+    out = _ask(fields=["cost_30d"])
+    assert _card(out, "chat").cost_30d == CostView(
+        embedding_usd=0.3, extraction_usd=0.05, includes_mirrors=True
+    )
+    assert _card(out, "private").cost_30d == CostView(
+        embedding_usd=0.01, extraction_usd=0.0, includes_mirrors=False
+    )
+    assert world.cost_reads == [("home", [SHARED.source_id, PRIVATE.source_id])]
+    world.platform, world.cost_reads = True, []
+    out = _ask(fields=["cost_30d"])
+    assert _card(out, "private").cost_30d == CostView(
+        embedding_usd=0.21, extraction_usd=0.1, includes_mirrors=True
+    )
+    assert world.cost_reads == [
+        ("home", [SHARED.source_id, PRIVATE.source_id]),
+        ("mirror", [PRIVATE.source_id]),
+    ]
+    world.cost_reads = []
+    assert _card(_ask(fields=["rate"]), "chat").cost_30d is None and world.cost_reads == []
+
+
+# Fails when a failed ledger read fails the catalogue or shows a figure in its place.
+def test_a_failed_ledger_read_leaves_the_spend_null_and_the_cards_stand(world: _World) -> None:
+    world.admin, world.costs_fail = {NS}, True
+    out = _ask()
+    assert [c.name for c in out.sources] == ["chat", "private"]
+    assert all(c.cost_30d is None for c in out.sources)
 
 
 def test_a_connected_sources_card_carries_no_budget(
@@ -951,13 +1258,37 @@ def test_names_and_kinds_filter_the_sources(world: _World) -> None:
     assert _ask(kinds=["gdrive"]).sources == []
 
 
-def test_the_items_bound_cuts_the_answer(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(catalog, "CATALOG_ITEMS_MAX", 2)
+def test_the_entries_bound_ends_a_page_that_reads_on_by_cursor(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page holds CATALOG_ENTRIES_MAX entries: the cards, then the items by documents
+    across cards, each under its card's `continued` header on a page that does not serve
+    the card."""
+    monkeypatch.setattr(catalog, "CATALOG_ENTRIES_MAX", 2)
     world.platform = True
-    out = _ask()
-    assert sum(len(c.items) for c in out.sources) == 2
-    assert out.truncated and out.cut is not None
-    assert (out.cut.reason, out.cut.dropped) == ("cap", 2)
+    first = _ask()
+    assert [(c.name, c.items, c.continued) for c in first.sources] == [
+        ("chat", [], False),
+        ("private", [], False),
+    ]
+    assert first.truncated and first.cut is not None and first.next is not None
+    assert (first.cut.reason, first.cut.remaining, first.cut.next) == ("cap", 4, first.next)
+    assert first.next.op == "knowledge.catalog" and first.next.arguments["namespace"] == NS
+    second = _ask(cursor=first.next.arguments["cursor"])
+    assert [(c.name, [i.key for i in c.items], c.continued) for c in second.sources] == [
+        ("private", ["channel:p"], True),
+        ("chat", ["channel:b"], True),
+    ]
+    assert second.next is not None and second.set_changed is None
+    third = _ask(cursor=second.next.arguments["cursor"])
+    assert [(c.name, [i.key for i in c.items]) for c in third.sources] == [
+        ("chat", ["channel:c", "channel:a"])
+    ]
+    assert third.next is None and third.cut is None and not third.truncated
+    # A later page reads the stats its first page read: those written by the time it read.
+    assert set(world.pins[-1:]) == {NOW}
+    assert "continued" not in first.sources[0].model_dump(mode="json")
+    assert second.sources[0].model_dump(mode="json")["continued"] is True
 
 
 def test_the_answer_carries_no_registration_secret(world: _World) -> None:
@@ -1073,3 +1404,845 @@ def test_a_failed_probe_read_says_so_and_the_cards_stand(world: _World) -> None:
     assert chat.probe is None and [e.query for e in chat.examples][:1] == ["open incidents"]
     [leg] = (out.coverage or pytest.fail("no coverage")).legs
     assert (leg.state, leg.reason) == ("partial", "sources_unread")
+
+
+# ---- the answer's entries: waiting channels, summary lines, document sets and pages
+
+
+def _waiting(
+    src: KnowledgeSource, at: str, key: str, since: datetime | None, private: bool = False
+) -> dict[str, Any]:
+    return _row(
+        src,
+        "item",
+        at,
+        item_key=key,
+        item_name=key.removeprefix("channel:"),
+        item_private=private,
+        follow_state="pending_notice",
+        confirmation="pending_notice",
+        pending_since=since,
+    )
+
+
+def _with_waiting(world: _World) -> None:
+    world.stats += [
+        _waiting(SHARED, NS, "channel:w", NOW - timedelta(hours=1)),
+        _waiting(SHARED, NS, "channel:u", None),
+        _waiting(PRIVATE, MIRROR, "channel:q", NOW - timedelta(hours=2), private=True),
+    ]
+
+
+def test_a_waiting_channel_is_listed_apart_with_its_age_and_never_as_an_item(
+    world: _World,
+) -> None:
+    _with_waiting(world)
+    out = _ask()
+    chat = _card(out, "chat")
+    assert [(w.item_key, w.private, w.age_s) for w in chat.pending_notice] == [
+        ("channel:w", False, 3600),
+        ("channel:u", False, None),  # its start was not recorded: it sorts last
+    ]
+    assert chat.pending_notice[0].pending_since == NOW - timedelta(hours=1)
+    assert (chat.pending_notice[0].namespace, chat.pending_notice[0].source) == (NS, "chat")
+    assert [i.key for i in chat.items] == ["channel:b", "channel:c", "channel:a"]
+    assert _card(out, "private").pending_notice == []  # a private one: admins alone
+    world.admin = {NS}
+    admin = _card(_ask(), "private").pending_notice
+    assert [(w.item_key, w.private, w.age_s) for w in admin] == [("channel:q", True, 7200)]
+    alone = _card(_ask(fields=["pending_notice"]), "chat")
+    assert [w.item_key for w in alone.pending_notice] == ["channel:w", "channel:u"]
+    assert alone.items == [] and alone.documents is None
+
+
+FOLLOWING = dataclasses.replace(
+    SHARED, items=[{"type": "follow", "patterns": ["*"]}, {"type": "channel", "id": "a"}]
+)
+
+
+def test_a_follow_mode_sources_followed_channels_are_one_summary_line(world: _World) -> None:
+    """Its own channel item and a described followed channel are listed; the channels it
+    follows are counted in one line, unless the request names that source alone."""
+    world.sources[NS] = [FOLLOWING, PRIVATE]
+    world.cards[("chat", SHARED.source_id)] = {"item_descriptions": {"channel:c": "Policies."}}
+    out = _ask()
+    assert out.summary == [f"{NS}/chat: follows 2 channels"]
+    assert [i.key for i in _card(out, "chat").items] == ["channel:c", "channel:a"]
+    alone = _ask(sources=["chat"])
+    assert alone.summary == []
+    assert [i.key for i in _card(alone, "chat").items] == ["channel:c", "channel:b", "channel:a"]
+    assert _ask(sources=["chat", "private"]).summary == [f"{NS}/chat: follows 2 channels"]
+    assert _ask(sources=["chat"], include_items=False).summary == [
+        f"{NS}/chat: 3 items, 12 documents"
+    ]
+
+
+def test_without_items_each_source_is_one_line_of_what_the_reader_sees(world: _World) -> None:
+    out = _ask(include_items=False)
+    assert out.summary == [f"{NS}/chat: 3 items, 12 documents"]  # the private item is hidden
+    assert all(c.items == [] for c in out.sources)
+    world.platform = True
+    assert _ask(include_items=False).summary == [
+        f"{NS}/chat: 3 items, 12 documents",
+        f"{NS}/private: 1 item, 13 documents",
+    ]
+    assert _ask(include_items=False, fields=["mode"]).summary == []
+
+
+REPO = "repo:0123456789"
+# The fields a card's header holds, every other left at its default.
+HEADER_FIELDS = ("type", "name", "namespace", "kind", "engine", "owner", "state")
+
+
+def _set_row(kind: Any, tag: str, n: int, newest: datetime) -> dict[str, Any]:
+    return dict(
+        stat_row(
+            ORG,
+            NS,
+            "",
+            home_namespace=NS,
+            source_name="",
+            kind=kind,
+            computed_at=WRITTEN,
+            item_key=tag,
+            documents=n,
+            newest_at=newest,
+        )
+    )
+
+
+def _with_sets(world: _World) -> None:
+    world.sets = SetsRead(
+        rows={
+            NS: [
+                _set_row("pushed", "archive:old", 40, NOW - timedelta(days=9)),
+                _set_row("pushed", "archive:chat", 40, NOW - timedelta(days=1)),
+                _set_row("pushed", "team:notes", 90, NOW - timedelta(days=3)),
+                _set_row("repo_set", REPO, 3, NOW),
+            ]
+        },
+        newest=WRITTEN,
+    )
+    world.cards[(REPO, "")] = {"description": "API guides.", "tags": ["family:api"]}
+
+
+def test_the_document_sets_follow_the_sources(world: _World) -> None:
+    _with_sets(world)
+    out = _ask()
+    [repo] = out.repository_sets
+    assert (repo.type, repo.name, repo.kind, repo.documents) == (
+        "repository_set",
+        REPO,
+        "repository",
+        3,
+    )
+    assert (repo.description, repo.tags, repo.owner) == ("API guides.", ["family:api"], "namespace")
+    assert [(s.tag, s.documents) for s in out.pushed_sets] == [
+        ("team:notes", 90),
+        ("archive:chat", 40),  # the newest first
+        ("archive:old", 40),
+    ]
+    assert [c.name for c in out.sources] == ["chat", "private"]
+    only = _ask(kinds=["repository"])
+    assert [c.name for c in only.repository_sets] == [REPO]
+    assert only.pushed_sets == [] and only.sources == []
+    for narrowed in (_ask(kinds=["slack"]), _ask(sources=["chat"])):
+        assert narrowed.repository_sets == [] and narrowed.pushed_sets == []
+
+
+def test_a_pushed_set_no_cursor_can_name_is_not_listed(world: _World) -> None:
+    """A tag of 1,025 characters is listed and read on past by cursor; one too long for a
+    cursor to name is left out of the whole answer and of every page."""
+    _with_sets(world)
+    named, unnamed = "archive:" + "n" * 1017, "archive:" + "u" * 4000
+    world.sets.rows[NS] += [
+        _set_row("pushed", named, 95, NOW),
+        _set_row("pushed", unnamed, 99, NOW),
+    ]
+    assert [s.tag for s in _ask().pushed_sets] == [
+        named,
+        "team:notes",
+        "archive:chat",
+        "archive:old",
+    ]
+    served = [e for page in _paged(9000) for e in _entries(page) if e[0] == "pushed"]
+    assert served == [("pushed", s.tag) for s in _ask().pushed_sets]
+
+
+def test_sets_not_counted_yet_leave_the_catalog_leg_partial(world: _World) -> None:
+    world.sets = SetsRead(pending=(NS,))
+    assert world.sets.pending
+    leg = next(iter(_ask().coverage.legs))  # type: ignore[union-attr]
+    assert (leg.state, leg.reason, leg.namespaces) == ("partial", "sets_pending", [NS])
+    world.sets = SetsRead(unread=(NS,))
+    leg = next(iter(_ask().coverage.legs))  # type: ignore[union-attr]
+    assert (leg.state, leg.reason) == ("partial", "sets_unread")
+
+
+def _entries(out: KnowledgeCatalogOutput) -> list[tuple[str, ...]]:
+    """What a page serves, each entry once: a card it serves (not a `continued` header),
+    each item and waiting channel, each line and each pushed set."""
+    found: list[tuple[str, ...]] = []
+    for card in [*out.sources, *out.repository_sets]:
+        if not card.continued:
+            found.append(("card", card.type, card.name))
+        found += [("pending", card.name, w.item_key) for w in card.pending_notice]
+        found += [("item", card.name, i.key) for i in card.items]
+    found += [("line", line) for line in out.summary]
+    found += [("pushed", s.tag) for s in out.pushed_sets]
+    return found
+
+
+def _paged(chars: int, **over: Any) -> list[KnowledgeCatalogOutput]:
+    pages: list[KnowledgeCatalogOutput] = []
+    cursor = None
+    with bind_budget(ReplyBudget(chars, "call")):
+        for _ in range(50):
+            pages.append(_ask(cursor=cursor, **over) if cursor else _ask(**over))
+            if (nxt := pages[-1].next) is None:
+                return pages
+            cursor = nxt.arguments["cursor"]
+    raise AssertionError("the chain did not end")
+
+
+def test_following_next_under_a_budget_serves_the_whole_answer_once(world: _World) -> None:
+    world.platform = True
+    _with_waiting(world)
+    _with_sets(world)
+    answer = _ask()
+    whole = _entries(answer)
+    pages = _paged(5000)
+    assert len(pages) >= 3
+    served = [e for page in pages for e in _entries(page)]
+    assert len(served) == len(set(served)) and sorted(served) == sorted(whole)
+    for page in pages:
+        assert units.reply_chars(page.model_dump(mode="json")) <= 5000
+        assert page.set_changed is None
+    # A card repeated for its entries is its header: the fields that name it, no other.
+    headers = [c for page in pages for c in page.sources if c.continued]
+    assert headers
+    for repeated in headers:
+        shown = repeated.model_dump(exclude_defaults=True, exclude={"items", "pending_notice"})
+        named = _card(answer, repeated.name).model_dump(
+            include=set(HEADER_FIELDS), exclude_defaults=True
+        )
+        assert shown == {**named, "continued": True}
+    for page in pages[:-1]:
+        assert page.truncated and page.cut is not None and page.cut.next == page.next
+        assert page.cut.reason == "reply_budget" and page.cut.remaining
+    assert pages[-1].cut is None
+    # Each page after the first reads the stats the first page read.
+    assert {p for p in world.pins if p is not None} == {NOW}
+
+
+def test_a_budget_too_small_for_the_first_entry_names_the_least_that_serves_it(
+    world: _World,
+) -> None:
+    world.platform = True
+    with bind_budget(ReplyBudget(1000, "call")), pytest.raises(ReplyBudgetTooSmallError) as caught:
+        _ask()
+    detail = caught.value.to_detail()
+    assert detail["reason"] == "reply_budget_too_small"
+    assert detail["narrow"] == list(catalog.NARROW) and detail["min_reply_chars"] > 1000
+    with bind_budget(ReplyBudget(detail["min_reply_chars"], "call")):
+        page = _ask()
+    assert _entries(page) == [("card", "source", "chat")] and page.next is not None
+
+
+def test_a_page_after_the_answer_changed_says_so_and_serves_nothing_twice(
+    world: _World,
+) -> None:
+    world.platform = True
+    with bind_budget(ReplyBudget(4800, "call")):
+        first = _ask()
+    assert first.next is not None
+    # A source added after the first page: one sorts before the cursor, one after it.
+    added = [dataclasses.replace(FOLDERS, name=n, source_id=f"id-{n}") for n in ("alpha", "docs")]
+    world.sources[NS] = [added[0], SHARED, added[1], PRIVATE]
+    with bind_budget(ReplyBudget(4800, "call")):
+        second = _ask(cursor=first.next.arguments["cursor"])
+    assert second.set_changed is True
+    assert not set(_entries(first)) & set(_entries(second))
+    assert ("card", "source", "alpha") not in _entries(second)
+    assert _entries(second)[0] == ("card", "source", "docs")
+
+
+def test_a_page_after_a_card_was_edited_says_the_answer_changed(world: _World) -> None:
+    """A card's description and an item's description, edited after the first page, do
+    not move an entry, and each says so on the next page; an unedited chain does not."""
+    world.platform = True
+    world.cards[("chat", SHARED.source_id)] = {"item_descriptions": {"channel:c": "Policies."}}
+    with bind_budget(ReplyBudget(4800, "call")):
+        first = _ask()
+        assert first.next is not None
+        cursor = first.next.arguments["cursor"]
+        assert _ask(cursor=cursor).set_changed is None
+        world.cards[("chat", SHARED.source_id)]["description"] = "Support questions."
+        assert _ask(cursor=cursor).set_changed is True
+        world.cards[("chat", SHARED.source_id)] = {"item_descriptions": {"channel:c": "Rules."}}
+        assert _ask(cursor=cursor).set_changed is True
+
+
+def test_a_later_page_orders_by_the_counts_its_first_page_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refresh after the first page writes a generation with other counts: the chain
+    keeps reading the first page's, a new read the new one."""
+    world.platform = True
+    monkeypatch.setattr(catalog, "CATALOG_ENTRIES_MAX", 2)
+    first = _ask(fields=["items"])
+    assert [c.name for c in first.sources] == ["chat", "private"] and first.next is not None
+    _refreshed(
+        world,
+        SHARED,
+        NS,
+        [
+            {**r, "documents": 100 if r["item_key"] == "channel:a" else r["documents"]}
+            for r in _generation_of(world, SHARED)
+        ],
+    )
+    second = _ask(fields=["items"], cursor=first.next.arguments["cursor"])
+    assert [i.key for c in second.sources for i in c.items] == ["channel:p", "channel:b"]
+    assert second.set_changed is None and NOW in world.pins
+    monkeypatch.setattr(catalog, "CATALOG_ENTRIES_MAX", 100)
+    fresh = _ask(fields=["items"])
+    assert [i.key for i in _card(fresh, "chat").items] == ["channel:a", "channel:b", "channel:c"]
+    assert _card(fresh, "chat").documents == 110
+
+
+LATER = NOW + timedelta(minutes=1)  # when a refresh after a chain's first page wrote
+
+
+def _generation_of(world: _World, src: KnowledgeSource) -> list[dict[str, Any]]:
+    """The item and count rows of `src` that stand at WRITTEN."""
+    return [
+        r
+        for r in world.stats
+        if r["source_id"] == src.source_id
+        and r["kind"] in ("item", "count")
+        and r["computed_at"] == WRITTEN
+    ]
+
+
+def _refreshed(
+    world: _World, src: KnowledgeSource, at: str, rows: list[dict[str, Any]], when: datetime = LATER
+) -> None:
+    """A refresh of `src` at `when`, the catalogue's clock moved to it: `rows` as its new
+    item and count generations, and the clocks row that names them."""
+    world.stats += [{**r, "computed_at": when} for r in rows]
+    body = json.loads(_clocks(src, at)["body"])
+    body["items"]["at"] = body["counts"]["at"] = when.isoformat()
+    world.stats.append({**_clocks(src, at), "computed_at": when, "body": json.dumps(body)})
+    world.now = when
+
+
+def _chain(first: KnowledgeCatalogOutput, **over: Any) -> list[KnowledgeCatalogOutput]:
+    """`first` and every page after it, following `next` to the end."""
+    pages = [first]
+    while (nxt := pages[-1].next) is not None:
+        pages.append(_ask(cursor=nxt.arguments["cursor"], **over))
+    return pages
+
+
+def _with_time(cursor: str, at_ms: int) -> str:
+    """`cursor` with its time edited to `at_ms`, as a client may send it."""
+    fields = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+    digest = fields.pop("f")
+    del fields["v"]
+    return cursor_envelope.pack({**fields, "t": at_ms}, digest)
+
+
+def test_a_later_page_serves_nothing_the_newest_generations_no_longer_hold(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After the first page, a refresh drops channel:c from the chat source and moves the
+    copies of channel:p off the member's access list: later pages sort by the first
+    page's counts but serve neither, and say the answer changed."""
+    world.admitted = frozenset({M_LIST})
+    monkeypatch.setattr(catalog, "CATALOG_ENTRIES_MAX", 2)
+    first = _ask(fields=["items"])
+    assert [c.name for c in first.sources] == ["chat", "private"]
+    whole = _entries(_ask(fields=["items"], cursor=first.next.arguments["cursor"]))  # type: ignore[union-attr]
+    assert ("item", "private", "channel:p") in whole
+    _refreshed(
+        world,
+        SHARED,
+        NS,
+        [r for r in _generation_of(world, SHARED) if r["item_key"] != "channel:c"],
+    )
+    _refreshed(
+        world,
+        PRIVATE,
+        MIRROR,
+        [r for r in _generation_of(world, PRIVATE) if r["access_json"] != M_LIST],
+    )
+    pages = _chain(first, fields=["items"])
+    served = [e for page in pages[1:] for e in _entries(page)]
+    assert served == [("item", "chat", "channel:b"), ("item", "chat", "channel:a")]
+    assert all(page.set_changed is True for page in pages[1:])
+    # The member's list is no longer judged: the copies it stood for are gone.
+    assert all((MIRROR, PRIVATE.source_id, M_LIST) not in asked for asked in world.plans[-1].asked)
+    monkeypatch.setattr(catalog, "CATALOG_ENTRIES_MAX", 100)
+    fresh = _ask(fields=["items"])
+    assert [i.key for i in _card(fresh, "chat").items] == ["channel:b", "channel:a"]
+    assert _card(fresh, "private").items == []
+
+
+def test_a_cursor_with_an_edited_time_serves_nothing_a_fresh_read_hides(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The member's access list no longer holds channel:p's copies. A cursor whose time a
+    client moved back to the generation that still named the list serves what the honest
+    cursor serves, and not channel:p."""
+    world.admitted = frozenset({M_LIST})
+    _refreshed(
+        world,
+        PRIVATE,
+        MIRROR,
+        [r for r in _generation_of(world, PRIVATE) if r["access_json"] != M_LIST],
+    )
+    monkeypatch.setattr(catalog, "CATALOG_ENTRIES_MAX", 2)
+    first = _ask(fields=["items"])
+    cursor = first.next.arguments["cursor"]  # type: ignore[union-attr]
+    honest = _ask(fields=["items"], cursor=cursor)
+    forged = _ask(fields=["items"], cursor=_with_time(cursor, catalog_page.epoch_ms(WRITTEN)))
+    assert WRITTEN in world.pins
+    assert _entries(forged) == _entries(honest)
+    assert ("item", "private", "channel:p") not in _entries(forged)
+    assert forged.set_changed is None
+
+
+def test_a_cursor_older_than_a_chain_may_run_is_refused_as_invalid(world: _World) -> None:
+    """A chain's first page may have read CHAIN_MAX_S before the newest stats a later page
+    reads, and no earlier."""
+    world.platform = True
+    with bind_budget(ReplyBudget(4800, "call")):
+        cursor = _ask().next.arguments["cursor"]  # type: ignore[union-attr]
+        oldest = catalog_page.epoch_ms(WRITTEN) - catalog.CHAIN_MAX_S * 1000
+        assert _ask(cursor=_with_time(cursor, oldest)).sources
+        with pytest.raises(CursorInvalidError):
+            _ask(cursor=_with_time(cursor, oldest - 1))
+        # A refresh more than CHAIN_MAX_S after the first page read ends its chain too.
+        _refreshed(
+            world,
+            SHARED,
+            NS,
+            _generation_of(world, SHARED),
+            NOW + timedelta(seconds=catalog.CHAIN_MAX_S + 1),
+        )
+        with pytest.raises(CursorInvalidError):
+            _ask(cursor=cursor)
+
+
+def test_a_first_page_over_stale_stats_starts_a_chain_its_own_count_does_not_end(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace whose only stats row is its `sets` row, written more than CHAIN_MAX_S
+    ago: the first page starts a count, which writes a new row right after it, and the
+    next page is served, not refused."""
+    world.sources = {NS: []}
+    _with_sets(world)
+    stale = NOW - timedelta(seconds=catalog.CHAIN_MAX_S + 1)
+    world.sets = dataclasses.replace(world.sets, newest=stale)
+    monkeypatch.setattr(catalog, "CATALOG_ENTRIES_MAX", 2)
+    first = _ask()
+    assert first.next is not None
+    world.sets = dataclasses.replace(world.sets, newest=NOW + timedelta(seconds=1))
+    world.now = NOW + timedelta(seconds=2)
+    second = _ask(cursor=first.next.arguments["cursor"])
+    assert _entries(second) == [("pushed", "archive:chat"), ("pushed", "archive:old")]
+    assert second.set_changed is None
+
+
+def test_the_least_budget_a_refusal_names_serves_a_page_sent_as_reply_chars(
+    world: _World,
+) -> None:
+    """The arguments `next` carries hold the call's `reply_chars`: the least budget is
+    measured with the widest a call may send, so sent back as `reply_chars` it serves."""
+    world.platform = True
+    with bind_budget(ReplyBudget(1, "call")), pytest.raises(ReplyBudgetTooSmallError) as caught:
+        _ask(reply_chars=1)
+    least = caught.value.to_detail()["min_reply_chars"]
+    with bind_budget(ReplyBudget(least, "call")):
+        page = _ask(reply_chars=least)
+    assert _entries(page) == [("card", "source", "chat")]
+    assert page.next is not None and page.next.arguments["reply_chars"] == least
+    assert units.reply_chars(page.model_dump(mode="json")) <= least
+
+
+def test_an_archive_date_reached_or_a_replacement_reached_is_no_card_edit(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A card's lifecycle is versioned by what its row holds: the archive date coming
+    into force, or a replacement's namespace coming into the caller's reach, between two
+    pages changes no entry; an edited replacement list does."""
+    world.platform = True
+    world.cards[("chat", SHARED.source_id)] = {
+        "archived_on": date(2026, 3, 3),
+        "preferred_sources": [f"{OTHER}/wiki"],
+    }
+    monkeypatch.setattr(lifecycle, "utc_now", lambda: NOW)
+    with bind_budget(ReplyBudget(4800, "call")):
+        first = _ask()
+        assert _card(first, "chat").lifecycle.model_dump() == {
+            "status": "current",
+            "archived_on": date(2026, 3, 3),
+            "preferred": [],
+        }
+        cursor = first.next.arguments["cursor"]  # type: ignore[union-attr]
+        monkeypatch.setattr(lifecycle, "utc_now", lambda: NOW + timedelta(days=1))
+        world.readable.add(OTHER)
+        assert _ask().sources[0].lifecycle.status == "archived"  # type: ignore[union-attr]
+        assert _ask(cursor=cursor).set_changed is None
+        world.cards[("chat", SHARED.source_id)]["preferred_sources"] = [f"{OTHER}/docs"]
+        assert _ask(cursor=cursor).set_changed is True
+
+
+def test_a_cursor_forged_past_the_latest_time_is_refused_as_invalid(world: _World) -> None:
+    """A cursor the server made, its time moved past what a datetime holds, keeps its
+    filters digest and is refused CURSOR_INVALID, never failed as an overflow."""
+    world.platform = True
+    with bind_budget(ReplyBudget(4800, "call")):
+        cursor = _ask().next.arguments["cursor"]  # type: ignore[union-attr]
+    fields = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+    digest = fields.pop("f")
+    del fields["v"]
+    with pytest.raises(CursorInvalidError):
+        _ask(cursor=cursor_envelope.pack({**fields, "t": 2**53}, digest))
+
+
+def test_a_refused_request_is_no_failed_catalogue_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cursor past its chain's age or a budget too small is the caller's to fix: the
+    request is refused and counted as no read, while a read that fails counts as failed."""
+    world.platform = True
+    recorded: list[str] = []
+    monkeypatch.setattr(catalog, "record_catalog_request", recorded.append)
+    with bind_budget(ReplyBudget(4800, "call")):
+        cursor = _ask().next.arguments["cursor"]  # type: ignore[union-attr]
+        oldest = catalog_page.epoch_ms(WRITTEN) - catalog.CHAIN_MAX_S * 1000
+        with pytest.raises(CursorInvalidError):
+            _ask(cursor=_with_time(cursor, oldest - 1))
+    with bind_budget(ReplyBudget(1, "call")), pytest.raises(ReplyBudgetTooSmallError):
+        _ask()
+    assert recorded == ["ok"]
+
+    async def fails(input: KnowledgeCatalogInput) -> list[str]:
+        raise RuntimeError("the grants read failed")
+
+    monkeypatch.setattr(catalog, "_namespaces", fails)
+    with pytest.raises(RuntimeError):
+        _ask()
+    assert recorded == ["ok", "failed"]
+
+
+def test_a_cursor_is_refused_to_another_caller_and_to_other_filters(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.platform = True
+    with bind_budget(ReplyBudget(4800, "call")):
+        cursor = _ask().next.arguments["cursor"]  # type: ignore[union-attr]
+    with pytest.raises(CursorFiltersChangedError):
+        _ask(cursor=cursor, include_items=False)
+    with pytest.raises(CursorInvalidError):
+        _ask(cursor=cursor[:-4])
+    other = dataclasses.replace(AUTH, subject="kim")
+    monkeypatch.setattr(catalog, "current_auth", lambda: other)
+    with pytest.raises(CursorFiltersChangedError):
+        _ask(cursor=cursor)
+
+
+def _for(sent: str) -> AbstractContextManager[None]:
+    """A request read for the audience `sent`, by the `X-Loom-Audience` header or the
+    token's claim, so its `audience` field is unset; the caller alone for ""."""
+    return reach.bound(reach.Reach(org=ORG, audience=reach.parse_audience(sent)))
+
+
+@pytest.mark.parametrize("sent", ["group:g", ""])
+def test_a_pages_next_names_the_audience_the_request_named_by_header(
+    world: _World, sent: str
+) -> None:
+    """Fails when the `next` of a page read for an audience sent by header or token, not
+    by the `audience` field, names no audience, so following it as named reads for the
+    caller alone, where the cursor is refused; or when it names one for the caller
+    alone."""
+    world.platform = True
+    with bind_budget(ReplyBudget(4800, "call")), _for(sent):
+        first = _ask()
+    assert first.next is not None and first.cut is not None and first.cut.next == first.next
+    assert first.next.arguments.get("audience") == (sent or None)
+    following = {k: v for k, v in first.next.arguments.items() if k != "namespace"}
+    # The call as named, sent with no header: it reads for the audience its field names.
+    with bind_budget(ReplyBudget(4800, "call")), _for(following.get("audience", "")):
+        second = _ask(**following)
+    assert second.sources and second.set_changed is None
+
+
+def test_a_cursor_is_refused_under_another_audience_than_its_own(world: _World) -> None:
+    """Fails when a cursor minted for one audience pages for another or for the caller
+    alone, or one minted for the caller alone pages for an audience: each reads other
+    namespaces and items."""
+    world.platform = True
+    cursors = {}
+    for sent in ("group:g", ""):
+        with bind_budget(ReplyBudget(4800, "call")), _for(sent):
+            cursors[sent] = _ask().next.arguments["cursor"]  # type: ignore[union-attr]
+    for minted, read in (("group:g", ""), ("", "group:g"), ("group:g", "group:h")):
+        with _for(read), pytest.raises(CursorFiltersChangedError):
+            _ask(cursor=cursors[minted])
+
+
+@dataclass
+class _ManyOperations:
+    """A provider of `sources` live sources' cards, `events0`, `events1`..., each with
+    `operations` operations, each of whose fields is set, so MCP leaves none of an
+    operation's values out; with `bare`, each operation sets only the fields it must,
+    so its `example` is the larger share of it."""
+
+    sources: int = 1
+    operations: int = 64
+    bare: bool = False
+    card_type: str = "registration"
+
+    async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+        def operation(source: str, i: int) -> LiveOperationView:
+            address = f"{NS}/{source}/orders_{i:02d}"
+            if self.bare:
+                example = NextCall(
+                    op="live.query", arguments={"calls": [{"op": address, "params": {}}]}
+                )
+                return LiveOperationView(
+                    id=f"orders_{i:02d}", address=address, kind="query", title="", example=example
+                )
+            return LiveOperationView(
+                id=f"orders_{i:02d}",
+                address=address,
+                kind="query",
+                title=f"Orders {i}",
+                description="Reads the orders of a day.",
+                params=[
+                    LiveParamView(
+                        name="day",
+                        type="datetime",
+                        required=True,
+                        values=["2026-03-01"],
+                        max_range_s=86400.0,
+                        pair="until",
+                        description="The first day.",
+                    )
+                ],
+                columns=[("id", "UInt64")],
+                probe_state="failing",
+                probed_at=NOW,
+                probe_reason="timeout",
+                example=NextCall(
+                    op="live.query",
+                    arguments={"calls": [{"op": address, "params": {"day": "2026-03-01"}}]},
+                ),
+            )
+
+        def card(source: str) -> CatalogCard:
+            live = LiveCardView(
+                source_name=source,
+                engine="clickhouse",
+                active_spec="a" * 64,
+                operations=[operation(source, i) for i in range(self.operations)],
+            )
+            return CatalogCard(
+                type=self.card_type,
+                name=source,
+                namespace=NS,
+                kind="live_clickhouse",
+                engine="native",
+                owner="namespace",
+                state="failed",
+                live=live,
+            )
+
+        return [card(f"events{n}") for n in range(self.sources)]
+
+    async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
+        return []
+
+
+def _over_mcp(chars: int, **arguments: Any) -> ReplyBudget:
+    """The budget of an MCP call of `knowledge.catalog` with `arguments`, on a connection
+    that lists no `loom_query`, so each live operation's `example` is named through
+    `loom_op`."""
+    from types import SimpleNamespace
+
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_outcome
+    from server.transport.lean_results import sent_form
+    from server.transport.mcp_op import LOOM_OP_TOOL_NAME
+    from server.transport.next_render import Listing
+    from server.transport.reply_budget import reply_budget
+
+    sent = {"namespace": NS, "reply_chars": chars, **arguments}
+    listing = Listing("mcp", frozenset({LOOM_OP_TOOL_NAME}), writes=False)
+    call = SimpleNamespace(
+        op=OPERATIONS_BY_NAME["knowledge.catalog"],
+        arguments=sent,
+        listing=lambda: listing,
+        source=None,
+    )
+    return reply_budget(
+        chars,
+        None,
+        mcp=True,
+        sent_form=sent_form(KnowledgeCatalogOutput, sent),
+        sent_adds=mcp_outcome.reply_adds(call),
+    )
+
+
+def _ask_over_mcp(chars: int, **arguments: Any) -> tuple[KnowledgeCatalogOutput, ReplyBudget]:
+    budget = _over_mcp(chars, **arguments)
+    with bind_budget(budget):
+        return _ask(reply_chars=chars), budget
+
+
+def test_over_mcp_a_live_operations_example_is_measured_as_loom_op_names_it(
+    world: _World,
+) -> None:
+    """Fails when a card's entry measures each live operation's `example` as dumped: a
+    connection that lists no `loom_query` names it through `loom_op`, which writes it 34
+    characters longer, so a card of 64 operations measures some 2,000 characters short,
+    past the room a page keeps, and the least budget a refusal names is refused again by
+    the transport. The page served at that least fits it as sent, with that room."""
+    from server.core.read_envelope import PAGE_MARGIN_CHARS
+    from server.transport.mcp_op import LOOM_OP_TOOL_NAME
+
+    world.sources = {}
+    catalog.register_provider(_ManyOperations())
+    with pytest.raises(ReplyBudgetTooSmallError) as caught:
+        _ask_over_mcp(8000)
+    least = caught.value.to_detail()["min_reply_chars"]
+    page, budget = _ask_over_mcp(least)
+    assert [c.name for c in page.sources] == ["events0"]
+    sent = budget.as_sent(page.model_dump(mode="json"))
+    example = sent["sources"][0]["live"]["operations"][0]["example"]
+    assert example["tool"] == LOOM_OP_TOOL_NAME
+    assert units.reply_chars(sent) + PAGE_MARGIN_CHARS <= least
+
+
+def test_over_mcp_a_card_whose_description_holds_a_marker_is_measured_with_the_note(
+    world: _World,
+) -> None:
+    """A card's description, as an upstream source writes it, can hold a data fence
+    marker, and MCP then writes the line that says what the markers mean before the JSON
+    (`lean_results.tool_text`). Fails when an entry is measured without that line: the
+    least budget a refusal names for such a card is the same as for a description as
+    long that holds none. It is that line longer, and the page served at it fits it as
+    MCP writes it, with the room a page keeps."""
+    from server.code.domain.units import NOTE_LINE_CHARS
+    from server.core.read_envelope import PAGE_MARGIN_CHARS
+    from server.memory.domain import prompt_fence
+    from server.transport.lean_results import tool_text
+
+    marker = prompt_fence.fenced_line("text", "kept from a fenced read")
+    plain = marker.replace("<<data ", "<<note ")
+    assert prompt_fence.has_fence(marker) and not prompt_fence.has_fence(plain)
+
+    @dataclass
+    class _Described(_ManyOperations):
+        description: str = ""
+
+        async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+            cards = await super().cards(org, namespaces, names=names)
+            return [c.model_copy(update={"description": self.description}) for c in cards]
+
+    def least(description: str) -> int:
+        provider.description = description
+        with pytest.raises(ReplyBudgetTooSmallError) as caught:
+            _ask_over_mcp(8000)
+        return int(caught.value.to_detail()["min_reply_chars"])
+
+    world.sources = {}
+    provider = _Described(sources=2)
+    catalog.register_provider(provider)
+    marked = least(marker)
+    assert marked == least(plain) + NOTE_LINE_CHARS
+    provider.description = marker
+    page, budget = _ask_over_mcp(marked)
+    assert [c.name for c in page.sources] == ["events0"] and page.next is not None
+    text = tool_text(KnowledgeCatalogOutput, budget.as_sent(page.model_dump(mode="json")))
+    assert text.startswith(prompt_fence.UNTRUSTED_NOTE)
+    assert len(text) + PAGE_MARGIN_CHARS <= marked
+
+
+def test_over_mcp_a_page_sent_whole_keeps_every_card_the_transport_sends(
+    world: _World,
+) -> None:
+    """Fails when a page sent whole (`explain`) measures its live operations' examples as
+    dumped: through `loom_op` each is 34 characters longer, some tenth of an operation
+    that sets only the fields it must, so a page of such cards at the default MCP ceiling
+    passes its budget as sent by more than a card and the room a page keeps. The
+    transport then cuts it again, dropping its last cards with no `next` while the page's
+    own `next` reads on after them, and no page serves them. The transport sends each
+    page as it is, and following `next` serves every card once."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.lean_results import tool_text
+    from server.transport.mcp_op import LOOM_OP_TOOL_NAME
+    from server.transport.next_render import Listing, render_next
+    from server.transport.reply_budget import Measure, fit_reply
+
+    world.sources = {}
+    catalog.register_provider(_ManyOperations(sources=40, operations=4, bare=True))
+    op = OPERATIONS_BY_NAME["knowledge.catalog"]
+    budget = _over_mcp(48_000, explain=True)
+    listing = Listing("mcp", frozenset({LOOM_OP_TOOL_NAME}), writes=False)
+
+    def measure(payload: dict[str, Any]) -> int:
+        return max(len(tool_text(KnowledgeCatalogOutput, payload)), units.reply_chars(payload))
+
+    def sent(cursor: str | None) -> dict[str, Any]:
+        """The page at `cursor` as the transport sends it, fitted again to the budget."""
+        with bind_budget(budget):
+            page = _ask(reply_chars=48_000, cursor=cursor)
+        fitted = asyncio.run(
+            fit_reply(
+                budget.as_sent(page.model_dump(mode="json")),
+                budget,
+                op=op.name,
+                args={"namespace": NS, "reply_chars": 48_000, "explain": True},
+                shape=op.reply_shape,
+                measure=Measure(whole=measure, ascii=True),
+                render=lambda call: render_next(call, listing),
+            )
+        )
+        return fitted.payload
+
+    # A client reads the cards each sent page holds and calls the `next` it names.
+    served: list[str] = []
+    payload = sent(None)
+    assert payload.get("next") is not None, "the cards fill more than one page"
+    while True:
+        served += [c["name"] for c in payload.get("sources") or []]
+        if payload.get("next") is None:
+            break
+        assert payload["next"]["tool"] == LOOM_OP_TOOL_NAME
+        payload = sent(payload["next"]["arguments"]["arguments"]["cursor"])
+    assert served == sorted(f"events{n}" for n in range(40))
+
+
+def test_a_card_carries_its_progress_only_when_fields_names_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a call that does not name `progress` reads the pass records or fills a
+    card's progress, or one that names it is not answered it, under the card's engine."""
+    from server.knowledge.api.models_source_progress import KnowledgeSourceProgress
+    from server.knowledge.app.source_passes import Coverage
+
+    read: list[str] = []
+
+    async def coverage(org: str, namespace: str, srcs: Any, details: Any, **_: Any) -> Any:
+        read.append(namespace)
+        progress = KnowledgeSourceProgress.model_validate({"engine": "worker", "documents_done": 9})
+        return {s.name: Coverage(progress) for s in srcs}
+
+    monkeypatch.setattr("server.knowledge.app.source_passes.coverage", coverage)
+    assert [c.progress for c in _ask().sources] == [None, None] and read == []
+    card = _card(_ask(fields=["progress"]), "chat")
+    assert card.progress is not None and read == [NS]
+    assert (card.progress.engine, card.progress.documents_done) == (card.engine, 9)

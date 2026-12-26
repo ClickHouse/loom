@@ -31,18 +31,19 @@ A `dry_run` takes no claim and writes nothing: it reads the rows with sequential
 consistency, passes steps 2 to 4 and answers what the decision would leave, or the
 refusal the decision would get.
 
-The audit row records names, numbers and hashes (`_audit_subject`): the audit log
-outlives an erasure, so the note reaches it as its hash and length.
+The audit row records names, numbers and the revision's hash (`_audit_subject`): the
+audit log outlives an erasure and a hash of a short text confirms a guess of it, so the
+note reaches it as its length alone.
 """
 
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass
 from typing import Any
 
+from server.auth import machines
 from server.core import leases
-from server.core.ch import own_write_reads, sequential_reads
+from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import (
     AuthInsufficientError,
@@ -56,19 +57,24 @@ from server.identity.api.models_skills import (
     SkillDecideInput,
     SkillDecideOutput,
     SkillOperation,
+    SkillReviewInput,
+    SkillReviewOutput,
 )
-from server.identity.app import skill_evidence
+from server.identity.app import reviewers, skill_evidence
 from server.identity.app.reviewers import NotAReviewer, Reviewer, reviewer_subjects, reviews_own
+from server.identity.app.skill_approvals import reviews_for
 from server.identity.app.skill_save import lease_name, refuse_label
 from server.identity.app.skills import stored_operations
 from server.identity.domain import skill_decide
 from server.identity.domain.skill_drafts import NOTE_CHARS_MAX
-from server.identity.domain.skill_format import _utf8
 from server.identity.domain.skill_state import PUBLISH, REJECT, Revision, SkillState, fold
 from server.identity.store import skills as repo
 from server.memory.app.provenance import deciding_actor
 from server.observability import audit
 from server.settings import settings
+
+# An older replica could complete namespace erasure without deleting approvals.
+SKILL_REVIEWS_MIGRATION = 396
 
 # Why a caller may not publish, by the test of `reviewer_subjects` it fails.
 _NOT_A_REVIEWER = {
@@ -110,7 +116,7 @@ def _contributed(same: list[str], reviewer: Reviewer) -> str:
     if reviewer.own_call:
         return (
             f"{named}, and this namespace requires independent review. Another "
-            "administrator publishes it."
+            "administrator can publish this revision or approve it if it is an open draft."
         )
     return (
         f"{named}. Another administrator publishes it, or you do yourself, signed in as "
@@ -193,11 +199,10 @@ def _audit_subject(
     input: SkillDecideInput, plan: skill_decide.Planned, judged: _Judged
 ) -> dict[str, Any]:
     """What the decision's audit row records, never text: the skill, the revision and
-    its hash, the decision, who saved the revision, the note as its hash and length,
+    its hash, the decision, who saved the revision, the note as its length,
     `single_user` for a publish by the one user of a single-user server and
     `self_published` for one by a contributor, which no independent person reviewed."""
     saved = plan.target.row if plan.target is not None else {}
-    note = _utf8(input.note)
     return {
         "name": input.name,
         "revision": plan.revision,
@@ -205,8 +210,8 @@ def _audit_subject(
         "decision": input.decision,
         "author": str(saved.get("actor", "")),
         "contributors": [str(name) for name in saved.get("contributors", ())],
-        "note_sha256": hashlib.sha256(note).hexdigest() if note else "",
         "note_chars": len(input.note),
+        **({"approved_by": judged.approved_by} if judged.approved_by else {}),
         **({"single_user": True} if judged.single_user else {}),
         **({"self_published": True} if judged.self_published else {}),
     }
@@ -280,6 +285,7 @@ class _Judged:
     plan: skill_decide.Planned | None
     single_user: bool = False
     self_published: bool = False
+    approved_by: str = ""
 
 
 async def _judge(input: SkillDecideInput, rows: list[dict[str, Any]], actor: str) -> _Judged:
@@ -364,3 +370,112 @@ async def handle_skill_decide(input: SkillDecideInput) -> SkillDecideOutput:
     # Built outside the claim: an answer that fails leaves the row written, and a repeat
     # of the call writes nothing and answers it.
     return _answer(input, judged, state)
+
+
+async def handle_skill_review(input: SkillReviewInput) -> SkillReviewOutput:
+    """A personal approval, or the author's publication of the approved draft.
+    All skill writes take the same lease. A new save cannot race the hash check.
+    """
+    org, ns, name = input.org, input.namespace, input.name
+    if not reviewers.own_call():
+        raise AuthInsufficientError("Review a skill while signed in as yourself.")
+    if not await machines.fleet_at(get_client(), SKILL_REVIEWS_MIGRATION):
+        raise OverloadedError(
+            "All replicas must support review erasure. Retry after the rollout.",
+            retry_after_s=30,
+        )
+    actor = deciding_actor()
+    async with leases.holding(
+        lease_name(org, ns), ttl_s=60, wait_s=5.0, settle_writes=True
+    ) as held:
+        if not held:
+            raise OverloadedError("another skill of this namespace is being written; retry shortly")
+        with own_write_reads():
+            # Use the same label scope as the read. It withholds the entire skill
+            # when even one act is hidden.
+            rows = await repo.skill_acts(org, ns, name)
+        state = fold(rows)
+        target = state.revisions.get(input.revision)
+        if target is None:
+            raise NotFoundError("no such skill or revision")
+        if (
+            target.content_sha256 != input.approved_sha256
+            or target.revision != state.latest_revision
+        ):
+            raise PreconditionFailedError(
+                "The draft changed. Read the latest revision before reviewing it."
+            )
+        if skill_decide.unknown_origin_keys(str(target.row["origin"])):
+            raise PreconditionFailedError("this revision was saved by a newer build; retry")
+        reviews = await reviews_for(org, ns, name, target)
+        admin = any(r.admin for r in reviews.approvals)
+        if input.action == "publish" and reviews.approved_by and target.state == "published":
+            return SkillReviewOutput(revision=input.revision, admin_approved=True, published=True)
+        if state.open_draft != target.revision:
+            raise PreconditionFailedError("Only an open draft can be reviewed.")
+        if input.action == "approve":
+            if reviews.can_approve:
+                await _approve(input, actor, reviews.admin)
+                admin = admin or reviews.admin
+            elif not reviews.already_approved:
+                raise AuthInsufficientError(
+                    "Only another person with write access can approve this draft."
+                )
+            return SkillReviewOutput(revision=input.revision, admin_approved=admin, published=False)
+        if not reviews.approved_by:
+            raise AuthInsufficientError(
+                "Only an author with an administrator's approval can publish this draft."
+            )
+        await _publish_approved(input, actor, state, target, reviews.approved_by)
+        return SkillReviewOutput(revision=input.revision, admin_approved=True, published=True)
+
+
+async def _approve(input: SkillReviewInput, actor: str, admin: bool) -> None:
+    scope = {"org": input.org, "namespace": input.namespace}
+    subject = {
+        "name": input.name,
+        "revision": input.revision,
+        "content_sha256": input.approved_sha256,
+        "admin": int(admin),
+    }
+    try:
+        await audit.emit_strict(
+            "skill.review", org=input.org, namespace=input.namespace, actor=actor, subject=subject
+        )
+    except Exception as e:  # no approval may land without its audit record
+        raise BackendUnavailableError(
+            "the review could not be recorded; nothing was approved, retry",
+            operation="skill.review",
+        ) from e
+    await repo.insert_approval(
+        {
+            **scope,
+            **subject,
+            "actor": actor,
+            "at": naive_utc_now_seconds(),
+            "agent": "-",
+            "session_id": "-",
+            "user_id": "-",
+            "source_class": "asserted",
+        }
+    )
+
+
+async def _publish_approved(
+    input: SkillReviewInput, actor: str, state: SkillState, target: Revision, approved_by: str
+) -> None:
+    """Only the administrator check comes from the approval. Evidence must still exist."""
+    await _evidence_rule(input.org, target)
+    decision = SkillDecideInput(
+        org=input.org,
+        namespace=input.namespace,
+        name=input.name,
+        revision=input.revision,
+        approved_sha256=input.approved_sha256,
+        decision="publish",
+    )
+    plan = skill_decide.planned(state, PUBLISH, input.revision)
+    assert plan is not None  # the open draft, under the namespace lease
+    judged = _Judged(state, target, plan, approved_by=approved_by)
+    await _record(decision, plan, actor, judged)
+    await repo.insert_rows([_row(decision, plan, actor)])

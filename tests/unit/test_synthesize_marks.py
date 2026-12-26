@@ -8,7 +8,8 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.app import hit_documents, marks_read, synthesize
+from server.core.field_classes import MASKED, Cut
+from server.knowledge.app import field_masking, hit_documents, marks_read, synthesize
 from server.knowledge.app.marks_read import ServedDocumentMarks
 from server.knowledge.store.documents import PageDocument
 from server.memory.domain.corpus_synthesis import CorpusChunk
@@ -78,6 +79,37 @@ async def test_a_marked_section_is_flagged_in_window_text_and_cited_chunks(marke
     by_key = {(c.source_uri, c.idx): c for c in out}
     cited = synthesize._located(NS, by_key, [("doc://auth.md", 1), ("doc://auth.md", 2)], states)
     assert [c.code_state for c in cited] == ["changed", ""]
+
+
+async def test_a_stale_line_is_masked_as_a_whole_text_of_its_document(
+    marked: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mark's note reaches the model unmasked, or is masked as a text cut on
+    its sides, which would take the chunk's cuts to the line."""
+    asked: list[tuple[Any, ...]] = []
+
+    async def mask_texts(org: str, rows: Any, surface: str, *, cut: Cut = Cut.NONE) -> Any:
+        asked.append((org, list(rows), surface, cut))
+        return [[t.replace(LATEST[:12], MASKED) for t in texts] for _, texts in rows]
+
+    monkeypatch.setattr(field_masking, "mask_texts", mask_texts)
+    chunks = [
+        CorpusChunk("doc://auth.md", 0, "Tokens are checked.", ("Auth",)),
+        CorpusChunk("doc://copy.md", 0, "Tokens are kept.", ("Auth",), stored_at=MIRRORED),
+    ]
+    out, _ = await synthesize._marked(ORG, NS, chunks)
+    line = "[Loom: this section may be stale: the code this section describes changed, "
+    assert [c.text for c in out] == [
+        f"{line}{MASKED}]\nTokens are checked.",
+        f"{line}{MASKED}]\nTokens are kept.",
+    ]
+    ((org, rows, surface, cut),) = asked
+    assert (org, [key for key, _ in rows], surface, cut) == (
+        ORG,
+        [(NS, "doc://auth.md"), MIRRORED],
+        "synthesize",
+        Cut.NONE,
+    )
 
 
 async def test_a_mirrored_copys_marks_are_read_where_it_is_stored(marked: None) -> None:

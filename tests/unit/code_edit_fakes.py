@@ -13,6 +13,7 @@ import pytest
 from server.code.api.models_symbol import CodeEditContextInput, CodeSymbolOutput
 from server.observability import degradations
 from server.settings import settings
+from tests.unit.code_fixtures import RepairState
 
 
 def code_plane_on(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -48,7 +49,7 @@ def edit_row(
 GET_IN_X = edit_row("get-x", "pkg.a.x::Reader::get", "pkg/a/x.py")
 
 
-class EditRepo:
+class EditRepo(RepairState):
     """The code repository reads `code.edit_context` makes, answered from `rows` and the
     file languages `langs` names, and the files `errored` names, whose last ingest failed
     and recorded no language; it records the names looked up, the bodies read and the
@@ -110,6 +111,34 @@ class EditRepo:
     ) -> list[dict[str, Any]]:
         return []
 
+    async def edges_for_symbols(
+        self, org: str, ns: str, ids: list[str], *, direction: str, **_kw: Any
+    ) -> list[dict[str, Any]]:
+        return []
+
+    async def scip_stale_sample(self, org: str, ns: str) -> set[str]:
+        return set()
+
+    async def live_call_misses_for_names(
+        self, org: str, ns: str, names: list[str], **_kw: Any
+    ) -> list[dict[str, Any]]:
+        return []
+
+    async def test_files_calling(
+        self, org: str, ns: str, definitions: dict[str, str], *, limit: int
+    ) -> list[dict[str, Any]]:
+        return []
+
+    async def coverage_files_for(
+        self, org: str, ns: str, paths: list[str]
+    ) -> dict[str, dict[str, Any]]:
+        return {}
+
+    async def test_paths_named(
+        self, org: str, ns: str, stems: list[str], *, limit: int = 2000
+    ) -> list[str]:
+        return []
+
     async def test_map_for(
         self, org: str, ns: str, paths: list[str], **_kw: Any
     ) -> list[dict[str, Any]]:
@@ -120,7 +149,11 @@ class EditRepo:
 
 
 def run_edit_context(
-    repo: EditRepo, after: Callable[[], None] | None = None, **fields: Any
+    repo: EditRepo,
+    after: Callable[[], None] | None = None,
+    *,
+    include_lessons: bool = False,
+    **fields: Any,
 ) -> CodeSymbolOutput:
     """`code.edit_context` over `repo`; `after()` runs in the same loop once it answers or
     fails, before the loop's shutdown cancels what the call left running."""
@@ -142,7 +175,7 @@ def run_edit_context(
             try:
                 return await h.handle_code_edit_context(
                     CodeEditContextInput(
-                        include_lessons=False, include_related_source=False, **fields
+                        include_lessons=include_lessons, include_related_source=False, **fields
                     )
                 )
             finally:

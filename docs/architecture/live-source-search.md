@@ -4,7 +4,9 @@
 Drive, Notion and Linear registrations. The default is false. Indexed retrieval,
 ranking, withholding and paging keep their existing paths; provider results join
 only the final response. No provider result becomes an indexed hit or an ingestion
-request.
+request. The same section also runs the search operations of the namespaces' live
+sources, which need none of the authority below
+([search operations](../features/live-queries.md#search-operations)).
 
 ## Authority and publication
 
@@ -54,10 +56,13 @@ The search reads at most `knowledge_live_search_max_sources` (16) eligible regis
 in namespace/name order; a further one is not asked and its leg reads `skipped` with
 `source_limit`. It returns at most `knowledge_live_search_max_hits` (100) hits, the
 smaller of that and `top_k`: each registration asks for its share of that budget, and the
-hits are served in registration order until the budget is filled. Each provider response
-is capped at the smaller of `knowledge_live_search_response_max_bytes` (1 MiB) and the
-configured source response limit. A leg whose connection dropped runs once more while
-`live_leg_min_ms` is left; there is no pagination.
+hits are served in registration order until the budget is filled. The live sources' search
+operations in the same section have a source cap and a row budget of their own, of the
+same sizes; a live source held for its environment tier takes no place under that cap and
+no share of that budget, and its leg reads `unavailable` with `tier_mismatch`. Each
+provider response is capped at the smaller of `knowledge_live_search_response_max_bytes`
+(1 MiB) and the configured source response limit. A leg whose connection dropped runs once
+more while `live_leg_min_ms` is left; there is no pagination.
 
 The `knowledge_live_search_*` settings are admin limits, read at call time. Raise one only
 after every replica runs a build that accepts the new value: a build that still has the
@@ -90,8 +95,10 @@ hits and time:
 - `cut_off` with `deadline`: its leg ran out of time, or its hits could not be renewed in
   time;
 - `unavailable`: the search failed (`upstream_error`, no cause given), its breaker is open
-  (`breaker_open`), its hits failed their renewal, or the caller's access could not be
-  verified (`reach_unverified`);
+  (`breaker_open`), its hits failed their renewal, the caller's access could not be
+  verified (`reach_unverified`), or it is a live source held for its environment tier
+  (`tier_mismatch`: its tier differs from the deployment's with no override for the pair,
+  [environment tiers](security.md#environment-tiers)), whose leg asks nothing upstream;
 - `rate_limited`: its upstream, or its credential's budget, refused the call;
   `retry_after_s` gives the seconds until the budget lets the next call out, and the
   answer's `degraded` lists `knowledge: live_rate_limited`;
@@ -162,8 +169,10 @@ The section's `reason` is set when a gate refuses the whole request. Every outco
 reads `unavailable`, no store is read and the request is not marked:
 
 - `not_served`: the deployment, the token or the request cannot carry a live search.
-  Authentication or mirrored sources are off, an answer token does not mirror, or the
-  request has no required tail or work bag.
+  Authentication or mirrored sources are off, an answer token does not mirror, the token
+  is neither a person's sign-in session nor their personal agent token with
+  `live_accounts`, the request reads for an audience, or it has no required tail or work
+  bag.
 - `not_declared`: only the client's session protection declaration is missing. While
   mirrored sources are on, both transports refuse an undeclared `knowledge.search` with
   409 `SESSION_PROTECTION_REQUIRED` before the handler runs, so a served client does not
@@ -193,8 +202,9 @@ adds.
 
 The separate `live` section contains bounded identifiers, titles, URLs, provider
 names and optional excerpts. On `search.query` the section and each hit carry
-`live=true`, and `bodies=none` omits excerpts. On `knowledge.search` each hit carries
-its `source`, and the section carries `sources` and `reason`. HTTP, SDK and MCP
+`live=true`, and `bodies=none` omits excerpts. On both ops each hit carries its
+`source`, the namespace and name of the registration that found it, and on
+`knowledge.search` the section also carries `sources` and `reason`. HTTP, SDK and MCP
 responses retain the existing server-owned mirrored classification and
 protected-client handling.
 
@@ -203,8 +213,32 @@ memory keys, gap contributions, learnings, snapshots, offloads or model prompts.
 A live answer suppresses the unanswered-query contribution explicitly. Existing
 numeric private request accounting remains required; it contains no live result
 identifier, URL, title or content. The operation remains a read, so response replay
-storage is not enabled. This path creates no table, stored content or erasure
-substrate.
+storage is not enabled.
+
+The path stores provider content in one place: the live handle of a reply cut to its
+budget. Only the connected-source hits the cut leaves out are written, by `park_live`
+(`server/memory/app/loom_search/parked.py`), as one handle in `live_handles`, the table
+that holds `live.query` results. Each hit is a row under the namespace its source is
+registered in, owned by the caller's identity tuple and principal set; a hit that names
+no source is not stored. Only that principal set reads the handle, through the
+`live.query` call `cut.next_live` names, until `live_handle_ttl_s` expires it. The
+erasure census covers the table, and its `live_handles.delete` step removes the rows of
+an erased namespace, and those of an erased user, filed under the user's id or stored
+with one of the user's tokens. The path creates no table of its own, and a cut's parked
+list holds no live hit.
+
+## Live bindings
+
+An entity kind's `live` binding ([a live binding](../features/knowledge.md#a-live-binding))
+names the live operation that reads a record's current state. A read of a record
+(`entity_read.served_records`) carries it as a call to make: the registration, the operation and
+the record's key as its `key_param`. The read neither runs the call nor looks the
+registration up. The caller's own `live.query` (MCP `loom_query`) runs it, under the
+caller's reach, so a binding whose registration or operation is gone answers there as not
+found. A `knowledge.get` of the entity's address with `fresh` runs it too, as one broker leg
+under the same reach and audit as a `live.query` call, and answers a gone binding as
+`no_binding` ([fresh reads of an entity](entity-identity.md#fresh-reads-of-an-entity)).
+Nothing either call returns is stored as a record or a document.
 
 Connected-account authority and deployment protection follow
 [document sources](document-sources.md). The user-visible response contract is in

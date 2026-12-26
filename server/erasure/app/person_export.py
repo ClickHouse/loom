@@ -13,9 +13,10 @@ exported, as the requester reads it now:
 - `derived_rows` and `decisions`: the derived documents, memories and shadow rows that
   quote or name the person, and the decisions that quote them, in a namespace the
   requester administers (a shadow row only where it reads every namespace of its label
-  and, for a label that carries items, every item's list admits it; never a row stored in
-  a mirror), with their current text, each once however many namespaces' items it was
-  found from. A row left out is in no figure of the export. A
+  and, for a label that carries items, every item's list admits it; a row built from the
+  person's copies behind a mirror line only where every such copy's list admits it; never
+  a row stored in a mirror), with their current text, each once however many namespaces'
+  items it was found from. A row left out is in no figure of the export. A
   memory's text is its head in the memory authority (`_memory_heads`), and a
   high-sensitivity one comes with its version beside its key and id, so the page audits
   it as a read by key;
@@ -23,15 +24,28 @@ exported, as the requester reads it now:
   `speaker_added.exported` reads them; a row the preview's selection covers is an item
   already.
 
+A request's `include_per_item` (`per_item_scope`, as any read takes it) decides the
+per-item rows of the last three sections: true, or none sent, serves those the checks
+above admit; false or "own" serves none, the requester's own writes included (the export
+reads no row's writer), as if the record held none: the sections read under a `none`
+ceiling (`label_scope.per_item_ceiling`), and an added row the preview recorded as a
+per-item derived row is left out too.
+
 Each section walks the record in (namespace, key) order (`_walk`). A page holds
 `section_limit` served rows, or ends at the row whose text passes the export's byte
 budget (`erasure_export_conversation_max_bytes`); a recorded row that serves nothing (left
-out, unreadable, gone since) takes no place on it, and a page names a next one only when
-a later recorded row serves, so a section reads the same with or without such rows and
-only its last page is short. Text is loaded `LOAD_PAGE` rows at a time, and of a document
-only the passages are kept. A namespace of the request the record no longer holds is
-`unchecked`. The person's Loom user ids are resolved on the first page (`loom_users`) and
-carried by its cursors. The person's upstream ids are answered as hashes with their
+out, unreadable, gone since) takes no place on it, so only a walk's last page is short,
+and it can be empty. A page of `derived_rows` or `decisions` names a next one only when a
+later recorded row serves, so those sections read the same with or without the rows the
+requester may not see. A read of the record takes no more rows than the page has room
+for (`_BATCH` when it looks past a full page or follows a read none of whose rows
+served); the reads of `items`, `derived_rows`, `decisions` and the matched ids take rows
+of the exported namespaces alone. The rows' text is loaded at most `speaker_added.PAGE`
+rows at a time, and no more than the page has room for until a chunk serves nothing: the
+next then doubles, up to `speaker_added.PAGE`, past that room. Of a document only the
+passages are kept. A namespace of the request the record no longer holds is
+`unchecked`. The person's Loom user ids are resolved on the first page (`loom_users`)
+and carried by its cursors. The person's upstream ids are answered as hashes with their
 steps, never in clear, and the fixed words of the requester's view close the export, the
 same bytes whatever the person holds.
 """
@@ -40,19 +54,22 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
-from contextlib import aclosing
+from contextlib import aclosing, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
 from itertools import groupby
 from typing import Any, Final, cast
 
-from server.auth import aliases, authz
+from server.auth import aliases, authz, namespace_labels
 from server.auth.jwt import AuthInfo
-from server.core import label_scope, pg
+from server.core import label_scope, per_item_scope, pg
 from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.label_scope import ItemRef
 from server.core.naming import is_mirror_name, is_shadow, shadow_of, target_of
+from server.core.per_item_scope import Rows
 from server.erasure.api.erasure import ExportMatchedId, ExportPersonScope
 from server.erasure.app import speaker_added, speaker_preview
+from server.erasure.domain import per_item_rows
 from server.erasure.domain.keep_out import FormKind
 from server.erasure.domain.scope_sentences import (
     EXPORT_OUTSIDE_SENTENCE,
@@ -76,9 +93,8 @@ from server.memory.domain.lineage import MemoryKey
 from server.operations.base import Role
 from server.settings import settings
 
-LOAD_PAGE: Final = 20  # not a setting: rows whose text one read loads, as the preview does
-# not a setting: recorded rows one read of the record carries, one past them saying more
-# follow
+# not a setting: recorded rows one read of the record carries at most, one past them
+# saying more follow
 _BATCH: Final = speaker_items.WRITE_PAGE - 1
 _GONE: Final = (
     "This preview's record holds none of these namespaces: a preview is kept 90 days. "
@@ -206,17 +222,14 @@ def fields(p: Person, matched: list[ExportMatchedId]) -> dict[str, Any]:
 async def matched_ids(p: Person) -> list[ExportMatchedId]:
     """The upstream ids the preview matched in the namespaces exported, as hashes with
     the step that found each, once each: one record row a namespace, read a page at a
-    time across them."""
+    time across them, bound to them."""
     seen: dict[tuple[str, str], ExportMatchedId] = {}
-    held = set(p.namespaces)
     after: speaker_items.After = None
     page = speaker_items.WRITE_PAGE
     while rows := await speaker_items.items_page(
-        p.org, p.preview_id, speaker_items.PREVIEW_IDS, after, page
+        p.org, p.preview_id, speaker_items.PREVIEW_IDS, after, page, namespaces=p.namespaces
     ):
-        for _kind, ns, _key, value in rows:
-            if ns not in held:
-                continue
+        for _kind, _ns, _key, value in rows:
             for i in json.loads(value or "{}").get("ids") or ():
                 m = ExportMatchedId(
                     kind=str(i["kind"]), id_sha256=str(i["id_sha256"]), step=str(i["step"])
@@ -236,58 +249,78 @@ Page = tuple[list[dict[str, Any]], dict[str, Any] | None]
 # A recorded row as a section walks it: its namespace, key and value.
 Recorded = tuple[str, str, Mapping[str, Any]]
 Position = tuple[str, str] | None
-# The rows a section serves of a batch of recorded rows, each with its index in the batch,
-# in batch order.
-Served = AsyncGenerator[tuple[int, dict[str, Any]], None]
+# A served row with its index in the batch.
+_Row = tuple[int, dict[str, Any]]
+# The rows a section serves of a batch of recorded rows, in batch order.
+Served = AsyncGenerator[_Row, None]
 
 
 async def page(p: Person, section: str, after: Mapping[str, Any] | None, limit: int) -> Page:
     """One page of a person section from `after` (None: its first): its rows, and the
     position of the next page (None on the last)."""
     position = None if after is None else (str(after["ns"]), str(after["key"]))
-    read: Callable[[Position, int], Awaitable[Sequence[Recorded]]]
-    serve: Callable[[Sequence[Recorded]], Served]
     if section == "items":
-        read, serve = partial(_record_rows, p, speaker_items.PREVIEW_DOC), partial(_items, p)
-    elif section == "added_rows":
-        read = partial(speaker_added.recorded_page, p.org, p.preview_id)
-        serve = partial(_added, p)
-    else:
+        read = partial(_record_rows, p, speaker_items.PREVIEW_DOC)
+        return await _walk(read, partial(_items, p), position, limit)
+    # A request whose `include_per_item` admits no per-item row (false, or "own": the
+    # export reads no row's writer) reads every other section under a `none` ceiling.
+    per_item = per_item_scope.current().rows is Rows.ADMITTED
+    with nullcontext() if per_item else label_scope.per_item_ceiling(Rows.NONE):
+        if section == "added_rows":
+            read = partial(speaker_added.recorded_page, p.org, p.preview_id)
+            return await _walk(read, partial(_added, p), position, limit)
         read = partial(_record_rows, p, speaker_items.PREVIEW_DERIVED)
         serve = partial(_derived, p, section, _admin_check(p), _Shadows(p.org))
-    return await _walk(read, serve, position, limit)
+        return await _walk(read, serve, position, limit, look_ahead=True)
 
 
 async def _walk(
     read: Callable[[Position, int], Awaitable[Sequence[Recorded]]],
-    serve: Callable[[Sequence[Recorded]], Served],
+    serve: Callable[[Sequence[Recorded], int], Served],
     after: Position,
     limit: int,
+    *,
+    look_ahead: bool = False,
 ) -> Page:
     """A page of a section: the rows `serve` makes of the recorded rows `read` answers
     past `after`, until the page holds `limit` rows or its text reaches the byte budget
     with the row that crosses it, and the position at the recorded row of the last row
-    served when a later recorded row serves one (None otherwise): a full page followed
-    only by rows that serve nothing is the last, as if they were not recorded."""
+    served when a later recorded row follows (None otherwise). With `look_ahead`, only
+    when a later recorded row serves one: a full page followed only by rows that serve
+    nothing is the last, as if they were not recorded. A read takes at most the rows the
+    page has room for, so a page that needs one more row reads one; a full page that
+    looks ahead, and a read after one none of whose rows served, take `_BATCH`, as a
+    record row costs no text until it is loaded. `serve` is told the rows the page still
+    takes, and loads no more text at once than that until a chunk serves nothing, after
+    which it loads more (`_in_chunks`)."""
     budget = settings.erasure_export_conversation_max_bytes
     out: list[dict[str, Any]] = []
     size = 0
     end: dict[str, Any] | None = None  # the full page's position, once it is full
+    want = min(_BATCH, limit)
     while True:
-        batch = list(await read(after, _BATCH + 1))
-        more = len(batch) > _BATCH
-        del batch[_BATCH:]
-        async with aclosing(serve(batch)) as served:
-            async for i, row in served:
+        batch = list(await read(after, want + 1))
+        more = len(batch) > want
+        del batch[want:]
+        served = False
+        # The rows the page still takes: those it has room for and, looking ahead, the
+        # one past them that names a next page; past a full page, that one alone.
+        room = 1 if end is not None else limit - len(out) + int(look_ahead)
+        async with aclosing(serve(batch, room)) as rows:
+            async for i, row in rows:
                 if end is not None:
                     return out, end
+                served = True
                 out.append(row)
                 size += _text_bytes(row)
                 if len(out) >= limit or size >= budget:
                     end = {"ns": batch[i][0], "key": batch[i][1]}
+                    if not look_ahead:
+                        return out, end if more or i + 1 < len(batch) else None
         if not more:
             return out, None
         after = (batch[-1][0], batch[-1][1])
+        want = _BATCH if end is not None or not served else min(_BATCH, limit - len(out))
 
 
 def _text_bytes(row: Mapping[str, Any]) -> int:
@@ -296,20 +329,35 @@ def _text_bytes(row: Mapping[str, Any]) -> int:
     return sum(len(t.encode()) for t in texts)
 
 
+async def _in_chunks[T](
+    rows: Sequence[T], room: int, load: Callable[[Sequence[T]], Awaitable[Sequence[_Row]]]
+) -> Served:
+    """The rows `load` serves of `rows`, loaded a chunk at a time: at most
+    `speaker_added.PAGE` rows, and no more than the page still takes (`room`, less the
+    rows served so far), so a page with room for one more row loads one row's text. A
+    chunk none of whose rows served doubles the next one, up to `speaker_added.PAGE`,
+    past that room: rows that drop once loaded (a head gone or withheld, a copy its list
+    refuses) cost a page a few loads, not one each."""
+    start, size = 0, max(1, min(speaker_added.PAGE, room))
+    while start < len(rows):
+        chunk = rows[start : start + size]
+        start += len(chunk)
+        served = await load(chunk)
+        for row in served:
+            room -= 1
+            yield row
+        size = max(1, min(speaker_added.PAGE, room if served else 2 * size))
+
+
 async def _record_rows(p: Person, kind: str, after: Position, want: int) -> list[Recorded]:
     """Up to `want` record rows of `kind` in the exported namespaces, in (namespace, key)
-    order after `after`: one read across every namespace of the record, and another only
-    past rows of a namespace the record no longer holds."""
-    held = set(p.namespaces)
-    out: list[Recorded] = []
-    while len(out) < want:
-        n = want - len(out)
-        rows = await speaker_items.items_page(p.org, p.preview_id, kind, after, n)
-        out += [(ns, key, json.loads(value or "{}")) for _k, ns, key, value in rows if ns in held]
-        if len(rows) < n:
-            break
-        after = (rows[-1][1], rows[-1][2])
-    return out
+    order after `after`: one read bound to them, so no row of a namespace the export leaves
+    is read (one the record no longer holds, or a mirror, under which the preview records
+    the person's copies it matched)."""
+    rows = await speaker_items.items_page(
+        p.org, p.preview_id, kind, after, want, namespaces=p.namespaces
+    )
+    return [(ns, key, json.loads(value or "{}")) for _k, ns, key, value in rows]
 
 
 def _selected(p: Person, ns: str, uri: str) -> frozenset[str] | None:
@@ -319,18 +367,23 @@ def _selected(p: Person, ns: str, uri: str) -> frozenset[str] | None:
     return None if chosen is None else frozenset(normalize_name(c) for c in chosen)
 
 
-async def _items(p: Person, batch: Sequence[Recorded]) -> Served:
+async def _items(p: Person, batch: Sequence[Recorded], room: int) -> Served:
     """The batch's documents the request keeps, each with the person's passages in its
-    current text, `LOAD_PAGE` loaded at a time and only their passages kept; a document
-    the store no longer holds is left out."""
+    current text, loaded in chunks (`_in_chunks`) and only their passages kept; a
+    document the store no longer holds is left out."""
     # person-only: an admin's export of a person serves the person's turns in the text
     kept = [(i, r) for i, r in enumerate(batch) if _selected(p, r[0], r[1]) != frozenset()]
-    for start in range(0, len(kept), LOAD_PAGE):
-        chunk = kept[start : start + LOAD_PAGE]
+
+    async def load(chunk: Sequence[tuple[int, Recorded]]) -> list[_Row]:
         loaded = await _loaded(p, [r for _i, r in chunk])
-        for i, (ns, uri, v) in chunk:
-            if (d := loaded.get((ns, uri))) is not None:
-                yield i, _item(p, ns, uri, v, d)
+        return [
+            (i, _item(p, ns, uri, v, d))
+            for i, (ns, uri, v) in chunk
+            if (d := loaded.get((ns, uri))) is not None
+        ]
+
+    async for row in _in_chunks(kept, room, load):
+        yield row
 
 
 async def _loaded(p: Person, rows: Sequence[Recorded]) -> dict[tuple[str, str], docs.LoadedDoc]:
@@ -393,10 +446,11 @@ async def _derived(
     may: Callable[[str], Awaitable[bool]],
     shadows: _Shadows,
     batch: Sequence[Recorded],
+    room: int,
 ) -> Served:
     """The derived rows (`derived_rows`) or the quoting decisions (`decisions`) of the
     batch, each under the first exported namespace whose items it was found from, so a
-    row is served once, its text read `LOAD_PAGE` rows at a time."""
+    row is served once, its text read in chunks (`_in_chunks`)."""
     holders = await speaker_items.preview_holders(
         p.org, p.preview_id, speaker_items.PREVIEW_DERIVED, [key for _n, key, _v in batch]
     )
@@ -412,14 +466,14 @@ async def _derived(
             wanted = kind in DERIVED_KINDS and basis in ("quotes", "names")
         if wanted and await may(_target(key, v)):
             reached.append((i, key, v))
-    for start in range(0, len(reached), LOAD_PAGE):
-        chunk = reached[start : start + LOAD_PAGE]
+
+    async def load(chunk: Sequence[_Reached]) -> list[_Row]:
         if section == "decisions":
-            rows = await _decision_rows(p, chunk, shadows)
-        else:
-            rows = await _derived_rows(p, chunk, shadows)
-        for served in rows:
-            yield served
+            return await _decision_rows(p, chunk, shadows)
+        return await _derived_rows(p, chunk, shadows)
+
+    async for row in _in_chunks(reached, room, load):
+        yield row
 
 
 def _target(key: str, v: Mapping[str, Any]) -> str:
@@ -456,9 +510,10 @@ async def _decision_rows(
 async def _derived_rows(
     p: Person, reached: Sequence[_Reached], shadows: _Shadows
 ) -> list[tuple[int, dict[str, Any]]]:
-    """Each reached derived row with its current text, as `_Shadows.serves` admits it;
-    one gone since never."""
+    """Each reached derived row with its current text, as `_Shadows.serves` and
+    `_copies_admitted` admit it; one gone since never."""
     # person-only: an admin's export of a person serves the derived rows that quote them
+    reached = await _copies_admitted(p.org, reached)
     parsed = [(i, derived_rows.parse_key(key)[1], v) for i, key, v in reached]
     memories = [cast(MemoryKey, parts) for _i, parts, v in parsed if v.get("kind") != "document"]
     heads = await _memory_heads(p.org, memories)
@@ -487,6 +542,18 @@ async def _derived_rows(
         served = {"namespace": target_of(h.namespace), "key": h.memory_key}
         out.append((i, {**common, **served, "memory_id": h.memory_id, "text": h.value, **_high(h)}))
     return out
+
+
+async def _copies_admitted(org: str, reached: Sequence[_Reached]) -> list[_Reached]:
+    """The rows of `reached` whose copies behind a mirror line the request's per-item
+    check all admits, as the preview lists such a row: one check over the page's distinct
+    copies, and none under a `none` ceiling, which leaves out every row with a copy."""
+    copies = [(r, per_item_rows.copies(r[2].get("sources") or ())) for r in reached]
+    wanted = per_item_rows.distinct_items(c for _r, c in copies)
+    admitted: frozenset[ItemRef] = frozenset()
+    if wanted and label_scope.lets_in_per_item():
+        admitted = await namespace_labels.items_admitted(org, wanted)
+    return [r for r, c in copies if not c or per_item_rows.admitted(c, admitted)]
 
 
 async def _memory_heads(
@@ -556,20 +623,27 @@ class _Shadows:
         return label_set_id in self._ids[target]
 
 
-async def _added(p: Person, batch: Sequence[Recorded]) -> Served:
+async def _added(p: Person, batch: Sequence[Recorded], room: int) -> Served:
     """The batch's added rows the request keeps, as `speaker_added.exported` reads them
-    `LOAD_PAGE` at a time."""
+    in chunks (`_in_chunks`). Under a `none` ceiling, also none the preview recorded as a
+    per-item derived row (`speaker_added.recorded_per_item`)."""
     left = set(p.scope.added_left_out)
     kept = [
         (i, r)
         for i, r in enumerate(batch)
         if f"{r[0]}/{r[1]}" not in left and r[2].get("label") != _COVERED
     ]
-    for start in range(0, len(kept), LOAD_PAGE):
-        chunk = kept[start : start + LOAD_PAGE]
+    if kept and not label_scope.lets_in_per_item():
+        per_item = await speaker_added.recorded_per_item(p.org, p.preview_id, [r for _i, r in kept])
+        kept = [(i, r) for i, r in kept if (r[0], r[1]) not in per_item]
+
+    async def load(chunk: Sequence[tuple[int, Recorded]]) -> list[_Row]:
         at = {(ns, key): i for i, (ns, key, _v) in chunk}
-        for row in await speaker_added.exported(p.org, [r for _i, r in chunk], p.forms):
-            yield at[(row["namespace"], row["key"])], row
+        rows = await speaker_added.exported(p.org, [r for _i, r in chunk], p.forms)
+        return [(at[(row["namespace"], row["key"])], row) for row in rows]
+
+    async for row in _in_chunks(kept, room, load):
+        yield row
 
 
 __all__ = [

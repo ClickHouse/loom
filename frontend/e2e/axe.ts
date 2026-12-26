@@ -20,10 +20,13 @@ export interface Violation {
 }
 
 export async function violations(page: Page): Promise<Violation[]> {
-  // The entry fade changes contrast while it runs: audit the settled page.
+  // A dialog can fade in after the page has settled. Measure contrast at full opacity.
   await page.evaluate(async () => {
-    const entering = document.querySelector(".animate-view-in");
-    await Promise.allSettled(entering?.getAnimations().map((animation) => animation.finished) ?? []);
+    const entering = document.querySelectorAll('.animate-view-in, [role="dialog"], [role="alertdialog"]');
+    const animations = Array.from(entering).flatMap((element) => element.getAnimations());
+    await Promise.allSettled(
+      animations.filter((a) => a.effect?.getTiming().iterations !== Infinity).map((a) => a.finished),
+    );
   });
   await page.addScriptTag({ content: AXE });
   return page.evaluate(

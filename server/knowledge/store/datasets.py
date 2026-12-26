@@ -28,7 +28,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core import pg
+from server.core import governance_journal, pg
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.rmt_carry import register
@@ -275,6 +275,45 @@ async def sample(
     )
 
 
+async def lookup(
+    catalog: dict[str, Any],
+    key_slot: str,
+    value_slot: str,
+    keys: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, str]:
+    """The value in `value_slot` of the first row (by row id) of the catalog's snapshot
+    whose `key_slot` holds each of `keys` and whose `value_slot` holds a value, as text,
+    so a key two rows hold names one value at every read; a key no such row holds is
+    absent. One read of the snapshot's key range, in its sort order. Both slots are names
+    `SLOT_COLUMNS` holds, sent as identifiers: ValueError, before any statement, for one
+    it does not."""
+    if key_slot not in SLOT_COLUMNS or value_slot not in SLOT_COLUMNS:
+        raise ValueError("a dataset slot names no slot column")
+    if not keys:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        "SELECT toString({key:Identifier}) AS k, toString({value:Identifier}) AS v"
+        f" FROM {ROWS} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+        " AND dataset_id = {ds:String} AND snapshot_id = {snap:UInt64}"
+        " AND toString({key:Identifier}) IN {keys:Array(String)}"
+        # an empty cell is NULL: a row with no value names nothing
+        " AND {value:Identifier} IS NOT NULL"
+        " ORDER BY row_id LIMIT 1 BY k",
+        params={
+            "key": key_slot,
+            "value": value_slot,
+            "org": catalog["org"],
+            "ns": catalog["namespace"],
+            "ds": catalog["dataset_id"],
+            "snap": int(catalog["snapshot_id"]),
+            "keys": list(keys),
+        },
+    )
+    return {str(r["k"]): str(r["v"]) for r in rows}
+
+
 def _first_ids(catalog: dict[str, Any], limit: int) -> int:
     """The row ids under which the snapshot's first `limit` stored rows lie: a
     rejected row leaves a gap in them. The catalog row names the first
@@ -317,32 +356,40 @@ async def forget(
     dataset costs one catalog read."""
     if bool(before) == bool(only):
         raise ValueError("forget: give before or only")
-    # Under the Postgres authority its catalog first, so the datasets it named are deleted
-    # even where no projection landed.
-    named = (
-        await pg_datasets.forget(org, namespace, source_uris, before=before, only=only)
-        if pg.enabled()
-        else set()
-    )
-    ch = ch or _default_client()
-    ids = sorted(set(await _ids(org, namespace, source_uris, ch)) | named)
-    if not ids:
-        return
-    params: dict[str, Any] = {"org": org, "ns": namespace, "ids": ids, "uris": list(source_uris)}
-    which = " AND doc_version < {v:UInt64}" if before else " AND doc_version = {v:UInt64}"
-    params["v"] = before or only
-    scope = "org = {org:String} AND namespace = {ns:String}"
-    await ch.execute(
-        f"DELETE FROM {ROWS} WHERE {scope} AND dataset_id IN {{ids:Array(String)}}"
-        f" AND source_uri IN {{uris:Array(String)}}{which}",
-        params=params,
-        settings=_NO_WAIT,
-    )
-    await ch.execute(
-        f"DELETE FROM {DATASETS} WHERE {scope} AND source_uri IN {{uris:Array(String)}}{which}",
-        params=params,
-        settings=_NO_WAIT,
-    )
+    # A replace for every caller: a newer version serves in place of those before it, or
+    # a writer takes back the version it wrote.
+    with governance_journal.not_journalled("knowledge.reingest"):
+        # Under the Postgres authority its catalog first, so the datasets it named are
+        # deleted even where no projection landed.
+        named = (
+            await pg_datasets.forget(org, namespace, source_uris, before=before, only=only)
+            if pg.enabled()
+            else set()
+        )
+        ch = ch or _default_client()
+        ids = sorted(set(await _ids(org, namespace, source_uris, ch)) | named)
+        if not ids:
+            return
+        params: dict[str, Any] = {
+            "org": org,
+            "ns": namespace,
+            "ids": ids,
+            "uris": list(source_uris),
+        }
+        which = " AND doc_version < {v:UInt64}" if before else " AND doc_version = {v:UInt64}"
+        params["v"] = before or only
+        scope = "org = {org:String} AND namespace = {ns:String}"
+        await ch.execute(
+            f"DELETE FROM {ROWS} WHERE {scope} AND dataset_id IN {{ids:Array(String)}}"
+            f" AND source_uri IN {{uris:Array(String)}}{which}",
+            params=params,
+            settings=_NO_WAIT,
+        )
+        await ch.execute(
+            f"DELETE FROM {DATASETS} WHERE {scope} AND source_uri IN {{uris:Array(String)}}{which}",
+            params=params,
+            settings=_NO_WAIT,
+        )
 
 
 async def forget_published(

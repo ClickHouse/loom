@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration._document_search import document_writer
 from tests.integration._resources import past_rate_limit, unique_org
 
 NS = "docs"
@@ -81,6 +82,7 @@ def _addresses(rows: list[dict[str, Any]]) -> list[tuple[str, str]]:
 
 async def test_recent_lists_by_the_documents_date_and_each_order_pages_by_its_cursor(
     control_plane_url: str,
+    mint_test_token: Any,
 ) -> None:
     """Five documents written oldest source first, two of one source date in two
     namespaces and one with no source date. `recent` lists them by date, ties by
@@ -88,7 +90,9 @@ async def test_recent_lists_by_the_documents_date_and_each_order_pages_by_its_cu
     order serves every document once. Fails when `recent` sorts by the write time, when
     the default order changes, or when a page boundary inside equal dates drops a row."""
     org = unique_org("list-order")
-    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+    async with document_writer(
+        control_plane_url, mint_test_token, org, [NS, OTHER], timeout=120
+    ) as c:
         # Written in this order, a call each, so the write time orders them the other way.
         await _write(c, org, [_entry("d-newest", _day(20))])
         await _write(c, org, [_entry("d-tied", _day(10))])
@@ -106,6 +110,8 @@ async def test_recent_lists_by_the_documents_date_and_each_order_pages_by_its_cu
             (NS, "d-oldest"),
         ]
         assert recent["next_cursor"] is None
+        matched = await _op(c, "knowledge.list", org, uri_contains="TIED", order="recent", **both)
+        assert _addresses(matched["rows"]) == [(OTHER, "d-tied"), (NS, "d-tied")]
 
         default = await _op(c, "knowledge.list", org, **both)
         written = [
@@ -130,14 +136,16 @@ async def test_recent_lists_by_the_documents_date_and_each_order_pages_by_its_cu
 
 @pytest.mark.parametrize("namespaces", [[], [OTHER]])
 async def test_a_cursor_of_the_other_order_is_refused_with_its_code(
-    control_plane_url: str, namespaces: list[str]
+    control_plane_url: str, mint_test_token: Any, namespaces: list[str]
 ) -> None:
     """A cursor made by a list in one order, sent with the other, is a 422 with
     `CURSOR_ORDER_CHANGED` and the fix first, for one namespace and for several. Fails
     when the server reads a position by date as one by write time, or the reverse, and
     answers a page of another list."""
     org = unique_org("list-order-cursor")
-    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+    async with document_writer(
+        control_plane_url, mint_test_token, org, [NS, OTHER], timeout=120
+    ) as c:
         await _write(c, org, [_entry(f"d-{i}", _day(1 + i)) for i in range(3)])
         scope = {"namespaces": namespaces} if namespaces else {}
         for made_in, sent_with in (("recent", "ingested"), ("ingested", "recent")):
@@ -160,7 +168,9 @@ async def test_a_cursor_of_the_other_order_is_refused_with_its_code(
         assert unnamed.status_code == 200, unnamed.text
 
 
-async def test_eight_pagers_and_a_writer_see_no_document_twice(control_plane_url: str) -> None:
+async def test_eight_pagers_and_a_writer_see_no_document_twice(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
     """Thirty documents of two namespaces, many of one source date, are read four a
     page by eight pagers, four in each order, while a writer adds twelve newer
     documents and writes six of the thirty again with their source dates kept. Fails
@@ -169,7 +179,9 @@ async def test_eight_pagers_and_a_writer_see_no_document_twice(control_plane_url
     that order through the writes."""
     org = unique_org("list-order-pagers")
     seeded = {(NS if i % 3 else OTHER, f"vessel-{i:02d}"): _day(1 + i % 6) for i in range(30)}
-    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+    async with document_writer(
+        control_plane_url, mint_test_token, org, [NS, OTHER], timeout=120
+    ) as c:
         for namespace in (NS, OTHER):
             await _write(
                 c,

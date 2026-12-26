@@ -126,6 +126,18 @@ async def test_a_drive_file_out_of_the_discussions_scope_cancels(world: dict[str
     assert await _verdict(_src("gdrive")) == "cancel"
 
 
+async def test_an_assigned_sources_released_record_is_judged_and_a_mirrored_one_cancels(
+    world: dict[str, Any],
+) -> None:
+    """Fails when a copy a worker reported gone past retention, deferred by a hold, is not
+    removed once the hold ends, or a mirrored source's record, which takes no retention,
+    is."""
+    worker = {"credential_mode": "worker", "worker_subject": "sa:fleet:scout"}
+    world["head"] = _head(item_type="other_document")
+    assert await _verdict(_src("mcp", **worker)) == "remove"
+    assert await _verdict(_src("mcp", access="mirrored", **worker)) == "cancel"
+
+
 async def test_a_failed_head_read_keeps_the_record(world: dict[str, Any]) -> None:
     world["head"] = RuntimeError("down")
     assert await _verdict(_src()) == "keep"
@@ -329,3 +341,76 @@ async def test_a_deleted_head_marks_a_rule_record_removed(ruled: dict[str, Any])
 def test_the_release_leg_finds_the_rule_evaluator() -> None:
     hold_release.load_evaluators()
     assert hold_release.evaluator_for(_src(), "rule") is source_governance.rule_verdicts
+
+
+# ---- cause rolling_expired
+
+
+ATTESTED = {"at": "2026-11-01T00:00:00+00:00", "sha256": "0" * 64}
+
+
+def _drive_head(days_old: float | None, *, deleted: bool = False, tag: str = "drive") -> HeadFacts:
+    md = {} if days_old is None else {"derived_at": (NOW - timedelta(days=days_old)).isoformat()}
+    return HeadFacts(1, deleted, None, "-", "d1", 1, md, (f"source:{tag}",))
+
+
+async def _rolling_verdict(
+    monkeypatch: pytest.MonkeyPatch, src: KnowledgeSource | None, head: Any
+) -> str:
+    from server.knowledge.app import rolling_release
+
+    async def head_facts(org: str, namespace: str, keys: Any) -> dict[str, HeadFacts]:
+        if isinstance(head, Exception):
+            raise head
+        return {} if head is None else {URI: head}
+
+    monkeypatch.setattr(document_state, "head_facts", head_facts)
+    monkeypatch.setattr(rolling_release, "utc_now", lambda: NOW)
+    removal = dataclasses.replace(_removal(), cause="rolling_expired", source_name="drive")
+    return (await rolling_release.rolling_expired(src, [removal]))["r1"]
+
+
+def _drive(**over: Any) -> KnowledgeSource:
+    return dataclasses.replace(_src("gdrive"), name="drive", **over)
+
+
+@pytest.mark.parametrize(
+    ("src", "head", "verdict"),
+    [
+        # A source gone, removed or no longer rolling derives nothing again.
+        (None, _drive_head(27), "remove"),
+        # A record in a mirror resolves to no source: removed even where a mirror turn
+        # derived the copy again since, which its next listing fetches again.
+        (None, _drive_head(1), "remove"),
+        (_drive(active=False), _drive_head(1), "remove"),
+        (_src("notion"), _drive_head(1), "remove"),
+        # Attested with no window: the source keeps its copies.
+        (_drive(kind_options={"terms_attestation": ATTESTED}), None, "cancel"),
+        (_drive(), None, "remove"),
+        (_drive(), _drive_head(30, deleted=True), "remove"),
+        (_drive(), _drive_head(1, tag="other"), "cancel"),
+        # Derived again within its age since the hold kept it, or still past it.
+        (_drive(), _drive_head(1), "cancel"),
+        (_drive(), _drive_head(27), "remove"),
+        (_drive(kind_options={"rolling_days": 7}), _drive_head(6), "remove"),
+        # A copy from before the source began rolling names no derivation.
+        (_drive(), _drive_head(None), "remove"),
+        (_drive(), RuntimeError("down"), "keep"),
+    ],
+)
+async def test_a_released_rolling_record_goes_while_its_copy_is_past_its_age(
+    monkeypatch: pytest.MonkeyPatch, src: KnowledgeSource | None, head: Any, verdict: str
+) -> None:
+    assert await _rolling_verdict(monkeypatch, src, head) == verdict
+
+
+def test_the_release_leg_finds_the_rolling_evaluator_for_any_source() -> None:
+    from server.knowledge.app import rolling_release
+
+    assert "server.knowledge.app.rolling_release" in hold_release.EVALUATOR_MODULES
+    hold_release.load_evaluators()
+    # A record in a mirror has no source of its namespace: the evaluator still answers.
+    assert hold_release.evaluator_for(None, "rolling_expired") is rolling_release.rolling_expired
+    assert (
+        hold_release.evaluator_for(_drive(), "rolling_expired") is rolling_release.rolling_expired
+    )

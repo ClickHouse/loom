@@ -7,34 +7,36 @@ run counts what the grant opens and what stays withheld, over what the caller re
 records its hash and what it counted as opened in an audit row of its own that it waits
 for, which the confirm reads back: a confirm by another caller, or a day later, finds no
 record and is refused. Every build answers that row, and the op's, as stored to every
-reader of the collection, so neither holds the rows the grant opens, counted inside the
-caller's read scope, nor what stays withheld, which names places and counts label sets
-that the caller's reach decides, and each holds the hash only keyed with the root secret,
-since the hash covers those places' removal entries. The hash covers the collection's
-grants, its label settings and the removal entries the grant lapses, never a count: a
-document synced between the two calls changes nothing, a new grant or a newly lapsing
-entry refuses the confirm. A dry run hashes before it counts, so a change that lands while
-it counts refuses its confirm. A confirm finds its caller's record and counts first, then
-checks the classification and the hash as stored, in decision reads past this process's
-caches, and grants under the collection's account claim, so two confirms never pass the
-same check and a change committed on any replica first refuses the grant.
+reader of the collection, so neither holds what the grant opens counted under the
+caller's removal entries or inside its read scope, nor what stays withheld, which names
+places and counts label sets that the caller's reach decides, and each holds the hash
+only keyed with the root secret, since the hash covers those places' removal entries.
+The hash covers the collection's grants, its label settings and the removal entries the
+grant lapses, never a count: a document synced between the two calls changes nothing, a
+new grant or a newly lapsing entry refuses the confirm. A dry run hashes before it
+counts, so a change that lands while it counts refuses its confirm. A confirm finds its
+caller's record and counts first, then checks the classification and the hash as stored,
+in decision reads past this process's caches, and grants under the collection's account
+claim, so two confirms never pass the same check and a change committed on any replica
+first refuses the grant.
 """
 
 from __future__ import annotations
 
-import asyncio
+from collections.abc import Coroutine
+from typing import Any, NamedTuple
 
 from pydantic import ValidationError as ModelInvalid
 
 from server.auth import authz, machines, namespace_labels, reach
 from server.auth.context import current_auth
 from server.auth.grant_claims import account_change
-from server.auth.namespace_labels import Withheld
 from server.core import grant_cache, label_scope, naming
+from server.core.background import gather_or_cancel
 from server.core.ch import decision_reads, get_client, sequential_reads
 from server.core.datetimes import parse_iso_dt
 from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
-from server.core.logging_config import request_id_var
+from server.core.label_scope import Withheld
 from server.core.principals import PUBLIC
 from server.identity.api.models_grants import (
     FEEDING_SOURCES_MAX,
@@ -44,14 +46,15 @@ from server.identity.api.models_grants import (
     PublicGrantCounts,
     PublicGrantOpened,
     PublicGrantPreview,
+    WithheldTarget,
 )
 from server.identity.app import namespace_classification
-from server.identity.app.grants import enforce_principal_target, store_grant, withheld_target
+from server.identity.app.grants import enforce_principal_target, store_grant
 from server.identity.domain import widening
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
 from server.identity.store import public_previews
-from server.knowledge.app.document_reads import document_tally
+from server.knowledge.app.document_reads import own_document_counts
 from server.knowledge.app.sources import source_syncs
 from server.memory.app.labels import shadow_rows_withheld
 from server.memory.app.provenance import writer_actor
@@ -59,6 +62,13 @@ from server.memory.app.query import memory_tally
 from server.memory.app.records import record_tally
 from server.memory.app.search import pg_validation
 from server.observability import audit
+from server.operations.base import Role
+
+# Why a confirm without its caller's dry run is refused `preview_required`.
+_PREVIEW_NEEDED = (
+    "no dry run of yours on this collection with this preview_sha256 in the last 24 hours: "
+    "run it again and confirm its preview_sha256"
+)
 
 
 async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
@@ -68,9 +78,18 @@ async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
     again."""
     org, ns = input.org, input.namespace
     enforce_principal_target(ns, PUBLIC, public_grant=True)
+    auth = current_auth()
+    if auth is not None:
+        # The gate admits an org admin on every shared collection, as it administers
+        # access (`Operation.administers_access`), but the dry run counts what the
+        # collection holds: the caller's admin role there is asked of the gate without
+        # that flag, and a caller without one is answered as for a missing collection.
+        try:
+            await authz.check_authorized(auth, Role.ADMIN, org, ns)
+        except PermissionError as e:
+            raise AuthInsufficientError(str(e)) from e
     if await namespace_classification.is_restricted(org, ns):
         raise _restricted()
-    auth = current_auth()
     if auth is not None and not authz.org_wide_admin(auth, org):
         raise AuthInsufficientError(
             "granting a collection to public needs its admin who is also an org admin",
@@ -78,6 +97,12 @@ async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
         )
     if input.role != "viewer":
         raise ValidationError("public holds viewer only", reason="public_grant_role")
+    if input.field_classes:
+        # A class unmasks its fields to every reader the grant opens to.
+        raise ValidationError(
+            "public reads no field class unmasked: send the grant without field_classes",
+            reason="public_grant_field_classes",
+        )
     # Refused until every replica reads public grants: one opens only its own collection,
     # never the children an older build would serve under it.
     await machines.require_fleet(get_client(), reach.AUDIENCE_MIGRATION)
@@ -103,32 +128,24 @@ async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
     # is counted: a hash of no dry run of the caller's costs no count.
     previewed = await find_preview(org, ns, input.preview_sha256, actor)
     if previewed is None:
-        raise PreconditionFailedError(
-            "no dry run of yours on this collection with this preview_sha256 in the last "
-            "24 hours: run it again and confirm its preview_sha256",
-            reason="preview_required",
-        )
+        raise PreconditionFailedError(_PREVIEW_NEEDED, reason="preview_required")
     # Counted before the claim: the confirm checks no count, and counting a large
     # collection could outlast the claim's bound.
     counted = await counts(org, ns)
     async with account_change(org, ns):
         if await stored_restricted(org, ns):
             raise _restricted()
-        if input.preview_sha256 != await stored_hash(org, ns):
-            raise PreconditionFailedError(
-                "the collection's grants, label settings or lapsing removals changed since "
-                "the dry run: run it again and confirm its preview_sha256",
-                reason="preview_changed",
-            )
-        granted_at, _ = await store_grant(
-            input.model_copy(update={"subject": PUBLIC}), public_grant=True
+        widening.require_preview(
+            input.preview_sha256, await stored_hash(org, ns), needs=_PREVIEW_NEEDED
         )
+        granted = await store_grant(input.model_copy(update={"subject": PUBLIC}), public_grant=True)
     return GrantsCreateOutput(
         org=org,
         namespace=ns,
         subject=PUBLIC,
         role="viewer",
-        granted_at=granted_at,
+        granted_at=granted.at,
+        expires_at=granted.expires_at,
         previewed=previewed,
         applied=counted,
     )
@@ -177,35 +194,65 @@ async def counts(
             return lapsed
         return await namespace_labels.lapse_preview(org, _grant(namespace))
 
-    (withheld, cut), (sources, sources_cut), (items, rows, shadow) = await asyncio.gather(
-        lapse(), feeding_sources(org, namespace), _published_counts(org, namespace)
+    # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
+    reads: tuple[Coroutine[Any, Any, Any], ...] = (
+        lapse(),
+        feeding_sources(org, namespace),
+        _published_counts(org, namespace),
     )
+    places: tuple[list[Withheld], bool]
+    listed: tuple[list[FeedingSource], bool]
+    published: _Published
+    places, listed, published = await gather_or_cancel(*reads)
+    (withheld, cut), (sources, sources_cut) = places, listed
     return PublicGrantCounts(
-        items_readable=items,
-        rows_readable=rows,
+        items_without_removals=published.items_without_removals,
+        items_readable=published.items_readable,
+        rows_readable=published.rows_readable,
         feeding_sources=sources,
         feeding_sources_truncated=sources_cut,
-        lapsed_withheld=[withheld_target(w) for w in withheld],
+        lapsed_withheld=[WithheldTarget.of(w) for w in withheld],
         lapsed_withheld_truncated=cut,
-        shadow_rows_withheld=shadow,
+        shadow_rows_withheld=published.shadow_rows_withheld,
     )
 
 
-async def _published_counts(org: str, namespace: str) -> tuple[int, int, int]:
-    """The collection's own readable documents, its own readable rows and its shadow rows
-    withheld from the public: ClickHouse counts, taken once it holds every revision
-    committed in the collection and its shadow."""
+class _Published(NamedTuple):
+    """The ClickHouse counts of `PublicGrantCounts`, by their wire names: only
+    `items_without_removals` is the same for every reader and kept in the audit rows."""
+
+    items_readable: int
+    items_without_removals: int
+    rows_readable: int
+    shadow_rows_withheld: int
+
+
+async def _published_counts(org: str, namespace: str) -> _Published:
+    """The collection's own readable documents, those of them that carry no removal entry,
+    its own readable rows and its shadow rows withheld from the public: ClickHouse counts,
+    taken once it holds every revision committed in the collection and its shadow."""
     async with pg_validation.published_reads(org, [namespace, naming.shadow_of(namespace)]):
         # The label scope the counts share, built before they are gathered: their tasks
         # share the request's memo once it holds one.
         await label_scope.scope(org, [namespace])
-        (memories, _), (records, _), (items, _), shadow = await asyncio.gather(
+        # `gather_or_cancel` takes awaitables of one type: the results are typed here.
+        tallies: tuple[Coroutine[Any, Any, Any], ...] = (
             memory_tally(org, namespace, stored_only=True),
             record_tally(org, namespace),
-            document_tally(org, namespace, stored_only=True),
+            own_document_counts(org, namespace),
             shadow_rows_withheld(org, namespace),
         )
-    return items, memories + records, shadow
+        memories: tuple[int, object]
+        records: tuple[int, object]
+        documents: tuple[int, int]
+        shadow: int
+        memories, records, documents, shadow = await gather_or_cancel(*tallies)
+    return _Published(
+        items_readable=documents[0],
+        items_without_removals=documents[1],
+        rows_readable=memories[0] + records[0],
+        shadow_rows_withheld=shadow,
+    )
 
 
 async def public_grant_hash(
@@ -260,7 +307,6 @@ async def record_preview(
         namespace=namespace,
         actor=actor,
         subject={"preview_hmac": public_previews.keyed(preview_sha256), "counts": opened},
-        request_id=request_id_var.get() or "",
     )
 
 

@@ -25,9 +25,13 @@ that org, as `customer.require` judges the switch.
 
 A refused call raises `ModelEndpointInsecure`, a `ModelCallRefused`: a request answers
 503 MODEL_ENDPOINT_INSECURE, a background job leaves the scope's work for `HOLD_S` with
-no attempt spent, and a reranker or classifier keeps its input order or the caller's
-type. Each host called over plain HTTP or with no key in the last hour is kept for the
-`model_endpoint_insecure` Health problem and the batch rule (`observed`).
+no attempt spent, and a call the answer can do without, such as a reranker, a
+classifier, the duplicate check's judge, code.ask's question embedding, or the vector leg
+of a code search, a tracker search or the bisect fusion, falls back as for any failure of
+that call, named in `degraded`. Without its synthesis, code.ask abstains with the cited
+evidence, as when the synthesis fails. Each host called over plain HTTP or with no key in
+the last hour is kept for the `model_endpoint_insecure` Health problem and the batch rule
+(`observed`).
 """
 
 from __future__ import annotations

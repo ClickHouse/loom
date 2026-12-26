@@ -22,7 +22,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import date, datetime
 from decimal import Decimal
 from ipaddress import IPv4Address, IPv6Address
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from server.core import leases
@@ -44,7 +44,7 @@ from server.core.errors import (
     ValidationError,
     error_kind,
 )
-from server.core.secrets_at_rest import seal, unseal
+from server.core.secrets_at_rest import root_names, seal, unseal
 from server.insights.api.models_analysis import (
     AnalysisColumn,
     CatalogColumn,
@@ -54,8 +54,11 @@ from server.insights.api.models_analysis import (
     InsightsQueryInput,
     InsightsQueryOutput,
 )
+from server.insights.app import doc_sets
 from server.insights.domain import analysis as boundary
+from server.insights.domain.doc_sets import DocSetForm, may_read_documents
 from server.insights.store import analysis as store
+from server.knowledge.app import field_masking
 from server.observability.event_args import text_digest
 from server.observability.store.event_reads import MASKED_EVENT_COLUMNS
 from server.settings import settings
@@ -133,6 +136,9 @@ _running: dict[str, int] = {}
 # Whether the probe loop's one task waits for ClickHouse to free one of the analyst
 # user's statement slots.
 _probe_waiting = False
+# How this replica's analyst user reads document sets, from the last clean probe: None
+# before one answered, "none" when it reads neither form.
+_doc_set_form: DocSetForm | Literal["none"] | None = None
 # not a setting: how soon a probe step ClickHouse refused for the user's cap is sent again
 _CAP_PAUSE_S = 0.25
 # A call past the user's cap, counted on this replica or by ClickHouse.
@@ -142,6 +148,12 @@ _ANALYST_BUSY = "the analyst user already runs as many statements as it may at o
 def analysis_state() -> tuple[bool | None, str, str]:
     """(ready, why not, its own fix or '' for health's default) for health."""
     return _ready, _problem, _fix
+
+
+def doc_set_form() -> str:
+    """How document sets reach a statement on this replica, for health: `external`,
+    `parameter`, `none` (neither form works), or '' before a probe answered."""
+    return _doc_set_form or ""
 
 
 def _password() -> str:
@@ -166,7 +178,7 @@ def _secrets() -> tuple[bytes, str]:
 
 async def load_secrets(*, may_draw: bool) -> None:
     """Read the scope key and the analyst password. They are random and never
-    change by themselves: a signing-secret rotation only reseals them (`loom
+    change by themselves: a sealing root replacement only reseals them (`loom
     secrets reseal`). `may_draw` draws them when there are none: `loom
     ch-setup`, or a boot whose server user can see that no analyst user exists
     yet. The first load in a process also finds the server's custom settings
@@ -206,9 +218,8 @@ async def _secrets_refusal(*, may_draw: bool) -> str:
     opened = opened_secrets(sealed)
     if opened is None:
         return (
-            "loom.analysis_secrets does not open with LOOM_JWT_SECRET (set "
-            "LOOM_JWT_SECRET_PREVIOUS to the secret it was sealed under and run "
-            "`loom secrets reseal`)"
+            f"loom.analysis_secrets does not open with {root_names()} (set the previous "
+            "root to the one it was sealed under and run `loom secrets reseal`)"
         )
     _loaded = opened
     return ""
@@ -217,7 +228,7 @@ async def _secrets_refusal(*, may_draw: bool) -> str:
 def opened_secrets(sealed: str | None) -> tuple[bytes, str] | None:
     """The scope key and the analyst password a `loom.analysis_secrets` row
     holds, or None when there is none or it does not open with this process's
-    JWT secrets."""
+    roots."""
     plain = unseal(_SECRETS_PURPOSE, sealed or "")
     if not plain:
         return None
@@ -440,12 +451,47 @@ async def reprobe() -> None:
         if not problem:
             _probe_failed(f"checking for row policies {_LOOM_DID_NOT_WRITE} failed", e)
             return
-        detail = f"{detail}; the repair or its re-check did not finish: {error_line(e)}"
+        detail = f"{detail}; the repair or its re-check did not finish: {quoted_line(e)}"
     fix = ""
     if problem and repairable and not manages:
         # The write that repairs it never comes from this server.
         problem, fix = f"{problem}; {_CANNOT_WRITE}", _ADMIN_WRITES
     _set_problem(problem, detail.lstrip("; "), fix)
+    if _ready:
+        await _probe_doc_set_form()
+
+
+async def _probe_doc_set_form() -> None:
+    """Find how the analyst user reads document sets: an external table, else a
+    parameter, else neither (`none`), and log a change once. A probe with no answer from
+    ClickHouse leaves the form as it was."""
+    global _doc_set_form
+    try:
+        form = await _past_the_cap(_doc_set_form_answer)
+    except Exception as e:  # noqa: BLE001 — statements without sets keep serving whatever this probe meets
+        if not _no_answer(e):
+            log.warning("the probe of insights.query document sets failed: %s", error_kind(e))
+        return
+    if form != _doc_set_form:
+        # Only `none` needs an operator, and health reports it as a finding.
+        level = logging.WARNING if form == "none" else logging.INFO
+        log.log(level, "insights.query document sets travel as %s on this replica", form)
+    _doc_set_form = form
+
+
+async def _doc_set_form_answer() -> DocSetForm | Literal["none"]:
+    """The first form whose probe set the analyst counts; `none` when ClickHouse refuses
+    both. No answer from ClickHouse is raised."""
+    extra = _scope_extra(boundary.CANARY_ORG, [boundary.CANARY_NAMESPACE])
+    forms: tuple[DocSetForm, ...] = ("external", "parameter")
+    for form in forms:
+        try:
+            if await store.count_doc_set_probe(form, password=_password(), extra=extra) == 1:
+                return form
+        except Exception as e:  # a form ClickHouse refuses leaves the next to try
+            if _no_answer(e):
+                raise
+    return "none"
 
 
 async def _past_the_cap[T](step: Callable[[], Awaitable[T]]) -> T:
@@ -529,12 +575,12 @@ def _probe_failed(what: str, e: BaseException) -> None:
         return
     if not _no_answer(e):
         cause, fix = shown_cause(e)
-        _set_problem(f"{what}: {cause}", error_line(e), fix)
+        _set_problem(f"{what}: {cause}", quoted_line(e), fix)
         return
     kind = error_kind(e)
     if kind != _unreached_kind:
         _unreached_kind = kind
-        log.warning("the analysis probe got no answer (%s): %s", kind, _scrubbed(error_line(e)))
+        log.warning("the analysis probe got no answer (%s): %s", kind, quoted_line(e))
     if _ready is False:
         return  # a finding stands until a probe that runs clears it
     now = time.monotonic()
@@ -595,20 +641,20 @@ async def _canary_refusal(secrets_: tuple[bytes, str]) -> tuple[str, bool, str]:
             raise  # no answer about the key
         if error_code(e) == _AUTHENTICATION_FAILED:
             if settings.ch_analyst_host and await _serving_accepts_login(password, extra):
-                return _ANALYST_HOST_LOGIN, False, error_line(e)
+                return _ANALYST_HOST_LOGIN, False, quoted_line(e)
             return (
                 f"ClickHouse refused {boundary.ANALYST_USER}'s login: the user does not exist, "
                 "or its password is not the one this replica holds; a write never changes "
                 "an existing user's password, so drop the user "
                 f"(`DROP USER IF EXISTS {boundary.ANALYST_USER}`) and the next write creates it",
                 True,
-                error_line(e),
+                quoted_line(e),
             )
         cause, _ = shown_cause(e)
         return (
             f"the canary read as {boundary.ANALYST_USER} failed with {cause}",
             True,
-            error_line(e),
+            quoted_line(e),
         )
     return "the analyst's policies do not accept this replica's key", True, ""
 
@@ -659,9 +705,16 @@ def _set_problem(problem: str, detail: str = "", fix: str = "") -> None:
 
 
 def _scrubbed(text: str) -> str:
-    """The text with any `unhex('…')` literal cut out: a policy's raw text
-    holds the key, and an older policy its pads."""
+    """The text with any `unhex('…')` literal cut out: the form a policy's raw
+    text holds the key and its pads in."""
     return boundary.KEY_LITERAL.sub("unhex(…)", text)
+
+
+def quoted_line(e: BaseException, limit: int = 200) -> str:
+    """ClickHouse's first line as Loom quotes it, in a 422, the log or the CLI: its
+    `unhex('…')` literals cut out before the line is cut to `limit`, so no part of
+    one is left."""
+    return _scrubbed(error_line(e, None))[:limit]
 
 
 async def _probe() -> tuple[str, bool, str]:
@@ -711,7 +764,7 @@ async def _probe() -> tuple[str, bool, str]:
                 f"{t.name}'s count in the probe's empty scope failed with {cause}: "
                 f"{boundary.ANALYST_USER} may have no scope policy on it",
                 True,
-                error_line(e),
+                quoted_line(e),
             )
         if admitted:
             # Seen as the analyst, a missing policy (under the server default a
@@ -735,7 +788,7 @@ async def _probe() -> tuple[str, bool, str]:
             return (
                 f"{boundary.ANALYST_USER} was not refused {shown}: {cause}",
                 False,
-                error_line(e),
+                quoted_line(e),
             )
         return f"{boundary.ANALYST_USER} may read {shown}: its grants are too wide", True, ""
     for table in [*(t.name for t in boundary.TABLES), boundary.CANARY_TABLE]:
@@ -785,35 +838,54 @@ def _json_value(value: Any) -> Any:
 
 def _refusal(e: BaseException) -> ValidationError | None:
     """A 422 quoting ClickHouse for an error the statement caused, else None.
-    A message that names the scope settings may quote a row policy, whose
-    text holds the scope key, so it is never quoted."""
+    A message that names one of Loom's analysis settings (any `<prefix>loom_`
+    name) may quote a row policy, so it is never quoted; any other is quoted
+    without its `unhex('…')` literals. ClickHouse quotes the statement as well,
+    so only a refusal of a setting change that names a scope setting or a
+    profile's stamp says the statement set one of Loom's analysis settings."""
     code = error_code(e)
     if code not in _STATEMENT_CODES:
         return None
     # A 241 here is the statement's own memory cap: the client answers the server's or the
     # user's memory running short as OverloadedError.
     text = str(e)
-    quotes_scope = any(f"{p}loom_" in text for p in boundary.SETTING_PREFIXES)
-    if quotes_scope or boundary.KEY_LITERAL.search(text):
+    if boundary.refused_setting(code, text) in _names().every:
+        cause, _ = shown_cause(e)
         return ValidationError(
-            f"ClickHouse refused the statement (code {code}) while checking the analysis "
-            "scope; a statement must not set the scope settings"
+            f"ClickHouse refused the statement with {cause}: a statement must not set "
+            "Loom's analysis settings"
+        )
+    if any(f"{p}loom_" in text for p in boundary.SETTING_PREFIXES):
+        cause, _ = shown_cause(e)
+        return ValidationError(
+            f"ClickHouse refused the statement with {cause}; Loom does not quote a "
+            "message that names Loom's analysis settings"
         )
     if code in {158, 159, 241, 307, 396}:
         return ValidationError(
             f"the statement needs more rows, time or memory than one analysis may use "
-            f"({error_line(e)}); add a time or key filter, aggregate, or lower the limit"
+            f"({quoted_line(e)}); add a time or key filter, aggregate, or lower the limit"
         )
-    return ValidationError(f"ClickHouse refused the statement: {error_line(e, 400)}")
+    return ValidationError(f"ClickHouse refused the statement: {quoted_line(e, 400)}")
 
 
 async def handle_insights_query(input: InsightsQueryInput) -> InsightsQueryOutput:
     """Run one read-only statement as the analyst user, held to the request's
-    org and namespace by ClickHouse's row policies."""
+    org and namespace by ClickHouse's row policies. A call that names doc_sets, or whose
+    statement may read the documents table, is refused where a field class is hidden
+    from the caller (`field_masking.refuse_hidden`), before the replica's state is read."""
     if (input.org, input.namespace) == (boundary.CANARY_ORG, boundary.CANARY_NAMESPACE):
         raise ValidationError("the empty org and namespace are reserved for the analysis probe")
     if "," in input.namespace:
         raise ValidationError("a namespace name cannot hold a comma")
+    if input.doc_sets or may_read_documents(input.sql):
+        # The documents' titles and tags, which a statement's rows serve unmasked.
+        await field_masking.refuse_hidden(
+            input.org,
+            [input.namespace],
+            "insights.query",
+            instead="run a statement that reads neither doc_sets nor the documents table",
+        )
     if not settings.ch_users_per_statement():
         raise AnalysisUnavailableError(
             "insights.query runs each statement as the analyst ClickHouse user, which chDB "
@@ -847,14 +919,27 @@ async def handle_insights_query(input: InsightsQueryInput) -> InsightsQueryOutpu
 
 async def _run(input: InsightsQueryInput) -> InsightsQueryOutput:
     limit = min(input.limit, int(settings.ch_analysis_max_result_rows))
-    sql = boundary.wrap_statement(input.sql, limit)
+    specs = doc_sets.checked(input)
+    statement = doc_sets.statement_of(input.sql, specs)
+    sets = None
+    if specs:
+        sets = await doc_sets.resolve(
+            input.org, input.namespace, specs, form=_doc_set_form_for_call()
+        )
+    sql = boundary.wrap_statement(statement, limit, ctes=sets.ctes if sets else ())
     extra = _scope_extra(input.org, [input.namespace])
     try:
         # The client waits a little past this replica's time cap, so ClickHouse's
         # own timeout answers first. During a roll that raises the stored cap,
         # a statement can outlive its call by the difference.
         with statement_timeout(float(settings.ch_analysis_max_execution_s) + 5):
-            names, types, rows = await store.run_statement(sql, password=_password(), extra=extra)
+            names, types, rows = await store.run_statement(
+                sql,
+                password=_password(),
+                extra=extra,
+                params=sets.params if sets else None,
+                external_data=sets.external if sets else None,
+            )
     except Exception as e:
         code = error_code(e)
         if code == _AUTHENTICATION_FAILED:
@@ -874,8 +959,29 @@ async def _run(input: InsightsQueryInput) -> InsightsQueryOutput:
         rows=[[_json_value(v) for v in row] for row in rows],
         row_count=len(rows),
         truncated=truncated,
-        sql_digest=text_digest(input.sql),
+        sql_digest=text_digest(statement),
+        doc_sets=sets.reports if sets else [],
+        statement=statement if sets else "",
+        coverage=sets.coverage if sets else None,
     )
+
+
+def _doc_set_form_for_call() -> DocSetForm:
+    """The form this replica's document sets take, or the refusal of a call with sets:
+    OVERLOADED before the probe answered, unavailable when the analyst user reads
+    neither form."""
+    if _doc_set_form is None:
+        raise OverloadedError(
+            "doc_sets are not ready yet: retry in a few seconds, or run the statement "
+            "without doc_sets",
+            retry_after_s=5,
+        )
+    if _doc_set_form == "none":
+        raise AnalysisUnavailableError(
+            "doc_sets are unavailable here: run the statement without doc_sets, or ask an "
+            "operator to act on the health finding analysis_doc_sets_unavailable"
+        )
+    return _doc_set_form
 
 
 async def handle_insights_catalog(input: InsightsCatalogInput) -> InsightsCatalogOutput:
@@ -901,6 +1007,7 @@ async def handle_insights_catalog(input: InsightsCatalogInput) -> InsightsCatalo
 
 __all__ = [
     "analysis_state",
+    "doc_set_form",
     "entity_statements",
     "handle_insights_catalog",
     "handle_insights_query",

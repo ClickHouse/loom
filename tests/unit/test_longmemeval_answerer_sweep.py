@@ -225,6 +225,7 @@ async def test_build_columns_ride_only_the_row_that_carries_build(faked_http) ->
 
 # ---- --ask-arms: several memory.ask configurations on one ingest ----------
 
+from bench._gate import JudgeContext  # noqa: E402
 from bench.longmemeval import arm_label, arm_summary, parse_ask_arms  # noqa: E402
 
 
@@ -268,7 +269,10 @@ def test_arm_summary_pairs_items_and_reports_the_bootstrap_delta() -> None:
     for i in range(12):
         rows.append(_arm_row(f"q{i}", "excerpt", "CORRECT" if i < 6 else "WRONG"))
         rows.append(_arm_row(f"q{i}", "raw", "CORRECT" if i < 10 else "WRONG", deep=True))
-    summary = arm_summary(rows, seed=1)
+    judge = JudgeContext(
+        fingerprint="jf1:" + "a" * 32, judge_models=("j",), snapshot=None, gold="person_verified"
+    )
+    summary = arm_summary(rows, judges={"raw": judge}, seed=1)
     assert [r["arm"] for r in summary] == ["excerpt", "raw"]
     assert summary[0]["judge"] == "6/12 (50.0%)" and summary[0]["delta"] == ""
     assert summary[1]["judge"] == "10/12 (83.3%)"

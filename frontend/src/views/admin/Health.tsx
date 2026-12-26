@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
@@ -49,10 +49,12 @@ import {
 import { NO_NAMESPACE_PICKED, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
 import { isCollectionName } from "../../lib/namespace";
+import { administered } from "./administered";
 import { NamespaceHealthPanel } from "./NamespaceHealth";
 import { ProjectionFailuresPanel } from "./ProjectionFailures";
 import { RepairsPanel } from "./Repairs";
 import { AssistantHealthRow } from "./AssistantHealthRow";
+import { GovernanceJournalRow } from "./GovernanceJournalRow";
 
 // The worker whose counts are drawn in its row (`counts`, `counts_28d`).
 const RETIRE_WORKER = "knowledge_source_retire";
@@ -223,9 +225,13 @@ function parseWorkersStatus(d: unknown): { rows: WorkerRow[]; store: WorkersStor
   return { rows: parsed.filter((r): r is WorkerRow => r !== null), store };
 }
 
+// Loaded with its tab: the boot chunk carries no part of it.
+const HealthSources = lazy(() => import("./HealthSources").then((m) => ({ default: m.HealthSources })));
+
 // Health answers two questions, one tab each: is Loom working right now, and is what it
-// stores any good. One name per tab, for its trigger and the document title.
-const HEALTH_TABS = { working: "Is it working", good: "Is it good" } as const;
+// stores any good; a third lists the state of every source an admin runs. One name per tab,
+// for its trigger and the document title.
+const HEALTH_TABS = { working: "Is it working", good: "Is it good", sources: "Sources" } as const;
 type HealthTab = keyof typeof HEALTH_TABS;
 const TAB_IDS = Object.keys(HEALTH_TABS) as HealthTab[];
 
@@ -259,6 +265,10 @@ export function Health() {
   const whoami = useStore((s) => s.whoami);
   const seesWorkers = hasPlatformAdminClaim(whoami);
   const seesOrg = hasOrgAdminClaim(whoami);
+  // Sources lists every source of the org for an org or platform admin, and those of the
+  // namespaces they administer for a namespace admin; it is hidden from anyone else.
+  const mine = useStore((s) => s.myNamespaces);
+  const seesSources = seesOrg || seesWorkers || administered(whoami, mine).length > 0;
   // The namespace's section reads memory.health (VIEWER); every repair is ADMIN, as
   // memory.sweep_expired is, and none reads on open. Both are this namespace's, so they stay
   // for every role: a role that cannot read or repair sees the section with what it needs,
@@ -277,7 +287,8 @@ export function Health() {
   useEffect(() => {
     if (urlParam("tab") !== null && asked(urlParam("tab")).tab === null) setViewParam("tab", null);
   }, []);
-  const open = at.tab ?? home;
+  // A tab the role does not see opens the home tab.
+  const open = at.tab === "sources" && !seesSources ? home : (at.tab ?? home);
   const selectTab = (tab: HealthTab) => {
     setAt({ tab, section: null });
     setViewParam("tab", tab === home ? null : tab);
@@ -302,6 +313,11 @@ export function Health() {
           <TabTrigger value="good" icon="check-in-circle">
             {HEALTH_TABS.good}
           </TabTrigger>
+          {seesSources && (
+            <TabTrigger value="sources" icon="database">
+              {HEALTH_TABS.sources}
+            </TabTrigger>
+          )}
         </Tabs.TriggersList>
         <Tabs.Content value="working">
           <div className="space-y-8">
@@ -351,7 +367,7 @@ export function Health() {
             <Section
               id="namespace"
               title="This namespace's memory"
-              about="How much of what this namespace stores is recalled, how often people correct their agents, the gates its searches use and its recent extractions. Many silent memories or a rising correction rate mean what it stores needs review."
+              about="How much of what this namespace stores is served, how often people correct their agents, the gates its searches use and its recent extractions. Many silent memories or a rising correction rate mean what it stores needs review."
               arrived={arrived("namespace")}
             >
               {namespaceReason ? (
@@ -363,6 +379,13 @@ export function Health() {
             <ConsolidationsSection arrived={arrived("consolidations")} />
           </div>
         </Tabs.Content>
+        {seesSources && (
+          <Tabs.Content value="sources">
+            <Suspense fallback={<TableSkeleton label="Loading the sources" />}>
+              <HealthSources />
+            </Suspense>
+          </Tabs.Content>
+        )}
       </Tabs>
     </PageContainer>
   );
@@ -519,6 +542,9 @@ function passOutcome(w: WorkerRow): { outcome?: Record<string, unknown>; asSent?
   return { asSent: w.detail };
 }
 
+/** The reasons a worker is off that its configuration gives: folded under "Show all". */
+const OFF_BY_CONFIG = new Set(["disabled_by_setting", "llm_disabled"]);
+
 /** The badge of a worker that is off, with the server's sentence on why as its tooltip.
  *  Neutral: the text of Click UI's `disabled` badge is under 4.5:1 against its fill. */
 function OffBadge({ w }: { w: WorkerRow }) {
@@ -531,7 +557,9 @@ function OffBadge({ w }: { w: WorkerRow }) {
           ? workerWords.NOT_RUN_IN_THIS_MODE
           : w.disabled_reason === "disabled_by_setting"
             ? "Off in config"
-            : w.disabled_reason || "Disabled"
+            : w.disabled_reason === "llm_disabled"
+              ? "Off: no server LLM"
+              : w.disabled_reason || "Disabled"
       }
     />
   );
@@ -688,9 +716,9 @@ export function WorkersPanel() {
   const folded = allHealthy && !listed;
   const colours = Array.from(new Set((store?.reporters ?? []).filter(Boolean).map(colourOf)));
 
-  // Hide the rows off by a setting or by the mode unless "Show all" is on.
+  // Hide the rows off by configuration (a setting, no server LLM, the mode) unless "Show all" is on.
   const visible = (rows || []).filter(
-    (w) => showAll || w.effective || (w.disabled_reason && w.disabled_reason !== "disabled_by_setting"),
+    (w) => showAll || w.effective || (w.disabled_reason && !OFF_BY_CONFIG.has(w.disabled_reason)),
   );
   const hiddenByConfig = (rows || []).length - visible.length;
 
@@ -701,6 +729,7 @@ export function WorkersPanel() {
       <div className="mb-3">
         <ScopeBadge kind="loom-wide" />
       </div>
+      <GovernanceJournalRow />
       <ListToolbar
         label="Workers status"
         search={false}

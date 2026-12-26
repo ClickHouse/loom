@@ -35,14 +35,20 @@ _STORED_ANSWER = (
     "a stored answer of a keyed call, served only to the subject, operation and key it "
     "was stored for, so a later owner of the name is served no answer but one of its own "
     "call; row_namespace names the namespace that held the row its call addressed, "
-    "handler_checks names the namespaces the call's handler checked, and the namespace "
-    "erasure deletes the org's stored answers"
+    "handler_checks names the namespaces the call's handler checked, served_namespaces "
+    "the ones it noted it served from, served_items the mirrored documents it served, and "
+    "the namespace erasure deletes the org's stored answers"
 )
 _SOURCE_CONTROLS = (
     "a source's retention controls, changes or kept items: settings, ids, counts and who "
     "confirmed or asked, no "
     "content; a row counts only for the source id it was written for, which a later "
     "owner's source does not carry, and the namespace erasure deletes them"
+)
+
+_RUN_READS = (
+    "read back only by run key (`reads_of`), so no read serves them to an owner of the "
+    "name; names, no content, kept `run_reads_retention_days`"
 )
 
 _GOVERNANCE_OUTBOX = (
@@ -81,6 +87,11 @@ EXEMPT: dict[str, str] = {
         "source's card counts only for the source id it was written for, which a later "
         "owner's source does not carry, and the namespace erasure deletes them"
     ),
+    "loom.knowledge_source_unread": (
+        "a source's unread sample: addresses, reasons and rule ids, no content; read only "
+        "by the source id and listing id it was written for, which a later owner's source "
+        "does not carry, and the namespace erasure deletes them"
+    ),
     "loom.link_audit_labels": (
         "audit samples of a source's reference extractor and their labels: addresses and "
         "spans of the sampled items, no text; a sample is of the source name and extractor "
@@ -114,6 +125,17 @@ EXEMPT: dict[str, str] = {
         "the method, size, reset and purge requests and build state of the name's memory "
         "vector index; no memory text, and it is built only from the name's own "
         "memory_embeddings rows"
+    ),
+    **dict.fromkeys(
+        (
+            "loom.code_vector_state",
+            "loom.conversations_vector_state",
+            "loom.entities_vector_state",
+            "loom.tracker_vector_state",
+            "loom.other_vector_state",
+        ),
+        "the method, reset requests and build state of the name's index of a vector class; "
+        "no content, and it is built only from the name's own rows of the class's tables",
     ),
     "loom.chunk_term_freq": _DERIVED,
     "loom.memory_term_freq": _DERIVED,
@@ -159,6 +181,11 @@ EXEMPT: dict[str, str] = {
     "loom.namespace_snapshots": "counts and the source name of a snapshot; its payload is never stored",
     "loom.llm_response_cache": _DERIVED,
     "loom.code_answers": "an answer cache kept with its index's retired registry row; the memory rows it quotes are read",
+    "loom.answer_feedback": (
+        "an assistant answer's hash, the namespaces it read and its labels, counted by its "
+        "own predicate (the namespace asked in or any namespace read); no read serves its "
+        "rows, and the namespace erasure deletes them"
+    ),
     "loom.query_nodes": "beside its memory's rows, which the check reads, and erased with them",
     "loom.procedure_runs": "beside its memory's rows, which the check reads, and erased with them",
     "loom.qa_item_embeddings": _TRACKER,
@@ -172,11 +199,14 @@ EXEMPT: dict[str, str] = {
     "loom.retention_backfills": "a retention backfill's progress per table; holds no content",
     "loom.machine_identities": "a bot's roles, written only for a registered name, whose row stays",
     "loom.delegation_consents": (
-        "which bot reads as which person on a name; no content, and the name's erasure deletes it"
+        "a consent grants nothing alone: a token under it reads a name through the person's "
+        "live grant or an org-readable configured repository, both of which the check counts; "
+        "the namespace erasure deletes it"
     ),
     "loom.service_accounts": "its authority on a name is its creator's or its own live grant",
     "loom.oauth_state": "flows, clients and refresh tokens for names a registered row holds",
     "loom.user_state": "a person's default pick; no authority",
+    "loom.run_reads": _RUN_READS,
     # requests
     "loom.agent_cost_rollup_daily": _REQUEST,
     "loom.agent_events": _REQUEST,
@@ -184,6 +214,7 @@ EXEMPT: dict[str, str] = {
     "loom.agent_spend_hourly": _REQUEST,
     "loom.agent_turn_usage": _REQUEST,
     "loom.audit_log": _REQUEST,
+    "loom.write_trace": _REQUEST,
     "loom.policy_decisions": _REQUEST,
     "loom.memory_usage_events": _REQUEST,
     "loom.memory_usage_totals": _REQUEST,
@@ -205,6 +236,13 @@ EXEMPT: dict[str, str] = {
         "the follow state of the code refs loom.namespace_ontology stores: every read keeps "
         "a row only while an accepted entry of the name still stores its ref, so a row "
         "goes with the configuration it follows"
+    ),
+    "loom.ontology_files": (
+        "the file versions the vocabulary loom.namespace_ontology stores was applied from: "
+        "labels, commit ids, a count and the applying principal, as that vocabulary's rows "
+        "hold, no content; they stay with that vocabulary, which a later owner of the name "
+        "keeps too, so the commit a plan takes as its base still describes the terms the "
+        "name holds"
     ),
     "loom.namespace_types": _CONFIG,
     "loom.memory_schemas": _CONFIG,
@@ -245,6 +283,11 @@ PG_EXEMPT: dict[str, str] = {
         "by the namespace erasure"
     ),
     "loom.record_schemas": _CONFIG,
+    "loom.legal_holds": (
+        "the record of the namespace's legal holds, which no request reads: a matter and "
+        "its targets, no document text; a namespace with an active hold is never removed, "
+        "and the namespace erasure scrubs a released hold to its number in both stores"
+    ),
     "loom.knowledge_source_exclusions": (
         "a source's exclusion list; each row names the source id it was written for and a "
         "source reads only a list written for its own id, so a later owner of the name "
@@ -261,8 +304,15 @@ PG_EXEMPT: dict[str, str] = {
         "lack a commit or a late delivery of"
     ),
     "loom.memory_redactions": "a redaction's record; kept past its namespace's last memory",
+    "loom.knowledge_published": (
+        "a published version's text, kept for the restore horizon and read only by a "
+        "restore's hold beside its head; the namespace erasure deletes it"
+    ),
     "loom.memory_usage_counters": "the usage fold's counts of a memory; beside its head",
     "loom.content_keys": "a memory's content key; beside its rows",
+    "loom.content_key_retirements": (
+        "an org's retirement state; its cursor names the namespace a key pass reached, no content"
+    ),
     "loom.shared_sources": "the sources of a shared head, which the in-use check reads",
     "loom.erased_memories": "evidence that rows were erased; holds no content",
     "loom.erased_documents": "evidence that documents were erased; holds no content",
@@ -275,6 +325,12 @@ PG_EXEMPT: dict[str, str] = {
         "a digest's send in flight; a user id, a random token and a lease end, no content"
     ),
     "loom.content_deliveries": "a content send in flight; a random token and a lease end",
+    "loom.content_namespaces": (
+        "the content directory's row of a name: its numeric id and shards, no content; the "
+        "namespace erasure gives the name a fresh id (`content_directory.renumber`), so a "
+        "later owner reads none of the earlier id's documents, and the row outlives the "
+        "name's content, so reading it would keep every placed name in use"
+    ),
     "loom.suites_backfill": "the boot copy's one row: the last namespace its walk copied",
     "loom.chunk_vector_state": (
         "the method, reset requests and build state of the name's document vector index, "
@@ -298,6 +354,7 @@ PG_EXEMPT: dict[str, str] = {
     "loom.job_memories": "which memories a job names; its job's own namespace is read",
     "loom.record_fields": "a record head's field rows; held through their head, which is read",
     "loom.run_claims": "a run id claimed until its run row is written; ids, no content",
+    "loom.run_reads": _RUN_READS,
     "loom.task_counts": "counts of loom.tasks rows, which the in-use check reads; no content",
     "loom.task_outbox": "task events not yet sent, each beside its task in loom.tasks",
     "loom.idempotency": _STORED_ANSWER,

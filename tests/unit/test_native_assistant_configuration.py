@@ -12,6 +12,8 @@ import pytest
 from server.assistant.app import agent, runtime, service
 from server.core.errors import AssistantUnavailableError, AssistantUpstreamError, classified
 from server.llm import agent as models
+from server.llm import customer
+from server.llm.billing import Usage
 from server.observability import cost_accumulator
 from server.settings import Settings, settings
 from tests.unit._docs_tables import ROOT, code_spans, section
@@ -195,6 +197,10 @@ def test_the_architecture_page_lists_every_streaming_model_module():
         ("bedrock_signer_missing", "bedrock_configuration_missing"),
         ("bedrock_gateway_required", "bedrock_requires_direct_route"),
         ("bedrock_keyless_gateway", "bedrock_requires_direct_route"),
+        # A reasoning effort only the anthropic and openai routes send.
+        ("bedrock_effort", "effort_unsupported"),
+        ("vertex_effort", "effort_unsupported"),
+        ("local_effort", "effort_unsupported"),
     ],
 )
 def test_configuration_refuses_before_admission_reads(configured, monkeypatch, condition, reason):
@@ -202,6 +208,15 @@ def test_configuration_refuses_before_admission_reads(configured, monkeypatch, c
         monkeypatch.setattr(settings, "assistant_provider", "bedrock")
         monkeypatch.setattr(settings, "assistant_model", "bedrock:fixture-profile")
         monkeypatch.setattr(settings, "assistant_price_model", "claude-haiku-4-5")
+    if condition.endswith("_effort"):
+        monkeypatch.setattr(settings, "assistant_reasoning_effort", "medium")
+    if condition == "vertex_effort":
+        monkeypatch.setattr(settings, "assistant_provider", "vertex")
+        monkeypatch.setattr(settings, "assistant_model", "vertex:gemini-3.1-flash-lite")
+    elif condition == "local_effort":
+        monkeypatch.setattr(settings, "assistant_provider", "local")
+        monkeypatch.setattr(settings, "assistant_model", "qwen3:8b")
+        monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
     if condition == "disabled":
         monkeypatch.setattr(settings, "assistant_enabled", False)
     elif condition == "legacy_enablement":
@@ -242,7 +257,7 @@ def test_configuration_refuses_before_admission_reads(configured, monkeypatch, c
     org_budget = AsyncMock(
         side_effect=AssertionError("configuration must refuse before spend reads")
     )
-    monkeypatch.setattr(runtime, "switched_off", org_budget)
+    monkeypatch.setattr(customer, "switched_off", org_budget)
     with pytest.raises(AssistantUnavailableError):
         asyncio.run(runtime._afford("example", "personal"))
     org_budget.assert_not_awaited()
@@ -303,24 +318,15 @@ def test_a_free_local_server_keeps_the_nonzero_check_for_an_explicit_price(confi
     assert service.configuration_error() == "model_price_unknown"
 
 
-def _span_attributes(monkeypatch) -> dict:
-    """Record what the answer's generation span is given."""
-    import contextlib
+def _request_span(monkeypatch, scenario, model) -> dict:
+    """Run the answer `scenario` with spans exported: the attributes of its one request
+    span, `chat <model>`."""
+    from tests.fixtures.span_capture import capture
 
-    from server.observability import genai
-
-    attrs: dict = {}
-
-    class Span:
-        def set_attribute(self, key, value):
-            attrs[key] = value
-
-    @contextlib.contextmanager
-    def span(**kw):
-        yield genai._Generation(Span(), kw["model"])
-
-    monkeypatch.setattr(genai, "generation_span", span)
-    return attrs
+    with capture(monkeypatch) as cap:
+        asyncio.run(scenario())
+    (request,) = cap.named(f"chat {model}")
+    return dict(request.attributes or {})
 
 
 @pytest.mark.parametrize("served", ("qwen3:8b", "gpt-4o-mini"))
@@ -330,12 +336,12 @@ def test_a_free_local_answer_span_costs_what_its_ledger_row_books(configured, mo
     monkeypatch.setattr(settings, "assistant_provider", "local")
     monkeypatch.setattr(settings, "assistant_model", served)
     monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
-    attrs = _span_attributes(monkeypatch)
 
     class Replay:
         async def stream(self, messages, descriptors, maximum, turn):
-            turn.sent = turn.usage_complete = True
-            turn.usage = models.Usage(1000, 10)
+            turn.mark_sent()
+            turn.usage_complete = True
+            turn.usage = Usage(1000, 10)
             turn.stop, turn.text = "stop", "Hello!"
             yield turn.text
 
@@ -345,14 +351,14 @@ def test_a_free_local_answer_span_costs_what_its_ledger_row_books(configured, mo
         acc = cost_accumulator.begin_op()
         state, turn = agent.State(), models.Turn()
         definition = service.current_definition()
-        async for _ in agent._model(
-            state, [{"role": "user", "content": "Hello!"}], [], turn, definition
-        ):
+        messages = [{"role": "user", "content": "Hello!"}]
+        size = agent._size(messages, [])
+        async for _ in agent._model(state, messages, [], turn, definition, size=size):
             pass
         assert list(acc.by_model) == [cost_accumulator.LOCAL_MODEL_PRICE]
         assert acc.cost_usd == 0 and state.spent == 0
 
-    asyncio.run(scenario())
+    attrs = _request_span(monkeypatch, scenario, served)
     assert attrs["gen_ai.usage.cost"] == 0.0
     assert "loom.llm.cost_unknown" not in attrs
 
@@ -361,14 +367,14 @@ def test_routed_alias_reserves_and_accounts_at_its_explicit_price(configured, mo
     monkeypatch.setattr(settings, "assistant_model", "routed-model-alias")
     monkeypatch.setattr(settings, "assistant_price_model", "claude-haiku-4-5")
     assert service.configuration_error() == ""
-    attrs = _span_attributes(monkeypatch)
     requested = []
 
     class Replay:
         async def stream(self, messages, descriptors, maximum, turn):
             assert maximum == 128 and descriptors == []
-            turn.sent = turn.usage_complete = True
-            turn.usage = models.Usage(100, 10)
+            turn.mark_sent()
+            turn.usage_complete = True
+            turn.usage = Usage(100, 10)
             turn.stop, turn.text = "stop", "Hello!"
             yield turn.text
 
@@ -382,11 +388,10 @@ def test_routed_alias_reserves_and_accounts_at_its_explicit_price(configured, mo
         acc = cost_accumulator.begin_op()
         state, turn = agent.State(), models.Turn()
         definition = service.current_definition()
+        messages = [{"role": "user", "content": "Hello!"}]
+        size = agent._size(messages, [])
         frames = [
-            frame
-            async for frame in agent._model(
-                state, [{"role": "user", "content": "Hello!"}], [], turn, definition
-            )
+            frame async for frame in agent._model(state, messages, [], turn, definition, size=size)
         ]
         expected = cost_accumulator.turn_cost_usd(
             "claude-haiku-4-5", input_tokens=100, output_tokens=10
@@ -397,7 +402,7 @@ def test_routed_alias_reserves_and_accounts_at_its_explicit_price(configured, mo
         assert acc.llm_calls == 1 and acc.cost_usd == pytest.approx(expected)
         assert not acc.cost_estimated
 
-    asyncio.run(scenario())
+    attrs = _request_span(monkeypatch, scenario, "routed-model-alias")
     expected = cost_accumulator.turn_cost_usd(
         "claude-haiku-4-5", input_tokens=100, output_tokens=10
     )
@@ -437,7 +442,7 @@ def test_with_auth_off_the_assistant_reports_the_state_its_answer_tokens_are_che
     assert revocation.readiness_check().ok and keyring.readiness_check().ok
     if reason:
         spend = AsyncMock(side_effect=AssertionError("the token state must refuse before spend"))
-        monkeypatch.setattr(runtime, "switched_off", spend)
+        monkeypatch.setattr(customer, "switched_off", spend)
         with pytest.raises(AssistantUnavailableError) as refused:
             asyncio.run(runtime._afford("example", "personal"))
         spend.assert_not_awaited()

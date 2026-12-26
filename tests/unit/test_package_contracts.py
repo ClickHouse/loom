@@ -14,8 +14,9 @@ included), classifies both ends of each server import by path, and checks the
 rules below. Imports that break a rule today are listed in
 package_contract_allowlist.txt; the test fails on a new violation and on an
 allow-list line that no longer occurs, so the list only shrinks. It also
-imports the memory read paths first in a fresh process, where an import cycle
-shows that a test session, which imports them after other modules, hides.
+imports the memory read paths and the source profile modules first in a fresh
+process, where an import cycle shows that a test session, which imports them
+after other modules, hides.
 """
 
 from __future__ import annotations
@@ -74,7 +75,9 @@ CORE_IO = (
     "server.core.hosts",
     "server.core.webhooks",
     "server.core.leases",
+    "server.core.sealed_keys",
     "server.core.governance_journal",
+    "server.core.governance_journal_store",
     "server.core.store",
     "server.core.object_store",
     "server.core.vectors.index.state",
@@ -82,7 +85,15 @@ CORE_IO = (
     "server.core.vectors.index.build",
     "server.core.vectors.index.budget",
     "server.core.vectors.index.methods",
+    "server.core.audit_keys",
+    "server.core.pg_audit_keys",
+    "server.core.vectors.index.staging",
+    "server.core.vectors.index.class_store",
+    "server.core.vectors.index.class_index",
 )
+# Core modules a CORE_IO prefix names by spelling alone, which do no I/O: the bound
+# parameter renderers a domain's SQL builder binds a list with.
+CORE_PURE = frozenset({"server.core.ch_params"})
 
 
 def _module_name(path: Path) -> str:
@@ -137,7 +148,8 @@ def allowed(importer: str, imported: str) -> bool:
                 return True
             return (tlayer or "") in rules.get(ilayer, set()) or (same and ilayer == tlayer)
         if tpkg == "core":
-            return not (ilayer == "domain" and imported.startswith(CORE_IO))
+            io = imported.startswith(CORE_IO) and imported not in CORE_PURE
+            return not (ilayer == "domain" and io)
         if ilayer == "domain":
             return tpkg == "settings"
         if ilayer == "store":
@@ -230,6 +242,8 @@ def test_classify_reads_the_layout() -> None:
     assert classify("server.operations.base") == ("operations", "")
     assert classify("server.workers.registry") == ("workers", "")
     assert not allowed("server.erasure.domain.x", "server.core.ch")
+    assert allowed("server.memory.domain.x", "server.core.ch_params")
+    assert not allowed("server.memory.domain.x", "server.core.ch_writes")
     assert allowed("server.erasure.app.saga", "server.erasure.store.census")
     assert not allowed("server.tasks.app.transitions", "server.erasure.store.census")
     assert not allowed("server.core.budgets", "server.tasks.app.transitions")
@@ -333,3 +347,21 @@ def test_the_memory_read_paths_import_first_in_a_fresh_process() -> None:
         check=False,
     )
     assert done.returncode == 0, done.stderr[-2000:]
+
+
+def test_the_source_profile_modules_import_first_in_a_fresh_process() -> None:
+    # `source_profile` imports `item_links_read` where it reads it: at module load it
+    # would close a cycle through `findings` and `item_links_write`, which reads
+    # `source_profile` as it loads, and either module imported first would fail on a
+    # partially initialized module.
+    for module in ("server.knowledge.app.source_profile", "server.knowledge.app.boilerplate"):
+        done = subprocess.run(
+            [sys.executable, "-c", f"import {module}"],
+            cwd=ROOT,
+            env={**os.environ, "LOOM_ENV_FILE": ""},
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert done.returncode == 0, (module, done.stderr[-2000:])

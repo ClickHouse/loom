@@ -1,7 +1,7 @@
 """The state of a namespace's documents by address: what a reader that holds a stored
 reference to a document compares it with. `head_states` answers shared documents alone,
-`head_facts` every owner's, and `removal_events` how an address last left. No title and no
-text is read."""
+`head_facts` every owner's, `stored_at` the address hashes whose live head the label
+condition keeps, and `removal_events` how an address last left. No text is read."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from typing import Any, NamedTuple
 from server.core import ch_params
 from server.core.datetimes import as_aware_utc
 from server.knowledge.app import copy_freshness
+from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.sources import json_object
 
 
@@ -27,19 +28,17 @@ class HeadState(NamedTuple):
 async def head_states(org: str, namespace: str, keys: Iterable[str]) -> dict[str, HeadState]:
     """The head of each shared document of the namespace among `keys`, a deleted head
     included and marked. A key with no row is absent, and so are a key whose head
-    belongs to one user and a copy of an assigned source nobody verified within the
-    bound: a caller cannot tell either from an address that holds nothing. Copy stamps
-    that cannot be read raise `StampsUnread` when a key is a copy address: an unread
-    stamp is no deleted document. The keys are read where their last write is, one
-    statement for each list of keys a parameter carries, one after the other."""
+    belongs to one user, a copy of an assigned source nobody verified within the bound
+    and a document of a native source withheld past its deletion bound: a caller cannot
+    tell any of them from an address that holds nothing. What decides that, unread,
+    raises `StampsUnread` (`copy_freshness.served`): an unread stamp is no deleted
+    document. The keys are read where their last write is, one statement for each list
+    of keys a parameter carries, one after the other."""
     from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
     asked = sorted(set(keys))
-    held = await copy_freshness.withheld_at(
-        org, [(namespace, key) for key in asked], refuse_unread=True
-    )
-    served = [key for key in asked if not held.hides(namespace, key)]
+    served = await copy_freshness.served(org, namespace, asked, strict=True)
     states: dict[str, HeadState] = {}
     with own_write_reads():
         for part in ch_params.chunks(served):
@@ -105,6 +104,30 @@ async def head_facts(org: str, namespace: str, keys: Iterable[str]) -> dict[str,
             rows = await documents_repo.head_facts(org, namespace, part)
             facts.update((uri, _facts(row)) for uri, row in rows.items())
     return facts
+
+
+async def stored_at(org: str, namespace: str, address_sha256s: Iterable[str]) -> frozenset[str]:
+    """The hashes among `address_sha256s` (each `removal_audit.address_sha256` of an
+    address) whose document the namespace stores: its head, any owner's, is not deleted
+    and the label condition keeps it (`documents.admitted_heads`). A head the condition
+    hides answers as an address that holds nothing, as Check a link answers it, so the
+    answer confirms no document the caller cannot read. A purged document leaves no row,
+    so its hash is never among them. One statement finds the addresses of every hash in
+    ClickHouse (`uris_at_address_sha256`, which reads every row of the namespace), then
+    their heads are read where the last write is, one statement for each list of
+    addresses a parameter carries. Left out though stored: a copy in the namespace's
+    mirror, which is not read, so the answer shows no admin whether the mirror stores an
+    item their access may not admit, and, under the Postgres authority, a document stored
+    again until its commit is published to ClickHouse."""
+    from server.core.ch import own_write_reads
+    from server.knowledge.store import documents as documents_repo
+
+    uris = await documents_repo.uris_at_address_sha256(org, namespace, list(address_sha256s))
+    stored: set[str] = set()
+    with own_write_reads():
+        for part in ch_params.chunks(sorted(uris)):
+            stored.update(await documents_repo.admitted_heads(org, namespace, part))
+    return frozenset(address_sha256(uri) for uri in stored)
 
 
 class RemovalEvent(NamedTuple):

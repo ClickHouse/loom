@@ -19,9 +19,9 @@ from fastapi import APIRouter, Request
 from fastapi.responses import Response
 
 from server import __version__, boot
-from server.core.errors import shown_unauthenticated
+from server.core.errors import BackendTimeoutError, shown_unauthenticated
 from server.operations.capabilities import SCHEMA_VERSION
-from server.settings import settings
+from server.settings import OUTBOUND_HOSTS_MODE_SETTING, settings
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
@@ -76,11 +76,18 @@ async def _egress_for_health(ch_ok: bool) -> tuple[tuple[EgressRefusal, ...], bo
 
 async def _platform_admin(request: Request) -> AuthInfo | None:
     """The caller's auth when its bearer token verifies as a platform admin's, who reads
-    each code-index entry that is not restricted. No token, or one that does not
-    verify, is an anonymous caller (None): `/v1/health` refuses no one."""
+    each code-index entry that is not restricted. No token, one that does not verify, a
+    grants-only bot's or one bound to an audience, which no route outside the op endpoint
+    serves, is an anonymous caller (None), and so is any token sent with an
+    `X-Loom-Audience` header: `/v1/health` refuses no one."""
+    from server.auth import bot_flags
     from server.auth.bearer import bearer_token
     from server.auth.jwt import TokenError, authenticate_token
+    from server.auth.reach import header_names_audience
     from server.operations.base import Role
+
+    if header_names_audience(request.headers):
+        return None
 
     try:
         token = bearer_token(request.headers.get("Authorization"))
@@ -89,7 +96,9 @@ async def _platform_admin(request: Request) -> AuthInfo | None:
         info = await authenticate_token(token)
     except TokenError:
         return None
-    return info if info.has_role(Role.PLATFORM_ADMIN) else None
+    if bot_flags.refuses(info) or info.aud_principal or not info.has_role(Role.PLATFORM_ADMIN):
+        return None
+    return info
 
 
 def _health_provider_fields(
@@ -104,37 +113,44 @@ def _health_provider_fields(
     """The provider block of `/v1/health` plus the shared problem list and the
     `status` derived from it.
 
-    `fake_embedding` / `fake_llm` say a fake is configured (or a keyed
-    provider's key is missing); `providers_degraded` also folds in the
-    observed outcome of real calls (the `provider_health` breaker), because a
-    total embedding outage leaves both fakes false. `problems` is the same
-    list `loom doctor` prints and the dashboard banner renders, each entry with a
-    fix; `status` is `degraded` when ClickHouse is down or any entry outside
-    `NOT_DEPLOYMENT_FAULTS` is an error — a configured fake is a warn unless
-    LOOM_REQUIRE_REAL_PROVIDERS.
+    `fake_embedding` says no semantic embedder serves (a fake model, a provider whose
+    key is missing, or the local embedder without `fastembed`, so nothing embeds);
+    `fake_llm` says the LLM is the fake client (configured, or an LLM whose key is
+    missing). `providers_degraded` also folds in the observed outcome of real calls
+    (the `provider_health` breaker), because a total embedding outage leaves both
+    false. `problems` is the same list `loom doctor` prints and the dashboard banner
+    renders, each entry with a fix; `status` is `degraded` when ClickHouse is down or
+    any entry outside `NOT_DEPLOYMENT_FAULTS` is an error — a configured fake is a warn
+    unless LOOM_REQUIRE_REAL_PROVIDERS.
     """
+    from server.assistant.app import answer_judge
     from server.assistant.app.service import assistant_state
-    from server.auth import attempts, keyring, revocation
+    from server.auth import attempts, keyring, revocation, sealing
     from server.auth import claims as signin_claims
-    from server.code.app.index import ingest_trigger, tier_health
+    from server.code.app.index import audience_config, ingest_trigger, tier_health
     from server.code.app.index.sandbox import LAYOUT_REFUSED, layout_refusal, sandbox_state
     from server.code.domain.index.repos import known_repo_count
     from server.core.ch import reader_user_error, reader_user_state
     from server.core.vectors import codes_state
-    from server.embedding.embedder import effective_embedding_dim, embedder_is_fake
-    from server.insights.app import provider_runtime, sql_surface_pg
-    from server.insights.app.analysis import analysis_state
-    from server.knowledge.app import anchor_lag, extractors
+    from server.embedding.embedder import (
+        applied_saved_embedder,
+        effective_embedding_dim,
+        no_semantic_embedder,
+    )
+    from server.insights.app import provider_runtime, security_canary, sql_surface_pg
+    from server.insights.app.analysis import analysis_state, doc_set_form
+    from server.knowledge.app import anchor_lag, extractors, outbound_screen
     from server.llm import endpoint_posture
     from server.llm.client import llm_is_fake
     from server.memory.app import code_link_lag, event_coverage_gaps
-    from server.observability import audit, provider_health
+    from server.observability import audit, provider_health, roots
     from server.observability import egress as _egress
     from server.observability import instance as _instance
     from server.observability.problems import HealthState, collect_problems, derive_status
     from server.workers import leader as _leader
 
-    fake_embedding = embedder_is_fake()
+    fake_embedding = no_semantic_embedder()
+    sealed_unread = provider_runtime.sealed_configuration_unread()
     fake_llm = llm_is_fake()
     provider_status = provider_health.status()
     probed_dim = effective_embedding_dim()
@@ -142,7 +158,8 @@ def _health_provider_fields(
     lease = _leader.current()
     analysis_ok, analysis_error, analysis_fix = analysis_state()
     assistant_ok, assistant_error = assistant_state()
-    from server.core import deployment_config, rmt_carry
+    judge_ready, judge_unready = answer_judge.readiness()
+    from server.core import deployment_config, rmt_carry, secrets_at_rest, settings_overrides
     from server.insights.app import provider_barrier
 
     # The gauge passes no read: the last one stands.
@@ -165,7 +182,10 @@ def _health_provider_fields(
             run_reads_shape=run_reads_shape,
             revocation_age_s=revocation.snapshot_age_seconds(),
             keyring=keyring.status(),
-            config_drift=tuple(deployment_config.drift()),
+            sealing_state=secrets_at_rest.sealing_state(),
+            sealing_refusal=sealing.configuration_refusal(),
+            # A drifted embedding endpoint's URL names a host: a platform admin's to read.
+            config_drift=tuple(deployment_config.drift(hosts=platform_admin)),
             repo_sandbox=sandbox_state(),
             # The refusal names a host path; `/v1/health` answers without a token, so it
             # says what is wrong and `loom doctor` names the path.
@@ -175,9 +195,16 @@ def _health_provider_fields(
             analysis_ok=analysis_ok,
             analysis_error=analysis_error,
             analysis_fix=analysis_fix,
+            analysis_doc_set_form=doc_set_form(),
             assistant_ok=assistant_ok,
             assistant_error=assistant_error,
+            # An off judge is never a problem, whatever it lacks.
+            answer_judge_unready=(
+                judge_unready if settings.answer_judge_sample_rate > 0 and not judge_ready else ""
+            ),
             sql_surface_closed=sql_surface_pg.closed(),
+            # The reason can name Postgres and ClickHouse hosts: deployment detail.
+            sql_surface_cause_shown=platform_admin,
             oauth_signin_state_full=signin_claims.full(),
             # The device starts' bound is sign-in state's: reported above.
             auth_attempts_full=tuple(
@@ -185,14 +212,23 @@ def _health_provider_fields(
             ),
             stale_participants=provider_barrier.stale_participants(),
             carry_pinned=tuple(rmt_carry.pinned_overdue()),
-            refused_configuration=provider_runtime.refused_configuration(),
+            # The refusal can name the endpoint host off the gateway: as `endpoint_names`.
+            refused_configuration=provider_runtime.refused_configuration(hosts=platform_admin),
+            # A held configuration is graded as the doctor grades its envelope.
+            models_served=provider_runtime.configuration_served(),
+            models_unread=sealed_unread,
+            # A saved configuration's embedder that cannot embed is named as the doctor
+            # names it: the environment's key does not replace one it saves empty.
+            saved_embedder=applied_saved_embedder(),
             code_tier_failures=tier_health.problem_rows(),
             code_tier_names="unrestricted" if platform_admin else "none",
             code_repos=known_repo_count(),
             code_repos_untriggered=ingest_trigger.untriggered(),
             memory_links_behind=code_link_lag.behind(),
+            code_audience_drift=len(audience_config.drift()),
             document_anchors_behind=anchor_lag.behind(),
             audit_dropped=audit.stats()["by_event_type"],
+            trace_orphans=roots.orphan_roots_last_hour() if roots.census_active() else None,
             extractor_hidden_text_missing=extractors.hidden_text_missing(),
             out_of_date_gaps=event_coverage_gaps.gaps(),
             model_endpoints_seen=endpoint_posture.observed(),
@@ -202,6 +238,11 @@ def _health_provider_fields(
             # The hosts a deployment calls are its operator's to read.
             egress_names="hosts" if platform_admin else "none",
             egress_pending=egress_pending,
+            egress_mode_ignored=settings_overrides.ignored(OUTBOUND_HOSTS_MODE_SETTING),
+            security_canary=security_canary.health(),
+            # Whether a refusal holds, and whether the canary runs: a platform admin's to read.
+            canary_shown=platform_admin,
+            outbound_screen_unavailable=outbound_screen.recent_unavailable(),
         ),
     )
     return {
@@ -213,6 +254,9 @@ def _health_provider_fields(
         "embedding_dim_mismatch": probed_dim != settings.embedding_dim,
         "llm_provider": settings.llm_provider,
         "llm_model": settings.llm_model,
+        # False under LOOM_LLM_PROVIDER=none: no extraction, entity tagging, conflict
+        # judging or answer synthesis runs; search, the code index and the embedder do.
+        "llm_jobs_enabled": not settings.llm_disabled(),
         "providers_degraded": fake_embedding or fake_llm or provider_status["degraded"],
         "fake_embedding": fake_embedding,
         "fake_llm": fake_llm,
@@ -231,13 +275,28 @@ def health_problems() -> list[dict[str, object]]:
 
 
 async def _ping_clickhouse() -> tuple[bool, str | None]:
-    """(answered, error): `SELECT 1`, the check that sets the status code."""
-    from server.core.ch import get_client
+    """(answered, error): `SELECT 1`, the check that sets the status code. It runs under
+    a readiness check's bound on both sides, as the statement's deadline and as the wait
+    for the whole call, a reconnect included, so a store that stops answering fails the
+    ping within that bound, not at the read deadline. Either cut is `BACKEND_TIMEOUT`:
+    a store that is up and busy, or one that accepted no connection within the bound (a
+    paused service, a network that drops packets), which the wait cuts ahead of the
+    driver's own connect error. The `clickhouse_unreachable` problem names both."""
+    from server.core.ch import get_client, statement_timeout
 
+    bound = settings.readiness_check_timeout_s
     try:
-        row = await get_client().query_one("SELECT 1 AS one")
+        async with asyncio.timeout(bound) as wait:
+            with statement_timeout(bound):
+                row = await get_client().query_one("SELECT 1 AS one")
         return bool(row and row["one"] == 1), None
     except Exception as e:  # noqa: BLE001 — health reports any CH failure
+        if isinstance(e, TimeoutError) and wait.expired():
+            e = BackendTimeoutError(
+                f"the ClickHouse ping did not answer in {bound:g} s",
+                statement_class="read",
+                timeout_s=bound,
+            )
         return False, _shown_error(e, "the ClickHouse ping")
 
 
@@ -270,7 +329,10 @@ def _calibration_block(fake_embedding: bool) -> dict[str, object]:
             "ready": calibration_ready(),
             "status": "calibration unavailable; using scalar settings",
             "likely_cause": (
-                "fake embedder" if fake_embedding else "probe error — check boot logs"
+                # `fake_embedding` is also true for a missing key or package (`problems` names it).
+                "no embedder that embeds by meaning"
+                if fake_embedding
+                else "probe error — check boot logs"
             ),
         }
     return {
@@ -343,7 +405,9 @@ def _langfuse_block() -> dict[str, object]:
         # observability never fails a request, so a silently broken processor
         # is the failure mode to watch for.
         "span_processor": langfuse_processor_status(),
-        # What was posted, what failed, and what was dropped (queue full, breaker open).
+        # What was posted, what failed, and what was dropped (queue full, breaker open,
+        # shutdown; the judge also counts the searches it drops under
+        # LOOM_LLM_PROVIDER=none).
         "scores": langfuse_scores.status(),
         "retrieval_judge": retrieval_judge.status(),
     }
@@ -371,15 +435,19 @@ def _llm_cache_block() -> object:
     return stats()
 
 
-def _otel_block() -> dict[str, object]:
-    return {
+def _otel_block(platform_admin: bool) -> dict[str, object]:
+    """The exporter's mode, and to a platform admin the collector it sends to: the
+    hosts a deployment calls are its operator's to read."""
+    out: dict[str, object] = {
         "mode": settings.otel_exporter
         or ("ch" if not settings.otel_exporter_otlp_endpoint else "otlp"),
-        "endpoint": settings.otel_exporter_otlp_endpoint or "(direct-CH)",
     }
+    if platform_admin:
+        out["endpoint"] = settings.otel_exporter_otlp_endpoint or "(direct-CH)"
+    return out
 
 
-def _included_blocks(requested: set[str]) -> dict[str, object]:
+def _included_blocks(requested: set[str], *, platform_admin: bool) -> dict[str, object]:
     """The opt-in subsystems `?include=` names, each reported on its own."""
     out: dict[str, object] = {}
     if "workers" in requested:
@@ -393,7 +461,7 @@ def _included_blocks(requested: set[str]) -> dict[str, object]:
     if "llm_cache" in requested:
         out["llm_cache"] = _llm_cache_block()
     if "otel" in requested:
-        out["otel"] = _otel_block()
+        out["otel"] = _otel_block(platform_admin)
     return out
 
 
@@ -433,7 +501,9 @@ async def health_ready(response: Response) -> dict[str, object]:
     version against Loom's floor, migrations, token state, warm-up loads,
     calibration, config drift, the sandbox, not draining); 503 with the failing
     checks otherwise. The ClickHouse and migrations checks are startup gates: read
-    until they first pass, then not again in this process. Each check reads
+    until they first pass, then not again in this process. A check that is reported
+    and not required, such as `keeper` (whether a KeeperMap read answers), is
+    listed with `required: false` and never turns the answer 503. Each check reads
     in-memory state or a cached answer, so a probe a second is cheap."""
     from server.core import readiness
 
@@ -458,20 +528,24 @@ async def health(
     status. The JSON body always carries the detail; the status code says
     whether this process's ClickHouse ping answered: 200 when it answers, **503
     when it does not**, so a monitor that reads only the code (an uptime check,
-    a blackbox probe) sees the outage. A full pool fails the ping too, so it is
-    no liveness probe: liveness is `/v1/health/live` and readiness
-    `/v1/health/ready`, which the image's healthcheck reads.
+    a blackbox probe) sees the outage. The ping waits at most a readiness check's
+    bound (`readiness_check_timeout_s`) and the readiness checks run beside it, so a
+    store that stops answering turns the answer 503 within that bound. A full pool
+    fails the ping too, so it is no liveness probe: liveness is `/v1/health/live`
+    and readiness `/v1/health/ready`, which the image's healthcheck reads.
 
     `?include=workers,langfuse,events,embedding_cache,llm_cache,otel,mirrors,postgres,capacity`
     opts in to per-subsystem checks, each reported independently: only `clickhouse` makes
     the whole response degraded. `capacity` answers only an unscoped platform admin.
     """
-    from server.core import pg
+    from server.core import pg, readiness
     from server.core.provider_process import process_identity
     from server.observability import instance as _instance
 
     requested = {s.strip() for s in include.split(",") if s.strip()}
-    ch_ok, ch_error = await _ping_clickhouse()
+    # Side by side: under a store that stops answering, the ping and a check that reads
+    # the store each wait the bound, and the answer comes after one bound, not their sum.
+    (ch_ok, ch_error), ready = await asyncio.gather(_ping_clickhouse(), readiness.evaluate())
     admin = await _platform_admin(request)
     platform_admin = admin is not None
     prov = _health_provider_fields(
@@ -522,7 +596,7 @@ async def health(
         # The detail is opt-in: the default answer stays one ping for a monitor that polls it.
         if out["pg_ok"] and "postgres" in requested:
             out["postgres"] = await _postgres_block()
-    out["deployment_config"] = _deployment_config_block()
+    out["deployment_config"] = _deployment_config_block(platform_admin)
     if ch_error:
         out["ch_error"] = ch_error
     if ch_ok:
@@ -531,17 +605,19 @@ async def health(
         from server.core.schema.status import schema_status
 
         out["schema"] = await schema_status()
-    from server.core import readiness
-
     # The same answer /v1/health/ready gives, with the reason for each check.
-    out["readiness"] = (await readiness.evaluate()).as_dict()
+    out["readiness"] = ready.as_dict()
     out["adaptive_thresholds"] = _calibration_block(bool(prov["fake_embedding"]))
+    from server.assistant.app import answer_judge
+
+    # The fingerprint in force is what a calibration of the online judge must name.
+    out["answer_judge"] = answer_judge.status()
     out["ratelimit"] = _ratelimit_block()
     if "mirrors" in requested and settings.code_intel_enabled:
         out["mirrors"] = await _mirrors_block()
     if "capacity" in requested and admin is not None:
         out["capacity"] = await _capacity_block(admin, capacity_org, capacity_namespace)
-    out.update(_included_blocks(requested))
+    out.update(_included_blocks(requested, platform_admin=platform_admin))
     return out
 
 
@@ -601,7 +677,7 @@ async def _capacity_observation(
 async def _pg_ok() -> bool:
     from server.core import pg
 
-    return bool(await _bounded(pg.fetchval("SELECT 1"), 0) == 1)
+    return bool(await _bounded(pg.answers(), False))
 
 
 async def _postgres_block() -> dict[str, object]:
@@ -685,21 +761,25 @@ async def _bounded(read: Awaitable[Any], default: Any) -> Any:
         return default
 
 
-def _deployment_config_block() -> dict[str, object]:
+def _deployment_config_block(platform_admin: bool) -> dict[str, object]:
     """This process against the deployment's published configuration, and the
-    live instances the rate limits divide by."""
+    live instances the rate limits divide by. The drift names a host only to a
+    platform admin (`deployment_config.drift`), and so does who published the
+    snapshot: `loom deployment publish` stamps its host name."""
     from server.core import deployment_config, instances
 
     state = deployment_config.STATE
-    return {
+    out: dict[str, object] = {
         "instance_id": instances.instance_id(),
         "live_hosts": instances.live_hosts(),
         "checked": bool(state["checked"]),
-        "drift": deployment_config.drift(),
-        "published_by": state["published_by"],
+        "drift": deployment_config.drift(hosts=platform_admin),
         "published_at": state["published_at"],
         "error": state["error"],
     }
+    if platform_admin:
+        out["published_by"] = state["published_by"]
+    return out
 
 
 def attach(app: Any) -> None:

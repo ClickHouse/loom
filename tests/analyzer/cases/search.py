@@ -11,15 +11,17 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from server.memory.domain.search_types import SearchQuery
+from server.memory.domain.search_types import SearchQuery, TypeNames
 from tests.analyzer.cases._common import (
     AGENT,
     MODEL,
+    NARROWING,
     NS,
     ORG,
     VEC,
     chunk_cand,
     fact_hit,
+    label_for,
     rows_by_substring,
 )
 from tests.analyzer.corpus import Case, RecordingCH
@@ -40,6 +42,9 @@ def _q(**overrides: Any) -> SearchQuery:
         "query_text": "deploy window friday",
     }
     base.update(overrides)
+    if NARROWING.get() and "label" not in overrides:
+        # A leg driven alone reads the scope the search would have loaded for it.
+        base["label"] = label_for([base["namespace"]])
     return SearchQuery(**base)
 
 
@@ -125,8 +130,9 @@ async def _filters(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _tag_filters(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """Every one of the tags and the excluded tags, on the fact leg and the chunk leg's
-    parent semi-join and anti-join, with and without the read's bounds."""
+    """Every one of the tags and the excluded tags, with those a pack leaves out (another
+    repository's, a private note's), on the fact leg and the chunk leg's parent semi-join and
+    anti-joins, with and without the read's bounds."""
     await _vector_search(
         ch,
         _q(
@@ -137,6 +143,8 @@ async def _tag_filters(ch: RecordingCH, c: dict[str, Any]) -> None:
             tags=["ops", "deploy"] if c["tags"] else [],
             tags_every=c["tags_every"],
             exclude_tags=["wip", "draft"] if c["exclude_tags"] else [],
+            repo_tags=("repo:0123456789",) if c["exclude_tags"] else (),
+            private_tag="" if c["exclude_tags"] else None,
         ),
     )
 
@@ -198,6 +206,14 @@ async def _date_window(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _entity_type(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.search's `entity_type` on the fact leg: the type's entity names, in one bound
+    list or, past one form field, in two."""
+    wide = tuple(f"entity-{i:05d}".ljust(64, "x") for i in range(1_200))
+    names = ("acme", "globex") if c["lists"] == 1 else wide
+    await _vector_search(ch, _q(search_mode=c["search_mode"], entity_names=TypeNames(names)))
+
+
 async def _fact_leg_codes_first(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The thread pin is a setting."""
     await _vector_search(ch, _q(search_mode="semantic", top_k=30))
@@ -245,9 +261,80 @@ async def _set_chunk_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
     await read(ch, _q(), [chunk])
 
 
+# A scope whose graph serves: the filter counts keep every row, and the graph
+# proposes two keys, so the fact statement ranks them inside its identity PREWHERE.
+_GRAPH_ROWS = rows_by_substring(
+    {
+        "SELECT count() AS n FROM loom.memory_vectors ": [{"n": 1}],
+        "SELECT count() AS n FROM loom.memory_embeddings AS e FINAL": [{"n": 1}],
+        "count() AS n FROM (SELECT agent": [
+            {"agent": AGENT, "user_id": "u", "session_id": "s", "memory_key": k, "n": 1}
+            for k in ("k1", "k2")
+        ],
+        "loom.memory_embeddings AS e": [fact_hit("k1")],
+    }
+)
+
+
+async def _graph_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The fact leg of a scope whose method is `hnsw` and whose graph is ready and
+    vouched for: the filter counts, the graph's candidates and the keyed statement."""
+    from server.core.vectors.index import state as index_state
+    from server.memory.app.retrieval import memory_vector_leg
+
+    class _Verified:
+        states = {NS: None}
+
+        def refusal(self, namespace: str, *, model: str, width: int) -> str:
+            return ""
+
+    class _State:
+        def rescored_rows(self) -> int:
+            return 100
+
+    verified = _Verified()
+    verified.states = {NS: _State()}  # type: ignore[dict-item]
+
+    async def slot_values(spec: Any, org: str) -> index_state.SlotValues:
+        return index_state.SlotValues({(NS, "method"): "hnsw", (NS, "build"): "ready"})
+
+    async def verified_states(spec: Any, org: str) -> Any:
+        return verified
+
+    held = (index_state.slot_values, index_state.verified_states)
+    index_state.slot_values, index_state.verified_states = slot_values, verified_states  # type: ignore[assignment]
+    memory_vector_leg.reset_caches()
+    try:
+        await _vector_search(
+            ch,
+            _q(
+                search_mode=c["search_mode"],
+                scope=c["scope"],
+                agent=AGENT if c["scope"] == "private" else "*",
+                user_id="u" if c["filters"] else None,
+                key_axis=c["key_axis"],
+            ),
+        )
+    finally:
+        index_state.slot_values, index_state.verified_states = held  # type: ignore[assignment]
+        memory_vector_leg.reset_caches()
+
+
 def cases() -> list[Case]:
 
     return [
+        Case(
+            "vector_search.graph_leg",
+            MODULE,
+            _graph_leg,
+            {
+                "search_mode": ("semantic", "rrf"),
+                "scope": ("private", "shared"),
+                "filters": (False, True),
+                "key_axis": (False, True),
+            },
+            rows=_GRAPH_ROWS,
+        ),
         Case(
             "recall_credit.closer_window",
             "server.memory.app.recall_credit",
@@ -338,6 +425,13 @@ def cases() -> list[Case]:
                 "until": (False, True),
                 "search_mode": ("semantic", "hybrid", "lexical"),
             },
+            rows=_ROWS,
+        ),
+        Case(
+            "vector_search.entity_type",
+            MODULE,
+            _entity_type,
+            {"lists": (1, 2), "search_mode": ("semantic", "hybrid", "lexical")},
             rows=_ROWS,
         ),
         Case(

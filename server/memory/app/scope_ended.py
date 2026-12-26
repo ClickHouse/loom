@@ -10,8 +10,10 @@ inside the scope has not ended. A row written with no session (`-`) and no `line
 names no lineage and never ends. A branch row ends when a pull request from its branch
 merged at or after the row was written, as the code namespace's PR history records it
 (only a PR whose head branch is in the repository itself), and only a code namespace the
-caller may read is asked: a branch of any other reads as never merged. Ending changes how
-a row is served and labelled, never its content or history.
+caller may read is asked: a branch of any other reads as never merged. Its branch is the
+one its label quotes, in every read that decides it (`fact_scope.branch_tag`, which
+`_labelled_pair` and the statements' `branch_tag_sql` follow). Ending changes how a row
+is served and labelled, never its content or history.
 
 `branch_merged_at` is the only read an automatic surface makes (through the request's
 line, `serve_line.current_serve_line`). The explicit reads label what ended:
@@ -31,6 +33,7 @@ from typing import Any
 
 from server.code.app import memory_links
 from server.code.domain.index.repos import derived_once
+from server.core.ascii_case import ascii_lower
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.naming import ANONYMOUS_IDS
 from server.core.ttl_cache import MISS, TtlCache
@@ -154,7 +157,7 @@ async def _merges(
 
 def _branch(branch_tag: str) -> str:
     """The branch a `branch:` tag names, as the PR history matches it: lowercased."""
-    return fact_scope.ascii_lower(branch_tag.removeprefix(fact_scope.BRANCH_PREFIX))
+    return ascii_lower(branch_tag.removeprefix(fact_scope.BRANCH_PREFIX))
 
 
 async def _lineage_runs(
@@ -170,7 +173,7 @@ async def _lineage_runs(
     for lineage, sessions in sessions_by_lineage.items():
         held = members[lineage] = set()
         for session in {lineage, *sessions}.difference(ANONYMOUS_IDS):
-            sid = fact_scope.ascii_lower(session)
+            sid = ascii_lower(session)
             held.add(sid)
             stored.setdefault(sid, set()).add(session)
     runs = await _session_runs(org, ns, scope, stored)
@@ -197,9 +200,9 @@ def _goal(runs: Sequence[tuple[str, SessionRuns]], session: str, lineage: str) -
     is on the record and its user is in the caller's read scope; "" otherwise. `runs` is
     keyed by lowercased session, and a `lineage:` tag keeps the case it was written in."""
     held = dict(runs)
-    if fact_scope.ascii_lower(session) not in held:
+    if ascii_lower(session) not in held:
         session = lineage
-    run = held.get(fact_scope.ascii_lower(session))
+    run = held.get(ascii_lower(session))
     if run is None or run.off_record:
         return ""
     return run.goal if row_in_read_scope(request_scope(), run.run_user, session) else ""
@@ -211,9 +214,10 @@ async def mark_ended(
     """Set `fact_scope_ended` on each session or branch item (search hits of `namespace`
     unless they name their own, or entries of its list) that is off `line` and has
     ended, and on a search hit the label that says so: `(session ended)`, `(branch <b>
-    merged)`, or for a session that has not ended its day and goal. Whether it set a
-    label. Reads nothing when no such item is off the line; at most one runs read per
-    namespace and one merge read per code namespace."""
+    merged)` for the branch `<b>` whose merge was read (`_labelled_pair`), or for a
+    session that has not ended its day and goal. Whether it set a label. Reads nothing
+    when no such item is off the line; at most one runs read per namespace and one merge
+    read per code namespace."""
     sessions: dict[str, dict[str, list[tuple[Any, str]]]] = {}  # ns -> lineage -> items
     branches: dict[str, list[tuple[Any, tuple[str, str], datetime | None]]] = {}  # ns -> items
     for item in items:
@@ -227,7 +231,7 @@ async def mark_ended(
             lineage = fact_scope.lineage_of(tags, session)
             sessions.setdefault(ns, {}).setdefault(lineage, []).append((item, session))
         else:
-            branches.setdefault(ns, []).append((item, _branch_pair(tags), created_at))
+            branches.setdefault(ns, []).append((item, _labelled_pair(tags), created_at))
     labelled = False
     try:
         now = naive_utc_now()
@@ -247,8 +251,11 @@ async def mark_ended(
                 if merged and created_at and created_at <= merged:
                     item.fact_scope_ended = True
                     if isinstance(item, _MemorySearchHit):
-                        item.fact_scope_label = served_label.scope_label(
+                        merged_label = served_label.scope_label(
                             "branch", here=False, branch=item.fact_branch, ended=True
+                        )
+                        item.fact_scope_label = served_label.note_label(
+                            merged_label, private=item.private
                         )
                         labelled = True
     except Exception as e:  # noqa: BLE001 — an unread end leaves the rows labelled as not ended
@@ -261,13 +268,14 @@ def _mark_session(item: Any, *, ended: bool, goal: str) -> bool:
     item.fact_scope_ended = ended
     if not (isinstance(item, _MemorySearchHit) and (ended or goal)):
         return False
-    item.fact_scope_label = served_label.scope_label(
+    label = served_label.scope_label(
         "session",
         here=False,
         ended=ended,
         written=served_label.written_day(parse_iso_dt(item.created_at)),
         goal=goal,
     )
+    item.fact_scope_label = served_label.note_label(label, private=item.private)
     return True
 
 
@@ -325,7 +333,7 @@ async def scoped_ended(org: str, namespace: str, since: datetime) -> ScopedEnded
             if fact_scope.fact_scope_of(r.tags) == "session":
                 lineages.setdefault(r.lineage, set()).add(r.session)
             else:
-                pairs.add(_branch_pair(r.tags))
+                pairs.add(_labelled_pair(r.tags))
         runs = await _lineage_runs(org, namespace, lineages)
         merges = await _merges(org, namespace, pairs)
     except Exception as e:  # noqa: BLE001 — an unread count leaves the startup pack whole
@@ -339,14 +347,17 @@ async def scoped_ended(org: str, namespace: str, since: datetime) -> ScopedEnded
             at = ends[r.lineage]
             done = at is not None and since <= at
         else:
-            at = merges.get(_branch_pair(r.tags))
+            at = merges.get(_labelled_pair(r.tags))
             done = at is not None and since <= at and r.created_at <= at
         if done:
             ended.append(r.memory_key)
     return ScopedEnded(count=len(ended), keys=list(dict.fromkeys(ended))[:_KEYS_SHOWN])
 
 
-def _branch_pair(tags: Sequence[str]) -> tuple[str, str]:
-    """(repo tag, branch tag) of a branch row."""
-    _, repo, branch = fact_scope.scope_key(tags, "")
-    return fact_scope.REPO_PREFIX + repo, fact_scope.BRANCH_PREFIX + branch
+def _labelled_pair(tags: Sequence[str]) -> tuple[str, str]:
+    """(repo tag, branch tag) whose merge ends a branch row: its first `repo:` tag, and
+    the `branch:` tag a label quotes (`fact_scope.branch_tag`), as `ended_filter`'s
+    statement reads them. A tag with no value is the prefix alone, which names nothing
+    to look up (`_merges`)."""
+    repo = fact_scope.tag_value(tags, fact_scope.REPO_PREFIX)
+    return fact_scope.REPO_PREFIX + repo, fact_scope.branch_tag(tags) or fact_scope.BRANCH_PREFIX

@@ -3,16 +3,17 @@ bytes the dashboard's Copy search commands gives (tests/fixtures/search_commands
 The namespace listing and every grep call follow `next_cursor`, a grep reading any case
 1,000 lines at a time; every memory.list call reads every agent, user and session and
 advances `offset` by `rows_read` until `truncated` is false; a form is one shell word
-whatever it holds, and a form and a namespace are sent as JSON; a caller who may not list
-the org searches the active namespaces it holds a role in. The script runs against a fake
-`loom` and writes every answer to rows.json, which reads as the pages the preview takes.
+whatever it holds, and a form and a namespace are sent as JSON; a caller the org listing
+refuses AUTH_INSUFFICIENT searches the active namespaces it holds a role in, and any other
+failure of the listing stops the script. The script runs against a fake `loom` and writes
+every answer to rows.json, which reads as the pages the preview takes.
 
 A defect these fail on: a namespace past the listing's first page left unsearched, a grep
 that misses a form stored in another case, a memory loop that stops at a page whose rows
 were filtered out, a form split or run by the shell, a namespace with a space or a `*`
 split or expanded by the shell, a form that starts with @ read as a file name, a
-namespace admin's search that stops at the org listing, or the two clients giving
-different scripts."""
+namespace admin's search that stops at the org listing, an org admin's search narrowed
+by an outage, or the two clients giving different scripts."""
 
 from __future__ import annotations
 
@@ -47,8 +48,9 @@ def test_every_call_carries_its_paging_arguments() -> None:
 
 
 # A fake `loom call` answering two namespace.list pages, the second naming a namespace
-# with a space and a `*` (or, under NOT_ORG_ADMIN, refusing it and answering
-# namespace.list_mine), then per namespace two grep pages, echoing the namespace sent as
+# with a space and a `*` (or, under NOT_ORG_ADMIN, refusing it as `loom call` words an
+# AUTH_INSUFFICIENT refusal and answering namespace.list_mine; under LIST_DOWN, failing
+# it as an outage), then per namespace two grep pages, echoing the namespace sent as
 # JSON, and two memory.list pages (the first truncated, with more rows read than
 # listed), as the guide's loop meets them. Like the real one it reads `name=@file` as a
 # file, which no call may send; each call's arguments are logged one a line to calls.log.
@@ -66,7 +68,8 @@ for arg in "$@"; do
 done
 case "$op" in
 namespace.list)
-  [ -z "${NOT_ORG_ADMIN:-}" ] || { echo 'forbidden' >&2; exit 1; }
+  [ -z "${NOT_ORG_ADMIN:-}" ] || { echo 'loom call: [AUTH_INSUFFICIENT] role ORG_ADMIN required' >&2; exit 1; }
+  [ -z "${LIST_DOWN:-}" ] || { echo 'loom call: [BACKEND_UNAVAILABLE] try again' >&2; exit 1; }
   case "$*" in
   *'cursor:="n1"'*) echo '{"rows": [{"namespace": "q3 *plans"}], "next_cursor": null}' ;;
   *) echo '{"rows": [{"namespace": "eng"}], "next_cursor": "n1"}' ;;
@@ -88,7 +91,9 @@ esac
 """
 
 
-def _run(tmp_path: Path, forms: list[str], **env: str) -> subprocess.CompletedProcess[str]:
+def _run(
+    tmp_path: Path, forms: list[str], *, check: bool = True, **env: str
+) -> subprocess.CompletedProcess[str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     loom = bin_dir / "loom"
@@ -101,7 +106,7 @@ def _run(tmp_path: Path, forms: list[str], **env: str) -> subprocess.CompletedPr
         ["sh", str(script)],
         cwd=tmp_path,
         env={**os.environ, **path, **env},
-        check=True,
+        check=check,
         timeout=60,
         capture_output=True,
         text=True,
@@ -138,3 +143,14 @@ def test_a_caller_who_may_not_list_the_org_searches_its_own_namespaces(tmp_path:
         {"namespace": "eng", "documents": ["drive://a", "drive://b"]},
         {"memories": ["m1", "m2"]},
     ]
+
+
+@NEEDS_JQ
+def test_a_listing_that_fails_otherwise_stops_the_search(tmp_path: Path) -> None:
+    """Only the org listing's AUTH_INSUFFICIENT refusal narrows the search: an outage
+    stops the script with its error, never searching the caller's own namespaces alone."""
+    done = _run(tmp_path, ["ana@acme.com"], check=False, LIST_DOWN="1")
+    assert done.returncode != 0
+    assert "[BACKEND_UNAVAILABLE] try again" in done.stderr
+    assert "Searching the namespaces you hold a role in." not in done.stderr
+    assert not (tmp_path / "rows.json").exists()

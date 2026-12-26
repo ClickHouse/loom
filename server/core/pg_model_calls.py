@@ -51,7 +51,7 @@ async def write(setting: dict[str, Any]) -> None:
     statement."""
     text = {k: setting[k] for k in ("org", "reason", "updated_by", "locked_by")}
     pg.refuse_unstorable(text)
-    await pg.execute(
+    await pg.execute_in_transaction(
         _UPSERT,
         text["org"],
         bool(setting["enabled"]),

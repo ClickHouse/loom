@@ -1,4 +1,5 @@
 import childProcess, { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs, {
   existsSync,
   mkdirSync,
@@ -53,7 +54,14 @@ beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "loom-creds-"));
   vi.stubEnv("HOME", home);
   vi.stubEnv("USERPROFILE", home);
-  for (const name of ["LOOM_PROFILE", "LOOM_BASE_URL", "LOOM_API_KEY", "LOOM_CLIENT_ID", "LOOM_WORKLOAD_TOKEN"])
+  for (const name of [
+    "LOOM_PROFILE",
+    "LOOM_BASE_URL",
+    "LOOM_API_KEY",
+    "LOOM_CLIENT_ID",
+    "LOOM_WORKLOAD_TOKEN",
+    "LOOM_DPOP",
+  ])
     vi.stubEnv(name, "");
 });
 afterEach(() => {
@@ -1089,6 +1097,27 @@ describe("logout and whoami", () => {
     "`loom whoami --profile default`, or sign in here with " +
     "`loom login --server https://other.example --profile '<name>'` and give the commands " +
     "that call it `--profile '<name>'` (or set LOOM_PROFILE)";
+
+  it("whoami sends a bot's token bound to its key under the DPoP scheme, with a proof for the request", async () => {
+    const srv = fakeServer();
+    srv.queue("/oauth/token", { status: 200, body: { access_token: "bot-t", token_type: "DPoP", expires_in: 3600 } });
+    const proofs: string[] = [];
+    const fetch = (url: string, init: RequestInit) => {
+      const proof = new Headers(init.headers).get("dpop");
+      if (url.endsWith("/v1/whoami") && proof) proofs.push(proof);
+      return srv.fetch(url, init);
+    };
+    vi.stubEnv("LOOM_BASE_URL", SERVER);
+    vi.stubEnv("LOOM_CLIENT_ID", "bot-1");
+    vi.stubEnv("LOOM_WORKLOAD_TOKEN", "wl");
+    vi.stubEnv("LOOM_DPOP", "1");
+    expect(await whoami(undefined, { fetch })).toMatchObject({ credential: "LOOM_CLIENT_ID" });
+    expect(srv.sent.at(-1)?.auth).toBe("DPoP bot-t");
+    expect(proofs).toHaveLength(1);
+    const claims = JSON.parse(Buffer.from(proofs[0].split(".")[1], "base64url").toString());
+    const ath = createHash("sha256").update("bot-t").digest("base64url");
+    expect(claims).toMatchObject({ htm: "GET", htu: `${SERVER}/v1/whoami`, ath });
+  });
 
   it("whoami asks with the credential a client sends, in its order, at the server loom call picks", async () => {
     store("default");

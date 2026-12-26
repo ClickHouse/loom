@@ -1,8 +1,9 @@
 /** Grant readable outside the org… in a collection's Share dialog: offered to a collection
  *  admin who is also an org admin and to a platform admin, disabled with who may use it for
- *  anyone else; a dry run counts what the grant opens, and Confirm sends its hash. A grant to
- *  the public reads "readable outside the org" wherever it is listed, and its removal asks
- *  what it hides first. */
+ *  anyone else; a dry run counts what the grant opens, and Confirm sends its hash. A dry run
+ *  or a confirm, answered or refused, reads the members again. A grant to the public reads
+ *  "readable outside the org" wherever it is listed, and its removal asks what it hides
+ *  first. */
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api";
@@ -10,7 +11,7 @@ import * as sources from "../api/knowledgeSources";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
-import { PUBLIC_COLLECTION_REASON } from "../lib/role";
+import { PUBLIC_COLLECTION_REASON } from "../lib/publicGrantGate";
 import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { roleState, renderAsRoles, type TestRole } from "../test/renderAsRoles";
@@ -48,8 +49,12 @@ const grant = (subject: string, role = "viewer") => ({
   granted_at: at,
   granted_by: "ada",
 });
+/** A confirm the server refused for its dry run, by `reason`. */
+const refused = (reason: string) =>
+  new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: "run the dry run again", detail: { reason } });
 const COUNTS = {
-  items_readable: 12,
+  items_readable: 13,
+  items_without_removals: 12,
   rows_readable: 30,
   feeding_sources: [
     { name: "handbook-wiki", kind: "web", sync_status: "ok", last_synced_at: at },
@@ -62,7 +67,7 @@ const COUNTS = {
 };
 
 /** The dialog as the page opens it: the collection's admin by the caller's admin grant there. */
-const dialog = () => (
+const dialog = (onChanged?: () => void) => (
   <MembersDialog
     open
     onOpenChange={() => {}}
@@ -70,6 +75,7 @@ const dialog = () => (
     namespace={PLACE}
     label="Handbook"
     manage={!!useStore.getState().myNamespaces?.some((m) => m.role === "admin")}
+    onChanged={onChanged}
   />
 );
 
@@ -108,6 +114,23 @@ describe("Grant readable outside the org… in the Share dialog", () => {
     expect(api.createGrant).not.toHaveBeenCalled();
   });
 
+  it("is unavailable while only the first grants were read, as a grant to the public may be past them", async () => {
+    signIn("admin_org_admin");
+    const user = userEvent.setup();
+    let page = 0;
+    vi.mocked(api.listGrants).mockImplementation(
+      async () => ({ rows: [grant(`member-${page++}`)], next_cursor: "more" }) as never,
+    );
+    render(dialog());
+    const control = await screen.findByRole("button", { name: ACTION });
+    expect(control).toHaveAttribute("aria-disabled", "true");
+    expect(control).toHaveAccessibleDescription(
+      "Only the first 10,000 grants were read, so it may be readable outside the org already.",
+    );
+    await user.click(control);
+    expect(api.createGrant).not.toHaveBeenCalled();
+  });
+
   it("counts what the grant opens before Confirm, then grants with the dry run's hash", async () => {
     signIn("admin_org_admin");
     const user = userEvent.setup();
@@ -137,54 +160,109 @@ describe("Grant readable outside the org… in the Share dialog", () => {
     });
     const step = await screen.findByRole("region", { name: TITLE });
     expect(within(step).getByRole("heading", { name: TITLE })).toBeInTheDocument();
-    expect(within(step).getByText("12 items become readable outside the org.")).toBeInTheDocument();
+    expect(
+      within(step).getByText("12 items with no removal entry become readable outside the org."),
+    ).toBeInTheDocument();
+    expect(
+      within(step).getByText(
+        "1 more item you read carries a removal entry, which can withhold it from readers outside the org.",
+      ),
+    ).toBeInTheDocument();
     expect(within(step).getByText("Sources that write into it: handbook-wiki and policies.")).toBeInTheDocument();
     expect(
       within(step).getByText(
         "About 4 rows in Team notes stay withheld from readers outside the org: 4 written from places shared with everyone in the org.",
       ),
     ).toBeInTheDocument();
-    expect(onChanged).not.toHaveBeenCalled();
+    // The members are read again after the dry run, and again after the grant.
+    await waitFor(() => expect(api.listGrants).toHaveBeenCalledTimes(2));
     await user.click(within(step).getByRole("button", { name: "Confirm" }));
-    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(api.listGrants).toHaveBeenCalledTimes(3));
+    expect(onChanged).toHaveBeenCalledTimes(2);
     expect(api.createGrant).toHaveBeenLastCalledWith({ org: ORG, namespace: PLACE }, "public", "viewer", {
       previewSha256: HASH,
     });
-    expect(toast).toHaveBeenCalledWith("Readable outside the org: 12 items and 30 rows.", "ok");
+    expect(toast).toHaveBeenCalledWith("Readable outside the org: 12 items with no removal entry and 30 rows.", "ok");
     expect(screen.queryByRole("region", { name: TITLE })).toBeNull();
   });
 
-  it("keeps the confirm open when access changed since the dry run, and runs it again", async () => {
+  // A dry run past its expiry is refused with preview_required: a Confirm kept in its place
+  // would be refused the same way at every click.
+  it.each([
+    ["preview_changed", "Access changed since the dry run. Run it again."],
+    ["preview_required", "The dry run expired. Run it again."],
+  ])("keeps the confirm open after %s, and runs the dry run again", async (reason, said) => {
     signIn("platform_admin");
     const user = userEvent.setup();
     vi.mocked(api.createGrant)
       .mockResolvedValueOnce({ subject: "public", role: "viewer", preview: { ...COUNTS, preview_sha256: HASH } })
-      .mockRejectedValueOnce(
-        new ApiError({
-          status: 409,
-          code: "PRECONDITION_FAILED",
-          message: "the collection's grants changed since the dry run",
-          detail: { reason: "preview_changed" },
-        }),
-      )
+      .mockRejectedValueOnce(refused(reason))
       .mockResolvedValueOnce({
         subject: "public",
         role: "viewer",
-        preview: { ...COUNTS, items_readable: 13, preview_sha256: "e".repeat(64) },
+        preview: { ...COUNTS, items_without_removals: 13, preview_sha256: "e".repeat(64) },
       });
     render(dialog());
     await user.click(await screen.findByRole("button", { name: ACTION }));
     const step = await screen.findByRole("region", { name: TITLE });
     await user.click(within(step).getByRole("button", { name: "Confirm" }));
-    expect(await within(step).findByText("Access changed since the dry run. Run it again.")).toBeInTheDocument();
+    expect(await within(step).findByText(said)).toBeInTheDocument();
     await user.click(within(step).getByRole("button", { name: "Dry run" }));
-    expect(await within(step).findByText("13 items become readable outside the org.")).toBeInTheDocument();
+    expect(
+      await within(step).findByText("13 items with no removal entry become readable outside the org."),
+    ).toBeInTheDocument();
     expect(api.createGrant).toHaveBeenLastCalledWith({ org: ORG, namespace: PLACE }, "public", "viewer", {
       dryRun: true,
     });
   });
 
-  it("shows the server's words for a restricted collection, and opens no confirm", async () => {
+  it("reads the members again after a refused confirm, and a grant to the public made meanwhile takes the control's place", async () => {
+    signIn("admin_org_admin");
+    const user = userEvent.setup();
+    const onChanged = vi.fn();
+    let stored = [grant("ada", "admin"), grant("carol")];
+    vi.mocked(api.listGrants).mockImplementation(async () => ({ rows: stored }) as never);
+    vi.mocked(api.createGrant)
+      .mockResolvedValueOnce({ subject: "public", role: "viewer", preview: { ...COUNTS, preview_sha256: HASH } })
+      .mockImplementationOnce(async () => {
+        // Another admin granted it to the public after this dry run.
+        stored = [...stored, grant("public")];
+        throw refused("preview_changed");
+      });
+    render(dialog(onChanged));
+    await user.click(await screen.findByRole("button", { name: ACTION }));
+    const step = await screen.findByRole("region", { name: TITLE });
+    await user.click(within(step).getByRole("button", { name: "Confirm" }));
+    expect(await screen.findByText("Public: readable outside the org")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: TITLE })).toBeNull();
+    expect(screen.queryByRole("button", { name: ACTION })).toBeNull();
+    expect(api.createGrant).toHaveBeenCalledTimes(2);
+    // The page's sharing header is read again as the dialog closes.
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  // The server answers the dry run with its preview whatever the grants hold, so the read
+  // that follows it is what keeps a second grant from being offered.
+  it("reads the members again after a dry run, and a grant to the public made before it leaves no Confirm", async () => {
+    signIn("admin_org_admin");
+    const user = userEvent.setup();
+    let stored = [grant("ada", "admin"), grant("carol")];
+    vi.mocked(api.listGrants).mockImplementation(async () => ({ rows: stored }) as never);
+    vi.mocked(api.createGrant).mockImplementationOnce(async () => {
+      // Another admin granted it to the public after the dialog read its members.
+      stored = [...stored, grant("public")];
+      return { subject: "public", role: "viewer", preview: { ...COUNTS, preview_sha256: HASH } };
+    });
+    render(dialog());
+    await user.click(await screen.findByRole("button", { name: ACTION }));
+    expect(await screen.findByText("Public: readable outside the org")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("region", { name: TITLE })).toBeNull());
+    expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+    expect(screen.queryByRole("button", { name: ACTION })).toBeNull();
+    expect(api.createGrant).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the server's words for a restricted collection, opens no confirm and reads the members again", async () => {
     signIn("admin_org_admin");
     const user = userEvent.setup();
     vi.mocked(api.createGrant).mockRejectedValue(
@@ -196,10 +274,13 @@ describe("Grant readable outside the org… in the Share dialog", () => {
       }),
     );
     render(dialog());
-    await user.click(await screen.findByRole("button", { name: ACTION }));
+    const control = await screen.findByRole("button", { name: ACTION });
+    expect(api.listGrants).toHaveBeenCalledTimes(1);
+    await user.click(control);
     const said = await screen.findByText(/a restricted collection is not granted to public/);
     expect(said.closest('[role="alert"]')).not.toBeNull();
     expect(screen.queryByRole("region", { name: TITLE })).toBeNull();
+    await waitFor(() => expect(api.listGrants).toHaveBeenCalledTimes(2));
   });
 
   it("reports a dry run a server a release behind refused as not applied, and opens no confirm", async () => {
@@ -227,7 +308,7 @@ describe("Grant readable outside the org… in the Share dialog", () => {
     const user = userEvent.setup();
     render(dialog());
     await user.click(await screen.findByRole("button", { name: "Add member" }));
-    await user.type(screen.getByRole("textbox"), "public{Enter}");
+    await user.type(screen.getByRole("textbox", { name: /to share with/ }), "public{Enter}");
     expect(await screen.findByText(`To make it readable outside the org, use ${ACTION}`)).toBeInTheDocument();
     expect(api.createGrant).not.toHaveBeenCalled();
   });
@@ -250,6 +331,30 @@ describe("A grant to the public in the members list", () => {
     expect(document.body.textContent?.toLowerCase()).not.toContain("link");
   });
 
+  it("offers no field classes on the public grant, which reads none unmasked", async () => {
+    signIn("admin_org_admin");
+    vi.mocked(api.listGrants).mockResolvedValue({
+      rows: [grant("ada", "admin"), grant("carol"), grant("public")],
+      defined_field_classes: ["contact"],
+    } as never);
+    render(dialog());
+    expect(await screen.findByRole("button", { name: "Field classes carol reads unmasked" })).toBeInTheDocument();
+    const row = screen.getByText("Public: readable outside the org").closest("li") as HTMLElement;
+    expect(within(row).queryByRole("button", { name: /Field classes/ })).toBeNull();
+  });
+
+  it("offers no Remove the end date on a public grant that ends, which only its own dry run changes", async () => {
+    signIn("admin_org_admin");
+    const ends = { expires_at: "2099-01-01T00:00:00Z" };
+    vi.mocked(api.listGrants).mockResolvedValue({
+      rows: [grant("ada", "admin"), { ...grant("carol"), ...ends }, { ...grant("public"), ...ends }],
+    } as never);
+    render(dialog());
+    expect(await screen.findByRole("button", { name: "Remove the end date of carol's access" })).toBeInTheDocument();
+    const row = screen.getByText("Public: readable outside the org").closest("li") as HTMLElement;
+    expect(within(row).queryByRole("button", { name: /Remove the end date/ })).toBeNull();
+  });
+
   it("asks what its removal hides first, and revokes without a dry run on Confirm", async () => {
     signIn("admin_org_admin");
     const user = userEvent.setup();
@@ -263,7 +368,10 @@ describe("A grant to the public in the members list", () => {
       [{ org: ORG, namespace: PLACE }, "public", { dryRun: true }],
       [{ org: ORG, namespace: PLACE }, "public"],
     ]);
-    expect(vi.mocked(confirmAction).mock.calls[0]?.[0].title).toBe("Stop making Handbook readable outside the org?");
+    expect(vi.mocked(confirmAction).mock.calls[0]?.[0]).toMatchObject({
+      title: "Stop making Handbook readable outside the org?",
+      confirmLabel: "Stop sharing",
+    });
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Stopped making Handbook readable outside the org", "ok"));
   });
 });
@@ -295,7 +403,14 @@ describe("publicPreviewLines", () => {
 
   it("words a count of one in the singular", () => {
     const one = { namespace: "team-notes", rows: 1, counted: true };
-    const lines = publicPreviewLines({ ...COUNTS, lapsed_withheld: [one], shadow_rows_withheld: 1 }, (ns) => ns);
+    const lines = publicPreviewLines(
+      { ...COUNTS, items_readable: 3, items_without_removals: 1, lapsed_withheld: [one], shadow_rows_withheld: 1 },
+      (ns) => ns,
+    );
+    expect(lines).toContain("1 item with no removal entry becomes readable outside the org.");
+    expect(lines).toContain(
+      "2 more items you read carry a removal entry, which can withhold them from readers outside the org.",
+    );
     expect(lines).toContain("About 1 row in team-notes stays withheld from readers outside the org.");
     expect(lines).toContain("1 row written from places the public does not read stays withheld.");
   });

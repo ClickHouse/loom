@@ -112,10 +112,9 @@ def _load_repo_dotenv():
     LLM clients in-process (the embedding_worker's run_pass, parts of
     set_from_messages, etc). If the SERVER (running in docker) has
     OPENAI_API_KEY set via .env but the TEST process doesn't, the
-    two processes pick different providers for the same logical
-    operation — fake-ngram-1024 in the test, text-embedding-3-small
-    in the server — and rows written by one are invisible to the
-    other (embedding_model is part of memory_embeddings' ORDER BY).
+    test's embedder raises EmbedderKeyMissing where the server's
+    embeds, and the test's LLM falls back to the fake client where the
+    server's calls its provider.
 
     Only fills missing variables; existing values stay (so CI's
     "no key" mode keeps working). The variables it added are removed at
@@ -243,7 +242,8 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     keyring.sign_with_root_only()
 
 
-@pytest.fixture
+# Session-scoped, as it holds nothing: a module's fixture mints with it too.
+@pytest.fixture(scope="session")
 def mint_test_token():
     """A callable minting a JWT for the test's own org (a service account's unless
     `is_service_account=False`, a person's), for tests that construct `Agent(...)`

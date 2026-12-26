@@ -18,6 +18,7 @@ from tests.integration.test_source_worker_turn_ch import (
     _assigned,
     _claimed,
     _post,
+    qualify_revision,
 )
 
 _COMMIT = "knowledge.source.worker.commit"
@@ -81,8 +82,8 @@ def test_a_stored_report_proves_its_words_to_the_card(
     stored, when the card does not show its words proven or the mode they admit, when a
     `document_permissions` pass reads as proven, when a viewer is shown a reason, when the
     next claim asks again for the stored digest, when a turn without a report drops the
-    stored one, or when the report still proves its words once the source is assigned a
-    profile one byte away."""
+    stored one, when a profile one byte away is approved before it qualified under its
+    own digest, or when its approval does not carry the report that qualified it."""
     base = control_plane_url
     org, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, "qualify")
     admin = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
@@ -127,38 +128,36 @@ def test_a_stored_report_proves_its_words_to_the_card(
     assert _ended(base, worker, org, following["claim"])["qualification"] == ""
     assert _words(base, admin, org)["listing"]["proven"]
 
-    # Assigned again on a profile whose digest is one byte away: the stored report judged
-    # another spec, so it proves none of its words and the next turn qualifies again.
+    # A profile whose digest is one byte away is a revision: refused until it qualified
+    # under its own digest, then approved with the report that qualified it.
     changed = DIGEST[:-1] + "c"
-    moved = _post(
-        base,
-        admin,
-        "knowledge.source.worker_assign",
-        {
-            **at,
-            "worker_subject": WORKER,
-            "reader": "pages",
-            "ref": "notes-1",
-            "generation": 1,
-            "profile_digest": changed,
-            "selection": "selected",
-            "items": [{"id": "page-1"}, {"id": "page-2"}],
-        },
-    )
+    assignment = {
+        **at,
+        "worker_subject": WORKER,
+        "reader": "pages",
+        "ref": "notes-1",
+        "generation": 1,
+        "profile_digest": changed,
+        "selection": "selected",
+        "items": [{"id": "page-1"}, {"id": "page-2"}],
+    }
+    refused = _post(base, admin, "knowledge.source.worker_assign", assignment)
+    assert refused.status_code == 422, refused.text[:300]
+    assert refused.json()["detail"]["reason"] == "revision_unqualified"
+    assert _ceiling(base, admin, org) == "index"
+    qualify_revision(base, admin, worker, org, held=DIGEST, digest=changed)
+    revision = _card(base, admin, org)
+    assert revision["capabilities"]["listing"]["proven"]  # still the assigned spec's
+    moved = _post(base, admin, "knowledge.source.worker_assign", assignment)
     assert moved.status_code == 200 and moved.json()["changed"], moved.text[:300]
     shown = _words(base, admin, org)
-    for word in _PROVEN:
-        assert (shown[word]["declared"], shown[word]["proven"], shown[word]["reason"]) == (
-            True,
-            False,
-            "other_digest",
-        )
-    assert _ceiling(base, admin, org) == "none"
-    assert _post(base, writer, "knowledge.source.sync_now", at).status_code == 200
+    assert shown["listing"]["proven"] and not shown["list_changes"]["declared"]
     poll = {"org": org, "readers": ["pages"], "profile_digests": [changed]}
+    assert _post(base, writer, "knowledge.source.sync_now", at).status_code == 200
     again = _post(base, worker, "knowledge.source.worker.claim", poll)
     assert again.status_code == 200, again.text[:300]
-    assert again.json()["source"]["qualify"] == {"stage": "live", "reason": "first"}
+    assert again.json()["source"]["profile_digest"] == changed
+    assert "qualify" not in again.json()["source"]
 
 
 def test_a_report_of_another_spec_or_a_claim_not_the_callers_proves_nothing(

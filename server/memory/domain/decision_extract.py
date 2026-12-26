@@ -21,11 +21,12 @@ import re
 import unicodedata
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import groupby
 from typing import Any, Final, Literal
 
 from server.code.domain.anchor import mentions as code_mentions
 from server.code.domain.extract.lang_markdown import is_markdown_path
-from server.knowledge.domain.discussion import ITEM_TYPES as STORED_ITEM_TYPES
+from server.knowledge.domain.citations import compared_text, locate_each
 from server.knowledge.domain.discussion import Turn
 from server.knowledge.domain.section_split import SEPARATOR, Section, detect_sections
 from server.memory.domain.corpus_synthesis import CorpusChunk, Window
@@ -37,14 +38,19 @@ from server.memory.domain.decision_statement import (
     collapse_ws,
     states_reason,
 )
+from server.memory.domain.graph_quality import MAX_ROW_ENTITIES, canonical_entities
 from server.memory.domain.provenance import DeclaredSourceClass
+from server.memory.domain.record_identity import canonical_value
+from server.memory.domain.sensitivity import detect_sensitivity, reads_high
 
 # What the run reads: a design document, a merged pull request's description, or a
 # conversation (a meeting, a chat, an email or an issue thread).
 Profile = Literal["design_doc", "pr_description", "discussion"]
-# The stored item types read as a conversation (`profile_for`): every discussion's but a
-# plain document's.
-DISCUSSION_ITEM_TYPES: Final = frozenset(STORED_ITEM_TYPES) - {"other_document"}
+# The stored item types read as a conversation (`profile_for`). A new discussion item type
+# is mined as a design document until it is listed here.
+DISCUSSION_ITEM_TYPES: Final = frozenset(
+    {"meeting_transcript", "slack_thread", "slack_channel_day", "issue_thread", "email_thread"}
+)
 # not a setting: the decisions one PR description yields (PRD N1.14)
 PR_MAX_CANDIDATES: Final = 5
 # The ids of stored statements the support check reads beside the extractor's own rows: a
@@ -96,13 +102,24 @@ _PR_NUMBER = re.compile(r"^(?:#|PR\s*#?)\d+$", re.I)
 _SETTING_NAME = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$")
 _BARE_CAMEL = re.compile(r"^[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*$")
 
+# The entities key of every read prompt, the kinds the entity extractor's prompt asks
+# for. A mined decision is written with the names its quotes hold (`named_entities`), read
+# in the call that mines it, and the entity extractor spends no call on a row that has some.
+_ENTITIES_KEY: Final = (
+    f"- entities: at most {MAX_ROW_ENTITIES} names the decision's quotes write, most salient "
+    "first: people, places and organizations, then projects, products, tools and "
+    "technologies, then file paths and identifiers; each as a quote writes it, never a "
+    "generic noun, verb or pronoun.\n"
+)
+
 SYSTEM = (
     "You read a design document and list the design decisions it records, for a store "
     "that coding agents read before they edit the code a decision governs. An agent that "
     "reads a decision must not propose again an option the document rejected, must keep a "
     "constraint it states, and must be able to say why.\n"
     'Reply with one JSON object, {"decisions": [...]}, each item with the keys category, '
-    "scenario, outcome, evidence, reasons, rejected, is_constraint, stage and mentions.\n"
+    "scenario, outcome, evidence, reasons, rejected, is_constraint, stage, mentions and "
+    "entities.\n"
     "- category: design:<component>, lower case, so decisions about one component share "
     "it.\n"
     "- scenario: the specific situation decided, one short clause, specific enough that "
@@ -128,7 +145,8 @@ SYSTEM = (
     "document) is proposed unless the text says it was built. When unsure, proposed.\n"
     "- mentions: the class, function, file and setting names and pull request numbers the "
     "document names for the decision, as written.\n"
-    "Each quote is copied character for character from the document, 3 to 30 words on one "
+    + _ENTITIES_KEY
+    + "Each quote is copied character for character from the document, 3 to 30 words on one "
     "line; a section heading is document text. Every reason and every rejected option "
     "has its own evidence. One item per choice: merge what the document says about one "
     "choice across its sections, and do not split a choice into the steps of its "
@@ -152,7 +170,7 @@ DISCUSSION_SYSTEM: Final = (
     "its speaker's name where the text names one.\n"
     'Reply with one JSON object, {"decisions": [...]}, each item with the keys category, '
     "scenario, outcome, evidence, reasons, rejected, is_constraint, stage, mentions, "
-    "decision_maker, owner and due.\n"
+    "entities, decision_maker, owner and due.\n"
     "- category: exactly one of {categories}; other when none fits.\n"
     "- scenario: the specific situation decided, one short clause, specific enough that "
     "another conversation's decision does not share it.\n"
@@ -170,7 +188,8 @@ DISCUSSION_SYSTEM: Final = (
     "unsure, proposed.\n"
     "- mentions: the class, function, file and setting names the conversation names for "
     "the decision, as written.\n"
-    '- decision_maker: {"name": ..., "evidence": <quote>} only when a quote says who '
+    + _ENTITIES_KEY
+    + '- decision_maker: {"name": ..., "evidence": <quote>} only when a quote says who '
     'decided: "P decided", "P made the call", "P signed off", "P approved", '
     '"we agreed with P\'s call", or "I decided" said by P. Never who announced, '
     "summarised or proposed it. null otherwise.\n"
@@ -178,8 +197,9 @@ DISCUSSION_SYSTEM: Final = (
     'the decision out: "I will" or "I\'ll" said by P, "P will", "P owns", '
     '"assigned to P". A suggestion, a question or a hope is no commitment. null '
     "otherwise.\n"
-    '- due: {"text": <the words that name the date>, "evidence": <quote>} only when a quote '
-    "names when the work is due. null otherwise.\n"
+    '- due: {"text": <the words that name the date>, "evidence": <quote>} only when the '
+    "owner's commitment names the date in its own sentence: \"I'll ship it by Friday\". "
+    "null otherwise.\n"
     "Each quote is copied character for character from the conversation, 3 to 30 words on "
     "one line, without the speaker's name. Every reason and every rejected option has its "
     "own evidence. One item per choice. Small talk, a status update, an agenda or a "
@@ -199,12 +219,11 @@ def discussion_prompt(categories: Sequence[str], max_per_section: int) -> str:
 
 
 def profile_for(item_type: str) -> Profile:
-    """The profile a stored item type is mined under: a meeting, a chat, an email or an
-    issue thread is a conversation, a PR description its own, anything else a design
-    document."""
-    if item_type in DISCUSSION_ITEM_TYPES:
-        return "discussion"
-    return "pr_description" if item_type == "pr_description" else "design_doc"
+    """The profile a stored document of `item_type` is mined under: a meeting, a chat, an
+    email or an issue thread is a conversation, anything else a design document. Only
+    `pr_decision_extract` builds a pull request's source, so a document whose metadata
+    names a pull request's description reads as a design document too."""
+    return "discussion" if item_type in DISCUSSION_ITEM_TYPES else "design_doc"
 
 
 def system_prompt(
@@ -241,10 +260,10 @@ def system_prompt(
         return prompt
     lines = [" | ".join((collapse_ws(c), collapse_ws(s))) for c, s in known]
     return (
-        prompt + "\nDecisions already recorded from this document, as category | scenario. "
-        "When the text still records one of them, as it was or changed, reuse its category "
-        "and scenario exactly, and write its outcome and reasons as the text now gives "
-        "them:\n" + "\n".join(f"- {line}" for line in lines)
+        prompt + f"\nDecisions already recorded from this {_NOUN[profile]}, as category | "
+        "scenario. When the text still records one of them, as it was or changed, reuse its "
+        "category and scenario exactly, and write its outcome and reasons as the text now "
+        "gives them:\n" + "\n".join(f"- {line}" for line in lines)
     )
 
 
@@ -288,7 +307,7 @@ PR_SYSTEM: Final = (
     "request changed. An agent that reads a decision must not propose again an option the "
     "description rejected, must keep a constraint it states, and must be able to say why.\n"
     'Reply with one JSON object, {"decisions": [...]}, each item with the keys category, '
-    "scenario, outcome, evidence, reasons, rejected, is_constraint and mentions.\n"
+    "scenario, outcome, evidence, reasons, rejected, is_constraint, mentions and entities.\n"
     "- category: design:<component>, lower case, so decisions about one component share it.\n"
     "- scenario: the specific situation decided, one short clause.\n"
     "- outcome: what was chosen, in your own concise words, without the reason; name the "
@@ -304,7 +323,8 @@ PR_SYSTEM: Final = (
     "- is_constraint: true when the decision is a ban, a limit or an invariant code must keep.\n"
     "- mentions: the class, function, file and setting names the description names for the "
     "decision, as written.\n"
-    "Each quote is copied character for character from the description, 3 to 30 words on "
+    + _ENTITIES_KEY
+    + "Each quote is copied character for character from the description, 3 to 30 words on "
     "one line. Every reason and every rejected option has its own evidence. One item per "
     "choice. What the change does without a choice between options or a constraint is no "
     "decision, and neither is a change list, a test plan, a changelog line, a checklist, a "
@@ -455,6 +475,8 @@ class Candidate:
     alternatives: list[Rejected] = field(default_factory=list)
     is_constraint: bool = False
     mentions: list[str] = field(default_factory=list)
+    # The names the model gave; `named_entities` keeps those its quotes write.
+    entities: list[str] = field(default_factory=list)
     # "proposed": put forward, not yet chosen or built.
     stage: Stage = "proposed"
     # A conversation's people, each as the model proposes it with the quote that states
@@ -491,6 +513,29 @@ class Candidate:
         return [
             f"{a.option}{REJECTED}{a.reason}" if a.reason else a.option for a in self.alternatives
         ]
+
+    def naming_quotes(self) -> list[str]:
+        """The quotes a stored name may come from: each one that reads neither high nor
+        medium. The row's sensitivity check reads the statement and the record, not the
+        quotes, so a name taken from another could be its credential or contact detail on
+        a row labelled neither."""
+        return [q for q in self.quotes() if not (reads_high(q) or detect_sensitivity(q))]
+
+    def named_entities(self) -> list[str]:
+        """The entities the decision's row stores: each name the model gave that one of its
+        `naming_quotes` writes as words of their own, case aside, in canonical form, each
+        once, at most MAX_ROW_ENTITIES. A name no such quote holds is left out, as a claim
+        with no quote is, so every entity is words of the decision's quotes."""
+        quotes = [compared_text(q).casefold() for q in self.naming_quotes()]
+        named = (e for e in self.entities if _stands_in(quotes, compared_text(e).casefold()))
+        return canonical_entities(named)[:MAX_ROW_ENTITIES]
+
+
+def _stands_in(quotes: list[str], name: str) -> bool:
+    """Whether one of `quotes` holds `name` on whole words, as a citation is checked
+    (`locate_each`): `java` is not in `javascript` nor `zo` in `zoë`, while a name in a
+    script written without spaces stands anywhere in its text."""
+    return any(token for quote in quotes for token, _found in locate_each(quote, [name]))
 
 
 def _text(value: Any) -> str:
@@ -540,12 +585,27 @@ def _stage(value: Any) -> Stage:
 _LEADING_VERB = re.compile(r"^(?:decided|proposed)(?:\s+to\b|\s*:)\s*", re.I)
 
 
-def parse_candidates(reply: str, categories: Sequence[str] | None = None) -> list[Candidate] | None:
+def _identity(category: str, scenario: str) -> tuple[str, str]:
+    """What a decision's key is derived from (`record_identity.canonical_record_key`):
+    two candidates with the same identity write one key."""
+    return canonical_value("category", category), canonical_value("scenario", scenario)
+
+
+def parse_candidates(
+    reply: str,
+    *,
+    profile: Profile = "design_doc",
+    categories: Sequence[str] = (),
+    recorded: Sequence[tuple[str, str]] = (),
+) -> list[Candidate] | None:
     """The candidates of one model reply (its code fence already removed by the caller);
     None when the reply is not the asked-for JSON. An item without a category, scenario,
     outcome or evidence is skipped; a reason or rejected option without evidence is
-    left out. With `categories` (a conversation's), the category is the listed one the
-    reply names, else `other`, and the people items are read."""
+    left out. A conversation's reply (`profile` discussion) carries people items, and its
+    category is the one of `categories` the reply names, else `other`, but for an item
+    that restates a decision of `recorded` ((category, scenario) of those already
+    recorded from the source), which keeps that decision's category as recorded, and so
+    its key."""
     try:
         data = json.loads(reply)
     except (TypeError, ValueError):
@@ -553,14 +613,17 @@ def parse_candidates(reply: str, categories: Sequence[str] | None = None) -> lis
     items = data.get("decisions") if isinstance(data, dict) else data
     if not isinstance(items, list):
         return None
+    conversation = profile == "discussion"
+    kept = {_identity(c, sc): c for c, sc in recorded} if conversation else {}
     out: list[Candidate] = []
     for item in items:
         if not isinstance(item, dict):
             continue
         category = _text(item.get("category"))
         maker = owner = due = ("", "")
-        if categories is not None:
-            category = category_in(category, categories) if category else ""
+        if conversation:
+            known = kept.get(_identity(category, _text(item.get("scenario"))))
+            category = known or (category_in(category, categories) if category else "")
             maker = _person(item.get("decision_maker"), "name")
             owner = _person(item.get("owner"), "name")
             due = _person(item.get("due"), "text")
@@ -573,6 +636,7 @@ def parse_candidates(reply: str, categories: Sequence[str] | None = None) -> lis
             alternatives=[a for a in map(_rejected, _list(item.get("rejected"))) if a],
             is_constraint=item.get("is_constraint") is True,
             mentions=[_text(m) for m in _list(item.get("mentions")) if _text(m)],
+            entities=[_text(e) for e in _list(item.get("entities")) if _text(e)],
             stage=_stage(item.get("stage")),
             decision_maker=maker[0],
             maker_evidence=maker[1],
@@ -873,10 +937,12 @@ DELETED_NOTE: Final = (
 )
 
 
-# The support check of a conversation: the same rules over its turns.
+# The support check of a conversation and its stored decisions' part: the same rules over
+# its turns.
 DISCUSSION_SUPPORT_SYSTEM: Final = SUPPORT_SYSTEM.replace(
     "a design document", "a conversation", 1
 ).replace("the document", "the conversation")
+DISCUSSION_STORED_NOTE: Final = STORED_NOTE.replace("the document", "the conversation")
 
 
 def support_system(stored: bool, *, profile: Profile = "design_doc", deleted: bool = False) -> str:
@@ -885,7 +951,7 @@ def support_system(stored: bool, *, profile: Profile = "design_doc", deleted: bo
     if profile == "pr_description":
         base = PR_SUPPORT_SYSTEM + (PR_STORED_NOTE if stored else "")
     elif profile == "discussion":
-        base = DISCUSSION_SUPPORT_SYSTEM + (STORED_NOTE if stored else "")
+        base = DISCUSSION_SUPPORT_SYSTEM + (DISCUSSION_STORED_NOTE if stored else "")
     else:
         base = SUPPORT_SYSTEM + (STORED_NOTE if stored else "")
     return base + (DELETED_NOTE if deleted else "")
@@ -1211,10 +1277,12 @@ EVIDENCE_WINDOW_CHARS: Final = 6_000
 
 
 def evidence_turns(turns: Sequence[Turn], *, turn: int | None, offset_ms: int | None) -> list[Turn]:
-    """The turns an evidence reference reads: the named turn and one either side, or the
-    turns said within EVIDENCE_REACH_MS of `offset_ms` (a turn with no time is never
-    one)."""
+    """The turns an evidence reference reads: the named turn and one either side, none
+    when no turn has that number, or the turns said within EVIDENCE_REACH_MS of
+    `offset_ms` (a turn with no time is never one)."""
     if turn is not None:
+        if not any(t.turn_id == turn for t in turns):
+            return []
         return [t for t in turns if abs(t.turn_id - turn) <= 1]
     if offset_ms is None:
         return []
@@ -1226,6 +1294,49 @@ def evidence_turns(turns: Sequence[Turn], *, turn: int | None, offset_ms: int | 
         and t.offset_start_ms <= high
         and (t.offset_end_ms if t.offset_end_ms is not None else t.offset_start_ms) >= low
     ]
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceWindow:
+    """One evidence reference's turns as the check sends them, and their speaker labels."""
+
+    text: str
+    speakers: frozenset[str]
+
+
+def evidence_window(
+    text: str, turns: Sequence[Turn], *, turn: int | None, offset_ms: int | None
+) -> EvidenceWindow:
+    """The turns an evidence reference reads (`evidence_turns`) in their order, cut to
+    EVIDENCE_WINDOW_CHARS nearest first: the named turn, or the turns said across the
+    offset, keep their words before a farther turn does; turns as near as each other share
+    what is left, a shorter one whole; each turn is cut at its end. So a long neighbour, or
+    the turns of another recording file at the same offset, never push the turn the
+    reference names out of the window."""
+    picked = evidence_turns(turns, turn=turn, offset_ms=offset_ms)
+    words = [text[t.char_start : t.char_end] for t in picked]
+    at = offset_ms or 0
+
+    def distance(i: int) -> int:
+        """Turns from the named turn, or milliseconds from the offset (0 across it)."""
+        t = picked[i]
+        if turn is not None:
+            return abs(t.turn_id - turn)
+        start = t.offset_start_ms or 0
+        end = t.offset_end_ms if t.offset_end_ms is not None else start
+        return max(start - at, at - end, 0)
+
+    left, kept = EVIDENCE_WINDOW_CHARS, dict[int, str]()
+    for _, near in groupby(sorted(range(len(picked)), key=distance), key=distance):
+        group = sorted(near, key=lambda i: len(words[i]))
+        for n, i in enumerate(group):
+            kept[i] = words[i][: left // (len(group) - n)]
+            left -= len(kept[i])
+    shown = [i for i in sorted(kept) if kept[i].strip()]
+    return EvidenceWindow(
+        "\n".join(kept[i] for i in shown),
+        frozenset(picked[i].speaker for i in shown if picked[i].speaker),
+    )
 
 
 def field_support_prompt(fields: Mapping[str, str], windows: Sequence[str]) -> str:

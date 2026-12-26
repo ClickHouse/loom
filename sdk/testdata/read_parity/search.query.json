@@ -100,22 +100,13 @@
             },
             "dispute": "unknown"
           },
-          "explanation": "fact hit from namespace team; similarity=0.56; rank_score=0.59; mode=semantic",
           "session_id": "-",
           "speaker": "",
           "about_other": false,
           "said_by": "",
           "contradicted_by_user": "",
           "stage": "",
-          "derived_from": [],
-          "score_components": {
-            "semantic": 0.5584155917167664,
-            "rank_score": 0.5884155917167664,
-            "rank_score_raw": 0.5584155917167664,
-            "entity_ann_boost": 0.0,
-            "asserted": 1.0,
-            "asserted_boost_effective": 0.03
-          }
+          "derived_from": []
         }
       ],
       "taken_up_results": [],
@@ -129,7 +120,6 @@
       "namespaces_skipped": [],
       "candidates_total": 1,
       "stale_dropped": 0,
-      "next_page": "",
       "page_offset": 0,
       "chunk_share": 0.0,
       "embedding_model": "fake-ngram-3072",

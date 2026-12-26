@@ -6,16 +6,19 @@ and `server.knowledge.domain.kinds` gathers them.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Literal
 
-from server.core.datetimes import parse_iso_aware
+from server.core.datetimes import parse_iso_aware, utc_now
+from server.core.hashing import sha256_text
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.discussion import ItemMeta, TurnMap
+from server.knowledge.domain.item_links import Contribution, DeriveInput
 from server.knowledge.domain.source_contract import WORDS, Terms, Word
+from server.knowledge.domain.source_profile import SourceProfile
 
 AuthorKind = Literal["person", "bot", "agent"]
 Status = Literal["current", "archived"]
@@ -25,6 +28,10 @@ Support = Literal["Y", "P", "N", "-"]
 # Where an admission rule is checked: on the listing, before the fetch, or on the fetched
 # item, before the write.
 Stage = Literal["listing", "fetch"]
+# How many of a source's items key their authors by an upstream account id
+# (`KindSpec.authors_keyed`): every one, some (the rest name theirs by a display name
+# alone), or none.
+Keyed = Literal["all", "some", "none"]
 CAPABILITY_WORDS: tuple[Word, ...] = WORDS
 # The facet tag prefixes every native kind's documents may carry: the month an item was
 # created and its author.
@@ -49,6 +56,10 @@ def _same(stored: Any) -> Any:
     return stored
 
 
+def _all_keyed(items: Sequence[Mapping[str, Any]]) -> Keyed:
+    return "all"
+
+
 @dataclass(frozen=True, slots=True)
 class OptionSpec:
     """One option of a kind, kept in a source's `kind_options`."""
@@ -65,6 +76,18 @@ class OptionSpec:
     gate: int = 0
     # The stored value as a source's entry answers it.
     answer: Callable[[Any], Any] = _same
+    # Whether a source of these items takes it; None for a source of any items.
+    for_items: Callable[[Sequence[Mapping[str, Any]]], bool] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class NumberedItems:
+    """How a kind addresses the items it numbers within a container (a repository's
+    issues): each address starts with `root` and ends in the item's number, and spells the
+    container lower-cased when `lower_cased`."""
+
+    root: str
+    lower_cased: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,10 +119,50 @@ class KindSpec:
     # the hook reading a listed record's item meta; empty for a kind that takes none.
     admission: Mapping[str, Stage] = field(default_factory=dict)
     admission_meta: Callable[[Mapping[str, Any]], ItemMeta] | None = None
-    # Its items name their authors by an upstream account its turn maps do not key: a
-    # person preview cannot find the person's items of the kind by email or upstream id,
-    # and answers each such source as `no_author_ids`.
-    authors_unkeyed: bool = False
+    # The upstream id its items key their authors by (`uid:<kind>:<id>`), as a person
+    # preview takes it (`github:id:<number>`): no email finds the person's items of the
+    # kind, and a name only by labels its turns may carry (`names_authors`), so a source
+    # the request gives no such id for is answered `no_author_ids`. '' for a kind whose
+    # items the preview matches by email, chat member id or name.
+    author_id_form: str = ""
+    # Such an id after `<kind>:` as the kind's maps store it, the one form that can match
+    # an author: what it starts with (GitHub's `id:`, which no login holds; '' when every
+    # id of the kind is one), and what writes the rest, as a request gives it, in that
+    # form (a UUID lower-cased and dashed), '' for a value that is no such id. Read only
+    # for a kind with an `author_id_form`.
+    author_id_prefix: str = ""
+    author_id_of: Callable[[str], str] | None = None
+    # Whether its items' turns carry their authors' names, so a name given finds them by
+    # label; False for a kind whose turns name their authors by id alone (a wiki's blocks,
+    # its meeting transcripts' labelled paragraphs aside).
+    names_authors: bool = True
+    # Given a source's items, how many of the items it syncs key their authors by that id;
+    # read only for a kind with an `author_id_form`.
+    authors_keyed: Callable[[Sequence[Mapping[str, Any]]], Keyed] = _all_keyed
+    # A rule over a source's options as stored after a change, for one that bounds an
+    # option by another: what it refuses, else None. None for a kind without one.
+    check: Callable[[Mapping[str, Any]], str | None] | None = None
+    # The date a search's `since` and `until` compare for the kind's documents when the
+    # request names none: `modified`, the last change, or `created`, when the item began
+    # at its source (a meeting's start).
+    default_date: Literal["modified", "created"] = "modified"
+    # The profile rules the kind ships, which a derive applies under each source's own
+    # (`source_profile.with_defaults`); None for a kind that ships none.
+    default_profile: SourceProfile | None = None
+    # What a derive asserts of one of the kind's items past its profile's rules: the links
+    # and aliases that take code rather than data, the derive built for a source's profile
+    # with the kind's defaults applied. It is built on the event loop before a wave's
+    # contributors run, since they read only their input: what the derive reads past it,
+    # a setting or a compiled pattern, is read when it is built. None for a kind with none.
+    derive_extra: Callable[[SourceProfile], Callable[[DeriveInput], Contribution]] | None = None
+    # The migration every live replica runs before a derive applies the field rules,
+    # trust entries, extractors and container rule of `default_profile` and runs
+    # `derive_extra` (`machines.fleet_at`): two builds that derive one item under other
+    # rules would each undo the other's links. 0 for none.
+    links_gate: int = 0
+    # How its addresses name numbered items, which a tracker binding on Loom's store reads
+    # as its items; None for a kind whose item addresses carry no number.
+    numbered: NumberedItems | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +186,9 @@ class NativeDocument:
     turn_map: TurnMap | None
     access: AccessList | None  # None: shown to the whole namespace
     counts: Mapping[str, int]  # what the composition left out, by reason
+    # The upstream's own facts of the item its write stores, each under a `source_` key: a
+    # text, a count, or a list of texts stored as a JSON array.
+    metadata: Mapping[str, Any] = field(default_factory=dict)
 
 
 def capabilities(**held: Support) -> Mapping[Word, Support]:
@@ -149,11 +215,45 @@ def last_complete(detail: Mapping[str, Any], source_uri: str) -> datetime | None
     return parse_iso_aware(detail.get("last_complete_at"))
 
 
+def answer_attested(stored: Any) -> bool | None:
+    """An attestation's answer: true once one (`{at, sha256}`) is stored, else None. The
+    time and the hash stay in the registry and the audit row."""
+    return True if isinstance(stored, Mapping) and stored.get("at") else None
+
+
+def attestation_parser(statement: str) -> Callable[[Any], dict[str, str]]:
+    """The parse of a person's attestation of `statement`: true is stored as when it was
+    given and the statement's SHA-256, so a later change of the words is told apart;
+    ValueError for any other value."""
+
+    def parse(value: Any) -> dict[str, str]:
+        if value is not True:
+            raise ValueError
+        return {"at": utc_now().isoformat(), "sha256": sha256_text(statement)}
+
+    return parse
+
+
 def parse_bool(value: Any) -> bool:
     """An option's boolean as sent; ValueError for any other value."""
     if type(value) is not bool:
         raise ValueError
     return value
+
+
+# Who reads the copies of a source's private containers (a chat source's channels, a
+# tracker source's teams): each container's current members, or every reader of the
+# namespace.
+PRIVATE_ACCESS = ("members", "namespace")
+
+
+def parse_private_access(value: Any) -> dict[str, str]:
+    """`{"access": "members" | "namespace"}` as sent; ValueError for any other value."""
+    if not isinstance(value, Mapping) or set(value) != {"access"}:
+        raise ValueError
+    if value["access"] not in PRIVATE_ACCESS:
+        raise ValueError
+    return {"access": str(value["access"])}
 
 
 # Whether a source's documents are tagged `author:<name>`: every native kind takes it,
@@ -165,15 +265,21 @@ __all__ = [
     "CAPABILITY_WORDS",
     "FACET_PREFIXES",
     "AuthorKind",
+    "Keyed",
     "KindLag",
     "KindSpec",
     "NativeDocument",
+    "NumberedItems",
     "OptionSpec",
+    "PRIVATE_ACCESS",
     "Stage",
     "Status",
     "Support",
+    "answer_attested",
+    "attestation_parser",
     "by_item_id",
     "capabilities",
     "last_complete",
     "parse_bool",
+    "parse_private_access",
 ]

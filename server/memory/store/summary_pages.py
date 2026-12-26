@@ -32,8 +32,9 @@ async def verified_summary_page(
     limit: int,
     order: Order = "oldest",
 ) -> list[dict[str, Any]]:
-    """Return up to limit+1 proven rows, a digest one of whose sources the request's label
-    scope hides left out; refuse an incomplete bounded scan."""
+    """Return up to limit+1 proven rows, each naming the class its text is served with
+    (`summary_sources.current_summary_sources`), a digest one of whose sources the
+    request's label scope hides left out; refuse an incomplete bounded scan."""
     key, ordering, comparison = _ordering(order)
     label = await label_scope.scope(org, [namespace])
     after: Any = None
@@ -62,7 +63,7 @@ async def verified_summary_page(
         )
         found.extend(
             await summary_sources.current_summary_sources(
-                ch, rows, org=org, namespace=namespace, scope=label
+                ch, rows, org=org, namespace=namespace, classed=True, scope=label
             )
         )
         if len(found) > limit or len(rows) < size:

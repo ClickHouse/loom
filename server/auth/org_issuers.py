@@ -163,10 +163,10 @@ async def write(
     None when no `jwks_url` is given and the org has no such issuer to change. Raises
     TooMany for a create past `MAX_PER_ORG`."""
     try:
-        if jwks_url is None:
-            row = await pg.fetchrow(_UPDATE, org, issuer, audiences, enabled, required_claims)
-        else:
-            async with pg.transaction() as conn:
+        async with pg.transaction() as conn:
+            if jwks_url is None:
+                row = await conn.fetchrow(_UPDATE, org, issuer, audiences, enabled, required_claims)
+            else:
                 await conn.execute(_LOCK, org)
                 row = await conn.fetchrow(
                     _UPSERT,
@@ -178,8 +178,8 @@ async def write(
                     MAX_PER_ORG,
                     required_claims,
                 )
-            if row is None:
-                raise TooMany
+        if jwks_url is not None and row is None:
+            raise TooMany
     finally:
         note_change(org)
     return None if row is None else _issuer(row)
@@ -188,7 +188,7 @@ async def write(
 async def delete(org: str, issuer: str) -> bool:
     """Delete `org`'s issuer `issuer`; whether one was there."""
     try:
-        done = await pg.execute(_DELETE, org, issuer)
+        done = await pg.execute_in_transaction(_DELETE, org, issuer)
     finally:
         note_change(org)
     return done.endswith(" 1")

@@ -365,3 +365,36 @@ def test_an_unusable_override_warns_once_not_every_refresh(
             lim.adopt(snap)
         lim.adopt({ro.RATELIMIT_NAMESPACE: {("bad", "memory"): "4x"}})  # a new row: said again
     assert sum("unusable" in r.getMessage() for r in caplog.records) == 2
+
+
+def test_the_newest_version_of_a_kind_is_when_it_last_changed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cleared row is a change too, another kind's rows are not, and this process's own
+    write counts before any read shows it."""
+    monkeypatch.setattr(ro, "_newest", {})
+    monkeypatch.setattr(ro, "_last_version", 0)
+    ch = _CH()
+    assert ro.newest_version_ns(ro.SETTING) == 0
+    for kind, key, value, version in (
+        (ro.SETTING, '["memory_ask_top_k"]', None, 5),
+        (ro.SETTING, '["memory_ask_recency_weight"]', 0.35, 3),
+        (ro.RATELIMIT_NAMESPACE, '["ns", "memory"]', None, 9),
+    ):
+        ch.rows[(kind, key)] = {
+            "kind": kind,
+            "key": key,
+            "value": json.dumps(value),
+            "deleted": int(value is None),
+            "version": version,
+        }
+    asyncio.run(ro.load(ch=ch))
+    assert ro.newest_version_ns(ro.SETTING) == 5
+    assert ro.newest_version_ns(ro.RATELIMIT_NAMESPACE) == 9
+    # This process's own write, which the next read may not show yet.
+    monkeypatch.setattr(_CH, "clock", 6)
+    asyncio.run(ro.put(ro.SETTING, ("memory_ask_top_k",), 7, ch=ch))
+    assert ro.newest_version_ns(ro.SETTING) == 7
+    del ch.rows[(ro.SETTING, '["memory_ask_top_k"]')]
+    asyncio.run(ro.load(ch=ch))
+    assert ro.newest_version_ns(ro.SETTING) == 7

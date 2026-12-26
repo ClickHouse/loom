@@ -435,6 +435,61 @@ def test_the_lead_margin_does_not_promote_a_fact_far_below_a_leading_chunk() -> 
     assert leading_home_fact(p["memory"]["results"], "jdoe") is None
 
 
+def _past_time_pool(*hits: tuple[str, float, str]) -> dict[str, Any]:
+    """The sections of a search at another time: its memory hits, each a `(key,
+    similarity, matched_on)`, all of the addressed namespace with the default source."""
+    rows = [
+        {
+            "memory_key": k,
+            "namespace": "jdoe",
+            "similarity": s,
+            "matched_on": m,
+            "content_excerpt": f"text of {k}",
+        }
+        for k, s, m in hits
+    ]
+    return {
+        "memory": {"results": rows},
+        "knowledge": {"results": []},
+        "profile": {"results": []},
+        "conversations": {"results": []},
+    }
+
+
+def test_a_top_hit_with_no_measured_similarity_lifts_no_fact_to_lead() -> None:
+    """At another time a session's hint note its words alone found can lead the memory
+    section at similarity 0, which judges nothing: no home fact further down is measured
+    against it and moved to the top. Fails when the margin is taken from that 0, which
+    lifts any home fact below."""
+    hits = _past_time_pool(("hint:aa", 0.0, "words"), ("fav_place", 0.41, "vector"))
+    assert leading_home_fact(hits["memory"]["results"], "jdoe") is None
+    # A top hit whose stored vector measured 0 is judged as before.
+    hits["memory"]["results"][0]["matched_on"] = "vector"
+    assert leading_home_fact(hits["memory"]["results"], "jdoe")["memory_key"] == "fav_place"
+
+
+def test_a_fact_with_no_measured_similarity_is_not_lifted_by_its_zero() -> None:
+    """A home fact its words alone found reads similarity 0, which measures nothing: it is
+    not lifted over a measured top hit whose margin a 0 would pass (a hint note measured
+    at 0.02 gives a floor of -0.01). Fails when the candidate's 0 is compared."""
+    hits = _past_time_pool(("hint:aa", 0.02, "vector"), ("where_i_live", 0.0, "words"))
+    assert leading_home_fact(hits["memory"]["results"], "jdoe") is None
+
+
+def test_a_fact_with_no_measured_similarity_on_top_leads_and_withholds_nothing() -> None:
+    """At another time every hit has the default source `fact`, so a top hit of the home
+    namespace that is no hint note is a home fact, and leads however it was measured.
+    With no measured similarity on the lead, every hit below is kept. Fails when
+    `leading_home_fact` asks whether the top hit was measured before whether it is a home
+    fact, which leaves the section with no lead."""
+    p = _past_time_pool(
+        ("where_i_live", 0.0, "words"), ("fav_place", 0.41, "vector"), ("hint:aa", 0.0, "words")
+    )
+    kept = copy.deepcopy(p)
+    assert answer_first(p, "jdoe").row["memory_key"] == "where_i_live"
+    assert HELD_BACK not in p and p == kept
+
+
 def test_a_fact_the_search_moved_for_stale_code_is_never_lifted_to_lead() -> None:
     p = _where_do_i_live_pool()
     assert leading_home_fact(p["memory"]["results"], "jdoe")["memory_key"] == "where_i_live"

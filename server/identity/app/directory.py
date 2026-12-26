@@ -7,7 +7,8 @@ would register as new already holds data or grants."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Iterable, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Literal
 
@@ -17,6 +18,7 @@ from server.code.domain import inheritance
 from server.code.domain.index import repos
 from server.code.domain.index.repos import RepoConfig
 from server.core.ch import sequential_reads
+from server.core.errors import BackendUnavailableError
 from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient
 from server.erasure.app import ledger_reads
@@ -49,9 +51,9 @@ class BranchInheritance:
 
 async def inheriting_trunk(org: str, namespace: str) -> str:
     """The trunk whose readers read the branch `namespace`, '' when it does not take them,
-    whether or not the fleet applies inheritance yet. One dictionary lookup, and the org's
-    classification snapshot, read when it lapsed: `ClassificationUnavailable` when it
-    cannot be read."""
+    whether or not the fleet applies inheritance yet. A lookup in the entry index
+    (`repos.entry_index`), and the org's classification snapshot, read when it lapsed:
+    `ClassificationUnavailable` when it cannot be read."""
     cfg, trunk = repos.entry_index().entries.get((org, namespace), (None, None))
     if cfg is None or trunk is None:
         return ""
@@ -62,13 +64,75 @@ async def inheriting_trunk(org: str, namespace: str) -> str:
     return ""
 
 
+def branch_trunk(org: str, namespace: str) -> RepoConfig | None:
+    """The trunk entry of the repository branch `namespace`; None for a trunk, for an
+    entry whose repository has none, for a branch registered before its trunk, for another
+    entry on `master` or `main`, and for a name no entry holds. Grouped by repository
+    (`repos.entry_index`), as the gate groups entries, where `repos.trunk_entry` groups
+    them by mirror. No I/O."""
+    return repos.entry_index().entries.get((org, namespace), (None, None))[1]
+
+
+def access_trunk(org: str, namespace: str) -> str:
+    """The namespace of the repository entry `namespace`'s trunk (`branch_trunk`), whose
+    access change reaches every branch that takes its readers: its own on a trunk, '' for
+    an entry `branch_trunk` gives none that is not its repository's trunk, and for a name
+    no entry holds. Unlike `memory_links.trunk_namespace`, it honours an operator entry's
+    `trunk` key. No I/O."""
+    index = repos.entry_index()
+    if (trunk := index.entries.get((org, namespace), (None, None))[1]) is not None:
+        return trunk.namespace
+    return namespace if (org, namespace) in index.trunks else ""
+
+
+async def trunk_branches(org: str, trunk: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The branches of `trunk` that take its readers, and those that keep their own,
+    whether or not the fleet applies inheritance yet: what `code.repo.set_access` on the
+    trunk changes and leaves. The org's classification snapshot is read when it lapsed:
+    `ClassificationUnavailable` when it cannot be read."""
+    if not repos.entry_index().branches.get((org, trunk)):
+        return (), ()  # no branch: nothing to read
+    await namespace_classification.restricted_set(org)
+    return _split_branches(repos.entry_index(), org, trunk)
+
+
+def branches_of(org: str, trunk: str) -> frozenset[str]:
+    """The namespaces of `trunk`'s branches as this process lists them
+    (`repos.entry_index`), those that take its readers and those that keep their own. No
+    I/O."""
+    return frozenset(cfg.namespace for cfg in repos.entry_index().branches.get((org, trunk), ()))
+
+
+def _split_branches(
+    index: repos.EntryIndex, org: str, trunk: str
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """`trunk_branches` from `index` and the org's cached snapshot: none without one. No
+    I/O."""
+    branches = index.branches.get((org, trunk))
+    if not branches:
+        return (), ()
+    given = namespace_classification.branch_access(index.entries[(org, trunk)][0])
+    taking: list[str] = []
+    keeping: list[str] = []
+    for cfg in branches:
+        inherits = inheritance.inherits(namespace_classification.branch_access(cfg), given)
+        (taking if inherits else keeping).append(cfg.namespace)
+    return tuple(taking), tuple(keeping)
+
+
 async def branch_inheritance(org: str, namespace: str) -> BranchInheritance:
     """How `code.repos` states the branch's inheritance: its stored or configured value,
     whether it takes its trunk's readers (`inherits`), or will once every live process
-    runs this release (`from_upgrade`), or keeps its own (`off`, with the reason); all
-    empty for a trunk and for an entry whose repository has none."""
-    cfg, trunk = repos.entry_index().entries.get((org, namespace), (None, None))
-    if cfg is None or trunk is None:
+    runs migration 339 (`from_upgrade`), or keeps its own (`off`, with the reason, the
+    entry index's where its repository's trunk entries give it no trunk); all empty for a
+    trunk and for an entry whose repository has none."""
+    index = repos.entry_index()
+    cfg, trunk = index.entries.get((org, namespace), (None, None))
+    if cfg is None:
+        return BranchInheritance()
+    if trunk is None:
+        if kept_own := index.kept_own.get((org, namespace)):
+            return BranchInheritance(cfg.inherits_trunk_access, "off", kept_own)
         return BranchInheritance()
     try:
         await namespace_classification.restricted_set(org)
@@ -115,6 +179,9 @@ class IdentityDirectory:
     def code_entry(self, org: str, namespace: str) -> RepoConfig | None:
         return repos.config_entry(org, namespace)
 
+    def code_entries_once(self) -> AbstractContextManager[None]:
+        return repos.derived_once()
+
     async def is_repository(
         self, org: str, namespace: str, *, self_service_off_too: bool = False
     ) -> bool:
@@ -160,11 +227,15 @@ class IdentityDirectory:
             namespace for entry_org, namespace in configured_restricted_pairs() if entry_org == org
         }
 
-    def org_readable_code_namespaces(self, org: str) -> set[str]:
+    async def org_readable_code_namespaces(self, org: str) -> set[str]:
+        restricted = await namespace_classification.restricted_set(org)
         return {
             cfg.namespace
             for cfg in repos.config_entries()
-            if cfg.org == org and cfg.classification != "restricted" and cfg.org_readable
+            if cfg.org == org
+            and cfg.classification != "restricted"
+            and cfg.org_readable
+            and cfg.namespace not in restricted
         }
 
     async def trunk_of(self, org: str, namespace: str) -> str:
@@ -172,19 +243,25 @@ class IdentityDirectory:
             return ""
         return await inheriting_trunk(org, namespace)
 
-    def inheriting_branches(self, org: str, trunk: str) -> tuple[str, ...]:
+    def inheriting_branches(self, org: str, trunks: Iterable[str]) -> dict[str, tuple[str, ...]]:
         if not inheritance_state.applied():
-            return ()
+            return {}
         index = repos.entry_index()
-        top = index.entries.get((org, trunk))
-        if top is None:
-            return ()
-        given = namespace_classification.branch_access(top[0])
-        return tuple(
-            cfg.namespace
-            for cfg in index.branches.get((org, trunk), ())
-            if inheritance.inherits(namespace_classification.branch_access(cfg), given)
-        )
+        found: dict[str, tuple[str, ...]] = {}
+        for trunk in trunks:
+            if taking := _split_branches(index, org, trunk)[0]:
+                found[trunk] = taking
+        return found
+
+    async def audience_granted(self, org: str, grants: Collection[str]) -> frozenset[str]:
+        from server.code.app import repo_audience
+
+        try:
+            return await repo_audience.granted_namespaces(org, grants)
+        except BackendUnavailableError as e:  # unread grants open nothing
+            raise ClassificationUnavailable(
+                "the repositories' audience grants could not be read"
+            ) from e
 
     async def fanout_namespaces(
         self, org: str, namespaces: list[str], kinds: str | None = None
@@ -198,6 +275,12 @@ class IdentityDirectory:
         if not keep:
             return live
         return namespace_kinds.keep_kinds(live, await namespace_kinds.kind_map(org), keep)
+
+    async def is_deleted(self, org: str, namespace: str) -> bool:
+        try:
+            return namespace in await namespace_kinds.deleted(org, fail_closed=True)
+        except BackendUnavailableError as e:
+            raise ClassificationUnavailable("the namespace directory could not be read") from e
 
     async def public_namespaces(self, org: str, namespaces: list[str]) -> set[str]:
         visibility = await namespace_visibility.visibility_map(org, namespaces)

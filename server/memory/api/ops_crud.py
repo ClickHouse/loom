@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from server.memory.api.models_apply import MemoryApplyInput, MemoryApplyOutput
+from server.memory.api.models_clean_up import MemoryCleanUpInput, MemoryCleanUpOutput
 from server.memory.api.models_crud import (
     MemoryAmendInput,
     MemoryAmendOutput,
@@ -53,13 +54,14 @@ from server.memory.app.apply_ops import (
     handle_memory_sweep_expired,
 )
 from server.memory.app.auto_resolution import handle_memory_auto_retirements
+from server.memory.app.clean_up import handle_memory_clean_up
 from server.memory.app.curation import handle_memory_redact
 from server.memory.app.handlers import (
     handle_memory_clear,
     handle_memory_delete,
     handle_memory_delete_version,
-    handle_memory_get,
-    handle_memory_get_by_id,
+    handle_memory_get_by_id_op,
+    handle_memory_get_op,
     handle_memory_pin_op,
     handle_memory_touch,
     handle_memory_unpin,
@@ -69,12 +71,17 @@ from server.memory.app.query import (
     handle_memory_list_op,
     handle_memory_statuses,
 )
-from server.memory.app.read_receipts import memory_list_items, records_receipts
+from server.memory.app.read_receipts import (
+    memory_list_items,
+    records_receipts,
+    records_write_check,
+)
 from server.memory.app.restore import handle_memory_restore
 from server.memory.app.update import handle_memory_update, handle_memory_update_by_id
-from server.memory.app.verify import handle_memory_verify
+from server.memory.app.verify import handle_memory_verify, verify_audit_subject
 from server.memory.app.write import handle_memory_set_op
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
+from server.operations.reply_shape import OFFSET, ReplyShape
 
 # ============================================================
 # Operation declarations
@@ -84,7 +91,7 @@ memory_get = Operation(
     name="memory.get",
     input_model=MemoryGetInput,
     output_model=MemoryGetOutput,
-    handler=records_receipts()(handle_memory_get),
+    handler=records_receipts()(handle_memory_get_op),
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
@@ -95,11 +102,15 @@ memory_set = Operation(
     session_content=True,
     input_model=MemorySetInput,
     output_model=MemorySetOutput,
-    handler=handle_memory_set_op,
+    handler=records_write_check(handle_memory_set_op),
     idempotent=True,  # idempotent on (identity tuple, memory_key)
     required_role=Role.WRITER,
     stores_content=True,
+    contract=2,
     audit=False,
+    # A removed field: served and named in `ignored_args`, never refused as a misspelled
+    # `wait_for_verdict`.
+    discarded_args=frozenset({"await_verdict"}),
 )
 
 memory_pin = Operation(
@@ -107,11 +118,12 @@ memory_pin = Operation(
     maturity="experimental",
     input_model=MemorySetInput,  # reuses set's input shape
     output_model=MemorySetOutput,
-    handler=handle_memory_pin_op,
+    handler=records_write_check(handle_memory_pin_op),
     idempotent=True,
     required_role=Role.WRITER,
     stores_content=True,
     audit=False,
+    discarded_args=memory_set.discarded_args,
 )
 
 memory_unpin = Operation(
@@ -176,6 +188,12 @@ memory_list = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    reply_shape=ReplyShape(
+        kind="items",
+        paths=("entries",),
+        resume=OFFSET,
+        spare=("private_entries", "private_total", "private_namespace"),
+    ),
 )
 
 memory_keys = Operation(
@@ -234,7 +252,7 @@ memory_get_by_id = Operation(
     name="memory.get_by_id",
     input_model=MemoryGetByIdInput,
     output_model=MemoryGetByIdOutput,
-    handler=records_receipts()(handle_memory_get_by_id),
+    handler=records_receipts()(handle_memory_get_by_id_op),
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
@@ -284,7 +302,7 @@ memory_amend = Operation(
     idempotent=False,
     required_role=Role.WRITER,
     audit=True,
-    # The key, the span, the reason, both versions and the hash: never the text.
+    # The key, the span, the reason and both versions: never the text.
     audit_subject=amend_audit_subject,
 )
 
@@ -312,6 +330,7 @@ memory_verify = Operation(
     # An attestation is a statement about truth made by a named actor —
     # the audit row is the record of who said so.
     audit=True,
+    audit_subject=verify_audit_subject,
     # A transport may fill `namespace` on a call by memory_id, so the transport
     # authorizes none; the handler authorizes the named namespace for a key and the
     # id's own namespace for an id. `row_scoped` admits a token scoped to namespaces
@@ -339,6 +358,18 @@ memory_auto_retirements = Operation(
     input_model=MemoryAutoRetirementsInput,
     output_model=MemoryAutoRetirementsOutput,
     handler=handle_memory_auto_retirements,
+    idempotent=True,
+    required_role=Role.VIEWER,
+    audit=False,
+)
+
+
+memory_clean_up = Operation(
+    name="memory.clean_up",
+    maturity="experimental",
+    input_model=MemoryCleanUpInput,
+    output_model=MemoryCleanUpOutput,
+    handler=handle_memory_clean_up,
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,

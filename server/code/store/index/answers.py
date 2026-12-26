@@ -13,10 +13,11 @@ from server.code.store.index.base import CodeRepoBase
 def _candidate_sql(k: int) -> str:
     from server.core.vectors.search_settings import vector_search_settings
 
-    # question_embedding carries the same codec as code_chunks.embedding; the settings
-    # fragment turns the scan codes-first. No key filter on purpose: a close entry under
-    # another key is reported as key_mismatch, not as a plain miss.
-    codes = vector_search_settings(limit=k, table="loom.code_answers", column="question_embedding")
+    # No key filter on purpose: a close entry under another key is reported as
+    # key_mismatch, not as a plain miss.
+    scan_settings = vector_search_settings(
+        limit=k, table="loom.code_answers", column="question_embedding"
+    )
     return (
         """
         SELECT org, namespace, question_id, question, embedding_model, answer,
@@ -34,7 +35,7 @@ def _candidate_sql(k: int) -> str:
         ORDER BY distance ASC
         LIMIT {k:UInt32}
         """
-        + codes
+        + scan_settings
     )
 
 
@@ -54,10 +55,11 @@ class AnswersMixin(CodeRepoBase):
     async def negative_answer(
         self, org: str, ns: str, model: str, question_id: str
     ) -> dict[str, Any] | None:
-        """The live cached abstain under `question_id` (question, reason, commit, age)."""
+        """The live cached abstain under `question_id` (question, reason, commit, key,
+        age)."""
         row: dict[str, Any] | None = await self._ch.query_one(
             """
-            SELECT question, abstain_reason, indexed_commit,
+            SELECT question, abstain_reason, indexed_commit, cache_key,
                    dateDiff('second', created_at, now()) AS age_s
             FROM loom.code_answers FINAL
             WHERE org = {org:String} AND namespace = {ns:String}

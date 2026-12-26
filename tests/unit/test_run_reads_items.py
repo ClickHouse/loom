@@ -2,12 +2,13 @@
 (`server.memory.app.run_reads.record_reply`): one row per hold and one under the reader's
 writer identity key, written again under a run as soon as its namespace rows are and under
 the identity key only after an eighth of the window, an `item_incomplete` marker per key
-when the record fails, and a refusal for a person too when the marker fails as well."""
+when the record fails, and a refusal for a person too when the marker fails as well. A row
+under the identity key expires once no window can count it."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -18,14 +19,16 @@ from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthInfo
 from server.core import label_scope, ttl_cache
 from server.core.datetimes import as_aware_utc
-from server.core.errors import OverloadedError, RunLabelUnavailableError
+from server.core.errors import OverloadedError, RunLabelUnavailableError, ValidationError
 from server.core.label_scope import ItemRef
 from server.core.request_work import Served
 from server.identity.app import account_admin
 from server.memory.app import run_reads
 from server.memory.store import run_reads_pg
 from server.observability import run_context
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from server.settings.catalog import token_run_window_cap_s
 from tests.unit.test_run_reads_record import (
     _CH,
     SETS,
@@ -44,6 +47,8 @@ OTHER = ItemRef(MIRROR, "https://docs.example.com/budget")
 
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CH]:
+    """`recording_store` with every live replica at the per-item migration."""
+    monkeypatch.setattr(run_reads.instances, "every_live_replica_at", lambda m: True)
     yield from recording_store(monkeypatch)
 
 
@@ -146,9 +151,7 @@ async def test_without_a_run_an_answers_shadow_rows_record_their_items(
     monkeypatch.setattr(run_reads.namespace_labels, "item_sets", item_sets)
     served = Served(admitted={"team~derived": {7}})
     answer = {"results": [{"namespace": "team~derived"}]}
-    await run_reads.record_reply(
-        _UNNOTED, _person(), ORG, None, served, SimpleNamespace(org=ORG), answer
-    )  # type: ignore[arg-type]
+    await _record(_person(), served, namespace=None, op=_UNNOTED, answer=answer)
     assert [(r["run_key"], r["kind"]) for r in store.rows()] == [("wid:tok:jti-2", "item")]
 
 
@@ -159,9 +162,7 @@ async def test_without_a_run_an_answer_too_large_to_name_marks_the_writer_identi
     takes an item marker and the read is served."""
     monkeypatch.setattr(run_reads, "ANSWER_NODES_MAX", 2)
     answer = [[{"namespace": "team"}], [{"namespace": "other"}]]
-    await run_reads.record_reply(
-        _UNNOTED, _person(), ORG, None, Served(), SimpleNamespace(org=ORG), answer
-    )  # type: ignore[arg-type]
+    await _record(_person(), Served(), namespace=None, op=_UNNOTED, answer=answer)
     assert [(r["run_key"], r["kind"]) for r in store.rows()] == [
         ("wid:tok:jti-2", "item_incomplete")
     ]
@@ -237,16 +238,26 @@ async def test_a_new_context_records_the_item_again(
 async def test_a_read_for_another_session_or_end_user_records_the_item_again(
     store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each session and end user keeps an entry of its own, so the erasure of one leaves
-    the other's read."""
-    for user_id, session_id in (("-", "s-1"), ("-", "s-2"), ("u-2", "s-2"), ("u-2", "s-2")):
-        ident = run_reads.Ident(user_id=user_id, session_id=session_id, actor="ana@example.com")
-        monkeypatch.setattr(run_reads, "identity", lambda input, p, i=ident: i)
+    """Each reader (the session, by the namespace the request named as its own, and the
+    end user) keeps an entry of its own, so the erasure of one leaves the other's read."""
+    readers = (
+        ("team", "-", "s-1"),
+        ("team", "-", "s-2"),
+        ("team", "u-2", "s-2"),
+        ("team", "u-2", "s-2"),
+        ("other", "u-2", "s-2"),
+    )
+    for namespace, user_id, session_id in readers:
+        ident = run_reads.Ident(
+            namespace=namespace, user_id=user_id, session_id=session_id, actor="ana@example.com"
+        )
+        monkeypatch.setattr(run_reads, "identity", lambda input, p, namespace=None, i=ident: i)
         await _record(_person(), _served(DOC))
-    assert [(r["user_id"], r["session_id"]) for r in _item_rows(store)] == [
-        ("-", "s-1"),
-        ("-", "s-2"),
-        ("u-2", "s-2"),
+    assert [(r["session_namespace"], r["user_id"], r["session_id"]) for r in _item_rows(store)] == [
+        ("team", "-", "s-1"),
+        ("team", "-", "s-2"),
+        ("team", "u-2", "s-2"),
+        ("other", "u-2", "s-2"),
     ]
 
 
@@ -330,6 +341,54 @@ async def test_under_postgres_the_items_go_with_the_namespace_rows(
     await _record(_bot(), _served(DOC))
     assert recorded == [(["read"], ["wid:bot:sa:helper"])]
     assert store.inserts == []
+
+
+async def test_under_postgres_an_item_it_cannot_index_is_marked_lost_under_its_key(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source URI too long for a key Postgres indexes leaves a marker under the key in
+    its place, in the write of the reply's other rows, and again at each later read."""
+    recorded: list[tuple[list[str], list[tuple[str, str, str]]]] = []
+
+    async def record(rows: Any, items: Any) -> None:
+        kept = [(r["run_key"], r["kind"], r["item"]) for r in items]
+        recorded.append(([r["kind"] for r in rows], kept))
+
+    monkeypatch.setattr(run_reads.pg, "enabled", lambda: True)
+    monkeypatch.setattr(run_reads.run_reads_pg, "record", record)
+    long = ItemRef(MIRROR, "https://docs.example.com/" + "x" * run_reads_pg.pg.KEY_MAX_BYTES)
+    await _record(_bot(), _served(DOC, long))
+    await _record(_bot(), _served(DOC, long))
+    key = "wid:bot:sa:helper"
+    assert recorded == [
+        (["read"], [(key, "item", DOC.source_uri), (key, "item_incomplete", "")]),
+        ([], [(key, "item_incomplete", "")]),
+    ]
+
+
+def test_postgres_refuses_an_item_row_it_cannot_store_or_index() -> None:
+    p = run_reads.principal(_person())
+    assert p is not None
+    row = run_reads._row(ORG, "run:r1", "item", MIRROR, 0, "", p, run_reads.Ident())
+    assert not run_reads_pg.unindexable_item({**row, "item": DOC.source_uri})
+    assert run_reads_pg.unindexable_item({**row, "item": "https://docs.example.com/\x00"})
+    row["item"] = "https://docs.example.com/" + "x" * run_reads_pg.pg.KEY_MAX_BYTES
+    assert run_reads_pg.unindexable_item(row)
+    with pytest.raises(ValidationError, match="bytes it can index"):
+        run_reads_pg._item_columns([row])
+
+
+async def test_a_replay_records_the_documents_its_stored_answer_kept(store: _CH) -> None:
+    """A replay runs no handler: each document its first call served, which the stored
+    answer keeps, is recorded under the resend's keys as that call recorded it."""
+    op = OPERATIONS_BY_NAME["knowledge.synthesize"]
+    rec = await run_reads.recording(op, _bot(), ORG, SimpleNamespace(org=ORG), "team")
+    assert rec is not None
+    await run_reads.record_replay(rec, op, "team", {"answer": "x"}, [], [MIRROR], [DOC])
+    rows = _item_rows(store)
+    assert [(r["run_key"], r["namespace"], r["item"]) for r in rows] == [
+        ("wid:bot:sa:helper", MIRROR, DOC.source_uri)
+    ]
 
 
 async def test_a_run_of_another_family_holds_no_item(
@@ -479,3 +538,23 @@ def test_postgres_item_rows_that_repeat_a_key_go_as_one_at_the_latest_times() ->
     assert columns["session_id"] == ["-", "s-2"]
     assert columns["first_read_at"][0] == as_aware_utc(later["first_read_at"])
     assert columns["expires_at"][0] == as_aware_utc(first["expires_at"])
+
+
+def test_a_writer_identity_row_expires_once_no_window_can_count_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run's row is kept `run_reads_retention_days`; a writer identity's at most the
+    longest `labels_token_run_window_s` can be, and never longer than a run's."""
+    p = run_reads.principal(_person())
+    assert p is not None
+    at = datetime(2026, 1, 1, 12)
+    monkeypatch.setattr(run_reads, "naive_utc_now", lambda: at)
+
+    def kept(key: str) -> timedelta:
+        row = run_reads._row(ORG, key, "item", MIRROR, 0, "", p, run_reads.Ident())
+        return row["expires_at"] - at
+
+    assert kept("run:r1") == timedelta(days=settings.run_reads_retention_days)
+    assert kept("wid:tok:jti-2") == timedelta(seconds=token_run_window_cap_s())
+    monkeypatch.setattr(settings, "run_reads_retention_days", 1)
+    assert kept("wid:tok:jti-2") == kept("run:r1") == timedelta(days=1)

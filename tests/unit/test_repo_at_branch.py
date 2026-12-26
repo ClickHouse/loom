@@ -1,4 +1,5 @@
-"""A code call names a branch as `<repository or namespace>@<branch>`.
+"""A code call, and a vector search status or set, names a branch as `<repository or
+namespace>@<branch>`.
 
 HTTP and MCP resolve the form alike, before the gate: the gate then authorizes the
 namespace the name resolves to, as it authorizes any other. A branch the repository
@@ -544,10 +545,15 @@ def test_a_name_that_is_no_branch_form_reaches_the_gate_as_given(probe: dict[str
     ]
 
 
-def test_only_a_code_op_reads_the_form() -> None:
+def test_only_a_code_op_and_the_vector_search_ops_read_the_form() -> None:
+    """The vector search method of a code branch is set and read on the namespace that
+    indexes it; no other op outside the code plane reads the form."""
     args = {"org": ORG, "namespace": "kj@26.7"}
     for name, want in (
         ("code.search", "code-kj-26-7"),
+        ("knowledge.vector_search_status", "code-kj-26-7"),
+        ("knowledge.vector_search_set", "code-kj-26-7"),
+        ("knowledge.search", "kj@26.7"),
         ("memory.search", "kj@26.7"),
         ("tracker.item", "kj@26.7"),
     ):
@@ -559,14 +565,11 @@ def test_only_a_code_op_reads_the_form() -> None:
 # ------------------------------------------------------------------ the MCP screen
 
 
-class _Auth:
-    org = ORG
-    subject = "sa:agent-x"
-    # What a refusal reads to say whether a role is held without being wielded: none is.
-    roles = wielded_roles = ()
-
-    def can_access(self, org: str, ns: str) -> bool:
-        return True
+# The token the screen is handed, as `authenticate_token` builds it, holding no role: a refusal
+# adds no unwielded `platform_admin` note.
+_AUTH = AuthInfo(
+    subject="sa:agent-x", org=ORG, namespaces=("*",), roles=(), is_service_account=True
+)
 
 
 def _screen(  # type: ignore[no-untyped-def]
@@ -593,7 +596,7 @@ def _screen(  # type: ignore[no-untyped-def]
     }
 
     async def run() -> tuple[Any, Any]:
-        refused = await mcp_auth._screen_tool_call(req, _Auth())  # type: ignore[arg-type]
+        refused = await mcp_auth._screen_tool_call(req, _AUTH)
         return refused, nr.RESOLVED.get()
 
     refused, note = asyncio.run(run())
@@ -649,7 +652,7 @@ def test_the_mcp_screen_answers_a_refused_subject_on_a_branch_name_as_the_op_gat
     args = {"namespace": "kj@26.7", "query": "q"}
     params = {"name": "loom_code_search", "arguments": args}
     req = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": params}
-    refused = asyncio.run(mcp_auth._screen_tool_call(req, _Auth()))  # type: ignore[arg-type]
+    refused = asyncio.run(mcp_auth._screen_tool_call(req, _AUTH))
     assert refused is not None
     body = refused["result"]["structuredContent"]
     # The op gate's refusal over MCP (`_authorize_call`), with no index reason.
@@ -661,6 +664,35 @@ def test_the_mcp_screen_answers_a_refused_subject_on_a_branch_name_as_the_op_gat
     }
     assert ledgered == [("AUTH_INSUFFICIENT", False)]
     assert args["namespace"] == "kj@26.7"
+
+
+@pytest.mark.parametrize(
+    "tool", ["loom_knowledge_vector_search_status", "loom_knowledge_vector_search_set"]
+)
+def test_the_mcp_screen_rewrites_a_vector_search_tools_branch_name(
+    monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    refused, args, note = _screen(monkeypatch, tool, "Acme/kj@26.10", set())
+    assert refused is None and args["namespace"] == "code-kj-26-10"
+    assert note == {"from": "Acme/kj@26.10", "to": "code-kj-26-10"}
+    refused, args, _ = _screen(monkeypatch, tool, "kj@26.7", {"code-kj-26-7"})
+    assert refused is not None and args["namespace"] == "kj@26.7"
+    assert refused["result"]["structuredContent"]["code"] == "UNKNOWN_BRANCH"
+
+
+def test_a_vector_search_set_of_a_branch_the_caller_cannot_read_is_an_unknown_branch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.errors import UnknownBranchError
+
+    async def may_read(auth: Any, org: str, ns: str) -> tuple[bool, bool]:
+        return ns != "code-kj-26-7", False
+
+    monkeypatch.setattr(gates, "may_read", may_read, raising=False)
+    op = OPERATIONS_BY_NAME["knowledge.vector_search_set"]
+    with pytest.raises(UnknownBranchError) as unknown:
+        asyncio.run(gates.with_branch_name(op, {"org": ORG, "namespace": "kj@26.7"}, _AUTH))
+    assert "26.7" not in unknown.value.extra["branches"]
 
 
 def test_the_mcp_screen_leaves_a_tracker_tool_alone(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -837,7 +869,7 @@ def test_an_omitted_org_resolves_and_reads_in_the_code_plane_org_on_both_transpo
     monkeypatch.setattr(gates, "may_read", may_read, raising=False)
 
     op = OPERATIONS_BY_NAME["code.search"]
-    http = asyncio.run(gates.with_branch_name(op, {"namespace": "pl@26.7"}, _Auth()))  # type: ignore[arg-type]
+    http = asyncio.run(gates.with_branch_name(op, {"namespace": "pl@26.7"}, _AUTH))
     http_reads = list(reads)
     reads.clear()
 
@@ -848,7 +880,7 @@ def test_an_omitted_org_resolves_and_reads_in_the_code_plane_org_on_both_transpo
         "method": "tools/call",
         "params": {"name": "loom_code_search", "arguments": args},
     }
-    assert asyncio.run(mcp_auth._screen_tool_call(req, _Auth())) is None  # type: ignore[arg-type]
+    assert asyncio.run(mcp_auth._screen_tool_call(req, _AUTH)) is None
     assert http["namespace"] == args["namespace"] == "code-pl-26-7"
     # the screen then reads the namespace it resolved to: in that org too, never the token's
     assert reads[: len(http_reads)] == http_reads and reads[-1] == (plane, "code-pl-26-7")
@@ -857,5 +889,5 @@ def test_an_omitted_org_resolves_and_reads_in_the_code_plane_org_on_both_transpo
     # a name that is no branch is read in the code plane's org as well
     reads.clear()
     req["params"]["arguments"] = {"namespace": "code-pl", "query": "q"}
-    assert asyncio.run(mcp_auth._screen_tool_call(req, _Auth())) is None  # type: ignore[arg-type]
+    assert asyncio.run(mcp_auth._screen_tool_call(req, _AUTH)) is None
     assert reads == [(plane, "code-pl")]

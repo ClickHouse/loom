@@ -60,6 +60,7 @@ async def test_a_merged_row_that_reads_as_high_gets_no_vector(
     cluster = [
         {
             "memory_id": "m-a",
+            "namespace": "n",
             "version": 1,
             "memory_key": "a",
             "memory_type": "semantic",
@@ -68,6 +69,7 @@ async def test_a_merged_row_that_reads_as_high_gets_no_vector(
         },
         {
             "memory_id": "m-b",
+            "namespace": "n",
             "version": 1,
             "memory_key": "b",
             "memory_type": "semantic",
@@ -76,10 +78,10 @@ async def test_a_merged_row_that_reads_as_high_gets_no_vector(
         },
     ]
 
-    async def _no_head(*_a: Any, **_k: Any) -> None:
-        return None
+    async def _no_heads(*_a: Any, **_k: Any) -> list[Any]:
+        return []
 
-    monkeypatch.setattr("server.memory.store.get_by_key", _no_head)
+    monkeypatch.setattr("server.memory.store.live_heads_of_key", _no_heads)
     row = await consolidate._write_canonical(
         _CH(),
         MemoryConsolidateInput(org="o", namespace="n", agent="a"),
@@ -106,6 +108,8 @@ async def test_reindex_stamps_its_rows_above_the_keys_newest_row() -> None:
             self.calls = 0
 
         async def query_all(self, sql: str, params: Any = None) -> list[Any]:
+            if "AS stored_excerpt" in sql or "OFFSET {last:UInt32}" in sql:
+                return []  # no vector whose excerpt holds an escape
             self.calls += 1
             if self.calls == 1:
                 return [

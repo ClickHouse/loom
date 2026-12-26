@@ -112,8 +112,25 @@ describe("ChangeList", () => {
     expect(screen.getByRole("button", { name: "deploy/freeze" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "deploy/window" })).toBeTruthy();
     expect(screen.getByTestId("change-list-coverage").textContent).toContain(COVERAGE.summary);
-    expect(list.textContent).toContain("2029-12-30T10:00:00Z · human:ana");
+    expect(list.textContent).toContain("2029-12-30T10:00:00Z · written by human:ana");
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
+  // Fails if a revised row whose two versions hold the same text reads like a change of
+  // the text, or if a change of the text, or of a kind that says what happened, is marked.
+  it("marks a revised row whose text did not change, and no other row", async () => {
+    vi.mocked(memoryChanges).mockResolvedValueOnce(
+      page([
+        change("stored-again", { text_changed: false }),
+        change("rewritten"),
+        change("retired", { kind: "retired", text_changed: false }),
+      ]),
+    );
+    render(<ChangeList identity={identity} since={SINCE} />);
+    const row = async (key: string) => (await screen.findByRole("button", { name: key })).parentElement;
+    expect(await row("stored-again")).toHaveTextContent(/^revised\s*text unchanged\s*stored-again/);
+    expect(await row("rewritten")).not.toHaveTextContent("text unchanged");
+    expect(await row("retired")).not.toHaveTextContent("text unchanged");
   });
 
   it("reads the next page with the cursor and the bounds as first sent, and keeps the first counts", async () => {
@@ -443,7 +460,10 @@ describe("ChangeList", () => {
 
   it("is clean under axe with both filters", async () => {
     vi.mocked(listMemoryAgents).mockResolvedValue(["support-bot"]);
-    vi.mocked(memoryChanges).mockResolvedValue(page([change("a")], { next_cursor: "c-2", coverage: CUT }));
+    // The row carries the mark of an unchanged text, so the check reads it too.
+    vi.mocked(memoryChanges).mockResolvedValue(
+      page([change("a", { text_changed: false })], { next_cursor: "c-2", coverage: CUT }),
+    );
     const { container } = render(<ChangeList identity={identity} since={SINCE} />);
     await screen.findByRole("button", { name: "a" });
     chooseDay(ENDED);

@@ -116,6 +116,7 @@
         "window_start": "2026-03-02T00:00:00Z"
       },
       "gated": true,
+      "goal": false,
       "guarded": true,
       "held_back": {
         "answer_time": {
@@ -549,7 +550,7 @@
       "verdicts": {
         "cost": {
           "sentence": 1,
-          "text": "Quality was not shown non-inferior (`fail`, `unresolved` or `withheld`): no saving is claimed."
+          "text": "Quality was not shown non-inferior (`fail`, `advisory`, `unresolved` or `withheld`): no saving is claimed."
         },
         "quality:a0": {
           "reason": "an arm's broken-run share exceeds the failure limit",
@@ -615,6 +616,7 @@
         "window_start": "2026-03-02T00:00:00Z"
       },
       "gated": false,
+      "goal": false,
       "guarded": true,
       "held_back": null,
       "lever_caps": {
@@ -767,14 +769,17 @@
             "clusters": 2,
             "delta_pp": 0.0,
             "excluded": 0,
+            "judge": "jf1:5f7886b7e2d18962ebdd7d5121d20853",
             "lb_pp": 0.0,
             "margin_pp": 7.0,
             "n": 6,
             "reason": "few clusters (G=2): sign-flip p=0.25 does not confirm the pass",
+            "statistical_verdict": null,
             "trials": {
               "a": 3,
               "b": 3
             },
+            "trust": "trusted: 140 labels, agreement lower bound 0.873, J 0.90",
             "ub_pp": 0.0,
             "verdict": "unresolved"
           },
@@ -961,14 +966,17 @@
             "clusters": 2,
             "delta_pp": 0.0,
             "excluded": 0,
+            "judge": "jf1:5f7886b7e2d18962ebdd7d5121d20853",
             "lb_pp": 0.0,
             "margin_pp": 7.0,
             "n": 6,
             "reason": "few clusters (G=2): sign-flip p=0.25 does not confirm the pass",
+            "statistical_verdict": null,
             "trials": {
               "a": 3,
               "b": 3
             },
+            "trust": "trusted: 140 labels, agreement lower bound 0.873, J 0.90",
             "ub_pp": 0.0,
             "verdict": "unresolved"
           },
@@ -1071,6 +1079,7 @@
         "window_start": "2026-03-02T00:00:00Z"
       },
       "gated": false,
+      "goal": false,
       "guarded": false,
       "held_back": null,
       "lever_caps": {
@@ -1223,14 +1232,17 @@
             "clusters": 2,
             "delta_pp": 0.0,
             "excluded": 0,
+            "judge": "jf1:5f7886b7e2d18962ebdd7d5121d20853",
             "lb_pp": 0.0,
             "margin_pp": 7.0,
             "n": 6,
             "reason": "few clusters (G=2): sign-flip p=0.25 does not confirm the pass",
+            "statistical_verdict": null,
             "trials": {
               "a": 3,
               "b": 3
             },
+            "trust": "trusted: 140 labels, agreement lower bound 0.873, J 0.90",
             "ub_pp": 0.0,
             "verdict": "unresolved"
           },
@@ -1287,6 +1299,7 @@
       "verdicts": {}
     }
   ],
+  "decision_fields": null,
   "deployment": {
     "identity_skips": {
       "legs": 200,
@@ -1322,7 +1335,7 @@
   },
   "judge": {
     "j": 0.9,
-    "source": "calibration"
+    "source": "trust snapshot"
   },
   "lint": [
     {

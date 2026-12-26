@@ -1,7 +1,7 @@
 """Removal requests: a participant with read access asks a namespace's admins to take a
-meeting transcript, a chat thread or a discussion decision out of Loom, or their own words
-in it, and reads what was done (docs/architecture/knowledge-reports.md, "Removal
-requests").
+meeting transcript, a chat, issue, change request or email thread, a page that names who
+wrote its blocks, or a discussion decision out of Loom, or their own words in it, and reads
+what was done (docs/architecture/knowledge-reports.md, "Removal requests").
 
 A removal request is a knowledge report of kind `remove`. It is filed by
 `knowledge.reports.request_removal` (viewer), never by `knowledge.reports.submit`, and it
@@ -46,17 +46,15 @@ from server.knowledge.api.models_reports import (
 )
 from server.knowledge.app import document_removals, document_state, record_writes, reports
 from server.knowledge.domain import reports as rules
-from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import reports as reports_store
+from server.memory.domain.lineage import DISCUSSION_ORIGINS
 from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# The origins of a decision mined from a discussion: a meeting, a chat or a thread.
-_DISCUSSION_ORIGINS = ("meeting", "chat", "email", "issue")
 # The document actions a removal record settles.
 _RECORD_KINDS = ("rule_added", "deleted_for_good")
 _GONE = ("removed", "purged")
@@ -77,8 +75,9 @@ def _not_recorded() -> rules.ReportRefused:
 
 def _not_discussion() -> ValidationError:
     return ValidationError(
-        "only a meeting transcript, a chat thread or a decision from one can be asked to be"
-        " removed",
+        "only a meeting transcript, a chat, issue, change request or email thread, a page"
+        " that names who wrote its blocks, or a decision from a meeting or thread can be"
+        " asked to be removed",
         reason="not_discussion",
     )
 
@@ -183,9 +182,10 @@ async def _removal_target(input: KnowledgeReportsRequestRemovalInput) -> dict[st
     """The target columns of a request, read as the caller reads the item: a document by
     its address or a Slack or Drive link to it (`sources.document_address`), read in the
     namespace's own copy as `knowledge.get` reads it; a decision by its memory id, read
-    as `memory.get_by_id` reads it. NotFoundError for an item the caller cannot read or
-    that is gone, with one message whatever the reason; `not_discussion` for an item that
-    is no meeting or chat."""
+    in the namespace as `memory.get_by_id` reads it. NotFoundError for an item the caller
+    cannot read or that is gone, with one message whatever the reason; `not_discussion`
+    for a document that is no meeting, chat or page that names who wrote its blocks
+    (`rules.removal_item`), and for a memory that is no decision from a meeting or chat."""
     org, namespace = input.org, input.namespace
     if input.target.source_uri:
         from server.knowledge.app import sources
@@ -198,7 +198,7 @@ async def _removal_target(input: KnowledgeReportsRequestRemovalInput) -> dict[st
         if address is None or read is None:
             raise missing
         doc, copy = read
-        if not discussion_kind(json_object(doc.metadata)):
+        if not rules.removal_item(json_object(doc.metadata)):
             raise _not_discussion()
         return {
             "target_kind": "document",
@@ -211,10 +211,13 @@ async def _removal_target(input: KnowledgeReportsRequestRemovalInput) -> dict[st
     from server.memory.app.handlers import handle_memory_get_by_id
 
     memory_id = input.target.memory_id.strip()
-    got = await handle_memory_get_by_id(MemoryGetByIdInput(org=org, memory_id=memory_id))
-    if not got.found or got.namespace != namespace:
+    # In the request's namespace: a namespace restored from it holds the same ids.
+    got = await handle_memory_get_by_id(
+        MemoryGetByIdInput(org=org, memory_id=memory_id), in_namespace=namespace
+    )
+    if not got.found:
         raise NotFoundError(f"memory {memory_id[:64]!r} was not found")
-    if got.memory_type != "decision" or got.origin not in _DISCUSSION_ORIGINS:
+    if got.memory_type != "decision" or got.origin not in DISCUSSION_ORIGINS:
         raise _not_discussion()
     return {
         "agent": got.agent,
@@ -311,8 +314,8 @@ async def resolved_columns(
         state: Literal["resolved", "taken"] = "resolved" if progress == "done" else "taken"
         text = rules.resolution_action_text(ra.kind, ref, "", saga_completed=progress == "held")
     else:
-        state, address = await document_removal_state(row["org"], row, ra.kind)
-        text = rules.resolution_action_text(ra.kind, ref, "", address)
+        state, address, item = await document_removal_state(row["org"], row, ra.kind)
+        text = rules.resolution_action_text(ra.kind, ref, "", address, item=item)
     columns: dict[str, Any] = {"state": state, "resolution_action": text}
     if state == "taken":
         columns["assignee"] = maintainer
@@ -354,26 +357,29 @@ def _summary_namespaces(scope_value: str | None) -> list[str]:
 
 async def document_removal_state(
     org: str, row: dict[str, Any], kind: str
-) -> tuple[Literal["resolved", "taken"], str]:
-    """(state, address) of a document action on a request: the item the action took out
-    (the target, or a decision's cited document) and whether Loom has done it. `excluded`
-    resolves once no live head is at the address. `deleted_for_good` and `rule_added` read
-    the item's privacy removal record: `removed` or `purged` resolves, `candidate` (a rule
-    change's pending hour) and `deferred` (a legal hold) leave it `taken`. Anything else
-    is refused `removal_not_recorded`."""
+) -> tuple[Literal["resolved", "taken"], str, rules.RemovalItem | Literal[""]]:
+    """(state, address, item) of a document action on a request: the item the action
+    took out (the target, or a decision's cited document), whether Loom has done it, and
+    what the item is (`rules.removal_item`) as its newest stored row says, which still
+    names it once it is purged ('' when it already is). `excluded` resolves once no live
+    head is at the address. `deleted_for_good` and `rule_added` read the item's privacy
+    removal record: `removed` or `purged` resolves, `candidate` (a rule change's pending
+    hour) and `deferred` (a legal hold) leave it `taken`. Anything else is refused
+    `removal_not_recorded`."""
     namespace = row["namespace"]
     address = row["target_key"] if row["target_kind"] == "document" else await _cited_document(row)
     if not address:
         raise _not_recorded()
+    head = (await document_state.head_facts(org, namespace, [address])).get(address)
+    item = rules.removal_item(head.metadata) if head is not None else ""
     if kind == "excluded":
-        head = (await document_state.head_facts(org, namespace, [address])).get(address)
         if head is not None and not head.deleted:
             raise _not_recorded()
-        return "resolved", address
+        return "resolved", address, item
     record = await document_removals.removal_of(org, namespace, address)
     if record is None:
         raise _not_recorded()
-    return ("resolved" if record.state in _GONE else "taken"), address
+    return ("resolved" if record.state in _GONE else "taken"), address, item
 
 
 async def settle_taken(

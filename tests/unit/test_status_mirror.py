@@ -4,7 +4,6 @@ the row memory.search reads; a reconcile pass repairs rows that diverged before.
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -12,6 +11,7 @@ import pytest
 from server.core.hashing import sha256_value
 from server.memory import store as memory_repo
 from server.memory.store import lifecycle
+from server.memory.store.rows import IDENTITY_COLUMNS, MemoryRow, identity_key
 from tests.unit.memory_rows import memory_head
 from tests.unit.memory_store import heads_from
 
@@ -76,40 +76,20 @@ class _CH:
     ) -> None:
         self.inserts.append((table, rows))
         if table == "loom.memory":
-            from server.memory.store.rows import identity_key
-
             for row in rows:
                 key = identity_key(row)
                 if key in self.heads:
                     self.heads[key] = self.heads[key].model_copy(update=row)
 
 
-def _existing(status: str = "active") -> Any:
-    return SimpleNamespace(
-        memory_id="m1",
-        org="o",
-        namespace="n",
-        agent="a",
-        user_id="u",
-        session_id="s",
-        memory_key="home",
-        memory_type="semantic",
-        tags=[],
-        status=status,
-        tombstoned_at=None,
-        conflict_with=[],
-        invalid_at=None,
-        version=1,
-    )
+def _existing(status: str = "active") -> MemoryRow:
+    row = dict(org="o", namespace="n", agent="a", user_id="u", session_id="s", memory_key="home")
+    row |= dict(memory_id="m1", memory_type="semantic", value="x", status=status)
+    return MemoryRow.from_snapshot(row, content_sha256=sha256_value("x"), version=1)
 
 
 def _wire(monkeypatch: pytest.MonkeyPatch, ch: _CH, existing: Any) -> None:
-    from server.memory.store.rows import MemoryRow, identity_key
-
-    source = MemoryRow.from_snapshot(
-        {**vars(existing), "value": "x", "content_sha256": sha256_value("x")}
-    )
-    ch.heads[identity_key(source)] = source
+    ch.heads[identity_key(existing)] = existing
 
     async def _get_by_id(
         memory_id: str,
@@ -136,7 +116,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, ch: _CH, existing: Any) -> None:
         base.update(overrides)
         return base
 
-    monkeypatch.setattr(lifecycle, "written_heads_by_ids", heads_from(_get_by_id))
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(_get_by_id))
     monkeypatch.setattr(lifecycle, "build_memory_version_row", _build)
     # The stub builder returns partial rows; the funnel's full-row check is
     # pinned in test_rmt_write_is_typed.
@@ -487,8 +467,12 @@ async def test_rows_are_read_in_one_batch_and_written_once_each_in_order(
             on_inserted()
         return None
 
-    monkeypatch.setattr(lifecycle, "written_heads_by_ids", heads_by_ids)
-    monkeypatch.setattr(lifecycle, "build_memory_version_row", lambda row, **kw: {"status": ""})
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_by_ids)
+    monkeypatch.setattr(
+        lifecycle,
+        "build_memory_version_row",
+        lambda row, **kw: {**{c: getattr(row, c) for c in IDENTITY_COLUMNS}, "status": ""},
+    )
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     ids = [f"m{i}" for i in range(40)]
     n = await lifecycle.write_versions_by_ids("o", [*ids, "m3", "", "gone"], update, namespace="n")
@@ -538,17 +522,17 @@ async def test_reject_writes_version_rows_and_updates_no_embeddings_part(
 
 def _lock_session(monkeypatch: pytest.MonkeyPatch, memory_id: str, mode: str) -> None:
     """Lock one session's head of the key, as memory.lock leaves it."""
-    real = lifecycle.written_heads_by_ids
+    real = lifecycle.heads_by_ids_for_write
 
     async def _heads(*args: Any, **kw: Any) -> dict[str, Any]:
         return {
-            mid: SimpleNamespace(**{**vars(row), "lock_mode": mode, "lock_until": None})
+            mid: row.model_copy(update={"lock_mode": mode, "lock_until": None})
             if mid == memory_id
             else row
             for mid, row in (await real(*args, **kw)).items()
         }
 
-    monkeypatch.setattr(lifecycle, "written_heads_by_ids", _heads)
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", _heads)
 
 
 @pytest.mark.asyncio
@@ -653,9 +637,7 @@ def _wire_sessions(monkeypatch: pytest.MonkeyPatch, ch: _CH) -> None:
     """m1 and m2: the key's row in sessions s1 and s2, both at version 1."""
     _wire(monkeypatch, ch, _existing())
     heads = {
-        mid: SimpleNamespace(
-            **{**vars(_existing()), "memory_id": mid, "session_id": s, "version": 1}
-        )
+        mid: _existing().model_copy(update={"memory_id": mid, "session_id": s})
         for mid, s in (("m1", "s1"), ("m2", "s2"))
     }
 
@@ -666,18 +648,8 @@ def _wire_sessions(monkeypatch: pytest.MonkeyPatch, ch: _CH) -> None:
 
         return {key: row for key, row in ch.heads.items() if key in keys}
 
-    from server.memory.store.rows import MemoryRow, identity_key
+    ch.heads = {identity_key(head): head for head in heads.values()}
 
-    ch.heads = {
-        identity_key(row): row
-        for row in (
-            MemoryRow.from_snapshot(
-                {**vars(head), "value": "x", "content_sha256": sha256_value("x")}
-            )
-            for head in heads.values()
-        )
-    }
-
-    monkeypatch.setattr(lifecycle, "written_heads_by_ids", heads_from(_get_by_id))
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(_get_by_id))
     monkeypatch.setattr("server.memory.store.write_fence.memory_rows_by_identity_keys", _current)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)

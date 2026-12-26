@@ -1,11 +1,12 @@
-"""Revalidation: the last phase of a source's sync turn, which hands a kind's revalidator
-the stored copies its listing cannot vouch for, oldest-checked first
-(docs/architecture/document-sources.md#revalidation).
+"""Revalidation: the last phase of a source's sync turn that reads the upstream, which
+hands a kind's revalidator the stored copies its listing cannot vouch for, oldest-checked
+first (docs/architecture/document-sources.md#revalidation).
 
 Some kinds list or feed changes in a way that cannot report a deletion, a move, or an edit
-to a child record that leaves the parent's stamp alone. Such a kind registers a
-`Revalidator` at import. After each turn of one of its sources that ended ok, while the
-pass's bounds are not reached, the pass reads the source's copies in address order from
+to a child record that leaves the parent's stamp alone. Such a kind names the module that
+holds its `Revalidator` (`_MODULES`), which is imported when first asked for. After each
+turn of one of its sources that ended ok, while the pass's bounds are not reached and the
+revalidator reads the source, the pass reads the source's copies in address order from
 where the last pass stopped, picks up to `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS` that the
 revalidator selects among those last checked or written at least
 `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS` ago, and hands them over inside the turn's sync gate,
@@ -21,14 +22,16 @@ later build adds survives. A mirrored source runs no pass.
 
 from __future__ import annotations
 
+import importlib
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
+from types import MappingProxyType
 from typing import Any, Literal, NamedTuple, Protocol
 
 from server.clients import upstream_draw
-from server.core.ch import current_query_tag, query_tag
+from server.core.ch import query_step_tag
 from server.core.datetimes import as_aware_utc
 from server.core.datetimes import utc_now as _now
 from server.knowledge.app import source_draw, source_sync
@@ -58,8 +61,8 @@ QUERY_TAG = "knowledge.revalidation"
 @dataclass(frozen=True, slots=True)
 class RevalidationCopy:
     """A stored copy the pass hands a revalidator: its address, the item id its listing
-    names (`ingested_from`), its revision, its link, when its live version was written,
-    and the string values of its metadata. Never its text."""
+    names (`ingested_from`), its revision, its link, when its live version's text was
+    written, and the string values of its metadata. Never its text."""
 
     source_uri: str
     file_id: str
@@ -110,9 +113,11 @@ class RevalidationRun:
 
 
 class Revalidator(Protocol):
-    """A kind's re-read of the copies its listing cannot vouch for, registered once per
-    kind (`register`). `selects` says which copies it re-reads. `revalidate` re-reads
-    the copies it is handed, in that order, and answers how far it got:
+    """A kind's re-read of the copies its listing cannot vouch for, one per kind, which
+    the module `_MODULES` names for the kind holds. `reads` says whether a source's
+    items ask for any re-read, so a pass that could select nothing reads no copy.
+    `selects` says which copies it re-reads. `revalidate` re-reads the copies it is
+    handed, in that order, and answers how far it got:
 
     - It draws each upstream call from the pass's open budget scope
       (`upstream_draw.draw`), and checks `run.cut_by()` before each copy, ending with
@@ -133,6 +138,8 @@ class Revalidator(Protocol):
 
     kind: str
 
+    def reads(self, src: KnowledgeSource) -> bool: ...
+
     def selects(self, copy: RevalidationCopy) -> bool: ...
 
     async def revalidate(
@@ -140,37 +147,36 @@ class Revalidator(Protocol):
     ) -> RevalidateResult: ...
 
 
-_REGISTRY: dict[str, Revalidator] = {}
-
-
-def register(revalidator: Revalidator) -> None:
-    """Register `revalidator` for its kind, at import. A second one for a kind raises
-    ValueError: a programming error, never a runtime path."""
-    if revalidator.kind in _REGISTRY:
-        raise ValueError(f"a revalidator is already registered for kind {revalidator.kind!r}")
-    _REGISTRY[revalidator.kind] = revalidator
+# The module that holds each kind's revalidator as `REVALIDATOR`, by kind: imported when
+# first asked for, so no import order decides whether a kind has one.
+_MODULES: Mapping[str, str] = MappingProxyType(
+    {"github": "server.knowledge.app.revalidation_github"}
+)
 
 
 def revalidator_for(kind: str) -> Revalidator | None:
-    """The revalidator registered for `kind`, if any."""
-    return _REGISTRY.get(kind)
+    """The revalidator of `kind`, which its module holds (`_MODULES`); None for a kind
+    with none."""
+    module = _MODULES.get(kind)
+    return importlib.import_module(module).REVALIDATOR if module else None
 
 
 async def run_phase(
     src: KnowledgeSource, state: Mapping[str, str], run: Pass, turn: TurnResult
 ) -> None:
-    """The source's revalidation pass, the last phase of its turn, from the sync state
-    `state` the turn started on: hand up to the setting's count of due copies to the
-    kind's revalidator, and record the rotation in `turn.kind_state`. Nothing runs for a
-    kind with no revalidator, with the setting at 0, for a mirrored source, after a turn
-    that does not end ok or once the pass's bounds are reached. A failure records the
-    pass as `error` and leaves the rotation as stored; the turn's status stands, a budget
-    store outage during the pass included."""
+    """The source's revalidation pass, the last phase of its turn that reads the upstream,
+    from the sync state `state` the turn started on: hand up to the setting's count of due
+    copies to the kind's revalidator, and record the rotation in `turn.kind_state`.
+    Nothing runs for a kind with no revalidator, for a source it does not read, with the
+    setting at 0, for a mirrored source, after a turn that does not end ok or once the
+    pass's bounds are reached. A failure records the pass as `error` and leaves the
+    rotation as stored; the turn's status stands, a budget store outage during the pass
+    included."""
     rv = revalidator_for(src.kind)
     limit = settings.knowledge_revalidate_items_per_pass
     if rv is None or limit == 0 or source_sync._mirrored(src) or not _ends_ok(turn):
         return
-    if run.cut_by():
+    if not rv.reads(src) or run.cut_by():
         return
     stored = json_object(state.get("detail", "")).get(STATE_KEY)
     r = rotation_of(stored)
@@ -186,7 +192,7 @@ async def run_phase(
         # scope, so it ends the pass and never the turn (`source_sync._budget_ending`).
         with (
             source_draw.sync_scope(src, deadline=source_sync._pass_end(run)),
-            query_tag(f"{current_query_tag()} {QUERY_TAG}".lstrip()),
+            query_step_tag(QUERY_TAG),
         ):
             scan = await _pick(src, rv, r, run, now=now, age=age, limit=limit)
             if scan.picked:

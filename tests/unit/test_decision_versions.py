@@ -35,26 +35,26 @@ def _stamp(rid: str, said: float | None, ingested: float) -> VersionStamp:
 
 def test_a_change_said_later_is_current_and_one_said_earlier_is_history() -> None:
     current = _stamp("v1", 10, 10)
-    assert dv.place(current, _stamp("", 11, 20), frozen=False) == "current"
+    assert dv.place(current, _stamp("", 11, 20), frozen=False) == "version"
     assert dv.place(current, _stamp("", 9, 20), frozen=False) == "history"
 
 
 def test_a_tie_in_said_time_goes_by_ingest_time() -> None:
     current = _stamp("v1", 10, 10)
-    assert dv.place(current, _stamp("", 10, 11), frozen=False) == "current"
+    assert dv.place(current, _stamp("", 10, 11), frozen=False) == "version"
     assert dv.place(_stamp("v1", 10, 12), _stamp("", 10, 11), frozen=False) == "history"
 
 
 def test_an_unknown_said_time_reads_as_its_ingest_time() -> None:
     assert dv.place(_stamp("v1", None, 10), _stamp("", 9, 20), frozen=False) == "history"
-    assert dv.place(_stamp("v1", 10, 10), _stamp("", None, 20), frozen=False) == "current"
+    assert dv.place(_stamp("v1", 10, 10), _stamp("", None, 20), frozen=False) == "version"
 
 
 def test_a_change_to_a_frozen_version_is_a_proposal_and_an_earlier_one_never_is() -> None:
     current = _stamp("v1", 10, 10)
     assert dv.place(current, _stamp("", 11, 20), frozen=True) == "proposal"
     assert dv.place(current, _stamp("", 9, 20), frozen=True) == "history"
-    assert dv.place(None, _stamp("", 9, 20), frozen=True) == "current"
+    assert dv.place(None, _stamp("", 9, 20), frozen=True) == "version"
 
 
 def test_a_history_version_is_stitched_between_its_neighbours_by_said_time() -> None:
@@ -134,6 +134,20 @@ def test_an_author_edge_and_a_versions_only_support_never_fold() -> None:
     assert [e.source_uri for e in folded] == ["d3.md", "d4.md"]
 
 
+def test_a_version_is_said_when_its_live_author_edges_said_it() -> None:
+    """Fails when a restatement, a retired edge or an edge of another version dates the
+    version, or when an edge with no said time is not read at its item time."""
+    edges = [
+        _with(_edge(2, "states", ()), said_at=None, item_time=_at(3)),
+        _edge(1, "", ()),
+        _edge(8),  # a restatement
+        _with(_edge(9, "states", ()), state="retired"),
+        _edge(10, "changes", ("v2",)),
+    ]
+    assert dv.authored_at(edges, "v1") == _at(3)
+    assert dv.authored_at(edges[2:4], "v1") is None
+
+
 def test_under_the_cap_nothing_folds() -> None:
     edges = _sources(5)
     assert dv.fold(edges, 5) == (sorted(edges, key=lambda e: e.said_at or T0), [])
@@ -155,9 +169,17 @@ def _held(
     )
 
 
+def test_a_stored_records_stamp_reads_its_times_as_utc() -> None:
+    naive = datetime(2026, 5, 4, 9)
+    stored = _held("v1", 1)._replace(valid_at=naive, created_at=naive)
+    aware = naive.replace(tzinfo=UTC)
+    assert dv.stamp_of(stored) == VersionStamp("v1", aware, aware)
+    assert dv.stamp_of(stored._replace(valid_at=None)) == VersionStamp("v1", None, aware)
+
+
 def test_retiring_the_current_version_makes_the_latest_left_current_and_stamps_it() -> None:
     held = [_held("v1", 1, to=2), _held("v2", 2, to=3), _held("v3", 3, status="active")]
-    chosen, changes = decision_current.settled_changes(held, {"v3"}, ordinal=3, floor=0)
+    chosen, changes = decision_current.settled_changes(held, {"v3"}, ordinal=3)
     assert chosen == "v2"
     assert changes["v3"].status == "tombstoned" and changes["v3"].read_version == 103
     assert changes["v2"].status == "active" and changes["v2"].valid_to is None
@@ -167,22 +189,26 @@ def test_retiring_the_current_version_makes_the_latest_left_current_and_stamps_i
 
 def test_a_retired_middle_version_leaves_no_gap() -> None:
     held = [_held("v1", 1, to=2), _held("v2", 2, to=3), _held("v3", 3, status="active")]
-    chosen, changes = decision_current.settled_changes(held, {"v2"}, ordinal=3, floor=0)
+    chosen, changes = decision_current.settled_changes(held, {"v2"}, ordinal=3)
     assert chosen == "v3" and "v3" not in changes
     assert changes["v1"].status is UNSET
     assert changes["v1"].valid_to == _at(3).replace(tzinfo=None)
     assert changes["v2"].status == "tombstoned"
 
 
-def test_the_revision_is_past_the_floor_a_purge_read() -> None:
-    held = [_held("v1", 1, to=2), _held("v2", 2, status="active")]
-    _chosen, changes = decision_current.settled_changes(held, {"v2"}, ordinal=2, floor=7)
-    assert changes["v1"].record_json["revision"] == 8
+def test_a_row_moved_to_a_version_cites_the_document_that_stated_it() -> None:
+    """Fails when a row moved back to a version cites a restating document while the edge
+    of the document that stated it, an earlier build's edge with no stance and no version
+    named, supports the version too."""
+    restating = _edge(2, "restates", ("v1",))
+    author = _edge(1, "", ())
+    assert decision_current._citation([restating, author], "v1") == "knowledge:docs/d1.md#"
+    assert decision_current._citation([restating], "v1") == "knowledge:docs/d2.md#"
 
 
 def test_no_version_left_writes_nothing() -> None:
     held = [_held("v1", 1, status="active")]
-    assert decision_current.settled_changes(held, {"v1"}, ordinal=1, floor=0) == (None, {})
+    assert decision_current.settled_changes(held, {"v1"}, ordinal=1) == (None, {})
 
 
 def test_the_versions_gate_names_its_comment_only_migration() -> None:
@@ -198,7 +224,7 @@ async def test_the_versions_gate_waits_for_the_people_marks_and_its_own(
 ) -> None:
     """Fails when a placement is open while a live server runs below the versions mark or
     before the people marks hold."""
-    from server.auth import machines
+    from server.core import instances
     from server.memory.app import decision_gates
 
     for people_held, marked, want in (
@@ -214,5 +240,5 @@ async def test_the_versions_gate_waits_for_the_people_marks_and_its_own(
             return marked and migration == dv.DECISION_VERSIONS_MIGRATION
 
         monkeypatch.setattr(decision_gates, "people_ready", people)
-        monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+        monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
         assert await _VERSIONS_READY() is want, (people_held, marked)

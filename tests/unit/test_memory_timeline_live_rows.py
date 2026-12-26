@@ -35,6 +35,8 @@ def test_timeline_reads_only_live_served_rows() -> None:
     assert "tombstoned_at IS NULL" in sql
     assert "(expires_at IS NULL OR expires_at > now())" in sql
     assert "status IN ('active', 'conflicted')" in sql
+    # the class that fences a copied row's excerpt
+    assert "source_class" in sql.split("FROM", 1)[0]
 
 
 def test_timeline_entity_matches_every_spelling_a_row_can_hold() -> None:
@@ -80,3 +82,41 @@ def test_a_fact_that_ended_with_no_start_sits_at_its_end() -> None:
         )
     )
     assert ch.sql[0].count(_EVENT_AT) == 3
+
+
+@pytest.mark.parametrize(
+    ("stored", "served"),
+    [("asserted", ""), ("derived", ""), ("external", "external"), ("", "imported")],
+)
+def test_an_event_names_the_copied_class_its_row_was_stored_with(
+    monkeypatch: pytest.MonkeyPatch, stored: str, served: str
+) -> None:
+    """An event names its row's class when it was copied, so its excerpt is fenced, and
+    `imported` for a row that names none; a row written in Loom names none."""
+    from server.memory.api.models_temporal import MemoryTimelineInput
+    from server.memory.app import curation
+
+    async def rows(**_: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "memory_key": "k1",
+                "memory_type": "semantic",
+                "content_excerpt": "x",
+                "created_at": datetime(2026, 1, 1),
+                "namespace": "n",
+                "source_class": stored,
+                "total_matching": 1,
+            }
+        ]
+
+    async def no_trust(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(curation, "fetch_timeline", rows)
+    monkeypatch.setattr(curation, "apply_head_trust", no_trust)
+    out = asyncio.run(
+        curation.handle_memory_timeline(
+            MemoryTimelineInput(org="o", namespace="n", agent="a", tags=["ops"])
+        )
+    )
+    assert [e.source_class for e in out.events] == [served]

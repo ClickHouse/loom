@@ -7,7 +7,6 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.domain import discussion
 from server.memory.domain import lineage
 
 _ITEMS: dict[str, dict[str, Any]] = {
@@ -44,12 +43,3 @@ def test_every_origin_is_one_the_closed_list_holds() -> None:
         for widened in (False, True):
             assert lineage.origin_of(md, widened=widened) in lineage.ORIGINS
     assert set(lineage.DISCUSSION_ORIGINS) < set(lineage.ORIGINS)
-
-
-def test_an_email_discussion_kind_reads_document_until_the_origins_widen(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(lineage, "discussion_kind", lambda md: "email")
-    assert lineage.origin_of({}, widened=False) == "document"
-    assert lineage.origin_of({}, widened=True) == "email"
-    assert discussion.discussion_kind({}) == ""

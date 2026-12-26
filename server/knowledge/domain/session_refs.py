@@ -24,6 +24,9 @@ from server.memory.domain.trust import subject_of
 
 REF_PREFIX = "session:"
 MAX_SESSION_ID = 256  # not a setting: a ref longer than any stored session id is malformed
+# not a setting: a turn and the turns of the window read around it are numbers of an
+# Array(UInt32) parameter; nine digits and any window stay inside that type
+MAX_TURN_DIGITS = 9
 # Reciprocal-rank fusion constant: score = weight / (rank + RRF_K), ranks from 1.
 RRF_K = 60.0
 NO_SESSION = '"-" means no session; there is no session to read or delete'
@@ -60,9 +63,12 @@ GAP_EXTRACTION_OFF = (
     "unavailable: session search over extracted turns — the server's extraction worker is "
     "off; the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true"
 )
+# A client sees only `/v1/health`'s `fake_embedding`, true for the fake embedder and for
+# one without its key or the fastembed package, each with its own fix: the line names
+# none and sends the operator to the doctor, which does. `ops.health` names the cause.
 GAP_NO_EMBEDDER = (
-    "unavailable: session search by meaning — the server has no embedder; the Loom "
-    "operator sets LOOM_EMBEDDING_MODEL"
+    "unavailable: session search by meaning — the server has no embedder that embeds by "
+    "meaning; the Loom operator fixes the embedder problem `loom doctor` names"
 )
 # The words of a history cue (HISTORY_CUE_RE in the plugin's lib/prompt-pack.mjs, which a
 # unit test reads) of 3 or more bytes: under a cue they say the prompt asks about the past,
@@ -119,13 +125,16 @@ def format_ref(session_id: str, turn: int) -> str:
 
 def parse_ref(ref: str) -> SessionRef:
     """The session and turn `ref` names. Raises ValueError for anything `format_ref` cannot
-    produce, and its subclass NoSession for a session id that names no session ('' or '-')."""
+    produce and for a turn of more than `MAX_TURN_DIGITS` digits, and its subclass NoSession
+    for a session id that names no session ('' or '-')."""
     text = ref.strip()
     if not text.startswith(REF_PREFIX):
         raise ValueError("ref must start with session:")
     # The last '#': a session id may hold one, the turn number never does.
     body, sep, turn = text[len(REF_PREFIX) :].rpartition("#")
-    if not sep or not body or not turn.isdigit() or int(turn) < 1:
+    # `str.isdigit` passes digits `int` refuses.
+    numbered = turn.isascii() and turn.isdigit() and len(turn) <= MAX_TURN_DIGITS
+    if not sep or not body or not numbered or int(turn) < 1:
         raise ValueError("ref must end with #<turn>, a number from 1")
     # label_part escapes every '%', so unquote is its exact inverse.
     session_id = unquote(body)

@@ -21,6 +21,7 @@ from server.memory.app import read_receipts as rr
 from server.memory.domain.read_receipts import CODE_CATCH_UP, MEMORY
 from server.memory.store import read_receipts as store
 from server.settings import settings
+from tests.unit.bot_auth_shapes import person
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -140,8 +141,8 @@ def test_the_watermark_reads_the_callers_own_positions_of_one_scope(
 
 @pytest.fixture
 def kept(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]]]:
-    """Receipts on, every live replica able to erase them, a token `Alice@Example.com`:
-    the rows of each position insert."""
+    """Receipts on, every live replica able to erase them, the person `Alice@Example.com`'s
+    own token: the rows of each position insert."""
     from server.auth import context as auth_context
     from server.observability import genai
 
@@ -153,7 +154,7 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]]
     monkeypatch.setattr(store, "insert_cursor", insert_cursor)
     monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION_V2}])
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
-    token = SimpleNamespace(subject="Alice@Example.com", token_id="tok-1")
+    token = person("Alice@Example.com", token_id="tok-1")
     monkeypatch.setattr(auth_context, "current_auth", lambda: token)
     monkeypatch.setattr(genai, "current_operation", lambda: "code.catch_up")
     yield batches
@@ -190,8 +191,9 @@ def test_a_kept_position_is_one_receipt_of_the_subject_and_no_run(kept) -> None:
         "item_key": "prefix:src/",
         "version": 77,
     }
-    assert (row["run_id"], row["actor"], row["token_id"], row["operation"]) == (
+    assert (row["run_id"], row["actor"], row["person"], row["token_id"], row["operation"]) == (
         "-",
+        "Alice@Example.com",
         "Alice@Example.com",
         "tok-1",
         "code.catch_up",
@@ -229,7 +231,7 @@ def test_a_failed_insert_is_named_and_does_not_raise(kept, monkeypatch, caplog) 
         got = _note()
     assert got == (False, "write_failed")
     assert noted == [("code_catch_up", "cursor_write_failed")]
-    assert "catch-up position of code-acme not kept" in caplog.text
+    assert "catch-up position of code-acme not confirmed" in caplog.text
 
 
 @pytest.mark.parametrize(

@@ -22,6 +22,7 @@ from server.erasure.store import exports as store_exports
 from server.erasure.store.exports import Shown
 from server.operations.base import Role
 from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, ddl, run
+from tests.unit.memory_rows import CONTENT_KEY, sealed
 
 ORG, PRIV, STD = "clickhouse", "tracker-ops-restricted", "support-bot"
 # The handler's memory read, which the `exports` fixture replaces.
@@ -35,7 +36,7 @@ def exports(monkeypatch):
         kept = [r for r in rows if _visible(shown, r["namespace"])][:limit]
         return kept, None
 
-    async def _empty(org, scope_type, scope_value, *, limit, shown, after=None, as_of=None):
+    async def _empty(org, scope_type, scope_value, *, limit, shown, after=None, **_k):
         return [], None
 
     monkeypatch.setattr(h, "_export_memory", _mem)
@@ -153,6 +154,63 @@ async def test_a_subject_export_leaves_out_a_repository_an_org_admins_reach_does
     assert [r["namespace"] for r in out.memory.rows] == [STD, "code-closed"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("caller", "scope_type", "scope_value", "left_out"),
+    [
+        ("stranger", "user_id", "u1", True),
+        ("stranger", "namespace_list", f'["{STD}", "payroll"]', True),
+        ("stranger", "namespace", "-", True),
+        ("holder", "user_id", "u1", False),
+        ("holder", "namespace_list", f'["{STD}", "payroll"]', False),
+        ("off", "user_id", "u1", False),
+        ("off", "namespace_list", f'["{STD}", "payroll"]', False),
+        ("off", "namespace", "payroll", False),
+        ("off", "namespace", "-", False),
+    ],
+)
+async def test_an_export_leaves_out_a_namespace_whose_label_the_caller_does_not_hold(
+    caller: str, scope_type: str, scope_value: str, left_out: bool, exports, monkeypatch
+) -> None:
+    """The gate refuses a namespace whose default label the request does not hold, and an
+    export leaves its rows out by name for such a caller: an org admin who does not read
+    `hr`, which the label names. One who reads it, and every export with auth off, which
+    reads every namespace, carries them."""
+    from server.auth import authz, namespace_labels
+    from server.core import grant_cache
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        return namespace_labels._state_of([{"namespace": "payroll", "default_label": ["hr"]}])
+
+    real = authz.claims_reach
+
+    async def claims_reach(auth, org: str, namespace: str, *a):
+        if namespace == "hr":
+            return caller == "holder"
+        return await real(auth, org, namespace, *a)
+
+    hidden: list[tuple[str, ...]] = []
+
+    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown, after=None):
+        hidden.append(shown.hidden)
+        rows = [{"namespace": STD, "value": "ok"}, {"namespace": "payroll", "value": "SECRET"}]
+        kept = [r for r in rows if _visible(shown, r["namespace"])][:limit]
+        return kept, None
+
+    grant_cache.clear()
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(authz, "claims_reach", claims_reach)
+    monkeypatch.setattr(h, "_export_memory", _mem)
+    set_current_auth(None if caller == "off" else _admin("*", role=Role.ORG_ADMIN))
+    out = await h.handle_erasure_export(
+        ErasureExportInput(
+            org=ORG, scope_type=scope_type, scope_value=scope_value, requester="ops@x"
+        )
+    )
+    assert ("payroll" in hidden[0]) is left_out
+    assert ("SECRET" in str(out.memory.rows)) is not left_out
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
 async def test_a_list_export_shows_no_row_of_a_namespace_hidden_from_the_caller(
@@ -224,7 +282,7 @@ async def test_an_export_names_a_copys_source_only_to_a_reader_of_it(exports, mo
 
     subject = {"from_namespace": "vault", "to_namespace": STD, "memory_key": "k"}
 
-    async def _audit(org, scope_type, scope_value, *, limit, shown, after=None, as_of=None):
+    async def _audit(org, scope_type, scope_value, *, limit, shown, after=None, **_k):
         rows = [{"event_type": "memory.copy_to", "subject": json.dumps(subject)}]
         return rows, None
 
@@ -242,6 +300,46 @@ async def test_an_export_names_a_copys_source_only_to_a_reader_of_it(exports, mo
     [audited] = out.audit_log.rows
     assert json.loads(str(audited["subject"])) == {**subject, "from_namespace": ""}
     assert "vault" not in out.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_an_export_serves_and_counts_only_the_audit_rows_its_label_scope_admits(
+    exports, monkeypatch
+) -> None:
+    """An audit row that names a row of the derived shadow, which the caller's label scope
+    does not read, is neither exported nor counted, and the row served carries no labels.
+    Fails when the count is the rows read rather than those served."""
+    import json
+
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    label = {
+        "namespace": f"{STD}~derived",
+        "input_namespaces": ["r1#0"],
+        "label_set_id": 7,
+        "reach_removed": [],
+    }
+    subjects = [
+        json.dumps({"memory_key": "plan", "row_labels": [label]}),
+        json.dumps({"memory_key": "plain"}),
+    ]
+
+    async def _audit(org, scope_type, scope_value, *, limit, shown, **_page):
+        rows = [{"event_type": "memory.set", "namespace": STD, "subject": s} for s in subjects]
+        return rows, None
+
+    async def _no_shadow(org, targets):
+        return LabelScope(targets=(STD,))
+
+    monkeypatch.setattr(h, "_export_audit_log", _audit)
+    monkeypatch.setattr(label_scope, "_loader", _no_shadow)
+    set_current_auth(_admin(STD))
+    out = await h.handle_erasure_export(
+        ErasureExportInput(org=ORG, scope_type="namespace", scope_value=STD, requester="ops@x")
+    )
+    assert out.counts["audit_log"] == out.audit_log.count == 1
+    assert [json.loads(str(r["subject"])) for r in out.audit_log.rows] == [{"memory_key": "plain"}]
 
 
 @pytest.mark.asyncio
@@ -298,7 +396,7 @@ async def test_an_export_of_dash_reads_its_audit_rows_as_an_org_wide_read_shows_
 
     read: list[Shown] = []
 
-    async def _audit(org, scope_type, scope_value, *, limit, shown, after=None, as_of=None):
+    async def _audit(org, scope_type, scope_value, *, limit, shown, after=None, **_k):
         read.append(shown)
         return [], None
 
@@ -364,6 +462,57 @@ async def test_the_export_audits_each_high_row_it_serves(exports, monkeypatch) -
     )
     assert [r["memory_key"] for r in out.memory.rows] == ["plain", "vault"]
     assert audited == [(STD, ["vault"])]
+
+
+@pytest.mark.asyncio
+async def test_the_audit_row_of_a_high_row_carrying_a_removal_takes_its_label(
+    exports, monkeypatch
+) -> None:
+    """The export reads each memory row with its label columns: the `memory.sensitive_read`
+    subject of a high row that carries a removal holds its label, so a reader the removal
+    leaves out is not listed it, that of a plain high row holds none, and no served row
+    carries the columns."""
+    removal = "finance#0:default_label"
+
+    def row(key: str, reach_removed: list[str]) -> dict:
+        return {
+            "namespace": STD,
+            "memory_key": key,
+            "memory_id": f"id-{key}",
+            "version": 1,
+            "sensitivity": "high",
+            "value": "v",
+            "input_namespaces": [],
+            "label_set_id": 0,
+            "reach_removed": reach_removed,
+        }
+
+    async def _mem(*_a, shown, **_k):
+        return [row("plain", []), row("removed", [removal])], None
+
+    audited: list[dict] = []
+
+    async def _emit_many(event, **kw):
+        audited.extend(kw["subjects"])
+
+    monkeypatch.setattr(h, "_export_memory", _mem)
+    monkeypatch.setattr(h.audit, "emit_many", _emit_many)
+    set_current_auth(_admin(STD))
+    out = await h.handle_erasure_export(
+        ErasureExportInput(org=ORG, scope_type="namespace", scope_value=STD, requester="ops@x")
+    )
+    label = {
+        "namespace": STD,
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [removal],
+    }
+    assert audited == [
+        {"memory_key": "plain", "memory_id": "id-plain", "version": 1, "row_labels": []},
+        {"memory_key": "removed", "memory_id": "id-removed", "version": 1, "row_labels": [label]},
+    ]
+    assert all("reach_removed" not in r and "label_set_id" not in r for r in out.memory.rows)
+    assert all("input_namespaces" not in r for r in out.memory.rows)
 
 
 @pytest.mark.asyncio
@@ -1049,17 +1198,19 @@ def test_under_postgres_the_memory_section_reads_the_authoritys_heads(monkeypatc
                 "memory_id": "00000000-0000-0000-0000-000000000001",
                 "memory_key": "k",
                 "version": 7,
-                "content_key": None,
-                "row": {
-                    "memory_type": "semantic",
-                    "value": '"v"',
-                    "confidence": 0.5,
-                    "source_trace": "t",
-                    "sensitivity": "low",
-                    "created_at": "2026-01-02T03:04:05",
-                    "expires_at": None,
-                    "tombstoned_at": None,
-                },
+                "content_key": CONTENT_KEY,
+                "row": sealed(
+                    {
+                        "memory_type": "semantic",
+                        "value": '"v"',
+                        "confidence": 0.5,
+                        "source_trace": "t",
+                        "sensitivity": "low",
+                        "created_at": "2026-01-02T03:04:05",
+                        "expires_at": None,
+                        "tombstoned_at": None,
+                    }
+                ),
             }
         ]
 
@@ -1081,7 +1232,7 @@ def test_under_postgres_the_memory_section_reads_the_authoritys_heads(monkeypatc
     assert "FROM loom.memory_current" in sql and "user_id = $2" in sql
     assert "row->>'tombstoned_at' IS NULL" in sql
     # No mirror, code store or derived shadow is exported.
-    assert "namespace !~ '^((acl|crs)-[0-9a-f]{24}|[^~]+~derived)$'" in sql
+    assert "namespace !~ '^((acl|crs)-[0-9a-f]{24}|.+~derived)$'" in sql
     assert args == (ORG, "u", 2, [PRIV], "col-", ["col-a"])
 
 

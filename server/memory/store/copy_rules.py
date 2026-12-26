@@ -16,7 +16,7 @@ from contextlib import nullcontext
 from datetime import datetime
 from typing import Any
 
-from server.core import naming, org_registry
+from server.core import label_scope, naming, org_registry
 from server.core.ch import caller_shaped, sequential_reads
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_where
@@ -270,18 +270,25 @@ async def candidates(
     ch: _CHClient | None = None,
 ) -> list[MemoryRow]:
     """The source memories `conditions` select, whole, ordered by key, agent and
-    session: the live rows of `from_namespace` that `scope` reads, at most `limit`. A
-    row filed under a user is never one: a copy is filed under no user, so it would
-    leave the reach of that user's erasure. `limit` bounds the rows returned: the order
-    is not the table's, so the read covers the source's whole `(org, namespace)` range.
+    session: the live rows of `from_namespace` that `scope` reads and the request's label
+    scope admits, at most `limit`. A row the caller may not read is no candidate, so a
+    preview never names it. A row of the source's derived shadow is never one: the
+    worker's run, which has no caller, reads none, so the bound counts the same rows for
+    every run. A row filed under a user is never one either: a copy is filed under no
+    user, so it would leave the reach of that user's erasure. `limit` bounds the rows
+    returned: the order is not the table's, so the read covers the source's whole
+    `(org, namespace)` range.
 
     A rule with `served_to` also selects by the source's read receipts (`_served_to`),
     those under its `key_prefix` when it states one, counting the writer among the
     readers: its caller drops the rows whose readers besides the writer are too few.
     Only such a rule's read runs under the caller-shaped ceilings."""
+    # `ns` names the source namespace of the receipts `served_to` reads.
     params: dict[str, Any] = {"org": org, "ns": from_namespace, "lim": limit}
+    own = label_scope.without_shadows(await label_scope.scope(org, [from_namespace]))
     where = [
-        _AT,
+        "org = {org:String}",
+        label_scope.namespaces_sql(own, params),
         "user_id = '-'",
         "tombstoned_at IS NULL",
         *conditions_where(conditions, params, now=now),

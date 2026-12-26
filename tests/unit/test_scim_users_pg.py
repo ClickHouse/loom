@@ -69,6 +69,8 @@ class _Postgres:
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         for name in ("fetch", "fetchrow", "fetchval", "execute"):
             monkeypatch.setattr(pg, name, getattr(self, name))
+        # The upsert commits in a transaction of its own: recorded as its one statement.
+        monkeypatch.setattr(pg, "fetchrow_in_transaction", self.fetchrow)
 
     def _answer(self, sql: str, args: tuple[Any, ...]) -> Any:
         self.sent.append((sql, args))
@@ -221,6 +223,21 @@ async def test_clickhouse_only_sends_mains_statements_and_no_postgres_one(
     await scim.require_copied()  # reads no step record
 
 
+async def test_the_mail_guard_reads_the_users_by_id_and_by_address_apart(
+    no_postgres: _Recorder,
+) -> None:
+    """Fails when the guard's statement ORs the sort key with the users' addresses: neither
+    the key nor the addresses' bloom filter then serves it, and it reads every part."""
+    no_postgres.answers["arrayPushFront"] = [{"address": "kim@example.com"}]
+    assert await scim.addresses_held("acme", [" Kim@Example.com "]) == {"kim@example.com"}
+    (sql,) = no_postgres.statements
+    assert " OR " not in sql and "UNION ALL" in sql
+    assert sql.count("FROM loom.scim_users FINAL") == 2
+    assert no_postgres.params == [
+        {"wanted": ["kim@example.com"], "ids": [scim.user_id("kim@example.com")]}
+    ]
+
+
 # -- the Postgres authority ----------------------------------------------------------------
 
 
@@ -336,6 +353,38 @@ async def test_a_lookup_escapes_its_parameters(postgres: _Postgres) -> None:
     assert params[3][1] == [pg.escape_text("b\x00ob")]
     assert len(params) == 4
     assert not pg.unstorable([list(p) for p in params])
+
+
+async def test_the_mail_guard_reads_every_users_addresses_in_postgres(
+    postgres: _Postgres,
+) -> None:
+    """Fails when the guard's read of the provisioning users leaves out the org's own users
+    or those holding an address among their entries, sends an address unescaped, or sends
+    ClickHouse a statement (the strict recorder)."""
+    kept = "kim\x00@example.com"
+    postgres.answers["SELECT DISTINCT a FROM loom.scim_users"] = [{"a": pg.escape_text(kept)}]
+    assert await scim.addresses_held("acme", [" Kim\x00@Example.com ", "help@example.com"]) == {
+        kept
+    }
+    ((sql, args),) = postgres.sent
+    assert "unnest(array_prepend(email, addresses)) AS a" in sql
+    # The users keyed by an address in the cell or the org, and those holding one among
+    # their entries there, on the addresses' GIN index.
+    assert "(org = '' AND id = ANY($1::text[])) OR (org = $2 AND id = ANY($3::text[]))" in sql
+    assert "org IN ('', $2) AND loom.scim_keys(addresses) && loom.scim_keys($4::text[])" in sql
+    assert sql.endswith("AND a = ANY($4::text[])")
+    wanted = ["help@example.com", kept]
+    assert args == (
+        sorted(scim.user_id(a) for a in wanted),
+        "acme",
+        sorted(scim.user_id(a, "acme") for a in wanted),
+        [pg.escape_text(a) for a in wanted],
+    )
+    postgres.sent.clear()
+    # An org whose name is no DNS label holds no token of its own: the cell's users alone.
+    await scim.addresses_held("-", ["help@example.com"])
+    ((_, args),) = postgres.sent
+    assert args[1:3] == ("", [])
 
 
 async def test_a_find_folds_a_capital_past_ascii_in_python(postgres: _Postgres) -> None:

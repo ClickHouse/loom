@@ -18,7 +18,9 @@ from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import IdentityName
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.use_guidance import UseGuidance
-from server.operations.reply_shape import ReplyChars
+from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars, ReplyResume
 
 
 class ProcedureAddInput(BaseModel):
@@ -31,21 +33,23 @@ class ProcedureAddInput(BaseModel):
     # Procedure name; the memory key is `procedure_<slug of name>`, so the same name rewrites it.
     name: str = Field(min_length=1, max_length=128)
     # When the procedure applies (its precondition); this text drives `procedure.match`.
-    situation: str = Field(min_length=1, max_length=2048)
+    # It, the steps, the metadata and the graph are written into the procedure's memory
+    # value, so the ledger row keeps only their lengths.
+    situation: Annotated[str, LEDGER_WITHHELD] = Field(min_length=1, max_length=2048)
     # Two at least: a single step is a lesson, not a procedure (the miner
     # holds the same line).
-    steps: list[str] = Field(min_length=2, max_length=64)
+    steps: Annotated[list[str], LEDGER_WITHHELD] = Field(min_length=2, max_length=64)
     # Caller tags stored on the procedure; the row also gets the tag `procedure`.
     tags: list[str] = Field(default_factory=list, max_length=16)
     # Optional structured metadata (preconditions as key-value, expected
     # outputs, ...). Stored verbatim on the procedure record so callers
     # can attach their own conventions without us prescribing a schema.
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: Annotated[dict[str, Any], LEDGER_WITHHELD] = Field(default_factory=dict)
     # Optional executable graph (nodes = steps / memory / consolidation /
     # decision, edges = dep / dataflow / branch). When omitted, a linear graph
     # is synthesised from `steps` so every procedure has a graph substrate that
     # record_run and evolve operate on uniformly. See memory.domain.procedure_graph.
-    graph: dict[str, Any] | None = None
+    graph: Annotated[dict[str, Any] | None, LEDGER_WITHHELD] = None
 
 
 class ProcedureAddOutput(BaseModel):
@@ -57,7 +61,7 @@ class ProcedureAddOutput(BaseModel):
     version: int
 
 
-class ProcedureMatchInput(ReplyChars, AudienceInput):
+class ProcedureMatchInput(ReplyChars, PerItemInput, AudienceInput):
     org: str
     namespace: str
     agent: str = "*"  # default fan-out — procedures from any agent in scope
@@ -100,10 +104,19 @@ class ProcedureMatchInput(ReplyChars, AudienceInput):
     # goal match with the wrong precondition cannot win. Omitted, matching
     # is by situation alone.
     goal: str | None = Field(default=None, max_length=2048)
+    # A page an earlier answer's `cut.next` names: the procedures a reply budget left out
+    # of it, each matched again from its row read by key under the caller's access now,
+    # with no search. Empty searches. An unknown or expired page answers no procedures,
+    # with `procedure.match: page_expired` in `degraded`.
+    page: str = Field(default="", max_length=120, json_schema_extra=MCP_HIDDEN)
     # Not on the wire: the line of work context.pack or memory.stack serves
     # (`serve_line.current_serve_line`); a procedure kept for one session, branch or person
-    # off it is not matched. None (procedure.match itself) matches every one.
+    # off it, or nobody decided, is not matched. None (procedure.match itself) matches
+    # every one.
     _serve_line: ServeLine | None = PrivateAttr(default=None)
+    # Not on the wire either: the `repo:` tags of the checkout they serve
+    # (`MemorySearchInput._repo_tags`).
+    _repo_tags: tuple[str, ...] = PrivateAttr(default=())
 
 
 ProcedureStatus = Literal["template", "exercised", "authored", "candidate", "quarantined"]
@@ -126,14 +139,14 @@ class _ProcedureMatch(BaseModel):
     # _procedure_status.
     status: ProcedureStatus = "authored"
     # {at, strikes, reason} when the procedure is struck out.
-    quarantined: dict[str, Any] | None = None
+    quarantined: Annotated[dict[str, Any] | None, CONTENT] = None
     # Steps evolve flagged as disproportionately on failed runs: read as
     # pitfalls for this procedure, not as steps to skip.
     fail_prone_steps: Annotated[list[str], CONTENT] = Field(default_factory=list)
     revision: int = 1
     # Topologies the acceptance gate reverted (digest, reason, before/after
     # success). An agent proposing an edit should not re-propose one of these.
-    rejected_revisions: list[dict[str, Any]] = Field(default_factory=list)
+    rejected_revisions: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # Share of the caller's `recent_tools` this procedure's action nodes
     # cover (0..1), and the fused ranking score similarity + boost*overlap.
     tool_overlap: float = 0.0
@@ -146,12 +159,18 @@ class _ProcedureMatch(BaseModel):
     # name); None when no goal was given or the row has no key vector.
     goal_similarity: float | None = None
     # {total, ok} for the calling agent (when it is a named agent) and per
-    # agent, folded from the ledger on evolve.
+    # agent, folded from the ledger on evolve. Per agent, a match of a copied row
+    # (`source_class` `imported` or `external`) holds the calling agent's entry alone.
     for_agent: dict[str, int] = Field(default_factory=dict)
     run_stats_by_agent: dict[str, dict[str, int]] = Field(default_factory=dict)
     # Who wrote the procedure (`human:<subject>` / `process:<subject>`); "" when unrecorded.
     # context.pack and memory.stack auto-inject only the caller's own.
     actor: str = ""
+    # Provenance class of the memory row the body was read from: asserted | extracted |
+    # observed | derived | imported | external, and `imported` for a row that stores no
+    # class or one this build does not know (`provenance.fenced_class`), so the prompt
+    # fence reads its text as copied.
+    source_class: str = ""
 
 
 class ProcedureMatchOutput(AudienceEcho):
@@ -164,9 +183,15 @@ class ProcedureMatchOutput(AudienceEcho):
     procedure_key: str = ""
     # Fused score of the top match; 0 when nothing matched.
     score: float = 0.0
+    # The memory search hit each match was read from, in the same order: a reply budget's
+    # cut parks those of the matches it leaves out (`search_pages.hit_list_parker`).
+    _hits: list[Any] = PrivateAttr(default_factory=list)
+    # On a page, the notes the page carried from the answer its hits were ranked in, which
+    # a cut of the page parks again in place of the request's own; None for a first answer.
+    _page_notes: list[str] | None = PrivateAttr(default=None)
 
 
-class ProcedureListInput(ReplyChars, AudienceInput):
+class ProcedureListInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     agent: str = "*"
@@ -187,10 +212,17 @@ class _ProcedureSummary(BaseModel):
     tags: Annotated[list[str], CONTENT]
     memory_key: str
     created_at: datetime
+    # Provenance class of the memory row the name, situation and tags were read from, the
+    # listed row for a procedure whose body the list does not read and the strictest of
+    # the two for tags read from the listed row beside a body: asserted | extracted |
+    # observed | derived | imported | external, and `imported` for a row that stores no
+    # class or one this build does not know (`provenance.fenced_class`), so the prompt
+    # fence reads its text as copied.
+    source_class: str = ""
 
 
 class ProcedureListOutput(AudienceEcho):
-    # The namespace's procedures (name, situation, tags, key, creation time).
+    # The namespace's procedures (name, situation, tags, key, creation time, class).
     procedures: list[_ProcedureSummary]
 
 
@@ -231,7 +263,7 @@ class ProcedureRecordRunOutput(BaseModel):
     run_stats: dict[str, int]
 
 
-class ProcedureEvolveInput(AudienceInput):
+class ProcedureEvolveInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     agent: str = "-"
@@ -313,7 +345,7 @@ class ProcedureEvolveOutput(AudienceEcho):
     # Transitions are "src -> dst" node ids.
     fail_prone_steps: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Transitions disproportionately on failed runs, as `src -> dst` node ids.
-    fail_prone_transitions: list[str] = Field(default_factory=list)
+    fail_prone_transitions: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # The procedure's folded `{total, ok}` after this call.
     run_stats: dict[str, int] = Field(default_factory=dict)
     # Consecutive failed runs at the end of the trace log, and whether the
@@ -325,9 +357,14 @@ class ProcedureEvolveOutput(AudienceEcho):
     # consecutive runs whose first succeeded, how many of their seconds did,
     # and the rate. A stable procedure reproduces its successes.
     retention: dict[str, float] = Field(default_factory=dict)
+    # Provenance class of the memory row this call read the steps from: asserted |
+    # extracted | observed | derived | imported | external, and `imported` for a row that
+    # stores none or one this build does not know. The prompt fence reads the text beside
+    # a copied class as copied.
+    source_class: str = ""
 
 
-class ProcedureReviseInput(AudienceInput):
+class ProcedureReviseInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     agent: str = "-"
@@ -337,10 +374,11 @@ class ProcedureReviseInput(AudienceInput):
     # Key of the procedure to revise (`procedure_<slug>`).
     memory_key: str = Field(min_length=1)
     # The proposed topology (full graph; nodes keep their ids where unchanged
-    # so their statistics carry over).
-    graph: dict[str, Any]
+    # so their statistics carry over). It and the reason are written into the procedure's
+    # memory value, so the ledger row keeps only their lengths.
+    graph: Annotated[dict[str, Any], LEDGER_WITHHELD]
     # Why: what the failed runs showed and what this edit changes.
-    reason: str = Field(default="", max_length=1024)
+    reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=1024)
     # Propose a topology the gate already rejected anyway.
     force: bool = False
     # Not on the wire: the `source_trace` of the row version this revision writes, set
@@ -370,9 +408,14 @@ class ProcedureReviseOutput(AudienceEcho):
     # `opened` (a revision under test), `superseded` (it replaced one under test) or
     # `withdrawn` (the accepted graph was proposed again: nothing is under test).
     outcome: Literal["opened", "superseded", "withdrawn"] = "opened"
+    # Provenance class of the memory row this call read and wrote over: asserted |
+    # extracted | observed | derived | imported | external, and `imported` for a row that
+    # stores none or one this build does not know. The prompt fence reads the steps beside
+    # a copied class as copied.
+    source_class: str = ""
 
 
-class ProcedureForkInput(AudienceInput):
+class ProcedureForkInput(PerItemInput, AudienceInput):
     """Copy a procedure from a namespace the caller can read into the
     request namespace, with its evidence reset. The org-wide template
     library is a convention on top of this: one namespace holding proven
@@ -392,8 +435,9 @@ class ProcedureForkInput(AudienceInput):
     memory_key: str = Field(min_length=1)
     # Rename on the way in (the memory key derives from the name).
     new_name: str = Field(default="", max_length=128)
-    # Why the procedure was adopted; kept in `forked_from`.
-    reason: str = Field(default="", max_length=1024)
+    # Why the procedure was adopted; kept in `forked_from`. It is written into the
+    # procedure's memory value, so the ledger row keeps only its length.
+    reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=1024)
 
 
 class ProcedureForkOutput(AudienceEcho):
@@ -408,9 +452,14 @@ class ProcedureForkOutput(AudienceEcho):
     # Lineage: source org, namespace, key, revision, digest, template flag, run stats,
     # who forked it, why, and when.
     forked_from: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
+    # Provenance class of the source's memory row, which the name and steps were copied
+    # from: asserted | extracted | observed | derived | imported | external, and `imported`
+    # for a row that stores none or one this build does not know. The prompt fence reads
+    # the text beside a copied class as copied.
+    source_class: str = ""
 
 
-class ProcedureLocateInput(ReplyChars, AudienceInput):
+class ProcedureLocateInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     agent: str = "*"
@@ -467,3 +516,7 @@ class ProcedureLocateOutput(AudienceEcho):
     run_stats: dict[str, int] = Field(default_factory=dict)
     # `{total, ok}` for the calling agent; empty for `*`, `-` or no runs.
     for_agent: dict[str, int] = Field(default_factory=dict)
+    # Provenance class of the procedure's memory row: asserted | extracted | observed |
+    # derived | imported | external, and `imported` for a row that stores none or one this
+    # build does not know. The prompt fence reads the text beside a copied class as copied.
+    source_class: str = ""

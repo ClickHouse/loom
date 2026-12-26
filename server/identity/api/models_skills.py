@@ -11,7 +11,8 @@ from server.code.domain.index.remote import RepoReference
 from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
-from server.operations.reply_shape import ReplyChars
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyChars, ReplyResume
 
 # The states of a revision, as `server.identity.domain.skill_state` names them; empty
 # where the answer names no revision.
@@ -51,7 +52,7 @@ class SkillMemoryRef(BaseModel):
     key: str = Field(min_length=1, max_length=1024)
 
 
-class SkillCheckInput(ReplyChars, AudienceInput):
+class SkillCheckInput(ReplyChars, PerItemInput, AudienceInput):
     """Report whether a skill folder passes the package rules (not whether its text is
     safe to follow) and which operations it names.
 
@@ -171,7 +172,7 @@ class SkillCheckOutput(AudienceEcho):
     evidence: list[SkillDraftEvidence] = Field(default_factory=list)
 
 
-class SkillListInput(ReplyChars, AudienceInput):
+class SkillListInput(ReplyResume, PerItemInput, AudienceInput):
     """List skills: the ones the caller's namespaces hold, then the ones built into the
     server image.
 
@@ -271,7 +272,7 @@ class SkillListOutput(AudienceEcho):
     namespaces_not_listed: list[str] = Field(default_factory=list)
 
 
-class SkillGetInput(ReplyChars, AudienceInput):
+class SkillGetInput(ReplyResume, PerItemInput, AudienceInput):
     """Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 
     A skill that does not exist answers `found=false` with every other field empty: an
@@ -301,6 +302,8 @@ class SkillGetInput(ReplyChars, AudienceInput):
     revision: int = Field(default=0, ge=0, le=2**32 - 1)
     # Fill `history` with every act recorded on a namespace's skill; default false.
     history: bool = False
+    # Include the approvals of this revision in a writer's history read.
+    include_reviews: bool = False
     # A record time: read the revision of a namespace's skill that was published at
     # that time. Its text is under `content` only while it is still the published
     # revision, and under `unserved_content` otherwise. Not with a `revision`, and not
@@ -385,6 +388,13 @@ class SkillEvidenceEntry(BaseModel):
     # consolidation into a summary that exists is available; a deleted, rejected or
     # redacted one is not.
     available: bool
+
+
+class SkillApproval(BaseModel):
+    # The person who approved the revision and whether they did so as an administrator.
+    actor: str
+    admin: bool
+    at: datetime
 
 
 class SkillGetOutput(AudienceEcho):
@@ -496,6 +506,12 @@ class SkillGetOutput(AudienceEcho):
     # its note; empty for a caller who may not write to the namespace. With
     # `known_as_of`, the acts recorded by that time.
     history: list[SkillHistoryEntry] = Field(default_factory=list)
+    # With history and include_reviews, the approvals of this revision alone.
+    approvals: list[SkillApproval] = Field(default_factory=list)
+    # Whether this caller can approve another person's draft.
+    can_approve: bool = False
+    # Whether this author can publish the revision an administrator approved.
+    can_publish_approved: bool = False
     # With `known_as_of`: when the answered revision became the published one.
     recorded_at: datetime | None = None
     # With `known_as_of`: `current` when the revision published then is the published
@@ -521,7 +537,7 @@ class SkillEvidence(BaseModel):
     id: str = Field(min_length=1, max_length=128)
 
 
-class SkillSaveInput(AudienceInput):
+class SkillSaveInput(PerItemInput, AudienceInput):
     """Save a skill folder as the next draft revision of the namespace's skill.
 
     The skill's name is the frontmatter's. A folder that breaks a package rule answers
@@ -612,7 +628,7 @@ class SkillSaveOutput(AudienceEcho):
     next: str = ""
 
 
-class SkillForkInput(AudienceInput):
+class SkillForkInput(PerItemInput, AudienceInput):
     """Copy another namespace's published skill into this namespace as its next draft.
 
     The copy is the next draft revision of this namespace's skill of the same name.
@@ -682,7 +698,35 @@ class SkillDeleteOutput(BaseModel):
     text_removed: bool
 
 
-class SkillDecideInput(AudienceInput):
+class SkillReviewInput(BaseModel):
+    """Approve another person's draft or publish your draft after an administrator approved it.
+
+    A writer's approval records their review. An administrator's approval also lets
+    the author publish that exact revision. Both actions require a personal call.
+    """
+
+    org: str
+    namespace: str
+    # The skill name in the namespace that owns the draft.
+    name: str = Field(min_length=1, max_length=512)
+    # The open draft's revision number from `skill.get`.
+    revision: int = Field(gt=0, le=2**32 - 1)
+    # The `content_sha256` returned by `skill.get` for the files you reviewed.
+    approved_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    # Use `approve` to record a review or `publish` to serve your approved draft.
+    action: Literal["approve", "publish"]
+
+
+class SkillReviewOutput(BaseModel):
+    # The revision reviewed.
+    revision: int
+    # Whether an administrator approved this revision.
+    admin_approved: bool
+    # Whether readers can now use this revision.
+    published: bool
+
+
+class SkillDecideInput(PerItemInput, AudienceInput):
     """Publish or reject a revision of a namespace's skill, or archive the skill.
 
     `publish` serves the latest revision to every reader of the namespace. It takes
@@ -746,7 +790,7 @@ class SkillDecideOutput(AudienceEcho):
     dry_run: bool = False
 
 
-class SkillUsageInput(ReplyChars):
+class SkillUsageInput(ReplyResume):
     """Report which revisions of a namespace's skills were fetched, and which skills
     are stale.
 

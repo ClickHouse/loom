@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  backfillDaysOf,
   deletedForGoodCount,
   deleteForGoodBody,
   heldDeleteBody,
@@ -99,6 +100,12 @@ describe("a rule in words", () => {
       that: "that Zoom still lists (last 30 days)",
     });
     expect(storeStill("gdrive").it).toBe("Drive still has it");
+    expect(storeStill("recording", 90)).toEqual({
+      it: "Zoom still lists it (last 90 days)",
+      that: "that Zoom still lists (last 90 days)",
+    });
+    expect(backfillDaysOf({ provider: "zoom", scope: "users", backfill_days: 90 })).toBe(90);
+    expect(backfillDaysOf({ provider: "zoom", ids: ["123456789"] })).toBe(30);
     expect(letBackInRuleConfirm("Board prep", "board-calls", "recording")).toEqual({
       title: "Let 'Board prep' back in?",
       message:
@@ -186,6 +193,10 @@ describe("the Exclusion rules section's words", () => {
     expect(removeRuleLine(RULE(), "recording")).toBe(
       "Meetings titled '[privileged]' will be read and mined again from the next sync.",
     );
+    // A source that lists 90 days back says so; one that names no days, the default 30.
+    expect(ruleRemovalLine(RULE({ removed: 2 }), "recording", 90)).toContain("that Zoom still lists (last 90 days)");
+    expect(ruleRemovalLine(RULE({ removed: 2 }), "recording")).toContain("that Zoom still lists (last 30 days)");
+    expect(returnsNowLine(2, true, "recording", 90)).toBe("2 that Zoom still lists (last 90 days) come back now.");
     expect(ruleRemovalLine(RULE({ kind: "min_length", value: { chars: "200" }, removed: 0 }), "slack")).toBe(
       "Removing it: new threads shorter than 200 characters will be read again.",
     );

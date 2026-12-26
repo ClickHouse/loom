@@ -47,12 +47,14 @@ async def run_reconcile_pass() -> dict[str, Any]:
     """The vocabulary ref reconcile pass makes the ref rows match the entries' stored refs
     and deletes those of a repository whose retirement is persisted, until 0.9 of its
     budget."""
+    from server.code.domain.index.repos import derived_once
     from server.identity.app import ontology_refs
 
     until = time.monotonic() + 0.9 * RECONCILE_PASS_S
     result = ontology_refs.RefsReconcileResult()
     with (
         record_pass("ontology_code_refs_reconcile") as rec,
+        derived_once(),  # each namespace and code namespace asks for its repository
         query_tag("identity.ontology_refs.reconcile"),
     ):
         await ontology_refs.reconcile(result, until=until)

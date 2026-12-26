@@ -121,7 +121,9 @@ Every match carries a trust `status`:
 | `quarantined` | Its last `strike_limit` runs all failed; dropped unless `include_quarantined=true`. The next success lifts it.            |
 
 `templates_only=true` returns templates alone. `for_agent` shows the calling agent's own
-runs; `run_stats_by_agent` breaks them down per agent.
+runs; `run_stats_by_agent` breaks them down per agent, and holds the calling agent's
+entry alone on a match of a copied procedure
+([provenance](../provenance.md#copied-text-reaching-a-model)).
 
 ### Localised guidance
 
@@ -177,12 +179,12 @@ The sequential test decides as soon as the evidence is strong enough. A reverted
 goes into `rejected_revisions`, and `procedure.revise` refuses to re-propose it unless
 `force=true`.
 
-### Whose procedures a pack injects
+### Whose procedures a pack carries
 
-`context.pack` and `memory.stack` inject a matched procedure as steps to follow, so with
+`context.pack` and `memory.stack` add a matched procedure as steps to follow, so with
 auth on they carry only procedures the calling principal wrote (the row's `actor`). A
 teammate's procedure in a shared namespace is still returned by an explicit
-`procedure.match`, whose matches carry `actor`. With auth off every match is injected.
+`procedure.match`, whose matches carry `actor`. With auth off every match is added.
 
 ### Measuring whether a procedure helps
 
@@ -313,6 +315,10 @@ candidate does. Field lists:
 - **A path must name real node ids** of the stored graph.
 - **The graph keeps the last 50 traces**; aggregate run statistics survive truncation.
 - **Forked procedures start without evidence.**
+- **A labelled namespace forks no procedure out.** With sign-in on, `procedure.fork` from a
+  namespace with a [default label](../../architecture/labels.md#default-label) into another
+  namespace is refused with 422 `VALIDATION_FAILED`, reason `source_labelled`: the fork
+  carries no label.
 
 ## Related
 

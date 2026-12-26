@@ -14,13 +14,15 @@ from typing import TYPE_CHECKING, Any
 
 from server.memory.api.models_search import MemorySearchInput, TermLegStatus, _MemorySearchHit
 from server.memory.app.identity import EntityIdentity
+from server.memory.domain.search_types import Looked
 
 if TYPE_CHECKING:
     from server.embedding import Embedder
     from server.memory.app.search.budget import SearchBudget
+    from server.memory.app.search.type_check import TypeScope
     from server.memory.domain.query_intent import QueryIntent
     from server.memory.domain.query_planner import MemorySearchPlan
-    from server.memory.domain.search_types import Overlay
+    from server.memory.domain.search_types import Overlay, RowKey, TypeNames
 
 
 # A hit's version by (namespace, agent, user_id, session_id, memory_key).
@@ -42,8 +44,8 @@ class SearchContext:
     input: MemorySearchInput
     search_budget: SearchBudget
     embedder: Embedder
-    # No LLM call on this read (`_is_llm_free`): the fast posture, context.pack, or
-    # LOOM_READS_LLM_FREE.
+    # No LLM call on this read (`_is_llm_free`): the fast posture, context.pack,
+    # LOOM_READS_LLM_FREE, or LOOM_LLM_PROVIDER=none.
     llm_free: bool
 
     # --- enrichment / intent signals (settled before any leg runs) ---
@@ -85,6 +87,9 @@ class SearchContext:
     # (`identity.search_names`); empty without asked names.
     identity_by_ns: dict[str, EntityIdentity] = field(default_factory=dict)
     entity_filter_by_ns: dict[str, list[str]] = field(default_factory=dict)
+    # Under `entity_type`: where the type resolved and the entity names each namespace's
+    # legs bind (`type_check.settle`); None without one.
+    type_scope: TypeScope | None = None
     # --- graph-mode expansion maps (built once, then read) ---
     graph_expanded_by_ns: dict[str, list[str]] = field(default_factory=dict)
     # neighbour -> [seed, ..., neighbour] per namespace; filled by fetch_graph_neighbors
@@ -108,10 +113,15 @@ class SearchContext:
     # These two are the ONLY fields reassigned while stages are executing.
     all_hits: list[_MemorySearchHit] = field(default_factory=list)
     final_hits: list[_MemorySearchHit] = field(default_factory=list)
+    # What of `namespaces` the main vector legs did not read; the output keeps it.
+    looked: Looked = field(default_factory=Looked)
     # The ranked pool past the served block, and the distinct candidate count, filled by the
     # assemble stage.
     page_tail: list[_MemorySearchHit] = field(default_factory=list)
     candidates_total: int = 0
+    # The private notes of another namespace among those candidates, whether a later stage
+    # keeps them on the page or not (`private.notes_among`).
+    candidate_notes: set[RowKey] = field(default_factory=set)
     # The notes the ranking left, parked with `page_tail` for its later pages; the note of
     # a failed head read for the tail joins them when the page is encoded.
     pool_degraded: list[str] = field(default_factory=list)
@@ -128,6 +138,12 @@ class SearchContext:
     # The read of the caller's taken-up namespaces (`taken_up.launch`), None when the
     # request gets none; `taken_up.finish` joins it.
     taken_up: Any = None
+    # The read of the caller's own private notes (`private.launch`), None when the request
+    # gets none; `private.finish` joins it.
+    private: Any = None
+    # The read of the namespaces the request's audience cut (`audience_count.launch`), None
+    # when the search counts none; `audience_count.count` joins it.
+    audience_count: Any = None
 
     # The recall-credit verdict for this read (`credited` | `not_credited (<reason>)`), None
     # when auto_touch was off or nothing was served; rides the response as `reinforcement`.
@@ -138,6 +154,12 @@ def entities_for(ctx: SearchContext, ns: str) -> list[str]:
     """The entity names a leg reading `ns` binds: its namespace's names, else the asked
     names."""
     return ctx.entity_filter_by_ns.get(ns, ctx.effective_entity_filter)
+
+
+def entity_names_for(ctx: SearchContext, ns: str) -> TypeNames | None:
+    """The entity names a leg reading `ns` binds under `entity_type`
+    (`type_check.TypeScope.names_for`); None without one."""
+    return None if ctx.type_scope is None else ctx.type_scope.names_for(ns)
 
 
 def identity_of(ctx: SearchContext, ns: str) -> EntityIdentity:

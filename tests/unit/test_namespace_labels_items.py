@@ -1,14 +1,15 @@
 """Which label sets that carry items a request reads (`namespace_labels._with_shadows`,
 `item_sets`, `items_admitted`): a set whose entries the request holds is read when its
-item set loads whole and every item's list admits the request; the check runs once per
-distinct item per request, also by tasks that build scopes at once, a read with no request
-memo keeps none past itself, and the check never runs for a set the entries refuse, a set
-a purge retired or under a `none` ceiling; an unverified answer (marked the server's), a
-failed check, no check and a set past the request's item bound admit nothing, and a set
-past the bound is not loaded. The bound counts the item rows a request loaded, once a load
-succeeds, and a set that does not fit refuses itself alone; a shadow lets in at most
-`SHADOW_IDS_BOUND_MAX` sets that carry items, and the item sets load in parts that each
-fit a form field, or as bigints from Postgres."""
+item set loads whole and every item's list admits the request, a set of items alone with
+no gate asked; the check runs once per distinct item per request, also by tasks that
+build scopes at once, a read with no request memo keeps none past itself, and the check
+never runs for a set the entries refuse, a set a purge retired or under a `none` ceiling;
+an unverified answer (marked the server's), a failed check, no check and a set past the
+request's item bound admit nothing, and a set past the bound is not loaded. The bound
+counts the item rows a request loaded, once a load succeeds, and a set that does not fit
+refuses itself alone; a shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry
+items, and the item sets load in parts that each fit a form field, or as bigints from
+Postgres."""
 
 from __future__ import annotations
 
@@ -19,11 +20,12 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, context, fail_closed, namespace_labels, reach
+from server.auth import authz, context, fail_closed, namespace_labels
 from server.auth.jwt import AuthInfo
-from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, _OrgState
+from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets, _OrgState
 from server.core import ch, ch_params, label_scope, pg, set_ids
 from server.core.label_scope import RETIRED_ITEM, ItemRef, LabelScope
+from server.core.per_item_scope import Rows
 from server.operations.base import Role
 
 ORG = "acme"
@@ -60,42 +62,37 @@ class _Check:
 def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     check = _Check()
     w = SimpleNamespace(
-        check=check, items=dict(ITEMS), loads=[], counted=[], capped=[], bound=None, unverified=0
+        check=check, items=dict(ITEMS), loads=[], counted=[], capped=[], unverified=0
     )
+    # The principal the request is bound to, which its item memo belongs to.
+    principal = SimpleNamespace()
 
     def note_answered_unverified() -> None:
         w.unverified += 1
 
-    async def shadow_sets(org: str, shadows: Any) -> dict[str, Any]:
-        return {s: SETS if s == SHADOW else () for s in shadows}
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {s: ShadowSets(SETS if s == SHADOW else ()) for s in shadows}
 
     async def read_item_sets(org: str, ids: list[int]) -> list[tuple[int, str, str]]:
         w.loads.append(list(ids))
         await asyncio.sleep(0)
         return [(i, item.mirror, item.source_uri) for i in ids for item in w.items.get(i, ())]
 
-    async def claims_reach(auth: Any, org: str, name: str, role: Any = None) -> bool:
+    async def row_reach(org: str, name: str, role: Any = None) -> bool:
         return name == "r1"
 
     async def state(org: str) -> _OrgState:
-        return _OrgState(
-            facts={}, labelled=frozenset(), incarnations={}, default_labels={}, working=frozenset()
-        )
+        return _OrgState(settings={}, labelled=frozenset())
 
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         return {n: NamespaceLabelFacts() for n in names}
-
-    async def audience_allows(org: str, names: Any, audience: Any) -> frozenset[str]:
-        return frozenset()
 
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
     monkeypatch.setattr(namespace_labels, "_read_item_sets", read_item_sets)
     monkeypatch.setattr(namespace_labels, "_state", state)
     monkeypatch.setattr(namespace_labels, "facts", facts)
-    monkeypatch.setattr(authz, "claims_reach", claims_reach)
-    monkeypatch.setattr(reach, "current", lambda: w.bound)
-    monkeypatch.setattr(reach, "audience_allows", audience_allows)
-    monkeypatch.setattr("server.auth.context.current_auth", lambda: SimpleNamespace())
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: principal)
     monkeypatch.setattr(label_scope, "_item_check", check)
     monkeypatch.setattr(fail_closed, "note_answered_unverified", note_answered_unverified)
     monkeypatch.setattr(
@@ -107,7 +104,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         namespace_labels.metrics, "count_label_per_item_check_capped", w.capped.append
     )
     # The request's memo, as binding its principal sets it.
-    namespace_labels.items_memo.set(namespace_labels.ItemMemo())
+    namespace_labels.items_memo.set((principal, namespace_labels.ItemMemo()))
+    w.principal = principal
     return w
 
 
@@ -133,7 +131,7 @@ async def test_a_request_checks_and_loads_an_item_once(world: Any) -> None:
     assert scope.shadows == {SHADOW: (21, 22, 24)}
     assert world.check.asked == [[A, B, C]] and world.loads == [[101, 102]]
     # A new request checks again.
-    namespace_labels.items_memo.set(namespace_labels.ItemMemo())
+    namespace_labels.items_memo.set((world.principal, namespace_labels.ItemMemo()))
     await _read()
     assert len(world.check.asked) == 2
 
@@ -149,13 +147,16 @@ async def test_a_read_with_no_request_memo_keeps_nothing_past_itself(world: Any)
     assert world.check.asked == [[A, B, C], [A, B, C]]
 
 
-async def test_the_tasks_of_one_request_share_its_memo(world: Any) -> None:
+async def test_the_tasks_of_one_request_share_its_memo(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Binding the principal sets the memo before a read fans out to tasks: two tasks of
     one request that build scopes at once, each load and check yielding to the other,
     load and check each item once."""
     reader = AuthInfo(
         subject="p", org=ORG, namespaces=("c",), roles=(Role.VIEWER,), is_service_account=False
     )
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: reader)
     context.set_current_auth(reader)
     try:
         await asyncio.gather(_read(), _read())
@@ -170,6 +171,31 @@ async def test_one_refused_item_refuses_every_set_that_carries_it(world: Any) ->
     scope = await _read()
     assert scope.shadows == {SHADOW: (24,)} and scope.per_item == {}
     assert world.counted == [("admitted", 2), ("refused", 1)]
+
+
+async def test_a_set_of_items_alone_is_read_by_whom_every_item_admits(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A label of items alone, with no namespace or person entry, is stored in a shadow as
+    any other label is: when it is the shadow's only set, its items are checked and the
+    gate is asked about no namespace."""
+    world.items[105] = (D,)
+
+    async def only_items(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {s: ShadowSets((ShadowSet(25, (), 105, 1),) if s == SHADOW else ()) for s in shadows}
+
+    async def no_gate(*_: Any) -> Any:
+        raise AssertionError("no namespace to ask about")
+
+    monkeypatch.setattr(namespace_labels, "shadow_sets", only_items)
+    monkeypatch.setattr(namespace_labels, "_admission", no_gate)
+    scope = await _read()
+    assert scope.shadows == {SHADOW: (25,)} and scope.per_item == {SHADOW: frozenset({25})}
+    assert world.check.asked == [[D]] and world.loads == [[105]]
+    # The next request, which D's list no longer admits, reads none of it.
+    namespace_labels.items_memo.set((world.principal, namespace_labels.ItemMemo()))
+    world.check.admits = {A, B, C}
+    assert (await _read()).shadows == {}
 
 
 async def test_a_set_that_loads_short_is_refused_unchecked(world: Any) -> None:
@@ -308,7 +334,7 @@ async def test_under_a_none_ceiling_no_item_is_loaded_or_checked(
 
     monkeypatch.setattr(namespace_labels.grant_cache, "org_value", no_removals)
     namespace_labels.scope_memo.set(None)
-    with label_scope.per_item_ceiling("none"):
+    with label_scope.per_item_ceiling(Rows.NONE):
         scope = await namespace_labels.request_scope(ORG, ("c",))
         assert await namespace_labels.request_scope(ORG, ("c",)) is scope
     assert scope.shadows == {SHADOW: (24,)} and scope.per_item == {}
@@ -328,15 +354,6 @@ async def test_an_unread_item_set_serves_no_row_that_carries_items(
     monkeypatch.setattr(namespace_labels, "_read_item_sets", down)
     scope = await _read()
     assert scope.shadows == {SHADOW: (24,)} and world.check.asked == []
-
-
-async def test_a_set_that_carries_items_is_never_withheld(world: Any) -> None:
-    world.bound = SimpleNamespace(narrowed=True, audience=SimpleNamespace(kind="group"))
-    scope = await _read()
-    # The audience reads none of the entries: the caller's plain set is withheld, and no
-    # set that carries items is, whatever the caller reads.
-    assert scope.shadows == {} and scope.withhold == {SHADOW: (24,)}
-    assert world.check.asked == []
 
 
 async def test_items_admitted_answers_from_the_requests_memo(world: Any) -> None:
@@ -413,7 +430,7 @@ async def test_the_postgres_loader_binds_and_reads_the_ids_as_bigints(
         sets = await namespace_labels.shadow_sets(ORG, [shadow])
     finally:
         namespace_labels.drop_shadow_sets(ORG, shadow)
-    assert sets == {shadow: (ShadowSet(label, ("r1#0",), items, 2),)}
+    assert sets == {shadow: ShadowSets((ShadowSet(label, ("r1#0",), items, 2),))}
     sql, args = sent[0]
     assert "SELECT namespace, label_set_id, input_namespaces, item_set_id, item_count" in sql
     assert args[:2] == (ORG, [shadow])

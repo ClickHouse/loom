@@ -20,7 +20,8 @@ from server.code.domain.bundle import (
 from server.code.domain.extract.lang_reference import REFERENCE_LANG
 from server.code.domain.units import CHARS_PER_TOKEN, rate_table
 from server.code.store.index.base import CodeRepoBase
-from server.code.store.index.sql import _batched, _hex
+from server.code.store.index.sql import SYMBOL_KEY, _batched, _hex
+from server.core.final_reads import keyed_by_index
 
 # Under the entry's indexed prefixes; none = the whole tree.
 _INDEXED = (
@@ -72,32 +73,48 @@ class BundleReadsMixin(CodeRepoBase):
         return files, totals
 
     async def outline_rows_for_paths(
-        self, org: str, ns: str, paths: list[str], *, kinds: tuple[str, ...], max_rows: int
+        self,
+        org: str,
+        ns: str,
+        paths: list[str],
+        *,
+        kinds: tuple[str, ...],
+        max_rows: int,
+        with_revision: bool = False,
     ) -> tuple[dict[str, list[dict[str, Any]]], str]:
-        """(rows by path, capped path): the live rows of `kinds` of many files, both
-        tiers, each file's in source order (the caller collapses them with
+        """(rows by path, capped path): the live rows of `kinds` of many files, both tiers,
+        each file's in source order (the caller collapses them with
         `collapse_outline_rows`), at most `max_rows` (at least 1) in all. One statement per
-        200 paths, in path order, served by the path bloom index, each limited to the rows
-        still allowed. The one that returns them all names its last path as capped: its
-        rows may be cut, and no later path is read."""
+        200 paths, in path order, which reads their keys first (`keyed_by_index`), each
+        limited to the rows still allowed. The one that returns them all names its last path
+        as capped: its rows may be cut, and no later path is read. A declaration listing
+        needs the revision of the span instead of the signature."""
+        detail = "indexed_commit" if with_revision else "signature"
         out: dict[str, list[dict[str, Any]]] = {}
         left = max_rows
+        where = (
+            "org = {org:String} AND namespace = {ns:String} AND path IN {paths:Array(String)}"
+            " AND kind IN {kinds:Array(String)} AND tombstoned_at IS NULL"
+        )
+        keyed = keyed_by_index("loom.code_symbols", SYMBOL_KEY, where)
         for piece in _batched(paths, 200):
             rows = await self._ch.query_all(
-                """
-                SELECT symbol_id, qualified_name, name, signature, path,
+                f"""
+                SELECT symbol_id, qualified_name, name, {detail}, path,
                        start_line, end_line, tier, kind
                 FROM loom.code_symbols FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
-                  AND path IN {paths:Array(String)}
-                  AND kind IN {kinds:Array(String)}
-                  AND tombstoned_at IS NULL
+                WHERE 1{keyed}
                 ORDER BY path, start_line, end_line - start_line DESC, tier DESC
-                LIMIT {limit:UInt32}
+                LIMIT {{limit:UInt32}}
                 """,
                 {"org": org, "ns": ns, "paths": piece, "kinds": list(kinds), "limit": left},
+                settings={"max_result_bytes": 2 << 20, "result_overflow_mode": "throw"}
+                if with_revision
+                else None,
             )
             for r in rows:
+                if with_revision:
+                    r["indexed_commit"] = _hex(r["indexed_commit"])
                 out.setdefault(str(r["path"]), []).append(r)
             if rows and len(rows) == left:
                 return out, str(rows[-1]["path"])

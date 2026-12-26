@@ -56,14 +56,14 @@ NO_SESSION = frozenset({"-", ""})
 _WAS_PUBLISHED = (PUBLISHED, SUPERSEDED, WITHDRAWN)
 
 _STALE_SENTENCE = {
-    DRAFT_WAITING: f"A draft has waited for review for more than {DRAFT_WAITING_DAYS} days.",
+    DRAFT_WAITING: f"The latest draft was saved more than {DRAFT_WAITING_DAYS} days ago.",
     DRAFT_EVIDENCE_GONE: (
         "A draft names evidence that no longer exists, so it cannot be published. Save it "
         "again without that evidence."
     ),
     UNKNOWN_OPERATION: "The published revision names an operation this server does not serve.",
-    FORK_ORIGINAL_CHANGED: "The skill this one was forked from now serves another revision.",
-    FORK_ORIGINAL_GONE: "The skill this one was forked from is no longer published.",
+    FORK_ORIGINAL_CHANGED: "The original skill now serves another revision.",
+    FORK_ORIGINAL_GONE: "The original skill is no longer published.",
 }
 
 # One group of the ledger's rows: `content_sha256`, `session_id`, `subject`, `consumer`,

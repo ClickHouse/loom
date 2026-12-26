@@ -28,6 +28,7 @@ from server.identity.api.models_grants import (
     GrantsUnshareAgentInput,
 )
 from server.identity.app import agent_shares
+from server.identity.app.grants import Granted
 from server.identity.domain.grants import GrantState
 from server.knowledge.app import assigned_sources
 from server.knowledge.app import sources as source_ops
@@ -90,11 +91,11 @@ def _row(granted_by: str, role: str = "viewer") -> GrantState:
 def calls(monkeypatch, world) -> list[tuple[str, Any]]:
     seen: list[tuple[str, Any]] = []
 
-    async def create(input: Any, may_replace: Any) -> tuple[datetime, str]:
+    async def create(input: Any, may_replace: Any) -> Granted:
         if world["existing"] is not None:
             may_replace(world["existing"])  # as store_grant checks it, under the claim
         seen.append(("create", input))
-        return _NOW, input.subject
+        return Granted(_NOW, input.subject, [], None)
 
     async def revoke(input: Any, may_take: Any) -> GrantsRevokeOutput:
         may_take(world["row"])  # as revoke_grant checks it, before and under the claim

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import re
+import threading
 
 import pytest
 
@@ -79,6 +81,134 @@ def test_the_mcp_reference_names_every_op_each_curated_roster_lists(toolset: str
     rows = dict(re.findall(r"^\| `(\w+)`\s*\|([^|]*)\|", page, re.MULTILINE))
     missing = curated_roster(toolset, code_tools=False) - _tabled_ops(rows[toolset])
     assert not missing, f"docs/reference/mcp.md: the `{toolset}` row leaves out {sorted(missing)}"
+
+
+@pytest.fixture(scope="module")
+def footprint() -> str:
+    """The `mcp_footprint` region as this process renders it."""
+    return gen.render_mcp_footprint()
+
+
+def _footprint_rows(text: str) -> dict[str, tuple[int, int, int]]:
+    """Each row of the footprint tables: its label to its tools, bytes and tokens."""
+    found = re.findall(r"^\| (.+?) \| (\d+) \| ([\d,]+) \| [\d.]+ \| ([\d,]+) \|$", text, re.M)
+    rows = {
+        label: (int(tools), int(size.replace(",", "")), int(tokens.replace(",", "")))
+        for label, tools, size, tokens in found
+    }
+    assert found and len(rows) == len(found), "two rows share a label"
+    return rows
+
+
+def test_every_toolset_a_url_can_name_has_a_footprint_row(footprint: str) -> None:
+    """A toolset added to `MCP_TOOLSETS` is measured at the default profile. A `+` union
+    is any two or more curated rosters, so the tables show three and none is required."""
+    from server.operations.toolsets import MCP_TOOLSETS
+
+    labels = {label.removeprefix("Default: ") for label in _footprint_rows(footprint)}
+    missing = [name for name in MCP_TOOLSETS if f"`{name}`, `standard`" not in labels]
+    assert not missing, f"no footprint row for {missing}: add it to FOOTPRINT_LISTINGS"
+
+
+def test_a_selector_a_footprint_row_names_changes_its_listing(footprint: str) -> None:
+    """A selector a row names and the renderer no longer applies (a header set another
+    way, a mode's profile spelt another way) leaves the row the size of the row without
+    it. Every selector is held by such a pair of rows."""
+    sizes = {
+        label.removeprefix("Default: "): size
+        for label, (_, size, _) in _footprint_rows(footprint).items()
+    }
+    selectors = gen._Listing._fields[1:]
+    plain = gen._Listing("core")
+    compared = set()
+    for listing in gen.FOOTPRINT_LISTINGS + gen.FOOTPRINT_VARIANTS:
+        for selector in selectors:
+            without = listing._replace(**{selector: getattr(plain, selector)})
+            if without == listing or without.label not in sizes:
+                continue
+            compared.add(selector)
+            assert sizes[listing.label] != sizes[without.label], (
+                f"{listing.label} is the size of {without.label}"
+            )
+    assert compared == set(selectors), f"no pair of rows holds {set(selectors) - compared}"
+
+
+def test_the_default_listing_is_counted_as_the_page_says(footprint: str) -> None:
+    """The default row is the listing the budget test builds, counted as the page defines
+    its columns: UTF-8 bytes, and a quarter of them. The budget test divides a longer
+    text, the wrapped array with non-ASCII characters escaped, and the sentence above the
+    table carries that count as the budget test's own function gives it, and the count
+    `loom.mcp.listing_tokens` records."""
+    from server.observability.token_estimate import estimate_value
+    from tests.unit.mcp_listing import budget_tokens, listed_tools
+
+    tools = list(listed_tools("core").values())
+    size = len(json.dumps(tools, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+    row = _footprint_rows(footprint)["Default: `core`, `standard`"]
+    assert row == (len(tools), size, size // 4)
+    # The sentence's numbers, in the order it gives them.
+    assert re.findall(r"\d[\d,.]*\d|\d", footprint.splitlines()[0]) == [
+        str(len(tools)),
+        f"{size:,}",
+        f"{size / 1000:.1f}",
+        f"{size // 4:,}",
+        f"{budget_tokens({'tools': tools}):,}",
+        f"{estimate_value(tools, item_kind='tool_definition'):,}",
+    ]
+
+
+def test_the_footprint_does_not_follow_the_process_it_is_rendered_in(
+    footprint: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rendered again with every setting a listing reads at another value, and with a
+    repository header and the on-demand loading header in the caller's context, the
+    region is the same text, and the caller's settings and context are as it left them.
+    A listing that reads a setting this test does not patch fails it: the page would
+    follow that setting's value in the process that renders it."""
+    from server.code.domain.scope import current_code_scope, reset_code_scope, set_code_scope
+    from server.settings import Settings, settings
+    from server.transport.mcp_schemas import loads_on_demand, set_tool_loading
+
+    other = {
+        "mcp_toolset": "all",
+        "mcp_schema_profile": "compact",
+        "mcp_code_tools": True,
+        "mcp_code_upload_tools": True,
+        "mcp_always_load_tools": "memory.set",
+        "mcp_reply_max_chars": 9_000,
+        "search_top_k_max": 7,
+        "knowledge_fetch_max_items": 3,
+        "knowledge_links_traverse_max_seeds": 2,
+        "live_query_max_calls": 2,
+        "live_result_max_bytes": 2 * 2**20,
+        "live_handle_ttl_s": 61,
+    }
+    for name, value in other.items():
+        assert value != Settings.model_fields[name].default, name
+        monkeypatch.setattr(settings, name, value)
+    read: set[str] = set()
+    rendering = threading.get_ident()  # a thread another test left running reads its own
+
+    def recording(self: object, name: str) -> object:
+        here = self is settings and threading.get_ident() == rendering
+        if here and name in Settings.model_fields:
+            read.add(name)
+        return object.__getattribute__(self, name)
+
+    scope = set_code_scope("acme/code-repo")
+    set_tool_loading("on-demand")
+    try:
+        with monkeypatch.context() as spy:
+            spy.setattr(Settings, "__getattribute__", recording)
+            rendered = gen.render_mcp_footprint()
+        assert current_code_scope() == ("acme", "code-repo")
+        assert loads_on_demand("plugin")
+    finally:
+        set_tool_loading(None)
+        reset_code_scope(scope)
+    assert rendered == footprint
+    assert {name: getattr(settings, name) for name in other} == other
+    assert read and read <= set(other), f"a listing reads {sorted(read - set(other))}"
 
 
 def test_status_switches_list_what_loads_false_not_what_is_declared_false(monkeypatch) -> None:
@@ -265,6 +395,8 @@ def test_an_op_served_in_one_place_names_the_place() -> None:
     assert "MCP `loom_knowledge_search` · " in lines["knowledge.search"]
     assert f"MCP `loom_code_scip_ingest`{upload}" in lines["code.scip_ingest"]
     assert f"MCP `loom_code_scip_status`{upload}" in lines["code.scip_status"]
+    assert f"MCP `loom_code_paths_ingest`{upload}" in lines["code.paths_ingest"]
+    assert f"MCP `loom_code_paths_status`{upload}" in lines["code.paths_status"]
     for op in registry.ALL_OPERATIONS:
         line = lines[op.name]
         one_place = op.name in _MCP_HIDDEN_OPS and _mcp_serves_somewhere(op)
@@ -326,3 +458,26 @@ def test_cli_flags_show_the_long_spelling(spellings: tuple[str, ...], shown: str
     """An option is listed by its last long spelling, and by a short one only when it
     has no other."""
     assert gen._flags({"arguments": [_option(*spellings)]}) == shown
+
+
+def test_a_pinned_op_line_names_its_contract_and_the_rows_are_listed() -> None:
+    pages = gen.render_group_pages()
+    assert (
+        "`POST /v1/knowledge.get` · MCP `loom_fetch` · role `viewer` · read · contract 1 (stable)"
+        in (pages["knowledge.md"].splitlines())
+    )
+    assert any(
+        line.startswith("`POST /v1/search.query` · ") and line.endswith(" · contract 1 (stable)")
+        for line in pages["search.md"].splitlines()
+    )
+    rows = gen.render_deprecations().splitlines()
+    assert rows[:2] == [
+        "| Op | Field | Side | Status | Contract | Instead |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    ops = [row.split(" | ")[0] for row in rows[2:]]
+    assert ops == sorted(ops)
+    assert [row.split(" | ")[:5] for row in rows[2:] if row.startswith("| `knowledge.get`")] == [
+        ["| `knowledge.get`", "`coverage`", "output", "changed", "2"],
+        ["| `knowledge.get`", "`items`", "output", "changed", "2"],
+    ]

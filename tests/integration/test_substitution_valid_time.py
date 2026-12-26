@@ -91,7 +91,9 @@ async def test_a_write_with_an_end_and_no_start_keeps_a_value_planned_after_that
             return any(h.memory_key == PLAN_KEY for h in hits)
 
         await eventually(indexed, description="the plan's embedding is readable")
-        out = await a.memory.set(NEW_KEY, NEW_VALUE, valid_to=end, **SEMANTIC)
+        out = await a.memory.set(
+            NEW_KEY, NEW_VALUE, valid_to=end, **SEMANTIC, wait_for_verdict=True
+        )
         assert out["conflict_verdict"] == verdict
         new_id = str(out["memory_id"])
         rows = await _stored(ns, plan_id, new_id)

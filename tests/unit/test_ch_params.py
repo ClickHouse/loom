@@ -1,6 +1,8 @@
 """A list parameter is cut to what one ClickHouse form field carries: every chunk,
 rendered as the driver sends it, fits the bound, and the chunks keep every value
-in order. A parameter is sent only when UTF-8 can encode every string it holds."""
+in order. A list a statement binds in its URL is cut the same way into statements, each
+measured percent-encoded. A parameter is sent only when UTF-8 can encode every string it
+holds."""
 
 from __future__ import annotations
 
@@ -11,8 +13,11 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
+from server.core import ch_params
+from server.core.ch import driver_params
 from server.core.ch_params import (
     FIELD_BYTES,
+    any_one_of,
     chunks,
     encodes,
     fits,
@@ -20,8 +25,12 @@ from server.core.ch_params import (
     has_one_of,
     none_of,
     one_of,
+    one_of_by_statement,
     text,
+    text_tuple,
+    url_width,
 )
+from server.core.errors import ValidationError
 from tests.unit import clickhouse_local
 
 _binary = pytest.mark.skipif(
@@ -114,6 +123,23 @@ def test_a_long_text_is_bound_in_parts_that_each_fit_and_join_to_it(piece: str) 
     assert list(params) == [f"p_{i}" for i in range(len(params))]
 
 
+def test_a_tuple_binds_each_string_as_text_under_its_position() -> None:
+    """Fails when an element of a tuple is bound whole past one form field, or out of its
+    place: each is `text` under `{name}{i}`, a short one as one parameter and a longer one
+    in parts that join back to it."""
+    long = "\U0001f600" * FIELD_BYTES
+    sql, params = text_tuple(["org", long, ""], "a")
+    parts = [name for name in params if name.startswith("a1_")]
+    assert len(parts) > 1 and "".join(params[name] for name in parts) == long
+    assert (params["a0"], params["a2"]) == ("org", "") and "a1" not in params
+    terms = ", ".join(f"{{{name}:String}}" for name in parts)
+    assert sql == f"tuple({{a0:String}}, concat({terms}), {{a2:String}})"
+    assert text_tuple(["x", "y"], "c") == (
+        "tuple({c0:String}, {c1:String})",
+        {"c0": "x", "c1": "y"},
+    )
+
+
 @pytest.mark.parametrize(
     "value",
     [
@@ -142,6 +168,26 @@ def test_a_parameter_utf8_can_carry_encodes(value: object) -> None:
 
 # 1,100 names of 64 characters: 74,800 bytes rendered, more than one field carries.
 _LONG = [f"{i:04d}".ljust(64, "n") for i in range(1100)]
+
+
+@pytest.mark.parametrize(
+    "bind",
+    [
+        lambda: one_of("namespace", ["a", "gone\ud800"], "ns")[1],
+        lambda: none_of("namespace", [*_LONG, "gone\ud800"], "ns")[1],
+        lambda: has_one_of("tags", ["gone\ud800"], "tags")[1],
+        lambda: {"keys": next(chunks(["gone\ud800"]))},
+        lambda: text("gone\ud800" * 20_000, "body")[1],
+    ],
+    ids=["one of", "none of, cut", "has one of", "chunks", "text, in parts"],
+)
+def test_a_value_holding_a_lone_surrogate_is_bound_for_the_client_to_refuse(
+    bind: Callable[[], dict[str, Any]],
+) -> None:
+    """Fails when measuring a value that holds a lone surrogate raises (an internal
+    error) instead of binding it, so the client refuses it with 422."""
+    with pytest.raises(ValidationError, match="lone surrogate"):
+        driver_params(bind())
 
 
 def test_a_list_that_fits_one_field_is_one_term_under_the_name_given() -> None:
@@ -207,6 +253,22 @@ def test_the_array_form_is_one_hasany_term_or_a_disjunction_over_the_same_parame
     assert params == one_of("x", _LONG, "hidden")[1]
 
 
+def test_the_set_form_tests_each_element_against_one_in_list_per_parameter() -> None:
+    """Fails when a long list is bound in a `hasAny` term, which compares an element with
+    each value in turn, or when it is cut differently from the array form."""
+    assert any_one_of("e.entities", ["a"], "etype") == (
+        "arrayExists(v -> v IN {etype:Array(String)}, e.entities)",
+        {"etype": ["a"]},
+    )
+    assert any_one_of("e.entities", [], "etype")[1] == {"etype": []}
+    sql, params = any_one_of("names", _LONG, "hidden")
+    assert sql == (
+        "(arrayExists(v -> v IN {hidden:Array(String)}, names) OR "
+        "arrayExists(v -> v IN {hidden_1:Array(String)}, names))"
+    )
+    assert params == has_one_of("names", _LONG, "hidden")[1]
+
+
 def test_pairs_are_bound_as_tuples_in_parameters_that_each_fit() -> None:
     """Fails when a pair list is measured as strings, or bound under a string type."""
     pairs = [("org-" + "o" * 5, name) for name in _LONG]
@@ -219,6 +281,40 @@ def test_pairs_are_bound_as_tuples_in_parameters_that_each_fit() -> None:
         "(org, namespace) NOT IN {ns_hidden:Array(Tuple(String, String))}",
         {"ns_hidden": pairs[:2]},
     )
+
+
+@pytest.mark.parametrize(
+    ("value", "sent"),
+    [
+        ("abc", "%27abc%27%2C%20"),
+        ("o'b", "%27o%5C%27b%27%2C%20"),
+        ("漢", "%27%E6%BC%A2%27%2C%20"),
+    ],
+    ids=["ascii", "quote", "cjk"],
+)
+def test_a_value_in_a_url_is_measured_as_it_is_percent_encoded(value: str, sent: str) -> None:
+    """Fails when a value bound in a URL is measured by its characters or its UTF-8 bytes
+    rather than percent-encoded, with its quotes, its escape and the `, ` after it."""
+    assert url_width(value) == len(sent)
+
+
+def test_a_list_past_one_url_is_cut_into_statements_that_each_carry_their_share(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a statement's parameters take more of its URL than the bound, when the
+    cut drops, repeats or reorders a value, or when an empty list yields a statement."""
+    limit = 200
+    monkeypatch.setattr(ch_params, "URL_PARAM_BYTES", limit)
+    pairs = [(f"ns-{i}", uuid.UUID(int=i)) for i in range(20)]
+    of = "Tuple(String, UUID)"
+    statements = list(one_of_by_statement("(namespace, memory_id)", pairs, "memories", of=of))
+    assert len(statements) > 1
+    held = [list(params["memories"]) for _, params in statements]
+    assert [pair for part in held for pair in part] == pairs
+    for sql, params in statements:
+        assert sql == "(namespace, memory_id) IN {memories:Array(Tuple(String, UUID))}"
+        assert 2 + sum(url_width(pair) for pair in params["memories"]) <= limit
+    assert list(one_of_by_statement("namespace", [], "memories")) == []
 
 
 # The three forms: the helper, one term's text for the parameter `{}`, the connective.

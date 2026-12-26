@@ -315,18 +315,18 @@ async def newest_documents(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The newest live documents, at most `limit`, ties broken by source_uri, with their
-    revision and the ingestion that published them ('' for a text write). `exclude` sets
-    its values in the statement's parameters and returns a term over `namespace` and
-    `source_uri` for the rows the listing leaves out, which take no place of the
-    `limit`; '' leaves out none."""
+    source class, revision and the ingestion that published them ('' for a text write).
+    `exclude` sets its values in the statement's parameters and returns a term over
+    `namespace` and `source_uri` for the rows the listing leaves out, which take no place
+    of the `limit`; '' leaves out none."""
     params: dict[str, Any] = {"org": org, "lim": limit}
     docs = await _docs(params, org, namespace)
     left_out = exclude(params) if exclude is not None else ""
     return await (ch or _default_client()).query_all(
         f"""
-        SELECT source_uri, title, version, revision, ingestion_id, ingested_at,
-               {FORMAT_SQL} AS doc_format, {SCHEME_SQL} AS source_scheme,
-               {_COVERAGE_COLUMNS}
+        SELECT source_uri, title, toString(source_class) AS source_class, version, revision,
+               ingestion_id, ingested_at, {FORMAT_SQL} AS doc_format,
+               {SCHEME_SQL} AS source_scheme, {_COVERAGE_COLUMNS}
         {docs} AND superseded_at IS NULL{f" AND {left_out}" if left_out else ""}
         ORDER BY ingested_at DESC, source_uri DESC
         LIMIT {{lim:UInt32}}
@@ -344,9 +344,9 @@ async def one_document(
     docs = await _docs(params, org, namespace)
     return await (ch or _default_client()).query_all(
         f"""
-        SELECT source_uri, title, version, revision, ingestion_id, ingested_at,
-               superseded_at, {FORMAT_SQL} AS doc_format, {SCHEME_SQL} AS source_scheme,
-               {_COVERAGE_COLUMNS}
+        SELECT source_uri, title, toString(source_class) AS source_class, version, revision,
+               ingestion_id, ingested_at, superseded_at, {FORMAT_SQL} AS doc_format,
+               {SCHEME_SQL} AS source_scheme, {_COVERAGE_COLUMNS}
         {docs} AND source_uri = {{uri:String}}
         LIMIT 1
         """,
@@ -461,11 +461,15 @@ async def longer_document_uris(
 _OPEN = "job_state IN {open:Array(String)}"
 # A job's order among its source's: by when it was queued, then by id.
 _JOB_KEY = "(created_at, toString(ingestion_id))"  # the queue's order (`ingestions.due`)
-# An outage a job is waiting to retry (pending, error_code `retrying`), or one that used up
-# knowledge_ingest_max_attempts (failed, `retries_exhausted`): its message tells its class.
-# A retried job a worker took again is processing and still carries `retrying` and its
-# message until the run ends; that run is the backlog's, whatever stopped the last one.
-_OUTAGE = "((job_code = 'retrying' AND job_state = 'pending') OR job_code = 'retries_exhausted')"
+# An outage a job is waiting to retry (pending, error_code `retrying`, or `dependency_hold`
+# while the dependency is held), or one that used up knowledge_ingest_max_attempts (failed,
+# `retries_exhausted`): its message tells its class. A retried job a worker took again is
+# processing and still carries its code and message until the run ends; that run is the
+# backlog's, whatever stopped the last one.
+_OUTAGE = (
+    "((job_code IN ('retrying', 'dependency_hold') AND job_state = 'pending') "
+    "OR job_code = 'retries_exhausted')"
+)
 # The messages the extractor client raises when its service cannot take the source
 # (server/knowledge/app/extractors.py: ExtractorUnavailable), and among them the ones that
 # say the service refused the server's credential.
@@ -487,15 +491,16 @@ def _listed(codes: Sequence[str]) -> str:
 
 # Why a job's last attempt failed (FailureClass in the wire model), read from its
 # error_code and, for an outage, the class of its message. An outage that is neither the
-# extractor's nor a refused credential is `retrying` while it waits and `retries_exhausted`
-# once it failed (a store or embedder outage, or runs cut off before they finished), and so
-# are a published transcript's job waiting out a store outage to write its turn map and an
-# audio or video job's other waits (`_WAITS`). An artifact that breaks the contract
-# (`invalid_artifact`, the server's own check) is the extractor's, not the file's, as an
-# audio or video job's `_TRANSCRIBER_CODES` are. Every code not named is the source's: the
-# extractor's own refusals (format_mismatch, encoding, corrupt, resource_limit when it
-# passes its own memory or output limit, ...) and the server's of what it made
-# (incomplete_extraction, no_text, too_large, resource_limit for an artifact over
+# extractor's nor a refused credential is `retrying` while it waits, a hold of its
+# dependency included, and `retries_exhausted` once it failed (a store or embedder outage,
+# or runs cut off before they finished), and so are a published transcript's job waiting
+# out a store outage to write its turn map and an audio or video job's other waits
+# (`_WAITS`). An artifact that breaks the contract (`invalid_artifact`, the server's own
+# check) is the extractor's, not the file's, as an audio or video job's
+# `_TRANSCRIBER_CODES` are. Every code not named is the source's: the extractor's own
+# refusals (format_mismatch, encoding, corrupt, resource_limit when it passes its own
+# memory or output limit, ...) and the server's of what it made (incomplete_extraction,
+# no_text, too_large, resource_limit for an artifact over
 # document_extractor_max_artifact_bytes).
 FAILURE_CLASS_SQL = (
     "multiIf(job_code = '', '', "
@@ -505,7 +510,8 @@ FAILURE_CLASS_SQL = (
     f"({_OUTAGE} AND match(error_message, "
     f"'{EXTRACTOR_MESSAGE_RE}')), 'extractor_unavailable', "
     "job_code IN ('retrying', 'retries_exhausted', 'revision_conflict', 'cancelled', "
-    f"'internal'), job_code, job_code IN ('{TURN_MAP_RETRYING}', {_listed(_WAITS)}), 'retrying', "
+    f"'internal'), job_code, "
+    f"job_code IN ('{TURN_MAP_RETRYING}', 'dependency_hold', {_listed(_WAITS)}), 'retrying', "
     "'bad_content')"
 )
 # A job's fields as the report returns them, each read off the newest job of a source
@@ -575,8 +581,9 @@ def _per_source(where: str, cancels: Sequence[str] | None, docs: str) -> str:
     whether it has a live document; and whether a write replaced its jobs (`replaced`: none
     is open, and the source's document row was written or deleted after the newest ended).
     A text write and a delete write no job row, so only the document row tells a failure a
-    later write made moot. A metadata edit without reindex keeps `ingested_at` and replaces
-    nothing; a reindex rewrites the document and counts as a write.
+    later write made moot. A metadata edit, with or without reindex, and a write of the
+    text the document holds with no new original keep `ingested_at` and replace nothing;
+    a draft's publish stores its own time, whatever its text.
     `ingested_at` and `superseded_at` count seconds: a write in the second the job ended
     does not replace it."""
     latest = ", ".join(f"argMax({e}, {_JOB_KEY}) AS latest_{n}" for n, e in _JOB_FIELDS.items())

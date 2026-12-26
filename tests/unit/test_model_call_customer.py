@@ -456,10 +456,8 @@ def test_an_operator_reranker_carries_the_customer_and_refuses_outside_its_fail_
     from server.memory.app import rerank as rerank_mod
 
     sent = _sent_headers(monkeypatch, {"ranked": []})
-    monkeypatch.setattr(
-        type(settings), "rerank_endpoint_map", lambda self: {"ops": "https://rerank.example"}
-    )
-    candidates = [rerank_mod.RerankCandidate("k", "ns", "v", "fact", 1.0)]
+    monkeypatch.setattr(settings, "rerank_endpoints_json", '{"ops": "https://rerank.example"}')
+    candidates = [rerank_mod.RerankCandidate(k, "ns", "v", "fact", 1.0) for k in ("k1", "k2")]
 
     def call() -> Any:
         return asyncio.run(
@@ -468,6 +466,7 @@ def test_an_operator_reranker_carries_the_customer_and_refuses_outside_its_fail_
                 prompt_template="",
                 query="q",
                 candidates=candidates,
+                org="o",
             )
         )
 
@@ -567,9 +566,9 @@ def test_code_search_rerank_lets_a_refusal_through(metered, monkeypatch, held: s
         raise AssertionError("not reached")
 
     error = customer.SwitchUnread if held == "stale" else customer.Unattributed
-    monkeypatch.setattr(rerank_mod, "rerank", refusing)
+    monkeypatch.setattr(rerank_mod, "rerank_outcome", refusing)
     with pytest.raises(error):  # not "fused order kept"
-        asyncio.run(code_rerank._rerank_units("ops", "q", []))
+        asyncio.run(code_rerank._rerank_units("ops", "q", [], org="o"))
 
 
 def test_inline_classify_lets_an_unread_switch_through(metered, monkeypatch) -> None:
@@ -979,12 +978,12 @@ def test_the_entity_extractor_names_each_rows_org(metered, monkeypatch, caplog) 
     async def under_cap(pairs: Any) -> dict[Any, bool]:
         return dict.fromkeys(pairs, False)
 
-    async def extract(value: str) -> list[str]:
+    async def extract(value: str) -> ee.Named:
         await _model_call(seen)
-        return ["alice"]
+        return ee.Named(["alice"], {})
 
     monkeypatch.setattr(ee, "namespaces_over_cap", under_cap)
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", lambda **kw: None)
+    monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
     monkeypatch.setattr(ee, "_extract", extract)
     result = asyncio.run(ee.run_pass(ee.EntityExtractorConfig()))
     assert seen == [_row()["org"]] and not result.failures
@@ -1005,7 +1004,12 @@ def test_observe_extract_names_each_sessions_org(metered, monkeypatch, caplog) -
     async def observations(session: Any, cfg: Any, ch: Any) -> list[Any]:
         return [
             SimpleNamespace(
-                memory_key="obs:1", actor="", version=1, sensitivity="", value="prefers tea"
+                memory_key="obs:1",
+                actor="",
+                version=1,
+                sensitivity="",
+                value="prefers tea",
+                run_id="-",
             )
         ]
 
@@ -1029,7 +1033,9 @@ def test_the_profile_fold_names_the_identitys_org(metered, monkeypatch, caplog) 
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            return [{"memory_id": "m1", "value": "prefers tea", "since": "2026-01-01"}]
+            # A plain fact, with the namespace and label columns its read selects.
+            label = {"namespace": "ns", "label_set_id": 0, "reach_removed": []}
+            return [{"memory_id": "m1", "value": "prefers tea", "since": "2026-01-01", **label}]
 
     written: list[str] = []
 

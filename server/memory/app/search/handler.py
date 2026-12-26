@@ -14,16 +14,21 @@ from server.core.ch import sequential_reads
 from server.core.read_envelope import Coverage, audience_marked, fanout_leg, present_coverage
 from server.embedding import get_embedder
 from server.identity.domain.read_scope import pin_read_filters
+from server.knowledge.app import coverage_tally, vector_index_read
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
-from server.memory.app import scan_ceiling, serve_line
+from server.memory.app import private_notes, scan_ceiling, searched, serve_line
 from server.memory.app.search import (
+    audience_count,
     date_window,
+    hit_labels,
     overlay,
     past_time,
     pg_validation,
+    private,
     review_filter,
     taken_up,
     term_leg,
+    type_check,
 )
 from server.memory.app.search.anchor_pool import _run_anchor_pool
 from server.memory.app.search.assemble import _assemble_final_hits
@@ -53,6 +58,7 @@ from server.memory.app.search.output import (
     _select_served_hits,
     _serve_parked_page,
     _shape_final_hits,
+    finish_beside,
     render_reader_block_again,
 )
 from server.memory.app.search.plan import (
@@ -91,8 +97,11 @@ from server.memory.app.search.telemetry import (
 )
 from server.memory.app.search.vector_legs import _run_vector_legs
 from server.memory.app.search.verdict import _calibrate_final_hits, _verdict_after_guidance
+from server.memory.app.served_reads import served_hits
+from server.memory.domain.fact_scope import rank_reasons
 from server.memory.domain.search_sql import reads_whole_namespace
 from server.observability import degradations, metrics
+from server.observability.invocation import call_transport
 
 
 async def _run_retrieval_stages(
@@ -115,6 +124,9 @@ async def _run_retrieval_stages(
     # legs and is joined inside, just before the pool is scored.
     _clock.mark("legs_launch")
     await _run_vector_legs(ctx, _entity_boost_task)
+    # What the audience withheld is counted against the main pool before the stages after
+    # it add to it.
+    await audience_count.count(ctx)
     _clock.mark("vector_legs")
 
     # Query decomposition: run sub-queries and merge into the pool.
@@ -176,7 +188,7 @@ async def _run_retrieval_stages(
 
     # Chunk redundancy dedup over the rank-ordered pool, before the top_k
     # slice so the saving shows at every cutoff.
-    ctx.all_hits = _dedup_redundant_chunks(ctx.all_hits)
+    ctx.all_hits = _dedup_redundant_chunks(ctx.all_hits, settled_only=input._serve_line is not None)
 
     actual_work["candidates_before_final"] = len(ctx.all_hits)
 
@@ -200,37 +212,113 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
     bounded; the ops that search inside call `handle_memory_search`. A parked page serves
     kept hits and reads no vectors. The filters are judged as the read settles them: a
     `-` or empty user or session names none. A session or branch hit off the request's
-    line is labelled ended when it has (`scope_ended.mark_ended`), in `reader_block` too."""
+    line is labelled ended when it has (`scope_ended.mark_ended`), in `reader_block` too.
+    The caller's own private notes about the namespace come beside its hits (`private`), and
+    an answer that found nothing says where it looked (`_where`). Each hit names its
+    audience label (`hit_labels`), a parked page's too."""
     if not input.page:
         settled, _ = pin_read_filters(input, current_auth())
         if reads_whole_namespace(settled):
             scan_ceiling.refuse_search(input.org, input.namespace)
-    out = await handle_memory_search(input)
-    hits = [*out.results, *(out.taken_up_results or [])]
-    if await serve_line.mark_ended(input.org, input.namespace, hits, op="memory.search"):
-        render_reader_block_again(out)
+    input = input.model_copy()
+    input._private_notes = input._names_replaced = input._follow_replaced = True
+    input._ranks_settled = rank_reasons(input.tags)
+    # The memories the search withheld for the audience (`audience_count`), the label scope
+    # its hits are labelled from included, and how its fact statement ranked each
+    # namespace (`memory_vector_leg.record`).
+    with coverage_tally.collect() as tally, vector_index_read.reporting() as vectors:
+        out = await handle_memory_search(input)
+        hits = served_hits(out)
+        await hit_labels.label_memory_hits(input.org, input.namespace, hits)
+        if await serve_line.mark_ended(input.org, input.namespace, hits, op="memory.search"):
+            render_reader_block_again(out)
     if out.coverage is None:  # an answer for another time carries its own
-        out.coverage = _coverage(input, out)
+        out.coverage = _coverage(input, out, tally, vectors)
         metrics.record_coverage("memory.search", out.coverage)
+    where = await _where(input, out)
+    out.searched = where.own
+    out._team_part = _without_notes(out, input.namespace, where.team)
     return out
 
 
-def _coverage(input: MemorySearchInput, out: MemorySearchOutput) -> Coverage:
+def _without_notes(out: MemorySearchOutput, namespace: str, said: str) -> MemorySearchOutput | None:
+    """What the team's ledger row counts of `out` (`private_notes.team_part`): all but the
+    private notes, those an `all_mine` search ranked among its results or past them included,
+    and the caller's home an `entity_type` left unread or checked on its ranked hits alone
+    (`Looked.home`), and `said`, where it looked. None when `out` has no note and says the
+    same."""
+    rows = private_notes.team_rows(out.results, namespace)
+    ranked = len(rows) < len(out.results)
+    home = out._looked.home
+    if not (ranked or out._counted_notes or out.private_results or home or out.searched != said):
+        return None
+    total = max(out.candidates_total - len(out._counted_notes), len(rows))
+    update: dict[str, Any] = {
+        "results": rows,
+        "private_results": [],
+        "candidates_total": total,
+        "searched": said,
+    }
+    if home and out.type_check is not None:
+        update["type_check"] = type_check.without(out.type_check, home)
+    part = out.model_copy(update=update)
+    if ranked:
+        part._reader_rows = tuple(private_notes.team_rows(out._reader_rows, namespace))
+        render_reader_block_again(part)
+    return part
+
+
+async def _where(input: MemorySearchInput, out: MemorySearchOutput) -> searched.Told:
+    """Where the search looked, when the namespaces it read answered nothing: no hit, or
+    over MCP only the nearest memories of a search that abstained. Beside a private note of
+    theirs the caller reads nothing, which the team's ledger does not say. Nothing for a
+    later page, whose first page answered."""
+    ranked = [] if out.abstain and call_transport() == "mcp" else out.results
+    found = out.taken_up_results or private_notes.team_rows(ranked, input.namespace)
+    if found or input.page:
+        return searched.Told()
+    looked = out._looked
+    told = await searched.told(
+        "memory.search",
+        input.org,
+        input.namespace,
+        looked.read(out.namespaces_searched),
+        whole=looked.whole(out.namespaces_searched),
+        unread=looked.failed,
+        notes=looked.notes,
+    )
+    return told._replace(own="") if ranked or out.private_results else told
+
+
+def _coverage(
+    input: MemorySearchInput,
+    out: MemorySearchOutput,
+    tally: coverage_tally.Tally,
+    vectors: vector_index_read.Report,
+) -> Coverage:
     """The coverage (`input.coverage`) of a memory.search answer: its memory leg searched,
     or partly searched with the readable namespaces left unread, past the fan-out's limit
     or, under `taken_up`, past the third or the scope ceiling. The scope is the one the
     search settled (`_settle_scope`), so a `taken_up` request read as `all_mine` names the
     fan-out's limit; a parked page, which keeps no settled input, settles the request's.
-    The namespaces the request withheld for their default label are counted
-    (`reach.withheld_counts`). Every path that answers the op (a search, a parked page)
-    passes here."""
+    Every path that answers the op (a search, a parked page) passes here. The memories the
+    search withheld for the audience are `tally`'s, and the namespaces the request withheld
+    for their default label are counted apart (`reach.withheld_counts`). The first page of
+    a search over the fan-out counted what the audience cost it (`audience_count`), and its
+    leg reads partly searched for the audience when part of that went uncounted; any other
+    leg does when the request lost a namespace to its audience. How the fact statement
+    ranked each namespace it read (`memory_vector_leg.record`, `vectors`) is its leg's
+    `vector`."""
     settled = out._settled_input or _settle_scope(input)
     reason = "scope_ceiling" if settled.namespace_scope == "taken_up" else "fanout_limit"
     leg = fanout_leg("memory", out.namespaces_skipped, reason=reason, hits=len(out.results))
+    leg.vector = vectors.vector_legs() or None
     empty = not out.results and not out.taken_up_results
+    counted = out._settled_input is not None and settled.namespace_scope == "all_mine"
+    lost = tally.audience_uncounted if counted else reach.audience_cut()
     return present_coverage(
-        [audience_marked(leg, reach.audience_cut())],
-        withheld=reach.withheld_counts(),
+        [audience_marked(leg, lost)],
+        withheld=tally.counts() | reach.withheld_counts(),
         empty=empty,
         view=input.coverage,
         narrowed=reach.narrowed(),
@@ -247,6 +335,7 @@ async def handle_memory_search(input: MemorySearchInput) -> MemorySearchOutput:
 async def _memory_search(input: MemorySearchInput) -> MemorySearchOutput:
     review_filter.refuse_combinations(input)
     date_window.refuse_combinations(input)
+    type_check.refuse_combinations(input)
     # A time field reads the version history by its own short path: nothing below
     # serves a request that carries one.
     instants = past_time.asked("memory.search", input)
@@ -326,12 +415,9 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
         await _resolve_entity_scope(input, run, llm_query_entities, actual_work)
         await _admit(input, run, search_budget, query_vec, embedder.model_name)
 
-        (
-            input,
-            search_plan,
-            endpoint,
-            prompt_template,
-        ) = await _resolve_rerank_endpoint(input, search_plan, run, actual_work)
+        input, search_plan, endpoint, prompt_template = await _resolve_rerank_endpoint(
+            input, search_plan, run, actual_work
+        )
 
         search_plan, pool_top_k, retrieval_cost_estimate = _size_candidate_pool(
             input, search_plan, run, query_shape, sub_queries, endpoint, actual_work
@@ -365,6 +451,7 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
             effective_entity_filter=run.effective_entity_filter,
             identity_by_ns=run.identity_by_ns,
             entity_filter_by_ns=run.entity_filter_by_ns,
+            type_scope=run.type_scope,
             query_anchor_iso=query_anchor_iso,
             pool_top_k=pool_top_k,
             endpoint=endpoint,
@@ -392,8 +479,13 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
         #     stated_value_update. A resolved exact answer → tier-0 pinned.
         _summary_task = _launch_summary_leg(ctx)
         run.side_tasks = [_entity_boost_task, _summary_task]
-        # The taken-up namespaces are read beside the home legs; `taken_up.finish` joins them.
-        run.side_tasks.append(taken_up.launch(ctx, run.taken_up_namespaces_task))
+        # Other namespaces are read beside the home legs: `finish_beside` joins the served
+        # ones, `audience_count.count` those the audience cut, counted and never served.
+        run.side_tasks += [
+            taken_up.launch(ctx, run.taken_up_namespaces_task),
+            private.launch(ctx, run.private_reach_task),
+            audience_count.launch(ctx, run.namespaces, run.audience_cut),
+        ]
         _entity_summary_task = await _launch_entity_summary_leg(ctx)
         _observation_task = _launch_observation_leg(ctx)
         # The key-match read, when the pool cannot change it: joined at its stage.
@@ -423,14 +515,9 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
         reread_result = await _consistency_reread(ctx, final_hits)
         if reread_result is not None:
             reread_result.top_k_ceiling = _top_k_ceiling
-            # The re-read pass credited what it serves; the taken-up read is this pass's.
-            await taken_up.finish(ctx, reread_result)
+            # The re-read pass credited what it serves; the reads beside it are this pass's.
+            await finish_beside(ctx, reread_result)
             return reread_result
-
-        # Auto-touch: recall-usage events, if this reader is credited — for the pass that is
-        # served, once (a pass merged into its parent leaves it to the parent).
-        if not getattr(input, "_merged_into_parent", False):
-            await _schedule_auto_touch(ctx)
 
         final_hits, derived_aggregate, evidence_support_count = await _floor_and_computed_evidence(
             ctx, run, final_hits
@@ -439,6 +526,11 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
         final_hits, calibration, abstain_verdict = await _verdict(
             ctx, run, final_hits, evidence_support_count
         )
+
+        # Auto-touch: recall-usage events, if this reader is credited, for the rows the verdict
+        # step serves, once (a pass merged into its parent leaves it to the parent).
+        if not getattr(input, "_merged_into_parent", False):
+            await _schedule_auto_touch(ctx)
 
         _unit_bodies, _namespaces_searched = await _shape_final_hits(ctx, final_hits)
         _output = _build_search_output(
@@ -471,18 +563,21 @@ async def _verdict(
     # The ranked pool's notes, the term leg's included, which its later pages name
     # again; the tiers, guidance, tags and bodies read after this are each page's own.
     ctx.pool_degraded = degradations.current()
-    final_hits, guidance_dropped = await _select_served_hits(ctx, final_hits)
+    final_hits, guidance_dropped, cut = await _select_served_hits(ctx, run, final_hits)
     # Last of the steps that settle the served rows: a row a stage added after the review
-    # check or the date check is not served or parked.
+    # check, the date check or the type check is not served or parked.
     served = len(final_hits)
     if ctx.input.reviewed_only:
         final_hits = review_filter.keep_stamped(ctx, final_hits)
     if date_window.asked(ctx.input):
         final_hits = date_window.keep_stamped(ctx, final_hits)
+    if type_check.asked(ctx.input):
+        final_hits = type_check.keep_stamped(ctx, final_hits)
     guidance_dropped = guidance_dropped or len(final_hits) < served
     if guidance_dropped:
+        # A row that only gave its place to a settled one still answers the query.
         calibration, abstain_verdict = await _verdict_after_guidance(
-            ctx, run, verdict_hits, final_hits, evidence_support_count
+            ctx, run, verdict_hits, [*final_hits, *cut], evidence_support_count
         )
     return final_hits, calibration, abstain_verdict
 

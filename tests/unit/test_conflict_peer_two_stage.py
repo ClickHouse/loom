@@ -21,7 +21,9 @@ from server.memory.app import conflicts as cf
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.store import conflict_candidates as conflict_candidates
+from server.memory.store.reads import CURRENT_ROWS
 from server.settings import Settings, settings
+from tests.unit import clickhouse_local
 
 _BASE = {
     "org": "o",
@@ -68,7 +70,8 @@ class _TwoStageCH:
         if "loom.memory_embeddings FINAL" in sql and "JOIN" not in sql:
             read = self.vectors if "scope = 'private'" in sql else self.vectors + self.shared
             return [
-                {"agent": a, "user_id": "-", "session_id": "-", "memory_key": k, "dist": d}
+                {"namespace": "n", "agent": a, "user_id": "-", "session_id": "-"}
+                | {"memory_key": k, "dist": d}
                 for a, k, d in sorted(read, key=lambda v: v[2])[: int(params["k"])]
             ]
         if "{ids:Array(Tuple" in sql:
@@ -78,6 +81,7 @@ class _TwoStageCH:
                     "memory_key": k,
                     "value": f"v {k}",
                     "pinned": False,
+                    "namespace": n,
                     "agent": a,
                     "user_id": u,
                     "session_id": s,
@@ -85,7 +89,7 @@ class _TwoStageCH:
                     "valid_at": None,
                     "scope_tags": [],
                 }
-                for (a, u, s, k) in params["ids"]
+                for (n, a, u, s, k) in params["ids"]
                 if a != SHARED_AGENT and k in self.live
             ]
         raise AssertionError(f"unexpected statement: {sql[:80]}")
@@ -97,6 +101,7 @@ def _pinned_row(key: str) -> dict[str, Any]:
         "memory_key": key,
         "value": f"v {key}",
         "pinned": 1,
+        "namespace": "n",
         "agent": "a",
         "user_id": "-",
         "session_id": "-",
@@ -152,14 +157,14 @@ def test_promoted_copies_near_the_write_leave_the_candidates_to_private_rows(
     alive = [(f"live{i:02d}", 0.2 + i * 0.001) for i in range(4)]
     ch = _TwoStageCH(alive, {k for k, _ in alive}, shared=copies)
     assert [r["memory_key"] for r in _run(ch)] == [k for k, _ in alive]
-    assert all(a == "a" for a, *_ in ch.calls[1][1]["ids"])
+    assert all(a == "a" for _n, a, *_ in ch.calls[1][1]["ids"])
 
 
 def test_a_candidate_past_max_dist_ends_the_search() -> None:
     ch = _TwoStageCH([("x", 0.1), ("y", 0.5)] + [(f"z{i}", 0.6) for i in range(40)], {"x"})
     assert [r["memory_key"] for r in _run(ch)] == ["x"]
     assert len(_stage_a(ch)) == 1
-    assert ch.calls[1][1]["ids"] == [("a", "-", "-", "x")], "stage B reads the ones inside"
+    assert ch.calls[1][1]["ids"] == [("n", "a", "-", "-", "x")], "stage B reads the ones inside"
 
 
 def _gate(monkeypatch: pytest.MonkeyPatch, ch: _TwoStageCH, user_id: str = "-") -> Any:
@@ -300,7 +305,11 @@ def test_stage_a_reads_on_the_scopes_serving_method(
 def test_a_full_precision_stage_a_sends_no_codes_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
     exact = conflict_candidates._peer_candidates_sql(50, quantized=False)
-    assert "vector_search_use_quantized_codes" not in exact and "SETTINGS" not in exact
+    assert "vector_search_use_quantized_codes" not in exact
+    assert exact.rstrip().endswith(
+        "SETTINGS merge_tree_min_rows_for_concurrent_read = "
+        f"{settings.vector_scan_concurrent_read_min_rows}"
+    )
     assert "LIMIT {k:UInt32}" in exact and "ORDER BY dist ASC" in exact
 
 
@@ -319,9 +328,9 @@ def test_a_full_precision_stage_a_sends_no_codes_flag(monkeypatch: pytest.Monkey
 def test_the_serving_method_is_the_private_memory_scopes(
     monkeypatch: pytest.MonkeyPatch, values: dict[tuple[str, str], str] | None, serving: str
 ) -> None:
-    async def slot_values(spec: Any, org: str) -> dict[tuple[str, str], str] | None:
+    async def slot_values(spec: Any, org: str) -> index_state.SlotValues | None:
         assert spec.state_table == "loom.memory_vector_state" and org == "o"
-        return values
+        return None if values is None else index_state.SlotValues(values)
 
     monkeypatch.setattr(index_state, "slot_values", slot_values)
     monkeypatch.setattr(settings, "vector_method_default_memory", "codes_first")
@@ -388,6 +397,88 @@ def test_a_renamed_key_is_excluded_by_every_peer_statement_and_only_when_named()
         # Both reads of the pinned rows: the keys whose vectors are read, and the rows.
         assert pinned.count("m.memory_key != {renamed_key:String}") == (2 if clause else 0)
         assert pinned.count("m.memory_key != {self_key:String}") == 2
+
+
+def test_a_check_after_its_own_insert_weighs_only_rows_stored_before_it() -> None:
+    """Stage B of a check made once its row is in keeps pinned rows and rows stored before
+    it, by `created_at` and then `version`; any other check adds nothing. Stage A, whose
+    vector rows a status mirror re-emits at later versions, is left as it is. The filter
+    of the rows a search serves holds either way, so a row past its end is no peer."""
+    inserted = {**_BASE, "before_s": 1_800_000_000, "before_version": 42}
+    for params, filtered in ((inserted, True), (dict(_BASE), False)):
+        ch = _TwoStageCH([("near", 0.01)], {"near"})
+        asyncio.run(cf.nearest_peer_rows(ch, params, write_scope=EVERYWHERE_KEY))
+        [stage_a] = [sql for sql, p in ch.calls if "k" in p]
+        [(stage_b, sent)] = [(sql, p) for sql, p in ch.calls if "ids" in p]
+        assert "before_version" not in stage_a
+        clause = conflict_candidates.written_before(params)
+        assert (clause in stage_b) and bool(clause) is filtered
+        assert CURRENT_ROWS in stage_b
+        assert ("{before_version:UInt64}" in stage_b) is filtered
+        if filtered:
+            assert (sent["before_s"], sent["before_version"]) == (1_800_000_000, 42)
+            assert "pinned OR (toUnixTimestamp(created_at), version)" in clause
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_stage_b_after_its_own_insert_keeps_pinned_rows_and_rows_stored_before_it() -> None:
+    """Fails when the comparison or its pinned arm is wrong: in the check's own second only
+    a lower version was stored before it, an earlier second was whatever its version, and a
+    later row is a peer only when pinned. Run on clickhouse-local, as the server sends it."""
+    before_s, before_version = 1_800_000_000, 42
+    rows = {
+        "same_second_lower": (0, 41, 0),
+        "same_second_higher": (0, 43, 0),
+        "earlier_second_higher": (-1, 99, 0),
+        "later_second": (1, 1, 0),
+        "later_second_pinned": (1, 1, 1),
+    }
+    ch = _TwoStageCH([(k, 0.01) for k in rows], set(rows))
+    params = {**_BASE, "before_s": before_s, "before_version": before_version}
+    asyncio.run(cf.nearest_peer_rows(ch, params, write_scope=EVERYWHERE_KEY))
+    [(stage_b, sent)] = [(sql, p) for sql, p in ch.calls if "ids" in p]
+    values = ", ".join(
+        f"('o', 'n', 'a', '-', '-', '{k}', 'semantic', 'v {k}', {pinned}, 'active', "
+        f"toDateTime({before_s + ds}, 'UTC'), {version})"
+        for k, (ds, version, pinned) in rows.items()
+    )
+    insert = (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_type, value, pinned, status, created_at, version) VALUES {values}"
+    )
+    got = clickhouse_local.run([clickhouse_local.ddl("memory"), insert], stage_b, sent)
+    assert sorted(r["memory_key"] for r in got) == [
+        "earlier_second_higher",
+        "later_second_pinned",
+        "same_second_lower",
+    ]
+
+
+def test_a_check_given_its_insert_binds_it_for_its_peer_read(monkeypatch) -> None:
+    seen: list[dict[str, Any]] = []
+
+    async def peers(_ch: Any, params: dict[str, Any], *_: Any, **__: Any) -> list[Any]:
+        seen.append(params)
+        return []
+
+    monkeypatch.setattr(cf, "get_client", lambda: object())
+    monkeypatch.setattr(cf, "_scoped_and_pinned_peers", peers)
+    for inserted in ((1_800_000_000, 42), None):
+        asyncio.run(
+            cf._read_peers(
+                "o",
+                "n",
+                memory_type="semantic",
+                memory_key="me",
+                embedding=[0.1, 0.2],
+                threshold=0.8,
+                scope=None,
+                write_scope=EVERYWHERE_KEY,
+                inserted=inserted,
+            )
+        )
+    assert (seen[0]["before_s"], seen[0]["before_version"]) == (1_800_000_000, 42)
+    assert "before_version" not in seen[1]
 
 
 def test_the_pinned_arm_of_a_check_inside_a_move_excludes_the_renamed_key() -> None:
@@ -493,3 +584,30 @@ def test_dropped_heads_leave_fewer_peers(monkeypatch: pytest.MonkeyPatch) -> Non
     out, asked = _from_heads(monkeypatch, ch, heads)
     assert [r["memory_key"] for r in out] == [f"live{i:02d}" for i in range(4)]
     assert [p["k"] for _, p in ch.calls] == [16] and len(asked) == 16
+
+
+def _peer_columns(sql: str) -> str:
+    """The columns a peer statement reads of its rows: its outer SELECT up to the first
+    FROM of `loom.memory`."""
+    return sql.split("FROM loom.memory", 1)[0]
+
+
+@pytest.mark.parametrize("stored", ["external", "asserted", ""])
+def test_a_peer_carries_the_class_its_row_was_stored_with(stored: str) -> None:
+    """The peer reads, a Postgres head and the conflict peer keep the row's class, which a
+    write's `peers` names when it is copied, so a copied peer's excerpt is fenced. Fails
+    when either statement stops reading the column, or a step on the way drops it."""
+    for sql in (conflict_candidates._PEER_ROWS_SQL, conflict_candidates.pinned_peers_sql()):
+        assert re.search(r"\bsource_class\b", _peer_columns(sql)), sql
+    head = {
+        "memory_id": "11111111-1111-1111-1111-111111111111",
+        "memory_key": "k",
+        "value": '"Deploys happen on Tuesday"',
+        "namespace": "n",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "source_class": stored,
+    }
+    peer = cf._peer_of({**cf.peer_row(head), "dist": 0.1})
+    assert peer.source_class == stored

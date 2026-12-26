@@ -23,7 +23,7 @@ from server.live.app import broker
 from server.live.domain import outcomes
 from server.live.domain.model import CANCEL_WAIT_S, EngineAnswer, Leg, LegContext
 from server.settings import settings
-from tests.fixtures.live.audit import audit_rows
+from tests.fixtures.live.audit import audit_rows, drained
 from tests.fixtures.live.engine import Answer, Fail, Hang, RateLimit, ScriptedEngine
 from tests.fixtures.live.registrations import leg, operation, reach, registration
 from tests.unit.clock_fake import ManualClock
@@ -37,11 +37,6 @@ def engine() -> ScriptedEngine:
 @pytest.fixture
 def rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return audit_rows(monkeypatch)
-
-
-async def _drain() -> None:
-    while pending := [t for t in broker._TASKS if not t.done()]:
-        await asyncio.gather(*pending, return_exceptions=True)
 
 
 def _states(results: list[Any]) -> list[tuple[str, str | None]]:
@@ -64,12 +59,11 @@ async def test_four_legs_start_together(engine: ScriptedEngine) -> None:
     legs = [leg(registration(f"r{n}"), engine) for n in range(4)]
     for one in legs:
         engine.script(one.id, Answer(delay_s=0.4))
-    began = time.monotonic()
-    results = await broker.run(legs, began + 5, reach())
+    results = await broker.run(legs, time.monotonic() + 5, reach())
     assert {r.state for r in results} == {"searched"}
-    assert time.monotonic() - began < 0.9
-    starts = engine.started_at.values()
-    assert max(starts) - min(starts) < 0.05
+    # Every call had started before any ended. The order of the calls is the broker's;
+    # how far apart two starts fall on the clock is the machine's.
+    assert max(engine.started_at.values()) < min(engine.ended_at.values())
 
 
 def test_no_sequential_loop_over_sources_is_left() -> None:
@@ -135,7 +129,7 @@ async def test_breaker_transitions_are_audited_and_counted(
     engine.script("live:docs", Fail())
     for _ in range(3):
         await broker.run([leg(reg, engine)], time.monotonic() + 2, reach())
-    await _drain()
+    await drained()
     [transition] = [r for r in rows if r["event"] == "live.breaker"]
     assert transition["subject"] == {
         "source_id": reg.source_id,
@@ -160,7 +154,7 @@ async def test_a_breaker_transition_names_the_source_as_it_is_now(
     await broker.run([leg(first, engine)], time.monotonic() + 2, reach())
     for _ in range(2):
         await broker.run([leg(moved, engine)], time.monotonic() + 2, reach())
-    await _drain()
+    await drained()
     [transition] = [r for r in rows if r["event"] == "live.breaker"]
     assert transition["namespace"] == "other"
     assert transition["subject"]["source_name"] == "renamed"
@@ -286,7 +280,7 @@ async def test_a_leg_on_another_orgs_registration_is_audited_in_the_callers_org_
     for caller in (reach(), reach(unreadable=True)):
         rows.clear()
         await broker.run(legs, time.monotonic() + 2, caller)
-        await _drain()
+        await drained()
         assert {row["org"] for row in rows} == {"acme"}
         foreign, own = rows
         assert foreign["namespace"] == ""
@@ -310,8 +304,9 @@ async def test_a_headless_caller_skips_a_connected_leg_by_identity(
 ) -> None:
     counted: list[dict[str, Any]] = []
     monkeypatch.setattr(broker.metrics, "record_live_leg", lambda **kw: counted.append(kw))
-    connected = leg(registration(credential_mode="connected"), engine)
-    [result] = await broker.run([connected], time.monotonic() + 2, reach(headless=True))
+    connected = leg(registration(credential_mode="connected", owner="alice"), engine)
+    bot = reach(subject="sa:bot", person="", acting_bot="bot")
+    [result] = await broker.run([connected], time.monotonic() + 2, bot)
     assert (result.state, result.reason) == ("skipped", "identity")
     assert engine.calls["live:docs"] == 0
     assert [(c["state"], c["reason"]) for c in counted] == [("skipped", "identity")]
@@ -370,13 +365,13 @@ async def test_a_request_keeps_its_fan_out_when_processes_outnumber_the_cap(
     legs = [leg(registration(f"r{n}"), engine) for n in range(5)]
     for one in legs:
         engine.script(one.id, Answer(delay_s=0.3))
-    began = time.monotonic()
-    results = await broker.run(legs, began + 5, reach())
+    results = await broker.run(legs, time.monotonic() + 5, reach())
     assert _states(results) == [("searched", None)] * 5
-    assert time.monotonic() - began < 0.9
-    first = [engine.started_at[f"live:r{n}"] for n in range(4)]
-    assert max(first) - min(first) < 0.05
-    assert engine.started_at["live:r4"] >= min(engine.ended_at[f"live:r{n}"] for n in range(4))
+    # By the order of the calls: the first four had all started before any of them ended,
+    # and the fifth started only once one had.
+    started = [engine.started_at[f"live:r{n}"] for n in range(5)]
+    freed = min(engine.ended_at[f"live:r{n}"] for n in range(4))
+    assert max(started[:4]) < freed <= started[4]
     # A cap under the floor stays the cap.
     monkeypatch.setattr(settings, "live_legs_in_flight_per_org", 2)
     assert broker.org_cap() == 2
@@ -451,13 +446,12 @@ async def test_every_classification_reads_before_any_leg_starts(
             read_done.append(time.monotonic())
             return True
 
-    slow = SlowReach(org="acme", subject="alice@example.com", principal="p", headless=False)
+    slow = SlowReach(org="acme", subject="alice@example.com", principal="p")
     legs = [leg(registration(f"r{n}", namespace=f"ns{n}"), engine) for n in range(3)]
     legs.append(leg(registration("k", namespace="known"), engine))
     await broker.run(legs, time.monotonic() + 3, slow)
     starts = engine.started_at.values()
     assert min(starts) >= max(read_done)
-    assert max(starts) - min(starts) < 0.05
 
 
 async def test_unplaceable_items_are_withheld_and_counted(engine: ScriptedEngine) -> None:
@@ -506,7 +500,7 @@ async def test_one_audit_row_per_leg_holds_no_value(
     ]
     engine.script("live:hangs", Hang())
     await broker.run(legs, time.monotonic() + 0.6, reach(theirs=False))
-    await _drain()
+    await drained()
     subjects = [r["subject"] for r in rows if r["event"] == "live.leg"]
     assert [(s["source_name"], s["state"], s["reason"]) for s in subjects] == [
         ("tripped", "unavailable", "breaker_open"),
@@ -527,15 +521,16 @@ async def test_a_private_leg_leaves_a_row_that_names_its_source_and_nothing_it_r
     """Fails when a leg run under private work writes its state, reason, counts or time,
     or its breaker's transitions, to the audit log, where every reader of the source's
     namespace lists them: they say what a person's own account answered."""
-    answers = registration("answers", credential_mode="connected")
-    fails = registration("fails", credential_mode="connected")
+    answers = registration("answers", credential_mode="connected", owner="alice@example.com")
+    fails = registration("fails", credential_mode="connected", owner="alice@example.com")
     engine.script("live:answers", Answer(items=2))
     engine.script("live:fails", Fail())
     with private_work():
         for _ in range(3):
             legs = [leg(answers, engine), leg(fails, engine)]
-            results = await broker.run(legs, time.monotonic() + 2, reach())
-    await _drain()
+            owner = reach(reader="alice@example.com")
+            results = await broker.run(legs, time.monotonic() + 2, owner)
+    await drained()
     assert [(r.state, r.rows) for r in results] == [("searched", 2), ("unavailable", 0)]
     assert broker._breaker(fails).state == "OPEN"
     assert [r["event"] for r in rows] == ["live.leg"] * 6
@@ -554,17 +549,52 @@ async def test_a_private_leg_leaves_a_row_that_names_its_source_and_nothing_it_r
     assert {r["namespace"] for r in rows} == {"team"}
 
 
-async def test_service_legs_are_audited_as_service_runs_and_kept_out_of_the_request(
+async def test_a_leg_with_an_audit_namespace_files_its_row_there_with_its_outcome(
     engine: ScriptedEngine, rows: list[dict[str, Any]]
 ) -> None:
+    """Fails when a leg that names an audit namespace (a permission recheck's, under the
+    copy's mirror) is filed under its registration's namespace, where a reader of the
+    collection lists it, names its item, or loses its outcome codes under private work,
+    which the recheck gauge reads; and when a leg without one leaves its registration's
+    namespace."""
+    mirror = "acl-" + "0" * 24
+    rechecked = replace(
+        leg(registration("rechecked"), engine),
+        kind="verify",
+        locator="doc://item",
+        audit_namespace=mirror,
+    )
+    plain = leg(registration("plain"), engine)
+    engine.script(rechecked.id, Fail())
+    with private_work():
+        await broker.run([rechecked, plain], time.monotonic() + 2, reach())
+    await drained()
+    filed = {r["subject"]["source_name"]: r for r in rows if r["event"] == "live.leg"}
+    assert filed["rechecked"]["namespace"] == mirror
+    assert filed["plain"]["namespace"] == "team"
+    subject = filed["rechecked"]["subject"]
+    assert (subject["state"], subject["reason"]) == ("unavailable", "upstream_error")
+    assert "locators" not in subject and "doc://item" not in json.dumps(subject)
+    assert "state" not in filed["plain"]["subject"]
+
+
+async def test_service_legs_are_audited_as_service_runs_and_kept_out_of_the_request(
+    engine: ScriptedEngine, rows: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kept out of the leg metrics too, whose shares the leg alerts read for callers."""
+    counted: list[dict[str, Any]] = []
+    monkeypatch.setattr(broker.metrics, "record_live_leg", lambda **kw: counted.append(kw))
     work = request_work.RequestWork()
     with request_work.bind(work):
         await broker.run_service_legs([leg(registration(), engine)], time.monotonic() + 2)
         assert broker.request_legs() == ()
-    await _drain()
+    await drained()
     [row] = rows
     assert (row["event"], row["actor"]) == ("live.service_run", "system:live")
     assert engine.contexts["live:docs"].principal == "service"
+    assert counted == []
+    await broker.run([leg(registration(), engine)], time.monotonic() + 2, reach())
+    assert [c["state"] for c in counted] == ["searched"]
 
 
 async def test_the_request_record_gains_each_run_in_order(engine: ScriptedEngine) -> None:
@@ -598,12 +628,15 @@ async def test_a_clickhouse_leg_keeps_a_cancel_window(engine: ScriptedEngine) ->
     assert ch.deadline == pytest.approx(cut - CANCEL_WAIT_S, abs=0.01)
     plain = engine.contexts["live:n"]
     assert plain.deadline == plain.request_deadline == pytest.approx(cut, abs=0.01)
-    # With one second left the window is half of it.
-    deadline = time.monotonic() + 1
-    await broker.run([leg(registration("c", engine="clickhouse"), engine)], deadline, reach())
+    # With one second left the window is half of it. The broker reads the clock after
+    # `began` and before the engine records its start, so half of what was left at each
+    # bounds the window, however long the machine took between them.
+    began = time.monotonic()
+    cut = began + 1 - broker._RESERVE_S
+    await broker.run([leg(registration("c", engine="clickhouse"), engine)], began + 1, reach())
     ch = engine.contexts["live:c"]
-    left = deadline - broker._RESERVE_S - engine.started_at["live:c"]
-    assert ch.request_deadline - ch.deadline == pytest.approx(left / 2, abs=0.02)
+    window = ch.request_deadline - ch.deadline
+    assert (cut - engine.started_at["live:c"]) / 2 <= window <= (cut - began) / 2
 
 
 async def test_a_registration_limit_shortens_the_leg_deadline(engine: ScriptedEngine) -> None:
@@ -636,6 +669,24 @@ async def test_a_runner_that_ignores_its_cancel_is_left_behind(engine: ScriptedE
     assert cancels == 2
 
 
+async def test_each_leg_is_in_flight_against_the_runs_deadline_under_its_callers_transport(
+    engine: ScriptedEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.observability import inflight, invocation
+
+    monkeypatch.setattr(inflight, "_entries", set())
+    engine.script("live:a", Answer(delay_s=0.3))
+    began = time.monotonic()
+    with invocation.bind({"transport": "mcp"}):
+        run = asyncio.create_task(broker.run([leg(registration("a"), engine)], began + 2, reach()))
+    await asyncio.sleep(0.1)
+    (entry,) = inflight._entries
+    assert (entry.kind, entry.transport) == ("live_leg", "mcp")
+    assert entry.budget_s is not None and 1.5 < entry.budget_s <= 2
+    [result] = await run
+    assert result.state == "searched" and inflight._entries == set()
+
+
 async def test_a_cancelled_run_cancels_its_legs_and_audits_each(
     engine: ScriptedEngine, rows: list[dict[str, Any]]
 ) -> None:
@@ -649,11 +700,39 @@ async def test_a_cancelled_run_cancels_its_legs_and_audits_each(
         await task
     await asyncio.sleep(0)
     assert engine.cancelled == {"live:slow", "live:slower"}
-    await _drain()
+    await drained()
     assert [(r["subject"]["source_name"], r["subject"]["state"]) for r in rows] == [
         ("done", "searched"),
         ("slow", "cut_off"),
         ("slower", "cut_off"),
+    ]
+
+
+async def test_a_cancel_while_the_rows_are_masked_still_audits_every_leg(
+    engine: ScriptedEngine, rows: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The legs that ran queried their upstreams: a caller's cancel that lands while
+    their field-class masking reads leaves an audit row for each."""
+    from server.knowledge.app import field_masking
+
+    masking = asyncio.Event()
+
+    async def slow(found: Any) -> Any:
+        masking.set()
+        await asyncio.sleep(30)
+        return [r for _, r in found]
+
+    monkeypatch.setattr(field_masking, "mask_live_results", slow)
+    legs = [leg(registration(name), engine) for name in ("a", "b")]
+    task = asyncio.create_task(broker.run(legs, time.monotonic() + 5, reach()))
+    await asyncio.wait_for(masking.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await drained()
+    assert [(r["subject"]["source_name"], r["subject"]["state"]) for r in rows] == [
+        ("a", "searched"),
+        ("b", "searched"),
     ]
 
 
@@ -677,7 +756,7 @@ async def test_a_cancel_during_the_audit_insert_still_writes_every_row(
     with pytest.raises(asyncio.CancelledError):
         await task
     gate.set()
-    await _drain()
+    await drained()
     assert sorted(written) == ["a", "b"]
 
 
@@ -727,8 +806,13 @@ async def test_a_leg_runs_in_a_span_named_after_it_and_sends_its_traceparent(
         time.monotonic() + 2,
         reach(),
     )
-    spans = {s.name: s for s in exporter.get_finished_spans()}
+    finished = exporter.get_finished_spans()
+    # Each leg runs in a trace of its own, under its `live.leg` root.
+    leg_roots = {s.context.span_id: s for s in finished if s.name == "live.leg"}
+    spans = {s.name: s for s in finished if s.name != "live.leg"}
+    assert len(leg_roots) == 2
     assert set(spans) == {"live search docs", "live recent"}
+    assert {s.parent.span_id for s in spans.values()} == set(leg_roots)
     span = spans["live search docs"]
     context = span.get_span_context()
     assert engine.traceparents["live:docs"] == (

@@ -12,7 +12,7 @@ from collections import Counter
 from typing import Any, NamedTuple, cast
 
 import server.memory.store as memory_repo
-from server.core import label_scope, naming
+from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value
 from server.identity.app.request_scope import request_scope
@@ -21,6 +21,7 @@ from server.memory.api.models_bulk import (
     CHECKS_REQUIRED,
     LOCKED,
     PINNED,
+    PROTECTED,
     REFUSED,
     REJECTED,
     REVIEW_REQUIRED,
@@ -62,6 +63,7 @@ MEMORY_IMPORT = "memory.import"
 _CHECK_OF: dict[str, Reason] = {
     BLACKLISTED: "blacklist",
     UNCHECKED: "blacklist_unchecked",
+    PROTECTED: "memory_protected",
     PINNED: "pinned",
     LOCKED: "locked",
     REJECTED: "pinned_peer",
@@ -111,7 +113,8 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
     heads = await _key_heads(input, list(first), scope)
     content_shas = {key: sha256_value(input.entries[i].value) for key, i in first.items()}
     sensitivities = {key: input.entries[i].sensitivity for key, i in first.items()}
-    skip = skip_reasons(heads, content_shas, sensitivities)
+    valid_tos = {key: input.entries[i].valid_to for key, i in first.items()}
+    skip = skip_reasons(heads, content_shas, sensitivities, valid_tos)
     unknown = [key for key, reason in skip.items() if reason == "unknown"]
     if unknown:
         log.warning(
@@ -124,6 +127,7 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
     for i, key in enumerate(keys):
         outcome, reason, held_by, message = answers[key]
         label = labelled.get(key) if first[key] == i else None
+        stored = outcome == "written" and not input.dry_run
         if first[key] != i:
             outcome, reason = repeat_outcome(outcome, reason)
         results.append(
@@ -136,7 +140,7 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
                 # The hash results are recorded under, for an entry a required suite holds.
                 content_sha256=content_shas[key] if reason == "checks_required" else "",
                 message=message,
-                **(labels.reply_fields(label) if label is not None else {}),
+                **(labels.reply_fields(label, stored=stored) if label is not None else {}),
             )
         )
     await _categorize(input, results, category_ids, stored_links, linkable=linkable)
@@ -151,11 +155,11 @@ async def _key_heads(input: MemoryImportInput, keys: list[str], scope: Any) -> l
     request's label scope of the namespace), as a keyed write compares against it. A key
     with no live version the request is served answers the namespace's deleted head, if
     any: a version the request is not served is never compared, so no entry is skipped
-    against text its writer cannot read. The derived shadow is read only when the scope
-    admits a label set there, since no version under it is served otherwise."""
+    against text its writer cannot read. The derived shadow is read only when the request
+    may read a row there (`label_scope.reads_shadows`), since no version under it is
+    served otherwise."""
     label = await label_scope.scope(input.org, [input.namespace])
-    shadow = naming.shadow_of(input.namespace)
-    names = [input.namespace, shadow] if label.shadows.get(shadow) else [input.namespace]
+    names = [input.namespace, *label_scope.reads_shadows(label, [input.namespace])]
     held = await asyncio.gather(
         *(
             memory_repo.key_heads_across_sessions(
@@ -184,6 +188,7 @@ def _labelled_head(namespace: str, row: dict[str, Any]) -> dict[str, Any]:
         **row,
         "namespace": namespace,
         "version": int(row.get("head_version") or 0),
+        "input_namespaces": list(row.get("head_input_namespaces") or ()),
         "label_set_id": int(row.get("head_label_set_id") or 0),
         "reach_removed": list(row.get("head_reach_removed") or ()),
     }
@@ -209,12 +214,12 @@ async def _write(
     if not pending:
         return answers, {}
     # The source exports in any order, and under newest_wins the later of two statements
-    # of one attribute in a batch retires the earlier: oldest first, an undated item
-    # counting as said now.
+    # of one attribute in a batch retires the earlier: oldest first, an undated one as said now.
     now = naive_utc_now()
-    pending.sort(key=lambda i: input.entries[i].valid_at or now)  # stable
+    entries = input.entries
+    pending.sort(key=lambda i: entries[i].valid_at or now)  # stable
     bulk, found = await write_labelled(
-        _bulk_input(input, [(input.entries[i], keys[i]) for i in pending]),
+        _bulk_input(input, [(entries[i], keys[i]) for i in pending]),
         op=MEMORY_IMPORT,
         dry_run=input.dry_run,
         # Every entry is checked, whatever bulk_conflict_check_max_entries caps a bulk at.
@@ -273,6 +278,7 @@ def _bulk_input(
                 value=entry.value,
                 tags=entry.tags,
                 valid_at=entry.valid_at,
+                valid_to=entry.valid_to,
                 # An item that names no source is traced by its key, `import:<digest>`.
                 source_trace=entry.source_trace or key,
                 # Copied from another system: a declared downgrade, never `asserted`.
@@ -346,5 +352,11 @@ def _output(
         ),
         results=results,
         dry_run=input.dry_run,
+        valid_to_written=sum(
+            1
+            for r in results
+            if r.outcome == "written" and input.entries[r.index].valid_to is not None
+        ),
+        skipped_protected=[r.key for r in results if r.reason == PROTECTED],
         labels_applied=labels_applied,
     )

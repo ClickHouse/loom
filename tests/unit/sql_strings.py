@@ -9,7 +9,7 @@ A comment is not a string node, so it is never read.
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 _SCOPES = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -19,6 +19,10 @@ class Literal:
     function: str  # the innermost enclosing function; "" outside any
     line: int
     text: str
+    # Where each replacement field of an f-string starts in `text`; any other `{` is text.
+    field_starts: frozenset[int] = frozenset()
+    # The innermost enclosing function's node; None outside any. Equality leaves it out.
+    scope: ast.FunctionDef | ast.AsyncFunctionDef | None = field(default=None, compare=False)
 
 
 def _docstrings(tree: ast.Module) -> set[int]:
@@ -34,14 +38,17 @@ def _docstrings(tree: ast.Module) -> set[int]:
     }
 
 
-def joined(node: ast.JoinedStr) -> str:
-    """An f-string as its SQL reads: each replacement field as `{expression}`."""
-    return "".join(
-        "{" + ast.unparse(part.value) + "}"
-        if isinstance(part, ast.FormattedValue)
-        else str(getattr(part, "value", ""))
-        for part in node.values
-    )
+def joined(node: ast.JoinedStr) -> tuple[str, frozenset[int]]:
+    """An f-string as its SQL reads, each replacement field as `{expression}`, and where
+    each of those fields starts in that text."""
+    text, starts = "", set()
+    for part in node.values:
+        if isinstance(part, ast.FormattedValue):
+            starts.add(len(text))
+            text += "{" + ast.unparse(part.value) + "}"
+        else:
+            text += str(getattr(part, "value", ""))
+    return text, frozenset(starts)
 
 
 def literals(tree: ast.Module) -> list[Literal]:
@@ -49,19 +56,20 @@ def literals(tree: ast.Module) -> list[Literal]:
     skipped = _docstrings(tree)
     found: list[Literal] = []
 
-    def visit(node: ast.AST, function: str) -> None:
+    def visit(node: ast.AST, scope: ast.FunctionDef | ast.AsyncFunctionDef | None) -> None:
         if id(node) in skipped:
             return
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            function = node.name
+            scope = node
+        function = scope.name if scope else ""
         if isinstance(node, ast.JoinedStr):
-            found.append(Literal(function, node.lineno, joined(node)))
+            found.append(Literal(function, node.lineno, *joined(node), scope=scope))
             return  # its parts are read joined, never again on their own
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            found.append(Literal(function, node.lineno, node.value))
+            found.append(Literal(function, node.lineno, node.value, scope=scope))
             return
         for child in ast.iter_child_nodes(node):
-            visit(child, function)
+            visit(child, scope)
 
-    visit(tree, "")
+    visit(tree, None)
     return found

@@ -3,10 +3,10 @@
 While a replica that does not keep one record per mined decision serves (the versions
 gate closed, the lineage and people gates open), the extractor places no candidate and
 writes no lineage column on an edge: a second document stating a decision the extractor
-holds leaves it as it is. An edge rewrite as
-an older build sends it, which takes a shorter column list from its own copy of the
-edge and the rest from the stored head, and the cascade's state rewrite both keep the
-said time, speaker, stance, versions and scope a newer build wrote.
+holds leaves it as it is. An edge rewrite as an older build sends it, the plain form,
+which takes no lineage column from its own copy of the edge and keeps the stored head's,
+and the cascade's state rewrite both keep the said time, speaker, stance, versions and
+scope a newer build wrote.
 
 The fleet gates are answered by the test (`decision_gates`). Skips without LOOM_CH_HOST.
 """
@@ -28,9 +28,6 @@ from tests.integration._resources import unique_org
 pytestmark = pytest.mark.asyncio
 
 NS = v.NS
-# The edge columns a rewrite takes from the caller's copy on a build without lineage
-# versions; the stored head keeps the rest.
-_LINEAGE_COLUMNS = ("said_at", "speaker", "speaker_keys", "scope")
 _KEPT = ("said_at", "speaker", "speaker_keys", "scope", "stance", "record_ids")
 
 
@@ -46,31 +43,6 @@ async def org(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setattr(settings, "llm_provider", "fake")
     monkeypatch.setattr(Settings, "llm_provider_inferred", lambda self: False)
     return unique_org("dversionsmv")
-
-
-def _older_rewrite(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`decision_sources.rewrite_edges` as an older build sends it: without the lineage
-    columns in the list it takes from the caller."""
-    from server.memory.store import decision_sources as ds
-
-    older = tuple(c for c in ds._REWRITTEN if c[0] not in _LINEAGE_COLUMNS)
-    at = {column: n for n, (column, _type) in enumerate(older, 1)}
-    monkeypatch.setattr(ds, "_REWRITTEN", older)
-    monkeypatch.setattr(ds, "_AT", at)
-    monkeypatch.setattr(
-        ds,
-        "_VALS_ROW",
-        f", arrayElement({{vals:Array(Tuple({', '.join(t for _, t in older)}))}}, i) AS v",
-    )
-    monkeypatch.setattr(
-        ds,
-        "_REWRITE_VALUES",
-        {
-            **{column: f"tupleElement(v, {n})" for column, n in at.items()},
-            "changed_at": f"if(state != tupleElement(v, {at['state']}), now64(3), changed_at)",
-            "version": "version + 1",
-        },
-    )
 
 
 async def test_before_the_versions_mark_a_second_source_places_nothing(
@@ -125,8 +97,18 @@ async def test_an_older_rewrite_keeps_the_lineage_columns(
         for e in (await decision_sources.edges_of_decisions(org, [mkey]))[mkey]
         if e.source_uri == "design/b.md"
     ]
-    _older_rewrite(monkeypatch)
-    older = replace(edge, said_at=None, speaker="", scope="", doc_revision=edge.doc_revision + 1)
+    # An older build's copy of the edge holds no lineage column, and its rewrite takes the
+    # same columns from it as the plain form does.
+    older = replace(
+        edge,
+        said_at=None,
+        speaker="",
+        speaker_keys=(),
+        scope="",
+        stance="",
+        record_ids=(),
+        doc_revision=edge.doc_revision + 1,
+    )
     assert await decision_sources.rewrite_edges([(older, edge.version)]) == []
     (got,) = await lineage.edges(org, namespace=NS, source_uri="design/b.md")
     assert int(got["doc_revision"]) == edge.doc_revision + 1

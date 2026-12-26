@@ -20,8 +20,8 @@ too, and the same line follows the example.
 from __future__ import annotations
 
 import json
-import re
 import types
+from collections.abc import Collection
 from typing import Annotated, Any, Union, get_args, get_origin
 
 from pydantic import BaseModel, ValidationError
@@ -31,7 +31,7 @@ from server.core.errors import ValidationError as LoomValidationError
 from server.core.hashing import valid_unicode
 from server.core.invisible_chars import strip_invisible
 from server.core.listed_names import names_fit, quoted_name
-from server.observability.audit import is_credential, is_vocabulary
+from server.observability.audit import is_vocabulary, marks_credential
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
 from server.operations.base import EXAMPLE_HIDDEN
 from server.transport.arg_check import asks_namespace, did_you_mean, unknown_args
@@ -121,13 +121,14 @@ def _walk_guesses(
     prefix: str,
     out: dict[str, str | None],
     seen: frozenset[type[BaseModel]],
+    discarded: Collection[str] = frozenset(),
 ) -> None:
     keys = unknown_args(model, arguments) if not prefix else _unknown_nested_keys(model, arguments)
     # A level's unknown keys are named whole or not at all: the top level's passed the
     # refusal before validation, so this leaves out a nested object's.
     if not names_fit(f"{prefix}{k}" for k in keys):
         keys = []
-    near = did_you_mean(model, keys)
+    near = did_you_mean(model, [k for k in keys if k not in discarded])
     out.update({f"{prefix}{k}": (f"{prefix}{near[k]}" if k in near else None) for k in keys})
     for field, value in arguments.items():
         if not isinstance(field, str) or not isinstance(value, dict):
@@ -138,13 +139,16 @@ def _walk_guesses(
         _walk_guesses(sub, value, f"{prefix}{field}.", out, seen | {sub})
 
 
-def guesses(model: type[BaseModel], arguments: Any) -> dict[str, str | None]:
+def guesses(
+    model: type[BaseModel], arguments: Any, *, discarded: Collection[str] = frozenset()
+) -> dict[str, str | None]:
     """`{unknown key path: field it meant or None}` at the top level and into
-    each nested-model argument."""
+    each nested-model argument. A top-level key of `discarded` (the op's
+    `discarded_args`) is guessed at no field, as `arg_check.ignored_block` guesses it."""
     out: dict[str, str | None] = {}
     if not isinstance(arguments, dict):
         return out
-    _walk_guesses(model, arguments, "", out, frozenset({model}))
+    _walk_guesses(model, arguments, "", out, frozenset({model}), discarded)
     return out
 
 
@@ -211,9 +215,10 @@ def example(
     *,
     fill_missing: bool = True,
 ) -> dict[str, Any] | None:
-    """Keep supplied values while correcting names and filling missing slots."""
+    """Keep supplied values while correcting names and filling missing slots. A key the op
+    discards is left out: the call is served without it."""
     model = op.input_model
-    skip = filled_identity_keys(op) | TRANSPORT_KEYS
+    skip = filled_identity_keys(op) | TRANSPORT_KEYS | op.discarded_args
     if any(target in skip for target in near.values()):
         return None
     call = _rename_nested(
@@ -234,25 +239,6 @@ def example(
 class TooLongToShow(Exception):
     """A call holds more members, or more characters of the strings an example keeps, than
     an example has characters, or a name longer than one."""
-
-
-# The name rule reads a field name in lower snake case; an object with no model holds
-# the caller's own spelling. Each pattern is one reading of where the words of a name
-# break, and a name marks a credential when any reading does. All three break at a
-# character that is no ASCII letter or digit (`client-secret`, `X-Api-Key`). The first
-# also breaks at a capital after a lower-case letter or a digit and at the last capital
-# of a run before a lower-case letter (`apiKey`, `DBPassword`); the second keeps a run
-# of capitals whole before a lower-case word (`APIkey`, `DBpassword`); the third breaks
-# at no capital (`passWord`, `PASSword`).
-_WORD_BREAKS = (
-    re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|[^A-Za-z0-9]+"),
-    re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z][A-Z])(?=[a-z])|[^A-Za-z0-9]+"),
-    re.compile(r"[^A-Za-z0-9]+"),
-)
-
-
-def _marks_credential(key: str) -> bool:
-    return any(is_credential(breaks.sub("_", key).lower()) for breaks in _WORD_BREAKS)
 
 
 def _item_annotation(annotation: Any) -> Any:
@@ -286,10 +272,10 @@ def _as_read(info: Any, items: Any, shown: Any) -> Any:
 def masked(model: type[BaseModel] | None, value: Any, *, as_sent: bool = False) -> Any:
     """`value` as an example shows it: in every object, at any depth, `…` in place of a
     non-empty string, array or object under a name that marks a credential
-    (`audit.is_credential`, on each reading of the name in lower snake case,
-    `_WORD_BREAKS`). A field `model` declares as a Literal or Enum keeps its value, which
-    names a mode; an object in an array is read with no model. A missing array argument
-    under such a name reads the plain `…`, not the one-item array that is its template.
+    (`audit.marks_credential`). A field `model` declares as a Literal or Enum keeps its
+    value, which names a mode; an object in an array is read with no model. A missing
+    array argument under such a name reads the plain `…`, not the one-item array that is
+    its template.
     A repository reference is shown as the op reads it, without the user info of a URL
     (`_as_read`): under a field of `model`, of a model nested in it, or of the model a
     list's items are declared with. In those places a non-empty string, array or object
@@ -333,7 +319,7 @@ def masked(model: type[BaseModel] | None, value: Any, *, as_sent: bool = False) 
             annotation = info.annotation if info is not None else None
             if (
                 isinstance(key, str)
-                and _marks_credential(key)
+                and marks_credential(key)
                 and member
                 and isinstance(member, str | list | dict)
                 and not is_vocabulary(annotation)
@@ -452,7 +438,7 @@ def feedback(
     (`validation_errors`) and, as `errors_more`, the `left_out` count of those it
     does not."""
     model = op.input_model
-    near = guesses(model, arguments)
+    near = guesses(model, arguments, discarded=op.discarded_args)
     req, opt = required_args(op), optional_args(op)
     retry = _retry_example(op, arguments, near, errors) if include_example else None
     lines = [f"{op.name}: invalid arguments."]

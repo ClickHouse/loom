@@ -90,6 +90,25 @@ def test_branch_points_and_first_release() -> None:
     assert br.first_release_of(None, "Fix", points) == ""
 
 
+def test_a_tag_name_holding_a_line_separator_is_one_tag() -> None:
+    """Fails when the tag list is split with `str.splitlines`, which also breaks on
+    separators a tag name can hold: the rest of the name would be read as a line git never
+    wrote, a release cut or its time among them."""
+    odd = "v1\u2028v26.9.1.1-new\u00a0" + "4" * 40 + "\u00a0\u00b2\u2028.1.1-new"
+    points = br.parse_branch_points(
+        f"v26.3.1.1-new {'3' * 40} 1771937490\n{odd} {'5' * 40} 1771937491\n"
+    )
+    assert points == [("26.3", 1771937490, "3" * 40)]
+
+
+@pytest.mark.parametrize("when", ["\u00b2", "9" * 12, "9" * 13])
+def test_a_release_cut_is_dated_by_the_ascii_digits_of_a_unix_time(when: str) -> None:
+    """Fails when a tag's date is read with `str.isdigit` alone, which passes digits `int`
+    refuses and sets no length: the tag list would raise, or date a cut past any Unix
+    time, where a line that is no dated tag is skipped."""
+    assert br.parse_branch_points(f"v26.3.1.1-new {'3' * 40} {when}\n") == []
+
+
 def test_porcelain_parses_and_noise_rules_follow_the_extension() -> None:
     lines = br.parse_porcelain(
         _porcelain([(C1, 10, "int x = 1;"), (C1, 11, "  // note"), (C2, 12, "}")])
@@ -118,6 +137,123 @@ def test_graph_chain_and_merge_mapping() -> None:
     assert br.merge_of(TO, g, children) == TO and br.merge_of(OLD, g, children) == ""
     assert br.pr_number_of("Merge pull request #200 from x") == 200
     assert br.pr_number_of("Fix parts loading (#300)") == 300 and br.pr_number_of("plain") == 0
+
+
+def test_git_output_reads_the_same_whatever_ends_its_last_line() -> None:
+    """Fails when the lines of git's output are split another way than git ends them: its
+    last newline read as one more line (an empty subject for a commit that has none), or
+    the CR of a CRLF source line or commit message kept in what is read."""
+    graph = br.parse_graph(REV_LIST, TO)
+    assert graph.parents == {TO: [M1, C2], C2: [M1], M1: [BASE, C1], C1: [BASE]}
+    assert graph.times == {TO: 1771000000, C2: 1770900000, M1: 1770000000, C1: 1769900000}
+    assert graph.subjects == {
+        TO: "Merge pull request #200 from ClickHouse/fix-parts",
+        C2: "Fix parts loading",
+        M1: "Merge pull request #100 from ClickHouse/refactor",
+        C1: "Refactor loading",
+    }
+    assert br.parse_graph(REV_LIST + "\n", TO) == graph
+    cut = br.parse_graph(f"commit {TO} {M1}\n", TO)
+    assert (cut.parents, cut.subjects, cut.times) == ({TO: [M1]}, {}, {})
+    assert br.parse_graph("", TO) == br.WindowGraph()
+
+    unix = [(C1, 10, "int x = 1;"), (C2, 12, "}")]
+    lines = br.parse_porcelain(_porcelain(unix))
+    assert [(b.sha, b.line, b.content, b.summary, b.author_time) for b in lines] == [
+        (C1, 10, "int x = 1;", f"subject of {C1[:4]}", 1700000010),
+        (C2, 12, "}", f"subject of {C2[:4]}", 1700000012),
+    ]
+    assert br.parse_porcelain(_porcelain(unix).removesuffix("\n")) == lines
+    # A CRLF file's lines, and the summary of a commit whose message has CRLF line ends.
+    crlf = _porcelain([(C1, 10, "int x = 1;\r"), (C2, 12, "}\r")])
+    crlf = crlf.replace(f"summary subject of {C1[:4]}\n", f"summary subject of {C1[:4]}\r\n")
+    assert br.parse_porcelain(crlf) == lines
+
+
+def test_a_subject_holding_a_line_separator_is_one_subject() -> None:
+    """Fails when the rev-list output is split with `str.splitlines`, which also breaks on
+    separators a subject can hold (U+2028, a form feed, a lone CR): the rest of the subject
+    would be read as lines git never wrote, a commit or its time among them."""
+    subject = f"Fix x\u2028commit {OLD} {BASE}\u2028\u00b2\tloading\x0cagain\rhere"
+    g = br.parse_graph(f"commit {TO} {M1}\n1771000000\t{subject}\n", TO)
+    assert (g.parents, g.times, g.subjects) == ({TO: [M1]}, {TO: 1771000000}, {TO: subject})
+
+
+@pytest.mark.parametrize(
+    ("when", "subject"),
+    [("\u00b2", "\u00b2\tFix x"), ("9" * 12, "Fix x"), ("9" * 13, "Fix x")],
+)
+def test_a_commit_time_is_read_from_the_ascii_digits_of_a_unix_time(
+    when: str, subject: str
+) -> None:
+    """Fails when a commit time is read with `str.isdigit` alone, which passes digits `int`
+    refuses and sets no length: the graph would raise, or date a commit past any Unix
+    time. ASCII digits that are no Unix time leave the commit with its subject and no
+    time; a line with any other text before the tab is a bare subject."""
+    g = br.parse_graph(f"commit {TO} {M1}\n{when}\tFix x\n", TO)
+    assert g.times == {} and g.subjects == {TO: subject}
+
+
+def test_a_blamed_line_holding_a_line_separator_is_one_line() -> None:
+    """Fails when the blame output is split with `str.splitlines`: a source line or a
+    summary that holds a separator git does not end lines with would be cut there, and
+    what follows read as header lines git never wrote, an author time among them."""
+    summary = "Fix x\u2028author-time \u00b2"
+    text = (
+        f"{C1} 10 10 1\nauthor X\nauthor-time 1700000010\nsummary {summary}\n"
+        "\tint x = 1;\x0c// next page\u2028\tint y;\n"
+    )
+    [line] = br.parse_porcelain(text)
+    assert (line.content, line.summary, line.author_time) == (
+        "int x = 1;\x0c// next page\u2028\tint y;",
+        summary,
+        1700000010,
+    )
+
+
+@pytest.mark.parametrize("when", ["\u00b2", "9" * 12, "9" * 13, "soon"])
+def test_an_author_time_that_is_no_unix_time_reads_as_none(when: str) -> None:
+    """Fails when the author time is converted unchecked: digits `int` refuses or a word
+    would raise out of the blame, and a run past any Unix time would date the line, where
+    a commit with no author time reads 0."""
+    text = f"{C1} 10 10 1\nauthor X\nauthor-time {when}\nsummary Fix x\n\tint x = 1;\n"
+    [line] = br.parse_porcelain(text)
+    assert (line.author_time, line.summary, line.content) == (0, "Fix x", "int x = 1;")
+
+
+def test_a_pr_number_in_a_subject_has_at_most_nine_digits() -> None:
+    """Fails when a subject's `#N` is any run of digits: `int` refuses a run past 4300,
+    which raised out of the attribution, and a run longer than a PR number names none."""
+    run = "9" * 5000
+    assert br.pr_number_of(f"Fix #{run}") == 0
+    assert br.pr_number_of(f"Fix #{run} (#300)") == 300
+    assert br.pr_number_of("Fix #999999999 now") == 999_999_999
+    assert br.pr_number_of("Fix #1234567890 and #45") == 45
+    assert br.landed_pr_of(f"Merge pull request #{run} from a/b") == 0
+    assert br.landed_pr_of(f"Fix x (#{run})") == 0
+    assert br.landed_pr_of("Fix x (#300)") == 300
+
+
+def test_a_pr_number_in_a_subject_starts_with_no_zero() -> None:
+    """Fails when a subject's `#0` or a padded `#007` names a pull request: no server
+    numbers one 0, and a padded number would name the one its digits spell. The next
+    number of the subject is the one read."""
+    assert br.pr_number_of("Fix x (#007)") == 0
+    assert br.pr_number_of("Fix #0, see #12") == 12
+    assert br.pr_number_of("Fix #007 and #300") == 300
+    assert br.landed_pr_of("Merge pull request #007 from a/b") == 0
+
+
+def test_a_subject_with_digits_outside_ascii_names_no_pull_request() -> None:
+    """Fails when a PR number is matched with `\\d`, which in a text pattern takes any
+    Unicode digit: a subject written with fullwidth digits would name a pull request no
+    server numbered."""
+    wide = "\uff13\uff10\uff10"  # 300 in fullwidth digits
+    assert br.pr_number_of(f"Fix x (#{wide})") == 0
+    assert br.pr_number_of(f"Fix #{wide}: the crash") == 0
+    assert br.pr_number_of(f"Merge pull request #{wide} from a/b") == 0
+    assert br.landed_pr_of(f"Merge pull request #{wide} from a/b") == 0
+    assert br.landed_pr_of(f"Fix x (#{wide})") == 0
 
 
 def test_attribution_applies_the_deleted_line_rules() -> None:
@@ -836,6 +972,31 @@ async def test_a_failed_git_read_is_noted_and_an_answer_of_absence_is_not(
         )
         assert degradations.current() == notes
     assert out.verdict == "unknown" and out.causes == [cause]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["9" * 12, pytest.param("9" * 5000, id="5000 digits"), "\u00b2"])
+@pytest.mark.parametrize("end", ["TO", "BASE"])
+async def test_a_window_end_whose_time_is_no_unix_time_does_not_resolve(wired, when, end) -> None:
+    """Fails when the window's commit times are converted unchecked: a time past any a
+    `datetime` holds, or digits `int` refuses, would raise out of the op, where a window
+    with an end that has no time does not resolve. A base with no time would otherwise
+    start the ledger's read at the epoch."""
+    _repo, git, _ = wired
+    git.times[{"TO": TO, "BASE": BASE}[end]] = when
+    out = await h.handle_code_blame_range(
+        CodeBlameRangeInput(
+            stage="last_touched",
+            org=ORG,
+            namespace=NS,
+            path=PATH,
+            start_line=10,
+            end_line=12,
+            to_version="26.3",
+        )
+    )
+    assert out.verdict == "unknown" and out.causes == ["window_unresolved"]
+    assert out.window["error"] == "window commits unread"
 
 
 @pytest.mark.asyncio

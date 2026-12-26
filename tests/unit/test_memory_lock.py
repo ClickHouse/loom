@@ -34,7 +34,7 @@ from server.memory.app import write as write_mod
 from server.memory.app.lock import handle_memory_lock, handle_memory_unlock
 from server.memory.domain import lock as L
 from server.memory.store import MemoryRow
-from tests.unit.memory_store import one_holder
+from tests.unit.memory_store import one_holder, pair_read_from
 
 _NOW = datetime(2026, 9, 12, 12, 0, 0)
 
@@ -172,6 +172,8 @@ def _stub_repo(monkeypatch: pytest.MonkeyPatch, row: MemoryRow | None) -> _CH:
         return row
 
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _get_by_key)
+    pair_read_from(monkeypatch, _get_by_key)
     monkeypatch.setattr("server.memory.store.get_by_id", _get_by_id)
     monkeypatch.setattr("server.memory.store.namespaces_of_id", one_holder)
     return ch

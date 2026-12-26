@@ -8,6 +8,7 @@ here it is tested case by case."""
 
 from __future__ import annotations
 
+import inspect
 import re
 from types import SimpleNamespace
 
@@ -16,9 +17,11 @@ import pytest
 from scripts.codegen import op_reach_census as census
 from server.operations.base import Role
 from server.operations.dashboard import (
+    AGENT_READ,
     AGENT_STEP,
     CODE_QUESTION,
     NOT_IN_DASHBOARD,
+    NOT_YET_IN_DASHBOARD,
     TRACKER_QUESTION,
     _named_once,
 )
@@ -126,6 +129,34 @@ def test_an_op_a_reason_names_is_on_the_dashboard():
             assert "dashboard" in OPERATIONS_BY_NAME[other].reach, (name, other)
 
 
+def test_a_reason_that_says_yet_opens_with_the_interim_constant():
+    """A reason that promises a control is the interim one: it opens with
+    `NOT_YET_IN_DASHBOARD` and then names that control, so the change that adds the call
+    site finds the entry it deletes. Fails for a reason that promises a view in its own
+    words and names no control."""
+    opening = f"{NOT_YET_IN_DASHBOARD}:"
+    promised = [
+        name
+        for name, reason in NOT_IN_DASHBOARD.items()
+        if re.search(r"\byet\b", reason) and not reason.startswith(opening)
+    ]
+    assert promised == []
+    unnamed = [
+        name
+        for name, reason in NOT_IN_DASHBOARD.items()
+        if reason.startswith(opening) and not reason[len(opening) :].strip()
+    ]
+    assert unnamed == []
+
+
+def test_the_assistant_sql_tool_has_no_dashboard_call_site():
+    """Ask AI shows the statements an answer ran and runs none: no dashboard source posts
+    `insights.query`, and the op keeps its reason for staying off the dashboard."""
+    assert NOT_IN_DASHBOARD["insights.query"].startswith(AGENT_READ)
+    assert "dashboard" not in census.derive_static_reach().get("insights.query", ())
+    assert "dashboard" not in OPERATIONS_BY_NAME["insights.query"].reach
+
+
 def test_an_op_named_twice_is_refused():
     with pytest.raises(ValueError, match="code.ask is named twice"):
         _named_once({"code.ask": "a"}, {"code.ask": "b"})
@@ -142,8 +173,17 @@ def test_an_op_a_refusal_sends_the_agent_to_is_on_mcp():
 
 # The value of each person field that is no yes-or-no one, by op.
 _PERSON_VALUES: dict[str, dict[str, object]] = {
+    "blacklist.add": {"scope": "org"},
     "collection.settings_set": {"attribution_opt_out_add": ["ana@example.com"]},
+    "erasure.export": {"scope_type": "speaker"},
+    "erasure.request": {"scope_type": "user_id"},
     "grants.create": {"subject": "public"},
+    "knowledge.source.worker_assign": {
+        "org": "acme",
+        "namespace": "team",
+        "name": "wiki",
+        "profile_digest": "a" * 64,
+    },
     "knowledge.source.exclude": {"mode": "privacy"},
     "namespace.register": {"attribution_opt_out_remove": ["ana@example.com"]},
 }
@@ -161,14 +201,28 @@ def _every_flag_on(model: type, op_name: str = "") -> object:
     return model.model_construct(**flags, **_PERSON_VALUES.get(op_name, {}))
 
 
-def test_a_field_only_a_person_gives_is_a_field_of_its_op_and_mcp_says_what_instead():
+async def test_a_field_only_a_person_gives_is_a_field_of_its_op_and_mcp_says_what_instead(
+    monkeypatch: pytest.MonkeyPatch,
+):
     """`Operation.person_fields` keeps an op on MCP and refuses the call that gives one
-    of the fields; each name must be its input's, and the refusal must say what to do."""
+    of the fields; each name must be its input's, and the refusal must say what to do. A
+    check that reads stored state reads none here: a worker assignment's source is new."""
+    from server.knowledge.store import sources as source_store
+
+    async def no_source(*_args: object) -> None:
+        return None
+
+    monkeypatch.setattr(source_store, "get_source", no_source)
     declared = [op for op in ALL_OPERATIONS if op.person_fields is not None]
-    assert {op.name for op in declared} >= {"knowledge.source.update"}
+    assert {op.name for op in declared} >= {
+        "knowledge.source.update",
+        "knowledge.source.worker_assign",
+    }
     for op in declared:
         assert not mcp_op.is_hidden(op.name), op.name
         named = op.person_fields(_every_flag_on(op.input_model, op.name))
+        if inspect.isawaitable(named):
+            named = await named
         assert named and set(named) <= set(op.input_model.model_fields), op.name
         for field in named:  # each field may be the only one a call gives
             assert mcp_op.person_field_refusal(op.name, (field,))["instead"], (op.name, field)

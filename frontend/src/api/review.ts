@@ -94,6 +94,8 @@ export async function resolveConflict(
 ): Promise<{
   resolved: boolean;
   affected_memory_ids: string[];
+  /** Decimal versions the write settled, including peers on pages not yet read. */
+  affected_versions?: Record<string, string>;
   /** The namespace's conflicted rows, and its open conflicts as a person counts them, after the
    *  writes (`openConflicts`); null when nothing was resolved or the count failed. */
   total?: number | null;
@@ -121,8 +123,11 @@ export interface MemoryDuplicateCluster {
   canonical_id: string;
   canonical_key: string;
   canonical_agent: string;
+  canonical_created_at?: string | null;
+  /** Absent on servers that do not check the whole group for bulk review. */
+  bulk_revision?: string;
   dup_count: number;
-  duplicates: { memory_id: string; memory_key: string; agent: string }[];
+  duplicates: { memory_id: string; memory_key: string; agent: string; created_at?: string | null }[];
 }
 
 export async function listMemoryDuplicates(
@@ -356,7 +361,7 @@ export interface MemoryProposal {
   created_at: string;
   graded_passes: number;
   graded_fails: number;
-  /** Graded runs that relied on the key and started before the proposal's current text was
+  /** Graded runs that used the key and started before the proposal's current text was
    *  written; they count toward neither number above. Absent from a server a release
    *  behind, whose two numbers count every run that named the key. */
   graded_set_aside?: number;
@@ -563,11 +568,16 @@ export interface RevisionSuggestion {
   rationale: string;
 }
 
-/** POST /v1/conflicts.propose_revision: what to do about a conflict with all its peers,
- *  changing nothing. */
+/** Ask about the same peer or set of peers the decision would affect. */
 export async function proposeRevision(
   id: Scope,
   memoryId: string,
+  peerId?: string,
 ): Promise<{ found: boolean; suggestions: RevisionSuggestion[] }> {
-  return post("/v1/conflicts.propose_revision", { org: id.org, namespace: id.namespace, memory_id: memoryId });
+  return post("/v1/conflicts.propose_revision", {
+    org: id.org,
+    namespace: id.namespace,
+    memory_id: memoryId,
+    ...(peerId && { peer_id: peerId }),
+  });
 }

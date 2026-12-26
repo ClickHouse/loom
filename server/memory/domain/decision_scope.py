@@ -11,7 +11,6 @@ from typing import Any
 
 @dataclass(frozen=True, slots=True)
 class Scope:
-    namespace: str  # the collection the decision belongs to
     list_origin: str  # '' for the namespace scope
     store: str  # the namespace the rows live in
 
@@ -23,7 +22,7 @@ class Scope:
 
 def scope_of(namespace: str) -> Scope:
     """The scope a document's decisions are placed in: its target namespace."""
-    return Scope(namespace=namespace, list_origin="", store=namespace)
+    return Scope(list_origin="", store=namespace)
 
 
 def scope_value(record: Mapping[str, Any]) -> str:

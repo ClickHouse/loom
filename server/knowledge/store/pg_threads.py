@@ -30,18 +30,17 @@ from typing import Any, NamedTuple
 from server.core import jobs, label_scope, pg
 from server.core.datetimes import as_aware_utc
 from server.core.errors import ValidationError
+from server.core.set_ids import pg_int64, u64
 from server.knowledge.domain.conversations import (
+    HEAD_NEXT_S,
+    HEAD_NOW_S,
     THREAD_PUBLISH_KIND,
     shows_titler_work,
+    thread_job_key,
+    thread_job_users,
     without_title_refused,
 )
 
-# Now on the Postgres clock, in whole seconds as the projection's DateTime keeps them:
-# computed from the epoch, so the session's time zone does not enter it.
-_NOW_S = "to_timestamp(floor(extract(epoch FROM now())))"
-# A changed head's `updated_at`: now, or a second past its last write, so two writes of
-# one head within a second never tie.
-_NEXT_S = f"GREATEST({_NOW_S}, t.updated_at + interval '1 second')"
 _COLUMNS = (
     "t.org, t.namespace, t.thread_id, t.agent, t.title, t.metadata, t.run_id, t.user_id, "
     "t.created_at, t.updated_at, t.projected, t.label_set_id, t.reach_removed"
@@ -53,10 +52,10 @@ _COLUMNS = (
 _CREATE = f"""
 INSERT INTO loom.conversation_threads AS t (org, namespace, thread_id, agent, title,
     metadata, run_id, user_id, created_at, updated_at, projected)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, {_NOW_S}, {_NOW_S}, $9)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, {HEAD_NOW_S}, {HEAD_NOW_S}, $9)
 ON CONFLICT (org, namespace, thread_id) DO UPDATE SET agent = EXCLUDED.agent,
     title = EXCLUDED.title, metadata = EXCLUDED.metadata, run_id = EXCLUDED.run_id,
-    user_id = EXCLUDED.user_id, created_at = EXCLUDED.created_at, updated_at = {_NEXT_S},
+    user_id = EXCLUDED.user_id, created_at = EXCLUDED.created_at, updated_at = {HEAD_NEXT_S},
     projected = t.projected OR EXCLUDED.projected, reach_removed = '{{}}'
 RETURNING {_COLUMNS}
 """
@@ -65,7 +64,7 @@ RETURNING {_COLUMNS}
 _UPDATE = f"""
 UPDATE loom.conversation_threads t SET title = coalesce($5, t.title),
     metadata = coalesce($6, t.metadata), run_id = coalesce($7, t.run_id),
-    updated_at = {_NEXT_S}, projected = t.projected OR $8,
+    updated_at = {HEAD_NEXT_S}, projected = t.projected OR $8,
     reach_removed = CASE WHEN $5::text IS NULL THEN t.reach_removed ELSE '{{}}' END
 WHERE t.org = $1 AND t.namespace = $2 AND t.thread_id = $3 AND t.agent = $4
 RETURNING {_COLUMNS}
@@ -74,7 +73,7 @@ RETURNING {_COLUMNS}
 # `updated_at`, which every write raises), with the removals of the turns the title came
 # from ($7).
 _SET_TITLE = f"""
-UPDATE loom.conversation_threads t SET title = $5, metadata = $6, updated_at = {_NEXT_S},
+UPDATE loom.conversation_threads t SET title = $5, metadata = $6, updated_at = {HEAD_NEXT_S},
     projected = true, reach_removed = $7::text[]
 WHERE t.org = $1 AND t.namespace = $2 AND t.thread_id = $3 AND t.updated_at = $4
 RETURNING {_COLUMNS}
@@ -83,7 +82,7 @@ RETURNING {_COLUMNS}
 _ADD_TITLED = f"""
 INSERT INTO loom.conversation_threads AS t (org, namespace, thread_id, agent, title,
     metadata, run_id, user_id, created_at, updated_at, projected, reach_removed)
-VALUES ($1, $2, $3, $4, $5, $6, '-', $7, $8, {_NOW_S}, true, $9::text[])
+VALUES ($1, $2, $3, $4, $5, $6, '-', $7, $8, {HEAD_NOW_S}, true, $9::text[])
 ON CONFLICT (org, namespace, thread_id) DO NOTHING
 RETURNING {_COLUMNS}
 """
@@ -110,26 +109,24 @@ class Head(NamedTuple):
 
 def _head(row: Any) -> Head:
     fields = {field: row[field] for field in Head._fields}
-    return Head(**{**fields, "reach_removed": tuple(fields["reach_removed"] or ())})
+    # The set id as the unsigned id ClickHouse and a label scope hold (`pg_int64` stored it).
+    fields["label_set_id"] = u64(int(fields["label_set_id"]))
+    fields["reach_removed"] = tuple(fields["reach_removed"] or ())
+    return Head(**fields)
 
 
 # A head's widest index entry is its publication's dedup key in `loom.jobs`: the org, the
-# kind and `_dedup_key`. Postgres refuses an entry over 2,704 bytes, so the org and the
+# kind and `thread_job_key`. Postgres refuses an entry over 2,704 bytes, so the org and the
 # dedup key together stay within this bound, which leaves room for the kind and the
 # entry's headers.
 # not a setting: Postgres's btree entry limit fixes it
 _KEY_MAX_BYTES = 2560
 
 
-def _dedup_key(namespace: str, thread_id: str, user_id: str) -> str:
-    """The key a head's publications fold by: ASCII JSON, so its length is its bytes."""
-    return json.dumps([namespace, thread_id, user_id])
-
-
 def key_too_long(org: str, namespace: str, thread_id: str, user_id: str) -> bool:
     """Whether a head of this key would make an index entry Postgres refuses. The key's
     text must be storable (`pg.unstorable`)."""
-    return len(org.encode()) + len(_dedup_key(namespace, thread_id, user_id)) > _KEY_MAX_BYTES
+    return len(org.encode()) + len(thread_job_key(namespace, thread_id, user_id)) > _KEY_MAX_BYTES
 
 
 def _refuse_long_key(org: str, namespace: str, thread_id: str, user_id: str) -> None:
@@ -142,11 +139,6 @@ def _refuse_long_key(org: str, namespace: str, thread_id: str, user_id: str) -> 
         )
 
 
-def _users(user_id: str) -> dict[str, dict[str, Any]]:
-    """A job's `users`, which a user's erasure finds it by: none for '-'."""
-    return {} if user_id == "-" else {user_id: {}}
-
-
 async def publish(conn: Any, head: Head) -> None:
     """Enqueue the head's publication in `conn`'s transaction: a job of
     `THREAD_PUBLISH_KIND` naming the thread's namespace and the head's user, folded into
@@ -154,9 +146,9 @@ async def publish(conn: Any, head: Head) -> None:
     await jobs.enqueue(
         head.org,
         THREAD_PUBLISH_KIND,
-        {"thread_id": head.thread_id, "users": _users(head.user_id)},
+        {"thread_id": head.thread_id, "users": thread_job_users(head.user_id)},
         namespace=head.namespace,
-        dedup_key=_dedup_key(head.namespace, head.thread_id, head.user_id),
+        dedup_key=thread_job_key(head.namespace, head.thread_id, head.user_id),
         conn=conn,
     )
 
@@ -328,7 +320,7 @@ async def untitle(org: str, namespace: str, thread_ids: Collection[str]) -> list
             return []
         blanked = await conn.fetch(
             f"UPDATE loom.conversation_threads t SET title = '', metadata = u.metadata, "
-            f"updated_at = {_NEXT_S}, reach_removed = '{{}}' "
+            f"updated_at = {HEAD_NEXT_S}, reach_removed = '{{}}' "
             "FROM unnest($3::text[], $4::text[]) AS u(thread_id, metadata) "
             "WHERE t.org = $1 AND t.namespace = $2 AND t.thread_id = u.thread_id "
             f"RETURNING {_COLUMNS}",
@@ -383,7 +375,7 @@ async def expire(org: str, namespace: str, seen: Sequence[tuple[str, datetime]])
                     THREAD_PUBLISH_KIND,
                     {
                         "thread_id": head.thread_id,
-                        "users": _users(head.user_id),
+                        "users": thread_job_users(head.user_id),
                         "gone": {
                             "agent": head.agent,
                             "created_at": head.created_at.isoformat(),
@@ -437,25 +429,42 @@ async def fetch_heads(
     return {(h.org, h.namespace, h.thread_id): h for h in map(_head, rows)}
 
 
+async def removal_heads(conn: Any) -> int:
+    """How many heads carry removals with their title, which a build below
+    `label_scope.DERIVED_LABEL_MIGRATION` serves to every reader (`loom doctor
+    --rollback-to`)."""
+    return int(
+        await conn.fetchval(
+            "SELECT count(*) FROM loom.conversation_threads WHERE cardinality(reach_removed) > 0"
+        )
+    )
+
+
 async def titles(org: str, pairs: Collection[tuple[str, str]]) -> dict[tuple[str, str], str]:
     """(namespace, thread_id) -> the title of each of `pairs` that has a head the request's
     label scope admits: a title carries the removals of the turns it was written from."""
     stored = sorted({p for p in pairs if not pg.unstorable(p)})
     if not stored or pg.unstorable(org):
         return {}
-    rows = await pg.fetch(
-        "SELECT t.namespace, t.thread_id, t.title, t.label_set_id, t.reach_removed "
-        "FROM loom.conversation_threads t "
-        "JOIN unnest($2::text[], $3::text[]) AS p(namespace, thread_id) "
-        "ON t.namespace = p.namespace AND t.thread_id = p.thread_id WHERE t.org = $1",
-        org,
-        [p[0] for p in stored],
-        [p[1] for p in stored],
-    )
-    scope = await label_scope.scope(org, {ns for ns, _ in stored})
-    return {
-        (r["namespace"], r["thread_id"]): r["title"] for r in rows if label_scope.admits(r, scope)
-    }
+    # As dicts: `label_scope.admits` reads a mapping's columns, and a driver record is none;
+    # the set id as the unsigned id the scope holds.
+    rows = [
+        {**r, "label_set_id": u64(int(r["label_set_id"]))}
+        for r in await pg.fetch(
+            "SELECT t.namespace, t.thread_id, t.title, t.label_set_id, t.reach_removed "
+            "FROM loom.conversation_threads t "
+            "JOIN unnest($2::text[], $3::text[]) AS p(namespace, thread_id) "
+            "ON t.namespace = p.namespace AND t.thread_id = p.thread_id WHERE t.org = $1",
+            org,
+            [p[0] for p in stored],
+            [p[1] for p in stored],
+        )
+    ]
+    # Only a title with a label column set can be one the scope leaves out.
+    if any(r["reach_removed"] or r["label_set_id"] for r in rows):
+        scope = await label_scope.scope(org, {ns for ns, _ in stored})
+        rows = [r for r in rows if label_scope.admits(r, scope)]
+    return {(r["namespace"], r["thread_id"]): r["title"] for r in rows}
 
 
 async def aged(
@@ -531,15 +540,23 @@ async def projected_page(after: tuple[str, str, str], limit: int) -> list[Head]:
 # The columns of a copied row that hold text, each checked before the insert.
 _TEXT_COLUMNS = ("org", "namespace", "thread_id", "agent", "title", "metadata", "run_id", "user_id")
 
+# A row's title travels with the removals of the turns it was written from. Its removals
+# travel as JSON text: `unnest` takes no array of arrays of differing lengths.
 _COPY = """
 INSERT INTO loom.conversation_threads AS t (org, namespace, thread_id, agent, title,
-    metadata, run_id, user_id, created_at, updated_at, projected)
-SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
-    $7::text[], $8::text[], $9::timestamptz[], $10::timestamptz[], $11::boolean[])
+    metadata, run_id, user_id, created_at, updated_at, projected, label_set_id, reach_removed)
+SELECT r.org, r.namespace, r.thread_id, r.agent, r.title, r.metadata, r.run_id, r.user_id,
+    r.created_at, r.updated_at, r.projected, r.label_set_id,
+    ARRAY(SELECT jsonb_array_elements_text(r.removed::jsonb))
+FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
+    $7::text[], $8::text[], $9::timestamptz[], $10::timestamptz[], $11::boolean[],
+    $12::bigint[], $13::text[]) AS r(org, namespace, thread_id, agent, title, metadata,
+    run_id, user_id, created_at, updated_at, projected, label_set_id, removed)
 ON CONFLICT (org, namespace, thread_id) DO UPDATE SET agent = EXCLUDED.agent,
     title = EXCLUDED.title, metadata = EXCLUDED.metadata, run_id = EXCLUDED.run_id,
     user_id = EXCLUDED.user_id, created_at = EXCLUDED.created_at,
-    updated_at = EXCLUDED.updated_at, projected = t.projected OR EXCLUDED.projected
+    updated_at = EXCLUDED.updated_at, projected = t.projected OR EXCLUDED.projected,
+    label_set_id = EXCLUDED.label_set_id, reach_removed = EXCLUDED.reach_removed
 WHERE t.updated_at < EXCLUDED.updated_at
 """
 
@@ -587,9 +604,9 @@ async def lock_walk(conn: Any) -> tuple[str, str, str] | None:
 
 async def copy_rows(conn: Any, rows: Sequence[dict[str, Any]]) -> tuple[int, int]:
     """Insert ClickHouse's live thread rows as heads in `conn`'s transaction, one
-    statement; a stored head older than its row takes the row's version. A row Postgres
-    cannot store is left out (`holds_unstorable`). The rows inserted or updated, and the
-    rows left out."""
+    statement; a stored head older than its row takes the row's version, its title's
+    removals included. A row Postgres cannot store is left out (`holds_unstorable`). The
+    rows inserted or updated, and the rows left out."""
     kept = [r for r in rows if not holds_unstorable(r)]
     skipped = len(rows) - len(kept)
     if not kept:
@@ -599,6 +616,8 @@ async def copy_rows(conn: Any, rows: Sequence[dict[str, Any]]) -> tuple[int, int
         [as_aware_utc(r["created_at"]) for r in kept],
         [as_aware_utc(r["updated_at"]) for r in kept],
         [copied_projected(r) for r in kept],
+        [pg_int64(int(r["label_set_id"])) for r in kept],
+        [json.dumps(list(r["reach_removed"])) for r in kept],
     ]
     status: str = await conn.execute(_COPY, *columns)
     return int(status.split()[-1]), skipped
@@ -621,10 +640,11 @@ async def end_walk(conn: Any) -> None:
     )
 
 
-async def copy_ended() -> bool:
+async def copy_ended(conn: Any = None) -> bool:
     """Whether the copy of ClickHouse's thread rows has ended; no row is a copy not
-    ended."""
-    return bool(await pg.fetchval("SELECT copied_through IS NOT NULL FROM loom.threads_backfill"))
+    ended. Read on `conn` when given, else on this process's pool."""
+    db = pg if conn is None else conn
+    return bool(await db.fetchval("SELECT copied_through IS NOT NULL FROM loom.threads_backfill"))
 
 
 async def restart_walk() -> None:

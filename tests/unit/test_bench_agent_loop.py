@@ -42,8 +42,9 @@ TOOLS = [{"name": "memory_search", "description": "d", "input_schema": {"type": 
 
 
 @pytest.fixture(autouse=True)
-def _fresh_traits() -> None:
-    traits.reset_for_tests()
+def _fresh_traits(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A starved turn teaches its model a reserve; each test has its own.
+    monkeypatch.setattr(traits, "_TRAITS", {})
 
 
 def _text(text: str) -> dict[str, Any]:
@@ -271,6 +272,62 @@ async def test_starved_reply_resent_and_charged() -> None:
     )
 
 
+async def test_a_turn_cut_with_the_whole_ceiling_is_not_sent_again() -> None:
+    # The cut request already carried the caller's cap plus the ceiling, all a re-send
+    # would ask for, so the same request is not sent twice.
+    from server.settings import settings
+
+    traits.note_hidden(MODEL, settings.llm_hidden_reasoning_reserve_max)
+    api = _Api(_starved())
+    result = await _run(api)
+    assert [b["max_tokens"] for b in api.bodies] == [
+        LoopLimits().max_tokens + settings.llm_hidden_reasoning_reserve_max
+    ]
+    assert [r.resent for r in result.requests] == [False]
+
+
+async def test_a_re_send_whose_refusal_names_the_cut_cap_as_the_limit_is_not_sent() -> None:
+    # The re-send's 400 names an output limit equal to the cut request's cap: rebuilt
+    # within it, the re-send would repeat the cut request, so the turn keeps the cut reply.
+    from server.settings import settings
+
+    ceiling = settings.llm_hidden_reasoning_reserve_max
+    limit = LoopLimits().max_tokens
+    refused = httpx.Response(
+        400,
+        json={
+            "type": "error",
+            "error": {
+                "type": "invalid_request_error",
+                "message": f"max_tokens: {limit + ceiling} > {limit}, which is the maximum "
+                f"allowed number of output tokens for {MODEL}",
+            },
+        },
+    )
+    api = _Api(_starved(), refused, _reply(_text("Paris.")))
+    result = await _run(api)
+    assert [b["max_tokens"] for b in api.bodies] == [limit, limit + ceiling]
+    assert [r.resent for r in result.requests] == [False]
+    assert result.answer == ""
+
+
+async def test_a_re_send_cut_again_with_no_count_teaches_the_floors_reserve() -> None:
+    # The re-send, its thinking cut again with no count, is noted as any such reply is: the
+    # reserve rises from the 20 that the first cut's 10 thinking tokens taught to the
+    # floor's, and the turn keeps the cut reply.
+    from server.settings import settings
+
+    ceiling = settings.llm_hidden_reasoning_reserve_max
+    limit = LoopLimits().max_tokens
+    thinking = {"type": "thinking", "thinking": "", "signature": "s"}
+    first = _reply(thinking, stop="max_tokens", output_tokens_details={"thinking_tokens": 10})
+    api = _Api(first, _reply(thinking, stop="max_tokens"))
+    result = await _run(api)
+    assert [b["max_tokens"] for b in api.bodies] == [limit, limit + ceiling]
+    assert [r.resent for r in result.requests] == [False, True]
+    assert traits.traits(MODEL).reserve == 2 * traits.STARVED_FLOOR
+
+
 async def test_every_reply_sets_thinking_reserve() -> None:
     # A reply that thinks without starving raises the next request's cap, as in Loom's client.
     thought = _reply(_use("a"), stop="tool_use", output_tokens_details={"thinking_tokens": 3000})
@@ -321,10 +378,15 @@ async def test_final_5xx_marks_row() -> None:
     assert len(api.bodies) == 1 + agent_loop.REQUEST_ATTEMPTS
 
 
-async def test_refused_request_raises() -> None:
+async def test_refused_request_raises_with_the_requests_paid_before_it() -> None:
     api = _Api(httpx.Response(401, json={"error": {"message": "invalid x-api-key"}}))
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(agent_loop.RefusedRequest) as e:
         await _run(api)
+    assert (e.value.response.status_code, e.value.requests) == (401, [])
+    refused = httpx.Response(400, json={"error": {"message": "bad request"}})
+    with pytest.raises(httpx.HTTPStatusError) as later:  # what other callers catch
+        await _run(_Api(_reply(_use("a")), refused))
+    assert isinstance(later.value, agent_loop.RefusedRequest) and len(later.value.requests) == 1
 
 
 CODE_TYPE = "code_execution_20260101"
@@ -541,6 +603,24 @@ def test_modelled_cost_forced_turn_rewrites_messages() -> None:
 def test_min_cache_prefix_covers_priced_claude_models() -> None:
     priced = {m for m in cost_accumulator.PRICE_PER_1K_TOKENS if m.startswith("claude")}
     assert {agent_loop.model_family(m) for m in priced} <= agent_loop.MIN_CACHE_PREFIX.keys()
+
+
+@pytest.mark.parametrize(
+    ("model", "family"),
+    [
+        ("claude-haiku-4-5-20251001", "claude-haiku-4-5"),
+        ("claude-haiku-4-5", "claude-haiku-4-5"),
+        ("gpt-4o-2024-08-06", "gpt-4o"),
+        ("openai/gpt-4o-2024-08-06", "gpt-4o"),
+        ("gpt-4o-mini", "gpt-4o-mini"),
+        ("model-a-1234567", "model-a-1234567"),
+    ],
+)
+def test_a_model_family_drops_the_provider_prefix_and_either_date_spelling(
+    model: str, family: str
+) -> None:
+    # One rule for the cache floor and the judge's circular check (bench/_gate.py).
+    assert agent_loop.model_family(model) == family
 
 
 def test_observed_cost_matches_turn_cost_usd() -> None:

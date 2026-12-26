@@ -11,14 +11,18 @@ skips its strings, and the prints are read from what is left:
 - `doc_blind`: the text without comments, every run of whitespace one space, so a comment
   edit, a reflow or a reindent leaves it;
 - `sig`: its head (`_head`: its attributes, the line naming it with a wrapped parameter
-  list's lines, up to its body), the definition's name written `_`, so a rename is a
-  rename and not a change of its head;
+  list's lines, up to its body);
 - `own`: `doc_blind`'s text with each direct child definition (a method, a nested type, a
   SQL column) written as its name and head, so a child's body edit leaves it while a
   child added, removed, renamed or retyped, or a line of the container's own (a proto
   field, a C# auto-property, which the index does not list) moves it;
 - `members_sig`: the direct children's names and heads alone ('' with none), the print a
   tree-sitter lane takes from `Definition.members_sig`.
+
+Every print but `body` writes the definition's own name `_`, so a definition the follow
+finds renamed reads renamed, not changed. In a language whose whitespace beside
+punctuation is layout (`_FREE_SPACING`), every print but `body` also drops that
+whitespace outside strings, which end at their line, so `id : ID!` prints as `id:ID!`.
 
 A language with no comment syntax here (Markdown, plain text) only has its whitespace
 folded: a comment edit there is a change. Memory links and document anchors do not read
@@ -35,9 +39,10 @@ from typing import Final, NamedTuple
 from server.code.domain.anchor import Definition, bare_name
 from server.code.domain.anchor_state import fingerprint
 
-# Bump with any rule below and with any change to the prints a row holds: rows printed
-# under another version are printed again. Version 1 holds members_sig.
-PRINTS_VERSION: Final = 1
+# Bump with any rule below and with any change to the prints a row holds (a tree-sitter
+# lane's `Definition.head_hash` and `docless_own_hash` included): rows printed under
+# another version are printed again.
+PRINTS_VERSION: Final = 4
 
 
 class Prints(NamedTuple):
@@ -90,24 +95,77 @@ COMMENT_SYNTAX: Final[Mapping[str, CommentSyntax]] = {
 }
 
 
+# The languages whose lexer splits tokens at punctuation, so whitespace beside it is
+# layout: `id : ID!` is `id: ID!`. A space between two operator characters is kept where
+# they can join one operator (`i++ + j` is not `i + ++j`; `_BEFORE_SIGN`); PHP's `1 . 2`,
+# a concatenation, still prints as the number `1.2`. Ruby and the shell are not among them
+# (a space there separates a call's arguments: `f -1` is not `f - 1`), nor Swift (it
+# decides whether an operator is prefix, postfix or infix), Scala (an identifier can end
+# in operator characters after `_`: `empty_? : Boolean` is not `empty_?: Boolean`), YAML
+# (`key:value` is no pair) or markup, whose text keeps its spaces. A string keeps them,
+# and it ends at its line (`_strings`): the text of a heredoc (PHP, HCL), a Jsonnet `|||`
+# block, a SQL `$$` body and the lines of a multi-line string after its first lose them.
+_FREE_SPACING: Final = frozenset(
+    {
+        "sql",
+        "proto",
+        "thrift",
+        "prisma",
+        "flatbuffers",
+        "graphql",
+        "csharp",
+        "kotlin",
+        "php",
+        "jsonnet",
+        "hcl",
+    }
+)
+
+
+def _strings(syntax: CommentSyntax) -> str:
+    """The pattern of a string: from its quote to the closing one or the end of its line,
+    so a stray quote cannot hide the comments of the lines after it."""
+    return "|".join(f"{q}(?:\\\\.|[^{q}\\\\\\n])*{q}?" for q in map(re.escape, syntax.quotes))
+
+
 def _scanner(syntax: CommentSyntax) -> re.Pattern[str]:
     """One left-to-right pass: code that starts like a comment, comments (the `comment`
     group) and strings (the `string` group), in that order where two start at one place,
-    and a block before a line comment (Lua's `--[[` is no `--`). A string ends at its
-    closing quote or at the end of its line, so a stray quote cannot hide the comments of
-    the lines after it; an unclosed block comment runs to the end."""
+    and a block before a line comment (Lua's `--[[` is no `--`). An unclosed block comment
+    runs to the end."""
     comments = [
         *(f"{re.escape(a)}(?s:.*?)(?:{re.escape(b)}|\\Z)" for a, b in syntax.block),
         *(f"{re.escape(p)}[^\\n]*" for p in syntax.line),
     ]
-    strings = [f"{q}(?:\\\\.|[^{q}\\\\\\n])*{q}?" for q in map(re.escape, syntax.quotes)]
     code = [re.escape(c) for c in syntax.code]
     return re.compile(
-        "|".join([*code, f"(?P<comment>{'|'.join(comments)})", f"(?P<string>{'|'.join(strings)})"])
+        "|".join([*code, f"(?P<comment>{'|'.join(comments)})", f"(?P<string>{_strings(syntax)})"])
     )
 
 
 _SCANNERS: Final = {language: _scanner(s) for language, s in COMMENT_SYNTAX.items()}
+_OPERATORS: Final = frozenset("-+*/%=<>!&|^~?.")
+_SIGNS: Final = frozenset("-+")
+# The operator characters after which a space before a sign is layout: `x = -1` prints
+# as `x=-1`. Every other character of `_OPERATORS` keeps that space: `- -1` is not `--1`,
+# and PostgreSQL reads `%-` and `?-` as one operator each. So `!= -1` and `!=-1` read the
+# same, as do `a <-> b` and `a < -> b` and HCL's `<<-EOT` and `<< -EOT`, though PostgreSQL
+# reads `!=-` and `<->` as one operator each and HCL reads `<<-` as one heredoc opener.
+_BEFORE_SIGN: Final = frozenset("=<>*/")
+# The layout pass. It runs before the text is folded, so a string ends at its line. It
+# matches a string, which `_kept` keeps as written, and whitespace beside punctuation,
+# which `_kept` drops unless it lies between two operator characters (except a space
+# before a sign after a `_BEFORE_SIGN` character). Each whitespace alternative starts only
+# at a run's first character (a lookbehind that refuses `\s`, before a possessive `\s++`):
+# one free to start inside a run would read the rest of it again from each of its
+# characters, quadratic in a run between two words, which neither matches.
+_LAYOUT: Final = {
+    language: re.compile(
+        f"(?P<string>{_strings(COMMENT_SYNTAX[language])})"
+        r"|(?<![\w\s])\s++|(?<!\s)\s++(?![\w\s])"
+    )
+    for language in _FREE_SPACING
+}
 
 
 def _blank(m: re.Match[str]) -> str:
@@ -138,6 +196,27 @@ def _unquoted(text: str, language: str) -> str:
 
 def _folded(text: str) -> str:
     return " ".join(text.split())
+
+
+def _kept(m: re.Match[str]) -> str:
+    """What `_LAYOUT` matched, as a print holds it: a string as written, and whitespace
+    beside punctuation dropped, but kept between two operator characters that can join
+    one operator (`i++ + j` is not `i + ++j`)."""
+    if m.group("string") is not None:
+        return m.group()
+    text, start, end = m.string, m.start(), m.end()
+    before, after = text[start - 1 : start], text[end : end + 1]
+    joins = before in _OPERATORS and after in _OPERATORS
+    return m.group() if joins and not (before in _BEFORE_SIGN and after in _SIGNS) else ""
+
+
+def _printed(text: str, own_name: re.Pattern[str] | None, language: str) -> str:
+    """`text`'s lines as a print holds them, folded: the whitespace beside punctuation
+    dropped where `language` makes it layout, and the definition's own name (`own_name`)
+    written `_`."""
+    layout = _LAYOUT.get(language)
+    text = _folded(text if layout is None else layout.sub(_kept, text))
+    return text if own_name is None else own_name.sub("_", text)
 
 
 def clean(text: str, language: str) -> str:
@@ -172,17 +251,17 @@ _SQL_ROUTINE_ENDS = re.compile(r"[()]|\b(?:AS|IS)\b(?!\s*\()|\bBEGIN\b|\$\$|->",
 
 
 def _head(lines: Sequence[str], name: str, language: str, kind: str) -> str:
-    """A definition's head from its comment-blanked lines, folded; '' when all are blank.
-    It runs from its first line holding more than whitespace through the attribute and
-    annotation lines before the line naming it, and from the name on through the lines
-    a parenthesis stays open over (a wrapped parameter list), up to its body. Where it
-    names, nests and ends is read outside strings: `@GetMapping("/orders")` does not
-    name `orders`. A SQL function's or procedure's head ends at its body; any other SQL
-    or Markdown head is its first line."""
+    """A definition's head from its comment-blanked lines, without its blank lines and
+    not folded (`_printed` folds it); '' when all are blank. It runs from its first line
+    holding more than whitespace through the attribute and annotation lines before the
+    line naming it, and from the name on through the lines a parenthesis stays open over
+    (a wrapped parameter list), up to its body. Where it names, nests and ends is read
+    outside strings: `@GetMapping("/orders")` does not name `orders`. A SQL function's or
+    procedure's head ends at its body; any other SQL or Markdown head is its first line."""
     rows = [row for row in lines if row.strip()]
     routine = language == "sql" and kind in _SQL_ROUTINES
     if not rows or language in _LINE_HEADS and not routine:
-        return _folded(rows[0]) if rows else ""
+        return rows[0] if rows else ""
     code = _unquoted("\n".join(rows), language).split("\n")
     named = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)") if name else None
     i, depth = 0, 0  # depth: the brackets an attribute left open
@@ -206,7 +285,7 @@ def _head(lines: Sequence[str], name: str, language: str, kind: str) -> str:
         elif depth <= 0 and (mark[0] != "=" or closed):
             end = mark.start()
             break
-    return _folded("\n".join([*rows[:i], text[:end]]))
+    return "\n".join([*rows[:i], text[:end]])
 
 
 def direct_children(d: Definition, defs: Sequence[Definition]) -> list[Definition]:
@@ -264,13 +343,16 @@ def symbol_prints(
         at = max(at, end)
     own.extend(bare[at:])
     name = bare_name(d.name)
-    sig = _head(bare, name, language, d.kind)
-    if name:
-        sig = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", "_", sig)
+    own_name = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)") if name else None
+
+    def printed(s: str) -> str:
+        return _printed(s, own_name, language)
+
     return Prints(
-        sig=fingerprint([sig]),
-        doc_blind=fingerprint([_folded("\n".join(bare))]),
-        own=fingerprint([_folded("\n".join(own))]),
+        sig=fingerprint([printed(_head(bare, name, language, d.kind))]),
+        doc_blind=fingerprint([printed("\n".join(bare))]),
+        own=fingerprint([printed("\n".join(own))]),
         body=fingerprint([text]),
-        members_sig=fingerprint([f"{n}\0{h}" for n, h in heads]),
+        # a child named as its container is renamed with it (a C# constructor)
+        members_sig=fingerprint([f"{printed(n)}\0{printed(h)}" for n, h in heads]),
     )

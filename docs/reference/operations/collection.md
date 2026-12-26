@@ -56,7 +56,7 @@ Create a collection: a namespace read and written only through grants.
 
 Delete a collection with what it holds: a purging erasure of the namespace (documents, chunks, originals, memory leave the disk), then it leaves the directory and the tree, and its name is never used…
 
-`POST /v1/collection.delete` · MCP `loom_collection_delete` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/collection.delete` · not served over MCP · role `admin` · idempotent · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -100,12 +100,16 @@ List the collections the caller can read, by name.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `limit` | `int` | `500` | Collections per page. |
 | `include_document_counts` | `bool` | `False` | Include the live document count directly in each collection; default false. |
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page; none for the first. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -144,16 +148,17 @@ Change only the settings sent of a collection: its archive (the date it is archi
 | `archived_on` | `date \| None` | `None` | The date the namespace is archived from: searches label its hits archived and name its replacements; null clears it. |
 | `preferred_namespaces` | `list[str] \| None` | `None` | The namespaces that replace this one, at most 8; [] clears them and null keeps them. |
 | `archived_down_rank_factor` | `float \| None` | `None` | The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. |
-| `decision_categories` | `list[str] \| None` | `None` | The categories decisions mined from this namespace's meetings, chats, emails and issues take, at most 24, each 1 to 40 lower-case letters, digits, spaces, `_` or `-`; a decision that fits none reads `other`. [] returns to the defaults… |
+| `decision_categories` | `list[str] \| None` | `None` | The categories decisions mined from this namespace's conversations take, at most 24 of 1-40 characters `[a-z0-9 _-]`; [] restores the defaults and null keeps the stored list. |
 | `assistant_default_namespaces` | `list[str] \| None` | `None` | Namespaces an answer here also reads when its request names none, at most assistant_max_namespaces with this one; [] reads this one only and null keeps the set. |
 | `attribution_opt_out_add` | `list[str] \| None` | `None` | People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. |
 | `attribution_opt_out_remove` | `list[str] \| None` | `None` | Emails to take off the attribution opt-out list. |
+| `facet_person_grouping` | `Literal['allow', 'deny'] \| None` | `None` | `deny` refuses facet counts and facets group_by over person-typed fields in this namespace, while a filter on one person still works; a new namespace allows them, and null keeps the stored value. |
 | `dry_run` | `bool` | `False` | Answer the preview of the call's previewed changes (the attribution opt-out list, `default_label`, `working_for`) with its `preview_sha256`; write nothing. |
 | `preview_sha256` | `str \| None` | `None` | The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. |
 | `default_label` | `list[str] \| None` | `None` | The namespaces every row here is labelled with: a reader is served its rows only while it reads each of them too. |
 | `working_for` | `list[str] \| None` | `None` | The bots this namespace works for, at most 16: their writes from what they read here carry its default label in place of the namespace. |
 | `declassify_role` | `str \| None` | `None` | Who may declassify labelled rows here: `admin` (the default), or on a collection `group:<id>` for a group that reads it. |
-| `label_person_writes` | `bool \| None` | `None` | Label people's writes in this namespace from their run's reads too. |
+| `label_person_writes` | `bool \| None` | `None` | Label people's writes in this namespace or collection from their runs' reads too. |
 | `declassify_review` | `bool \| None` | `None` | List labelled rows written here for review by who may declassify them. |
 
 | Output field | Type | Meaning |
@@ -165,7 +170,8 @@ Change only the settings sent of a collection: its archive (the date it is archi
 | `archived_down_rank_factor` | `float \| None` | The stored down-rank factor; null uses the server's setting. |
 | `decision_categories` | `list[str]` | The stored decision categories; [] mines into the defaults. |
 | `attribution_preview` | `AttributionPreview \| None` | The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. |
+| `label_person_writes` | `bool \| None` | Whether people's writes here are labelled from their runs' reads, as this call stores it (a dry run: would store it); null when the call did not name label_person_writes. |
 | `label_preview` | `LabelPreview \| None` | The counts of a change of `default_label` or `working_for`: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. |
-| `label_settings` | `LabelSettingsOut \| None` | The label settings; null when each holds its default. |
+| `label_settings` | `LabelSettingsOut \| None` | The label settings as this call stores them (a dry run: as stored now) when it sends a label field; null when it sends none or each holds its default. |
 
 <!-- prettier-ignore-end -->

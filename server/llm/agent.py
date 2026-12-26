@@ -4,27 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator
+import time
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Final, Protocol
 
 from server.core import request_tail, shielded
 from server.core.errors import AssistantUpstreamError
-
-
-@dataclass
-class Usage:
-    input: int
-    output: int
-    cache_read: int = 0
-    cache_write_5m: int = 0
-    cache_write_1h: int = 0
-    reasoning: int | None = None
-
-    @property
-    def total_input(self) -> int:
-        return self.input + self.cache_read + self.cache_write_5m + self.cache_write_1h
+from server.core.quotes import quote_in
+from server.llm import traits
+from server.llm.billing import Usage
+from server.settings import settings
 
 
 @dataclass
@@ -55,6 +46,14 @@ class SearchResult:
     blocks: tuple[str, ...]  # the read text, split: "".join(blocks) is the text read
     marker: str  # the caller's citation of this document, written where a span cites it
 
+    def quoted(self, start: int, end: int, quote: str) -> str | None:
+        """The text of blocks `start` to `end` (exclusive) when they exist and hold `quote`
+        (`quote_in`); else None."""
+        if not 0 <= start < end <= len(self.blocks):
+            return None
+        text = "".join(self.blocks[start:end])
+        return text if quote_in(quote, text) else None
+
 
 @dataclass(frozen=True)
 class CitationSpan:
@@ -75,10 +74,43 @@ class Turn:
     calls: list[ToolCall] = field(default_factory=list)
     usage: Usage | None = None
     stop: str = ""
-    sent: bool = False
+    # When the request was sent (`time.time_ns()`, the start of its span); 0 until then.
+    sent_ns: int = 0
     usage_complete: bool = False
     vertex_parts: list[dict[str, Any]] | None = None
     citations: list[CitationSpan] = field(default_factory=list)
+    # Ask the provider for text alone this turn: the tool list is still sent unchanged,
+    # so its cached prefix holds. A route with no such choice sends the request as it is.
+    tools_off: bool = False
+    # The reasoning effort to ask for ('' for none), and the one the request carried ('' when
+    # the route sends none or the model refused the field).
+    effort: str = ""
+    effort_sent: str = ""
+    # The thinking to ask for ('' for none, 'adaptive'), on a route of `THINKING_PROVIDERS`.
+    thinking: str = ""
+    # Ask the provider to clear old tool results from its context (`CLEARING_PROVIDERS`).
+    clear_tool_results: bool = False
+    # A turn that reasoned: its reasoning blocks as the provider sent them and the place of
+    # each tool call among them (`{"type": "tool_use", "id": ...}`), in order, which the
+    # next request sends back with the reasoning unchanged. Never shown, stored or logged.
+    provider_blocks: list[dict[str, Any]] | None = field(default=None, repr=False)
+    # Called once, when the provider begins this turn's response (`streaming`).
+    on_stream: Callable[[], None] | None = field(default=None, repr=False)
+
+    def streaming(self) -> None:
+        """The provider began this turn's response, so a prefix the request marked is now
+        cached: wake the answers waiting to read it. Every route calls it right after its
+        response's status check; a second call does nothing."""
+        callback, self.on_stream = self.on_stream, None
+        if callback is not None:
+            callback()
+
+    @property
+    def sent(self) -> bool:
+        return self.sent_ns > 0
+
+    def mark_sent(self) -> None:
+        self.sent_ns = time.time_ns()
 
     def reported_usage(self) -> Usage | None:
         if self.usage_complete and self.usage is not None and self.usage.total_input > 0:
@@ -107,10 +139,47 @@ class Turn:
             )
 
 
+def cache_marker(model: str) -> dict[str, str] | None:
+    """The marker a route that takes explicit markers puts on the answer loop's stable
+    prefix, or None when caching is off. It asks for `1h` only when the setting does and the
+    model has not refused the field; `5m` is the provider's default, sent as no ttl."""
+    if not settings.assistant_prompt_cache:
+        return None
+    marker = {"type": "ephemeral"}
+    if (
+        settings.assistant_prompt_cache_ttl == "1h"
+        and traits.CACHE_TTL_FIELD not in traits.traits(model).refused
+    ):
+        marker["ttl"] = "1h"
+    return marker
+
+
+# The providers whose route puts `cache_marker` on its requests. Every other route sends
+# none: its provider caches a stable prefix by itself, for as long as it chooses.
+CACHE_MARKER_PROVIDERS: Final = frozenset({"anthropic", "bedrock"})
+
+
 # The providers whose route sends a tool message's `search_results` as search-result
 # blocks with citations enabled, and fills `Turn.citations`. Every other route sends each
 # tool result as text, and its tool messages carry no `search_results`.
 SEARCH_RESULT_PROVIDERS: Final = frozenset({"anthropic"})
+
+
+# The providers whose route asks the provider to clear old tool results when
+# `Turn.clear_tool_results` is set. Every other route sends its requests as they are.
+CLEARING_PROVIDERS: Final = frozenset({"anthropic"})
+
+
+# The providers whose route sends `Turn.effort` in the provider's own field and sets
+# `Turn.effort_sent`. Every other route sends no effort, and a deployment default effort
+# on one refuses the assistant (`effort_unsupported`).
+EFFORT_PROVIDERS: Final = frozenset({"anthropic", "openai"})
+
+
+# The providers whose route sends `Turn.thinking` as the provider's `thinking` field: the
+# request's own on the anthropic route, `additionalModelRequestFields.thinking` on the
+# bedrock route. Every other route sends none.
+THINKING_PROVIDERS: Final = frozenset({"anthropic", "bedrock"})
 
 
 class AgentModel(Protocol):
@@ -179,6 +248,10 @@ async def sse(response: Any) -> AsyncGenerator[dict[str, Any] | None]:
         raise AssistantUpstreamError("the model stream ended inside a frame", reason="model_failed")
 
 
+# What the fake route answers every question with: the abstention sentence, and no tool call.
+FAKE_ANSWER: Final = "Nothing stored in Loom answers this."
+
+
 class FakeAgentModel:
     """An explicit, deterministic offline route; never a missing-key fallback."""
 
@@ -194,8 +267,8 @@ class FakeAgentModel:
         turn: Turn,
     ) -> AsyncGenerator[str]:
         del tools, max_tokens
-        turn.sent = True
-        turn.text = "Nothing stored in Loom answers this."
+        turn.mark_sent()
+        turn.text = FAKE_ANSWER
         turn.usage = Usage(input=len(json.dumps(messages).encode()), output=10)
         turn.usage_complete = True
         turn.stop = "stop"

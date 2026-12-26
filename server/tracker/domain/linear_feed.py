@@ -185,6 +185,11 @@ def _checked(state: Any) -> dict[str, str]:
     return state
 
 
+def start_at(at: datetime) -> dict[str, str]:
+    """The state of a Linear stream that scans from `at`."""
+    return {"since": at.isoformat()}
+
+
 def window(state: Any) -> tuple[datetime, datetime]:
     """The inclusive `updatedAt` bounds of the next scan."""
     if state is None:
@@ -192,6 +197,13 @@ def window(state: Any) -> tuple[datetime, datetime]:
     state = _checked(state)
     until = timestamp(state["until"]) if "until" in state else FAR_FUTURE
     return timestamp(state["since"]), until
+
+
+def caught_up(state: Any, *, complete: bool) -> bool:
+    """Whether a scan of `window(state)` read every update up to now: a complete scan of
+    a window with no `until`. A backfill stops at its `until`, so even a complete one
+    leaves unread what changed after the turn that started it."""
+    return complete and window(state)[1] == FAR_FUTURE
 
 
 def next_window(

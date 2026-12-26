@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / "server"
@@ -51,6 +52,7 @@ def test_evidence_readers_decide_the_row_by_version_not_by_merge() -> None:
     tombstone filter outside, no FINAL."""
     import asyncio
 
+    from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.deep_evidence import fetch_raw_evidence
     from tests.unit.test_memory_search_service import StubCH
 
@@ -69,9 +71,8 @@ def test_evidence_readers_decide_the_row_by_version_not_by_merge() -> None:
     ch.query_all_returns.append([])
     asyncio.run(
         fetch_raw_evidence(
-            org="o",
-            namespace="n",
-            memory_keys=["k1"],
+            search_input=MemorySearchInput(org="o", namespace="n", query="q"),
+            hits=[SimpleNamespace(memory_key="k1", _row_identity=("a", "u", "-"))],
             max_chars_per_memory=10,
             max_chars_total=10,
             ch=ch,

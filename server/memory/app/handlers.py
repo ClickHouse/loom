@@ -8,17 +8,36 @@ session-scoped and not embedded.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from fastapi import HTTPException
 
+from server.auth import machines
 from server.auth.context import current_auth
 from server.code.app.member_writes import assert_own_row
-from server.core import governance_journal, label_scope, naming, pg, request_work, tenant_slots
-from server.core.ch import get_client
+from server.core import (
+    audit_label,
+    governance_journal,
+    label_scope,
+    naming,
+    pg,
+    request_work,
+    tenant_slots,
+)
+from server.core.background import gather_or_cancel, register_deferred_task, retrieve_task
+from server.core.ch import (
+    BestEffortClaim,
+    BestEffortSlots,
+    BusyError,
+    best_effort,
+    best_effort_limit,
+    get_client,
+    query_step_tag,
+)
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -30,12 +49,12 @@ from server.core.errors import (
 from server.core.hashing import served_content_sha256
 from server.core.naming import SENTINEL, named
 from server.core.past_time import Instants
+from server.core.read_envelope import Coverage
 from server.embedding import get_embedder
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, narrower
 from server.memory.api.models_crud import (
-    CodeLink,
     MemoryClearInput,
     MemoryClearOutput,
     MemoryDeleteInput,
@@ -53,11 +72,30 @@ from server.memory.api.models_crud import (
     MemoryTouchResult,
     MemoryUnpinInput,
     MemoryUnpinOutput,
+    _RecallByAgent,
 )
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import kind_state
-from server.memory.app import graph_write_marks, labels, past_time, pg_admission, webhooks
+from server.memory.app import (
+    graph_write_marks,
+    labels,
+    names_replaced,
+    past_time,
+    pg_admission,
+    private_notes,
+    searched,
+    webhooks,
+)
+from server.memory.app.code_state import (
+    CodeStateOut,
+    read_states,
+    set_dependencies,
+    set_states,
+    wants_dependencies,
+    wants_states,
+)
 from server.memory.app.decision_trust import apply_row_trust, row_trust
+from server.memory.app.expiry import FailedMirrors
 from server.memory.app.extract.line_isolation import in_line_rows
 from server.memory.app.get_output import (
     duplicate_of_shown,
@@ -67,26 +105,39 @@ from server.memory.app.get_output import (
     row_output,
     verdict_from_status,
 )
+from server.memory.app.protected_marks import mark_protected
 from server.memory.app.provenance import writer_actor
+from server.memory.app.read_coverage import id_read_coverage, present_read_coverage
 from server.memory.app.upstream import RowUpstream, upstream_changes
-from server.memory.app.write import handle_memory_set, write_label
-from server.memory.domain import fact_scope
+from server.memory.app.write import handle_memory_set
+from server.memory.domain import fact_scope, protection
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust as _trust
 from server.memory.domain.delete_marks import delete_version_trace
+from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.event_refs import EventRef
 from server.memory.domain.fact_scope import ServeLine
+from server.memory.domain.labels import Pair
 from server.memory.domain.past_time import Verdict
+from server.memory.domain.provenance import chunk_class, fenced_class
 from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
+from server.memory.domain.review_policy import holds_fact
+from server.memory.domain.search_types import NotesRead
 from server.memory.domain.served import served_totals
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
-from server.memory.store import key_write_lock, pg_delete_checks
-from server.memory.store.delete_checks import checked_state_sha256
+from server.memory.store import key_write_lock, pg_delete_checks, protection_gate
+from server.memory.store.delete_checks import (
+    WITHDRAWAL_MIGRATION,
+    checked_state_sha256,
+    refuses,
+)
+from server.memory.store.embeddings import vector_models
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import hear_new_rows
+from server.memory.store.lookups import with_parent_classes
 from server.memory.store.pg_memory import AdmissionContendedError, unchanged
 from server.memory.store.rows import (
     Identity,
@@ -143,12 +194,16 @@ async def _fetch_relevant_existing_memories(
     *,
     limit: int = 50,
     line: ServeLine | None = None,
+    write_tags: Sequence[str] | None = None,
 ) -> list[dict[str, str]]:
     """Retrieve the `limit` existing memories under `identity` most
     semantically relevant to `msgs`, as extractor cross-session dedup
     context (recency alone loses early sessions in long haystacks). With
     `line`, only the rows that line is served: a session or branch row of
-    another line is no context for this capture.
+    another line is no context for this capture. With `write_tags`, the tags its facts are
+    written with, nor is a row one of their repositories is not served
+    (`fact_scope.covers_repositories`): a fact left out as already known would be served in
+    no session there.
 
     Returns `{memory_key, value, content_sha256, scope}` dicts, `scope` the
     row's `fact_scope.scope_id`. Fail-open: caller wraps in try/except; we
@@ -164,6 +219,12 @@ async def _fetch_relevant_existing_memories(
     top_k = existing_context_limit(msgs, limit)
     if top_k <= 0:
         return []
+    repos = [t for t in write_tags or () if t.startswith(fact_scope.REPO_PREFIX)]
+    if write_tags is not None and not repos:
+        # The bare prefix names no repository: the search keeps only rows with no `repo:`
+        # tag, all that a capture with none is shown.
+        repos = [fact_scope.REPO_PREFIX]
+    nearest = await nearest_existing_rows(identity, query_text, top_k, repo_tags=repos)
     return [
         {
             "memory_key": r.memory_key,
@@ -172,7 +233,8 @@ async def _fetch_relevant_existing_memories(
             "content_sha256": served_content_sha256(r.value),
             "scope": fact_scope.scope_id(r.tags, r.session_id),
         }
-        for r in in_line_rows(await nearest_existing_rows(identity, query_text, top_k), line)
+        for r in in_line_rows(nearest, line)
+        if write_tags is None or fact_scope.covers_repositories(r.tags, write_tags)
     ]
 
 
@@ -183,12 +245,14 @@ async def nearest_existing_rows(
     *,
     query_vec: list[float] | None = None,
     tags: list[str] | None = None,
+    repo_tags: Collection[str] = (),
 ) -> list[Any]:
     """The rows read back for the fact hits of `identity`'s agent and user, in any
     session, nearest `query_text` (`query_vec` when the caller has its vector), nearest
     first: each hit's key as the row a read of it in any session serves, a live row before
-    a retired one. With `tags`, only hits and rows that carry one of them. Never a row that
-    is or reads 'high': the callers show these rows to an LLM provider."""
+    a retired one. With `tags`, only hits and rows that carry one of them; with `repo_tags`,
+    no hit tagged only with other repositories takes a place. Never a row that is or reads
+    'high': the callers show these rows to an LLM provider."""
     import server.memory.store as memory_repo
     from server.memory.app import retrieval as memory_search
 
@@ -207,6 +271,7 @@ async def nearest_existing_rows(
         query_text=query_text,
         search_mode="semantic",
         tags=tags or [],
+        repo_tags=tuple(repo_tags),
         # Only a fact row can be updated or restated. Chunk hits would take about half of
         # the slots and resolve to nothing, and the chunk leg would be a second query on
         # every extraction.
@@ -284,7 +349,9 @@ def chunk_parent_key(memory_key: str) -> str:
 async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     """Resolve a `chunk:{session_id}:{chunk_index}` key from
     loom.memory_chunks, plus chunk_index ±1 neighbors, stitched into the
-    `value` field so callers get a coherent passage."""
+    `value` field so callers get a coherent passage. The passage names the class of
+    the strictest of its chunks (`provenance.chunk_class`), from their traces and their
+    parents' classes (`with_parent_classes`)."""
     # `chunk:<session_id>:<chunk_index>` — the session id may itself carry colons
     # (`memory.set:<memory_key>`), so the index is the last field, not the third.
     session_id, idx = split_chunk_key(input.memory_key)
@@ -308,7 +375,7 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     }
     # A chunk carries its memory row's label columns: one the request may not read is
     # absent, as its row is.
-    names = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    in_label = await label_scope.where(params, org=input.org, targets=[input.namespace])
     user_pred = ""
     if bound is not None:
         user_pred = "AND user_id = {uid:String}"
@@ -316,10 +383,11 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     ch = get_client()
     rows = await ch.query_all(
         f"""
-        SELECT chunk_index, content, parent_memory_key, embedding_dim
+        SELECT chunk_index, content, parent_memory_key, embedding_dim, source_url,
+               namespace, label_set_id, reach_removed
         FROM loom.memory_chunks FINAL
         WHERE org = {{org:String}}
-          AND {names}
+          AND {in_label}
           AND session_id = {{sid:String}}
           AND chunk_index BETWEEN {{lo:UInt32}} AND {{hi:UInt32}}
           {user_pred}
@@ -351,10 +419,19 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
             org=input.org,
             namespace=input.namespace,
             actor=writer_actor(input.agent),
-            subject={"memory_key": input.memory_key, "session_id": session_id, "chunk_index": idx},
+            subject={
+                "memory_key": input.memory_key,
+                "session_id": session_id,
+                "chunk_index": idx,
+                **audit_label.subject_field(target),
+            },
         )
     rows = [r for r in rows if r is target or not held(r)]
     stitched = "\n\n".join(str(r["content"]) for r in rows)
+    # The passage is built from several chunks: it takes the strictest of their classes.
+    copied = chunk_class(
+        *await with_parent_classes(rows, org=input.org, namespace=input.namespace, ch=ch)
+    )
 
     return MemoryGetOutput(
         found=True,
@@ -371,6 +448,7 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
         pinned=False,
         tags=[],
         entities=[],
+        source_class=copied,
     )
 
 
@@ -404,8 +482,11 @@ async def _held_by_another_user(identity: Any, memory_key: str, *, strong: bool 
     named no user and holds no live row of the key; '' when it named one or no such row lies
     inside its read scope. The read keeps the request's scope and, under the `*` agent, the
     caller's session, so it names no row the caller could not read by naming that user.
+    The hint is read from the row, so the run's record takes the row's label columns as a
+    served row's (`request_work.note_served_row`).
     `strong`: read as the miss it explains did, so a replica's older version is not named."""
     import server.memory.store as memory_repo
+    from server.memory.app.read_receipts import row_label
     from server.observability.otel import traced
 
     if identity.user_id != SENTINEL:
@@ -423,7 +504,10 @@ async def _held_by_another_user(identity: Any, memory_key: str, *, strong: bool 
             scope=request_scope(),
         )
     held = str(getattr(row, "user_id", "") or "") if row is not None else ""
-    return held if held and held != identity.user_id else ""
+    if row is None or not held or held == identity.user_id:
+        return ""
+    request_work.note_served_row(str(row.namespace), **row_label(row))
+    return held
 
 
 def _held_elsewhere(user_id: str, session: str | None = None) -> str:
@@ -465,37 +549,40 @@ def _nothing_deleted(
 
 
 async def _point_lookup(
-    identity: Any, input: MemoryGetInput, *, usage: bool, wide: bool = True
-) -> Any:
+    identity: Any, input: MemoryGetInput, *, wide: bool = True, fallback_at_once: bool = False
+) -> MemoryRow | None:
     """The row at `input.memory_key` for this identity, else, when `wide`, the same
-    user's row under any agent and session. `usage`: the caller serves the row's usage
-    counters.
+    user's row under any agent and session, with its usage counters as stored: memory.get
+    raises them to the totals (`counted_row`).
 
     A get names a key, not the agent that wrote it: a Claude Code session (agent
     `claude-code`) asking for a key loom_search just served must find the row even when the
-    MCP default agent wrote it. The exact identity is tried first so a caller's own row wins
-    over a namesake; the `*` form is the fallback, filtered to the caller's user, and it
-    answers a live row before another agent's retired one (`reads.WILDCARD_KEY_ORDER`)."""
+    MCP default agent wrote it. The caller's own row wins over a namesake; the `*` form is
+    the fallback, filtered to the caller's user, and it answers a live row before another
+    agent's retired one (`reads.WILDCARD_KEY_ORDER`). With `fallback_at_once` (the memory.get
+    op), on ClickHouse, the fallback is read at once with the own row when its lane
+    (`_fallback_slots`) and the pool each have a slot free, and the lookup stops waiting for
+    it once the own row answers; otherwise it is read after a miss."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
     strong = bool(getattr(input, "_strong_read", False))  # procedure RMW: latest version
-    with_totals = usage and reads_usage_totals()
-    with traced("ch.query.memory", op="point_lookup", memory_key=input.memory_key):
-        row = await memory_repo.get_by_key(
-            identity,
-            input.memory_key,
-            include_usage_totals=with_totals,
-            fresh=True,  # moot here: the caller's own_write_reads makes it one sequential read
-            strong=strong,
-            include_expired=False,  # an expired fact reads as gone, like search
-            scope=request_scope(),
-        )
-    if row is not None or identity.agent == "*" or not wide:
-        return row
-    scope = user_scope(identity.user_id)
+
+    async def read(who: Any, filters: ReadFilters, op: str) -> MemoryRow | None:
+        with traced("ch.query.memory", op=op, memory_key=input.memory_key):
+            return await memory_repo.get_by_key(
+                who,
+                input.memory_key,
+                # moot here: the caller's own_write_reads makes it one sequential read
+                fresh=True,
+                strong=strong,
+                include_expired=False,  # an expired fact reads as gone, like search
+                scope=filters,
+            )
+
+    scope = user_scope(identity.user_id) if wide and identity.agent != "*" else None
     if scope is None:
-        return None
+        return await read(identity, request_scope(), "point_lookup")
     namespace_wide = memory_repo.Identity(
         org=identity.org,
         namespace=identity.namespace,
@@ -503,17 +590,44 @@ async def _point_lookup(
         user_id=identity.user_id,
         session_id="*",
     )
-    with traced("ch.query.memory", op="point_lookup_wide", memory_key=input.memory_key):
-        row = await memory_repo.get_by_key(
-            namespace_wide,
-            input.memory_key,
-            include_usage_totals=with_totals,
-            fresh=True,
-            strong=strong,
-            include_expired=False,
-            scope=scope,
-        )
-    return row if row is not None and same_user(row, identity) else None
+    read_any_agent = functools.partial(read, namespace_wide, scope, "point_lookup_wide")
+    any_agent_task = None
+    if fallback_at_once and not pg.enabled():
+        # Built outside the lane and kept for the request (`namespace_labels.scope_memo`),
+        # so the lookup reuses it and is the lane's only statement.
+        await label_scope.scope(identity.org, [identity.namespace])
+        claim = BestEffortClaim(_fallback_slots(), width=asyncio.Semaphore(1))
+        # Not `create_deferred_task`: on a miss this is the get's own read, so it keeps the
+        # request's ClickHouse blocks. Not cancelled after a hit: that closes its pooled
+        # connection.
+        with best_effort(claim), query_step_tag("any_agent_at_once"):
+            any_agent_task = asyncio.create_task(
+                read_any_agent(), name="memory.get any-agent lookup"
+            )
+        register_deferred_task(any_agent_task)
+        any_agent_task.add_done_callback(retrieve_task)
+    try:
+        own = await read(identity, request_scope(), "point_lookup")
+    except asyncio.CancelledError:
+        if any_agent_task is not None:
+            any_agent_task.cancel()  # the get was cut
+        raise
+    if own is not None:
+        return own
+    if any_agent_task is None:
+        found = await read_any_agent()
+    else:
+        try:
+            found = await any_agent_task
+        except BusyError:  # no slot was free at once: read it in turn
+            found = await read_any_agent()
+    return found if found is not None and same_user(found, identity) else None
+
+
+@functools.cache
+def _fallback_slots() -> BestEffortSlots:
+    """The lane of memory.get's at-once any-agent lookups (`ch.best_effort_limit`)."""
+    return BestEffortSlots(limit=best_effort_limit())
 
 
 def _within_read_scope(input: MemoryGetInput) -> MemoryGetInput:
@@ -570,7 +684,7 @@ async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> Rea
         session_id=input.session_id,
     )
     with own_write_reads():
-        row = await _point_lookup(identity, input, usage=False, wide=not exact)
+        row = await _point_lookup(identity, input, wide=not exact)
     if row is None:
         return None
     return ReadableRow(
@@ -688,7 +802,12 @@ async def namespace_head_versions(
     }
 
 
-async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
+async def handle_memory_get(
+    input: MemoryGetInput, *, fallback_at_once: bool = False
+) -> MemoryGetOutput:
+    """memory.get. `fallback_at_once` is the op's: on ClickHouse it reads the any-agent row
+    beside the own row and leaves that read running after an own-row hit, which a caller in
+    process that bounds and awaits its reads must not have (`_point_lookup`)."""
     from server.operations import read_projection
 
     input = _within_read_scope(input)
@@ -704,6 +823,8 @@ async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
             "if_version": input.if_version is not None,
             "include_recall_breakdown": input.include_recall_breakdown,
             "include_shared": input.include_shared,
+            "include_embedding_models": input.include_embedding_models,
+            "with_entity_types": input.with_entity_types,
         },
     )
 
@@ -721,13 +842,74 @@ async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     from server.core.ch import own_write_reads
 
     with own_write_reads():  # the value a set/update just wrote
-        out = await _handle_memory_get(input)
+        out = await _handle_memory_get(input, fallback_at_once=fallback_at_once)
     out._projection = keep
     if out.found and not out.unchanged:  # an unchanged poll exposes no body
         from server.memory.app.query import _record_read_exposure
 
         _record_read_exposure("memory.get", input, [input.memory_key])
     return out
+
+
+async def handle_memory_get_op(input: MemoryGetInput) -> MemoryGetOutput:
+    """The memory.get op: `_memory_get_op`, with what it covered when it read the present
+    (`present_read_coverage`)."""
+    out = await _memory_get_op(input)
+    if out.coverage is None:
+        out.coverage = present_read_coverage(int(out.found))
+    return out
+
+
+async def _memory_get_op(input: MemoryGetInput) -> MemoryGetOutput:
+    """`handle_memory_get`, and for a key the namespace holds no row of, the caller's own
+    private note under it, else where it looked (`searched`). Only the op answers a note:
+    a handler that reads a team's row in process never gets one."""
+    out = await handle_memory_get(input, fallback_at_once=True)
+    if out.found:
+        return out
+    another_time = any(v is not None for v in (input.as_of, input.known_as_of, input.version))
+    notes: NotesRead = ""
+    if not another_time and input.agent != "*":
+        unread = MemoryGetOutput(found=False)
+        note = await private_notes.beside("memory.get", functools.partial(_own_note, input), unread)
+        if note is not None:
+            # For a person who has none too: the team's ledger shows the budget of each call.
+            # Last: the read of a note notes the shape of its own kind.
+            note_budget_shape("private")
+            if note.found:
+                return note
+        notes = "failed" if note is unread else "read"
+    told = await searched.told(
+        "memory.get", input.org, input.namespace, [input.namespace], notes=notes
+    )
+    if told.own != told.team:
+        # The team's ledger does not say that this caller has notes to read.
+        request_work.file_in(input.org, SENTINEL)
+    out.searched = told.own
+    return out
+
+
+async def _own_note(input: MemoryGetInput) -> MemoryGetOutput | None:
+    """The caller's private note about `input.namespace` under the key, read in their own
+    namespace, where this call's rows are then filed; not `found` for a person who has none
+    under it, None for a caller the notes are not for."""
+    to = await private_notes.reach(input.org, input.namespace, if_room=True)
+    if to is None:
+        return None
+    none = MemoryGetOutput(found=False)
+    if not await private_notes.holds(to):
+        return none
+    heads = await private_notes.heads(input.org, to.home, [input.memory_key], team=to.team)
+    if not heads:
+        return none
+    identity = {"agent": heads[0]["agent"], "user_id": SENTINEL, "session_id": SENTINEL}
+    note = await handle_memory_get(input.model_copy(update={"namespace": to.home, **identity}))
+    if not note.found:
+        return none
+    request_work.file_in(input.org, to.home)
+    # An unchanged poll carries no tags to tell a private note by.
+    note.private, note.private_to, note.namespace = True, to.team, to.home
+    return note
 
 
 async def _memory_get_at(input: MemoryGetInput, instants: Instants) -> MemoryGetOutput:
@@ -773,11 +955,68 @@ async def _audit_sensitive_get(input: MemoryGetInput, row: MemoryRow) -> None:
             namespace=input.namespace,
             # The reader, from the token: a bulk or wildcard read names no agent.
             actor=writer_actor(input.agent),
-            subject={"memory_key": input.memory_key, "memory_id": str(row.memory_id)},
+            subject={
+                "memory_key": input.memory_key,
+                "memory_id": str(row.memory_id),
+                **audit_label.subject_field(row),
+            },
         )
 
 
-async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
+_NAMES_FIELDS: Final = frozenset({"names_replaced", "names_replaced_more"})
+
+
+def _serves_names(input: MemoryGetInput) -> bool:
+    return not input.fields or not _NAMES_FIELDS.isdisjoint(input.fields)
+
+
+def _prepare_names(input: MemoryGetInput) -> None:
+    """Have the list of replaced decisions built beside the row's read."""
+    if _serves_names(input):
+        names_replaced.prepare(input.org, input.namespace)
+
+
+async def _names_replaced(input: MemoryGetInput, row: MemoryRow) -> names_replaced.RowMarks:
+    if not _serves_names(input):
+        return names_replaced.RowMarks()
+    return await names_replaced.row_marks(input.org, row, op="memory.get")
+
+
+async def _counted_row(row: MemoryRow, *, followed: bool) -> MemoryRow:
+    """`row` with the usage totals `memory.get` serves; nothing else in its gather reads a
+    counter."""
+    import server.memory.store as memory_repo
+
+    if followed:
+        return row  # a followed canonical carries its totals
+    if not reads_usage_totals():
+        return row  # a Postgres head carries its folded counters
+    [counted] = await memory_repo.overlay_usage_totals_many([row])
+    return counted
+
+
+async def _recall_breakdown_rows(
+    input: MemoryGetInput, row: MemoryRow
+) -> list[dict[str, Any]] | None:
+    """The recall breakdown's rows, keyed on the key's live rows inside the reader's
+    scope: an agent read puts its event on the newest copy of the key in its own scope,
+    which need not be the row this read resolved. A reader narrowed to one user never
+    counts another's copy. None without the breakdown, or when the read failed."""
+    if not input.include_recall_breakdown:
+        return None
+    from server.memory.store.served import served_by_agent
+
+    try:
+        return await served_by_agent(row.org, row.namespace, row.memory_key, scope=request_scope())
+    except Exception as e:  # noqa: BLE001 — the served figures are optional detail on memory.get
+        degradations.partial("memory.get", "served_unread", e)
+        log.warning("served lookup failed (non-fatal): %s", e)
+        return None
+
+
+async def _handle_memory_get(
+    input: MemoryGetInput, *, fallback_at_once: bool = False
+) -> MemoryGetOutput:
     import server.memory.store as memory_repo
 
     # Chunk-prefixed keys come from memory.search chunk hits; route to
@@ -792,7 +1031,8 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         user_id=input.user_id,
         session_id=input.session_id,
     )
-    row = await _point_lookup(identity, input, usage=True)
+    _prepare_names(input)
+    row = await _point_lookup(identity, input, fallback_at_once=fallback_at_once)
     if row is None:
         return await _get_miss(identity, input.memory_key)
 
@@ -804,7 +1044,8 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         row, resolved_from = await follow_duplicate(input, row)
 
     # The caller holds this version already; say so and stop.
-    # No body, no sensitive-read audit (nothing was read out), no breakdown.
+    # No body, no sensitive-read audit (nothing was read out), no breakdown. The class is
+    # named as the full answer names it, so the fence reads a copied row's type as copied.
     if input.if_version is not None and int(row.version or 0) == int(input.if_version):
         return MemoryGetOutput(
             found=True,
@@ -814,6 +1055,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
             memory_type=row.memory_type,
             updated_at=getattr(row, "updated_at", None) or row.created_at,
             pinned=bool(getattr(row, "pinned", False)),
+            source_class=fenced_class(row.source_class),
         )
 
     await _audit_sensitive_get(input, row)
@@ -824,39 +1066,15 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     from server.memory.app.read_receipts import note_row
 
     note_row(row)  # past the unchanged poll: this answer carries the row
-    recall_by_agent: list[_RecallByAgent] = []
-    served: dict[str, Any] = {}
-    if input.include_recall_breakdown:
-        # Keyed on the key's live rows inside the reader's scope: an agent read puts its
-        # event on the newest copy of the key in its own scope, which need not be the row
-        # this read resolved. A reader narrowed to one user never counts another's copy.
-        try:
-            from server.memory.api.models_crud import _RecallByAgent
-            from server.memory.store.served import served_by_agent
-
-            agent_rows = await served_by_agent(
-                row.org, row.namespace, row.memory_key, scope=request_scope()
-            )
-            served = served_totals(agent_rows, row.recall_count, row.last_recalled_at)
-            recall_by_agent = [
-                _RecallByAgent(agent=str(r["agent"]), count=int(r["n_30d"]), last_at=r["last_at"])
-                for r in sorted(agent_rows, key=lambda r: -int(r["n_30d"]))
-                if int(r["n_30d"]) > 0
-            ]
-        except Exception as e:  # noqa: BLE001 — the served figures are optional detail on memory.get
-            degradations.partial("memory.get", "served_unread", e)
-            log.warning("served lookup failed (non-fatal): %s", e)
-
     from server.memory.app.query import _canonical_keys_for_rows
 
     canonical = await _canonical_keys_for_rows(input.org, input.namespace, [row])
     duplicate_of = duplicate_of_shown(row, canonical.get(input.memory_key))
-    from server.memory.app.code_link_reads import head_of, links_of
+    from server.memory.app.code_link_reads import head_of
     from server.memory.app.event_ref_reads import events_of
     from server.memory.app.instructions import instruction_refs_of
     from server.memory.app.served_superseded import shown_successors
 
-    wants_code = not input.fields or "code" in input.fields
     wants_events = not input.fields or "events" in input.fields
     wants_refs = not input.fields or "instruction_refs" in input.fields
     # A decision's use guidance reads the row's upstream state.
@@ -865,13 +1083,14 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         or "upstream_changes" in input.fields
         or (row.memory_type == "decision" and "use_guidance" in input.fields)
     )
-    head = head_of(row)
 
-    async def code() -> list[CodeLink]:
-        return await links_of(input.org, head) if wants_code else []
+    async def code_states() -> dict[str, CodeStateOut]:
+        if not (wants_states(input.fields) or wants_dependencies(input.fields)):
+            return {}
+        return await read_states("memory.get", input.org, [row], within_s=None)
 
     async def events() -> list[EventRef]:
-        return await events_of(input.org, head) if wants_events else []
+        return await events_of(input.org, head_of(row)) if wants_events else []
 
     async def instruction_refs() -> list[InstructionRef]:
         if not wants_refs:
@@ -885,12 +1104,25 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
             return RowUpstream([], 0)
         return await upstream_changes(input.org, row, scope=request_scope(), op="memory.get")
 
-    successors, links, served_events, refs, upstream_read, trust = await asyncio.gather(
+    (
+        successors,
+        states,
+        served_events,
+        refs,
+        (upstream_read, replaced, counted, agent_rows),
+        trust,
+    ) = await asyncio.gather(
         shown_successors(input.org, input.namespace, [row]),
-        code(),
+        code_states(),
         events(),
         instruction_refs(),
-        upstream(),
+        # Nested: `gather` is typed for six awaitables at most.
+        asyncio.gather(
+            upstream(),
+            _names_replaced(input, row),
+            _counted_row(row, followed=resolved_from is not None),
+            _recall_breakdown_rows(input, row),
+        ),
         row_trust(
             input.org,
             row,
@@ -899,15 +1131,23 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
             guidance_op="memory.get",
         ),
     )
+    recall_by_agent: list[_RecallByAgent] = []
+    served: dict[str, Any] = {}
+    if agent_rows is not None:
+        served = served_totals(agent_rows, counted.recall_count, counted.last_recalled_at)
+        recall_by_agent = [
+            _RecallByAgent(agent=str(r["agent"]), count=int(r["n_30d"]), last_at=r["last_at"])
+            for r in sorted(agent_rows, key=lambda r: -int(r["n_30d"]))
+            if int(r["n_30d"]) > 0
+        ]
     out = row_output(
-        row,
+        counted,
         sha=sha,
         canonical_key=(
             str(row.memory_key) if resolved_from is not None else canonical.get(input.memory_key)
         ),
         duplicate_of=duplicate_of,
         superseded_by=successors.get(str(row.memory_id), ""),
-        code=links,
         events=served_events,
         resolved_from=resolved_from,
         conflict_verdict=verdict_from_status(row.status, duplicate_of),
@@ -915,29 +1155,72 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         instruction_refs=refs,
         upstream_changes=upstream_read.changes,
         upstream_changes_more=upstream_read.more,
+        names_replaced=list(replaced.marks),
+        names_replaced_more=replaced.more,
+        label=await labels.view_of(input.org, row),
         **served,
     )
+    set_states([out], states)
+    set_dependencies(out, states)
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
-    if input.include_shared:
+    await asyncio.gather(
+        mark_protected(input.org, [(out, row)]), _read_flagged_fields(input, row, sha, out)
+    )
+    return out
+
+
+async def _read_flagged_fields(
+    input: MemoryGetInput, row: MemoryRow, sha: str, out: MemoryGetOutput
+) -> None:
+    """The fields memory.get answers only when a flag asks, each from one more keyed read
+    about the row it serves; the reads run at once."""
+
+    async def embedding_models() -> None:
+        # The vectors of the served row's own key, under the identity the read resolved,
+        # that are of its text.
+        out.embedding_models = await vector_models(
+            input.org, row.namespace, key_in_namespace(row), sha
+        )
+
+    async def shared() -> None:
         # Keyed as memory.demote keys the copy it removes: the namespace and the key.
         copy = await fetch_shared(input.org, row.namespace, str(row.memory_key))
         out.shared = copy is not None and copy["tombstoned_at"] is None
-    return out
+
+    reads: list[Awaitable[None]] = []
+    # None read for a field list that leaves its field out.
+    if input.include_embedding_models and (not input.fields or "embedding_models" in input.fields):
+        reads.append(embedding_models())
+    if input.include_shared:
+        reads.append(shared())
+    if input.with_entity_types and (not input.fields or "entity_types" in input.fields):
+        reads.append(_read_entity_types(out, input.org, row, op="memory.get"))
+    await gather_or_cancel(*reads)
+
+
+async def _read_entity_types(
+    out: MemoryGetOutput | MemoryGetByIdOutput, org: str, row: MemoryRow, *, op: str
+) -> None:
+    """`out.entity_types`: the served type of each entity of `row.entities` that has one,
+    in the namespace that holds the row, from one vote (`facts.memory_entity_types`)."""
+    from server.memory.app.facts import memory_entity_types
+
+    entities = public_entities(row.entities)
+    out.entity_types = await memory_entity_types(org, row.namespace, entities, op=op)
+    out._entity_types_read = True
 
 
 async def handle_memory_pin_op(input: MemorySetInput) -> MemorySetOutput:
     """memory.pin over the wire: its label is computed as memory.set's is
     (`write.handle_memory_set_op`)."""
-    input._label = await write_label(input, MEMORY_PIN)
-    out = await handle_memory_pin(input)
-    return out.model_copy(update=labels.reply_fields(out._label or input._label))
+    return await handle_memory_pin(input, labelled=True)
 
 
-async def handle_memory_pin(input: MemorySetInput) -> MemorySetOutput:
+async def handle_memory_pin(input: MemorySetInput, *, labelled: bool = False) -> MemorySetOutput:
     """Explicit-save variant. Forces `pinned=True`; otherwise shares the
-    `memory.set` write path."""
+    `memory.set` write path, `labelled` as it takes it."""
     input.pinned = True
-    return await handle_memory_set(input, op=MEMORY_PIN, retry_what="the pin")
+    return await handle_memory_set(input, op=MEMORY_PIN, retry_what="the pin", labelled=labelled)
 
 
 async def handle_memory_unpin(input: MemoryUnpinInput) -> MemoryUnpinOutput:
@@ -1023,12 +1306,14 @@ def note_webhook_shape() -> None:
 
 
 def _removal(path: str, row: Any, body: dict[str, Any]) -> Any:
-    """The governance removal of `row`'s key on `path`, filed under the row's identity; a
-    Postgres-held head writes its record in the tombstone's commit."""
+    """The governance removal of `row`'s key on `path`, filed under the identity of `row`
+    (a stored row, or the identity a key was looked up under) and its target, the name the
+    caller asked for whichever name the key's versions are stored under; a Postgres-held
+    head writes its record in the tombstone's commit."""
     return governance_journal.removal(
         path,
         org=row.org,
-        namespace=row.namespace,
+        namespace=naming.target_of(row.namespace),
         body=body,
         actor=writer_actor(),
         agent=row.agent,
@@ -1051,6 +1336,10 @@ async def handle_memory_delete(
     call's exact identity, 409 when its live head is another version, and only the chunks of
     the removed value that no other served row of the key inside the request's read scope
     holds are retired, as memory.delete_version retires them.
+
+    Every refusal (a 4xx: the head at another version, a lock, a row that is not the
+    caller's, a memory only a person may delete) is raised before the tombstone is sent,
+    so a caller reads one as nothing removed (`pipeline._refused`).
     """
     import server.memory.store as memory_repo
     from server.observability.otel import traced
@@ -1071,7 +1360,7 @@ async def handle_memory_delete(
     with traced("ch.query.memory.precheck", op="tombstone_lookup"):
         # A strong read: a delete right after a set must not no-op on a replica lag miss.
         pair = await labels.key_pair(identity, input.memory_key, scope=delete_scope, own_actor=own)
-    existing, unserved = pair.served, list(pair.hidden)
+    existing, unserved, asked = pair.served, list(pair.hidden), identity
     if existing is None and identity.agent != "*" and expected_version is None:
         # A delete names a key, not the identity that wrote it (hooks write under their own
         # agent/session; a chat client deleting the key holds another), and an exact-identity
@@ -1089,12 +1378,15 @@ async def handle_memory_delete(
         existing = pair.served
         if existing is not None and not same_user(existing, identity):
             existing = None
-        unserved = _distinct_heads([*unserved, *ours])
+        unserved, asked = _distinct_heads([*unserved, *ours]), wide
+    held_by = None if existing is None else _identity_of(existing)
+    if held_by is not None and held_by != identity:
+        # A read under the wildcard agent holds one head a name, maybe another identity's:
+        # the versions the delete removes with the served one are its identity's.
+        pair = await labels.key_pair(held_by, input.memory_key, scope=delete_scope, own_actor=own)
     if existing is None:
-        if expected_version is None:
-            # A version the caller is not served goes, and the answer is the one for a
-            # key with no live row: nothing in it says the version existed.
-            await _delete_unserved(unserved)
+        if expected_version is None and unserved:
+            await _delete_unserved(unserved, asked)
         held = (
             ""
             if expected_version is not None
@@ -1106,13 +1398,18 @@ async def handle_memory_delete(
         assert_head_at(existing, expected_version)
     _lock.assert_unlocked(existing, "delete", op="memory.delete")
     assert_own_row(existing, op="memory.delete")
+    # Before the removal's record: replayed, it would delete a row this call may not. A
+    # version the caller is not served stays, unnamed.
+    others = list(pair.others(existing.namespace))
+    await protection_gate.refuse_early([existing, *pair.admitted(others)], "delete")
+    others = await protection_gate.left_to(others, "delete")
     # The version is drawn here, right before the insert: the vector retire skips rows at
     # or above it, so the later it is drawn the fewer late vector writes it leaves live.
     version = version_over(existing)
-    async with _removal("memory.delete", existing, {"ids": [existing.memory_id]}):
+    async with _removal("memory.delete", existing, {"ids": _ids([existing, *others])}):
         await _write_tombstone_row(existing, version=version, refuse_value=True)
         try:
-            tombstoned, downgraded = await _retire_derived(
+            await _retire_followers(
                 existing,
                 version=version,
                 op="memory.delete",
@@ -1123,13 +1420,89 @@ async def handle_memory_delete(
             # the event is recorded whatever fails while retiring what was derived from it.
             if await webhooks.announce([("memory.tombstoned", memory_change(existing, version))]):
                 note_webhook_shape()
-    # The key's versions under the other name go with it.
-    await _delete_unserved(pair.others(existing))
+        tombstoned, downgraded = await _retire_other_names(existing, others, pair)
     return MemoryDeleteOutput(
         tombstoned=True,
         version=version,
         dependents_tombstoned=tombstoned,
         dependents_downgraded=downgraded,
+    )
+
+
+async def _retire_other_names(
+    existing: Any, others: Sequence[Any], pair: Pair[Any]
+) -> tuple[int, int]:
+    """Tombstone `others`, the versions of the key's `pair` under the other name than the
+    deleted `existing` that go with it, then judge the summaries that cite the key; a
+    failure raises only when a version the caller is served stays."""
+    left: Exception | None = None
+    try:
+        await tombstone_unannounced(
+            others,
+            trace=DELETED_LABEL_TRACE,
+            op="memory.delete",
+            key_retired={existing.memory_type},
+        )
+    except Exception as e:  # noqa: BLE001 — the summaries are judged whatever stays
+        left = e
+    counts = await _retire_summaries(
+        existing, op="memory.delete", served=await _admits(existing.org, existing.namespace)
+    )
+    if left is not None:
+        if pair.admitted(others):
+            raise left  # reads now serve that version: the caller deletes again
+        # Only hidden versions stay, for the next delete or keyed write: an error would say
+        # they exist.
+        log.warning(
+            "memory.delete: versions the caller is not served stay: %s", error_summary(left)
+        )
+    return counts
+
+
+async def _delete_unserved(rows: Sequence[Any], asked: Any) -> None:
+    """Delete `rows`, the live versions of a key the caller is not served, for a delete
+    that answers as for a missing key: inside the key's governance removal, filed under
+    `asked` (the identity the key was looked up under), so a restore takes them out again.
+    The summaries that cite the key and that the caller reads are left as they are, so
+    nothing the caller reads says the versions existed. When the removal's record cannot
+    be written nothing is removed, and when a write of the removal fails what it did not
+    remove stays: either way the answer is still the missing key's (an error would tell
+    the caller the key holds a version), and what stays goes with the next delete or keyed
+    write. A version only a person may delete stays the same way, and no record names it."""
+    try:
+        rows = await protection_gate.left_to(rows, "delete")
+        if not rows:
+            return
+        async with _removal("memory.delete", asked, {"ids": _ids(rows)}):
+            gone = await tombstone_unannounced(rows, trace=DELETED_LABEL_TRACE, op="memory.delete")
+            if not gone:
+                governance_journal.removed_nothing()
+                return
+            await _retire_summaries(
+                gone[0],
+                op="memory.delete",
+                served=await _admits(asked.org, asked.namespace),
+                leave_served=True,
+            )
+    except Exception as e:  # noqa: BLE001 — the missing-key answer must not reveal a hidden version
+        log.warning("memory.delete: versions the caller is not served stay: %s", error_summary(e))
+
+
+def _ids(rows: Sequence[Any]) -> list[str]:
+    """The memory ids of `rows`, each once: a revision may hold one id under both names."""
+    return list(dict.fromkeys(str(r.memory_id) for r in rows))
+
+
+def _identity_of(row: Any) -> Any:
+    """The identity tuple of `row`, under the namespace the request names (its target)."""
+    import server.memory.store as memory_repo
+
+    return memory_repo.Identity(
+        org=row.org,
+        namespace=naming.target_of(row.namespace),
+        agent=row.agent,
+        user_id=row.user_id,
+        session_id=row.session_id,
     )
 
 
@@ -1141,18 +1514,55 @@ def _distinct_heads(rows: Sequence[Any]) -> list[Any]:
     return list(seen.values())
 
 
-async def _delete_unserved(rows: Sequence[Any]) -> None:
-    """Tombstone each of `rows`, a deleted key's versions the caller is not served or that
-    live under the other name than the one it deleted, with what was derived from them.
-    No webhook, audit row or value refusal goes with them, so the caller learns nothing
-    of a version it could not read. A version that moved since the read stays."""
+async def _admits(org: str, namespace: str) -> Callable[[Any], bool]:
+    """The request's label condition of `namespace`'s target, as a test of one stored row
+    (`label_scope.admits`)."""
+    scope = await label_scope.scope(org, [naming.target_of(namespace)])
+    return functools.partial(label_scope.admits, scope=scope)
+
+
+async def tombstone_unannounced(
+    rows: Sequence[Any],
+    *,
+    trace: str,
+    op: str,
+    superseded: bool = False,
+    key_retired: Collection[str] = (),
+) -> list[Any]:
+    """Tombstone each of `rows`, live versions of a key that a keyed write or delete leaves
+    behind (those under the other name than the row it stored or deleted, or those the
+    caller is not served), `trace` as their source_trace. A `superseded` version, one a
+    keyed write revised under the other name, takes only its vectors and chunks
+    (`_retire_searched`): the key lives on, so its procedure's run ledger, its kind's
+    record and the summaries that cite it stay. A deleted one takes its run ledger and
+    kind record too (`_retire_followers`). Those are the key's, so they go once for each
+    memory type, and not for a type in `key_retired`, whose went with the version a
+    delete served. The delete judges the summaries that cite the key once every version
+    of it is gone (`_retire_summaries`). No webhook or value refusal goes with them, on
+    ClickHouse no audit row, and no audit row of the request takes their labels
+    (`audit_label.unnoted`), so the caller learns nothing of a version it could not
+    read. Each is drawn over the version read: one that moved since stays, and reads
+    resolve the two names by the served version. Returns the rows tombstoned."""
+    done = []
+    retired = set(key_retired)
     for row in rows:
         version = version_over(row)
-        try:
-            await _write_tombstone_row(row, version=version, trace=DELETED_LABEL_TRACE, exact=True)
-        except AdmissionContendedError:
-            continue
-        await _retire_derived(row, version=version, op="memory.delete")
+        # No audit row of the request names a version left behind, so none takes its label:
+        # a caller's own row of a plain key is listed as with no such version.
+        with audit_label.unnoted():
+            try:
+                await _write_tombstone_row(row, version=version, trace=trace, exact=True)
+            except AdmissionContendedError:
+                continue
+            done.append(row)
+            if superseded or row.memory_type in retired:
+                await _retire_searched(row, version=version)
+            else:
+                retired.add(row.memory_type)
+                await _retire_followers(row, version=version, op=op)
+    if done:
+        log.debug("label pair: %d version(s) tombstoned unannounced", len(done))
+    return done
 
 
 async def handle_memory_delete_version(
@@ -1166,11 +1576,20 @@ async def handle_memory_delete_version(
     (`write_fence`); under Postgres a tombstone it did not read refuses its commit and it
     starts over above it (`pg_memory.write_recheck`), and the check reads the key's history
     once ClickHouse holds every row of the key committed (`_history_in_clickhouse`).
-    Either way the write after the named version stays."""
+    Either way the write after the named version stays.
+
+    `withdraw_version` writes the same tombstone, check and removal record and records no
+    refusal of the removed text. It answers 503 `rollout_incomplete` until every live
+    replica reads a check's choice (`WITHDRAWAL_MIGRATION`); a delete never waits."""
     import server.memory.store as memory_repo
 
     if input.agent == "*":
         raise ValidationError("memory.delete_version needs a concrete agent, not '*'")
+    # Cached: a caller withdrawing many copies sends one call per row. A replica a release
+    # behind does not read a check's choice, so its recovery of this withdrawal's check
+    # would record a refusal, which nothing lifts.
+    if input.withdraw_version:
+        await machines.require_fleet_cached(WITHDRAWAL_MIGRATION)
     identity = memory_repo.Identity(
         org=input.org,
         namespace=input.namespace,
@@ -1214,10 +1633,14 @@ async def _delete_version_locked(
             input.session_id,
             input.memory_key,
         )
-        if pg.enabled():
-            check = await pg_delete_checks.find_open(*ident, checked=int(input.version))
-        else:
-            check = await memory_repo.find_delete_check(*ident, checked=int(input.version))
+        # The lookup names this call's choice. A check of the other choice is another
+        # removal's, left to its own retry or the worker: until it has run, this call
+        # answers as a read of the key does, which finds no row. So a caller that asked
+        # for a refusal is never told its text is refused when the open check records none.
+        find = pg_delete_checks.find_open if pg.enabled() else memory_repo.find_delete_check
+        check = await find(
+            *ident, checked=int(input.version), refuse_value=not input.withdraw_version
+        )
         if check is not None and not check["done"]:
             try:
                 answer = await rerun_delete_check(check)
@@ -1226,10 +1649,13 @@ async def _delete_version_locked(
             if answer is not None:
                 return answer
         return MemoryDeleteVersionOutput(tombstoned=False, found=False)
+    # The call's audit row, a deferred one too, names the row it acts on to its readers.
+    audit_label.note(existing)
     if existing.version != input.version:
         return MemoryDeleteVersionOutput(tombstoned=False, reason="version_changed")
     _lock.assert_unlocked(existing, "delete", op="memory.delete_version")
     assert_own_row(existing, op="memory.delete_version")
+    await protection_gate.refuse_early([existing], "delete")  # as handle_memory_delete does
     version = version_over(existing)
     # The check this delete owes after its tombstone, recorded first: when the check
     # cannot run now, a retry or the delete_version_check worker runs it, so a write it
@@ -1237,6 +1663,7 @@ async def _delete_version_locked(
     # leaves nothing to run, but one that timed out can still commit: it answers the
     # same 503, and a retry or the worker finishes that delete. Under Postgres the
     # tombstone's commit inserts the check's job instead, so both land or neither does.
+    # The check holds the caller's choice, which a tombstone its recovery writes reads.
     check = {
         "org": existing.org,
         "namespace": existing.namespace,
@@ -1247,20 +1674,26 @@ async def _delete_version_locked(
         "checked": int(input.version),
         "tombstone": version,
         "checked_state_sha256": checked_state_sha256(existing),
+        "refuse_value": not input.withdraw_version,
     }
     owed = check if pg.enabled() else None
-    body = {"ids": [existing.memory_id], "version": int(input.version)}
+    body: dict[str, Any] = {"ids": [existing.memory_id], "version": int(input.version)}
+    if input.withdraw_version:
+        body["withdrawn"] = True  # the record says the removal refused no text
     # The recovery and the check run inside the removal too: a tombstone the recovery
     # writes commits the record, and what the check retires goes as quorum writes.
     async with _removal("memory.delete_version", existing, body):
         try:
             if owed is None:
                 await memory_repo.record_delete_check(check, done=False)
+            # `exact`: a withdrawal takes no forget fence, so the head compare under the
+            # key fence is asked for by name, not left to follow from the refusal.
             await _write_tombstone_row(
                 existing,
                 version=version,
-                trace=delete_version_trace(input.version),
-                refuse_value=True,
+                trace=_own_trace(check),
+                refuse_value=check["refuse_value"],
+                exact=True,
                 owed=owed,
             )
         except AdmissionContendedError:
@@ -1344,12 +1777,19 @@ async def finish_delete_check(
     # Not for the delete's own tombstone: `_after_checked` sets it aside, and one whose
     # flush went unanswered stays owed under its writer's lease past this wait's budget.
     await _history_in_clickhouse(existing, except_version=tombstone, deadline=deadline)
-    moved_on = await _key_moved_on(existing, checked=checked, tombstone=tombstone)
+    moved_on = await _key_moved_on(
+        existing, checked=checked, tombstone=tombstone, withdrawn=not refuses(check)
+    )
     if moved_on is not None:
         answer = moved_on
     else:
+        # The reply counts the summaries the caller reads, as memory.delete's does.
         tombstoned, downgraded = await _retire_derived(
-            existing, version=tombstone, op="memory.delete_version", only_its_chunks=True
+            existing,
+            version=tombstone,
+            op="memory.delete_version",
+            only_its_chunks=True,
+            served=await _admits(existing.org, existing.namespace),
         )
         answer = MemoryDeleteVersionOutput(
             tombstoned=True,
@@ -1380,7 +1820,9 @@ async def rerun_delete_check(
     another tombstone of this same delete (a retry's), or writes one when nothing came
     after the removed version, at a new version so the namespace's watermark moves, or
     otherwise answers how the key moved on. An insert that timed out can still commit: it
-    lands aimed at the same version and counts as this same delete (`_key_moved_on`).
+    lands aimed at the same version and counts as this same delete (`_key_moved_on`). A
+    tombstone the other choice wrote over that version, a withdrawal's for a delete or a
+    delete's for a withdrawal, is never this check's (`_own_trace`, `_after_checked`).
     `deadline` bounds the waits for ClickHouse (`_history_in_clickhouse`). `owes_job`,
     under Postgres only: no job of the check exists, so a tombstone written here commits
     one; a retry and the worker run a check whose job exists."""
@@ -1400,30 +1842,41 @@ async def rerun_delete_check(
     mine = {r.version: r for r in rows if (r.agent, r.user_id, r.session_id) == ident}
     removed = mine.get(checked)
     committed = mine.get(tombstone)
-    if committed is not None and (
-        committed.tombstoned_at is None or committed.source_trace != delete_version_trace(checked)
-    ):
+    own = _own_trace(check)
+    if committed is not None and (committed.tombstoned_at is None or committed.source_trace != own):
         committed = None
     if committed is not None:
         # History can lose the checked state to a same-version collision. The
         # committed tombstone carries the content this deletion actually removed.
         removed = committed.model_copy(update={"version": checked, "tombstoned_at": None})
-    if removed is None:
-        await _close_check(check)
-        return None
-    if committed is None:
-        recovered = await _recover_missing_tombstone(removed, check, tombstone, owes_job=owes_job)
-        if isinstance(recovered, MemoryDeleteVersionOutput):
-            return recovered
-        tombstone = recovered
-        if tombstone != int(check["tombstone"]):
-            committed = await _version_row(removed, tombstone)
-            if committed.tombstoned_at is None or committed.source_trace != delete_version_trace(
-                checked
-            ):
-                raise BackendUnavailableError("the recovered tombstone no longer matches its check")
-            removed = committed.model_copy(update={"version": checked, "tombstoned_at": None})
-    return await finish_delete_check(removed, check, tombstone=tombstone, deadline=deadline)
+    # A retry and the worker run the check outside the delete's own block, whose removal its
+    # first call recorded: the tombstone the check writes again, the copy it writes back,
+    # what it retires and its done row go on that removal's path, as quorum writes.
+    with governance_journal.journalled_by("memory.delete_version"):
+        if removed is None:
+            await _close_check(check)
+            return None
+        if committed is None:
+            recovered = await _recover_missing_tombstone(
+                removed, check, tombstone, owes_job=owes_job
+            )
+            if isinstance(recovered, MemoryDeleteVersionOutput):
+                return recovered
+            tombstone = recovered
+            if tombstone != int(check["tombstone"]):
+                committed = await _version_row(removed, tombstone)
+                if committed.tombstoned_at is None or committed.source_trace != own:
+                    raise BackendUnavailableError(
+                        "the recovered tombstone no longer matches its check"
+                    )
+                removed = committed.model_copy(update={"version": checked, "tombstoned_at": None})
+        return await finish_delete_check(removed, check, tombstone=tombstone, deadline=deadline)
+
+
+def _own_trace(check: dict[str, Any]) -> str:
+    """The trace of every tombstone the removal of `check` writes: its choice's marker
+    over the version it removed. A check without a choice refuses (`refuses`)."""
+    return delete_version_trace(check["checked"], withdrawn=not refuses(check))
 
 
 async def _close_check(check: dict[str, Any]) -> None:
@@ -1458,11 +1911,16 @@ async def _history_in_clickhouse(
 async def _recover_missing_tombstone(
     removed: Any, check: dict[str, Any], tombstone: int, *, owes_job: bool = False
 ) -> int | MemoryDeleteVersionOutput:
-    """Retry known pre-send races; an uncertain send leaves the check owed. `owes_job`:
-    the tombstone written here commits the check's job (`rerun_delete_check`)."""
+    """Retry known pre-send races; an uncertain send leaves the check owed. The tombstone
+    written here refuses the removed text or not as the check's choice says (`refuses`: a
+    check without one refuses). `owes_job`: it commits the check's job
+    (`rerun_delete_check`)."""
     for _ in range(4):
         same_delete, others = await _after_checked(
-            removed, checked=int(check["checked"]), tombstone=tombstone
+            removed,
+            checked=int(check["checked"]),
+            tombstone=tombstone,
+            withdrawn=not refuses(check),
         )
         if same_delete:
             return max(same_delete)
@@ -1486,8 +1944,9 @@ async def _recover_missing_tombstone(
             await _write_tombstone_row(
                 removed,
                 version=replacement,
-                trace=delete_version_trace(check["checked"]),
-                refuse_value=True,
+                trace=_own_trace(check),
+                refuse_value=refuses(check),
+                exact=True,
                 owed=check if owes_job else None,
             )
             return replacement
@@ -1497,29 +1956,37 @@ async def _recover_missing_tombstone(
 
 
 async def _key_moved_on(
-    existing: Any, *, checked: int, tombstone: int
+    existing: Any, *, checked: int, tombstone: int, withdrawn: bool
 ) -> MemoryDeleteVersionOutput | None:
     """The answer when the key moved on after the version check (`checked`), read with
     sequential consistency; None when it did not. Every tombstone of this same delete (the
-    split `_after_checked` makes) is set aside, and the newest version left decides. A live
-    row means `version_changed`; another remover's tombstone (a delete, a sweep, a dedup or
-    a conflict resolution) means it removed the key, not this one (`found=False`). Either
-    one below this delete's newest tombstone is written again above it (under Postgres only
-    over this delete's own tombstone, `_write_above`), a tombstone stamped as this delete's
-    own so the key's head is the row it removed; a head that already carries that row is
-    left. A write still in flight lands above it (`write_fence`, whose module docstring
-    says how under each authority)."""
-    same_delete, others = await _after_checked(existing, checked=checked, tombstone=tombstone)
+    split `_after_checked` makes for its choice, `withdrawn`) is set aside, and the newest
+    version left decides. A live row means `version_changed`; another remover's tombstone
+    (a delete, a sweep, a dedup, a conflict resolution, or the other choice's removal of
+    this version) means it removed the key, not this one (`found=False`). Either one below
+    this delete's newest tombstone is written again above it (under Postgres only over
+    this delete's own tombstone, `_write_above`), a tombstone stamped as this delete's own
+    so the key's head is the row it removed; a head that already carries that row is
+    left, and so is the other choice's tombstone, which holds the row this delete names.
+    A write still in flight lands above it (`write_fence`, whose module docstring says
+    how under each authority)."""
+    same_delete, others = await _after_checked(
+        existing, checked=checked, tombstone=tombstone, withdrawn=withdrawn
+    )
     if not others:
         return None
     row = await _version_row(existing, max(others))
     gone = row.tombstoned_at is not None  # another remover took the key
     top = max([tombstone, *same_delete])
-    if row.version == top or (
-        row.version < top and not (gone and await _head_carries(existing, top, row))
+    # A copy of the other choice's tombstone under this delete's marker would read as a
+    # tombstone this delete wrote, with the refusal or without it as this choice says.
+    rival = gone and row.source_trace == delete_version_trace(checked, withdrawn=not withdrawn)
+    if not rival and (
+        row.version == top
+        or (row.version < top and not (gone and await _head_carries(existing, top, row)))
     ):
         # A sweep's marker stays on the sweep's tombstone, which keeps the writes it caught.
-        trace = delete_version_trace(checked) if gone else None
+        trace = delete_version_trace(checked, withdrawn=withdrawn) if gone else None
         await _write_above(row, tombstone=top, source_trace=trace)
     if gone:
         return MemoryDeleteVersionOutput(tombstoned=False, found=False)
@@ -1633,8 +2100,9 @@ async def _own_newer_chunks(existing: Any, *, tombstone: int) -> frozenset[tuple
     identity (other than the delete's own `tombstone`) when search serves it."""
     from server.memory.app import set_chunks as _set_chunks
 
+    # Either choice's tombstone of the version is the same removal to a chunk read.
     same_delete, others = await _after_checked(
-        existing, checked=int(existing.version), tombstone=tombstone
+        existing, checked=int(existing.version), tombstone=tombstone, withdrawn=None
     )
     if not others or max(same_delete, default=0) > max(others):
         return frozenset()  # nothing after it, or this delete's own tombstone on top
@@ -1647,12 +2115,19 @@ async def _own_newer_chunks(existing: Any, *, tombstone: int) -> frozenset[tuple
 
 
 async def _after_checked(
-    existing: Any, *, checked: int, tombstone: int
+    existing: Any, *, checked: int, tombstone: int, withdrawn: bool | None
 ) -> tuple[list[int], list[int]]:
     """The key's committed versions above `checked` under the identity of `existing`, read
     with sequential consistency, other than the delete's own `tombstone`: the other
     tombstones of this same delete (aimed at `checked`: a late or retried insert of it, or a
-    copy it wrote back), and the rest. A check reads it after `_history_in_clickhouse`."""
+    copy it wrote back), and the rest. A check reads it after `_history_in_clickhouse`.
+
+    `withdrawn` is the delete's choice, and only that choice's tombstones are its own. One
+    the other choice wrote over `checked` is another remover's while none of its own is
+    in: a delete then answers `found=False` and never says a withdrawal's tombstone
+    refused the text, and a withdrawal never says a delete's refused none. Beside a
+    tombstone of its own it is set aside, so each removal stands and retires what the
+    version derived. None counts either choice's as the same removal of the version."""
     import server.memory.store as memory_repo
 
     key = {
@@ -1666,12 +2141,17 @@ async def _after_checked(
     above = committed.get(
         (existing.agent, existing.user_id, existing.session_id, existing.memory_key), []
     )
-    same_delete: list[int] = []
+    own: list[int] = []
+    rival: list[int] = []
     others: list[int] = []
-    for v, deleted, target, _sha in above:
-        if v != tombstone or not deleted or target != checked:
-            (same_delete if deleted and target == checked else others).append(v)
-    return same_delete, others
+    for v, deleted, target, _sha, by_withdrawal in above:
+        if not deleted or target != checked:
+            others.append(v)
+        elif withdrawn is None or by_withdrawal == withdrawn:
+            own.append(v)
+        else:
+            rival.append(v)
+    return [v for v in own if v != tombstone], (others if own else others + rival)
 
 
 async def _find_version_row(existing: Any, version: int) -> Any | None:
@@ -1799,56 +2279,52 @@ async def _write_tombstone_row(
 
 
 async def _retire_derived(
-    existing: Any, *, version: int, op: str, only_its_chunks: bool = False
+    existing: Any,
+    *,
+    version: int,
+    op: str,
+    only_its_chunks: bool = False,
+    keep_runs: bool = False,
+    served: Callable[[Any], bool] | None = None,
 ) -> tuple[int, int]:
-    """Retire what was derived from the row a tombstone at `version` removed: its vectors,
-    its chunks, a procedure's run ledger, a decision's record, and the summaries built from
-    it. Returns how many consolidated summaries it tombstoned and downgraded."""
+    """Retire what was derived from the row a tombstone at `version` removed
+    (`_retire_followers`) and judge the summaries built from its key
+    (`_retire_summaries`, which counts those `served` keeps). Returns how many
+    consolidated summaries it tombstoned and downgraded."""
+    await _retire_followers(
+        existing, version=version, op=op, only_its_chunks=only_its_chunks, keep_runs=keep_runs
+    )
+    return await _retire_summaries(existing, op=op, served=served)
+
+
+async def _retire_followers(
+    existing: Any,
+    *,
+    version: int,
+    op: str,
+    only_its_chunks: bool = False,
+    keep_runs: bool = False,
+) -> None:
+    """Retire what follows the row a tombstone at `version` removed, the summaries of its
+    key aside: its vectors, its chunks, a procedure's run ledger at its key (unless
+    `keep_runs`: a caller that may keep another row at the key leaves the ledger to its
+    purge, which takes the procedure's own runs) and a decision's record. The ledger and
+    the record are the key's, written under its target whichever name the row is stored
+    under."""
     import server.memory.store as memory_repo
 
-    ch = get_client()
-    now = datetime.now(UTC)
+    await _retire_searched(existing, version=version, only_its_chunks=only_its_chunks)
+    if only_its_chunks and is_searchable_type(existing.memory_type):
+        await _restore_newer_chunks(existing, tombstone=version, op=op, scope=request_scope())
 
-    # Propagate the tombstone to memory_embeddings — search reads that table, so without it
-    # soft-deleted memories keep surfacing. Each live row of the key (one per scope and
-    # embedding model) is re-emitted with every column and its vectors carried, so it
-    # collapses onto the original under the RMT sort key. Every memory type takes this path:
-    # the set paths skip the row for a non-searchable type, but the table can hold one anyway
-    # (dim-0 stubs, rows other paths wrote). A key with no live row writes nothing.
-    try:
-        await memory_repo.tombstone_embeddings_for_key(
-            existing.org,
-            existing.namespace,
-            existing.agent,  # the row's own identity, which may differ from the caller's
-            existing.user_id,
-            existing.session_id,
-            existing.memory_key,
-            ts=now.replace(tzinfo=None) if now.tzinfo else now,
-            version=version,
-            ch=ch,
-        )
-    except Exception as e:  # noqa: BLE001 — the memory row tombstone already landed; mirror is best-effort
-        log.warning("memory_embeddings tombstone write failed (non-fatal): %s", error_summary(e))
-
-    # The verbatim chunks a long value wrote under this key go with it, or search keeps
-    # lifting a deleted fact through its own body.
-    if is_searchable_type(existing.memory_type):
-        from server.memory.app import set_chunks as _set_chunks
-
-        # A delete held to one version removes that version: a newer value's chunks stay.
-        await _set_chunks.tombstone_row_chunks_fail_open(
-            existing, ch=ch, only_its_own=only_its_chunks
-        )
-        if only_its_chunks:
-            await _restore_newer_chunks(existing, tombstone=version, op=op, scope=request_scope())
-
-    # A procedure's run ledger must not outlive the procedure.
-    # Best-effort: the tombstone above is the erasure of record; a ledger
-    # failure is logged, not raised, and namespace erasure sweeps it anyway.
-    if existing.memory_type == "procedural":
+    target = naming.target_of(existing.namespace)
+    # A procedure's run ledger goes with it, unless the caller leaves it to its purge of
+    # the key (`keep_runs`). Best-effort: the tombstone above is the erasure of record; a
+    # ledger failure is logged, not raised, and namespace erasure sweeps it anyway.
+    if existing.memory_type == "procedural" and not keep_runs:
         try:
             await memory_repo.delete_procedure_runs_by_key(
-                existing.org, existing.namespace, existing.memory_key
+                existing.org, target, existing.memory_key
             )
         except Exception as e:  # noqa: BLE001 — the tombstone stands
             log.warning(
@@ -1864,11 +2340,11 @@ async def _retire_derived(
         try:
             await memory_repo.tombstone_kind_records(
                 existing.org,
-                existing.namespace,
+                target,
                 [existing.memory_key],
                 schema=KINDS[existing.memory_type].schema,
                 version=version,
-                ch=ch,
+                ch=get_client(),
             )
         except Exception as e:  # noqa: BLE001 — the tombstone stands
             log.warning(
@@ -1878,17 +2354,34 @@ async def _retire_derived(
                 existing.memory_key,
                 error_summary(e),
             )
-    # A summary built from this row now says something its evidence no
-    # longer supports. If none of its sources survive it goes too; otherwise
-    # it is downgraded to `conflicted` (review queue) with a
-    # `stale-source:<key>` tag. Best effort — the delete never fails on it.
-    dep_tomb = dep_down = 0
+
+
+async def _retire_summaries(
+    existing: Any,
+    *,
+    op: str,
+    served: Callable[[Any], bool] | None = None,
+    leave_served: bool = False,
+) -> tuple[int, int]:
+    """Judge the summaries built from `existing`'s key, read under its target and the
+    target's derived shadow, once the key's versions are tombstoned: one none of whose
+    sources has a live version under either name goes too, and the rest say something
+    their evidence no longer supports, so each is downgraded to `conflicted` (review
+    queue) with a `stale-source:<key>` tag. `served`, the request's label condition
+    (`label_scope.admits`), picks the summaries counted; with `leave_served` those are
+    left as they are (`downgrade_consolidated_dependents`). Best effort, as the delete
+    never fails on it: returns how many it tombstoned and downgraded, none when it
+    failed."""
+    import server.memory.store as memory_repo
+
     try:
-        dep_tomb, dep_down = await memory_repo.downgrade_consolidated_dependents(
+        return await memory_repo.downgrade_consolidated_dependents(
             existing.org,
             existing.namespace,
             existing.memory_key,
-            ch=ch,
+            ch=get_client(),
+            served=served,
+            leave_served=leave_served,
         )
     except Exception as e:  # noqa: BLE001 — the tombstone stands
         log.warning(
@@ -1897,15 +2390,55 @@ async def _retire_derived(
             existing.memory_key,
             error_summary(e),
         )
-    return dep_tomb, dep_down
+        return 0, 0
+
+
+async def _retire_searched(existing: Any, *, version: int, only_its_chunks: bool = False) -> None:
+    """Retire what search serves of the row a tombstone at `version` removed: its vectors
+    and, for a searchable type, its verbatim chunks (`only_its_chunks`: those of its own
+    value, not a newer one's)."""
+    import server.memory.store as memory_repo
+
+    ch = get_client()
+    # Propagate the tombstone to memory_embeddings — search reads that table, so without it
+    # soft-deleted memories keep surfacing. Each live row of the key (one per scope and
+    # embedding model) is re-emitted with every column and its vectors carried, so it
+    # collapses onto the original under the RMT sort key. Every memory type takes this path:
+    # the set paths skip the row for a non-searchable type, but the table can hold one anyway
+    # (dim-0 stubs, rows other paths wrote). A key with no live row writes nothing.
+    try:
+        await memory_repo.tombstone_embeddings_for_key(
+            existing.org,
+            existing.namespace,
+            existing.agent,  # the row's own identity, which may differ from the caller's
+            existing.user_id,
+            existing.session_id,
+            existing.memory_key,
+            ts=naive_utc_now(),
+            version=version,
+            ch=ch,
+        )
+    except Exception as e:  # noqa: BLE001 — the memory row tombstone already landed; mirror is best-effort
+        log.warning("memory_embeddings tombstone write failed (non-fatal): %s", error_summary(e))
+
+    # The verbatim chunks a long value wrote under this key go with it, or search keeps
+    # lifting a deleted fact through its own body.
+    if is_searchable_type(existing.memory_type):
+        from server.memory.app import set_chunks as _set_chunks
+
+        # A delete held to one version removes that version: a newer value's chunks stay.
+        await _set_chunks.tombstone_row_chunks_fail_open(
+            existing, ch=ch, only_its_own=only_its_chunks
+        )
 
 
 async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
     """Bulk-tombstone for `memory.clear`.
 
     Defenses: a concrete `user_id` or `agent` other than `'-'` is required (`"*"` opens
-    an axis; a scope-less clear is `erasure.request_namespace`'s job), and
-    `confirm_subject` must match one (guard against UI-dropdown accidents).
+    an axis; a scope-less clear is the job of `erasure.request` with
+    `scope_type: namespace`), and `confirm_subject` must match one (guard against
+    UI-dropdown accidents).
 
     Same tombstone semantics as `memory.delete`.
     """
@@ -1924,9 +2457,10 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
                 "code": "MISSING_SCOPE",
                 "message": (
                     "memory.clear requires a concrete `user_id` or `agent` other than '-' "
-                    '("*" means every value of that field). For namespace-wide clearing use '
-                    "erasure.request_namespace (full saga, cross-system "
-                    "cascade, auditable)."
+                    '("*" means every value of that field). Clearing a whole namespace is an '
+                    "erasure: its admin asks for it with erasure.request and scope_type "
+                    "namespace over HTTP, with `loom erasure request --namespace <namespace>`, "
+                    "or with Erase data on the dashboard."
                 ),
             },
         )
@@ -1978,11 +2512,13 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
             on_tombstoned=announce_page if subscribed else None,
         )
     locked_skipped = int(counts.pop("locked_skipped", 0) or 0)
+    skipped_protected = int(counts.pop("skipped_protected", 0) or 0)
     return MemoryClearOutput(
         cleared_at=naive_utc_now(),
         rows_affected=counts,
         total=sum(counts.values()),
         locked_skipped=locked_skipped,
+        skipped_protected=skipped_protected,
     )
 
 
@@ -1991,9 +2527,11 @@ def _touch_rows(
     wanted: list[str],
     by_key: dict[str, Any],
     new_expires_at: datetime | None,
+    leaves: Callable[[Any], bool] | None,
 ) -> tuple[list[dict[str, Any]], list[Any], dict[str, int]]:
-    """One version row for each wanted key that has a head: the rows, the head each is
-    built from, in the same order, and the version each key is written at."""
+    """One version row for each wanted key that has a head, less those `leaves` keeps from
+    ending sooner: the rows, the head each is built from, in the same order, and the version
+    each key is written at."""
     import server.memory.store as memory_repo
 
     touch_rows: list[dict[str, Any]] = []
@@ -2004,36 +2542,72 @@ def _touch_rows(
         if existing is None:
             continue
         version = version_over(existing)
-        versions[key] = version
         # Mirror every persisted column; only the touch deltas override.
         overrides: dict[str, Any] = {"version": version, "expires_at": new_expires_at}
+        if input.clear_expiry:
+            # They told how and why the expiry just cleared would end the row.
+            overrides |= {"on_expire": "", "expire_reason": ""}
         if input.on_expire:
             overrides["on_expire"] = input.on_expire
         if input.expire_reason:
             overrides["expire_reason"] = input.expire_reason[:512]
-        touch_rows.append(memory_repo.build_memory_version_row(existing, **overrides))
+        row = memory_repo.build_memory_version_row(existing, **overrides)
+        if leaves and protection.refused_change(row, existing) and leaves(existing):
+            continue
+        versions[key] = version
+        touch_rows.append(row)
         touched.append(existing)
     return touch_rows, touched, versions
 
 
 async def handle_memory_touch(
-    input: MemoryTouchInput, *, expected_version: int | None = None
+    input: MemoryTouchInput,
+    *,
+    expected_version: int | None = None,
+    failed: FailedMirrors | None = None,
 ) -> MemoryTouchOutput:
     """Change only the expiry: write a new RMT(version) row with the same
     value and every other column, and the new (or cleared)
     expires_at. Cheaper than a full set, and it leaves entities, conflict
     state and reinforcement untouched. `memory_keys` does the same for many
     keys of one identity in one read, one insert and one batched embedding
-    re-emit.
+    re-emit, and leaves a memory the namespace's protection keeps from ending sooner,
+    which a touch of that one key is refused.
 
     `expected_version`, for a call with one `memory_key`, is the head its caller
     resolved: the touch is written only over that version (409 when the key's live
     head is another or gone, and the insert is exact), so an expiry built from a head
-    never lands above a write its caller did not see."""
-    import server.memory.store as memory_repo
+    never lands above a write its caller did not see.
 
+    `failed` collects a failed search mirror for a caller that records its rows' failures
+    once (`memory.apply`); without it the touch records its own."""
+    if input.clear_expiry_at_version is not None:
+        if expected_version is not None:
+            raise ValueError("the touch already names a version")
+        expected_version = int(input.clear_expiry_at_version)
+        input = input.model_copy(update={"clear_expiry": True, "clear_expiry_at_version": None})
     if expected_version is not None and input.memory_keys:
         raise ValueError("`expected_version` names the head of one `memory_key`")
+    if input.memory_keys:
+        return await protection_gate.rejudged_apart(
+            lambda held: _touch(input, failed=failed, held=held), "expire"
+        )
+    return await _touch(input, expected_version=expected_version, failed=failed)
+
+
+async def _touch(
+    input: MemoryTouchInput,
+    *,
+    expected_version: int | None = None,
+    failed: FailedMirrors | None = None,
+    held: Callable[[Any], bool] | None = None,
+) -> MemoryTouchOutput:
+    """One pass of `handle_memory_touch`, which leaves a served head `held` is true for."""
+    import server.memory.store as memory_repo
+
+    own = failed is None
+    if failed is None:
+        failed = FailedMirrors("memory.touch")
     ch = get_client()
     ident = memory_repo.Identity(
         org=input.org,
@@ -2045,7 +2619,9 @@ async def handle_memory_touch(
     # The caller's user's rows only, as memory.delete reads them: under `*` another user's
     # newer row of a key does not take the new expiry.
     scope = user_scope(input.user_id)
+    leaves = None
     if input.memory_keys:
+        leaves = await protection_gate.skipper(input.org, input.namespace, "expire", ch=ch)
         wanted = list(dict.fromkeys(k for k in input.memory_keys if k))
         rows = (
             await memory_repo.get_many_by_keys(ident, wanted, ch=ch, strong=True, scope=scope)
@@ -2076,7 +2652,8 @@ async def handle_memory_touch(
     if not input.clear_expiry:
         new_expires_at = datetime.now(UTC) + timedelta(seconds=input.ttl_seconds or 0)
     naive_expiry = new_expires_at.replace(tzinfo=None) if new_expires_at else None
-    touch_rows, touched, versions = _touch_rows(input, wanted, by_key, new_expires_at)
+    free = {k: r for k, r in by_key.items() if held is None or not (holds_fact(r) and held(r))}
+    touch_rows, touched, versions = _touch_rows(input, wanted, free, new_expires_at, leaves)
     if touch_rows:
 
         def revived() -> None:
@@ -2106,7 +2683,8 @@ async def handle_memory_touch(
         # expiry there or a touched row vanishes from search at its old expiry. A versioned
         # re-emit of the keys' live embedding rows, not an in-place UPDATE (which would leave
         # a patch part on the vector table); many keys go as one batch. Non-fatal: the
-        # loom.memory write above already committed.
+        # loom.memory write above already committed, and a failure is recorded for
+        # `projection_repair`, which copies each head's expiry onto its vectors.
         mirror = [
             (
                 (r.org, r.namespace, r.agent, r.user_id, r.session_id, r.memory_key),
@@ -2132,6 +2710,10 @@ async def handle_memory_touch(
                 await memory_repo.reemit_embedding_rows_for_keys(mirror, ch=ch, of_content=hashes)
             except Exception as e:  # noqa: BLE001 — expiry mirror is best-effort; memory rows already updated
                 log.warning("memory_embeddings expiry mirror failed (non-fatal): %s", e)
+                # A replayed demote copies the head's expiry, confidence and tags.
+                failed.add([(key, versions[key[-1]], "demote") for key, _ in mirror], e)
+            if own:
+                await failed.record()
 
     results = [
         MemoryTouchResult(
@@ -2150,6 +2732,7 @@ async def handle_memory_touch(
         expires_at=naive_expiry if versions else None,
         results=results,
         touched_count=len(versions),
+        skipped_protected=[k for k in wanted if k in by_key and k not in versions],
     )
 
 
@@ -2180,7 +2763,7 @@ def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> Memo
         content_sha256="" if omit_value else sha,
         verified_by=getattr(row, "verified_by", "") or "",
         actor=getattr(row, "actor", "") or "",
-        source_class=getattr(row, "source_class", "") or "",
+        source_class=fenced_class(getattr(row, "source_class", "") or ""),
         **_lock.lock_state(row),
         verified_at=getattr(row, "verified_at", None),
         # From the stored hash, also when the answer omits it.
@@ -2194,27 +2777,14 @@ def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> Memo
 
 async def _history_namespace_of_id(org: str, memory_id: str) -> str | None:
     """The one target whose history, or its derived shadow's, holds `memory_id` and that
-    the caller reaches; None when it reaches none or several, or a grant could not be
-    read. An id deleted since has no live head, so a read of the past finds its namespace
-    here and notes it for the call's ledger row (`request_work.note_row_namespace`)."""
-    from server.auth.authz import row_reach
-    from server.auth.fail_closed import note_answered_unverified
+    the caller reaches, as `id_namespace.one_reached_holder` answers it for a live head. An
+    id deleted since has no live head, so a read of the past finds its namespace here."""
+    from server.memory.app.id_namespace import one_reached_holder
     from server.memory.store import past_time as past_time_store
 
-    reachable: list[str] = []
     # A revision may have held the id under a target and its derived shadow: one target.
     stored = await past_time_store.namespaces_of_id(org, memory_id)
-    for ns in sorted({naming.target_of(n) for n in stored}):
-        verdict = await row_reach(org, ns)
-        if verdict is None:
-            note_answered_unverified()
-            return None
-        if verdict:
-            reachable.append(ns)
-    if len(reachable) != 1:
-        return None
-    request_work.note_row_namespace(org, reachable[0])
-    return reachable[0]
+    return await one_reached_holder(org, sorted({naming.target_of(n) for n in stored}))
 
 
 async def _memory_get_by_id_at(
@@ -2272,28 +2842,10 @@ async def _memory_get_by_id_at(
         return MemoryGetByIdOutput(
             found=False, verdict=answer.verdict, status=status, coverage=read.coverage
         )
+    if not answer.serves_value:
+        return _by_id_marker(row, answer, read.coverage)
     fields = item_fields(answer)
     omit_value = answer.high and input.omit_high_value
-    if not answer.serves_value:
-        return MemoryGetByIdOutput(
-            found=True,
-            memory_id=memory_id,
-            namespace=row.namespace,
-            agent=row.agent,
-            user_id=row.user_id,
-            session_id=row.session_id,
-            memory_key=row.memory_key,
-            memory_type=row.memory_type,
-            version=row.version,
-            created_at=row.created_at,
-            valid_to=row.valid_to,
-            sensitivity=answer.sensitivity,
-            actor=row.actor,
-            source_class=row.source_class,
-            status=row.status,
-            coverage=read.coverage,
-            **fields,
-        )
     from server.memory.app.read_receipts import note_row
 
     note_row(row, high=answer.high)
@@ -2311,6 +2863,33 @@ async def _memory_get_by_id_at(
     return out
 
 
+def _by_id_marker(
+    row: MemoryRow, answer: past_time.KeyAnswer, coverage: Coverage | None
+) -> MemoryGetByIdOutput:
+    """memory.get_by_id's answer at another time for a version it serves no text of (a
+    refused or redacted one): what the version is and the class the fence reads the text
+    it still carries by (`provenance.fenced_class`)."""
+    return MemoryGetByIdOutput(
+        found=True,
+        memory_id=str(row.memory_id),
+        namespace=row.namespace,
+        agent=row.agent,
+        user_id=row.user_id,
+        session_id=row.session_id,
+        memory_key=row.memory_key,
+        memory_type=row.memory_type,
+        version=row.version,
+        created_at=row.created_at,
+        valid_to=row.valid_to,
+        sensitivity=answer.sensitivity,
+        actor=row.actor,
+        source_class=fenced_class(row.source_class),
+        status=row.status,
+        coverage=coverage,
+        **item_fields(answer),
+    )
+
+
 def _not_served() -> MemoryGetByIdOutput:
     """memory.get_by_id's answer for a row its namespace holds and the read does not serve
     (outside the caller's read scope, or `high` and past its retention). It is the answer
@@ -2320,23 +2899,35 @@ def _not_served() -> MemoryGetByIdOutput:
     return MemoryGetByIdOutput(found=False)
 
 
-async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOutput:
+async def handle_memory_get_by_id(
+    input: MemoryGetByIdInput, *, to_reader: bool = False, in_namespace: str | None = None
+) -> MemoryGetByIdOutput:
     """Resolve an opaque memory_id to the full memory row (latest version,
-    non-tombstoned). Returns found=False if no row matches."""
+    non-tombstoned). `to_reader`: with the state of the code it is linked to and what it
+    names that a replaced decision was about. `in_namespace`: the namespace an in-process
+    caller names for the row, read there and in no other holder of the id; a read with a
+    time field resolves by the id alone and takes none. Returns found=False if no row
+    matches."""
     import server.memory.store as memory_repo
-    from server.memory.app.id_namespace import namespace_for_id
+    from server.memory.app.id_namespace import namespace_for_id, namespace_named
 
     instants = past_time.instants_of(
         "memory.get_by_id",
         known_as_of=input.known_as_of,
         as_of=input.as_of,
         stated_dates_only=input.stated_dates_only,
+        todays={"with_entity_types": input.with_entity_types},
     )
     if instants is not None:
+        if in_namespace is not None:
+            raise ValueError("a read at a past time takes no named namespace")
         return await _memory_get_by_id_at(input, instants)
     # Addressed by an org-wide id: the transport had no namespace to bind, so a
     # namespace the caller cannot read is hidden, not refused.
-    namespace = await namespace_for_id(input.org, input.memory_id, strong=False)
+    if in_namespace is None:
+        namespace = await namespace_for_id(input.org, input.memory_id, strong=False)
+    else:
+        namespace = await namespace_named(input.org, in_namespace)
     if namespace is None:
         return MemoryGetByIdOutput(found=False)
     row = await memory_repo.get_by_id(
@@ -2376,15 +2967,25 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
             namespace=row.namespace,
             # The reader, from the token; get_by_id names no agent to fall back on.
             actor=writer_actor("-"),
-            subject={"memory_id": str(row.memory_id), "memory_key": row.memory_key},
+            subject={
+                "memory_id": str(row.memory_id),
+                "memory_key": row.memory_key,
+                **audit_label.subject_field(row),
+            },
         )
     from server.memory.app.instructions import instruction_refs_of
 
-    refs, upstream_read, trust = await asyncio.gather(
+    async def names() -> names_replaced.RowMarks:
+        if not to_reader or omit_value:  # a mark quotes a name out of the value
+            return names_replaced.RowMarks()
+        return await names_replaced.row_marks(input.org, row, op="memory.get_by_id")
+
+    refs, upstream_read, replaced, trust = await asyncio.gather(
         instruction_refs_of(
             input.org, row.namespace, str(row.memory_id), sha, op="memory.get_by_id"
         ),
         upstream_changes(input.org, row, scope=request_scope(), op="memory.get_by_id"),
+        names(),
         row_trust(
             input.org, row, with_reviews=input.include_reviews, guidance_op="memory.get_by_id"
         ),
@@ -2396,6 +2997,26 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         instruction_refs=refs,
         upstream_changes=upstream_read.changes,
         upstream_changes_more=upstream_read.more,
+        names_replaced=list(replaced.marks),
+        names_replaced_more=replaced.more,
+        label=await labels.view_of(input.org, row),
     )
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
+    if to_reader:
+        set_states([out], await read_states("memory.get_by_id", input.org, [row]))
+    if input.with_entity_types and omit_value:
+        # The row's entity names are its content: the answer serves none, so it types none.
+        out.entity_types, out._entity_types_read = {}, True
+    elif input.with_entity_types:
+        await _read_entity_types(out, input.org, row, op="memory.get_by_id")
+    return out
+
+
+async def handle_memory_get_by_id_op(input: MemoryGetByIdInput) -> MemoryGetByIdOutput:
+    """The memory.get_by_id op: `handle_memory_get_by_id` with what only a reader is served:
+    on a read of the present, what it covered (`id_read_coverage`). A correction and a
+    removal request read the row alone."""
+    out = await handle_memory_get_by_id(input, to_reader=True)
+    if out.coverage is None:
+        out.coverage = id_read_coverage(out.found)
     return out

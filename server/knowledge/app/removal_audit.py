@@ -6,12 +6,15 @@ holding what was removed, and names how the removal was decided where its record
 from __future__ import annotations
 
 import hashlib
+import json
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from server.core.errors import BadConfigError
+from server.knowledge.domain.removal_request import names_an_address, requester_of
 from server.knowledge.domain.removals import Removal, decision_subject
 from server.observability import audit
 
@@ -20,9 +23,47 @@ REMOVED = "knowledge.document.removed"
 DEFERRED = "knowledge.document.deferred"
 
 
+# The label of the keyed hash a removal's audit row holds a requester's email address as
+# (`audit.keyed`): a protocol constant, since another label gives every stored row another
+# value.
+REQUESTER_AUDIT_LABEL = b"removal-requester-audit"
+
+
 def address_sha256(source_uri: str) -> str:
     """sha256 of the UTF-8 address as stored: case-sensitive, never normalized here."""
     return hashlib.sha256(source_uri.encode("utf-8")).hexdigest()
+
+
+def requester_hmac(org: str, namespace: str, address: str) -> str:
+    """The keyed hash a removal's audit row holds a requester's email address as: the hex
+    HMAC-SHA-256 of the compact JSON `[org, namespace, address]`, the address case-folded
+    as the requester is stored, under the key `audit.keyed` derives from the root secret
+    and the label `removal-requester-audit`. Any viewer of the namespace reads the row and
+    it outlives the requester's erasure, so an unkeyed hash would confirm a guessed
+    address; no reader compares it. The namespace is in the hashed value because only a
+    caller who may change a source there makes the server hash a chosen address in it:
+    whoever may change a source's exclusion list, by an exclusion that changes nothing,
+    and a namespace admin, by a `knowledge.source.set_rules` dry run, each writing a row
+    that names them. A guess hashed in one namespace matches no row of another, so one
+    requester's rows in two namespaces hold two values."""
+    scoped = json.dumps([org, namespace, address], separators=(",", ":"), ensure_ascii=False)
+    return audit.keyed(REQUESTER_AUDIT_LABEL, scoped)
+
+
+def audit_requester(org: str, namespace: str, given: str) -> dict[str, Any]:
+    """How an audit row names the requester a call sent: a principal as stored
+    (case-folded), an email address as `{"hmac"}` (`requester_hmac`). {} when none was
+    sent, since the caller asked and the row's actor names them, and for a refused
+    requester, whose call wrote nothing."""
+    try:
+        requester = requester_of(given, "")
+    except BadConfigError:
+        return {}
+    if not requester:
+        return {}
+    if names_an_address(requester):
+        return {"requester": {"hmac": requester_hmac(org, namespace, requester)}}
+    return {"requester": requester}
 
 
 @dataclass(frozen=True, slots=True)

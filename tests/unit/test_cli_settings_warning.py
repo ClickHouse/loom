@@ -90,3 +90,24 @@ def test_a_change_with_no_warning_prints_one_line(
     assert _changed(monkeypatch, WITHHOLD, []) == 0
     out = capsys.readouterr()
     assert out.out.splitlines() == [f"✓ set: {WITHHOLD} = 3600 (override)"] and out.err == ""
+
+
+def test_a_warning_the_server_worded_prints_its_text_and_the_undo(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a warning that carries its own sentence prints other words, or loses
+    the command that takes the change back."""
+    required = "audit_reads_required"
+    text = "Every read it covers is refused while one replica is down."
+    down = {
+        "code": "receipts_refused_while_replica_down",
+        "setting": required,
+        "text": text,
+        "previous": "off",
+        "previous_source": "default",
+    }
+    assert _changed(monkeypatch, required, [down]) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        f"! {text}",
+        f"Undo: loom settings reset {required}",
+    ]

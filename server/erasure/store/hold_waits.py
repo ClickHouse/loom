@@ -9,10 +9,11 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
 from server.core import ch_params, governance_journal
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.store.mutations import delete_scoped
 from server.erasure.store.steps_held import held_params_of
+from server.erasure.store.steps_index_vectors import CHUNK_COPIES
 from server.knowledge.domain.legal_holds import HELD_DOCUMENTS_SQL, HELD_TARGETS_SQL, covered_sql
 
 TABLE: Final = "loom.erasure_hold_waits"
@@ -71,6 +72,46 @@ async def stored_rows(
     return {str(r["source_uri"]): r for r in _texts(rows)}
 
 
+async def done_addresses(
+    org: str, erasure_id: str, scope_types: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, list[str]]:
+    """namespace -> the addresses, in order, of the erasure's rows of `scope_types` whose
+    release ran (`done`)."""
+    with sequential_reads():
+        rows = await _ch(ch).query_all(
+            f"SELECT namespace, source_uri FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND erasure_id = {eid:UUID} AND scope_type IN {types:Array(String)} "
+            "AND state = 'done' ORDER BY namespace, source_uri",
+            {"org": org, "eid": erasure_id, "types": list(scope_types)},
+        )
+    out: dict[str, list[str]] = {}
+    for r in rows:
+        out.setdefault(str(r["namespace"]), []).append(str(r["source_uri"]))
+    return out
+
+
+async def waiting_addresses(
+    org: str,
+    erasure_id: str,
+    addresses: Sequence[tuple[str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> set[tuple[str, str]]:
+    """Of `addresses` (namespace, source_uri), in any namespace, those the erasure waits
+    on: the ones whose row of it reads `waiting`. A decision read: its answer says
+    which heads a replay of the erasure keeps."""
+    with sequential_reads(), decision_reads():
+        rows = await query_all_sliced(
+            _ch(ch),
+            f"SELECT namespace, source_uri FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND erasure_id = {eid:UUID} AND state = 'waiting' "
+            "AND (namespace, source_uri) IN {pairs:Array(Tuple(String, String))}",
+            {"org": org, "eid": erasure_id, "pairs": list(addresses)},
+            "pairs",
+        )
+    return {(str(r["namespace"]), str(r["source_uri"])) for r in rows}
+
+
 async def write(rows: Sequence[Mapping[str, Any]], *, ch: _CHClient | None = None) -> None:
     """Whole version rows, a batch at a time."""
     for i in range(0, len(rows), INSERT_BATCH):
@@ -87,8 +128,9 @@ async def free_waiting_rows(
     org: str, namespace: str, limit: int, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The namespace's waiting rows no active hold covers, in key order: what a release
-    leg may finish. Read past every cache, as the holds are."""
-    with sequential_reads():
+    leg may finish. A decision statement, read at sequential consistency as the holds
+    are."""
+    with sequential_reads(), decision_reads():
         rows = await _ch(ch).query_all(
             f"SELECT {COLS} FROM {TABLE} FINAL WHERE org = {{org:String}} "
             f"AND namespace = {{ns:String}} AND state = 'waiting' AND {_FREE} "
@@ -270,21 +312,29 @@ async def released_vectors_left(
     user_id: str = "",
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
-    """Vector rows of `uris` still stored, per address, of `user_id`'s chunks only when
-    given (what a user's runner deleted): counted after a rebuild."""
+    """Vector rows of `uris` still stored in the document index's build staging table
+    and in the index (`CHUNK_COPIES`, read in that order), per address, of `user_id`'s chunks
+    only when given (what a user's runner deleted): counted after a rebuild. A decision
+    read: an address with none left finishes its wait row."""
     if not uris:
         return {}
     mine = " AND user_id = {uid:String}" if user_id else ""
-    with sequential_reads():
-        rows = await query_all_sliced(
-            _ch(ch),
-            "SELECT source_uri, count() AS n FROM loom.chunk_vectors WHERE org = {org:String} "
-            f"AND namespace = {{ns:String}} AND source_uri IN {{uris:Array(String)}}{mine} "
-            "GROUP BY source_uri",
-            {"org": org, "ns": namespace, "uris": list(uris), "uid": user_id},
-            "uris",
-        )
-    return {str(r["source_uri"]): int(r["n"]) for r in rows}
+    params = {"org": org, "ns": namespace, "uris": list(uris), "uid": user_id}
+    left: dict[str, int] = {}
+    with sequential_reads(), decision_reads():
+        for table in CHUNK_COPIES:
+            rows = await query_all_sliced(
+                _ch(ch),
+                f"SELECT source_uri, count() AS n FROM {table} WHERE org = {{org:String}} "
+                f"AND namespace = {{ns:String}} AND source_uri IN {{uris:Array(String)}}{mine} "
+                "GROUP BY source_uri",
+                params,
+                "uris",
+            )
+            for r in rows:
+                uri = str(r["source_uri"])
+                left[uri] = left.get(uri, 0) + int(r["n"])
+    return left
 
 
 async def visible_namespaces(

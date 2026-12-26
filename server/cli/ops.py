@@ -140,13 +140,15 @@ class RechunkCounts:
         return 1 if self.failed else 0
 
 
-async def _selection(org: str, namespace: str, source: str) -> tuple[str, dict[str, Any] | None]:
-    """Where the run reads and writes, and the listing filter that selects its documents:
-    the namespace and every document, or for `source` its home and the copies it owns, as
-    `source_exclusions._copies` finds them (an assigned source's address prefix, else its
-    tag); None, reading nothing, for a mirrored source whose namespace has no mirror yet.
-    RechunkRefused for a source that is not active, or whose home this build cannot
-    name."""
+async def _selection(
+    org: str, namespace: str, source: str
+) -> tuple[str, dict[str, Any] | None, str]:
+    """Where the run reads and writes, the listing filter that selects its documents and
+    the id of the source its spend books to: the namespace, every document and no source,
+    or for `source` its home and the copies it owns, as `source_exclusions._copies` finds
+    them (an assigned source's address prefix, else its tag); None, reading nothing, for a
+    mirrored source whose namespace has no mirror yet. RechunkRefused for a source that is
+    not active, or whose home this build cannot name."""
     from server.core.tag_sql import TagFilter
     from server.knowledge.app.mirrors import live_mirror
     from server.knowledge.domain import sources as domain
@@ -154,7 +156,7 @@ async def _selection(org: str, namespace: str, source: str) -> tuple[str, dict[s
     from server.knowledge.store import sources as sources_repo
 
     if not source:
-        return namespace, {}
+        return namespace, {}, ""
     name = domain.normalize_name(source)
     src = await sources_repo.get_source(org, namespace, name)
     if src is None:
@@ -162,15 +164,15 @@ async def _selection(org: str, namespace: str, source: str) -> tuple[str, dict[s
     if src.access == domain.MIRRORED_ACCESS:
         mirror = await live_mirror(org, namespace)
         if not mirror:
-            return namespace, None
+            return namespace, None, src.source_id
         src = dataclasses.replace(src, mirror=mirror)
     try:
         home, tag = domain.home(src)
     except ValueError as e:
         raise RechunkRefused(str(e)) from None
     if domain.is_assigned(src):
-        return home, {"uri_prefixes": [assigned_prefix(src.source_id)]}
-    return home, {"tag_filter": TagFilter((tag,), "exact_any")}
+        return home, {"uri_prefixes": [assigned_prefix(src.source_id)]}, src.source_id
+    return home, {"tag_filter": TagFilter((tag,), "exact_any")}, src.source_id
 
 
 def _rewrite_body(row: DocumentRow) -> KnowledgeUpsertInput:
@@ -215,8 +217,9 @@ class _Rechunk:
         self.private = is_mirror_name(counts.home)
 
     async def pages(self) -> None:
-        """The documents newest first, a page at a time. A rewritten document moves above
-        the cursor, so no page reads it again. A write checks the spend cap before the
+        """The documents newest first by the time of their text, a page at a time. A
+        rewritten document keeps its place, at or above the cursor its page set, so no
+        page reads it again. A write checks the spend cap before the
         first page and before each page after one that spent, and stops when it holds."""
         # not served: lists addresses; `_page` reads each row's text to cut it again
         from server.knowledge.domain import list_order
@@ -426,6 +429,7 @@ async def rechunk_documents(
     after at most one page's spend past it. `progress` is called with the run's counts
     as it starts and then about every `PROGRESS_EVERY_S`. RechunkRefused when the run
     cannot start."""
+    from server.core import source_context
     from server.core.ch import query_tag
     from server.embedding import get_embedder
     from server.knowledge.app import private_sync
@@ -435,7 +439,7 @@ async def rechunk_documents(
 
     started = time.monotonic()
     with query_tag(RECHUNK_OPERATION):
-        home, select = await _selection(org, namespace, source)
+        home, select, source_id = await _selection(org, namespace, source)
         embedder = get_embedder()
         counts = RechunkCounts(
             org,
@@ -451,8 +455,14 @@ async def rechunk_documents(
         if select is None:
             return counts
         run = _Rechunk(counts, embedder, select, page_size, progress)
-        # A mirror's work runs in its private scope, which also keeps its log lines out.
-        with private_sync.scope() if run.private else nullcontext():
+        # A source's run books its spend to the source, as its sync turns do. A mirror's
+        # work runs in its private scope, which also keeps its log lines out.
+        with (
+            source_context.for_source(source_id, operation=RECHUNK_OPERATION)
+            if source_id
+            else nullcontext(),
+            private_sync.scope() if run.private else nullcontext(),
+        ):
             try:
                 if progress:
                     await progress(counts)
@@ -741,13 +751,14 @@ def _cmd_lexical_postings_status(args: argparse.Namespace) -> int:
     state, its chunk rows against the chunks lexical search ranks (the two counts a
     search compares before it ranks a complete namespace from its postings), the last
     check and a reset still to be answered; the largest first. It writes nothing."""
-    from server.embedding import get_embedder
+    from server.embedding.embedder import served_model_label
     from server.knowledge.store import chunk_terms
+    from server.settings import settings
 
     async def _run(ch: Any) -> int:
-        rows = await chunk_terms.postings(
-            args.org, args.namespace or None, model=get_embedder().model_name, ch=ch
-        )
+        # The served model's label, not its embedder: the command embeds nothing.
+        model = served_model_label(settings.embedding_model)
+        rows = await chunk_terms.postings(args.org, args.namespace or None, model=model, ch=ch)
         for row in rows:
             print(_postings_line(args.org, row))
         if not rows:
@@ -766,17 +777,18 @@ def _cmd_lexical_postings_reset(args: argparse.Namespace) -> int:
     rank from chunk text: the same results, at the cost of reading its text. The parser
     requires `--namespace`, and the command refuses a namespace that holds no chunk and
     no postings, which the request would otherwise leave a row for."""
-    from server.embedding import get_embedder
+    from server.embedding.embedder import served_model_label
     from server.knowledge.domain.chunk_terms import RESET_HOLD_SECONDS
     from server.knowledge.store import chunk_terms
     from server.memory.domain.provenance import cli_actor
+    from server.settings import settings
 
     scope = f"{args.org}/{args.namespace}"
 
     async def _run(ch: Any) -> int:
-        held = await chunk_terms.postings(
-            args.org, args.namespace, model=get_embedder().model_name, ch=ch
-        )
+        # The served model's label, not its embedder: the command embeds nothing.
+        model = served_model_label(settings.embedding_model)
+        held = await chunk_terms.postings(args.org, args.namespace, model=model, ch=ch)
         if not held:
             print(
                 f"error: {scope} holds no document chunk and no postings: nothing to reset",

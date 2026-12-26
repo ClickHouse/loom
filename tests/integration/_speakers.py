@@ -1,9 +1,10 @@
 """In-process seeding of the discussion integration cases: a Zoom transcript, a Meet
-export and a Slack thread written as their sources' sync passes write them, a Slack thread
-rendered from its messages as the Slack sync renders one, and a decision the extractor
-holds from a transcript with one located quote.
+export, a Slack thread and an issue written as their sources' sync passes write them, a
+Slack thread rendered from its messages as the Slack sync renders one, and a decision the
+extractor holds from a transcript with one located quote. Also the calls the person
+erasure cases make of the server: an op, its answer, and a saga's status once it ended.
 
-Every call runs with this process's ClickHouse client connected: inside
+Every seeding call runs with this process's ClickHouse client connected: inside
 `_in_process.stores()` in an async test, or `_in_process.run` from a sync one."""
 
 from __future__ import annotations
@@ -13,11 +14,14 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
+
 from server.knowledge.app import discussion_writes
 from server.knowledge.app.source_sync_recording import listing_meta
-from server.knowledge.domain import access_list, slack
+from server.knowledge.domain import slack
+from server.knowledge.domain.access_list import UNREAD, AccessList
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, Participant, Turn, TurnMap
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, mirror_uri
 from server.knowledge.domain.transcripts import (
     Entry,
     drive_export_turn_map,
@@ -27,6 +31,7 @@ from server.knowledge.domain.transcripts import (
 from server.memory.domain.lineage import Quote
 from server.memory.domain.provenance import pipeline_actor
 from tests.integration import _lineage
+from tests.integration._eventually import wait_until
 
 START = datetime(2026, 11, 3, 14, 0, tzinfo=UTC)
 _MEET_NOTICE = (
@@ -50,7 +55,7 @@ async def meeting(
     at: datetime = START,
     meeting_id: str = "",
     modified: datetime | None = None,
-    permissions: access_list.AccessList = access_list.UNREAD,
+    permissions: AccessList = UNREAD,
 ) -> str:
     """Write a Zoom transcript of `lines` (speaker, words), one every 12 seconds, as a
     recording source's sync pass writes it, with the participants its store listed; its
@@ -62,6 +67,7 @@ async def meeting(
         "id": f"rec-{meeting_id}",
         "name": title,
         "modifiedTime": (modified or at).isoformat().replace("+00:00", "Z"),
+        "start": at.isoformat().replace("+00:00", "Z"),
         "uri": f"https://api.zoom.us/v2/meetings/{meeting_id}/recordings",
         "meeting_id": meeting_id,
     }
@@ -104,12 +110,72 @@ async def thread(
     title: str,
     lines: Sequence[tuple[str, str]],
     participants: Sequence[Participant],
+    *,
+    permissions: AccessList = UNREAD,
+    link: str = "",
+    numbers: Sequence[int] = (),
+    modified: datetime | None = None,
 ) -> str:
     """Write a Slack thread as a Slack source writes a chat item: one message a line,
-    each placed on the participant of its name; its address."""
-    uri = f"https://acme.slack.com/archives/C0LAUNCH/p{uuid.uuid4().int % 10**16:016d}"
+    each placed on the participant of its name; its address. A mirrored source with its
+    `mirror` set writes it there, under `permissions`, at the address its copy keeps
+    (`mirror_uri`). `link`, a thread's link, syncs that thread again, changed at
+    `modified`; `numbers` are its messages' numbers in their links (1, 2, ... when
+    empty)."""
+    link = link or f"https://acme.slack.com/archives/C0LAUNCH/p{uuid.uuid4().int % 10**16:016d}"
+    uri = mirror_uri(link, src.source_id) if src.mirror else link
+    item_id = link.rsplit("/p", 1)[-1]
+    await _chat(
+        src,
+        f"thread-{item_id}",
+        uri,
+        "slack_thread",
+        title,
+        lines,
+        participants,
+        link=link,
+        permissions=permissions,
+        numbers=numbers,
+        modified=modified,
+    )
+    return uri
+
+
+async def issue(
+    src: KnowledgeSource,
+    title: str,
+    lines: Sequence[tuple[str, str]],
+    participants: Sequence[Participant],
+) -> str:
+    """Write an issue as a tracker source writes a chat item: the first line its body,
+    each later one a comment, each placed on the participant of its name; its address."""
+    number = uuid.uuid4().int % 10**6
+    uri = f"https://tracker.example.com/acme/billing/issues/{number}"
+    await _chat(src, f"issue-{number}", uri, "issue_thread", title, lines, participants)
+    return uri
+
+
+async def _chat(
+    src: KnowledgeSource,
+    item_id: str,
+    uri: str,
+    item_type: str,
+    title: str,
+    lines: Sequence[tuple[str, str]],
+    participants: Sequence[Participant],
+    *,
+    link: str = "",
+    permissions: AccessList = UNREAD,
+    numbers: Sequence[int] = (),
+    modified: datetime | None = None,
+) -> None:
+    """Write a chat item of `item_type` at `uri` as its source's sync pass writes one: one
+    message a line, each placed on the participant of its name and linked from `link`
+    (`uri` when empty) by its number in `numbers` (1, 2, ... when empty)."""
+    link = link or uri
     text, turns = "", []
     for n, (who, words) in enumerate(lines, 1):
+        number = numbers[n - 1] if numbers else n
         paragraph = f"{who}: {words}"
         turns.append(
             Turn(
@@ -118,17 +184,17 @@ async def thread(
                 speaker_ref=speaker_ref(who, participants),
                 offset_start_ms=None,
                 offset_end_ms=None,
-                said_at=START + timedelta(minutes=n),
+                said_at=START + timedelta(minutes=number),
                 char_start=len(text),
                 char_end=len(text) + len(paragraph),
-                permalink=f"{uri}?m={n}",
+                permalink=f"{link}?m={number}",
                 asr_confidence=None,
             )
         )
         text += f"{paragraph}\n\n"
     tm = TurnMap(
         kind="chat",
-        item_type="slack_thread",
+        item_type=item_type,
         item_time=START,
         time_precision="turn",
         recording_start=None,
@@ -139,13 +205,17 @@ async def thread(
         low_confidence=(),
         confidence_available=False,
     )
-    item_id = uri.rsplit("/p", 1)[-1]
-    f = {"id": f"thread-{item_id}", "name": title, "modifiedTime": "2026-11-03T14:00:00Z"}
-    meta = ItemMeta(f["id"], uri, "slack_thread", START, title)
-    item = DiscussionItem(meta, title, text, tm, {"source_item_type": "slack_thread"})
+    f = {
+        "id": item_id,
+        "name": title,
+        "modifiedTime": (modified or START).isoformat().replace("+00:00", "Z"),
+    }
+    meta = ItemMeta(item_id, uri, item_type, START, title)
+    item = DiscussionItem(meta, title, text, tm, {"source_item_type": item_type})
     with pipeline_actor(SYNC_WORKER_ACTOR):
-        assert await discussion_writes.write_item(src, f, item, ingested_format="markdown")
-    return uri
+        assert await discussion_writes.write_item(
+            src, f, item, ingested_format="markdown", permissions=permissions
+        )
 
 
 async def rendered_thread(
@@ -211,3 +281,30 @@ async def mined(
     quote = Quote(words, turn_id, speaker, None, None, None, "")
     await _lineage.record_mined(org, namespace, key, doc_namespace, uri, scenario, quote)
     return key, str((await _lineage.rows(org, namespace))[key]["memory_id"])
+
+
+def call(url: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
+    return httpx.post(
+        f"{url}/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"}, timeout=90
+    )
+
+
+def post(url: str, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+    """The op's answer, which must be a 200."""
+    r = call(url, token, op, body)
+    assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:500]}"
+    answer: dict[str, Any] = r.json()
+    return answer
+
+
+def finished(url: str, token: str, org: str, erasure_id: str) -> dict[str, Any]:
+    """The saga's status once it ended."""
+    status: dict[str, Any] = {}
+
+    def done() -> bool:
+        status.update(post(url, token, "erasure.status", {"org": org, "erasure_id": erasure_id}))
+        return status.get("status") in ("completed", "failed", "abandoned")
+
+    # The census waits for writes that read the entries before the suppression step.
+    wait_until(done, max_wait=420, interval=2, description="the speaker saga's end")
+    return status

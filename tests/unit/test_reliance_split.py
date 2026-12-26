@@ -34,7 +34,11 @@ def _fresh_fold_state(monkeypatch: pytest.MonkeyPatch):
     async def _no_acted(ch, result, **_kw):
         return None
 
+    async def _behind(ch, migration):
+        return False
+
     monkeypatch.setattr(usage_fold, "acted_pass", _no_acted)
+    monkeypatch.setattr(usage_fold, "fleet_at", _behind)
     usage_fold.reset_watermark()
     get_registry().reset()
     yield
@@ -90,7 +94,7 @@ async def test_fold_weighs_used_cited_at_the_used_weight_by_default(
     _seed_active_pass(ch, totals=[_totals_row(recall=1, used=2)], idents=[ident])
     result = await run_pass(ch=ch)
     assert result.folded == 1
-    assert _rc(ch) == 1 + 1 + 3 * 2 + 3 * 4  # base + recall + w*used + w*used_cited
+    assert _rc(ch) == 1 + 3 * 2 + 3 * 4  # base + w*used + w*used_cited
     ident_sql = ch.query_all_calls[1][0]
     assert "event_type = 'used_cited'" in ident_sql and "LEFT JOIN" in ident_sql
     assert "toString(m.memory_id) AS mid" in ident_sql and "AS memory_id" not in ident_sql
@@ -468,6 +472,10 @@ def test_loom_search_text_appends_why_only_under_explain() -> None:
     ]
     plain = "\n".join(mcp_tools._memory_section_lines({}, hits, top_k=5))
     assert "why" not in plain
+    # A hit that carries its explanation, as a page of a call that sent `explain: true`
+    # does, prints none on a call without it.
+    explained = [{**hits[0], "explanation": "key_match"}]
+    assert "key_match" not in "\n".join(mcp_tools._memory_section_lines({}, explained, top_k=5))
     text = "\n".join(mcp_tools._memory_section_lines({}, hits, top_k=5, explain=True))
     assert "[user_hobby] (ns=ns) hiking [why: key_match+0.25]" in text
     assert "[user_pet] (ns=ns) dog" in text and "user_pet] (ns=ns) dog [why" not in text

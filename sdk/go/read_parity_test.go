@@ -49,8 +49,20 @@ func typedCall[In, Out any](call func(context.Context, *Client, In) (*Out, error
 
 // One entry per vector, written by hand: TestReadParity fails when a vector has none.
 var parityCalls = map[string]parityCall{
+	"audit.reads": typedCall(func(ctx context.Context, c *Client, in AuditReadsInput) (*AuditReadsOutput, error) {
+		return c.Audit.Reads(ctx, WithInput(in))
+	}),
 	"code.repos": typedCall(func(ctx context.Context, c *Client, in CodeReposInput) (*CodeReposOutput, error) {
 		return c.Code.Repos(ctx, WithInput(in))
+	}),
+	"compliance.export": typedCall(func(ctx context.Context, c *Client, in ComplianceExportInput) (*ComplianceExportOutput, error) {
+		return c.Compliance.Export(ctx, in)
+	}),
+	"content.screen": typedCall(func(ctx context.Context, c *Client, in ContentScreenInput) (*ContentScreenOutput, error) {
+		return c.Content.Screen(ctx, in.Text, WithInput(in))
+	}),
+	"content.screen_terms.list": typedCall(func(ctx context.Context, c *Client, in ContentScreenTermsListInput) (*ContentScreenTermsListOutput, error) {
+		return c.Content.ScreenTermsList(ctx, WithInput(in))
 	}),
 	"context.pack": typedCall(func(ctx context.Context, c *Client, in ContextPackInput) (*ContextPackOutput, error) {
 		return c.Context.Pack(ctx, "", WithInput(in))
@@ -61,11 +73,32 @@ var parityCalls = map[string]parityCall{
 	"cost.summary": typedCall(func(ctx context.Context, c *Client, in CostSummaryInput) (*CostSummaryOutput, error) {
 		return c.Cost.Summary(ctx, in)
 	}),
+	"credentials.list": typedCall(func(ctx context.Context, c *Client, in CredentialsListInput) (*CredentialsListOutput, error) {
+		return c.Credentials.List(ctx, WithInput(in))
+	}),
+	"delegation.admin_consent.list": typedCall(func(ctx context.Context, c *Client, in DelegationAdminConsentListInput) (*DelegationAdminConsentListOutput, error) {
+		return c.Delegation.AdminConsentList(ctx, WithInput(in))
+	}),
+	"delegation.list": typedCall(func(ctx context.Context, c *Client, in DelegationListInput) (*DelegationListOutput, error) {
+		return c.Delegation.List(ctx, WithInput(in))
+	}),
+	"entity.history": typedCall(func(ctx context.Context, c *Client, in EntityHistoryInput) (*EntityHistoryOutput, error) {
+		return c.Entity.History(ctx, WithInput(in))
+	}),
+	"entity.suggestions": typedCall(func(ctx context.Context, c *Client, in EntitySuggestionsInput) (*EntitySuggestionsOutput, error) {
+		return c.Entity.Suggestions(ctx, WithInput(in))
+	}),
 	"erasure.list": typedCall(func(ctx context.Context, c *Client, in ErasureListInput) (*ErasureListOutput, error) {
 		return c.Erasure.List(ctx, WithInput(in))
 	}),
 	"erasure.status": typedCall(func(ctx context.Context, c *Client, in ErasureStatusInput) (*ErasureStatusOutput, error) {
 		return c.Erasure.Status(ctx, in.ErasureID, WithInput(in))
+	}),
+	"governance.labelled_list": typedCall(func(ctx context.Context, c *Client, in GovernanceLabelledListInput) (*GovernanceLabelledListOutput, error) {
+		return c.Governance.LabelledList(ctx, in.View, WithInput(in))
+	}),
+	"identity.members_in": typedCall(func(ctx context.Context, c *Client, in IdentityMembersInInput) (*IdentityMembersInOutput, error) {
+		return c.Identity.MembersIn(ctx, in)
 	}),
 	"insights.query": typedCall(func(ctx context.Context, c *Client, in InsightsQueryInput) (*InsightsQueryOutput, error) {
 		return c.Insights.Query(ctx, in.SQL, WithInput(in))
@@ -79,8 +112,11 @@ var parityCalls = map[string]parityCall{
 	"knowledge.citations.check": typedCall(func(ctx context.Context, c *Client, in KnowledgeCitationsCheckInput) (*KnowledgeCitationsCheckOutput, error) {
 		return c.Knowledge.CitationsCheck(ctx, in)
 	}),
+	"knowledge.composite.list": typedCall(func(ctx context.Context, c *Client, in KnowledgeCompositeListInput) (*KnowledgeCompositeListOutput, error) {
+		return c.Knowledge.CompositeList(ctx, WithInput(in))
+	}),
 	"knowledge.get": typedCall(func(ctx context.Context, c *Client, in KnowledgeGetInput) (*KnowledgeGetOutput, error) {
-		return c.Knowledge.Get(ctx, in.SourceURI, WithInput(in))
+		return c.Knowledge.Get(ctx, "", WithInput(in))
 	}),
 	"knowledge.list": typedCall(func(ctx context.Context, c *Client, in KnowledgeListInput) (*KnowledgeListOutput, error) {
 		return c.Knowledge.List(ctx, WithInput(in))
@@ -97,11 +133,17 @@ var parityCalls = map[string]parityCall{
 	"knowledge.source.list": typedCall(func(ctx context.Context, c *Client, in KnowledgeSourceListInput) (*KnowledgeSourceListOutput, error) {
 		return c.Knowledge.SourceList(ctx, WithInput(in))
 	}),
+	"knowledge.source.list_org": typedCall(func(ctx context.Context, c *Client, in KnowledgeSourceListOrgInput) (*KnowledgeSourceListOrgOutput, error) {
+		return c.Knowledge.SourceListOrg(ctx, WithInput(in))
+	}),
+	"knowledge.source.locate": typedCall(func(ctx context.Context, c *Client, in KnowledgeSourceLocateInput) (*KnowledgeSourceLocateOutput, error) {
+		return c.Knowledge.SourceLocate(ctx, in)
+	}),
 	"knowledge.vector_search_status": typedCall(func(ctx context.Context, c *Client, in KnowledgeVectorSearchStatusInput) (*KnowledgeVectorSearchStatusOutput, error) {
 		return c.Knowledge.VectorSearchStatus(ctx, WithInput(in))
 	}),
 	"live.query": typedCall(func(ctx context.Context, c *Client, in LiveQueryInput) (*LiveQueryOutput, error) {
-		return c.Live.Query(ctx, in)
+		return c.Live.Query(ctx, WithInput(in))
 	}),
 	"live.source.list": typedCall(func(ctx context.Context, c *Client, in LiveSourceListInput) (*LiveSourceListOutput, error) {
 		return c.Live.SourceList(ctx, WithInput(in))
@@ -118,8 +160,17 @@ var parityCalls = map[string]parityCall{
 	"ops.incidents": typedCall(func(ctx context.Context, c *Client, in OpsIncidentsInput) (*OpsIncidentsOutput, error) {
 		return c.Ops.Incidents(ctx, WithInput(in))
 	}),
+	"org.identity_source": typedCall(func(ctx context.Context, c *Client, in OrgIdentitySourceInput) (*OrgIdentitySourceOutput, error) {
+		return c.Org.IdentitySource(ctx, WithInput(in))
+	}),
 	"search.query": typedCall(func(ctx context.Context, c *Client, in SearchQueryInput) (*SearchQueryOutput, error) {
 		return c.LoomSearch.Query(ctx, in.Query, WithInput(in))
+	}),
+	"session.list": typedCall(func(ctx context.Context, c *Client, in SessionListInput) (*SessionListOutput, error) {
+		return c.Session.List(ctx, WithInput(in))
+	}),
+	"session.receipt": typedCall(func(ctx context.Context, c *Client, in SessionReceiptInput) (*SessionReceiptOutput, error) {
+		return c.Session.Receipt(ctx, WithInput(in))
 	}),
 	"tracker.contract": typedCall(func(ctx context.Context, c *Client, in TrackerContractInput) (*TrackerContractOutput, error) {
 		return c.Tracker.Contract(ctx, WithInput(in))

@@ -217,10 +217,12 @@ async def tracker_section_rows(
     own fact (what it fixes / caused / backports) and the open issues whose text names
     the touched functions. Shared by the pack's `qa` section and the review brief's; the
     gate is the same for both — packs and briefs are built by the ingest process and
-    cached under the CODE namespace, so only a tracker namespace that is NOT restricted
-    may feed one: a restricted tracker namespace's rows must never be readable through a
-    code namespace's cache. Status is `not_bound`, `restricted`, `served` or `empty`; a
-    failed read raises."""
+    cached under the CODE namespace, so only rows every reader of it reads alike may feed
+    one: a restricted tracker namespace's rows must never be readable through a code
+    namespace's cache, and a binding on Loom's store answers each caller from its own
+    reach, so its rows are `caller` rows, served to this caller and stored by nothing
+    (the read marks them unkeepable; a pack does not read them, `_tracker_lines`). Status
+    is `not_bound`, `restricted`, `caller`, `served` or `empty`; a failed read raises."""
     from server.identity.app.namespace_classification import is_restricted
     from server.tracker.app.binding import refresh_overrides, tracker_namespace_for
     from server.tracker.app.facts import fact_of, tracker_fact_line
@@ -264,15 +266,33 @@ async def tracker_section_rows(
                 "title": str(r.get("title") or "")[:110],
             }
         )
+    if source.on_loom:
+        return "caller", out
     return ("served" if out else "empty"), out
+
+
+async def tracker_on_loom_store(org: str, ns: str) -> bool:
+    """Whether the tracker bound to code namespace `ns` is a binding on Loom's store, which
+    answers each caller from its own reach, so nothing built for every reader of `ns`
+    holds its rows. Reads no tracker row."""
+    from server.tracker.app.binding import refresh_overrides, tracker_namespace_for
+    from server.tracker.app.source import tracker_source
+
+    await refresh_overrides()
+    tracker_ns = tracker_namespace_for(org, ns)
+    return bool(tracker_ns) and await tracker_source(org, tracker_ns).reads_loom()
 
 
 async def _tracker_lines(
     org: str, ns: str, pr_number: int, changed_symbols: list[dict[str, Any]]
 ) -> list[str]:
     """The `qa` section, or [] (absence, never a failed pack). The reads and the
-    restricted-namespace gate are tracker_section_rows'."""
+    restricted-namespace gate are tracker_section_rows'; a pack is stored, so only
+    `served` rows enter it, and a binding on Loom's store, whose rows are `caller` ones,
+    is not read."""
     try:
+        if await tracker_on_loom_store(org, ns):
+            return []
         status, rows = await tracker_section_rows(org, ns, pr_number, changed_symbols)
     except Exception as e:  # noqa: BLE001 — a pack section degrades to absence
         logger.debug("pack qa section skipped for PR %s: %s", pr_number, e)
@@ -303,6 +323,7 @@ async def _envelope_line(
     """One line under the section header saying whether the caller counts below are
     exact or a floor. ~20 tokens. Fails open to no line: the pack's other sections never
     depend on it."""
+    from server.code.app.symbol.coverage import repair_gap
     from server.code.domain.index.epistemic import envelope, scip_coverage_from_rows
 
     try:
@@ -328,6 +349,7 @@ async def _envelope_line(
             seed_paths=paths,
             scip_paths=covered,
             scip_stale=bool(marked),
+            repair_gap=await repair_gap(repo, org, ns),
         )
     except Exception:  # noqa: BLE001 — a pack line degrades to absence
         return ""

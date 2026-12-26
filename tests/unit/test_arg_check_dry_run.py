@@ -55,9 +55,11 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 
 def _message(op_name: str, keys: list[str]) -> str:
+    sent = "them" if len(keys) > 1 else "it"
     return (
-        f"This server does not know {', '.join(quoted_name(k) for k in keys)} on {op_name}; "
-        "nothing was changed. Retry once every replica runs the same release."
+        f"{op_name} does not take {', '.join(quoted_name(k) for k in keys)} on this server; "
+        f"nothing was changed. Send the call without {sent} to make the change, or retry once "
+        "every replica runs a release that previews this op."
     )
 
 

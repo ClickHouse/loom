@@ -93,17 +93,23 @@ async def _get(path: str, token: str, params: dict[str, Any] | None = None) -> t
     return await _call("GET", path, token, params=params)
 
 
+def app_assertion(application: Application) -> str:
+    """The application's signed assertion, which authenticates the request that mints an
+    installation token. FeedInputError when its key cannot sign one."""
+    issued = int(time.time()) - 60
+    claims = {"iss": application.app_id, "iat": issued, "exp": issued + 60 + ASSERTION_TTL_S}
+    try:
+        return jwt.encode(claims, application.key, algorithm="RS256")
+    except Exception:  # noqa: BLE001 — the refusal is fixed text: the library's may describe the key
+        raise FeedInputError("application key cannot sign an assertion") from None
+
+
 async def installation_token(application: Application, repo: str) -> str:
     """A token for `repo` alone, minted from the application's key. A token that could
     write is refused, so the key an operator mounts is a read-only application's."""
     name = repository(repo).split("/")[1]
     installation = positive_id(application.installation_id)
-    issued = int(time.time()) - 60
-    claims = {"iss": application.app_id, "iat": issued, "exp": issued + 60 + ASSERTION_TTL_S}
-    try:
-        assertion = jwt.encode(claims, application.key, algorithm="RS256")
-    except Exception:  # noqa: BLE001 — the refusal is fixed text: the library's may describe the key
-        raise FeedInputError("application key cannot sign an assertion") from None
+    assertion = app_assertion(application)
     data, _ = await _call(
         "POST",
         f"/app/installations/{installation}/access_tokens",

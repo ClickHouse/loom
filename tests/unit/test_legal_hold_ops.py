@@ -220,7 +220,8 @@ def test_501_targets_are_refused(corpus: HoldsWorld) -> None:
     ],
 )
 def test_targets_are_checked(corpus: HoldsWorld, target: HoldTargetInput, reason: str) -> None:
-    corpus.source("mirror", access="mirrored")
+    # Mirrored, but not by the sync (`mirror_synced`): a shared Notion source.
+    corpus.source("mirror", access="mirrored", kind="notion")
     corpus.source("worker", mode="worker")
     with pytest.raises(BadConfigError) as e:
         place(target, dry_run=True)
@@ -318,11 +319,11 @@ def directory(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(h, "_applies_by", no_estimate)
 
     def register(*, stored: int, days: int) -> tuple[Any, list[Any]]:
-        ch = _CH(_existing(retention_days=stored, warm_days=0, active=True))
+        # The stored owner is sent back, as a settings change sends it.
+        owner = "ana@acme.com"
+        ch = _CH(_existing(retention_days=stored, warm_days=0, active=True, owner_email=owner))
         monkeypatch.setattr(h, "get_client", lambda: ch)
-        body = NamespaceRegisterInput(
-            org=ORG, namespace=NS, owner_email="ana@acme.com", retention_days=days
-        )
+        body = NamespaceRegisterInput(org=ORG, namespace=NS, owner_email=owner, retention_days=days)
         return asyncio.run(h.handle_namespace_register(body)), ch.inserts
 
     return register
@@ -507,6 +508,25 @@ def test_a_mirrored_source_is_held_with_its_copies_uncounted(
     assert cov == {"source:drive": (0, True), "source:a": (32, False)}
     assert out.hold.documents == 32  # the mirror's copy is kept, not counted
     assert out.hold.targets[0].source_state == "live"
+
+
+@pytest.mark.parametrize("kind", ["slack", "linear", "recording"])
+def test_a_shared_chat_tracker_or_recording_source_is_held_in_its_mirror(
+    corpus: HoldsWorld, placing: None, kind: str
+) -> None:
+    """A chat, tracker or recording source with its own credential syncs its private
+    channels, teams or participants' meetings into the namespace's mirror, so its hold
+    covers the mirror's copies."""
+    corpus.source("feed", access="mirrored", kind=kind)
+    corpus.mirrors[MIRROR] = NS
+    out = place(_src("feed"))
+    assert corpus.writes[0]["targets"] == [("source", "feed", "id-feed")]
+    assert [(c.target, c.documents, c.mirrored) for c in out.hold.coverage] == [
+        ("source:feed", 0, True)
+    ]
+    held = asyncio.run(legal_holds.held_set(ORG, MIRROR))
+    assert held.sources == {"feed": (1,)} and not held.docs
+    assert out.hold.documents == 0
 
 
 @pytest.mark.parametrize("value", [REMOTE, f"repo:{RID}", RID])
@@ -963,6 +983,27 @@ def test_a_second_release_writes_nothing(corpus: HoldsWorld) -> None:
     assert len(corpus.writes) == 1
 
 
+def test_a_repeated_release_and_an_unchanged_update_record_the_stored_row(
+    corpus: HoldsWorld,
+) -> None:
+    """Fails when the repeat of a call whose record write failed records nothing: the
+    hold's ClickHouse row is then one version ahead of its record until its next change.
+    A dry run records nothing."""
+    corpus.seed(7, ("source", "a"), version=5)
+    corpus.seed(8, ("source", "b"), state="released", version=9)
+    active, released = (dict(r) for r in corpus.rows)
+
+    assert not update(reason="Matter 2026-14", dry_run=True).changed
+    assert not release("H-8", dry_run=True).released
+    assert corpus.recorded == []
+
+    assert not update(reason="Matter 2026-14").changed
+    assert corpus.recorded == [active]
+    assert not release("H-8").released
+    assert corpus.recorded == [active, released]
+    assert corpus.writes == []  # neither writes a hold row
+
+
 def test_target_titles(corpus: HoldsWorld) -> None:
     corpus.doc("docs://untitled")
     corpus.seed(
@@ -1070,7 +1111,7 @@ def test_get_and_list_read_a_stored_holds_coverage_alike(
 
 
 class _SeenClient:
-    """A ClickHouse client that notes, per statement, whether it read past every cache."""
+    """A ClickHouse client that notes, per statement, whether it read sequentially."""
 
     def __init__(self) -> None:
         self.sequential: list[bool] = []
@@ -1084,7 +1125,7 @@ class _SeenClient:
 
 
 @pytest.mark.legal_holds  # the real store reads, not the autouse stubs
-def test_a_read_of_stored_holds_targets_reads_past_every_cache() -> None:
+def test_a_read_of_stored_holds_targets_reads_sequentially() -> None:
     """get, a release's preview and list read a hold's row sequentially: the statements
     that read its targets inside do too, so a lagging replica never answers what an older
     version covered beside the current row."""

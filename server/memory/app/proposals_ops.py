@@ -7,17 +7,19 @@ import hashlib
 import json
 import logging
 from collections.abc import Mapping
+from contextlib import nullcontext
 from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 
-from server.core import ch_params
-from server.core.ch import get_client
+from server.core import ch_params, label_scope
+from server.core.ch import get_client, sequential_reads
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import naive_utc_now as _now
 from server.core.datetimes import parse_iso_dt
 from server.core.errors import ValidationError
 from server.core.hashing import hash_text
+from server.core.ifc import copied_class
 from server.identity.app.request_scope import request_scope
 from server.identity.app.restricted_access import named_namespaces
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope
@@ -49,6 +51,7 @@ from server.memory.domain.capture_review import (
 )
 from server.memory.domain.delete_marks import copy_rule_of
 from server.memory.domain.proposal_policy import ProposalPolicy
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.trust import hash_is_set
 from server.memory.store import proposals as proposals_repo
 from server.memory.store.usage import usage_totals
@@ -233,9 +236,33 @@ def _refuse_a_paged_count(input: MemoryProposalsInput) -> None:
         raise ValidationError("count_only counts every pending proposal; send no cursor")
 
 
-async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposalsOutput:
-    from server.memory.app import proposals as _p
+async def _admit_proposals(org: str, namespace: str) -> bool:
+    """Wait for the queue's memory rows and return whether to read sequentially."""
+    from server.core import pg, unconfirmed
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory
 
+    if not pg.enabled():
+        return False
+    # A copy rule can propose into the destination's readable shadow.
+    namespaces = label_scope.read_names(await label_scope.scope(org, [namespace]))
+    listing = await unconfirmed.listing()
+    owed = pg_memory.MEMORY_ROW
+    # A release makes a parked row due again. Check both states in the same snapshot.
+    seen = await pg_memory.barrier(
+        org, namespaces, owed, parked="history", marked=listing is not None
+    )
+    if seen.parked:
+        raise ProjectionBehindError(
+            "A memory delivery is parked. Ask an operator to restore publication before retrying."
+        )
+    return await pg_validation.admit_seen(
+        org, namespaces, seen, listing, None, owed, require_published_history=True
+    )
+
+
+async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposalsOutput:
     # Checked here, after the namespace grant, so a caller outside it is refused first.
     _refuse_a_paged_count(input)
     # The keys travel as one bound parameter, which ClickHouse refuses past its field limit.
@@ -246,16 +273,31 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     if input.mine and not me:
         # No writer behind the call: no session memory waits for its review.
         return MemoryProposalsOutput()
-    ch = get_client()
     scope = request_scope()
+    # Refuse a bad cursor before waiting for the namespace's writes.
+    bound = _cursor_scope(input, scope, asked_keys, me)
+    after = decode_bound_cursor(input.cursor, bound) if input.cursor else None
+    sequential = await _admit_proposals(input.org, input.namespace)
+    with sequential_reads() if sequential else nullcontext():
+        return await _read_proposals(input, asked_keys, scope, me, bound, after)
+
+
+async def _read_proposals(
+    input: MemoryProposalsInput,
+    asked_keys: list[str],
+    scope: ReadFilters,
+    me: str,
+    bound: tuple[str, ...],
+    after: tuple[datetime, str] | None,
+) -> MemoryProposalsOutput:
+    from server.memory.app import proposals as _p
+
+    ch = get_client()
     # A capture waits for its own writer's review: it is hidden from anyone else, unless
     # the namespace is the caller's own.
     visible_to = await capture_review.visible_to(input.org, input.namespace)
     if input.count_only:
         return await _count(ch, input, asked_keys, scope, me, visible_to)
-    # Before any read of proposals: a cursor that does not verify reads no page.
-    bound = _cursor_scope(input, scope, asked_keys, me)
-    after = decode_bound_cursor(input.cursor, bound) if input.cursor else None
     cap = settings.memory_proposals_scan_cap
     located = await proposals_repo.locate_pending(
         ch,
@@ -280,7 +322,8 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     # Each row's stored hash by memory id: the checks of a high row are read with the
     # hash its proposal does not serve.
     stored: dict[str, str] = {}
-    # Each row's stated source by memory id: its class and its trace.
+    # Each row's stated source by memory id: its class as stored, "" for a row that names
+    # none, and its trace.
     stated: dict[str, tuple[str, str]] = {}
     for r in rows:
         key, mid = str(r["memory_key"]), str(r["mid"])
@@ -295,6 +338,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         proposal = MemoryProposal(
             memory_key=key,
             memory_id=mid,
+            version_text=str(r["version"]),
             # A short secret's hash can be guessed, and this read leaves no audit row.
             content_sha256="" if sensitivity == "high" else stored[mid],
             agent=str(r.get("agent") or ""),
@@ -327,6 +371,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
             stage=stage,
             # A proposal is served as one, never as a current row.
             label=served_label.label(stage, said_by, not_current=""),
+            source_class=copied_class(fenced_class(stated[mid][0])),
         )
         kept.append((proposal, int(r["version"])))
     await _name_copy_sources(input.org, [p for p, _v in kept])
@@ -460,12 +505,10 @@ def _advise(p: MemoryProposal, *, usage_read: bool, now: datetime) -> None:
 async def _keep_visible_conflicts(
     ch: Any, org: str, namespace: str, page: list[MemoryProposal], scope: ReadFilters
 ) -> None:
-    """Under a scope below the namespace, drops from each row of `page` the contradicting
-    rows outside the scope: such a row is not named, not even by its id."""
+    """Drops from each row of `page` the contradicting rows outside the caller's read scope
+    or label scope: such a row is not named, not even by its id."""
     from server.memory.store import conflicts as conflicts_repo
 
-    if not scope.narrowed:
-        return
     visible = await conflicts_repo.ids_in_scope(
         ch, org, namespace, [i for p in page for i in p.conflict_with], scope
     )
@@ -505,25 +548,29 @@ async def _name_replaced(
 ) -> None:
     """Sets `replaces`, `replaces_total` and `flagged_total` on each row of `page`, built
     from the located `rows` in the same order, over one read of the current versions of
-    the peers they name. Where the namespace is the caller's own (`own`), a capture's
-    peers split as a keep of it splits them (`split_peers`), and only those inside the
-    caller's read scope are named. Any other row counts the peers of its
-    `conflict_with` still live or waiting, which an accept of it flags (`live_peers`). A
-    read that fails fails the listing: a keep would replace rows the answer did not name."""
+    the peers they name, inside the caller's read scope. Where the namespace is the
+    caller's own (`own`), a capture's peers split as a keep of it splits them
+    (`split_peers`). Any other row counts the peers of its `conflict_with` still live or
+    waiting, which an accept of it flags (`live_peers`). A peer the caller's label scope
+    leaves out is counted, as a keep replaces it (unless its standing outranks the kept
+    row) or flags it all the same, and never named. A read that fails fails the listing: a
+    keep would replace rows the answer did not name."""
     heads = await capture_review.peer_heads(org, namespace, rows, follow=own, ch=ch)
-    visible = {
+    in_scope = {
         memory_id: head
         for memory_id, head in heads.items()
         if row_in_read_scope(scope, head.user_id, head.session_id)
     }
+    label = await label_scope.scope(org, [namespace])
     for p, r in zip(page, rows, strict=True):
         if not (own and is_capture(r)):
-            p.flagged_total = len(live_peers(p, heads))
+            p.flagged_total = len(live_peers(r, in_scope))
             continue
-        gone, edit_only, flagged = split_peers(r, visible)
+        gone, edit_only, flagged = split_peers(r, in_scope)
         roles = [t for t in p.tags if t.startswith(memory_stage.ROLE_PREFIX)]
         shown = [(h, False) for h in gone] + [(h, True) for h in edit_only]
-        p.replaces = [_replaced(h, roles, by_edit=e) for h, e in shown[:REPLACES_SHOWN]]
+        named = [(h, e) for h, e in shown if label_scope.admits(h, label)]
+        p.replaces = [_replaced(h, roles, by_edit=e) for h, e in named[:REPLACES_SHOWN]]
         p.replaces_total = len(shown)
         p.flagged_total = len(flagged)
 
@@ -533,8 +580,9 @@ def _replaced(head: Any, capture_roles: list[str], *, by_edit: bool) -> Replaced
     text nor its hash, so it is never revised in bulk. `kept_tags` are its own tags with
     the capture's roles, adopted as a keep adopts the capture's."""
     memory_id = str(head.memory_id)
+    source_class = copied_class(fenced_class(str(head.source_class or "")))
     if head.sensitivity == "high":
-        return ReplacedMemory(memory_id=memory_id, by_edit=by_edit)
+        return ReplacedMemory(memory_id=memory_id, by_edit=by_edit, source_class=source_class)
     text = head.value if isinstance(head.value, str) else json.dumps(head.value)
     return ReplacedMemory(
         memory_id=memory_id,
@@ -542,6 +590,7 @@ def _replaced(head: Any, capture_roles: list[str], *, by_edit: bool) -> Replaced
         value_preview=text[:_PREVIEW_CHARS],
         by_edit=by_edit,
         kept_tags=memory_stage.adopted_tags([*head.tags, *capture_roles], roles=("user",)),
+        source_class=source_class,
     )
 
 
@@ -627,7 +676,10 @@ async def handle_memory_proposal_decide(
         actor=actor,
         decider=decider,
         reason=input.reason,
-        approved_sha256=input.approved_sha256,
+        approved_sha256={k: r.content_sha256 for k, r in input.approved_rows.items()}
+        or input.approved_sha256,
+        reviewed_heads={k: (r.memory_id, int(r.version)) for k, r in input.approved_rows.items()}
+        or None,
     )
     # The cached review counts hold the proposals: they are stale now.
     forget_review_counts(input.org, input.namespace)
@@ -649,6 +701,7 @@ async def handle_memory_proposal_decide(
                 reason=r.reason,
                 code=r.code,
                 memory_id=r.memory_id,
+                version_text=r.version_text,
                 self_accepted=r.self_accepted,
                 citation_check=check,
             )

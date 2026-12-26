@@ -62,6 +62,7 @@ class HoldsWorld:
     sources: dict[tuple[str, str], list[SimpleNamespace]] = field(default_factory=dict)
     retention: dict[tuple[str, str], int] = field(default_factory=dict)
     writes: list[dict[str, Any]] = field(default_factory=list)
+    recorded: list[dict[str, Any]] = field(default_factory=list)  # rows handed to the record
     leases_taken: list[str] = field(default_factory=list)
     directory_rows: list[tuple[str, str]] = field(default_factory=list)
     lease_busy: bool = False
@@ -232,7 +233,7 @@ class HoldsWorld:
         if self.unreadable:
             raise ConnectionError("clickhouse is down")
 
-    async def active_rows(self, org: str, ns: str) -> list[dict[str, Any]]:
+    async def active_rows(self, org: str, ns: str, **_: Any) -> list[dict[str, Any]]:
         """A mirror's are those of its namespace: it holds none of its own."""
         self._check()
         ns = self.mirrors.get(ns, ns)
@@ -265,6 +266,9 @@ class HoldsWorld:
         self.rows.append(dict(row))
         self.writes.append(dict(row))
 
+    async def record(self, rows: Sequence[dict[str, Any]]) -> None:
+        self.recorded.extend(dict(r) for r in rows)
+
     async def marked_candidates(self, org: str, ns: str, cut: datetime) -> list[dict[str, Any]]:
         return [
             dict(r)
@@ -272,7 +276,7 @@ class HoldsWorld:
             if r["state"] == "active" and r["erased_at"] is None and r["placed_at"] <= cut
         ]
 
-    async def source_tags_of(self, org: str, ns: str, uris: list[str]) -> dict[str, Any]:
+    async def source_tags_of(self, org: str, ns: str, uris: list[str], **_: Any) -> dict[str, Any]:
         self._check()
         docs = self.docs.get((ORG, ns), {})
         return {u: (source_names_of(docs[u].tags), docs[u].title) for u in uris if u in docs}
@@ -587,6 +591,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> HoldsWorld:
         "document_addresses_in",
         _counted(w, "document_addresses_in", w.document_addresses_in),
     )
+    monkeypatch.setattr(store, "record", w.record)  # not a statement of its own count
     monkeypatch.setattr(leases, "cluster_lease", w.cluster_lease)
     monkeypatch.setattr(legal_holds, "account_change", w.account_change)
     monkeypatch.setattr(machines, "fleet_at", w.fleet_at)

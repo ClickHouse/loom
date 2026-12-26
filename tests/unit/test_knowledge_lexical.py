@@ -10,8 +10,9 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.app.search import ChunkHit, HybridSearchQuery, fuse_rrf, lexical_search
+from server.knowledge.app.search import ChunkHit, HybridSearchQuery, lexical_search
 from server.knowledge.store.lexical import TOKEN_GUARD
+from tests.unit.fusion_fake import fuse
 
 
 @pytest.fixture(autouse=True)
@@ -103,7 +104,9 @@ async def test_lexical_search_sql_shape_and_cold_corpus_short_circuit() -> None:
 
     ch = Leg()
     hits = await lexical_search(_q(), ch=ch)
-    (sql, params), (row_sql, row_params) = ch.calls
+    (sql, params), *reads = ch.calls
+    [(row_sql, row_params)] = [c for c in reads if "FROM loom.chunks " in c[0]]
+    [(copy_sql, copy_params)] = [c for c in reads if "FROM loom.chunk_ivf " in c[0]]
     # token-based tf, as df is; the context and the text are split once and dl is
     # their word count
     assert sql.startswith(
@@ -125,12 +128,13 @@ async def test_lexical_search_sql_shape_and_cold_corpus_short_circuit() -> None:
     assert "cosineDistance" not in sql and "doc_superseded_at IS NULL" in sql
     assert params["toks"] == ["deploy", "rollback"] and params["idfs"] == [1.5, 2.5]
     assert params["avgdl"] == 120.0 and params["window"] == 10
-    # the row read: the hit's columns and the distance, at the ranked key, under the
-    # same filters
-    assert "cosineDistance(embedding, {q:Array(Float32)}) AS distance" in row_sql
+    # the row read: the hit's columns at the ranked key, under the same filters; the
+    # distance is read from the key's copy row, which holds the chunk's vector
+    assert "cosineDistance" not in row_sql
     assert "doc_superseded_at IS NULL" in row_sql
     assert "(namespace, source_uri, chunk_idx, doc_version) IN {keys:" in row_sql
-    assert row_params["keys"] == [("ns", "kb://a", 2, 7)]
+    assert row_params["keys"] == copy_params["keys"] == [("ns", "kb://a", 2, 7)]
+    assert "cosineDistance(embedding, {q:Array(Float32)}) AS distance" in copy_sql
     assert hits[0].lexical_score == 3.2 and hits[0].score == 3.2 and hits[0].section == "Ops"
     assert hits[0].context == "Ops"  # the stored context rides the hit, for a reranker
     assert hits[0].distance == 0.4  # the lexical leg carries the cosine too
@@ -154,6 +158,10 @@ def _hit(uri: str, idx: int, *, distance: float, lex: float = 0.0) -> ChunkHit:
     )
 
 
+def _fuse(sem: list[ChunkHit], lex: list[ChunkHit], *, top_k: int) -> list[ChunkHit]:
+    return fuse(semantic=sem, lexical=lex, top_k=top_k)
+
+
 def test_fuse_rrf_rewards_agreement_and_tolerates_single_leg_hits() -> None:
     sem = [_hit("a", 0, distance=0.10), _hit("b", 0, distance=0.20), _hit("c", 0, distance=0.30)]
     lex = [
@@ -161,7 +169,7 @@ def test_fuse_rrf_rewards_agreement_and_tolerates_single_leg_hits() -> None:
         _hit("d", 0, distance=0.90, lex=4.0),
         _hit("a", 0, distance=0.10, lex=1.0),
     ]
-    fused = fuse_rrf(sem, lex, top_k=10)
+    fused = _fuse(sem, lex, top_k=10)
     order = [h.source_uri for h in fused]
     # b: sem rank 2 + lex rank 1 beats a: sem rank 1 + lex rank 3
     assert order[:2] == ["b", "a"]
@@ -172,11 +180,11 @@ def test_fuse_rrf_rewards_agreement_and_tolerates_single_leg_hits() -> None:
     assert math.isclose(by["d"].score, 1 / 62)  # lexical-only hit keeps one term
     assert by["b"].lexical_score == 5.0 and by["b"].distance == 0.20
     # a lexical hit with zero BM25 contributes no lexical term
-    fused = fuse_rrf(sem, [_hit("c", 0, distance=0.30, lex=0.0)], top_k=10)
+    fused = _fuse(sem, [_hit("c", 0, distance=0.30, lex=0.0)], top_k=10)
     assert math.isclose({h.source_uri: h for h in fused}["c"].score, 1 / 63)
-    assert len(fuse_rrf(sem, lex, top_k=2)) == 2
+    assert len(_fuse(sem, lex, top_k=2)) == 2
     # deterministic: same inputs, same order
-    assert [h.source_uri for h in fuse_rrf(sem, lex, top_k=10)] == order
+    assert [h.source_uri for h in _fuse(sem, lex, top_k=10)] == order
 
 
 def test_handler_modes_and_cold_namespace_fallback(monkeypatch: pytest.MonkeyPatch) -> None:

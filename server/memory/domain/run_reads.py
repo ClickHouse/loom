@@ -36,6 +36,9 @@ PARENT_CHAIN_MAX: Final = 16
 READS_MAX: Final = 20_000
 # The values `subjects` leaves out: no principal.
 _NO_SUBJECT: Final = frozenset({"", "-"})
+# The grant cache watermark kind a user or session erasure of runs' reads moves, so each
+# process records again a read it remembers recording (`server.memory.app.run_reads`).
+ERASED_KIND: Final = "run_reads"
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,10 +65,10 @@ class RunReads:
     continues, the run first; `recorded` whether a run of the chain holds a read row (one
     read beside it does not count); `incomplete` whether a run of the chain is marked
     incomplete (a key read beside it marks only its items); `truncated` whether a level
-    held more than `READS_MAX` rows besides its item entries; `items` the item entries;
-    `items_incomplete` whether a key lost item reads; `items_truncated` whether a level
-    held more than `READS_MAX` item entries; `mirror_reads` the `(run key, mirror)` of each
-    read row of a mirror."""
+    held more than `READS_MAX` rows besides its item entries, or the parent chain ran past
+    `PARENT_CHAIN_MAX` runs; `items` the item entries; `items_incomplete` whether a key
+    lost item reads; `items_truncated` whether a level held more than `READS_MAX` item
+    entries; `mirror_reads` the `(run key, mirror)` of each read row of a mirror."""
 
     run_key: str
     begin: BeginRow | None

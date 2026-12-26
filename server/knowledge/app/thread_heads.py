@@ -76,4 +76,6 @@ async def head_title(org: str, namespace: str, thread_id: str) -> str:
     head = await pg_threads.fetch_head(org, namespace, thread_id)
     if head is None:
         return ""
+    if not head.reach_removed:
+        return head.title  # a head of a target with no removals is admitted by any scope
     return head.title if label_scope.admits(head, await label_scope.scope(org, [namespace])) else ""

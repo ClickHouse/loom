@@ -1294,6 +1294,7 @@ def test_a_refused_platform_admins_default_records_no_org_on_a_recording_cell(
         cell_router, "directory_answer", AsyncMock(return_value=cell_router.ATTACHING)
     )
     monkeypatch.setattr(pg, "fetchval", _fetchval)
+    monkeypatch.setattr(pg, "fetchval_in_transaction", _fetchval)
     monkeypatch.setattr(scim, "refuses_auth", _deactivated)
     _grants(monkeypatch, {"team": 2})
     _inputs["kinds"].update({"team": "memory"})
@@ -1389,6 +1390,40 @@ def test_an_org_admins_search_home_stands_only_where_it_reads_without_its_reach(
     writer = dataclasses.replace(admin, roles=(Role.WRITER,))
     assert asyncio.run(home.search_home(writer, "o", ["alice", "team"], "team")) == "alice"
     assert asked == ["alice"]
+
+
+@pytest.mark.parametrize(("admitted", "expected"), [({"team"}, "team"), (set(), "")])
+def test_an_admins_first_home_is_the_first_name_it_reads_without_its_reach(
+    monkeypatch: pytest.MonkeyPatch, admitted: set[str], expected: str
+) -> None:
+    """With no default to fall back to, an admin's search home is its own namespace, else
+    the first of the fan-out the gate admits it to without its reach, else none; a
+    writer's is its own namespace, else the first, with no gate asked."""
+    import dataclasses
+
+    from server.auth.authz import CachedGate
+
+    asked: list[str] = []
+
+    async def _admits(self: Any, namespace: str, required_role: Role) -> bool:
+        asked.append(namespace)
+        return namespace in admitted
+
+    monkeypatch.setattr(CachedGate, "admits_without_reach", _admits)
+    admin = AuthInfo(
+        subject="alice@example.com",
+        org="o",
+        namespaces=("team",),
+        roles=(Role.ORG_ADMIN,),
+        is_service_account=False,
+    )
+    fanout = ["col-a", "alice", "team"]
+    assert asyncio.run(home.first_home(admin, "o", fanout)) == expected
+    assert asked == ["alice", "col-a", "team"]
+    writer = dataclasses.replace(admin, roles=(Role.WRITER,))
+    assert asyncio.run(home.first_home(writer, "o", fanout)) == "alice"
+    assert asyncio.run(home.first_home(writer, "o", ["col-a", "team"])) == "col-a"
+    assert asked == ["alice", "col-a", "team"]
 
 
 @pytest.mark.parametrize("role", [Role.WRITER, Role.PLATFORM_ADMIN])

@@ -10,7 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, get_args
@@ -18,12 +18,16 @@ from typing import TYPE_CHECKING, Any, get_args
 if TYPE_CHECKING:
     from pydantic import BaseModel
 
+    from server.core.refusals import Refusal
     from server.operations.base import Operation
 
 ROOT = Path(__file__).resolve().parents[2]
 
-_WORD_SPLIT = re.compile(r"[._\-\s]+")
+_WORD_SPLIT = re.compile(r"[._\-+\s]+")
 _NON_IDENT = re.compile(r"[^A-Za-z0-9_]")
+# A Markdown code span: a run of backticks up to the next run of the same length.
+CODE_SPAN = r"(?<!`)(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`)"
+_CODE_SPAN_OR_ANGLE = re.compile(rf"{CODE_SPAN}|<(?!\s)", re.DOTALL)
 
 
 def pascal(name: str) -> str:
@@ -35,6 +39,13 @@ def ident(name: str) -> str:
     """`name` with every non-identifier character replaced, never starting with a digit."""
     n = _NON_IDENT.sub("_", name)
     return f"_{n}" if n[:1].isdigit() else n
+
+
+def prose(text: str) -> str:
+    """`text` for a Markdown page: outside a code span, a `<` that no white space follows
+    is written `&lt;`, so a placeholder such as `<id>` shows as written and opens no
+    element. A backslash escapes nothing here: no description writes one before a `<`."""
+    return _CODE_SPAN_OR_ANGLE.sub(lambda found: found[0] if found["ticks"] else "&lt;", text)
 
 
 @dataclass(frozen=True)
@@ -158,6 +169,31 @@ def session_content_ops() -> list[str]:
     return sorted(op.name for op in ALL_OPERATIONS if op.session_content)
 
 
+def stores_content_ops() -> list[str]:
+    """The names of the served ops the registry marks `stores_content`, sorted: the
+    writes a client built to require labelled writes sends only once the server reports
+    them enforced."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    return sorted(op.name for op in ALL_OPERATIONS if op.stores_content)
+
+
+def reason_classes(rows: Sequence[Refusal] | None = None) -> dict[str, str]:
+    """Each refusal reason with an SDK class of its own (`server.core.refusals`), with that
+    class, sorted by reason. A class extends the class of one code, so a row whose code is
+    another raises ValueError: the SDKs would raise a class the code does not answer."""
+    from server.core.refusals import REFUSALS, SDK_CLASS_CODES
+
+    out: dict[str, str] = {}
+    for row in REFUSALS if rows is None else rows:
+        if not row.sdk_class:
+            continue
+        if SDK_CLASS_CODES[row.sdk_class] != row.code:
+            raise ValueError(f"{row.reason}: {row.sdk_class} cannot carry code {row.code}")
+        out[row.reason] = row.sdk_class
+    return dict(sorted(out.items()))
+
+
 # How `APPLIED_FIELDS` writes a field of each item of a request's `entries` list.
 _EACH_ENTRY = "entries[]."
 
@@ -174,16 +210,90 @@ def _entry_model(op: Operation) -> type[BaseModel]:
     raise ValueError(f"APPLIED_FIELDS: {op.name} has no `entries` list of models")
 
 
+def mcp_tool_ops() -> dict[str, str]:
+    """Each tool name a deployment's MCP listing may carry, with the op it calls, sorted by
+    tool name: every op that is not hidden from MCP, the code upload tools included,
+    which a deployment may serve. `loom_op` names its op per call and `loom_activate`
+    calls none, so neither has an entry. The SDK tool helpers read it to check a call's
+    applied fields."""
+    from server.operations.registry import ALL_OPERATIONS
+    from server.operations.toolsets import hidden_from_mcp
+
+    return dict(
+        sorted(
+            (op.mcp_tool_name, op.name)
+            for op in ALL_OPERATIONS
+            if not hidden_from_mcp(op.name, code_upload_tools=True)
+        )
+    )
+
+
+def loom_op_help() -> list[str]:
+    """The `op` values a `loom_op` call reads as a help call, which runs no op, sorted. The
+    SDK tool helpers add no scope to such a call and check nothing it answers."""
+    from server.transport.mcp_op import LOOM_OP_HELP_NAMES
+
+    return sorted(LOOM_OP_HELP_NAMES)
+
+
+def no_default_namespace_ops() -> list[str]:
+    """The ops an MCP call that names no namespace is given none for, sorted: those MCP
+    fills no default namespace into (`arg_check.fills_namespace`), and the op `loom_search`
+    runs, which reads the caller's home and own namespaces and drops one a call names
+    (`mcp_auth._screen_tool_call`). The SDK tool helpers add the Agent's namespace to a call
+    of any other op they know: a newer op's fill is the server's to decide."""
+    from server.operations.registry import ALL_OPERATIONS
+    from server.transport.arg_check import fills_namespace
+    from server.transport.mcp_call import SEARCH_OP
+
+    unfilled = {op.name for op in ALL_OPERATIONS if not fills_namespace(op.name)}
+    return sorted(unfilled | {SEARCH_OP})
+
+
+def mcp_agent_aliases() -> dict[str, str]:
+    """The MCP client names the server takes as another agent id, each with that id,
+    sorted (`mcp_identity.CLIENT_AGENT_ALIASES`). The SDK tool helpers fold an Agent's
+    name with it as the server folds the connection's client name."""
+    from server.transport.mcp_identity import CLIENT_AGENT_ALIASES
+
+    return dict(sorted(CLIENT_AGENT_ALIASES.items()))
+
+
+def mcp_agent_max_chars() -> int:
+    """The longest agent id the server makes of an MCP client name."""
+    from server.transport.mcp_identity import AGENT_MAX_CHARS
+
+    return AGENT_MAX_CHARS
+
+
+def toolset_max_chars() -> int:
+    """The longest toolset value a token mint takes."""
+    from server.operations.toolsets import TOOLSET_MAX_CHARS
+
+    return TOOLSET_MAX_CHARS
+
+
+def reply_chars_max() -> int:
+    """The largest `reply_chars` a call or an MCP connection may send."""
+    from server.operations.reply_shape import REPLY_CHARS_WIRE_MAX
+
+    return REPLY_CHARS_WIRE_MAX
+
+
 def applied_fields() -> dict[str, dict[str, str]]:
     """`server.operations.applied_fields.APPLIED_FIELDS`, checked against the registry:
     each op is served, each field is one of its input's (`entries[].f` one of each
     entry's), each proof is one of its output's, and a field of each entry names a proof,
     since a server that does not know it drops it without naming it. ValueError names the
-    first entry that is not so. Every content read (`Operation.returns_content`) gains the
-    row `"audience": "audience"`: its answer echoes the audience it was read for."""
+    first entry that is not so. After the table's rows, every op whose input takes
+    `ReplyResume` gets `reply_offset` with no proof (a continuation a server a release
+    behind serves from the start names it in `ignored_args`), and every content read
+    (`Operation.returns_content`) gets `"audience": "audience"` (its answer echoes the
+    audience it was read for)."""
     from server.operations.applied_fields import APPLIED_FIELDS
     from server.operations.content import returns_content
     from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+    from server.operations.reply_shape import ReplyResume
 
     for name, fields in APPLIED_FIELDS.items():
         op = OPERATIONS_BY_NAME.get(name)
@@ -199,11 +309,13 @@ def applied_fields() -> dict[str, dict[str, str]]:
                 raise ValueError(f"APPLIED_FIELDS: {name} takes no request field {field}")
             if proof and proof not in op.output_model.model_fields:
                 raise ValueError(f"APPLIED_FIELDS: {name} answers no field {proof}")
-    rows = {name: dict(fields) for name, fields in APPLIED_FIELDS.items()}
-    for op in ALL_OPERATIONS:
+    table = {name: dict(fields) for name, fields in APPLIED_FIELDS.items()}
+    for op in sorted(ALL_OPERATIONS, key=lambda op: op.name):
+        if issubclass(op.input_model, ReplyResume):
+            table.setdefault(op.name, {})["reply_offset"] = ""
         if returns_content(op):
-            rows.setdefault(op.name, {})["audience"] = "audience"
-    return dict(sorted(rows.items()))
+            table.setdefault(op.name, {})["audience"] = "audience"
+    return table
 
 
 def running_checkout() -> Path | None:

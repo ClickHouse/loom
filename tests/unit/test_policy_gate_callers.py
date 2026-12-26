@@ -7,7 +7,9 @@ A defect this fails on: a fourth function that asks the gate, or a third that bu
 `CallContext`, with labels of its own choosing. A call judged under other labels than its
 ledger row is filed under is not related to the caller's other calls by a rule keyed by
 agent, user or session. The handlers that ask through `gate_row` are listed with their ops
-in `tests/unit/test_ledger_row_handler_namespace.py`.
+in `tests/unit/test_ledger_row_handler_namespace.py`; `gate_row`, the handler of a
+`knowledge.get` of several documents, that of a `knowledge.get` of an entity address and
+the review drafts of an assistant answer's `wrong` label ask through `gate_namespace`.
 """
 
 from __future__ import annotations
@@ -26,16 +28,34 @@ ASKS: dict[tuple[str, str], tuple[str, str]] = {
         "the validated input's agent and session and the user the token is pinned to, else "
         "the validated input's, `-` for an empty one and for one the input lacks",
     ),
-    (GATE_FILE, "gate_row"): (
+    (GATE_FILE, "gate_namespace"): (
         "the kept call's, which are the three its ledger row is filed under",
-        "none: a `breadth_within` leaf is bound to the labels asked with, a user and a "
-        "session without the white space around them and an empty one of the three as `-`",
+        "the kept call's: the labels asked with, but for the session the call sent in place of "
+        "one its client only declared; a user and a session without the white space around "
+        "them and an empty one of the three as `-`",
     ),
-    ("server/code/app/lead.py", "_policy"): (
+    (GATE_FILE, "admits_nested"): (
         "the kept call's (`kept_labels`), which are the three the ledger row of the call "
-        "that asked for the lead answer is filed under; with no kept call, the three of "
-        "`exposed_as`",
-        "the leg query's agent and user, `-` for an empty one, and `-` for the session",
+        "that made the nested call (a code lead's leg, a composite read's part) is filed "
+        "under; with no kept call, the three of `exposed_as`",
+        "the nested call's agent and user, `-` for an empty or absent one, and `-` for the session",
+    ),
+}
+# (file, function) of each ask for a namespace a handler admitted the caller on beside the
+# one the call names (`gate_namespace`), and which namespace that is.
+NAMESPACE_ASKS: dict[tuple[str, str], str] = {
+    (GATE_FILE, "gate_row"): "the namespace of the row the call acts on, which the handler noted",
+    ("server/knowledge/app/reports.py", "_takes_drafts"): (
+        "the namespace of each item a person's `wrong` on an assistant answer files a review "
+        "draft in, judged as a write, once the labeler passed the viewer check there and "
+        "before any item there is read"
+    ),
+    ("server/knowledge/app/fetch_items.py", "authorize_items"): (
+        "each other namespace an item of a `knowledge.get` of several documents is read in, "
+        "once the caller passed its viewer check there, and the namespace that holds the "
+        "entity record a `knowledge.get` of an entity address serves, once the record is "
+        "found: for a read of one address before the record is served, for an entity item "
+        "before any item of the call is read"
     ),
 }
 # (file, function) of each `CallContext` built, and the labels it holds.
@@ -119,3 +139,24 @@ def test_every_call_context_built_is_listed_with_the_labels_it_holds() -> None:
     _, contexts = _found()
     assert contexts == set(CONTEXTS)
     assert all(CONTEXTS.values())
+
+
+def test_every_ask_for_a_namespace_a_handler_admitted_is_listed() -> None:
+    """Fails when a function asks `gate_namespace` without being listed with the namespace
+    it asks for: a namespace no handler check admitted the caller on would be judged."""
+    found: set[tuple[str, str]] = set()
+    for path in sorted((ROOT / "server").rglob("*.py")):
+        text = path.read_text()
+        if "gate_namespace(" not in text:
+            continue
+        rel = str(path.relative_to(ROOT))
+        for function in ast.walk(ast.parse(text)):
+            if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            for node in ast.walk(function):
+                if isinstance(node, ast.Call):
+                    func = node.func
+                    name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+                    if name == "gate_namespace":
+                        found.add((rel, function.name))
+    assert found == set(NAMESPACE_ASKS)

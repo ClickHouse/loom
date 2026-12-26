@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.core import pg, pg_registry
-from server.core.ch import query_tag
+from server.core.ch import decision_settings, query_step_tag, query_tag, sequential_reads
 from server.core.ch_params import chunks, chunks_multi, pair_widths
 from server.core.repo_base import _CHClient, _default_client
 
@@ -270,6 +270,8 @@ async def _mutate(
 
 
 CONSENTS = "loom.delegation_consents"
+# The consent step's name, after its erasure's tag (`query_step_tag`), which keeps the
+# operation and the request id first for `insights.store.usage_measures`.
 CONSENTS_TAG = "erasure.delegation_consents"
 # The versions of each consent in `ids` below the newest version an erasure read of it,
 # which `newest` holds in the order of `ids`.
@@ -283,9 +285,12 @@ _BELOW_NEWEST = (
 class MatchedConsent:
     """A consent with a version an erasure's scope matches, as its newest version reads."""
 
+    bot_id: str
+    person_id: str
     consent_id: str
     version: int  # the newest
-    live: bool  # the newest is neither revoked nor expired
+    # The newest is not revoked, and a token minted under it may still be live.
+    unended: bool
     named: bool  # the newest is in the scope too
 
 
@@ -299,27 +304,38 @@ def _consent_scope(where: str, params: dict[str, Any]) -> tuple[str, dict[str, A
 
 
 async def matched_consents(
-    org: str, where: str, params: dict[str, Any], *, ch: _CHClient | None = None
+    org: str,
+    where: str,
+    params: dict[str, Any],
+    *,
+    unended: str,
+    ch: _CHClient | None = None,
 ) -> list[MatchedConsent]:
     """Every consent of `org` with a version `where` matches, as its newest version reads:
     a step ends the consent when that version is in the scope, and otherwise deletes only
-    the older versions that are. Read with sequential consistency: a consent approved a
-    moment ago must not be deleted unrevoked."""
-    from server.core.ch import decision_settings, sequential_reads
-
+    the older versions that are. `unended` is the condition of a consent not yet ended,
+    which the auth plane owns (`consent.UNENDED`). Read with sequential consistency: a
+    consent approved a moment ago must not be deleted unrevoked."""
     ch = ch or _default_client()
     where, params = _consent_scope(where, params)
-    with query_tag(CONSENTS_TAG), sequential_reads():
+    with query_step_tag(CONSENTS_TAG), sequential_reads():
         rows = await ch.query_all(
-            "SELECT consent_id, version, revoked = 0 AND expires_at > now64(3) AS live, "
-            f"({where}) AS named FROM {CONSENTS} FINAL WHERE org = {{org:String}} AND "
-            f"consent_id IN (SELECT consent_id FROM {CONSENTS} WHERE org = {{org:String}} "
-            f"AND {where})",
+            f"SELECT bot_id, person_id, consent_id, version, ({unended}) AS unended,"
+            f" ({where}) AS named "
+            f"FROM {CONSENTS} FINAL WHERE org = {{org:String}} AND consent_id IN "
+            f"(SELECT consent_id FROM {CONSENTS} WHERE org = {{org:String}} AND {where})",
             {"org": org, **params},
             settings=decision_settings(),
         )
     return [
-        MatchedConsent(str(r["consent_id"]), int(r["version"]), bool(r["live"]), bool(r["named"]))
+        MatchedConsent(
+            str(r["bot_id"]),
+            str(r["person_id"]),
+            str(r["consent_id"]),
+            int(r["version"]),
+            bool(r["unended"]),
+            bool(r["named"]),
+        )
         for r in rows
     ]
 
@@ -368,7 +384,7 @@ async def _delete_consent_rows(match: str, params: dict[str, Any], ch: _CHClient
     from server.erasure.store.mutations import count_then_mutate
 
     where = "org = {org:String} AND " + match
-    with query_tag(CONSENTS_TAG):
+    with query_step_tag(CONSENTS_TAG):
         return await count_then_mutate(
             CONSENTS,
             count_where=where,

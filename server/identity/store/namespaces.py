@@ -15,9 +15,9 @@ from datetime import datetime
 from typing import Any, Literal
 
 from server.core import pg, pg_grants, pg_registry
-from server.core.ch import own_write_reads
+from server.core.ch import decision_reads, decision_settings, own_write_reads
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
-from server.core.pg_registry import equals, equals_any, exactly, folded
+from server.core.pg_registry import each_spelling, equals, exactly, folded
 from server.core.repo_base import _CHClient, _default_client
 
 # The namespace switches a capture reads: nullable Bool columns, NULL when never set.
@@ -34,14 +34,16 @@ async def fetch_row(
     if pg.enabled():
         return await pg_registry.row(org, namespace)
     ch = ch or _default_client()
-    row = await ch.query_one(
-        """
-        SELECT * FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-        LIMIT 1
-        """,
-        params={"org": org, "ns": namespace},
-    )
+    # A decision statement: whether the name is registered, and to whom, decides a claim.
+    with decision_reads():
+        row = await ch.query_one(
+            """
+            SELECT * FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+            LIMIT 1
+            """,
+            params={"org": org, "ns": namespace},
+        )
     return dict(row) if row else None
 
 
@@ -88,6 +90,29 @@ async def classifications(
     return {str(r["namespace"]): str(r["classification"]) for r in rows}
 
 
+async def owners(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, str]:
+    """The `owner_email` of each of `namespaces` that has a directory row."""
+    if pg.enabled():
+        rows = await pg_registry.select(
+            ("namespace", "owner_email"),
+            "org = $1 AND namespace = ANY($2::text[])",
+            org,
+            list(namespaces),
+        )
+    else:
+        rows = await (ch or _default_client()).query_all(
+            """
+            SELECT namespace, owner_email FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND namespace IN {ns:Array(String)}
+            LIMIT {n:UInt32}
+            """,
+            params={"org": org, "ns": list(namespaces), "n": len(namespaces)},
+        )
+    return {str(r["namespace"]): str(r["owner_email"] or "") for r in rows}
+
+
 LIFECYCLE_COLUMNS = (
     "namespace",
     "archived_on",
@@ -96,36 +121,20 @@ LIFECYCLE_COLUMNS = (
 )
 
 
-async def lifecycle_rows(
-    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+async def directory_columns(
+    org: str,
+    namespaces: Sequence[str],
+    columns: Sequence[str],
+    *,
+    settings: dict[str, Any] | None = None,
+    ch: _CHClient | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """{namespace: its archive date, replacements and down-rank factor} of each of
-    `namespaces` that has a directory row."""
+    """{namespace: its `columns`} of each of `namespaces` that has a directory row, from the
+    registry's head under the Postgres authority. `columns` includes `namespace`;
+    `settings` go with the ClickHouse read."""
     names = sorted(set(namespaces))
     if not names:
         return {}
-    if pg.enabled():
-        rows = await pg_registry.select(
-            LIFECYCLE_COLUMNS, "org = $1 AND namespace = ANY($2::text[])", org, names
-        )
-    else:
-        rows = await (ch or _default_client()).query_all(
-            f"SELECT {', '.join(LIFECYCLE_COLUMNS)} FROM loom.namespaces FINAL "
-            "WHERE org = {org:String} AND namespace IN {ns:Array(String)} LIMIT {n:UInt32}",
-            params={"org": org, "ns": names, "n": len(names)},
-        )
-    return {str(r["namespace"]): dict(r) for r in rows}
-
-
-async def decision_categories(
-    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
-) -> dict[str, list[str]]:
-    """{namespace: its stored decision categories} of each of `namespaces` that has a
-    directory row."""
-    names = sorted(set(namespaces))
-    if not names:
-        return {}
-    columns = ("namespace", "decision_categories")
     if pg.enabled():
         rows = await pg_registry.select(
             columns, "org = $1 AND namespace = ANY($2::text[])", org, names
@@ -135,8 +144,17 @@ async def decision_categories(
             f"SELECT {', '.join(columns)} FROM loom.namespaces FINAL "
             "WHERE org = {org:String} AND namespace IN {ns:Array(String)} LIMIT {n:UInt32}",
             params={"org": org, "ns": names, "n": len(names)},
+            settings=settings,
         )
-    return {str(r["namespace"]): list(r["decision_categories"] or []) for r in rows}
+    return {str(r["namespace"]): dict(r) for r in rows}
+
+
+async def lifecycle_rows(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """{namespace: its archive date, replacements and down-rank factor} of each of
+    `namespaces` that has a directory row."""
+    return await directory_columns(org, namespaces, LIFECYCLE_COLUMNS, ch=ch)
 
 
 async def opt_out_lists(
@@ -144,21 +162,24 @@ async def opt_out_lists(
 ) -> dict[str, str]:
     """{namespace: its stored attribution opt-out list} of each of `namespaces` that has a
     directory row."""
-    names = sorted(set(namespaces))
-    if not names:
-        return {}
-    columns = ("namespace", "attribution_opt_out")
-    if pg.enabled():
-        rows = await pg_registry.select(
-            columns, "org = $1 AND namespace = ANY($2::text[])", org, names
-        )
-    else:
-        rows = await (ch or _default_client()).query_all(
-            f"SELECT {', '.join(columns)} FROM loom.namespaces FINAL "
-            "WHERE org = {org:String} AND namespace IN {ns:Array(String)} LIMIT {n:UInt32}",
-            params={"org": org, "ns": names, "n": len(names)},
-        )
-    return {str(r["namespace"]): str(r["attribution_opt_out"] or "") for r in rows}
+    rows = await directory_columns(org, namespaces, ("namespace", "attribution_opt_out"), ch=ch)
+    return {ns: str(r["attribution_opt_out"] or "") for ns, r in rows.items()}
+
+
+async def person_grouping(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, str]:
+    """{namespace: its stored person-grouping policy} of each of `namespaces` that has a
+    directory row, read from a replica that has every change of it. Its answer decides
+    whether a read is refused."""
+    rows = await directory_columns(
+        org,
+        namespaces,
+        ("namespace", "facet_person_grouping"),
+        settings={"select_sequential_consistency": 1, **decision_settings()},
+        ch=ch,
+    )
+    return {ns: str(r["facet_person_grouping"]) for ns, r in rows.items()}
 
 
 async def answer_defaults(
@@ -324,12 +345,20 @@ async def login_emails(org: str, subjects: list[str], *, ch: _CHClient | None = 
     return [str(r["email"]) for r in rows]
 
 
-# `login_emails` on the registry's and the links' heads.
+# `login_emails` on the registry's and the links' heads: per spelling (`each_spelling`), one
+# probe of each folded index.
 _PG_LOGIN_EMAILS = f"""
-SELECT min(n.contact_email) AS email FROM loom.namespaces AS n
-WHERE n.org = $1 AND n.active AND n.contact_email <> ''
-  AND ({equals_any(folded("n.owner_email"), "$2::text[]")}
-       OR ({equals_any(folded("n.contact_email"), "$2::text[]")} AND {pg_grants.VERIFIED_EMAIL}))
+SELECT min(n.contact_email) AS email
+FROM {each_spelling("$2::text[]")} AS s
+CROSS JOIN LATERAL (
+    SELECT n.contact_email FROM loom.namespaces AS n
+    WHERE n.org = $1 AND n.active AND n.contact_email <> ''
+        AND {equals(folded("n.owner_email"), "s.spelling")}
+    UNION ALL
+    SELECT n.contact_email FROM loom.namespaces AS n
+    WHERE n.org = $1 AND n.active AND n.contact_email <> ''
+        AND {equals(folded("n.contact_email"), "s.spelling")} AND {pg_grants.VERIFIED_EMAIL}
+) AS n
 GROUP BY {folded("n.contact_email")}
 ORDER BY {folded("n.contact_email")}
 """

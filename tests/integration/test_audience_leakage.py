@@ -3,11 +3,13 @@ that requires a bearer.
 
 The org is `_audience_world`'s: the caller `ana` reads the collections K, S, P and J, and
 the group `g` reads K and P. Every content read in the registry, sent for `group:g`,
-answers nothing of S or J; a namespace the audience does not read answers as one that does
+answers nothing of S or J; a `memory.search` page parked for the caller alone serves the
+audience nothing of S or J; a namespace the audience does not read answers as one that does
 not exist, on the op endpoint and the download; a token of another org learns nothing of
-the org's groups and people; a route that cannot keep its answer to a token's audience
-refuses the token; and a mirrored copy the caller reads reaches no other person's
-audience.
+the org's groups and people; a route that cannot keep its answer to an audience refuses a
+token bound to one and the `X-Loom-Audience` header, and MCP refuses the header; a mirrored
+copy the caller reads reaches no other person's audience, not even as a count; and the
+copy's catalogue card is in no answer for `public`.
 """
 
 from __future__ import annotations
@@ -21,11 +23,13 @@ import pytest
 
 from tests.integration._audience_world import (
     PHRASE,
+    USER_ID,
     World,
     audience_world,
     person_token,
     without_request_id,
 )
+from tests.integration._eventually import wait_until
 from tests.integration._payloads import _Seed, _synth_payload
 from tests.integration._resources import auth_on_sync, unique_org
 from tests.integration.fixtures.access import (
@@ -40,11 +44,10 @@ from tests.integration.fixtures.access import (
 
 @pytest.fixture(scope="module", autouse=True)
 def _server_requires_a_bearer(control_plane_url: str) -> None:
-    r = httpx.get(f"{control_plane_url}/v1/me/service_accounts", timeout=10.0)
-    assert r.status_code == 401, (
-        f"a call without a bearer got {r.status_code}: run this file against a server "
-        "with LOOM_AUTH_REQUIRED=true"
-    )
+    """A server that admits a call without a bearer answers every caller alike, so the
+    file skips there (the numbered integration parts run with auth off)."""
+    if not auth_on_sync(control_plane_url):
+        pytest.skip("the server admits a call without a bearer: run with LOOM_AUTH_REQUIRED=true")
 
 
 @pytest.fixture
@@ -124,6 +127,77 @@ def test_a_search_with_the_withheld_words_finds_nothing(
         assert not seed.leaked(r.text), (op, query, seed.leaked(r.text))
 
 
+def _parked_page(world: World, namespace: str, **extra: Any) -> tuple[dict[str, Any], str]:
+    """Three more memories of `namespace` holding a fresh word (for `extra`'s user, when it
+    names one), and the arguments of the page a `memory.search` of them cut with no
+    audience parks, once the caller reads that page holding the word: the page and the
+    word."""
+    word = f"zqaud{uuid.uuid4().hex[:10]}"
+    for i in range(3):
+        world.ok(
+            "memory.set",
+            {
+                "namespace": namespace,
+                "agent": "a",
+                "memory_key": f"page-{word}-{i}",
+                "value": f"{word} {PHRASE} {i}",
+                **extra,
+            },
+        )
+    body = {
+        "namespace": namespace,
+        "agent": "a",
+        "query": PHRASE,
+        "search_mode": "lexical",
+        "namespace_scope": "this",
+        "top_k": 20,
+        **extra,
+    }
+
+    def searchable() -> bool:
+        found = world.post("memory.search", body)
+        hits = found.json().get("results", []) if found.status_code == 200 else []
+        return sum(word in hit["memory_key"] for hit in hits) == 3
+
+    wait_until(searchable, max_wait=30, description="the memories are searchable")
+    least = world.post("memory.search", {**body, "reply_chars": 1})
+    assert least.status_code == 422, least.text[:300]
+    budget = int(least.json()["detail"]["min_reply_chars"])
+    cut = world.ok("memory.search", {**body, "reply_chars": budget})
+    # The rest of the parked list in one page.
+    page = {**cut["cut"]["next"]["arguments"], "reply_chars": 200_000}
+
+    def parked() -> bool:
+        served = world.post("memory.search", page)
+        return served.status_code == 200 and word in served.text
+
+    wait_until(parked, max_wait=30, description="the caller reads the parked page")
+    return page, word
+
+
+def test_a_memory_search_page_parked_for_the_caller_serves_an_audience_nothing_it_may_not_read(
+    world: World,
+) -> None:
+    """A `memory.search` cut with no audience parks the hits it left out, and the caller
+    reads them on its page (the positive control). Read for `group:g`, a page of S answers
+    as a page in a namespace that does not exist, and a page of one user's rows of K serves
+    none of them."""
+    group = _group(world)
+    page, word = _parked_page(world, world.s)
+    held = world.post("memory.search", page, audience=group)
+    unknown = {**page, "page": "page/0123456789abcdef0123@1"}
+    missing = world.post("memory.search", unknown, audience=group)
+    assert held.status_code == 403, held.text[:300]
+    assert word not in held.text and world.words[world.s] not in held.text
+    assert without_request_id(held) == without_request_id(missing)
+
+    page, word = _parked_page(world, world.k, user_id=USER_ID)
+    shared = {k: v for k, v in page.items() if k != "user_id"}
+    narrowed = world.post("memory.search", shared, audience=group)
+    assert narrowed.status_code < 500, narrowed.text[:300]
+    assert word not in narrowed.text and world.user_word not in narrowed.text
+
+
 def test_a_token_of_another_org_learns_nothing_of_its_groups_or_people(
     world: World, mint_test_token: Any
 ) -> None:
@@ -193,14 +267,20 @@ def test_the_download_is_served_for_the_audience_and_echoes_it(
     assert _download(world, world.s, **as_bound).status_code == 403
 
 
-def test_a_route_that_cannot_keep_its_answer_refuses_a_bound_token(
+def test_a_route_that_cannot_keep_its_answer_refuses_a_bound_token_and_the_header(
     world: World, mint_test_token: Any
 ) -> None:
     bound = person_token(mint_test_token, world.org, aud_principal=_group(world))
     headers = {"Authorization": f"Bearer {bound}"}
-    refused = httpx.get(f"{world.base}/v1/me/service_accounts", headers=headers, timeout=30)
-    assert refused.status_code == 403, refused.text[:300]
-    assert refused.json()["detail"]["reason"] == "audience_unsupported"
+    sent = {"Authorization": f"Bearer {world.token}", "X-Loom-Audience": _group(world)}
+    for each in (headers, sent):
+        refused = httpx.get(f"{world.base}/v1/me/service_accounts", headers=each, timeout=30)
+        assert refused.status_code == 403, refused.text[:300]
+        assert refused.json()["detail"]["reason"] == "audience_unsupported"
+    listing = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    mcp = httpx.post(f"{world.base}/mcp", json=listing, headers=sent, timeout=30)
+    assert mcp.status_code == 403, mcp.text[:300]
+    assert mcp.json()["error"]["data"]["reason"] == "audience_unsupported"
     who = httpx.get(f"{world.base}/v1/whoami", headers=headers, timeout=30)
     assert who.status_code == 200 and who.json()["audience"] == _group(world), who.text[:300]
     plain = {"Authorization": f"Bearer {world.token}", "X-Loom-Audience": "Everyone"}
@@ -259,3 +339,50 @@ def test_a_mirrored_copy_never_reaches_another_persons_audience(probe: Probe) ->
         assert probe.word not in narrowed.text, uri
         if uri in served:
             assert narrowed.status_code == 404, narrowed.text[:300]
+
+
+def test_a_mirrored_card_is_absent_for_the_public(probe: Probe) -> None:
+    """The reader the copy's list names fetches the mirrored source's catalogue card for
+    itself; for `public` the card is in no `knowledge.catalog` answer, and a fetch of its
+    `catalog://` address answers as one of a card that does not exist."""
+    from server.knowledge.domain.catalog_card import card_uri
+
+    address = card_uri(probe.namespace, probe.source)
+    absent = card_uri(probe.namespace, f"none-{probe.word}")
+
+    def fetch(uri: str, **audience: str) -> httpx.Response:
+        return probe.read(READER, "knowledge.get", {"source_uri": uri, **audience})
+
+    own = fetch(address)
+    assert own.status_code == 200 and own.json()["found"] is True, own.text[:300]
+    held, missing = fetch(address, audience="public"), fetch(absent, audience="public")
+    assert held.status_code == missing.status_code, held.text[:300]
+    as_missing = json.loads(json.dumps(without_request_id(missing)).replace(absent, address))
+    assert without_request_id(held) == as_missing
+    listed = probe.read(READER, "knowledge.catalog", {"audience": "public"})
+    assert listed.status_code < 500, listed.text[:300]
+    hidden = (probe.word, probe.title, probe.address, probe.copy_uri, address)
+    assert not [s for s in hidden if s in listed.text], listed.text[:400]
+
+
+def test_a_mirrored_copy_is_not_counted_for_another_persons_audience(probe: Probe) -> None:
+    """The reader's search for that person holds no count of the copy: its `withheld` is
+    the one of the same search in the control org, whose mirror holds nothing, and has no
+    `audience` count. A read for an audience reads no mirrored copy and no count covers
+    them, so in both orgs, each with the source registered, the documents leg is partly
+    searched for the audience and the answer is not complete."""
+    audience = f"user:{OTHER.name}"
+    body = {"query": f"{probe.word} beacon reef harbour", "coverage": "full", "audience": audience}
+    withheld = []
+    for org in (probe.org, probe.control):
+        probe.bearer(OTHER, org)
+        answer = probe.read(READER, "knowledge.search", body, org=org)
+        assert answer.status_code == 200, answer.text[:300]
+        assert probe.word not in answer.text
+        coverage = answer.json()["coverage"]
+        withheld.append(coverage.get("withheld", {}))
+        documents = [leg for leg in coverage["legs"] if leg["leg"] == "knowledge"]
+        legs = [(leg["state"], leg.get("reason")) for leg in documents]
+        assert legs == [("partial", "audience")], (org, coverage["legs"])
+        assert coverage["complete"] is False, coverage
+    assert withheld[0] == withheld[1] and "audience" not in withheld[0], withheld

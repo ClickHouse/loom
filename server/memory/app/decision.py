@@ -13,7 +13,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import date, datetime
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from fastapi import HTTPException
 
@@ -22,26 +22,25 @@ from server.auth.context import current_auth
 from server.auth.sessions import is_primary_session
 from server.core import pg, pg_lease, scan_slots
 from server.core.ch import get_client, own_write_reads, sequential_reads
-from server.core.datetimes import as_aware_utc, to_naive_utc, utc_now
 from server.core.datetimes import naive_utc_now as _now
+from server.core.datetimes import to_naive_utc, utc_now
 from server.core.errors import (
     BackendUnavailableError,
     LoomServerError,
     NotFoundError,
-    OverloadedError,
     PreconditionFailedError,
     ValidationError,
 )
 from server.core.naming import SENTINEL, named
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
-from server.knowledge.app.readable import readable_namespaces
+from server.knowledge.app.readable import readable_namespaces, readable_subset
 from server.knowledge.app.resting_documents import (
     NONE_RESTING,
     RestingDocuments,
     resting_documents,
 )
-from server.memory.api.models_crud import MemorySetInput
+from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.api.models_decision import (
     DecisionOutcomeInput,
     DecisionOutcomeOutput,
@@ -54,8 +53,14 @@ from server.memory.api.models_decision import (
 from server.memory.api.models_records import MemoryRecordWriteInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.api.models_trust import DecisionPeopleOut
-from server.memory.app import decision_evidence, decision_gates, upstream_settle
+from server.memory.app import (
+    decision_evidence,
+    decision_gates,
+    decision_people_resolve,
+    upstream_settle,
+)
 from server.memory.app import decisions as svc
+from server.memory.app import provenance as app_provenance
 from server.memory.app.answer_provenance import record_provenance
 from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.decision_supersede import (
@@ -72,18 +77,24 @@ from server.memory.app.kind_edges import (
     write_status,
 )
 from server.memory.app.kind_records import (
+    admitted_heads,
+    check_blacklist,
     checked_text,
     ensure_kind_schema,
+    in_read_scope,
     set_kind_row,
     writer_heads,
+    writer_rows,
 )
 from server.memory.app.provenance import writer_actor
 from server.memory.app.set_commit import count_attribute_tags
 from server.memory.app.upstream import RowRef
 from server.memory.domain.decision_digest import NO_OUTCOME, claims_digest, outcome_digest
 from server.memory.domain.decision_people import (
+    MINING_PROCESS,
     NAME_CHARS,
     People,
+    PeopleAddresses,
     PersonRef,
     people_tags,
     read_people,
@@ -102,7 +113,13 @@ from server.memory.domain.decision_schema import (
     Basis,
 )
 from server.memory.domain.decision_statement import alternatives, memory_value
-from server.memory.domain.provenance import DeclaredSourceClass, is_declarable
+from server.memory.domain.graph_quality import MAX_ROW_ENTITIES, canonical_entities
+from server.memory.domain.provenance import (
+    DeclaredSourceClass,
+    copied_of,
+    fenced_class,
+    is_declarable,
+)
 from server.memory.domain.record_kinds import KINDS, state_writer
 from server.memory.domain.sensitivity import (
     ATTRIBUTE_TAG_PREFIX,
@@ -110,6 +127,7 @@ from server.memory.domain.sensitivity import (
 )
 from server.memory.domain.upstream import watches_upstream
 from server.memory.store import (
+    DecisionRecord,
     Identity,
     MemoryRow,
     WriterRecord,
@@ -160,23 +178,37 @@ async def _decision_rows(
     sims: Mapping[str, float],
     heads: Mapping[str, MemoryRow] | None = None,
 ) -> dict[str, DecisionRow]:
-    """The decisions read from `recs` with their writers' live rows' ids and trust fields:
-    one `trust_fields` call for the page, over `heads` (`writer_heads` of `recs`, read
-    here when None). A record with no head serves `memory_id` '', and its origin from its
-    edges when the extractor wrote it."""
+    """The decisions read from `recs` with their writers' live rows' ids, the class of a
+    row copied from outside Loom (`copied_class`), `imported` for a row that stores no
+    class or one Loom does not know (`fenced_class`), and trust fields: one `trust_fields`
+    call for the page, over `heads` (`writer_heads` of `recs`, read here when None). A
+    record with no head serves `memory_id` '', and its origin from its edges when the
+    extractor wrote it. A record whose writer's row the read or label scope leaves out
+    still takes its class from that row, so a copied record's text is fenced, and the
+    row's id is not served. One whose writer's row is gone names no class: the delete
+    retires the record (`tombstone_kind_records`), so only a retire that failed leaves
+    one."""
     from server.memory.app.decision_trust import apply_trust, trust_fields, unread_row_origins
     from server.memory.app.write import served_sha256
 
+    writers: Mapping[str, MemoryRow]
     if heads is None:
-        heads = await writer_heads(org, namespace, recs)
+        writers = await writer_rows(org, namespace, recs)
+        heads = await admitted_heads(org, namespace, in_read_scope(writers))
+    else:
+        writers = heads
     headless = {k: (namespace, *rec["_identity"], k) for k, rec in recs.items() if k not in heads}
-    trust, unread = await asyncio.gather(
+    people = [read_people(rec, writer_agent=rec["_identity"][0]) for rec in recs.values()]
+    trust, unread, addresses = await asyncio.gather(
         trust_fields(org, [heads[key] for key in recs if key in heads], with_links=True),
         unread_row_origins(org, list(headless.values())),
+        decision_people_resolve.served_addresses(org, people),
     )
     rows: dict[str, DecisionRow] = {}
-    for key, rec in recs.items():
-        rows[key] = row = _row(key, rec, sims.get(key, 0.0), namespace=namespace)
+    for (key, rec), found in zip(recs.items(), addresses, strict=True):
+        rows[key] = row = _row(key, rec, sims.get(key, 0.0), namespace=namespace, addresses=found)
+        if (writer := writers.get(key)) is not None:
+            row.source_class = copied_of(writer.source_class)
         head = heads.get(key)
         if head is None:
             apply_trust(row, unread.get(headless[key]))
@@ -187,9 +219,17 @@ async def _decision_rows(
     return rows
 
 
-def _row(key: str, rec: dict[str, Any], similarity: float = 0.0, *, namespace: str) -> DecisionRow:
+def _row(
+    key: str,
+    rec: dict[str, Any],
+    similarity: float = 0.0,
+    *,
+    namespace: str,
+    addresses: PeopleAddresses | None = None,
+) -> DecisionRow:
     """The decision read from `rec`, a record read in `namespace` with its writer's
-    identity, its people fields as `read_people` serves them."""
+    identity, its people fields as `read_people` serves them with the reader's
+    `addresses` of its persons."""
     conf = rec.get("confidence")
     succ = rec.get("success")
     row = DecisionRow(
@@ -212,7 +252,7 @@ def _row(key: str, rec: dict[str, Any], similarity: float = 0.0, *, namespace: s
         question_id=str(rec.get("question_id") or ""),
         record_id=str(rec.get("record_id") or ""),
     )
-    row.set_people(read_people(rec, writer_agent=rec["_identity"][0]))
+    row.set_people(read_people(rec, writer_agent=rec["_identity"][0]), addresses)
     return row
 
 
@@ -263,8 +303,10 @@ async def decision_versions(
     """The decision record versions `refs` name as `(memory_key, record_id)` pairs, by
     record id as `refs` spell it: active or superseded, never tombstoned. Each is the
     version one answer wrote, which a later answer to the same question text supersedes
-    but leaves readable. A plain read first; the ids it missed are read once more with
-    sequential consistency, for a version written a moment ago on another replica."""
+    but leaves readable, and names the class of its writer's live row at the key when that
+    row was copied or stores no class Loom knows (`_writer_classes`). A plain read first;
+    the ids it missed are read once more with sequential consistency, for a version
+    written a moment ago on another replica."""
     wanted = {(k, r) for k, r in refs if k and r}
     if not wanted:
         return {}
@@ -274,6 +316,7 @@ async def decision_versions(
     if missed:
         with sequential_reads():
             found += await decision_record_versions(org, namespace, missed, heads=False)
+    classes = await _writer_classes(org, namespace, found)
     out: dict[str, DecisionRow] = {}
     for v in found:
         rec = svc.parse_record_json(v.record_json)
@@ -281,8 +324,27 @@ async def decision_versions(
         rec["stage"] = "decided"
         rec["record_id"] = v.record_id
         rec["_identity"] = v.identity
-        out[v.record_id] = _row(v.memory_key, rec, namespace=namespace)
+        out[v.record_id] = row = _row(v.memory_key, rec, namespace=namespace)
+        row.source_class = classes.get(v.record_id, "")
     return out
+
+
+async def _writer_classes(
+    org: str, namespace: str, found: Sequence[DecisionRecord]
+) -> dict[str, str]:
+    """record id -> the class of its writer's live row at its key, for a row copied from
+    outside Loom (`copied_class`) or one that stores no class Loom knows (`fenced_class`),
+    in one read, whatever the caller's scopes: the class alone, of a version whose text
+    the read serves, as `_decision_rows` takes it."""
+    if not found:
+        return {}
+    idents = {v.record_id: (org, namespace, *v.identity, v.memory_key) for v in found}
+    rows = await memory_rows_by_identity_keys(sorted(set(idents.values())))
+    return {
+        rid: cls
+        for rid, ident in idents.items()
+        if (row := rows.get(ident)) is not None and (cls := copied_of(row.source_class))
+    }
 
 
 # ------------------------------------------------------------------ tags
@@ -312,13 +374,6 @@ def _decision_tags(
 
 
 # ------------------------------------------------------------------ handlers
-
-
-def _pin_refusal(e: HTTPException) -> dict[str, Any] | None:
-    """The refusal's detail when memory.set refused because the writer's row is pinned. A
-    decision's conflict check never refuses for a pinned peer, so it is always that row."""
-    detail: dict[str, Any] = e.detail if isinstance(e.detail, dict) else {}
-    return detail if detail.get("code") == "PINNED_CONFLICT" else None
 
 
 class WrittenDecision(NamedTuple):
@@ -351,14 +406,19 @@ async def _write_decision(
     source_class: DeclaredSourceClass | None,
     source_resource_id: str,
     if_match_sha256: str = "",
-    pinned: bool = False,
+    carried_pin: str | None = None,
     revises: WriterRecord | None = None,
+    entities: Sequence[str] = (),
 ) -> WrittenDecision:
     """Memory row + record under one key; returns the record's id and the row as stored.
     The row goes first: a delete keeps the record only while its writer's row is live, so
-    that row must exist before the record does. `if_match_sha256` makes the row write
+    that row must exist before the record does. `entities` go on the row as memory.set
+    stores a writer's, but never on a 'high' row, as the entity extractor mines no 'high'
+    text; with none, memory.set keeps the head's when the text is the head's, and the
+    entity extractor reads the row otherwise. `if_match_sha256` makes the row write
     conditional on the live row's hash (memory.set answers 409 PRECONDITION_FAILED
-    otherwise); `pinned` keeps a pinned row's pin. `revises` is the record an outcome
+    otherwise); `carried_pin` keeps a pinned row's pin and says who made it
+    (`provenance.carried_pin`; None: the row is not pinned). `revises` is the record an outcome
     read: a re-record since then may leave the row's hash as it was, so the record is
     checked again before the row and before the record are written. A row whose publication
     is pending (`set_kind_row`) still gets its record and is returned as Postgres holds it,
@@ -373,9 +433,10 @@ async def _write_decision(
 
     The one writer of the row's people tags: whatever `tags` holds under their prefixes
     gives way to `people_tags` of the record written, which replace the stored row's. Once
-    every live server keeps the lineage keys, the record carries `revision`, the key's
-    revision before it plus one, read just before the record write with the write's own
-    consistency, whatever the payload carried."""
+    every live server stamps it (`decision_gates.revision_ready`), the record carries
+    `revision`, the key's revision before it plus one, whatever the payload carried. It is
+    read with the reads of the caller's own writes before the row write, which adds no
+    record, so a read that fails writes nothing."""
     from server.memory.app.records import write_record
 
     with own_write_reads():
@@ -390,6 +451,10 @@ async def _write_decision(
         if live != revises:
             raise _decision_changed()
 
+    # Before the row write, which adds no record: a read that fails writes nothing.
+    with own_write_reads():
+        if await decision_gates.revision_ready():
+            payload = {**payload, "revision": await _revision(org, namespace, key) + 1}
     stored = await set_decision_row(
         org=org,
         namespace=namespace,
@@ -405,13 +470,12 @@ async def _write_decision(
         source_class=source_class,
         source_resource_id=source_resource_id,
         if_match_sha256=if_match_sha256,
-        pinned=pinned,
+        carried_pin=carried_pin,
+        entities=entities,
         before=check_revised,
     )
     await check_revised()
     with own_write_reads():
-        if await decision_gates.lineage_ready():
-            payload = {**payload, "revision": await _revision(org, namespace, key) + 1}
         rec_out = await write_record(
             MemoryRecordWriteInput(
                 org=org,
@@ -423,6 +487,8 @@ async def _write_decision(
                 session_id=session_id or "-",
                 fields=svc.record_fields(payload),  # type: ignore[arg-type]
                 valid_at=valid_at,
+                # The record stores the class its row does: the same downgrade, if any.
+                source_class=source_class,
             ),
             # Under Postgres the write retires the record when the writer's row was deleted
             # before it, and a failed send is the publish loop's: the edges still follow.
@@ -468,14 +534,17 @@ async def set_decision_row(
     source_class: DeclaredSourceClass | None,
     source_resource_id: str,
     if_match_sha256: str = "",
-    pinned: bool = False,
+    carried_pin: str | None = None,
+    entities: Sequence[str] = (),
     before: Callable[[], Awaitable[None]] | None = None,
-) -> Any:
+) -> MemorySetOutput | None:
     """The memory row of a decision whose record is `payload`, written through memory.set
-    (`set_kind_row`, so under Postgres its authority first) and answered as it stores it:
+    (`set_kind_row`, so under Postgres its authority first) and answered as it stores it
+    (None while its publication is pending):
     its statement, its sensitivity and attribute labels, and the people tags of `payload`
     in place of any `tags` holds under their prefixes, written as their one writer.
-    `before` runs once the text is checked, right before the write."""
+    `carried_pin` and `entities` are `_write_decision`'s. `before` runs once the text is
+    checked, right before the write."""
     people = people_tags(read_people(dict(payload), writer_agent=agent))
     tags = [*(t for t in tags if not t.lower().startswith(PEOPLE_FAMILY)), *people]
     # The stage rides the row's tag, not the record.
@@ -492,32 +561,39 @@ async def set_decision_row(
     if before is not None:
         await before()
     conf = payload.get("confidence")
+    row = MemorySetInput(
+        org=org,
+        namespace=namespace,
+        agent=agent,
+        user_id=user_id or "-",
+        session_id=session_id or "-",
+        run_id=run_id or "-",
+        memory_key=key,
+        memory_type="decision",
+        value=statement,
+        tags=[*tags, *added],
+        confidence=float(conf) if isinstance(conf, (int, float)) and conf > 0 else 1.0,
+        source_trace=f"run:{run_id}" if named(run_id) else "decision",
+        valid_at=valid_at,
+        files=files,
+        source_class=source_class,
+        source_resource_id=source_resource_id,
+        sensitivity=sensitivity,
+        if_match_sha256=if_match_sha256,
+        pinned=carried_pin is not None,
+        entities=[] if sensitivity == "high" else list(entities),
+    )
+    row._carried_pin = carried_pin
     with state_writer(PEOPLE_FAMILY):
-        stored = await set_kind_row(
-            MemorySetInput(
-                org=org,
-                namespace=namespace,
-                agent=agent,
-                user_id=user_id or "-",
-                session_id=session_id or "-",
-                run_id=run_id or "-",
-                memory_key=key,
-                memory_type="decision",
-                value=statement,
-                tags=[*tags, *added],
-                confidence=float(conf) if isinstance(conf, (int, float)) and conf > 0 else 1.0,
-                source_trace=f"run:{run_id}" if named(run_id) else "decision",
-                valid_at=valid_at,
-                files=files,
-                source_class=source_class,
-                source_resource_id=source_resource_id,
-                sensitivity=sensitivity,
-                if_match_sha256=if_match_sha256,
-                pinned=pinned,
-            )
-        )
+        stored = await set_kind_row(row)
     count_attribute_tags(added)
     return stored
+
+
+def _made_at(at: datetime | None) -> str:
+    """A record's `made_at`: when the decision was made, now when unknown, in naive UTC as
+    the record's own times read."""
+    return (to_naive_utc(at) if at else _now()).isoformat()
 
 
 def version_payload(
@@ -539,13 +615,21 @@ def version_payload(
         "confidence": float(inp.confidence) if inp.confidence > 0 else None,
         "decision_maker": (people.decision_maker.name if people and people.decision_maker else ""),
         "run_id": None,
-        "made_at": said_at.isoformat(),
+        "made_at": _made_at(said_at),
         "scope": target.get("scope") or None,
         "origin_item": target.get("origin_item") or None,
     }
     if people is not None:
         payload |= to_record(people)
     return payload
+
+
+async def check_version_blacklist(org: str, namespace: str, payload: Mapping[str, Any]) -> None:
+    """The blacklist check `set_decision_row` runs on a current version's record, for the
+    record `payload` of a version that writes no memory row (a history version or a
+    proposal): a match raises 422 `BLACKLISTED` before anything is written. Its
+    sensitivity level is a memory row's label, which neither writes."""
+    await check_blacklist(org, namespace, "\n".join(svc.blacklist_fields(dict(payload))))
 
 
 async def write_version(
@@ -556,21 +640,25 @@ async def write_version(
     *,
     said_at: datetime,
     history: bool,
+    names: Sequence[str] = (),
 ) -> str:
     """Write a version of the decision `row`, whose live record is `writer`, as a source
     stated it at `said_at`; its record id. The current version (`history` False) is a
     decision write: the row takes the version's statement and people tags with `valid_at`
     = `said_at`, conditional on the hash of `row`, and the record supersedes `writer`'s at
-    that time; a moved row or record refuses as `rewrite_decision` does. A history version
-    (said before the current one) writes no memory row: a closed record whose interval
-    runs to the next version by said time, the one before it closed at `said_at`, and the
-    key's revision kept, read inside the write's own consistency."""
+    that time; a moved row or record refuses as `rewrite_decision` does. The row's entities
+    are the version's `names` (those its quotes name), then the row's names the new text
+    keeps (`svc.kept_names`), at most MAX_ROW_ENTITIES. A history version (said before the
+    current one) writes no memory row: a closed record whose interval runs to the next
+    version by said time, the one before it closed at `said_at` (moved since its read, it
+    refuses), and the key's revision kept, read inside the write's own consistency."""
     from server.memory.app.write import served_sha256
 
     target = svc.parse_record_json(writer.record_json)
     payload = version_payload(inp, people, target, said_at=said_at)
     if history:
-        return await _write_history(row, writer, payload, said_at)
+        return await _write_history(row, writer, payload, said_at, inp.source_class)
+    kept = svc.kept_names(row.entities, svc.label_fields(target), svc.label_fields(payload))
     caller_tags = [t for t in inp.tags if t and t.strip().lower() != PROPOSED_TAG]
     repo_tags = [t for t in row.tags if t.startswith("repo:") and t not in caller_tags]
     stage_tags = [PROPOSED_TAG] if inp.stage == "proposed" else []
@@ -590,6 +678,7 @@ async def write_version(
         source_resource_id=inp.source_resource_id,
         if_match_sha256=served_sha256(row),
         revises=writer,
+        entities=canonical_entities([*names, *kept])[:MAX_ROW_ENTITIES],
     )
     if written.pending is not None:
         log.warning(
@@ -599,25 +688,50 @@ async def write_version(
 
 
 async def _write_history(
-    row: MemoryRow, writer: WriterRecord, payload: dict[str, Any], said_at: datetime
+    row: MemoryRow,
+    writer: WriterRecord,
+    payload: dict[str, Any],
+    said_at: datetime,
+    source_class: DeclaredSourceClass | None,
 ) -> str:
-    """The closed record of a version said before the key's current one (`write_version`)."""
+    """The closed record of a version said before the key's current one (`write_version`),
+    storing the class a current version's record would (`source_class`, a declared
+    downgrade). A record the blacklist refuses raises first. The version said just before it is
+    closed at `said_at` first, over the version read, so the intervals never overlap; one
+    that moved since its read refuses, writing nothing, and the caller reads the decision
+    again."""
     from server.memory.app.records import RecordChange, restamp_records, write_closed_record
-    from server.memory.domain.decision_versions import VersionStamp, place_between, start
+    from server.memory.domain.decision_versions import (
+        VersionStamp,
+        place_between,
+        stamp_of,
+        start,
+    )
 
     org, namespace, key = row.org, row.namespace, row.memory_key
+    await check_version_blacklist(org, namespace, payload)
     ident = (key, writer.agent, writer.user_id, writer.session_id)
     with own_write_reads():
         await ensure_kind_schema(org, namespace, KINDS[SCHEMA_NAME])
         held = await records.kind_record_history(org, namespace, SCHEMA_NAME, [ident])
         payload = {**payload, "revision": await _revision(org, namespace, key)}
-        stamps = [
-            VersionStamp(r.record_id, as_aware_utc(r.valid_at), as_aware_utc(r.created_at))
-            for r in held
-            if r.identity == ident[1:]
-        ]
+        stamps = [stamp_of(r) for r in held if r.identity == ident[1:]]
         before, after = place_between(stamps, VersionStamp("", said_at, utc_now()))
-        record_id = await write_closed_record(
+        prior = next((r for r in held if before and r.record_id == before.record_id), None)
+        if prior is not None:
+            closed = RecordChange(
+                svc.parse_record_json(prior.record_json),
+                read_version=prior.version,
+                valid_to=to_naive_utc(said_at),
+            )
+            if not await restamp_records(
+                org, namespace, SCHEMA_NAME, key, {prior.record_id: closed}
+            ):
+                raise PreconditionFailedError(
+                    f"decision {key!r} changed while a version was placed in its history; "
+                    "mine it again"
+                )
+        return await write_closed_record(
             MemoryRecordWriteInput(
                 org=org,
                 namespace=namespace,
@@ -630,24 +744,9 @@ async def _write_history(
                 fields=svc.record_fields(payload),  # type: ignore[arg-type]
                 valid_at=said_at,
                 valid_to=start(after) if after else None,
+                source_class=source_class,
             )
         )
-    prior = next((r for r in held if before and r.record_id == before.record_id), None)
-    if prior is not None:
-        await restamp_records(
-            org,
-            namespace,
-            SCHEMA_NAME,
-            key,
-            {
-                prior.record_id: RecordChange(
-                    svc.parse_record_json(prior.record_json),
-                    read_version=prior.version,
-                    valid_to=to_naive_utc(said_at),
-                )
-            },
-        )
-    return record_id
 
 
 async def _revision(org: str, namespace: str, key: str) -> int:
@@ -671,6 +770,13 @@ def _deleted_meanwhile(key: str) -> HTTPException:
     )
 
 
+# The one evidence entry of a decision's edges, which carry no explanation, as a kind
+# record's edges carry none: an edge names no class, so a copied decision's words there
+# would be served unfenced on the memory at its other end, and an edge's text has no user
+# to erase it by. The decision's text is read at its key.
+_EDGE_EVIDENCE: Final = "decision.record"
+
+
 def _edge_options(input: DecisionRecordInput) -> dict[str, Any]:
     """The confidence and run of a decision's edges: the call's."""
     return {
@@ -679,11 +785,10 @@ def _edge_options(input: DecisionRecordInput) -> dict[str, Any]:
     }
 
 
-async def _link_causes(
-    input: DecisionRecordInput, key: str, outcome: str, evidence: list[str]
-) -> int:
+async def _link_causes(input: DecisionRecordInput, key: str) -> int:
     """Write the `caused` and `influenced` edges into the decision; how many were written.
-    A failed one is logged and skipped."""
+    A failed one is logged and skipped. No text of the decision on the edge
+    (`_EDGE_EVIDENCE`)."""
     from server.memory.app.ops import handle_memory_link
 
     edges = 0
@@ -691,15 +796,14 @@ async def _link_causes(
         for src in dict.fromkeys(k.strip() for k in keys if k and k.strip()):
             if src == key:
                 continue
-            why = f"{src} {rel} the decision {outcome[:120]!r}"
             link = edge_input(
                 input.org,
                 input.namespace,
                 from_key=src,
                 to_key=key,
                 relation=rel,
-                explanation=why,
-                evidence=evidence,
+                explanation="",
+                evidence=[_EDGE_EVIDENCE],
                 **_edge_options(input),
             )
             try:
@@ -721,18 +825,9 @@ def _resting_detail(key: str, resting: RestingDocuments) -> tuple[str, dict[str,
     return (f". {resting.sentence([key])}" if resting.total else ""), fields
 
 
-async def handle_decision_record(
-    input: DecisionRecordInput,
-    *,
-    provenance: DecisionProvenance | None = None,
-    people: People | None = None,
-) -> DecisionRecordOutput:
-    """Record a decision. The transport passes `input` alone, and the server works out how
-    the answer came from the call (`record_provenance`) and how each people field it
-    sends is known (`_people`); a handler that answers a question in process passes the
-    `provenance` it proved. The decision extractor passes the `people` it checked
-    against its quotes, stored as given once every live server keeps them (none before):
-    its decision maker is the one a quote names, never the extractor itself."""
+def _key_of(input: DecisionRecordInput) -> str:
+    """The decision's key, once the call is one that can be recorded: an undecided row
+    supersedes nothing, and the category and scenario need a letter or digit to key on."""
     if input.supersedes and input.stage == "proposed":
         # An undecided row retires nothing (`key_supersession.same_key_victims`).
         raise ValidationError(_SUPERSEDES_PROPOSED, reason="supersedes_proposed")
@@ -746,28 +841,38 @@ async def handle_decision_record(
                 "fields": empty,
             },
         )
-    key = svc.decision_key(input.category, input.scenario)
+    return svc.decision_key(input.category, input.scenario)
+
+
+async def handle_decision_record(
+    input: DecisionRecordInput,
+    *,
+    provenance: DecisionProvenance | None = None,
+    entities: Sequence[str] = (),
+    people: People | None = None,
+) -> DecisionRecordOutput:
+    """Record a decision. The transport passes `input` alone, and the server works out how
+    the answer came from the call (`record_provenance`) and how each people field it
+    sends is known (`_people`); a handler that answers a question in process passes the
+    `provenance` it proved. The decision extractor passes the `entities` its model read in
+    the decision's quotes (`_write_decision`) and the `people` it checked against them,
+    stored as given once every live server keeps them (none before): its decision maker is
+    the one a quote names, never the extractor itself. A call under the extractor's own
+    name, such as a body the extractor printed, stores no maker in its place."""
+    key = _key_of(input)
     depends_on = edge_keys(input.depends_on, key, field="depends_on")
     not_applied: list[str] = []
     if provenance is None:
         provenance, not_applied = await record_provenance(
             input.org, input.namespace, input.run_id, input.answered_via
         )
-    unread = False
+    # A mined decision's maker is the one its `people` name (`to_record`), never the caller.
+    maker = ""
     if people is None:
         maker = provenance.decision_maker or input.decision_maker.strip() or input.agent
-        people, unread = await _people(input, maker)
-    elif await decision_gates.people_ready():
-        maker = people.decision_maker.name if people.decision_maker is not None else ""
-    else:
-        # A live server would drop the people keys: none is stored, and no maker either.
-        people, maker = None, ""
-    ch = get_client()
-    # superseded_prior needs only whether an active record exists; a revision of its claims
-    # names the documents resting on it.
-    prior = await active_record(input.org, input.namespace, SCHEMA_NAME, key, ch=ch)
-    prior_claims = claims_digest(svc.parse_record_json(prior.record_json)) if prior else ""
-    made_at = (input.valid_at or _now()).isoformat()
+        if maker == MINING_PROCESS == input.agent:
+            maker = ""  # the extractor is no person, so it never stands in for one
+    made_at = _made_at(input.valid_at)
     payload: dict[str, Any] = {
         "category": input.category.strip(),
         "scenario": input.scenario.strip(),
@@ -783,8 +888,23 @@ async def handle_decision_record(
         "addressed_to": provenance.addressed_to or None,
         "question_id": provenance.question_id or None,
     }
+    hint = ""
+    if people is None:
+        # The writer decided: the server proved the maker (an answer to a question, or one
+        # in its person's session), or the maker is the calling agent or the writing
+        # principal.
+        maker_is_writer = bool(provenance.decision_maker) or maker in (input.agent, writer_actor())
+        people, hint = await _people(input, payload, maker_is_writer=maker_is_writer)
+    elif not await decision_gates.people_ready():
+        # A live server would drop the people keys: none is stored, and no maker either.
+        people = None
     if people is not None:
         payload |= to_record(people)
+    ch = get_client()
+    # superseded_prior needs only whether an active record exists; a revision of its claims
+    # names the documents resting on it.
+    prior = await active_record(input.org, input.namespace, SCHEMA_NAME, key, ch=ch)
+    prior_claims = claims_digest(svc.parse_record_json(prior.record_json)) if prior else ""
     # A caller's own decision:proposed tag never stands in for the stage.
     # Compared as a later tags-only write stores it: in lower case.
     caller_tags = [t for t in input.tags if t and t.strip().lower() != PROPOSED_TAG]
@@ -801,11 +921,9 @@ async def handle_decision_record(
         statement,
         op="decision.record",
     )
-    written = await _record(input, key, payload, tags)
+    written = await _record(input, key, payload, tags, entities)
     # Decided before a step that can fail: the same call sent again finds these claims stored.
     revised = [key] if prior is not None and prior_claims != claims_digest(payload) else []
-    evidence = [f"decision.record: {payload['scenario'][:200]}"]
-    outcome = payload["outcome"][:120]
     failed = await link_structural(
         input.org,
         input.namespace,
@@ -813,12 +931,12 @@ async def handle_decision_record(
         depends_on,
         "depends_on",
         op="decision.record",
-        explanation=lambda dep: f"the decision {outcome!r} rests on {dep}",
-        evidence=evidence,
+        explanation=lambda _: "",
+        evidence=[_EDGE_EVIDENCE],
         live=check.live,
         **_edge_options(input),
     )
-    edges = await _link_causes(input, key, payload["outcome"], evidence)
+    edges = await _link_causes(input, key)
     if failed:
         resting = await _resting(input.org, input.namespace, revised)
         sentence, fields = _resting_detail(key, resting)
@@ -836,8 +954,10 @@ async def handle_decision_record(
         raise written.pending  # committed, with its record, edges and supersedes
     changed = [*supersede.superseded_keys, *revised]
     resting = await _resting(input.org, input.namespace, changed)
+    stored = read_people(payload, writer_agent=input.agent)
+    (addresses,) = await decision_people_resolve.served_addresses(input.org, [stored])
     served = DecisionPeopleOut()
-    served.set_people(read_people(payload, writer_agent=input.agent))
+    served.set_people(stored, addresses)
     return DecisionRecordOutput(
         memory_key=key,
         record_id=written.record_id,
@@ -864,7 +984,7 @@ async def handle_decision_record(
                 "the memories the run relied on. Before a similar decision, call "
                 "decision.precedents.",
                 *([resting.sentence(changed)] if resting.total else []),
-                *([_EVIDENCE_UNREAD] if unread else []),
+                *([hint] if hint else []),
             ]
         ),
     )
@@ -874,35 +994,47 @@ _EVIDENCE_UNREAD = (
     "The evidence could not be checked, so no people field was stored as stated: send "
     "`evidence` again to have them checked."
 )
+_EVIDENCE_CALLS_OFF = (
+    "The evidence was not checked: model calls are switched off for this org, so no "
+    "people field was stored as stated."
+)
 
 
-async def _people(input: DecisionRecordInput, maker: str) -> tuple[People | None, bool]:
-    """The people fields the decision records, each with the basis the server sets, and
-    whether its evidence went unread; None while a live server would drop them, when the
-    call sends none (503 `rollout_incomplete` for one that sends `owner`, `due` or
-    `evidence`). `maker` is the decision maker the record stores: one equal to the calling
-    agent or the writing principal is `self`."""
-    owner, sent_maker = input.owner.strip(), input.decision_maker.strip()
+async def _people(
+    input: DecisionRecordInput, payload: Mapping[str, Any], *, maker_is_writer: bool
+) -> tuple[People | None, str]:
+    """The people fields the decision records, each with the basis the server sets, and the
+    `next` sentence for evidence that went unread ('' for none); None while a live server
+    would drop them, when the call sends none (503 `rollout_incomplete` for one that sends
+    `owner`, `due` or `evidence`). `payload` is the record before its people fields, its
+    `decision_maker` the one stored, which is `self` when `maker_is_writer`. Before a model
+    is sent the evidence, the record's fields with the owner pass the blacklist the row
+    write applies, so a refused call pays for no model call. A decision maker or owner the
+    call sent is stored with the person keys of the person it names verifiably
+    (`decision_people_resolve.identify_sent`), else as a name; a `decision_maker` of ''
+    stores none."""
+    maker: str = payload["decision_maker"]
+    owner = input.owner.strip()
     if not await decision_gates.people_ready():
         if owner or input.due is not None or input.evidence:
-            raise OverloadedError(
-                machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
-            )
-        return None, False
+            raise machines.rollout_refusal()
+        return None, ""
     person = is_primary_session(current_auth())
-    writer = maker in (input.agent, writer_actor())
-    # A decision maker stored as sent and not the writer; the writer is `self` however sent.
+    # A decision maker not the writer is the one sent; the writer is `self` however sent.
     sent: dict[str, str | date] = {
-        "decision_maker": sent_maker if maker == sent_maker and not writer else "",
+        "decision_maker": "" if maker_is_writer else maker,
         "owner": owner,
     }
     if input.due is not None:
         sent["due"] = input.due
     asked = {name: value for name, value in sent.items() if value}
-    verdicts = (
-        await decision_evidence.check(input.org, input.namespace, input.evidence, asked)
-        if input.evidence and asked and not person
-        else decision_evidence.EvidenceVerdicts()
+    verdicts = decision_evidence.EvidenceVerdicts()
+    if input.evidence and asked and not person:
+        fields = svc.blacklist_fields({**payload, "owner": owner})
+        await check_blacklist(input.org, input.namespace, "\n".join(fields))
+        verdicts = await decision_evidence.check(input.org, input.namespace, input.evidence, asked)
+    refs = await decision_people_resolve.identify_sent(
+        input.org, [input.decision_maker.strip(), owner]
     )
 
     def basis(field: str) -> Basis | None:
@@ -911,18 +1043,19 @@ async def _people(input: DecisionRecordInput, maker: str) -> tuple[People | None
             sent=field in asked,
             person_session=person,
             supported=verdicts.supports(field),
-            maker_is_writer=writer,
+            maker_is_writer=maker_is_writer,
         )
 
     people = People(
-        decision_maker=PersonRef(maker[:NAME_CHARS]),
-        decision_maker_basis=basis("decision_maker"),
-        owner=PersonRef(owner) if owner else None,
+        decision_maker=(refs.get(maker) or PersonRef(maker[:NAME_CHARS])) if maker else None,
+        decision_maker_basis=basis("decision_maker") if maker else None,
+        owner=refs[owner] if owner else None,
         owner_basis=basis("owner"),
         due=input.due,
         due_basis=basis("due"),
     )
-    return people, verdicts.unread
+    hint = _EVIDENCE_CALLS_OFF if verdicts.calls_off else _EVIDENCE_UNREAD
+    return people, hint if verdicts.unread else ""
 
 
 _SUPERSEDES_PROPOSED = (
@@ -1007,96 +1140,156 @@ async def _resting(org: str, namespace: str, keys: list[str]) -> RestingDocument
 
 
 async def _record(
-    input: DecisionRecordInput, key: str, payload: dict[str, Any], tags: list[str]
+    input: DecisionRecordInput,
+    key: str,
+    payload: dict[str, Any],
+    tags: list[str],
+    entities: Sequence[str],
 ) -> WrittenDecision:
-    """The decision's row and record, written; their ids. A pinned row refuses with the
-    advice to unpin it."""
-    try:
-        return await _write_decision(
-            org=input.org,
-            namespace=input.namespace,
-            agent=input.agent,
-            user_id=input.user_id,
-            session_id=input.session_id,
-            run_id=input.run_id,
-            key=key,
-            payload=payload,
-            tags=tags,
-            valid_at=input.valid_at,
-            # Unset: the files the decision's text names, never its realized outcome's.
-            files=input.files if input.files is not None else svc.decision_files(payload),
-            source_class=input.source_class,
-            source_resource_id=input.source_resource_id,
-        )
-    except HTTPException as e:
-        refusal = _pin_refusal(e)
-        if refusal is None:
-            raise
-        # memory.set's advice (memory.update, a pinned memory.set) would change the row,
-        # not the record.
-        raise HTTPException(
-            status_code=409,
-            detail={
-                **refusal,
-                "message": f"decision {key!r} is pinned; an admin unpins it with memory.unpin "
-                "before it can be recorded again",
-            },
-        ) from None
+    """The decision's row, with `entities`, and record, written; their ids."""
+    return await _write_decision(
+        org=input.org,
+        namespace=input.namespace,
+        agent=input.agent,
+        user_id=input.user_id,
+        session_id=input.session_id,
+        run_id=input.run_id,
+        key=key,
+        payload=payload,
+        tags=tags,
+        valid_at=input.valid_at,
+        # Unset: the files the decision's text names, never its realized outcome's.
+        files=input.files if input.files is not None else svc.decision_files(payload),
+        source_class=input.source_class,
+        source_resource_id=input.source_resource_id,
+        entities=entities,
+    )
 
 
 async def handle_decision_precedents(input: DecisionPrecedentsInput) -> DecisionPrecedentsOutput:
     """The decisions of `namespace` and of each readable namespace `namespaces` names most
     like the query, searched side by side and merged by similarity; a tie keeps the
     namespace order, then each search's rank. AuthInsufficientError for the first named
-    namespace the caller may not read."""
+    namespace the caller may not read. A `page` serves the precedents a reply budget cut
+    from an earlier answer, with no search (`_precedents_page`)."""
+    if input.page:
+        return await _precedents_page(input)
     names = await readable_namespaces(input.org, input.namespace, input.namespaces)
     if len(names) > 1:
         note_budget_shape("namespaces")
     # Under the Postgres authority every namespace's search counts on one scan slot claim.
     with scan_slots.counting(input.org):
         found = await asyncio.gather(*(_precedents_in(input, ns) for ns in names))
-    rows = sorted((r for rs, _ in found for r in rs), key=lambda r: -r.similarity)
-    return DecisionPrecedentsOutput(precedents=rows[: input.top_k], embedding_model=found[0][1])
+    ranked = sorted((r for rs, _ in found for r in rs), key=lambda r: -r[0].similarity)
+    out = DecisionPrecedentsOutput(
+        precedents=[row for row, _ in ranked[: input.top_k]], embedding_model=found[0][1]
+    )
+    out._hits = [hit for _, hit in ranked[: input.top_k]]
+    return out
+
+
+def _precedent_search(
+    input: DecisionPrecedentsInput, namespace: str, top_k: int
+) -> MemorySearchInput:
+    """The memory search for the precedents of one namespace: its decisions, of the
+    input's category when it names one."""
+    tags = [_category_tag(input.category)] if input.category.strip() else []
+    return MemorySearchInput(
+        org=input.org,
+        namespace=namespace,
+        agent=input.agent or "*",
+        query=input.query,
+        top_k=top_k,
+        memory_type="decision",
+        tags=tags,
+        namespace_scope="this",
+        auto_touch=False,
+    )
 
 
 async def _precedents_in(
     input: DecisionPrecedentsInput, namespace: str
-) -> tuple[list[DecisionRow], str]:
-    """The `top_k` precedents of one namespace, most similar first, and the embedder its
-    search used."""
+) -> tuple[list[tuple[DecisionRow, Any]], str]:
+    """The `top_k` precedents of one namespace, most similar first, each with the search
+    hit it was read from, and the embedder its search used."""
     from server.memory.app.search import handle_memory_search
     from server.memory.app.search.scoring import one_per_key, per_key_fetch
 
-    ch = get_client()
-    tags = [_category_tag(input.category)] if input.category.strip() else []
     want = max(input.top_k * 2, 10)  # room for records without an outcome
-    res = await handle_memory_search(
-        MemorySearchInput(
-            org=input.org,
-            namespace=namespace,
-            agent=input.agent or "*",
-            query=input.query,
-            top_k=per_key_fetch(want),
-            memory_type="decision",
-            tags=tags,
-            namespace_scope="this",
-            auto_touch=False,
-        )
-    )
+    res = await handle_memory_search(_precedent_search(input, namespace, per_key_fetch(want)))
     best = one_per_key(res.results, namespace, want)
-    sims = {h.memory_key: float(getattr(h, "similarity", 0.0) or 0.0) for h in best}
-    records = await _decision_records(ch, input.org, namespace, list(sims))
+    for hit in best:
+        # A page reads each parked hit again in the namespace it names.
+        hit.namespace = getattr(hit, "namespace", "") or namespace
+    return await _precedent_rows(input, namespace, best, input.top_k), res.embedding_model
+
+
+async def _precedent_rows(
+    input: DecisionPrecedentsInput, namespace: str, hits: Sequence[Any], limit: int
+) -> list[tuple[DecisionRow, Any]]:
+    """The precedents of `namespace` the search `hits` name, in their order, at most
+    `limit`, each with its hit: an active record (with a known outcome under
+    `with_outcome_only`) whose writer's row is live. The trust read, with its links, is
+    made for those served alone."""
+    by_key = {h.memory_key: h for h in hits}
+    sims = {key: float(getattr(h, "similarity", 0.0) or 0.0) for key, h in by_key.items()}
+    records = await _decision_records(get_client(), input.org, namespace, list(sims))
     kept = {
         key: records[key]
         for key in sims
         if key in records and (records[key].get("realized_outcome") or not input.with_outcome_only)
     }
     heads = await writer_heads(input.org, namespace, kept)
-    # A record whose writer's row is gone is no precedent to act on. The trust read, with
-    # its links, is made for the served `top_k` alone.
-    served = [key for key in kept if key in heads][: input.top_k]
+    # A record whose writer's row is gone is no precedent to act on.
+    served = [key for key in kept if key in heads][:limit]
     rows = await _decision_rows(input.org, namespace, {k: kept[k] for k in served}, sims, heads)
-    return list(rows.values()), res.embedding_model
+    return [(rows[key], by_key[key]) for key in served if key in rows]
+
+
+async def _precedents_page(input: DecisionPrecedentsInput) -> DecisionPrecedentsOutput:
+    """The precedents of the page `input.page` names, which a reply budget's cut parked:
+    each parked hit the caller reads now (`search_pages.read_op_page`) read again as a
+    precedent of the namespace it names, in parked order, with no search. A hit of a named
+    namespace is read while the caller still reads that namespace, as the first call read
+    it (`readable_subset`), not only one of the memory fan-out. An unknown or expired page
+    answers none, and says so in `degraded`."""
+    from server.auth.fanout import named_scope
+    from server.memory.app import search_pages
+
+    names = None
+    if input.namespaces:
+        names = await readable_subset(input.org, input.namespace, input.namespaces)
+    with named_scope(input.org, names):
+        page = await search_pages.read_op_page(
+            "decision.precedents",
+            input.org,
+            input.namespace,
+            input.page,
+            _precedent_search(input, input.namespace, input.top_k),
+        )
+    if page is None:
+        search_pages.note_page_expired("decision.precedents")
+        return DecisionPrecedentsOutput(precedents=[])
+    by_namespace: dict[str, list[Any]] = {}
+    for hit in page.hits:
+        by_namespace.setdefault(hit.namespace or input.namespace, []).append(hit)
+    read = await asyncio.gather(
+        *(_precedent_rows(input, ns, hits, len(hits)) for ns, hits in by_namespace.items())
+    )
+    found = {
+        (ns, hit.memory_key): (row, hit)
+        for ns, rows in zip(by_namespace, read, strict=True)
+        for row, hit in rows
+    }
+    served = [
+        found[place]
+        for hit in page.hits
+        if (place := (hit.namespace or input.namespace, hit.memory_key)) in found
+    ]
+    out = DecisionPrecedentsOutput(precedents=[row for row, _ in served])
+    out._hits = [hit for _, hit in served]
+    out._page_notes = page.notes
+    return out
 
 
 async def seed_decision(org: str, namespace: str, key: str) -> DecisionRow | None:
@@ -1141,19 +1334,28 @@ async def rewrite_decision(
     *,
     tags: list[str],
     if_match_sha256: str,
-    valid_at: datetime | None = None,
 ) -> WrittenDecision:
     """Write `payload` as a new version of the decision `row`, under the identity of its
     live record `writer`, committed only over the hash `if_match_sha256` of `row`.
-    When the decision took effect (a mined meeting decision: when it was said) stays
-    unless `valid_at` names another time, and so do its files, source and pin: the record
-    holds none of them, so a rewrite of its text cannot swap them. decision.outcome and a
-    reviewer's correction (decision.review) write through it. Returns what it wrote, a
-    pending publication included. A record retired or replaced since `writer` was read,
-    found before the row write or the record write, refuses with NoActiveDecisionError
-    or DecisionChangedError; memory.set's hash check or fence, or a row found deleted once
-    the record is written, refuses with HTTPException 409 PRECONDITION_FAILED. Each caller
-    answers them in its own terms."""
+    When the decision took effect (a mined meeting decision: when it was said) stays, and
+    so do its files, source and pin: the record holds none of them, so a rewrite of its
+    text cannot swap them. decision.outcome and a reviewer's correction (decision.review)
+    write through it. Returns what it wrote, a pending publication included. A record
+    retired or replaced since `writer` was read, found before the row write or the record
+    write, refuses with NoActiveDecisionError or DecisionChangedError; memory.set's hash
+    check or fence, or a row found deleted once the record is written, refuses with
+    HTTPException 409 PRECONDITION_FAILED. Each caller answers them in its own terms.
+
+    The row keeps its names but those the rewrite takes out of the record's text
+    (`svc.kept_names`). A rewrite leaves the decision's quotes alone, so a name only a
+    quote writes, such as a speaker's, stays; with none sent, the new text would store
+    none and the entity extractor would tag it from the statement alone.
+
+    The version keeps the class the row is read by when a write may declare it
+    (`fenced_class`): a copied row's, a model's inference, and `imported` for a row that
+    stores no class or one Loom does not know, whose text the rewrite keeps."""
+    read_by = fenced_class(row.source_class)
+    before = svc.label_fields(svc.parse_record_json(writer.record_json))
     return await _write_decision(
         org=row.org,
         namespace=row.namespace,
@@ -1164,13 +1366,14 @@ async def rewrite_decision(
         key=row.memory_key,
         payload=payload,
         tags=tags,
-        valid_at=row.valid_at if valid_at is None else valid_at,
+        valid_at=row.valid_at,
         files=row.files,
-        source_class=row.source_class if is_declarable(row.source_class) else None,
+        source_class=read_by if is_declarable(read_by) else None,
         source_resource_id=row.source_resource_id,
         if_match_sha256=if_match_sha256,
-        pinned=row.pinned,
+        carried_pin=await app_provenance.carried_pin(row),
         revises=writer,
+        entities=svc.kept_names(row.entities, before, svc.label_fields(payload)),
     )
 
 
@@ -1232,10 +1435,15 @@ async def handle_decision_outcome(input: DecisionOutcomeInput) -> DecisionOutcom
         )
     except HTTPException as e:
         # memory.set's hash mismatch, its write fence finding the key deleted since the
-        # check, a pin since the read, or a row found deleted once its record was written;
-        # the lease's busy PreconditionFailedError passes.
-        mismatch = isinstance(e.detail, dict) and e.detail.get("code") == "PRECONDITION_FAILED"
-        if not mismatch and _pin_refusal(e) is None:
+        # check, a pin of the row since the read, or a row found deleted once its record was
+        # written; the lease's busy PreconditionFailedError passes, and so does the refusal
+        # another identity's pin gives.
+        detail: dict[str, Any] = e.detail if isinstance(e.detail, dict) else {}
+        repinned = (
+            detail.get("code") == "PINNED_CONFLICT"
+            and detail.get("pinned_blocker_id") == row.memory_id
+        )
+        if not repinned and detail.get("code") != "PRECONDITION_FAILED":
             raise
         if await read_row() is None:
             raise _no_active_decision(input.org, input.namespace, input.memory_key) from None

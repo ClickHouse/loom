@@ -22,10 +22,11 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from server.core import org_registry
+from server.core import governance_journal, org_registry
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.ch_params import chunks
 from server.core.errors import BackendUnavailableError
+from server.core.vectors.index import class_index
 from server.embedding.documents import fit_inputs
 from server.llm import customer
 from server.memory.app.model_attribution import attribution_for, memory_writers
@@ -577,6 +578,7 @@ async def _rewrite_page(
             for org, count in _held_publications(out, admitted).items():
                 left_by_org[org] = left_by_org.get(org, 0) + count
         else:
+            await class_index.write_rows(table, out, ch=ch)
             await ch.insert(
                 f"loom.{table}", out, settings={"async_insert": 0, "wait_for_async_insert": 1}
             )
@@ -655,9 +657,10 @@ async def delete_off_model(
     namespace: str | None = None,
     keep_orgs: frozenset[str] = frozenset(),
 ) -> None:
-    """Delete the off-model rows a run replaced. `keep_orgs`: orgs whose old-model rows
-    have no new-model copy yet (switched off, or rewritten while the run read them);
-    their old vectors are all they have."""
+    """Delete the off-model rows, which no search reads, after a run wrote the configured
+    model's for each row it embeds. `keep_orgs`: orgs whose old-model rows have no
+    new-model copy yet (switched off, or rewritten while the run read them); their old
+    vectors are all they have."""
     where = [f"embedding_model != '{model}'"]
     params: dict[str, Any] = {}
     if org:
@@ -667,7 +670,10 @@ async def delete_off_model(
         where.append("namespace = {ns:String}")
         params["ns"] = namespace
     kept = org_registry.ch_refused_sql("org", keep_orgs, params, "off")
-    await ch.execute(f"DELETE FROM loom.{table} WHERE {' AND '.join(where)}{kept}", params=params)
+    with governance_journal.not_journalled("reembed.delete_old"):
+        await ch.execute(
+            f"DELETE FROM loom.{table} WHERE {' AND '.join(where)}{kept}", params=params
+        )
 
 
 def in_database_refusal() -> str:

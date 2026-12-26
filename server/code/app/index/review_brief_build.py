@@ -11,8 +11,15 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from server.code.app.index.pr_overlay import HEAD_MOVED, NO_GIT_MIRROR, note_may_change
+from server.code.app.index.pr_overlay import (
+    HEAD_MOVED,
+    NO_GIT_MIRROR,
+    WORKING_FIELDS,
+    brief_note,
+    note_may_change,
+)
 from server.code.app.index.review_brief import (
+    CALLER,
     DRIFTED,
     EMPTY,
     FAILED,
@@ -268,12 +275,12 @@ async def _assemble(
 
 def _overlay_keys(inp: BriefInputs, impact: dict[str, Any] | None) -> dict[str, Any]:
     """An open brief's keys from its impact read: the count of functions the PR adds (the
-    symbols section holds at most `MAX_SYMBOL_ROWS` rows), and why its overlay was off or
-    what it left out; none on a merged brief."""
+    symbols section holds at most `MAX_SYMBOL_ROWS` rows), why its overlay was off or what
+    it left out, and what only a working tree's answer says; none on a merged brief."""
     out: dict[str, Any] = {}
     if not inp.open or impact is None:
         return out
-    note = str(impact.get("overlay_note") or "")
+    note = brief_note(str(impact.get("overlay_note") or ""))
     head = str(impact.get("overlay_head_sha") or "")
     if impact.get("overlay"):
         out["overlay_added"] = int(impact.get("overlay_added") or 0)
@@ -283,7 +290,7 @@ def _overlay_keys(inp: BriefInputs, impact: dict[str, Any] | None) -> dict[str, 
             note = "; ".join(n for n in (note, f"{HEAD_MOVED}: {head[:12]}") if n)
     if note:
         out["overlay_note"] = note
-    return out
+    return out | {k: impact[k] for k in WORKING_FIELDS if k in impact}
 
 
 def _cut(sec: dict[str, Any], cause: str, left: int) -> None:
@@ -1530,6 +1537,9 @@ async def _tracker_section(
     except Exception as e:  # noqa: BLE001 — the section reports its failure; the brief still serves
         degradations.partial("code.review_brief", "tracker_failed", e)
         return failed_section("tracker", e)
+    if status == CALLER:
+        # this caller's rows: served to it, and its read marked the brief unkeepable
+        status = SERVED if rows else EMPTY
     if status != SERVED:
         return section(
             status,
@@ -1652,7 +1662,7 @@ def mark_held_back(payload: dict[str, Any]) -> list[str]:
     if failed := failed_reads(payload.get("sections") or {}):
         why.append(f"failed reads {failed}")
     if not degradations.keepable():
-        why.append("a read fell back")
+        why.append("a read fell back or answers this call alone")
     if (payload.get("provenance") or {}).get("tracker") == FAILED:
         why.append("tracker failed")
     if note_may_change(str(payload.get("overlay_note") or "")):
@@ -2027,8 +2037,9 @@ async def _ledger_author(repo: Any, org: str, ns: str, pr_number: int) -> str:
 
 
 def overlay_call(pr_number: int, call: CallOp) -> CallOp:
-    """The op seam with the PR's number on the impact read: the post-image overlay seeds
-    the functions the PR adds; every other section reads the index as it stands."""
+    """The op seam with the PR's number on the impact read (0 for a working tree, which the
+    request carries): the overlay seeds the functions the change adds; every other section
+    reads the index as it stands."""
 
     async def _call(op: str, body: dict[str, Any]) -> dict[str, Any]:
         if op == "code.impact":

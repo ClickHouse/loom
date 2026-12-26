@@ -20,18 +20,21 @@ interval.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from server.core import governance_journal
 from server.core.ch import DEADLINE_MESSAGE, LateSendError, statement_timeout_var
+from server.core.governance_journal import GovernanceBypass
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import pg_state
 from server.core.vectors.index import state as index_state
 from server.erasure.app import saga_steps
+from server.erasure.store import steps_memory
 from server.knowledge.domain import chunk_terms as terms
 from server.knowledge.domain.chunk_terms import version_id_sql
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
@@ -40,7 +43,7 @@ from server.knowledge.workers import chunk_terms as worker
 from server.settings import settings
 from server.workers import pass_context, registry, supervisor
 from tests.unit import clickhouse_local
-from tests.unit.ch_fake import server_error
+from tests.unit.ch_fake import RecordingCH, server_error
 from tests.unit.clickhouse_local import ROOT, KeptCH, ddl, migration
 from tests.unit.test_chunk_terms_view import (
     _STORED,
@@ -63,6 +66,8 @@ _RESET_ROW = (
 )
 # What the worker's fills are given here in place of `START_SLACK_SECONDS`.
 SLACK_SECONDS = 600
+# The reset's delete of a namespace's postings, which `_Emptied` replaces.
+_DELETE_OF_FILL = saga_steps.delete_chunk_terms_of_fill
 
 
 @pytest.fixture(autouse=True)
@@ -1028,3 +1033,108 @@ async def test_a_namespace_that_still_holds_a_row_keeps_its_terms_row(
     held = _read_before_the_erasure(terms.COMPLETE, {"reset": 0})
     assert await worker.advance(held, _run()) == "complete"
     assert emptied.written == [("n", terms.COMPLETE)]
+
+
+@pytest.mark.parametrize(
+    ("state", "outcome"),
+    [
+        (
+            _read_before_the_erasure(
+                terms.COMPLETE,
+                {"reset": 0, "suspects": ["7"]},
+                checked_at_age_ms=1_000,
+                suspects_at_age_ms=terms.ORPHAN_CONFIRM_SECONDS * 1000,
+            ),
+            {"orphans": 1, "orphans_removed": 1},
+        ),
+        (
+            _read_before_the_erasure(
+                terms.FILLING,
+                {"reset": 5, "phase": terms.PHASE_RESET},
+                reset=5,
+                terms_age_ms=terms.RESET_HOLD_SECONDS * 1000,
+            ),
+            {"complete": 1},
+        ),
+    ],
+    ids=["orphans", "reset's delete"],
+)
+async def test_a_pass_deletes_postings_inside_its_journal_path(
+    monkeypatch: pytest.MonkeyPatch,
+    census_guard: Callable[[Any], None],
+    state: terms.TermsState,
+    outcome: dict[str, int],
+) -> None:
+    """A pass deletes the postings of a version whose chunks are gone, and a namespace's
+    own once a reset is due, with the statements of the store and of the erasure step,
+    while the guard refuses a delete outside a journal path that holds its table. Fails
+    when a delete of the pass runs outside the pass's path: the namespace's turn fails,
+    and a server counts a governance bypass for each."""
+    held = _Emptied(monkeypatch)
+    ch = (
+        RecordingCH()
+        .on("AS term_rows", [{"term_rows": 0}])
+        .on("count() AS n", [{"n": 3}])
+        .on("FROM system.mutations", [{"mutation_id": "m", "is_done": 1}])
+    )
+    census_guard(ch)
+    failures: list[str] = []
+    scopes: list[frozenset[str]] = []  # the journal scope each delete was sent in
+    send = ch.execute
+
+    async def execute(sql: str, *a: Any, **kw: Any) -> None:
+        if "DELETE FROM" in sql:
+            scopes.append(governance_journal.scope_tables())
+        await send(sql, *a, **kw)
+
+    monkeypatch.setattr(ch, "execute", execute)
+
+    class _Embedder:
+        model_name = MODEL
+
+    async def states(**kw: Any) -> list[terms.TermsState]:
+        return [state]
+
+    async def stored(org: str, namespace: str, **kw: Any) -> terms.TermsState:
+        return state  # the namespace still holds its chunks and its row
+
+    async def orphans(org: str, namespace: str, **kw: Any) -> list[int]:
+        return list(kw.get("among") or [])  # the second read finds each id it asks for
+
+    async def none_refused() -> list[str]:
+        return []
+
+    async def no_older_build(*a: Any) -> tuple[int, bool]:
+        return NO_OLDER_BUILD, False
+
+    async def no_length(**kw: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(store, "states", states)
+    monkeypatch.setattr(store, "state", stored)
+    monkeypatch.setattr(store, "orphans", orphans)
+    monkeypatch.setattr(store, "materialize_length", no_length)
+    monkeypatch.setattr(store, "_default_client", lambda: ch)
+    monkeypatch.setattr(steps_memory, "_default_client", lambda: ch)
+    monkeypatch.setattr(saga_steps, "delete_chunk_terms_of_fill", _DELETE_OF_FILL)
+    monkeypatch.setattr(worker, "get_embedder", lambda: _Embedder())
+    monkeypatch.setattr(worker, "get_client", lambda: ch)
+    monkeypatch.setattr(worker.org_registry, "work_refused", none_refused)
+    monkeypatch.setattr(worker.instances, "read_below", no_older_build)
+    monkeypatch.setattr(
+        worker.pass_context, "note_failure", lambda e, what="": failures.append(f"{what}: {e}")
+    )
+
+    assert await worker.run_pass() == outcome
+
+    assert failures == [] and governance_journal.bypasses() == []
+    deletes = [" ".join(s.sql.split()) for s in ch.statements("DELETE FROM", kind="execute")]
+    assert [sql.split()[2] for sql in deletes] == ["loom.chunk_terms", "loom.chunk_terms"]
+    assert ["term != ''" in sql for sql in deletes] == [True, False]  # term rows first
+    # In the pass's own scope, which holds the postings table alone: the retired purge
+    # reaches the orphans' store delete inside its own.
+    assert scopes == [governance_journal.REMOVAL_PATHS["knowledge.chunk_terms"].tables] * 2
+    assert held.written[-1] == ("n", terms.COMPLETE)
+    # Outside the pass the guard refuses the same turn's delete.
+    with pytest.raises(GovernanceBypass, match="loom.chunk_terms"):
+        await worker.advance(state, _run())

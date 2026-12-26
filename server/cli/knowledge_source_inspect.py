@@ -2,7 +2,9 @@
 (`knowledge.source.inspect`) or probed now (`knowledge.source.check`), as the token's
 principal. Each prints the answer's own field names as text, or the answer whole with
 `--json`. `inspect` names on standard error, in both forms, a held retirement and the
-files a required regression suite holds, as `list` does. The text form names on
+files a required regression suite holds, as `list` does, and each repository of a
+github source whose listing is stuck at a page with the command that syncs it again,
+which the text form's list of repositories marks `stuck`. The text form names on
 standard error the fields the server did not apply and what the answer is missing.
 `check` exits 0 only for an answer that says the source was reached. The server, the
 token and every refusal are `server.cli.knowledge_source._call`'s."""
@@ -18,13 +20,17 @@ from typing import Any
 from server.cli.knowledge_source import (
     _NO_NOTICE,
     CONFIRM_CHANNELS,
+    MINING_PENDING_NOTICE,
     _again,
     _call,
     _common,
     _governance_lines,
     _held_lines,
     _one_line,
+    _projection_lines,
     _suite_held_lines,
+    _tier_lines,
+    unread_counts,
 )
 from server.core.hashing import sha256_text
 
@@ -34,6 +40,31 @@ SETTLE_UNREAD = (
     "Not to be read? Remove the app from the channel (it leaves this list after two syncs, "
     "nothing read), or add an exclude pattern."
 )
+SETTLE_UNOFFERED = (
+    "Not to be read? Add an exclude pattern to the propose item: the channel leaves this "
+    "list at once, nothing joined or read. Loom never joins a channel: after confirming "
+    "one, add the app to it."
+)
+SETTLE_UNMINED = (
+    "Not to be mined? Turn the source's mining off (update --no-mining): a channel waiting "
+    "for the mining notice is read either way, and none of its documents is mined until it "
+    "is confirmed."
+)
+STUCK_STEP = (
+    "Loom retries this page every turn. If the code host reports an outage, wait for it to "
+    "end, then run: {command}. Raising knowledge_page_retries only gives the page more "
+    "time at the smallest size in each turn, which is knowledge_page_size_floor: lowering "
+    "that lets a page stuck above size 1 be asked smaller."
+)
+# How the list of a github source's repositories words the status of one whose listing is
+# stuck at a page: the wire's `no_access` there is an outage of the code host, not a refusal.
+STUCK = "stuck"
+# The states of a channel a confirmation takes: waiting for its notice, or offered by the
+# propose item. A read channel waiting for the mining notice is taken too, by its status.
+_CONFIRMABLE = ("pending_notice", "proposed")
+# The `origin` of a channel the propose item offered, in any state: one back to its notice
+# included, which no removal of the app settles.
+_PROPOSE_ORIGIN = "propose"
 # The most documents `knowledge.source.inspect` answers: `DOCUMENTS_LIMIT` of
 # `server.knowledge.store.sources`. A test holds the two equal: importing the store here
 # would load it at every start of `loom`.
@@ -43,10 +74,13 @@ DOCUMENTS_ANSWERED = 200
 # `store_check` is a recording source's Zoom check (to an admin), `time_precision_counts`
 # counts the source's transcripts and chats by how precisely their turns are placed (a line
 # a precision, none for 0), `cascade` and `decisions` the decisions mined from its
-# documents, and the last two, to an admin, its declared upstream rate and its budget.
+# documents, the next two, to an admin, its declared upstream rate and its budget, then
+# its tier against the deployment's, and the last the hosts its items' links are quoted
+# from.
 INSPECT_BLOCKS = (
     "access_rule",
     "follow",
+    "propose",
     "sync",
     "effective_retention",
     "store_check",
@@ -57,6 +91,8 @@ INSPECT_BLOCKS = (
     "decisions",
     "rate_budget",
     "rate",
+    "tier_check",
+    "unfurl",
 )
 # The lists printed a row a line, in the order they print: the list's name, the block
 # that holds it ("" for the answer itself) and the cells of a row, tab-separated. A
@@ -75,42 +111,98 @@ INSPECT_SECTIONS = (
             "oldest_seen",
             "beyond_api_window",
             "follow",
+            "documents",
+            "listing_state",
+            "acl_state",
         ),
     ),
     ("resources", "worker", ()),
+    (
+        "repositories",
+        "sync",
+        (
+            "repository",
+            "status",
+            "reason",
+            "reset_at",
+            "last_synced_at",
+            "stamp",
+            "documents",
+            "pulls_status",
+            "pull_documents",
+            "backfill_stamp",
+        ),
+    ),
     ("documents", "", ("source_uri", "title", "ingested_at", "time_precision", "item_time")),
     ("exclusions", "", ("source_uri", "title")),
     ("pending_changes", "", ("id", "cause", "deletes_at", "documents")),
     ("rules", "", ("rule_id", "kind", "note", "removed", "pending_change")),
+    ("missing_scopes", "", ("feature", "scope")),
+    # A chat source's archive import jobs, newest first, answered to a namespace admin.
+    ("archive_imports", "", ("job_id", "state", "error", "paused_reason", "created_at")),
+    ("mailboxes", "", ("address", "text", "scope_text")),
 )
-CHECK_SECTIONS = (("sample", "", ()), ("channels", "", ("id", "name", "status")))
+CHECK_SECTIONS = (
+    ("sample", "", ()),
+    ("channels", "", ("id", "name", "status")),
+    ("missing_scopes", "", ("feature", "scope")),
+)
 # The transport's keys of an answer, never a line of the source: `_call` words them on
 # standard error after the text.
 NOTE_KEYS = ("ignored_args", "did_you_mean", "degraded")
 # Never a line of the text form: the mark of private source text, which `_call` words on
 # standard error, and for `inspect` the config, which says what the items say.
-INSPECT_UNPRINTED = ("config", "mirrored", "deferred_deletions", "retirements", *NOTE_KEYS)
-CHECK_UNPRINTED = ("mirrored", *NOTE_KEYS)
+INSPECT_UNPRINTED = (
+    "config",
+    "mirrored",
+    "deferred_deletions",
+    "retirements",
+    "profile",
+    "profile_version",
+    "unread",
+    *NOTE_KEYS,
+)
+# And for `check`, `users_estimated`, which its summary words as "about", and the
+# transcription projection, which prints as sentences after the text.
+CHECK_UNPRINTED = (
+    "mirrored",
+    "users_estimated",
+    "transcription",
+    "transcription_unread",
+    *NOTE_KEYS,
+)
 # The block whose `false` prints no line: `silent` is false for every source that is not
 # silent, the empty block of a caller without the source's details included.
 SYNC = "sync"
 # The fields whose `false` prints no line either: `retention_unreadable` is false for
-# every source whose retention settings Loom reads.
-QUIET_WHEN_FALSE = ("retention_unreadable",)
+# every source whose retention settings Loom reads, `identity_stream` for every source
+# whose worker reads no users and groups.
+QUIET_WHEN_FALSE = ("retention_unreadable", "identity_stream")
 # A recording source's own fields: every other kind answers them false, so they print only
 # for a recording source, where `no` says its links are off or it does not follow the store.
 RECORDING_ONLY = ("recording_links", "follow_store")
 # The count of `sync` whose 0 is an answer: a withheld source that holds no copy. One
 # that is not withheld answers null.
 COUNTED_AT_ZERO = "copies_withheld"
+# The cells of a section whose 0 is an answer: a channel counted with no copy its caller
+# may read. One not counted, or shown by name alone, answers null and prints empty.
+CELLS_COUNTED_AT_ZERO = {"channels": frozenset({"documents"})}
 # not a setting: the hex characters of a digest the retirements block prints
 DIGEST_SHOWN = 8
+# The objects of `sync` printed in words: the purge a credential revocation started, and a
+# page store source's unshare bound and id pass.
+REVOCATION = "revocation"
+UNSHARE = "unshare"
+# What sets the smallest unshare bound a source holds, in words (`binds`).
+_UNSHARE_BINDS = {"turns": "sync turns", "rate": "rate budget"}
 
 _INSPECT_HELP = (
     "Print one source: its settings, who reads its copies, its sync state, its "
     "assignment, its items and documents, its exclusion list, its transcripts' turn "
-    "times, its mined decisions and, to an admin of its namespace, its recent "
-    "retirements, its declared upstream rate and its budget (knowledge.source.inspect). "
+    "times, its mined decisions, its link profile and, to an admin of its namespace, "
+    "its recent retirements, its archive import jobs, its declared upstream rate and its "
+    "budget "
+    "(knowledge.source.inspect). "
     "A value that is empty or "
     "0 prints no line. A list prints "
     f"its first {SHOWN_ROWS} rows and how many more the answer holds; --json prints the "
@@ -120,7 +212,8 @@ _INSPECT_HELP = (
 )
 _CHECK_HELP = (
     "Probe a stored source now with its own credential or its owner's connection and "
-    "print what the probe found; nothing is written (knowledge.source.check). Exit 0 only "
+    "print what the probe found; nothing is written but the release of a source whose "
+    "upstream API was turned off (knowledge.source.check). Exit 0 only "
     "when the source was reached: 1 when it was not, or when the server refused or did "
     "not answer; 2 when the command line is wrong."
 )
@@ -144,6 +237,10 @@ def _worded(value: Any, block: str, key: str) -> str:
     as JSON. Nothing for an empty text, list or object, null, 0 and any other list; in
     `sync` and for QUIET_WHEN_FALSE nothing for `false` either, and 0 for the withheld
     count."""
+    if block == SYNC and key == REVOCATION and isinstance(value, dict):
+        return _revocation(value)
+    if block == SYNC and key == UNSHARE and isinstance(value, dict):
+        return _unshare(value)
     if value is True:
         return "yes"
     if value is False:
@@ -159,6 +256,58 @@ def _worded(value: Any, block: str, key: str) -> str:
     return ""
 
 
+def _revocation(held: dict[str, Any]) -> str:
+    """A revocation purge in words: `purging, due <time>`, `purged <time>`, `cancelled`,
+    `not rolling`, or a state a newer server sends, as it sent it (nothing for none), then
+    the copies a legal hold defers and, to an admin, the holds."""
+    state = held.get("state")
+    if state == "pending":
+        words = [f"purging, due {_one_line(str(held.get('due_by') or ''))}"]
+    elif state == "done":
+        words = [f"purged {_one_line(str(held.get('done_at') or ''))}"]
+    elif state == "cancelled":
+        words = ["cancelled"]
+    elif state == "not_rolling":
+        words = ["not rolling"]
+    else:
+        words = [_one_line(str(state))] if state is not None else []
+    deferred = held.get("deferred")
+    if type(deferred) is int and deferred > 0:
+        holds = [_one_line(str(h)) for h in held.get("hold_ids") or ()]
+        words.append(f"{deferred} deferred" + (f" by {', '.join(holds)}" if holds else ""))
+    return ", ".join(words)
+
+
+def _unshare(held: dict[str, Any]) -> str:
+    """A page store source's unshare bound in words: the bound, the last id pass's age and
+    the smallest bound the source holds, in hours and minutes, with what sets it, then the
+    pages left to a later pass and those retired past the bound when there are any; a value
+    an older server leaves out is not said."""
+    words = []
+    if type(bound := held.get("bound_s")) is int:
+        words.append(f"bound {_span(bound)}")
+    age = held.get("pass_age_s")
+    words.append(f"last id pass {_span(age)} ago" if type(age) is int else "no id pass yet")
+    if type(smallest := held.get("smallest_bound_s")) is int and smallest > 0:
+        by = _UNSHARE_BINDS.get(held.get("binds", ""))
+        words.append(f"smallest it holds: {_span(smallest)}" + (f" ({by})" if by else ""))
+    if type(deferred := held.get("deferred")) is int and deferred > 0:
+        words.append(f"{deferred} left to a later pass")
+    if type(missed := held.get("missed")) is int and missed > 0:
+        words.append(f"{missed} retired past the bound")
+    return " · ".join(words)
+
+
+def _span(seconds: int) -> str:
+    """`2 h 30 min`, `2 h`, `45 min` or `30 s`: whole hours and minutes, seconds under one."""
+    if seconds < 60:
+        return f"{max(seconds, 0)} s"
+    hours, minutes = divmod(seconds // 60, 60)
+    if not hours:
+        return f"{minutes} min"
+    return f"{hours} h {minutes} min" if minutes else f"{hours} h"
+
+
 def _pairs(held: dict[str, Any], block: str, unprinted: Collection[str]) -> list[str]:
     """`<key>: <value>` for each key of `held` that prints, in the answer's own order, so
     a field this build does not name shows as the server sent it."""
@@ -169,16 +318,24 @@ def _pairs(held: dict[str, Any], block: str, unprinted: Collection[str]) -> list
     return lines
 
 
-def _row(row: Any, cells: tuple[str, ...]) -> str:
+def _row(row: Any, cells: tuple[str, ...], counted: Collection[str] = ()) -> str:
     """A row of a section on one line: its cells joined by tabs with the trailing empty
-    ones dropped, or, for a section with no cell, a text as it is and any other row as
-    JSON."""
+    ones dropped, a `counted` cell's 0 printed and its null empty, or, for a section with
+    no cell, a text as it is and any other row as JSON."""
     if not cells:
         return _one_line(row) if isinstance(row, str) else json.dumps(row, sort_keys=True)
-    values = [_one_line(str(row.get(cell) or "")) for cell in cells]
+    values = [_cell(row.get(cell), cell in counted) for cell in cells]
     while values and not values[-1]:
         values.pop()
     return "\t".join(values)
+
+
+def _cell(value: Any, counted: bool) -> str:
+    """A cell of a row: empty for an empty value and for 0, except a `counted` cell's 0,
+    which is an answer; null is empty either way."""
+    if counted and value is not None:
+        return str(value)
+    return _one_line(str(value or ""))
 
 
 def _section(name: str, held: list[Any], cells: tuple[str, ...]) -> list[str]:
@@ -189,7 +346,11 @@ def _section(name: str, held: list[Any], cells: tuple[str, ...]) -> list[str]:
     rows = [row for row in held if not cells or isinstance(row, dict)]
     if not rows:
         return []
-    lines = [f"{name}: {len(rows)}", *(f"  {_row(row, cells)}" for row in rows[:SHOWN_ROWS])]
+    counted = CELLS_COUNTED_AT_ZERO.get(name, frozenset())
+    lines = [
+        f"{name}: {len(rows)}",
+        *(f"  {_row(row, cells, counted)}" for row in rows[:SHOWN_ROWS]),
+    ]
     if len(rows) > SHOWN_ROWS:
         lines.append(f"  and {len(rows) - SHOWN_ROWS} more")
     if name == "documents" and len(rows) >= DOCUMENTS_ANSWERED:
@@ -229,17 +390,19 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
         listed = {"sources": [out]}
         return (
             _held_lines(args, listed)
+            + _tier_lines(args, listed)
             + _suite_held_lines(args, listed)
             + _governance_lines(args, listed)
             + _waiting_lines(args, out)
+            + _stuck_lines(args, out)
         )
 
     def show(out: dict[str, Any]) -> None:
         recording = out.get("kind") == "recording"
         unprinted = INSPECT_UNPRINTED if recording else (*INSPECT_UNPRINTED, *RECORDING_ONLY)
-        for line in _text(out, INSPECT_BLOCKS, INSPECT_SECTIONS, unprinted):
+        for line in _text(_stuck_worded(out), INSPECT_BLOCKS, INSPECT_SECTIONS, unprinted):
             print(line)
-        for line in _deferred(out) + _retirements(out):
+        for line in _deferred(out) + _retirements(out) + _profile_block(out) + _not_read(out):
             print(line)
         for line in waiting(out):
             print(line, file=sys.stderr)
@@ -251,36 +414,134 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
 
 
 def _waiting_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
-    """A Slack follow item's channels waiting for their notice, a line each for the first
-    CONFIRM_CHANNELS (one confirm run's ids) and how many more, then the command that
-    confirms those once the notice is posted in each, with the SHA-256 of the notice the
-    answer holds, and how to settle a channel without reading it. A source with more
-    waiting channels is confirmed over several runs, each printed by the next inspect."""
-    waiting = [
-        c
-        for c in out.get("channels") or ()
-        if isinstance(c, dict) and c.get("follow") == "pending_notice"
+    """A Slack source's channels a confirmation takes: the follow item's waiting for their
+    notice, the propose item's offers and the read channels waiting for a notice that
+    names mining (counted first), a line each for the first CONFIRM_CHANNELS (one confirm
+    run's ids) and how many more, then the command that confirms those once the notice is
+    posted in each, with the SHA-256 of the notice the answer holds, and how to settle a
+    followed channel and an offered one without reading it, and a mining one without
+    mining it, each when one waits (by the channel's origin, not its state); then each
+    confirmed offer that waits for the app, with the step left. A source with more such
+    channels is confirmed over several runs, each printed by the next inspect."""
+    channels = [c for c in out.get("channels") or () if isinstance(c, dict)]
+    unmined = [c for c in channels if c.get("status") == MINING_PENDING_NOTICE]
+    waiting = [c for c in channels if c.get("follow") in _CONFIRMABLE] + unmined
+    awaiting = [c for c in channels if c.get("follow") == "awaiting_member"]
+    lines = []
+    if unmined:
+        n = len(unmined)
+        lines.append(f"Waiting for the mining notice: {n} channel{'' if n == 1 else 's'}")
+    if waiting:
+        shown = waiting[:CONFIRM_CHANNELS]
+        lines += [_waiting_line(c) for c in shown]
+        if len(waiting) > CONFIRM_CHANNELS:
+            lines.append(f"and {len(waiting) - CONFIRM_CHANNELS} more")
+        notice = str(out.get("notice") or "")
+        if notice:
+            ids = [word for c in shown for word in ("--confirm-channel", str(c.get("id") or ""))]
+            command = _again(
+                args,
+                "update",
+                ["--name", args.name],
+                [*ids, "--notice-sha256", sha256_text(notice)],
+            )
+            lines.append(f"Post the notice in each, then run: {command}")
+        else:
+            lines.append(_NO_NOTICE)
+        followed = [c for c in waiting if c.get("status") != MINING_PENDING_NOTICE]
+        offers = [c.get("origin") == _PROPOSE_ORIGIN for c in followed]
+        lines += [] if all(offers) else [SETTLE_UNREAD]
+        lines += [SETTLE_UNOFFERED] if any(offers) else []
+        lines += [SETTLE_UNMINED] if unmined else []
+    lines += [
+        f"#{_one_line(str(c.get('name') or ''))} ({_one_line(str(c.get('id') or ''))}) "
+        f"confirmed; {_one_line(str(c.get('hint') or ''))}"
+        for c in awaiting[:CONFIRM_CHANNELS]
     ]
-    if not waiting:
+    if len(awaiting) > CONFIRM_CHANNELS:
+        lines.append(f"and {len(awaiting) - CONFIRM_CHANNELS} more confirmed")
+    return lines
+
+
+def _repositories(out: dict[str, Any]) -> list[Any]:
+    """The rows of a github source's sync block that name its repositories; [] for none."""
+    sync = out.get(SYNC)
+    held = sync.get("repositories") if isinstance(sync, dict) else None
+    return held if isinstance(held, list) else []
+
+
+def _is_stuck(row: Any) -> bool:
+    """Whether a repository's row says its listing is stuck at a page."""
+    return isinstance(row, dict) and bool(row.get("stuck_since"))
+
+
+def _stuck_repositories(out: dict[str, Any]) -> list[dict[str, Any]]:
+    """The repositories of a github source's sync block whose listing is stuck at a page."""
+    return [r for r in _repositories(out) if _is_stuck(r)]
+
+
+def _stuck_worded(out: dict[str, Any]) -> dict[str, Any]:
+    """`out` with each stuck repository's status worded STUCK; `out` itself when none is."""
+    rows = _repositories(out)
+    if not any(map(_is_stuck, rows)):
+        return out
+    worded = [{**r, "status": STUCK} if _is_stuck(r) else r for r in rows]
+    return {**out, SYNC: {**out[SYNC], "repositories": worded}}
+
+
+def _stuck_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
+    """A line for each repository whose listing is stuck at a page: since when, and the
+    size its next page failed at; then, once, the step to take with the command that syncs
+    the source again."""
+    stuck = _stuck_repositories(out)
+    if not stuck:
         return []
-    shown = waiting[:CONFIRM_CHANNELS]
-    lines = [
-        f"#{_one_line(str(c.get('name') or ''))} ({_one_line(str(c.get('id') or ''))}) waits "
-        f"for its notice since {_one_line(str(c.get('pending_since') or ''))}"
-        for c in shown
-    ]
-    if len(waiting) > CONFIRM_CHANNELS:
-        lines.append(f"and {len(waiting) - CONFIRM_CHANNELS} more")
-    notice = str(out.get("notice") or "")
-    if notice:
-        ids = [word for c in shown for word in ("--confirm-channel", str(c.get("id") or ""))]
-        command = _again(
-            args, "update", ["--name", args.name], [*ids, "--notice-sha256", sha256_text(notice)]
+    lines = []
+    for row in stuck:
+        name, since, size = (
+            _one_line(str(row.get(key) or ""))
+            for key in ("repository", "stuck_since", "stuck_size")
         )
-        lines.append(f"Post the notice in each, then run: {command}")
-    else:
-        lines.append(_NO_NOTICE)
-    return [*lines, SETTLE_UNREAD]
+        lines.append(f"{name} stuck since {since}: its next page fails at size {size}")
+    command = _again(args, "sync-now", ["--name", args.name], notified=False)
+    return [*lines, STUCK_STEP.format(command=command)]
+
+
+def _waiting_line(channel: dict[str, Any]) -> str:
+    """One channel a confirmation takes, and since when it waits."""
+    label = (
+        f"#{_one_line(str(channel.get('name') or ''))} ({_one_line(str(channel.get('id') or ''))})"
+    )
+    if channel.get("follow") == "proposed":
+        return f"{label} proposed since {_one_line(str(channel.get('proposed_since') or ''))}"
+    if channel.get("status") == MINING_PENDING_NOTICE:
+        since = _one_line(str(channel.get("pending_since") or ""))
+        return f"{label} waits for the mining notice since {since}"
+    return (
+        f"{label} waits for its notice since {_one_line(str(channel.get('pending_since') or ''))}"
+    )
+
+
+def _profile_block(out: dict[str, Any]) -> list[str]:
+    """The link profile block of a source the server syncs: its version, a line per list
+    key that holds rules with their count, whether a container rule is set or none, the
+    edge switches, then where the whole profile is. Never a line of the profile's own
+    text. Nothing for an answer that holds no profile."""
+    profile = out.get("profile")
+    if not isinstance(profile, dict):
+        return []
+    lines = [f"profile: version {out.get('profile_version') or 0}"]
+    for key, rules in profile.items():
+        if isinstance(rules, list) and rules:
+            lines.append(
+                f"  {_one_line(str(key))}: {len(rules)} rule{'' if len(rules) == 1 else 's'}"
+            )
+    if "container" in profile:  # an older server's answer names none
+        lines.append(f"  container: {'set' if isinstance(profile['container'], dict) else 'none'}")
+    for key in ("link_edges", "person_edges"):
+        if isinstance(profile.get(key), bool):
+            lines.append(f"  {key}: {'on' if profile[key] else 'off'}")
+    return [*lines, "  full profile: --json"]
 
 
 def _deferred(out: dict[str, Any]) -> list[str]:
@@ -337,12 +598,49 @@ def _retirements(out: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _not_read(out: dict[str, Any]) -> list[str]:
+    """An admin's `unread` block under "Not read": when the listing was recorded and its
+    counts (`unread_counts`), then a line per keep-out entry, the sampled items as a
+    `sample` section (`_section`), each its reason, rule and address, and whether the
+    sample leaves items out; one line for a record only platform admins are shown.
+    Nothing for an answer that holds none."""
+    unread = out.get("unread")
+    if not isinstance(unread, dict):
+        return []
+    if unread.get("private_only") is True:
+        return [f"Not read: {unread_counts(unread)}"]
+    lines = [
+        f"Not read (listing {_one_line(str(unread.get('listing_id') or ''))},"
+        f" {_one_line(str(unread.get('at') or ''))}): {unread_counts(unread)}"
+    ]
+    items = [i for i in unread.get("items") or () if isinstance(i, dict)]
+    kept = [i for i in items if i.get("entry_id")]
+    sampled = [i for i in items if not i.get("entry_id")]
+    lines += [
+        f"  kept out by a person erasure: entry {_one_line(str(i['entry_id']))},"
+        f" {_one_line(str(i.get('created_at') or '')) or 'date unknown'},"
+        f" {_documents(i.get('count'))}"
+        for i in kept
+    ]
+    lines += [f"  {line}" for line in _section("sample", sampled, ("reason", "rule_id", "address"))]
+    if unread.get("truncated"):
+        lines.append("  the sample leaves out some of the items not read")
+    return lines
+
+
+def _documents(count: Any) -> str:
+    n = count if type(count) is int else 0
+    return f"{n} document" if n == 1 else f"{n} documents"
+
+
 def _cmd_check(args: argparse.Namespace) -> int:
     answered: dict[str, Any] = {}
 
     def show(out: dict[str, Any]) -> None:
         answered.update(out)
         for line in _text(out, (), CHECK_SECTIONS, CHECK_UNPRINTED):
+            print(line)
+        for line in _projection_lines(out):
             print(line)
 
     def keep(out: dict[str, Any]) -> list[str]:

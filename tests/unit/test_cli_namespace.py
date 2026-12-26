@@ -57,6 +57,8 @@ from server.identity.api.models_collections import CollectionSettingsSetInput
 from server.identity.api.models_grants import (
     GrantsApproveInput,
     GrantsApproveOutput,
+    GrantsListInput,
+    GrantsListOutput,
     GrantsPendingForMeInput,
     GrantsPendingForMeOutput,
     _PendingForMeEntry,
@@ -91,6 +93,7 @@ REGISTER_ONTOLOGY = cli_namespace.REGISTER_ONTOLOGY_OP
 MARK_SEEN, LIST = cli_namespace.MARK_SEEN_OP, cli_namespace.OP
 JOIN = cli_namespace.JOIN_OP
 PENDING, DECIDE = cli_namespace.PENDING_OP, cli_namespace.DECIDE_OP
+GRANTS = "grants.list"
 MANUAL = {"mode": "manual", "min_passes": 2, "max_fails": 0, "reject_after_fails": 0}
 # A registered namespace, as the fields of the `namespace.get` answer.
 STORED: dict[str, Any] = {
@@ -103,6 +106,9 @@ STORED: dict[str, Any] = {
     "visibility": "private",
     "retention_days": 0,
     "review_policy": "off",
+    "memory_protection": "off",
+    "writer_proposals": "off",
+    "clean_up_auto": "",
     "curator_mode": "findings",
     "reminder_inbox": "",
     "proposal_policy": MANUAL,
@@ -165,9 +171,11 @@ def _ontology(
     name: str, title: str, description: str = "", kind: str = "entity_type", **more: Any
 ) -> dict[str, Any]:
     """An ontology draft: its write registers `name` accepted, its reject tombstoned,
-    both with what was drafted (`more` adds `code_refs` or evidence)."""
+    both with what was drafted (`more` adds `code_refs` or evidence) and both refused
+    once the namespace stores the name."""
     refs = {"code_refs": more.pop("code_refs")} if "code_refs" in more else {}
     args = {**SUPPORT, "kind": kind, "name": name, "description": description, **refs}
+    args["if_match_sha256"] = "absent"
     reject = {
         "op": "namespace.register_ontology",
         "args": {**args, "status": "tombstoned"},
@@ -251,7 +259,7 @@ LISTED = [
     "  1  namespace.guide     Name the key prefixes the guide leaves out"
     "  [applies; undo available]",
     "  2  namespace.category  Register the category billing"
-    "  [applies; no undo: corrected by registering it again]",
+    "  [applies; undo available while no memory is filed under it]",
     "  3  namespace.ontology  Accept the relation verb escalates_to"
     "  [ontology draft: choose it with --only 3]",
     "skipped: chunking: no live document",
@@ -261,6 +269,10 @@ UNDO = (
     "namespace.guide_set, expected_revision 5"
 )
 MOVED = "A category of this name was registered after the drafts were read; read the drafts again."
+# What an applied category draft answers: its detail, and the removal that takes it back.
+REMOVABLE = "Undone by removing the category while no memory is filed under it."
+DIGEST = hashlib.sha256(b"Invoices and refunds").hexdigest()
+UNDO_CATEGORY = {"op": "namespace.remove_category", "if_match_sha256": DIGEST}
 
 
 def _result(draft: dict[str, Any], status: str, **more: Any) -> dict[str, Any]:
@@ -315,6 +327,9 @@ class _Server:
         self.rows: list[dict[str, Any]] = []
         self.joined: dict[str, Any] = {"joined": True, "status": "active"}
         self.pending: list[dict[str, Any]] = []
+        # The namespace's grants, as `grants.list` answers its rows, and whether more follow.
+        self.grants: list[dict[str, Any]] = []
+        self.more_grants = False
         # The role a decided request has; None when no request of the subject waits.
         self.decided: str | None = "writer"
         self.refusals: dict[str, tuple[int, dict[str, Any]]] = {}
@@ -371,6 +386,10 @@ class _Server:
                 role=role,
                 decided_at=SEEN_AT,
             )
+        if op == GRANTS:
+            listed = GrantsListInput.model_validate(body)
+            assert listed.fields == ["status"]
+            return GrantsListOutput(rows=self.grants[: listed.limit], truncated=self.more_grants)
         assert op == LIST, op
         NamespaceListMineInput.model_validate(body)
         return NamespaceListMineOutput(rows=self.rows)
@@ -861,18 +880,22 @@ def test_show_prints_the_policy_fields_first_then_the_rest(
 ) -> None:
     assert set(cli_namespace.POLICY_FIELDS) <= set(NamespaceGetOutput.model_fields)
     assert set(cli_namespace.POLICY_FIELDS) <= set(NamespaceRegisterInput.model_fields)
+    assert set(cli_namespace.POLICY_FIELDS) <= set(STORED)
     # A line break in a stored text stays on the field's line.
     server.row["description"] = "Support team notes\nand runbooks"
     code, out, err = _run(capsys, "show", "support")
     assert (code, err) == (0, "")
     lines = out.split("\n")
-    assert lines[:15] == [
+    expected = [
         "support",
         _shown("owner_email", "alice@example.com"),
         _shown("tags", '["team"]'),
         _shown("visibility", "private"),
         _shown("retention_days", "0"),
         _shown("review_policy", "off"),
+        _shown("memory_protection", "off"),
+        _shown("writer_proposals", "off"),
+        _shown("clean_up_auto", '""'),
         _shown("curator_mode", "findings"),
         _shown("reminder_inbox", '""'),
         _shown("proposal_policy", json.dumps(MANUAL)),
@@ -883,11 +906,12 @@ def test_show_prints_the_policy_fields_first_then_the_rest(
         _shown("kind", "memory"),
         _shown("description", "Support team notes\\nand runbooks"),
     ]
+    assert lines[: len(expected)] == expected
     # Then every other field of the answer, in the order served, one line each.
     (served,) = server.answers
     rest = [name for name in served if name not in cli_namespace.POLICY_FIELDS]
     rest = [name for name in rest if name not in ("found", "namespace")]
-    assert [line.split()[0] for line in lines[13:-1]] == rest
+    assert [line.split()[0] for line in lines[lines.index("") + 1 : -1]] == rest
     assert lines[-1] == ""
     assert server.calls == [(GET, SUPPORT)]
 
@@ -903,7 +927,8 @@ def test_show_prints_no_line_for_a_field_the_server_does_not_serve(
     assert (code, err) == (0, "degraded: guide_unread\n")
     names = [line.split()[0] for line in out.split("\n") if line.startswith("  ")]
     assert "user_corrections" not in names and "degraded" not in names
-    assert names[:10] == [n for n in cli_namespace.POLICY_FIELDS if n != "user_corrections"]
+    policy = [n for n in cli_namespace.POLICY_FIELDS if n != "user_corrections"]
+    assert names[: len(policy)] == policy
     code, out, err = _run(capsys, "show", "support", "--json")
     assert (code, err) == (0, "")
     assert json.loads(out) == server.answers[-1]
@@ -994,23 +1019,38 @@ def test_set_sends_the_stored_owner_and_tags_and_only_what_changed(
     assert server.calls[-1] == (REGISTER, sent)
 
 
+@pytest.mark.parametrize(("served", "before"), [(True, "false"), (False, "(not served)")])
 def test_set_sends_label_person_writes_with_the_stored_owner_and_tags(
-    server: _Server, capsys: pytest.CaptureFixture[str]
+    server: _Server, capsys: pytest.CaptureFixture[str], served: bool, before: str
 ) -> None:
     """`label_person_writes` takes no dry run: --apply sends it beside the owner and tags
     the operation requires, compared with the value `label_settings` serves (its default
-    while that is null)."""
+    while that is null), or with none from a server that serves no label setting; the
+    answer echoes it."""
+    if not served:
+        server.without[GET] = ("label_person_writes", "label_settings")
     server.registered["label_person_writes"] = True
     code, out, err = _run(capsys, "set", "support", "label_person_writes=true", "--apply")
     assert (code, err) == (0, "")
     assert out.split("\n") == [
         "sent namespace.register for support:",
-        "  label_person_writes  false -> true",
+        f"  label_person_writes  {before} -> true",
         "",
     ]
     owner = {"owner_email": "alice@example.com", "tags": ["team"]}
     sent = {**SUPPORT, **owner, "label_person_writes": True}
     assert server.calls == [(GET, SUPPORT), (REGISTER, sent)]
+
+
+def test_set_sends_no_label_person_writes_the_row_holds(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`namespace.get` serves the stored `label_person_writes` in `label_settings`: a value
+    the row holds is not sent."""
+    server.row["label_settings"] = {**cli_namespace.LABEL_DEFAULTS, "label_person_writes": True}
+    code, out, err = _run(capsys, "set", "support", "label_person_writes=true", "--apply")
+    assert (code, out, err) == (0, "no change: support already holds every value given\n", "")
+    assert server.ops() == [GET]
 
 
 def test_set_lays_an_object_over_the_stored_one(
@@ -1221,6 +1261,37 @@ def test_set_json_prints_the_body_then_the_answer(
     assert server.calls[-1] == (REGISTER, body)
 
 
+def test_writer_proposals_checks_the_owner_and_only_sends_tags_when_changed(
+    server: _Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "y")
+    server.registered["writer_proposals"] = "required"
+    for extra, tags in (([], {}), (["tags=ops"], {"tags": ["ops"]})):
+        args = ["set", "support", "writer_proposals=required", *extra, "--apply"]
+        assert _run(capsys, *args)[0] == 0
+        assert server.calls[-1] == (
+            REGISTER,
+            {
+                **SUPPORT,
+                "owner_email": "alice@example.com",
+                "expected_owner_email": "alice@example.com",
+                "writer_proposals": "required",
+                **tags,
+            },
+        )
+
+
+def test_set_refuses_a_writer_rule_the_server_does_not_serve(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.without[GET] = ("writer_proposals",)
+    code, _, err = _run(capsys, "set", "support", "writer_proposals=required", "--apply")
+    assert code == 2 and "proposal rule" in err
+    assert server.ops() == [GET]
+
+
 def test_set_sends_protected_prefixes_only_from_a_persons_terminal(
     server: _Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1245,6 +1316,110 @@ def test_set_sends_protected_prefixes_only_from_a_persons_terminal(
     assert _run(capsys, "set", "support", *prefixes, "--apply")[0] == 0
     assert server.calls[-1][0] == REGISTER
     assert server.calls[-1][1]["protected_prefixes"] == ["policies/"]
+
+
+def _grant(subject: str, status: str = "active") -> dict[str, Any]:
+    return {
+        "subject": subject,
+        "role": "admin" if subject.startswith("alice") else "viewer",
+        "status": status,
+        "granted_at": READ_AT,
+        "granted_by": "alice@example.com",
+    }
+
+
+RESTRICT = ("classification=restricted",)
+RESTRICT_LINES = [
+    "restricting support is permanent: no command or op returns it to standard",
+    "after it, a read or write needs a direct grant of the caller's own, and a token that "
+    "names support or the caller's own sign-in: 2 people hold a direct grant here",
+    "grants that are not direct (group or inherited), tokens whose namespace claim is `*` "
+    "and org-readable rules stop reaching it",
+    "visibility becomes private, and the join policy approval unless it is closed or approval",
+]
+
+
+def test_restricting_prints_what_it_does_and_sends_nothing_without_apply(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The dry run counts the active direct grants on one page and says what stops reaching
+    the namespace; past one page the count is 500 or more."""
+    server.row["classification"] = "standard"
+    server.grants = [
+        _grant("alice@example.com"),
+        _grant("bob@example.com"),
+        _grant("cy", "pending"),
+    ]
+
+    code, out, err = _run(capsys, "set", "support", *RESTRICT)
+
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "would send namespace.register for support:",
+        "  classification  standard -> restricted",
+        *RESTRICT_LINES,
+        APPLY_HINT,
+        "",
+    ]
+    assert server.ops() == [GET, GRANTS]
+    server.more_grants = True
+    _, out, _ = _run(capsys, "set", "support", *RESTRICT)
+    assert "own sign-in: 500 or more people hold a direct grant here" in out
+    assert REGISTER not in server.ops()
+
+
+def test_restricting_is_sent_only_when_the_person_types_the_namespace_name(
+    server: _Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Without a terminal nothing is sent (exit 2); on one, the effect is printed again and
+    any answer but the namespace's exact name sends nothing (exit 1)."""
+    server.row["classification"] = "standard"
+    server.grants = [_grant("alice@example.com"), _grant("bob@example.com")]
+    apply = ["namespace", "set", "support", *RESTRICT, "--apply", "--org", "acme"]
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(apply)
+    assert stopped.value.code == 2
+    assert "it sets classification" in capsys.readouterr().err
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    prompts: list[str] = []
+
+    def answer(text: str) -> Any:
+        def typed(prompt: str) -> str:
+            prompts.append(prompt)
+            return text
+
+        return typed
+
+    for wrong in ("y", "yes", "Support", "support-x"):
+        monkeypatch.setattr("builtins.input", answer(wrong))
+        with pytest.raises(SystemExit) as stopped:
+            cli.main(apply)
+        assert stopped.value.code == 1
+    err = capsys.readouterr().err
+    assert all(text in err for text in RESTRICT_LINES)
+    assert prompts[-1].endswith("Type support to send it as you: ")
+    assert REGISTER not in server.ops()
+    monkeypatch.setattr("builtins.input", answer("support"))
+    server.registered["classification"] = "restricted"
+
+    code, out, _ = _run(capsys, "set", "support", *RESTRICT, "--apply")
+
+    assert code == 0 and "  classification  standard -> restricted" in out
+    owner = {"owner_email": "alice@example.com", "tags": ["team"]}
+    assert server.calls[-1] == (REGISTER, {**SUPPORT, **owner, "classification": "restricted"})
+
+
+def test_a_restricted_namespace_is_not_sent_again(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.row["classification"] = "restricted"
+
+    code, out, _ = _run(capsys, "set", "support", *RESTRICT, "--apply")
+
+    assert (code, out) == (0, "no change: support already holds every value given\n")
+    assert server.ops() == [GET]
 
 
 def test_a_refused_register_exits_1(server: _Server, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1368,12 +1543,12 @@ def test_from_prints_the_chosen_drafts_and_sends_nothing(
         "  name      billing",
         "  current   (none)",
         "  proposed  Invoices and refunds",
-        "  no undo: corrected by registering it again",
+        "  undo: available while no memory is filed under it",
         "4  namespace.category  Register the category refunds",
         "  name      refunds",
         "  current   Money returned",
         "  proposed  Refund requests and their outcome",
-        "  no undo: corrected by registering it again",
+        "  undo: available while no memory is filed under it",
         "would send namespace.tune_apply for 3 drafts of support",
         APPLY_HINT,
         "",
@@ -1560,6 +1735,52 @@ def test_results_print_status_revision_and_undo(
     ]
 
 
+def test_an_applied_category_prints_the_removal_that_undoes_it(
+    server: _Server, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The command holds the draft's name and the digest the answer carried, with the
+    session's options. Fails when the line is left out, names another draft's category,
+    or drops the server and profile the run was given."""
+    server.results = [
+        _result(CATEGORY, "applied", detail=REMOVABLE, undo_category=UNDO_CATEGORY),
+        _result(SECOND, "noop", detail="The category holds this description."),
+    ]
+    file = _file(tmp_path, [GUIDE, CATEGORY, ONTOLOGY, SECOND])
+    removal = f"loom call namespace.remove_category namespace=support name=billing if_match_sha256={DIGEST}"
+    run = ("tune", "support", "--from", file, "--only", "2,4", "--apply")
+    code, out, err = _run(capsys, *run)
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "namespace.tune_apply for support: 1 applied, 1 noop",
+        f"  2  namespace.category  applied  {REMOVABLE}",
+        f"       undo: {removal} --org acme",
+        "  4  namespace.category  noop  The category holds this description.",
+        "",
+    ]
+    _signed_in_elsewhere(tmp_path)
+    code, out, err = _run(capsys, *run, *ELSEWHERE)
+    assert (code, err) == (0, "")
+    assert out.split("\n")[2] == f"       undo: {removal} --org acme{REPEATED}"
+    # A name a shell would split, or a terminal would act on, is one quoted, escaped word.
+    odd = {**CATEGORY, "apply": {**CATEGORY["apply"], "args": {"name": "a b\x1b[2J"}}}
+    server.results = [_result(odd, "applied", undo_category=UNDO_CATEGORY)]
+    code, out, _ = _run(capsys, "tune", "support", "--from", _file(tmp_path, [odd]), "--apply")
+    assert code == 0 and "\x1b" not in out
+    assert out.split("\n")[2] == (
+        "       undo: loom call namespace.remove_category namespace=support "
+        f"'name:=\"a b\\u001b[2J\"' if_match_sha256={DIGEST} --org acme"
+    )
+    # An answer of a server that names no removal prints none.
+    server.results = [_result(CATEGORY, "applied")]
+    file = _file(tmp_path, [GUIDE, CATEGORY])
+    code, out, _ = _run(capsys, "tune", "support", "--from", file, "--only", "2", "--apply")
+    assert code == 0 and out.split("\n") == [
+        "namespace.tune_apply for support: 1 applied",
+        "  2  namespace.category  applied",
+        "",
+    ]
+
+
 def _args(draft: dict[str, Any], write: str = "apply") -> dict[str, Any]:
     """The arguments of a draft's accept (`apply`) or `reject`, as drafted."""
     args: dict[str, Any] = draft[write]["args"]
@@ -1582,7 +1803,7 @@ def test_ontology_drafts_are_registered_only_when_only_names_them(
         "  name      billing",
         "  current   (none)",
         "  proposed  Invoices and refunds",
-        "  no undo: corrected by registering it again",
+        "  undo: available while no memory is filed under it",
         "would send namespace.tune_apply for 1 draft of support",
         "would register customer (accepted)",
         APPLY_HINT,
@@ -1605,6 +1826,8 @@ def test_ontology_drafts_are_registered_only_when_only_names_them(
         (REGISTER_ONTOLOGY, _args(ONTOLOGY)),
     ]
     assert server.calls[1][1]["code_refs"] == CUSTOMER_REFS
+    # The precondition the file holds is sent: the register refuses a name stored since.
+    assert [body["if_match_sha256"] for _, body in server.calls[1:]] == ["absent", "absent"]
     assert out.split("\n") == [
         "namespace.tune_apply for support: 1 applied",
         "  2  namespace.category  applied",
@@ -1649,6 +1872,7 @@ def test_reject_sends_each_chosen_drafts_reject(
         "One row per paying customer.",
     )
     assert customer["code_refs"] == CUSTOMER_REFS
+    assert [body["if_match_sha256"] for _, body in server.calls] == ["absent", "absent"]
     _refused(
         capsys,
         "tune",
@@ -1686,6 +1910,43 @@ def test_a_refused_register_is_said_and_exits_1(
         "tune_apply": None,
         "register_ontology": [
             {"name": "customer", "error": {"code": "VALIDATION_ERROR", "message": message}}
+        ],
+    }
+
+
+def test_a_register_the_server_stored_unchecked_says_so_and_exits_1(
+    server: _Server, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a register that a server a release behind stored without the
+    precondition is printed as one that could not be registered: the entry is stored."""
+    file = _file(tmp_path, [ONTOLOGY, CUSTOMER])
+    server.extra[REGISTER_ONTOLOGY] = {"ignored_args": ["if_match_sha256"]}
+    unchecked = "not applied by this server: if_match_sha256; the server stored the call without it"
+    code, out, err = _run(capsys, "tune", "support", "--from", file, "--only", "2,1", "--apply")
+    assert (code, err) == (1, "")
+    assert server.ops() == [REGISTER_ONTOLOGY, REGISTER_ONTOLOGY]
+    assert out.split("\n") == [
+        f"registered customer (accepted); {unchecked}",
+        f"registered escalates_to (accepted); {unchecked}",
+        "",
+    ]
+    reject = ("--from", file, "--only", "2", "--reject", "--apply")
+    code, out, err = _run(capsys, "tune", "support", *reject)
+    assert (code, out, err) == (1, f"rejected customer; {unchecked}\n", "")
+    code, out, _ = _run(capsys, "tune", "support", *reject, "--json")
+    assert code == 1
+    message = (
+        "namespace.register_ontology: this server does not support if_match_sha256; it "
+        "stored the write without it"
+    )
+    assert json.loads(out) == {
+        "tune_apply": None,
+        "register_ontology": [
+            {
+                "name": "customer",
+                "stored": True,
+                "error": {"code": "NOT_APPLIED", "message": message},
+            }
         ],
     }
 
@@ -2085,6 +2346,30 @@ def test_an_opt_out_change_sends_its_dry_run_and_prints_the_line_that_applies_it
     assert server.calls[-1] == (REGISTER, sent)
 
 
+def test_the_apply_line_sends_a_text_that_starts_with_at_as_given(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the apply line prints a text that starts with `@` as `name=@...`, which
+    `loom call` reads as the name of a file to send: run as printed, it would confirm
+    another value than the one given."""
+    _previewing(server)
+    given = ("attribution_opt_out_remove=ana@example.com", 'description:="@support notes"')
+    code, out, err = _run(capsys, "set", "support", *given)
+    assert (code, err) == (0, "")
+    [apply] = [
+        line.removeprefix("apply: ") for line in out.split("\n") if line.startswith("apply: ")
+    ]
+    assert "'description:=\"@support notes\"'" in apply
+
+    server.registered["attribution_preview"] = {**PREVIEW, "preview_sha256": ""}
+    assert cli.main(shlex.split(apply)[1:]) == 0
+    capsys.readouterr()
+    owner = {"owner_email": "alice@example.com", "tags": ["team"]}
+    removed = {"attribution_opt_out_remove": ["ana@example.com"]}
+    sent = {**SUPPORT, **owner, "description": "@support notes", **removed}
+    assert server.calls[-1] == (REGISTER, {**sent, "preview_sha256": PREVIEW_SHA})
+
+
 def test_an_opt_out_dry_run_with_json_prints_the_answer_and_the_apply_line_apart(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2200,12 +2485,17 @@ def test_the_commands_an_mcp_refusal_names_for_the_label_settings_parse() -> Non
 
 LABEL_PREVIEW = {
     "grant_holders": 30,
+    "persons_judged": 30,
     "persons_losing": 12,
     "groups_losing": 2,
     "rows_withheld": 340,
     "admins_losing": ["ada@example.com", "bo@example.com"],
     "admins_losing_total": 3,
     "caller_keeps": True,
+    "working_for_rows": None,
+    "working_for_rows_not_by_named_bots": None,
+    "working_for_delegators_without_grant": None,
+    "working_for_delegators_capped": False,
     "preview_sha256": PREVIEW_SHA,
 }
 
@@ -2242,6 +2532,78 @@ def test_a_default_label_change_sends_its_dry_run_and_prints_who_loses_reach(
     assert server.calls[-1] == (REGISTER, sent)
 
 
+def test_emptying_the_label_of_a_working_namespace_clears_its_bots_too(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The bots need a label, so the server refuses an empty label beside stored bots: the
+    dry run and the confirm send the bots cleared with it, and the apply line names them."""
+    server.row["label_settings"] = {
+        **cli_namespace.LABEL_DEFAULTS,
+        "default_label": ["hr"],
+        "working_for": ["triage"],
+    }
+    server.registered = {"registered": False, "updated_at": READ_AT, "label_preview": LABEL_PREVIEW}
+    code, out, err = _run(capsys, "set", "support", "default_label:=[]")
+    assert (code, err) == (0, "")
+    owner = {"owner_email": "alice@example.com", "tags": ["team"]}
+    cleared = {"default_label": [], "working_for": []}
+    assert server.calls[-1] == (REGISTER, {**SUPPORT, **owner, **cleared, "dry_run": True})
+    apply = out.split("\n")[-2].removeprefix("apply: ")
+    assert shlex.split(apply)[6:] == [
+        "default_label:=[]",
+        "working_for:=[]",
+        f"preview_sha256={PREVIEW_SHA}",
+        "--apply",
+    ]
+
+    server.registered["label_preview"] = {**LABEL_PREVIEW, "preview_sha256": ""}
+    assert cli.main(shlex.split(apply)[1:]) == 0
+    sent = {**SUPPORT, **owner, **cleared, "preview_sha256": PREVIEW_SHA}
+    assert server.calls[-1] == (REGISTER, sent)
+
+
+def test_a_dry_run_that_judged_only_some_grant_holders_says_more_may_lose_reach() -> None:
+    lines = cli_namespace._label_lines(
+        {
+            **LABEL_PREVIEW,
+            "grant_holders": 3000,
+            "persons_judged": 200,
+            "persons_losing": 0,
+            "groups_losing": 0,
+        }
+    )
+    assert lines[:2] == [
+        "Nobody checked loses reach",
+        "Checked 200 of 3000 people one by one, admins first: more may lose reach.",
+    ]
+
+
+def test_a_working_for_dry_run_prints_what_the_bots_read(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A working_for change's counts follow the label lines, a capped delegator count
+    marked with a plus."""
+    counts = {
+        "working_for_rows": 1200,
+        "working_for_rows_not_by_named_bots": 800,
+        "working_for_delegators_without_grant": 5000,
+        "working_for_delegators_capped": True,
+    }
+    server.registered = {
+        "registered": False,
+        "updated_at": READ_AT,
+        "label_preview": {**LABEL_PREVIEW, **counts},
+    }
+    code, out, err = _run(capsys, "set", "support", "working_for=triage")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[4:8] == [
+        "Rows in this namespace: 1200",
+        "Rows not written by these bots: 800",
+        "Delegators of these bots with no grant here: 5000+",
+        "You keep reach.",
+    ]
+
+
 def test_a_default_label_change_is_not_sent_without_its_preview(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2263,6 +2625,94 @@ def test_a_held_default_label_is_not_sent(
     code, out, _ = _run(capsys, "set", "support", "default_label=hr", "retention_days=30")
     assert code == 0 and out.startswith("already held, not sent: default_label\n")
     assert REGISTER not in server.ops()
+
+
+def test_a_held_default_label_under_json_leaves_standard_output_to_the_answer(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Under --json the held line goes to standard error: standard output holds nothing
+    when nothing is sent, and the JSON alone when the other settings are."""
+    server.row["label_settings"] = {**cli_namespace.LABEL_DEFAULTS, "default_label": ["hr"]}
+    code, out, err = _run(capsys, "set", "support", "default_label=hr", "--json")
+    assert (code, out, err) == (0, "", "already held, not sent: default_label\n")
+
+    code, out, err = _run(
+        capsys, "set", "support", "default_label=hr", "retention_days=30", "--json"
+    )
+    assert code == 0 and err.startswith("already held, not sent: default_label\n")
+    assert json.loads(out)["retention_days"] == 30
+
+
+def test_a_json_dry_run_that_sends_some_label_settings_says_the_held_ones_apart(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A dry run that sends the bots and finds the label held prints the answer alone on
+    standard output, and the held line before the apply line on standard error."""
+    server.row["label_settings"] = {**cli_namespace.LABEL_DEFAULTS, "default_label": ["hr"]}
+    server.registered = {"registered": False, "updated_at": READ_AT, "label_preview": LABEL_PREVIEW}
+    code, out, err = _run(capsys, "set", "support", "default_label=hr", "working_for=x", "--json")
+    assert code == 0 and json.loads(out)["label_preview"] == LABEL_PREVIEW
+    held, apply, end = err.split("\n")
+    assert (held, end) == ("already held, not sent: default_label", "")
+    assert apply.startswith("apply: ") and apply.endswith(" --apply")
+    assert server.calls[-1][1]["working_for"] == ["x"]
+    assert "default_label" not in server.calls[-1][1]
+
+
+@pytest.mark.parametrize(
+    "tokens",
+    [
+        ("default_label=hr",),
+        ("default_label=hr", f"preview_sha256={PREVIEW_SHA}", "--apply"),
+        ("label_person_writes=false", "--apply"),
+    ],
+)
+def test_label_settings_the_server_could_not_read_are_not_compared_or_sent(
+    server: _Server, capsys: pytest.CaptureFixture[str], tokens: tuple[str, ...]
+) -> None:
+    """`label_settings` is null both while every setting holds its default and when the
+    server could not read them, which `degraded` names: a value given then cannot be told
+    held or changed, so the command sends nothing and exits 1. Other settings still go."""
+    server.extra[GET] = {"degraded": [f"{cli_namespace.LABELS_UNREAD} (BackendUnavailableError)"]}
+    code, out, err = _run(capsys, "set", "support", *tokens)
+    assert (code, out) == (1, "")
+    assert err == (
+        "loom namespace: Loom couldn't read the namespace's label settings, so the ones given "
+        "cannot be compared with them; nothing was sent. Try again in a minute.\n"
+    )
+    assert server.ops() == [GET]
+
+    code, _, err = _run(capsys, "set", "support", "retention_days=30", "--apply")
+    assert (code, err) == (0, "") and server.calls[-1][1]["retention_days"] == 30
+
+
+def test_a_default_label_naming_a_namespace_the_caller_cannot_read_is_not_changed(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The caller is shown only the label's namespaces it reads, so neither the label it
+    gives nor the one it is shown says what the server holds: the command reads the label
+    as neither held nor changed, sends nothing and exits 2. A change of the other label
+    settings is sent."""
+    server.row["label_settings"] = {
+        **cli_namespace.LABEL_DEFAULTS,
+        "default_label": ["hr"],
+        "default_label_hidden": 1,
+    }
+    why = (
+        "the default label also names 1 namespace you cannot read, so only an org admin "
+        "who reads them changes it; nothing was sent"
+    )
+    for tokens in (
+        ("default_label=hr",),
+        ("""default_label:=["hr","ops"]""",),
+        ("default_label=hr", f"preview_sha256={PREVIEW_SHA}", "--apply"),
+    ):
+        _refused(capsys, "set", why, *tokens)
+    assert REGISTER not in server.ops()
+
+    code, _, err = _run(capsys, "set", "support", "declassify_review=true", "--apply")
+    assert (code, err) == (0, "")
+    assert server.calls[-1][1]["declassify_review"] is True
 
 
 def test_a_held_default_label_given_in_another_order_is_not_sent(

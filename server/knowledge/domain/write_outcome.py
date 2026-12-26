@@ -60,6 +60,7 @@ class Head(Protocol):
     original_filename: str
     blob_erased_at: datetime | None
     source_class: str
+    evidence_class: str
 
 
 class DocumentCurrent(BaseModel):
@@ -83,7 +84,8 @@ class Live:
     revision: int
     content_sha256: str
     actor: str
-    # When the live revision's text was written: a metadata edit carries it.
+    # When the live revision's text was written: a metadata edit and a write of the
+    # same text with no new original carry it; a draft's publish stores its own time.
     written_at: datetime | None
     doc_id: str
 
@@ -135,6 +137,10 @@ class Proposed:
     # The class a write that decides it stores (one that sends `derived_from`); '' keeps
     # the live document's.
     source_class: str = ""
+    # How the writer knows the text, as it declares it ('' unknown); None leaves it out of
+    # the comparison: a write before every live process stores the class keeps the live
+    # document's, and a draft is compared with the live document by its text fields.
+    evidence_class: str | None = None
     # The write carries an original's bytes.
     sends_original: bool = False
     # Their sha256; '' when absent or unreadable.
@@ -148,9 +154,10 @@ def holds_fields(prior: Head, proposed: Proposed) -> bool:
     """Whether `prior` is live with the text fields of `proposed`, the check every text
     write shares: the same title and text, character for character (the content hash
     folds whitespace and compatibility characters, so a re-indented block would match),
-    description, tags in order, metadata and the class the write decides, if it does (its
-    chunks carry it too). `is_unchanged` adds the original to it; an unguarded replacing
-    load checks it alone, whatever original `prior` holds (`writes._leaves_as_is`)."""
+    description, tags in order, metadata, the class the write decides, if it does (its
+    chunks carry it too), and the evidence class it states, if it does. `is_unchanged`
+    adds the original to it; an unguarded replacing load checks it alone, whatever
+    original `prior` holds (`writes._leaves_as_is`)."""
     return (
         prior.superseded_at is None
         and prior.title == proposed.title
@@ -159,6 +166,7 @@ def holds_fields(prior: Head, proposed: Proposed) -> bool:
         and list(prior.tags) == list(proposed.tags)
         and json_object(prior.metadata) == dict(proposed.metadata)
         and proposed.source_class in ("", prior.source_class)
+        and proposed.evidence_class in (None, prior.evidence_class)
     )
 
 
@@ -202,6 +210,9 @@ class Settled:
     live: Live
     # With `conflict`: the live document it names.
     current: DocumentCurrent | None
+    # A `conflict` over a head the read of the document leaves out: reading the document
+    # again answers the same row, so the write's note says what ends it.
+    unpublished: bool = False
 
 
 def settle(expected_revision: int | None, live: Live, *, unchanged: bool) -> Settled | None:

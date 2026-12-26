@@ -18,7 +18,6 @@ import server.embedding
 from server.core import pg, unconfirmed
 from server.memory.app.retrieval import vector_search
 from server.memory.app.search import overlay, pg_validation
-from server.memory.domain.content_keys import seal_row
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 from server.memory.domain.search_types import SearchQuery
 from server.memory.store import pg_memory
@@ -26,6 +25,7 @@ from server.memory.store.rows import MemoryRow, build_memory_version_row
 from server.observability import degradations, pg_pipeline
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, FieldBoundCH
+from tests.unit.memory_rows import CONTENT_KEY, sealed
 from tests.unit.test_gap_leg import _document, _Legs, _query, _vector
 
 _NOW = datetime(2026, 3, 2, 12, 0, tzinfo=UTC)
@@ -197,9 +197,16 @@ class _PG:
         return self.value
 
 
-def _record(namespace: str, seq: int | None, row: dict[str, Any] | None, **over: Any) -> Any:
-    """One row of the gap statement as Postgres returns it; its namespace holds an owed
-    delivery unless `owing` says otherwise."""
+def _record(
+    namespace: str,
+    seq: int | None,
+    row: dict[str, Any] | None,
+    *,
+    key: bytes = CONTENT_KEY,
+    **over: Any,
+) -> Any:
+    """One row of the gap statement as Postgres returns it, its row sealed under `key`; its
+    namespace holds an owed delivery unless `owing` says otherwise."""
     staged = _staged(5)
     record = {
         "namespace": namespace,
@@ -209,11 +216,11 @@ def _record(namespace: str, seq: int | None, row: dict[str, Any] | None, **over:
         "targets": SET if seq is not None else None,
         "parked": False if seq is not None else None,
         "owing": True if seq is not None else None,
-        "row": None if row is None else _head(row),
-        "content_key": None,
+        "row": None if row is None else _head(row, key),
+        "content_key": key,
         "head_seq": seq,
         "head": None,
-        "head_content_key": None,
+        "head_content_key": CONTENT_KEY,
         "staged_agent": "a",
         "staged_user_id": "u",
         "staged_session_id": "-",
@@ -617,10 +624,11 @@ async def test_a_namespace_past_the_cap_with_only_parked_deliveries_is_not_waite
     assert degradations.current() == (["memory.search: writes_parked"] if head else [])
 
 
-def _head(row: dict[str, Any]) -> dict[str, Any]:
+def _head(row: dict[str, Any], key: bytes = CONTENT_KEY) -> dict[str, Any]:
     """A journal row or a head as the gap statement returns it: its typed columns and its
-    row."""
-    return {**{col: row[col] for col in TYPED_HEAD_FIELDS}, "row": pg_memory.encode_row(row)}
+    row, sealed under `key`."""
+    stored = sealed(pg_memory.encode_row(row), key)
+    return {**{col: row[col] for col in TYPED_HEAD_FIELDS}, "row": stored}
 
 
 async def test_the_gap_reads_each_keys_head_when_it_is_a_newer_revision(postgres: _PG) -> None:
@@ -640,10 +648,10 @@ async def test_a_newer_head_under_another_memory_id_opens_with_its_own_key(postg
         _record(
             "n",
             3,
-            seal_row(_row("k", 10), old_key),
-            content_key=old_key,
+            _row("k", 10),
+            key=old_key,
             head_seq=4,
-            head=_head(seal_row(tagged, new_key)),
+            head=_head(tagged, new_key),
             head_content_key=new_key,
         )
     ]

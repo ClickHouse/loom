@@ -24,7 +24,8 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from server.auth.context import current_caller
-from server.code.app.index import erasing, history_bound, shards, tier_lags
+from server.code.app.index import erasing, history_bound, shards, tier_lags, twin_purge
+from server.code.app.index.denylist import scope_at
 from server.code.app.index.entry_lock import entry_fenced, entry_lease_ttl_s, fencing
 from server.code.app.index.pass_budget import (
     CodeIngestResult,
@@ -38,9 +39,17 @@ from server.code.app.index.pass_budget import (
 )
 from server.code.app.index.pass_fetch import _publish_clone_head, fetch_entry, prefetch_mirrors
 from server.code.app.index.pass_stream import ingest_round_robin
+from server.code.app.index.registration_fill import fill_registrations
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
+from server.code.domain.index.state import (
+    DEPENDENTS_PENDING_KEY,
+    DEPENDENTS_SCANS_KEY,
+    language_stamp_key,
+    stage_stamp_key,
+)
 from server.code.store.index.repair_evidence import RetiredRow, capture_repair
-from server.core import governance_journal, leases, org_registry, pg, pg_registry
+from server.core import leases, org_registry, pg, pg_registry
+from server.core.ch import own_write_reads
 from server.core.errors import caller_text
 from server.llm import customer
 from server.settings import settings
@@ -60,7 +69,7 @@ async def run_pass(org: str = "", namespace: str = "") -> CodeIngestResult:
     from server.code.domain.index.repos import derived_once
 
     result = CodeIngestResult()
-    with record_pass("code_ingest") as rec, governance_journal.not_journalled("code.reindex"):
+    with record_pass("code_ingest") as rec:
         with derived_once():  # each entry is asked whether it is restricted
             await _run(result, org, namespace)
         # Only when the pass ran to its end: a cancelled pass may have lost its lease. In
@@ -105,8 +114,11 @@ def pass_outcome(result: CodeIngestResult) -> dict[str, Any]:
         "briefs_built": result.briefs_built,
         "briefs_failed": result.briefs_failed,
         "dependents": result.dependents_reingested,
+        "dependents_drained": result.dependents_drained,
         "closure_resolved": result.closure_resolved,
         "unit_risk_rows": result.unit_risk_rows,
+        "registration_files": result.registration_files,
+        "registration_rows": result.registration_rows,
         "namespaces_walked": result.namespaces_walked,
         "read_hits": result.read_hits,
         "read_misses": result.read_misses,
@@ -146,15 +158,15 @@ def selected_repos(org: str = "", namespace: str = "") -> list[Any]:
 
 async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> None:
     """One pass over the selected entries, in this order: every entry's new commits (the
-    watermark is the cursor, written per commit) → the bootstrap slices owed → the walk
-    (retiring the paths an entry's rules refuse, the queued dependents while
-    reconciliation is off, the reconcile heal and the extractor re-chunk; their cursors
-    are written per leg) → the repositories' Markdown files as documents
-    (`repo_documents`) → the cheap post-steps (the `embedding` → `ready` flip and the
-    table counts), after the last leg, or in Postgres mode, in a pass that is not a
-    code.refresh, right after each entry's own last unit (`_serve`). Each loop checks the
-    pass budget before starting a unit; past it the pass records where it stopped and
-    returns a success with `partial: true`."""
+    watermark is the cursor, written per commit) → the bootstrap slices owed → the queued
+    dependents of each entry that has them (`_drain_leg`) → the walk (retiring the paths an
+    entry's rules refuse, the reconcile heal and the extractor re-chunk; their cursors are
+    written per leg) → the repositories' Markdown files as documents (`repo_documents`) →
+    the cheap post-steps (the `embedding` → `ready` flip and the table counts), after the
+    last leg, or in Postgres mode, in a pass that is not a code.refresh, right after each
+    entry's own last unit (`_serve`). Each loop checks the pass budget before starting a
+    unit; past it the pass records where it stopped and returns a success with
+    `partial: true`."""
     # A repository a person added since the last pass is
     # picked up here — the registry snapshot is what configured_repos() reads.
     from server.code.app.index.maintainers import sync_restricted_page_branches
@@ -201,10 +213,10 @@ async def _refresh_leases(
     repos: list[Any], result: CodeIngestResult
 ) -> AsyncIterator[dict[tuple[str, str], leases.Lease]]:
     """The refresh lease of each entry, taken without waiting and kept renewed until the
-    block ends or gives it up (`_give_up`): the lease `code.refresh` takes, so this pass
-    and a refresh or another process never index one entry at once. An entry another
-    process holds waits for the next pass; one whose lease cannot be taken is an error of
-    this pass and waits too."""
+    block ends or gives it up (`_give_up`), so this pass never indexes an entry beside
+    another holder of that lease (`refresh_lease_name`). An entry another process holds
+    waits for the next pass; one whose lease cannot be taken is an error of this pass and
+    waits too."""
     from server.code.app.ingest import refresh_lease_name
 
     leased: dict[tuple[str, str], leases.Lease] = {}
@@ -246,6 +258,61 @@ def _in_order(entries: list[Any], start: str, items: Mapping[str, Any]) -> list[
     return [items[k] for c in rotated if (k := cut_key(c)) in items]
 
 
+async def _commit_phase(
+    repos: list[Any],
+    result: CodeIngestResult,
+    budget: PassBudget,
+    held: dict[tuple[str, str], leases.Lease],
+) -> list[RepoPass]:
+    """Plan the repositories, release unused leases and serve the commit budget."""
+    commit_budget = budget.phase(settings.code_ingest_walk_budget_share)
+    await prefetch_mirrors(repos, result)  # One fetch per mirror
+    plans: list[RepoPass] = []
+    for i, cfg in enumerate(repos):
+        if commit_budget.exhausted():
+            result.cut(f"{cfg.namespace}:commits", cfg=cfg)
+            logger.warning(
+                "code_ingest: commit phase budget (%.0f s of %.0f) reached before %d "
+                "entr%s fetched: %s — the next pass starts there",
+                commit_budget.seconds,
+                budget.seconds,
+                len(repos) - i,
+                "y" if len(repos) - i == 1 else "ies",
+                ",".join(c.namespace for c in repos[i:]),
+            )
+            break
+        pass_context.set_namespace(cfg.namespace)  # Where a cut pass stopped
+        if await customer.switched_off(cfg.org):
+            # Its chunks are embedded and described: the repository waits,
+            # watermark unmoved, until the org's model calls are back on.
+            continue
+        try:
+            if await erasing.being_erased(cfg.org, cfg.namespace):
+                continue  # no work on it starts: its purge waits for the work on it
+            # Its model calls are the namespace's, and when code.refresh runs the pass,
+            # the caller's (its token's subject), as for any request.
+            with (
+                entry_fenced(cfg.org, cfg.namespace),
+                customer.for_org(cfg.org, namespace=cfg.namespace, subject=current_caller()[0]),
+            ):
+                plan = await _run_repo(cfg, result, commit_budget)
+        except customer.HOLDS:
+            continue  # a held call is no failure: the repository waits, watermark unmoved
+        except Exception as e:  # The other repositories can still run.
+            result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
+            logger.exception("code_ingest: repo %s failed", cfg.label)
+            pass_context.note_failure(e, cfg.namespace)
+            result.tier_failed(cfg, "ingest", caller_text(e))
+            continue
+        if plan is not None:
+            plans.append(plan)
+    planned = {(p.cfg.org, p.cfg.namespace) for p in plans}
+    for org, ns in [k for k in held if k not in planned]:
+        await _give_up(org, ns, result, held)
+    await ingest_round_robin(plans, result, commit_budget)
+    return plans
+
+
 async def _serve(
     result: CodeIngestResult,
     budget: PassBudget,
@@ -265,53 +332,14 @@ async def _serve(
     held: dict[tuple[str, str], leases.Lease] = {} if leased is None else leased
     repos = [c for c in entries if leased is None or (c.org, c.namespace) in leased]
     with fencing(held):
-        commit_budget = budget.phase(settings.code_ingest_walk_budget_share)
-        await prefetch_mirrors(repos, result)  # One fetch per mirror
-        plans: list[RepoPass] = []
-        for i, cfg in enumerate(repos):
-            if commit_budget.exhausted():
-                result.cut(f"{cfg.namespace}:commits", cfg=cfg)
-                logger.warning(
-                    "code_ingest: commit phase budget (%.0f s of %.0f) reached before %d "
-                    "entr%s fetched: %s — the next pass starts there",
-                    commit_budget.seconds,
-                    budget.seconds,
-                    len(repos) - i,
-                    "y" if len(repos) - i == 1 else "ies",
-                    ",".join(c.namespace for c in repos[i:]),
-                )
-                break
-            pass_context.set_namespace(cfg.namespace)  # Where a cut pass stopped
-            if await customer.switched_off(cfg.org):
-                # Its chunks are embedded and described: the repository waits,
-                # watermark unmoved, until the org's model calls are back on.
-                continue
-            try:
-                if await erasing.being_erased(cfg.org, cfg.namespace):
-                    continue  # no work on it starts: its purge waits for the work on it
-                # Its model calls are the namespace's, and when code.refresh runs the pass,
-                # the caller's (its token's subject), as for any request.
-                with (
-                    entry_fenced(cfg.org, cfg.namespace),
-                    customer.for_org(cfg.org, namespace=cfg.namespace, subject=current_caller()[0]),
-                ):
-                    plan = await _run_repo(cfg, result, commit_budget)
-            except customer.HOLDS:
-                continue  # a held call is no failure: the repository waits, watermark unmoved
-            except Exception as e:
-                result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
-                logger.exception("code_ingest: repo %s failed", cfg.label)
-                pass_context.note_failure(e, cfg.namespace)
-                result.tier_failed(cfg, "ingest", caller_text(e))
-                continue
-            if plan is not None:
-                plans.append(plan)
-        planned = {(p.cfg.org, p.cfg.namespace) for p in plans}
-        for org, ns in [k for k in held if k not in planned]:
-            await _give_up(org, ns, result, held)
-        await ingest_round_robin(plans, result, commit_budget)
+        plans = await _commit_phase(repos, result, budget, held)
+        # The drain runs before the walk: a commit whose lookups find the scan record full
+        # waits for it, and inside the walk, one entry's drain would hold the walk's cut
+        # every pass.
+        draining = [p for p in plans if p.walk and await _owes_drain(p)]
         legs = (
             ("bootstrap", _bootstrap_leg, [p for p in plans if p.bootstrap]),
+            ("drain", _drain_leg, draining),
             ("walk", _walk_leg, [p for p in plans if p.walk]),
             ("documents", _documents_leg, [p for p in plans if p.documents]),
         )
@@ -331,7 +359,7 @@ async def _serve(
             await finish_leased(plan, "")
         for leg, run, owing in legs:
             ordered = _in_order(entries, starts.get(leg, ""), {cut_key(p.cfg): p for p in owing})
-            await _run_leg(result, budget, ordered, leg, run, finish_leased)
+            await _run_leg(result, budget, ordered, leg, run, finish_leased, share=leg == "drain")
         # The rest: every entry without a lease, and a leased one a budget cut left a leg.
         for plan in plans:
             if (plan.cfg.org, plan.cfg.namespace) not in finished:
@@ -376,10 +404,14 @@ async def _run_leg(
     leg: str,
     run: Any,
     after: Callable[[RepoPass, str], Awaitable[None]] | None = None,
+    *,
+    share: bool = False,
 ) -> None:
     """One leg over the entries that owe it, the budget checked before each;
     an entry's failure is recorded, never fatal. `after(plan, leg)` follows each entry's
-    turn, whatever its outcome."""
+    turn, whatever its outcome. With `share`, each entry runs under an equal share of what
+    is left of the budget, the legs after this one counting as one more entry, and what an
+    entry leaves unused goes to the ones after it."""
     for i, plan in enumerate(plans):
         if budget.exhausted():
             for unserved in plans[i:]:
@@ -396,6 +428,11 @@ async def _run_leg(
             return
         pass_context.set_namespace(plan.cfg.namespace)
         set_worker_identity("code_ingest", org=plan.cfg.org, namespace=plan.cfg.namespace)
+        turn = budget
+        if share:
+            now = time.monotonic()
+            turns = len(plans) - i + 1
+            turn = PassBudget(budget.started, now + (budget.stop_after - now) / turns)
         try:
             with (
                 entry_fenced(plan.cfg.org, plan.cfg.namespace),
@@ -403,7 +440,7 @@ async def _run_leg(
                     plan.cfg.org, namespace=plan.cfg.namespace, subject=current_caller()[0]
                 ),
             ):
-                await run(plan, result, budget)
+                await run(plan, result, turn)
         except customer.HOLDS:
             # a held call is no failure: the leg runs once the org is back
             result.held(plan.cfg)
@@ -440,6 +477,54 @@ async def _walk_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget
     result.namespaces_walked += 1
     with git_text_source(plan.cfg.git_dir, plan.head):
         await _steady_state(plan.repo, plan.cfg, plan.head, result, budget=budget)
+
+
+async def _owes_drain(plan: RepoPass) -> bool:
+    """Whether the entry has dependents queued (`dependents_pending`, or saved lookups in
+    `dependents_scans`), from one read of the two counts. An unread count leaves the entry
+    out of this pass's drain leg."""
+    if not settings.code_ingest_dependents_enabled:
+        return False
+    try:
+        with own_write_reads():
+            counts = await plan.repo.get_states(
+                plan.cfg.org, plan.cfg.namespace, [DEPENDENTS_PENDING_KEY, DEPENDENTS_SCANS_KEY]
+            )
+    except Exception as e:  # noqa: BLE001 — an unread count must not stop the pass
+        logger.warning("code_ingest: dependents counts of %s unread: %s", plan.cfg.label, e)
+        return False
+    return any(value not in ("", "0") for value in counts.values())
+
+
+async def _drain_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:
+    """Re-extract the entry's queued dependents at its head, up to
+    `code_reconcile_heal_per_pass` paths within `budget`, the entry's share of the leg
+    (`_run_leg`)."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index.denylist import load_denylist
+    from server.code.app.index.dependents import drain_staged
+    from server.code.app.index.ingest import ingest_file
+    from server.embedding.embedder import get_embedder
+
+    cfg = plan.cfg
+
+    async def rules() -> Any:
+        return await load_denylist(cfg, plan.head, gitrepo.show_file)
+
+    with git_text_source(cfg.git_dir, plan.head):
+        result.dependents_drained += await drain_staged(
+            plan.repo,
+            cfg.org,
+            cfg.namespace,
+            head=plan.head,
+            git_dir=cfg.git_dir,
+            budget=int(settings.code_reconcile_heal_per_pass),
+            show_file=gitrepo.show_file,
+            ingest_file=ingest_file,
+            embedding_model=get_embedder().model_name,
+            load_rules=rules,
+            stop_after=budget.stop_after,
+        )
 
 
 async def _documents_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:
@@ -506,15 +591,17 @@ async def _without_indexed_elsewhere(repos: list[Any]) -> list[Any]:
 
 
 def _without_unsandboxed(repos: list[Any], result: CodeIngestResult) -> list[Any]:
-    """`repos` less the self-registered entries a host without the sandbox must
-    not clone or fetch (`compiler_tier.unsandboxed_skip`); each one skipped is
-    named on the pass note. The pass runs git and the parser on an entry, never
-    its build or a dependency install, so it asks as a `git_only` caller."""
+    """`repos` less the entries this host must not clone or fetch now: one whose stored
+    token has not opened (`repos.token_refusal`), and a self-registered one a host
+    without the sandbox must not reach (`compiler_tier.unsandboxed_skip`); each one
+    skipped is named on the pass note. The pass runs git and the parser on an entry,
+    never its build or a dependency install, so it asks as a `git_only` caller."""
     from server.code.app.index.compiler_tier import unsandboxed_skip
+    from server.code.domain.index.repos import token_refusal
 
     kept: list[Any] = []
     for cfg in repos:
-        if reason := unsandboxed_skip(cfg, "code_ingest", git_only=True):
+        if reason := token_refusal(cfg) or unsandboxed_skip(cfg, "code_ingest", git_only=True):
             result.note = f"{cfg.namespace}: {reason}"
         else:
             kept.append(cfg)
@@ -578,8 +665,9 @@ async def _run_repo(
 
         present, failed = await clone_in_background(cfg, repo)
         if failed:
-            result.errors.append(f"{cfg.label}: clone failed (retrying): {failed}")
-            result.tier_failed(cfg, "fetch", f"clone {cfg.git_remote}: {failed}")
+            remote, why = gitrepo.failed_read(cfg, failed)
+            result.errors.append(f"{cfg.label}: clone failed (retrying): {why}")
+            result.fetch_failed(cfg, "clone", remote, why)
         if not present:
             result.note = f"{cfg.label}: cloning into {git_dir}"
             return None
@@ -656,33 +744,26 @@ async def _steady_state(
     *,
     budget: PassBudget | None = None,
 ) -> None:
-    """The walk every pass owes an entry whose first index exists: retiring the
-    paths its rules refuse, the queued dependents while reconciliation is off
-    (`_drain_pending_unscheduled`), the reconcile heal, then the extractor re-chunk,
-    each in rounds that stop starting at the pass budget. The `embedding` → `ready` flip
-    runs after the cursors, in `_post_steps`."""
-    for step in (_retire_refused, _drain_pending_unscheduled, _maybe_reconcile):
+    """The walk every pass owes an entry whose first index exists: retiring the paths its
+    rules refuse, the reconcile heal, the purge of the prefix twin rows FINAL no longer
+    serves (`twin_purge`), the extractor re-chunk, then the registration facts of the files
+    whose facts were not read (`registration_fill.fill_registrations`), each in rounds that
+    stop starting at the pass budget. The queued dependents drain in a leg of their own
+    before the walk (`_drain_leg`). The `embedding` → `ready` flip runs after the cursors,
+    in `_post_steps`."""
+    steps = (_retire_refused, _maybe_reconcile, twin_purge.maybe_purge)
+    for step in steps:
         await step(repo, cfg, head, result, budget=budget)
         if budget is not None and budget.exhausted():
             result.cut(f"{cfg.namespace}:rechunk", cfg=cfg)
             return
     await _maybe_rechunk(repo, cfg, head, result, budget=budget)
+    await fill_registrations(repo, cfg, result, budget=budget)
 
 
 # (path, blob) pairs a backfill found unindexable, kept in the reconcile state so the
 # next measure skips them; the newest win when a namespace has more.
 _UNINDEXABLE_KEPT = 2000
-
-
-async def _scope_of(cfg: Any, head: str) -> Any:
-    """The entry's scope as a path predicate: under a configured prefix and not
-    refused by the path layers of its denylist (content rules need the bytes). A path
-    refused only as generated is in scope, as ingest keeps its declarations."""
-    from server.code.app.index import gitrepo
-    from server.code.app.index.denylist import load_denylist, takes_path
-
-    denylist = await load_denylist(cfg, head, gitrepo.show_file)
-    return lambda path: takes_path(cfg.path_prefixes, denylist, path, declared=True)
 
 
 async def _tombstone_gone(
@@ -723,6 +804,28 @@ _RETIRE_SCAN_KEY = "retire_scan_after"
 _RETIRE_DONE_KEY = "retire_scan_done_at"
 
 
+async def _retry_owed(
+    repo: Any,
+    cfg: Any,
+    revision: str,
+    owed: dict[str, Any],
+    result: CodeIngestResult,
+    budget: PassBudget | None,
+) -> None:
+    from server.code.app.index.reconcile import resolve_owed_dependents
+
+    with own_write_reads(), git_text_source(cfg.git_dir, revision):
+        await resolve_owed_dependents(
+            repo,
+            cfg,
+            revision,
+            owed,
+            result=result,
+            stop_after=budget.stop_after if budget is not None else None,
+            reraise=True,
+        )
+
+
 async def _settle_retired_dependents(
     repo: Any,
     cfg: Any,
@@ -733,24 +836,14 @@ async def _settle_retired_dependents(
     keep: Any,
     after: str,
 ) -> bool:
-    """The dependents step of the retirement scan; False when it failed and the scan
-    stops for this pass. A held model call stops it: the owed record stays in storage,
-    `keep` saves `after`, the position of the page the scan was on, and the hold is
-    raised so the repository waits. Any other failure, including the read of the
-    current symbol keys, is recorded here in `result.errors`, leaves the record in
+    """The dependents step of the retirement scan; False when it failed and the scan stops
+    for this pass. A held model call stops it: the owed record stays in storage, `keep`
+    saves `after`, the position of the page the scan was on, and the hold is raised so the
+    repository waits. Any other failure, including the read of the current symbol keys, is
+    recorded here in `result.errors` and as the ingest tier's failure, leaves the record in
     storage for the next pass, and saves `after` as a hold does."""
-    from server.code.app.index.reconcile import resolve_owed_dependents
-
     try:
-        await resolve_owed_dependents(
-            repo,
-            cfg,
-            head,
-            owed,
-            result=result,
-            stop_after=budget.stop_after if budget is not None else None,
-            reraise=True,
-        )
+        await _retry_owed(repo, cfg, head, owed, result, budget)
     except customer.HOLDS:
         await keep(after)
         raise
@@ -758,6 +851,7 @@ async def _settle_retired_dependents(
         result.errors.append(
             f"{cfg.label}: retire: dependents: {type(e).__name__}: {caller_text(e)}"
         )
+        result.tier_failed(cfg, "ingest", f"retire: dependents: {caller_text(e)}")
         logger.warning("code_ingest: retirement dependents failed for %s: %s", cfg.label, e)
         await keep(after)
         return False
@@ -824,13 +918,14 @@ async def _retire_refused(
     and before the dependents step left that record with no refused path to find, so the
     record is settled first, ahead of the scan."""
     try:
-        from server.code.app.index.dependents import owed_in
+        from server.code.app.index.dependents import owed_head, owed_in
         from server.code.app.index.reconcile import owe_dependents
         from server.code.domain.index.compiler_tiers import state_value
 
         size = max(1, int(settings.code_reconcile_heal_per_pass))
         # One read: the owed record and the scan's two marks are rows of the same state
-        state = await repo.all_state(cfg.org, cfg.namespace)
+        with own_write_reads():
+            state = await repo.all_state(cfg.org, cfg.namespace)
         owed = owed_in(state)
         saved = after = state_value(state, _RETIRE_SCAN_KEY)
         due = _retire_scan_due(after, state_value(state, _RETIRE_DONE_KEY))
@@ -848,13 +943,13 @@ async def _retire_refused(
             if await _retire_spent(budget, keep, after, result, cfg, f"retire@0/{len(owed)}"):
                 return
             if not await _settle_retired_dependents(
-                repo, cfg, head, owed, result, budget, keep, after
+                repo, cfg, owed_head(state, head), owed, result, budget, keep, after
             ):
                 return
             owed = {}
         if not due:
             return
-        in_scope = await _scope_of(cfg, head)
+        in_scope = await scope_at(cfg, head)
         while True:
             if await _retire_spent(budget, keep, after, result, cfg, "retire@scan"):
                 return
@@ -864,7 +959,7 @@ async def _retire_refused(
             if batch:
                 if await _retire_spent(budget, keep, after, result, cfg, f"retire@0/{len(batch)}"):
                     return
-                await owe_dependents(repo, cfg, owed, batch)
+                await owe_dependents(repo, cfg, owed, batch, sha=head)
                 done = await _tombstone_gone(repo, cfg, head, batch)
                 _report_retired(result, cfg, len(done), len(batch))
                 if not await _settle_retired_dependents(
@@ -892,77 +987,6 @@ async def _retire_refused(
         result.errors.append(f"{cfg.label}: retire: {type(e).__name__}: {caller_text(e)}")
         logger.exception("code_ingest: retiring refused paths failed for %s", cfg.label)
         result.tier_failed(cfg, "ingest", f"retire: {caller_text(e)}")
-
-
-async def _drain_pending_unscheduled(
-    repo: Any,
-    cfg: Any,
-    head: str,
-    result: CodeIngestResult,
-    *,
-    budget: PassBudget | None = None,
-) -> None:
-    """Drain the queued dependents (`dependents_pending`) when scheduled reconciliation
-    is off, as `_drain_dependents` does inside the reconcile: with it off the reconcile
-    never runs, and the retirement's overflow and what a stopped pass left would wait
-    for ever. With it on, the reconcile drains the queue and this step leaves it. A spent
-    budget leaves the queue and cuts the walk at the retirement."""
-    if settings.code_reconcile_enabled or not settings.code_ingest_dependents_enabled:
-        return
-    try:
-        from server.code.app.index.dependents import read_pending
-
-        queued, _detail = await read_pending(repo, cfg.org, cfg.namespace)
-        if not queued:
-            return
-        if budget is not None and budget.exhausted():
-            result.cut(f"{cfg.namespace}:retire@pending/{len(queued)}", cfg=cfg)
-            return
-        await _drain_dependents(repo, cfg, head, None, result, budget)
-    except customer.HOLDS:
-        raise  # the drain re-ingests: the repository waits
-    except Exception as e:
-        result.errors.append(f"{cfg.label}: pending: {type(e).__name__}: {caller_text(e)}")
-        logger.exception("code_ingest: draining dependents failed for %s", cfg.label)
-        result.tier_failed(cfg, "ingest", f"pending: {caller_text(e)}")
-
-
-async def _drain_dependents(
-    repo: Any,
-    cfg: Any,
-    head: str,
-    found: Any,
-    result: CodeIngestResult,
-    budget: PassBudget | None,
-) -> tuple[Any, int]:
-    """Re-extract the queued dependents (`dependents_pending`) inside the reconcile's
-    heal budget, ahead of its heal (`found`, the reconcile's measure; None outside a
-    reconcile, which owes nothing). While paths are stale, missing or gone, the heal
-    keeps what it owes, up to `code_reconcile_heal_reserve_share` of the budget, and the
-    drain takes the rest: the heal's own dependents overflow into that queue, so a drain
-    that could take the whole budget would hold the next heals at zero for as many
-    reconciles as the queue is long. Returns the drain (None when dependents are off)
-    and the budget left for the heal, backfill and tombstones."""
-    heal_budget = int(settings.code_reconcile_heal_per_pass)
-    if not settings.code_ingest_dependents_enabled:
-        return None, heal_budget
-    from server.code.app.index.reconcile import drain_dependents_pending
-    from server.embedding.embedder import get_embedder
-
-    owed = 0
-    if found is not None:
-        owed = found.stale_count + len(found.missing) + len(getattr(found, "gone", ()) or ())
-    drained = await drain_dependents_pending(
-        repo,
-        cfg,
-        head,
-        budget=heal_budget
-        - min(owed, int(heal_budget * settings.code_reconcile_heal_reserve_share)),
-        embedding_model=get_embedder().model_name,
-        stop_after=budget.stop_after if budget is not None else None,
-    )
-    result.dependents_drained += drained.files
-    return drained, max(0, heal_budget - drained.files)
 
 
 async def _backfill_missing(
@@ -1030,6 +1054,16 @@ def _owed_after_backfill(
     return max(0, len(found.missing) - (indexed + recorded)) + evicted
 
 
+def _reconcile_detail(state: dict[str, Any]) -> dict[str, Any]:
+    import json
+
+    last = state.get("reconcile") or {}
+    try:
+        return dict(json.loads(str(last.get("detail") or "{}")))
+    except ValueError:
+        return {}
+
+
 async def _maybe_reconcile(
     repo: Any,
     cfg: Any,
@@ -1049,16 +1083,12 @@ async def _maybe_reconcile(
     if not settings.code_reconcile_enabled:
         return
     try:
-        prev = await repo.all_state(cfg.org, cfg.namespace)
-        last = prev.get("reconcile") or {}
-        detail = {}
-        try:
-            detail = json.loads(str(last.get("detail") or "{}"))
-        except ValueError:
-            detail = {}
+        with own_write_reads():
+            prev = await repo.all_state(cfg.org, cfg.namespace)
+        detail = _reconcile_detail(prev)
         if time.time() - float(detail.get("at") or 0) < settings.code_reconcile_interval_seconds:
             return
-        from server.code.app.index.dependents import read_owed
+        from server.code.app.index.dependents import owed_head, owed_in
         from server.code.app.index.reconcile import (
             find_stale_paths,
             heal,
@@ -1068,7 +1098,13 @@ async def _maybe_reconcile(
         from server.embedding.embedder import get_embedder
 
         prior = detail.get("unindexable") or {}
-        owed = await read_owed(repo, cfg.org, cfg.namespace)
+        owed = owed_in(prev)
+        if owed:
+            # The drain leg freed what room it could before the walk (`_drain_leg`). No new
+            # writes before the retry: a write that changes a lookup's targets makes the
+            # retry save that lookup again.
+            await _retry_owed(repo, cfg, owed_head(prev, head), owed, result, budget)
+            return
         found = await find_stale_paths(
             repo,
             cfg.git_dir,
@@ -1076,14 +1112,14 @@ async def _maybe_reconcile(
             cfg.namespace,
             head,
             max_commits=settings.code_reconcile_max_commits,
-            in_scope=await _scope_of(cfg, head),
+            in_scope=await scope_at(cfg, head),
             unindexable=prior,
         )
-        drained, heal_budget = await _drain_dependents(repo, cfg, head, found, result, budget)
+        heal_budget = int(settings.code_reconcile_heal_per_pass)
         healed = None
         if found.stale and heal_budget:
             result.files_planned += len(found.stale[:heal_budget])
-            await owe_dependents(repo, cfg, owed, found.stale[:heal_budget])
+            await owe_dependents(repo, cfg, owed, found.stale[:heal_budget], sha=head)
             healed = await heal(
                 repo,
                 cfg,
@@ -1101,7 +1137,7 @@ async def _maybe_reconcile(
                     cfg=cfg,
                 )
         left = heal_budget - (healed.files if healed else 0)
-        await owe_dependents(repo, cfg, owed, list(found.missing)[: max(0, left)])
+        await owe_dependents(repo, cfg, owed, list(found.missing)[: max(0, left)], sha=head)
         backfilled, refused, kept = await _backfill_missing(
             repo, cfg, head, found, prior, budget, left=left
         )
@@ -1110,7 +1146,7 @@ async def _maybe_reconcile(
         # would have, inside the same budget.
         gone_paths = list(getattr(found, "gone", ()) or ())
         gone_budget = max(0, left - (backfilled.files if backfilled else 0))
-        await owe_dependents(repo, cfg, owed, gone_paths[:gone_budget])
+        await owe_dependents(repo, cfg, owed, gone_paths[:gone_budget], sha=head)
         gone_stats = await _tombstone_gone(repo, cfg, head, gone_paths[:gone_budget])
         deps = await resolve_owed_dependents(
             repo,
@@ -1161,11 +1197,11 @@ async def _maybe_reconcile(
                     ),
                     "backfilled": backfilled.files - len(refused) if backfilled else 0,
                     "unindexable": kept,
-                    "dependents_drained": drained.files if drained else 0,
-                    "dependents_pending": (
-                        deps.pending_total
+                    # the queue's size once this reconcile's own step queued more
+                    **(
+                        {"dependents_scans": deps.scans, "dependents_pending": deps.pending_total}
                         if deps is not None and deps.enqueued
-                        else (drained.remaining if drained else 0)
+                        else {}
                     ),
                 }
             ),
@@ -1235,18 +1271,17 @@ async def _record_stage_stamps(
     recorded: dict[str, str],
     reason: str,
 ) -> None:
-    """Write every stage key at the running stamps, `detail[reason] = True`."""
+    """Write the key of every stage `current_stages` names at its stamp, with
+    `detail[reason] = True`."""
     import json
 
-    from server.code.domain.extract.extractor_stamp import STAGES
-
     now = int(time.time())
-    for s in STAGES:
+    for s, stamp in current_stages.items():
         await repo.set_state(
             cfg.org,
             cfg.namespace,
-            f"extractor_stamp_{s}",
-            current_stages[s],
+            stage_stamp_key(s),
+            stamp,
             detail=json.dumps({"at": now, "from": recorded.get(s, ""), reason: True}),
         )
 
@@ -1294,18 +1329,16 @@ async def _record_language_stamps(
     recorded: Mapping[str, str],
     reason: str,
 ) -> None:
-    """Write every family key at the running stamps."""
+    """Write the key of every family `current` names at its stamp."""
     import json
 
-    from server.code.domain.extract.extractor_stamp import LANGUAGE_FAMILIES
-
     now = int(time.time())
-    for lang in LANGUAGE_FAMILIES:
+    for lang, stamp in current.items():
         await repo.set_state(
             cfg.org,
             cfg.namespace,
-            f"extractor_stamp_lang_{lang}",
-            current[lang],
+            language_stamp_key(lang),
+            stamp,
             detail=json.dumps({"at": now, "from": recorded.get(lang, ""), reason: True}),
         )
 
@@ -1449,6 +1482,7 @@ async def _maybe_rechunk(
     if not settings.code_extractor_rechunk_enabled:
         return
     try:
+        from server.code.app.index.dependents import owed_in
         from server.code.domain.extract.extractor_stamp import (
             LANGUAGE_FAMILIES,
             STAGES,
@@ -1459,18 +1493,17 @@ async def _maybe_rechunk(
 
         current, current_stages = extractor_stamp(), stage_stamps()
         current_langs = language_stamps()
-        prev = await repo.all_state(cfg.org, cfg.namespace)
+        with own_write_reads():  # a commit's record may sit on another replica
+            prev = await repo.all_state(cfg.org, cfg.namespace)
         row = prev.get("extractor_stamp") or {}
         value = str(row.get("value") or row.get("state_value") or "")
         try:
             detail = json.loads(str(row.get("detail") or "{}"))
         except ValueError:
             detail = {}
-        recorded = {
-            s: str((prev.get(f"extractor_stamp_{s}") or {}).get("value") or "") for s in STAGES
-        }
+        recorded = {s: str((prev.get(stage_stamp_key(s)) or {}).get("value") or "") for s in STAGES}
         recorded_langs = {
-            lang: str((prev.get(f"extractor_stamp_lang_{lang}") or {}).get("value") or "")
+            lang: str((prev.get(language_stamp_key(lang)) or {}).get("value") or "")
             for lang in LANGUAGE_FAMILIES
         }
         action, stages, detail = _stage_plan(value, detail, recorded, current, current_stages)
@@ -1493,6 +1526,8 @@ async def _maybe_rechunk(
             return
         if action != "heal":
             return  # converged
+        if owed_in(prev):
+            return  # an owed step lists its lookups from the rows a heal rewrites
         # Only the files whose language family's modules moved
         langs = _heal_languages(detail, recorded_langs, current_langs)
         hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)

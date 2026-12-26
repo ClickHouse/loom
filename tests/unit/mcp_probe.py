@@ -1,5 +1,6 @@
 """Two probe ops served on both transports, for tests that compare an HTTP answer with
-the MCP one for the same request."""
+the MCP one for the same request, and the fields a stub answer of a registry op sets
+(`STUB_ANSWERS`)."""
 
 from __future__ import annotations
 
@@ -30,6 +31,13 @@ TOOL = "loom_code_test_refusal_probe"
 PATH = "/v1/code.test_refusal_probe"
 FLAT_TOOL = "loom_test_refusal_probe"
 FLAT_PATH = "/v1/test.refusal_probe"
+
+# The fields of an op's answer that have no default and that its serializer reads, which a
+# stub answer of the op sets.
+STUB_ANSWERS: dict[str, dict[str, Any]] = {
+    # A document answer leaves out its label fields when it found no document.
+    "knowledge.get": {"found": False},
+}
 
 
 class _In(BaseModel):

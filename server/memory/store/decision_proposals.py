@@ -97,13 +97,27 @@ async def pending_of(
 ) -> dict[str, list[Proposal]]:
     """The pending proposals of each decision key of `namespace`, by key, any writer's,
     the latest said first; a slice of keys holding more than `_PROPOSALS_MAX` raises."""
+    return await _of_keys(org, namespace, keys, " AND state = 'pending'", ch)
+
+
+async def stored_of(
+    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, list[Proposal]]:
+    """Every stored proposal of each decision key of `namespace`, in any state, by key, as
+    `pending_of` orders and bounds them: a superseded one keeps its source's words too."""
+    return await _of_keys(org, namespace, keys, "", ch)
+
+
+async def _of_keys(
+    org: str, namespace: str, keys: Sequence[str], state: str, ch: _CHClient | None
+) -> dict[str, list[Proposal]]:
     if not keys:
         return {}
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""SELECT {_SELECTED} FROM loom.decision_proposals FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND memory_key IN {{keys:Array(String)}} AND state = 'pending'
+          AND memory_key IN {{keys:Array(String)}}{state}
         ORDER BY memory_key, said_at DESC, proposal_id
         LIMIT {{lim:UInt32}}""",
         {"org": org, "ns": namespace, "keys": sorted(set(keys))},
@@ -135,10 +149,10 @@ async def of_document(
     return [_decode(r) for r in rows]
 
 
-def _row(p: Proposal) -> dict[str, Any]:
+def _row(org: str, p: Proposal) -> dict[str, Any]:
     namespace, agent, user_id, session_id, memory_key = p.key
     return {
-        "org": "",
+        "org": org,
         "namespace": namespace,
         "agent": agent,
         "user_id": user_id,
@@ -162,7 +176,7 @@ def _row(p: Proposal) -> dict[str, Any]:
 
 async def insert(org: str, proposal: Proposal, *, ch: _CHClient | None = None) -> None:
     """Store a new proposal as given, at `time_ns()` when its version is 0."""
-    row = _row(proposal) | {"org": org}
+    row = _row(org, proposal)
     if not row["version"]:
         row["version"] = time.time_ns()
     await (ch or _default_client()).insert(TABLE, [row], settings=committed_insert_settings())

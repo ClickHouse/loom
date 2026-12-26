@@ -6,13 +6,13 @@ nothing; the confirm with the dry run's hash grants, answering the dry run's cou
 those taken again; a new grant on P, a removal that starts to lapse or another admin's dry
 run refuses the confirm, and so does a restriction of P. The grant opens P alone to a read
 for the audience `public`, and to a child token of an org member, never C until C is
-granted itself, and a collection moved under P stays closed to it. A collection detached
-from P withholds the rows its parent's `everyone` lent their removals. An admin of a
-collection who is not an org admin is refused, an org admin with no grant on P is answered
-as for a missing collection, and a dry run reads alike whatever a place its caller cannot
-read holds. The command line's pair answers as the HTTP calls do. What a move or the
-confirm journals is in `test_governance_routes.py`, which reads the journal in its own
-process.
+granted itself, and a collection moved under P stays closed to it; a read for an audience
+counts the matches it withheld. A collection detached from P withholds the rows its
+parent's `everyone` lent their removals. An admin of a collection who is not an org admin
+is refused, an org admin with no grant on P is answered as for a missing collection, and a
+dry run reads alike whatever a place its caller cannot read holds. The command line's pair
+answers as the HTTP calls do. What a move or the confirm journals is in
+`test_governance_routes.py`, which reads the journal in its own process.
 
 The delegated child token's case skips on a server with delegation off, and the strict
 one where the server does not trust `gateway`; the cases that seed a ClickHouse table
@@ -160,8 +160,9 @@ def _searched(namespace: str) -> dict[str, Any]:
     return {"namespace": namespace, "namespace_scope": "this", "query": PHRASE, "top_k": 10}
 
 
-def _served_to(org: Org, token: str, case: Case, audience: str = "public") -> set[str]:
-    """The collections of the case a search for `audience` serves."""
+def _search_for(org: Org, token: str, case: Case, audience: str) -> httpx.Response:
+    """A search for `audience` of every collection the caller reads, from P, whose
+    coverage counts the matches the audience withheld."""
     body = {
         "namespace": case.p,
         "namespace_scope": "all_mine",
@@ -172,7 +173,17 @@ def _served_to(org: Org, token: str, case: Case, audience: str = "public") -> se
     }
     answer = org.post(token, "knowledge.search", body)
     assert answer.status_code == 200, answer.text[:400]
+    return answer
+
+
+def _served(case: Case, answer: httpx.Response) -> set[str]:
+    """The collections of the case whose word `answer` holds."""
     return {ns for ns, word in case.words.items() if word in answer.text}
+
+
+def _served_to(org: Org, token: str, case: Case, audience: str = "public") -> set[str]:
+    """The collections of the case a search for `audience` serves."""
+    return _served(case, _search_for(org, token, case, audience))
 
 
 def _group(org: Org, members: tuple[str, ...]) -> str:
@@ -250,7 +261,8 @@ def test_a_dry_run_counts_and_grants_nothing(org: Org, ana: str) -> None:
     or when two dry runs of an unchanged collection answer different counts or hashes."""
     case = _case(org, ana)
     first = _dry_run(org, ana, case.p)
-    assert first["items_readable"] >= 1 and len(first["preview_sha256"]) == 64
+    assert first["items_readable"] >= first["items_without_removals"] >= 1
+    assert len(first["preview_sha256"]) == 64
     unhashed = org.ok(ana, "grants.create", _public(case.p))
     assert unhashed["granted"] is False
     assert unhashed["preview"] == first
@@ -281,34 +293,53 @@ def test_a_confirm_grants_the_collection_alone_with_both_counts(
     org.ok(
         pinned,
         "knowledge.upsert",
-        {"namespace": case.p, "source_uri": "doc/added", "content": f"added {PHRASE}"},
+        # A write by such a token is a bot's, which declares what it was written from.
+        {
+            "namespace": case.p,
+            "source_uri": "doc/added",
+            "content": f"added {PHRASE}",
+            "labels": [],
+        },
     )
     out = org.ok(ana, "grants.create", _public(case.p, preview_sha256=preview["preview_sha256"]))
     assert out["granted"] is True and out["granted_at"]
-    n0 = preview["items_readable"]
-    assert (out["previewed"]["items_readable"], out["applied"]["items_readable"]) == (n0, n0 + 1)
+    opened = preview["items_without_removals"]
+    previewed, applied = out["previewed"], out["applied"]
+    assert applied["items_readable"] == preview["items_readable"] + 1
+    assert (previewed["items_without_removals"], applied["items_without_removals"]) == (
+        opened,
+        opened + 1,
+    )
     assert "public" in _subjects(org, ana, case)
     assert _served_to(org, ana, case) == {case.p}
     (audited,) = _audited(ch_client, org, case)
-    # The hash is held keyed, as the dry run's record holds it, never plain.
-    assert "preview_sha256" not in audited
+    # The hash is held keyed, as the dry run's record holds it, never plain: the argument
+    # is recorded as its length.
+    assert audited["preview_sha256"] == {"chars": 64}
     assert preview["preview_sha256"] not in json.dumps(audited)
     assert _recorded_hmacs(ch_client, org, case) == [audited["preview_hmac"]]
-    assert audited["previewed"]["items_readable"] == n0
-    assert audited["applied"]["items_readable"] == n0 + 1
-    # The rows counted inside the caller's read scope, and what stays withheld, are
-    # answered to the caller and never stored.
-    for field in ("rows_readable", "shadow_rows_withheld"):
+    assert audited["previewed"]["items_without_removals"] == opened
+    assert audited["applied"]["items_without_removals"] == opened + 1
+    # The documents counted under the caller's removal entries, the rows counted inside
+    # its read scope, and what stays withheld, are answered to the caller and never stored.
+    for field in ("items_readable", "rows_readable", "shadow_rows_withheld"):
         assert field in out["applied"] and field not in audited["applied"], field
     _granted(org, ana, case.c)
     assert _served_to(org, ana, case) == {case.p, case.c}
 
 
-def test_each_audience_is_served_what_it_reads_of_a_public_collection(org: Org, ana: str) -> None:
+def test_each_audience_is_served_what_it_reads_of_a_public_collection(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
     """W is granted to everyone, P to the public, and C, P's child, to no one. Fails when a
-    read for the audience `public` serves W or C, when one for `everyone` or for a group
-    does not serve P and W or serves C, or when an org member with no grant of their own is
-    not served P, or is answered on C other than as for a collection that does not exist."""
+    read for the audience `public` serves W or C, or counts as withheld other matches than
+    W's and C's, when one for `everyone` or for a group does not serve P and W or serves C,
+    when the one for `everyone` counts other matches than C's, or when an org member with
+    no grant of their own is not served P, or is answered on C other than as for a
+    collection that does not exist."""
+    # An org of its own: the matches an audience withholds are then this case's alone.
+    org = Org(base=control_plane_url, org=unique_org("public-audience"), mint=mint_test_token)
+    ana = org.token("ana", "org_admin", "admin", "writer")
     case = _case(org, ana)
     tag = uuid.uuid4().hex[:6]
     w, word = f"col-w-{tag}", f"zqpub{uuid.uuid4().hex[:10]}"
@@ -322,9 +353,21 @@ def test_each_audience_is_served_what_it_reads_of_a_public_collection(org: Org, 
     org.ok(ana, "grants.create", {"namespace": w, "subject": "everyone", "role": "viewer"})
     group = _group(org, ("bob",))
     _granted(org, ana, case.p)
-    assert _served_to(org, ana, case) == {case.p}
-    for audience in ("everyone", f"group:{group}"):
-        assert _served_to(org, ana, case, audience) == {case.p, w}, audience
+    answers = {a: _search_for(org, ana, case, a) for a in ("public", "everyone", f"group:{group}")}
+    served = {a: _served(case, answer) for a, answer in answers.items()}
+    assert served == {
+        "public": {case.p},
+        "everyone": {case.p, w},
+        f"group:{group}": {case.p, w},
+    }, served
+    # Each page is shorter than the search asks for, so every match of a collection the
+    # caller reads and the audience does not is counted: W's and C's for the public, C's
+    # alone for everyone.
+    withheld = {
+        a: answers[a].json()["coverage"].get("withheld", {}).get("audience", 0)
+        for a in ("public", "everyone")
+    }
+    assert withheld == {"public": 2, "everyone": 1}, withheld
     eve = org.token(f"eve-{tag}", "writer")
     read = org.post(eve, "knowledge.search", _searched(case.p))
     assert read.status_code == 200 and case.words[case.p] in read.text, read.text[:400]
@@ -492,7 +535,7 @@ def test_a_dry_run_reads_alike_whatever_a_place_its_caller_cannot_read_holds(
         assert len(rows) == 3 and w not in json.dumps(rows), rows
         for row in rows:
             assert set(json.loads(row["subject"])["counts"]) == {
-                "items_readable",
+                "items_without_removals",
                 "feeding_sources",
                 "feeding_sources_truncated",
             }, row
@@ -633,10 +676,11 @@ def test_a_collection_detached_from_a_public_parent_withholds_what_it_lent_every
 def test_the_cli_pair_grants_as_the_http_calls_do(
     org: Org, ana: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when `loom call grants.create … dry_run:=true` answers other counts or another
-    hash than the same dry run over HTTP, when a hash made before a new grant is not
-    refused `preview_changed` through the command line, or when the hash of a fresh dry
-    run does not grant there."""
+    """Fails when `loom call grants.create` naming `public` sends its confirm from a shell
+    with no terminal, when at a person's terminal its dry run answers other counts or
+    another hash than the same dry run over HTTP, when a hash made before a new grant is
+    not refused `preview_changed` through the command line, or when the hash of a fresh
+    dry run does not grant there."""
     from loom import cli
 
     case = _case(org, ana)
@@ -651,6 +695,16 @@ def test_the_cli_pair_grants_as_the_http_calls_do(
         printed = capsys.readouterr()
         return code, printed.out, printed.err
 
+    # Off a terminal the CLI sends nothing, a confirm whose hash would grant included.
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    with pytest.raises(SystemExit) as stopped:
+        loom(f"preview_sha256={over_http['preview_sha256']}")
+    assert stopped.value.code == 2
+    assert "public" not in _subjects(org, ana, case)
+    # A person at a terminal, who says yes; the answer is still the JSON on standard output.
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "y")
     code, out, err = loom("dry_run:=true")
     assert code == 0, err
     assert json.loads(out)["preview"] == over_http

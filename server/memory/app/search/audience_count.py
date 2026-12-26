@@ -1,0 +1,194 @@
+"""The memories a search under an audience withheld: the candidates of the caller's
+namespaces the audience cut, counted for the answer's coverage and served nowhere.
+
+`launch` sends the main vector search of each such namespace (`_SearchRun.audience_cut`)
+beside the home legs, its fact leg alone, with the request's query and filters, under the
+request's query tag with a step of its own (`query_step_tag`) and without the counters of
+the search, so the work the answer reports is the home search's. The leg is scored in the
+home search's mode, so its scores and the pool's are on one scale: the planes that decide
+the mode stay in its mask (`_side_planes`). A mode that fuses no lexical rank into the
+fact statement sends the lexical recall statement beside it too. `count` joins those
+reads once the main pool is ranked and counts under `audience`, in the open tally, each
+memory that ranks at or above the pool's `top_k`-th hit, or every one when the pool holds
+fewer. Their rows never enter the pool, so the page the search serves is a whole page of
+rows the audience reads.
+
+An audience also costs the search the rows of each user (`user_id` other than `-`) of
+every namespace it reads, cut or not: a read for an audience serves the rows of no user.
+No count covers those, so one more statement beside the reads asks whether the namespaces
+hold any live one in a status the search serves (`embeddings.holds_user_rows`), and when
+they do the tally is marked.
+
+The count is what those reads held, a bound in neither direction: the fact leg over the
+namespaces' search copies, without the pools added after the main leg, the Postgres overlay
+or the deliveries a Postgres authority still owes them. Only a search's first pass over its
+fan-out counts: a re-read or a sub-query pass shares its tally and adds nothing. The reads
+start only when the ClickHouse pool has a free slot for each statement they send at once
+(`pool_has_room`), and the pool waits for them `coverage_tally.COUNT_WAIT_S` at most once
+it is ranked, then stops them. A read not sent for want of a slot, one that fails or runs
+past that wait, or one that notes a part of it failed open, leaves the page served, is
+noted `audience_uncounted`, and marks the tally (`coverage_tally.audience_count_failed`);
+its own notes stay out of the answer, which serves no row of it. Cut namespaces past the
+fan-out's cap mark the tally too.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Sequence
+from dataclasses import replace
+from typing import Any, NamedTuple
+
+from server.auth import reach
+from server.auth.fanout import AudienceCut
+from server.core.background import create_deferred_task, gather_or_cancel
+from server.core.ch import pool_has_room, query_step_tag, stops_when_cut
+from server.knowledge.app import coverage_tally
+from server.memory.app import retrieval
+from server.memory.app.search import type_check, vector_legs
+from server.memory.app.search.context import SearchContext
+from server.memory.app.search.scope import _retain_task_result
+from server.memory.domain.temporal_sql import served_statuses
+from server.memory.store import embeddings
+from server.observability import degradations
+
+log = logging.getLogger(__package__)
+
+# The planes that decide a search's mode (`retrieval.search._apply_plane_mask`), none of
+# which reads a chunk or a record: a mode whose plane is off is scored as `semantic`, on
+# another scale than its own (an `rrf` score is a reciprocal rank).
+_MODE_PLANES = ("lexical", "graph", "temporal")
+# What the answer's `degraded` says of a read a part of which failed open: the note that
+# part made names a store or a provider, and stays in the log.
+_FAILED_OPEN = "part of the read failed open"
+
+
+class _FailedOpen(Exception):
+    """Part of a read of the cut namespaces failed open: the notes it made."""
+
+
+class _Reads(NamedTuple):
+    """What `launch`'s reads found: whether a namespace the search reads holds a row of
+    one user, and each cut namespace's fact-leg hits."""
+
+    user_rows: bool
+    cut: list[tuple[str, list[Any]]]
+
+
+def launch(
+    ctx: SearchContext, searched: Sequence[str], cut: AudienceCut | None
+) -> asyncio.Task[Any] | None:
+    """Start the reads of the namespaces the audience `cut` from the search's fan-out
+    beside the home legs over `searched`; `ctx.audience_count` keeps them for `count`.
+    None when nothing is sent: the request has no audience or no open tally, the search
+    reads no fan-out (`cut` None), the pass is not its first, or the pool has no room for
+    them; nor under `entity_type`, which leaves the cut namespaces uncounted."""
+    input = ctx.input
+    if (
+        cut is None
+        or not reach.narrowed()
+        or not coverage_tally.counting()
+        or input._pass_depth
+        or input._merged_into_parent
+    ):
+        return None
+    if cut.uncounted:
+        coverage_tally.note_audience_uncounted()
+    if type_check.asked(input):
+        # The cut namespaces' types are not resolved: an unfiltered count would overstate.
+        _uncounted("entity_type")
+        return None
+    planes = _side_planes(ctx.search_plan.planes)
+    if not pool_has_room(1 + _statements(planes, input.search_mode) * len(cut.names)):
+        _uncounted("no free ClickHouse pool slots")
+        return None
+    nested = replace(ctx, search_plan=replace(ctx.search_plan, planes=planes))
+    task = create_deferred_task(_reads(nested, [*searched, *cut.names], cut.names))
+    task.add_done_callback(_retain_task_result)
+    ctx.audience_count = task
+    return task
+
+
+async def count(ctx: SearchContext) -> None:
+    """Join the reads `launch` started, `coverage_tally.COUNT_WAIT_S` at most, and count
+    their memories that rank at or above the `top_k`-th hit of the main pool
+    (`ctx.all_hits`, ranked by the legs' own score), each `(namespace, memory_key)` once;
+    mark the tally when a namespace the search reads holds a row of one user."""
+    task: asyncio.Task[_Reads] | None = ctx.audience_count
+    if task is None:
+        return
+    try:
+        reads = await asyncio.wait_for(task, coverage_tally.COUNT_WAIT_S)
+    except Exception as e:  # noqa: BLE001 — a count that fails must not fail the page it counts for
+        _uncounted(e)
+        return
+    if reads.user_rows:
+        coverage_tally.note_audience_uncounted()
+    top_k = int(ctx.input.top_k)
+    pool = ctx.all_hits
+    floor = float(pool[top_k - 1].rank_score) if len(pool) >= top_k else float("-inf")
+    coverage_tally.add_withheld(
+        "audience",
+        {
+            (ns, h.memory_key)
+            for ns, hits in reads.cut
+            for h in hits
+            if float(h.rank_score) >= floor
+        },
+    )
+
+
+async def _reads(nested: SearchContext, namespaces: list[str], cut: tuple[str, ...]) -> _Reads:
+    """Whether any of `namespaces` holds a row of one user the search would serve, and
+    the main vector search of each of `cut` under `nested`'s plan, at once. Their notes
+    are their own: one means part of them failed open, so what they hold cannot be
+    counted, and they fail as a whole. Their statements stop when the task is cancelled
+    (`stops_when_cut`). They run under the request's query tag with a step of their own,
+    so the request's work counts them (`query_step_tag`)."""
+    input = nested.input
+    statuses = served_statuses(
+        include_duplicates=input.include_duplicates,
+        include_superseded=input.include_superseded,
+        include_proposed=input.include_proposed,
+    )
+    parts: tuple[Awaitable[Any], ...] = (
+        embeddings.holds_user_rows(input.org, namespaces, statuses),
+        *(_read(nested, ns) for ns in cut),
+    )
+    with query_step_tag("audience_count"), degradations.scoped(), stops_when_cut():
+        user_rows, *found = await gather_or_cancel(*parts)
+        noted = degradations.current()
+    if noted:
+        raise _FailedOpen(noted)
+    return _Reads(user_rows, found)
+
+
+async def _read(nested: SearchContext, ns: str) -> tuple[str, list[Any]]:
+    return ns, await retrieval.vector_search(vector_legs._search_query_for(nested, ns))
+
+
+def _side_planes(planes: list[str]) -> list[str]:
+    """The mask of the reads of the cut namespaces: the fact leg, as the taken-up read
+    has it, since a chunk or a record hit would count its memory again, and those of
+    `planes`, the home search's mask (empty: every plane), that keep its mode, so a cut
+    memory scores as it would in the pool."""
+    return ["fact", *(plane for plane in _MODE_PLANES if not planes or plane in planes)]
+
+
+def _statements(planes: list[str], mode: str) -> int:
+    """The statements one namespace's read sends at once under the side mask `planes`:
+    the fact statement, and the lexical recall statement beside it when the mask keeps
+    `lexical` and the mode fuses no lexical rank into the fact statement
+    (`retrieval.search._gather_legs`)."""
+    return 2 if "lexical" in planes and mode != "rrf" else 1
+
+
+def _uncounted(reason: object) -> None:
+    """Note that the namespaces the audience cut went uncounted, and mark the tally. The
+    answer's `degraded` names it; the log keeps the reason at debug level, since a full
+    pool skips the count on every narrowed search."""
+    log.debug("memory.search: the namespaces the audience cut were not counted: %r", reason)
+    coverage_tally.audience_count_failed(
+        "memory.search", _FAILED_OPEN if isinstance(reason, _FailedOpen) else reason
+    )

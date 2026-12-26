@@ -26,7 +26,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import source_gates
 from server.knowledge.app import sources as app
-from server.knowledge.domain import kinds
+from server.knowledge.domain import kinds, recording_scope
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.sources import (
     BACKFILL_GATED_ABOVE,
@@ -105,6 +105,15 @@ def test_the_gate_names_the_highest_migration_a_call_s_shapes_need() -> None:
     assert source_gates.gate_of("gdrive", folder, {}, {}) == 0
     assert source_gates.gate_of("gdrive", recursive, {}, {}) == source_gates.ITEMS_MIGRATION
     assert source_gates.gate_of("recording", [], {}, {}) == 0
+    # A recording config with a content option off its default waits for the build that
+    # reads it; the defaults stored as an id list wait for nothing.
+    ids = {"provider": "zoom", "ids": ["123456789"]}
+    assert source_gates.gate_of("recording", [], {}, ids) == 0
+    for option in ({"transcripts": "cloud"}, {"summaries": True}):
+        assert (
+            source_gates.gate_of("recording", [], {}, ids | option)
+            == recording_scope.RECORDING_CONTENT_MIGRATION
+        )
     assert source_gates.gate_of("slack", [], {}, {}) == SLACK_SOURCE_MIGRATION
     assert source_gates.gate_of("gdrive", folder, ON, {}) == KIND_OPTIONS_MIGRATION
     assert source_gates.gate_of("slack", [], ON, {}) == KIND_OPTIONS_MIGRATION
@@ -346,7 +355,12 @@ def test_the_row_holds_the_options_and_keeps_a_key_this_build_does_not_know() ->
     back = store._source(row)
     assert back.kind_options == {**ON, "later_option": "kept"}
     # The answer names only declared options, each unset one at its default.
-    assert kinds.entry_options(back) == {**ON, "include_comments": False}
+    assert kinds.entry_options(back) == {
+        **ON,
+        "include_comments": False,
+        "rolling_days": 28,
+        "rolling_rederive": True,
+    }
     plain = dataclasses.replace(src, kind_options={})
     assert json.loads(store._raw_columns(plain)["options_json"]) == {}
 
@@ -363,9 +377,14 @@ def test_an_update_keeps_a_stored_key_this_build_does_not_know(
 # ---- sources that take none -------------------------------------------------------------
 
 
+@pytest.mark.parametrize("options", [ON, {"rolling_days": 14}, {"rolling_rederive": False}])
 @pytest.mark.parametrize("mode", ["crawl", "connected"])
 def test_an_add_of_a_source_that_takes_no_options_is_refused_before_dispatch(
-    fake: _Store, fleet: dict[str, Any], monkeypatch: pytest.MonkeyPatch, mode: str
+    fake: _Store,
+    fleet: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    options: dict[str, Any],
 ) -> None:
     from server.knowledge.app import connected_sources, crawl_sources
 
@@ -375,7 +394,9 @@ def test_an_add_of_a_source_that_takes_no_options_is_refused_before_dispatch(
     monkeypatch.setattr(crawl_sources, "add", _dispatched)
     monkeypatch.setattr(connected_sources, "add", _dispatched)
     detail = _refusal(
-        app.handle_knowledge_source_add(_add(credential_mode=mode, credential="", kind_options=ON))
+        app.handle_knowledge_source_add(
+            _add(credential_mode=mode, credential="", kind_options=options)
+        )
     )
     assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "kind_options")
     assert fake.rows == {} and fleet["asked"] == []

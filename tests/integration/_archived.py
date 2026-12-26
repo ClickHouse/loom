@@ -7,6 +7,7 @@ naming `new-wiki` and B's `handbook` as its replacements."""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import uuid
 from collections.abc import AsyncIterator
@@ -17,6 +18,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from server.core import instances
 from tests.integration import _in_process
 from tests.integration._mirrored_copy import document
 from tests.integration._resources import unique_org
@@ -27,18 +29,25 @@ OLD, NEW = "old-wiki", "new-wiki"
 
 @pytest_asyncio.fixture
 async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+    """`router`, for the test."""
+    async with router(monkeypatch) as client:
+        yield client
+
+
+@contextlib.asynccontextmanager
+async def router(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     """The real operations, gates, handlers and request tail, over HTTP and MCP, on a
     server that requires a token, in this process, beside this process's ClickHouse
     client; every replica runs this build's migrations."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     import httpx
-    from fastapi import FastAPI
 
-    from server.auth import machines, revocation
+    from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.settings import settings
     from server.transport import http as http_transport
     from server.transport import mcp as mcp_transport
+    from server.transport.request_scope import HTTPApplication
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
@@ -46,10 +55,10 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     async with _in_process.stores():
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         http_transport.attach(app)
         mcp_transport.attach(app)
         transport = httpx.ASGITransport(app=app)
@@ -67,10 +76,14 @@ def token(mint: Any, org: str, namespaces: list[str], role: str, *, person: bool
     return mint(org=org, namespaces=namespaces, roles=[role], subject=subject)
 
 
-async def post(client: Any, bearer: str, op: str, body: dict[str, Any]) -> Any:
-    return await client.post(
-        f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {bearer}"}, timeout=60.0
-    )
+async def post(
+    client: Any, bearer: str, op: str, body: dict[str, Any], *, acting_for: str = ""
+) -> Any:
+    """`op` as `bearer`, which acts for the subject `acting_for` names when set."""
+    headers = {"Authorization": f"Bearer {bearer}"}
+    if acting_for:
+        headers["X-Loom-On-Behalf-Of"] = acting_for
+    return await client.post(f"/v1/{op}", json=body, headers=headers, timeout=60.0)
 
 
 @dataclass(frozen=True)

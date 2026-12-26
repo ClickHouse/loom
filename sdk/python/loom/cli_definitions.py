@@ -107,6 +107,9 @@ _RECORDS = {
     "allowed": ("exceptions", "allowed_by", "allowed_at"),
     "confirmed": ("confirmations", "confirmed_by", "confirmed_at"),
 }
+# The states a current record holds a name in; in any other the name reads the same once
+# the record is gone (`dispute_state`, server/memory/domain/definition_disputes.py).
+_HELD_BY_A_RECORD = ("allowed", "confirmed")
 
 # A recorded decision with its kind, and the two definitions a decision is about.
 _Record = tuple[str, Mapping[str, Any]]
@@ -645,7 +648,9 @@ def _decide(args: argparse.Namespace, base_url: str | None) -> int:
     return 0
 
 
-def _would_withdraw(args: argparse.Namespace, answer: Mapping[str, Any], found: _Record) -> int:
+def _would_withdraw(
+    args: argparse.Namespace, answer: Mapping[str, Any], dispute: Mapping[str, Any], found: _Record
+) -> int:
     kind, record = found
     if args.json:
         # The hint goes to stderr, so stdout holds the JSON alone.
@@ -656,7 +661,7 @@ def _would_withdraw(args: argparse.Namespace, answer: Mapping[str, Any], found: 
         f"would withdraw: {_record_line(kind, record)}",
         f"  {'reason':<12}{_line(args.reason)}",
     ]
-    if record.get("current"):
+    if record.get("current") and _state(dispute) in _HELD_BY_A_RECORD:
         lines.append("The name needs review again once it is withdrawn.")
     print("\n".join([*lines, APPLY_HINT]))
     _print_notes(answer)
@@ -667,20 +672,21 @@ def _withdraw(args: argparse.Namespace, base_url: str | None) -> int:
     """`withdraw`: read the dispute, then print the record it would remove, or with
     `--apply` remove it by the two keys the record names."""
 
-    async def calls() -> tuple[dict[str, Any], _Record, Any]:
+    async def calls() -> tuple[dict[str, Any], Mapping[str, Any], _Record, Any]:
         async with _session(args, base_url) as agent:
             answer: dict[str, Any] = await agent.call(DISPUTES_OP, {"term": args.term})
-            found = _one_record(args, _named_dispute(args, answer))
+            dispute = _named_dispute(args, answer)
+            found = _one_record(args, dispute)
             if args.dry_run:
-                return answer, found, None
+                return answer, dispute, found, None
             first, second = _pair(found[1])
             body = {"memory_key_a": first, "memory_key_b": second, "reason": args.reason}
-            return answer, found, await agent.call(REMOVE_OP, body)
+            return answer, dispute, found, await agent.call(REMOVE_OP, body)
 
     _check_flags(args)
-    answer, found, written = asyncio.run(calls())
+    answer, dispute, found, written = asyncio.run(calls())
     if written is None:
-        return _would_withdraw(args, answer, found)
+        return _would_withdraw(args, answer, dispute, found)
     first, second = map(_line, _pair(found[1]))
     if args.json:
         print(_dump(written))

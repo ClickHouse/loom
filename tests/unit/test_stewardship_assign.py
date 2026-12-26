@@ -1,19 +1,25 @@
 """stewardship.assign, with the list and get that read it back, over an in-memory
-table: who may be named a steward, what an assignment keeps and writes, and what it
-refuses. The statements themselves run on clickhouse-local at the end of the file and
-on a server in tests/integration/test_stewardship.py."""
+table: who may be named a steward, what an assignment keeps and writes, what it
+refuses, and what its dry run answers and leaves. The statements themselves run on
+clickhouse-local at the end of the file and on a server in
+tests/integration/test_stewardship.py."""
 
 from __future__ import annotations
 
+import functools
 from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import BaseModel
 
-from server.core import pg
+import server.auth.bearer as bearer
+import server.transport._common as transport_common
+from server.core import label_scope, pg
+from server.core.datetimes import as_aware_utc
 from server.core.errors import NotFoundError, OverloadedError, ValidationError
 from server.memory.api.models_stewardship import (
     StewardshipAssignInput,
@@ -23,19 +29,50 @@ from server.memory.api.models_stewardship import (
     StewardshipListInput,
     StewardshipListOutput,
 )
+from server.memory.api.ops_stewardship import stewardship_assign
 from server.memory.app import stewardship as app
 from server.memory.domain import stewardship as rules
 from server.memory.store import pg_memory
 from server.memory.store import stewardship as store
-from server.memory.store.reads import live_revisions
+from server.memory.store.reads import label_heads_by_identity_keys, live_revisions
 from server.operations.base import Role
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.nesting_transports import wire
 from tests.unit.principals import acting_as, principal
 
 ORG, NS = "acme", "team"
 ANA, BO = "ana@example.com", "bo@example.com"
 SHA = "a" * 64
+# The time of the row: all that the item of a dry run and of the write after it differ in.
+STAMP = {"assigned_at"}
+# The store's insert, kept before a fixture puts the in-memory table in its place.
+INSERT_EVENT = store.insert_event
+
+
+def _identity_key(row: dict[str, Any]) -> tuple[str, ...]:
+    return (
+        ORG,
+        row["namespace"],
+        row["agent"],
+        row["user_id"],
+        row["session_id"],
+        row["memory_key"],
+    )
+
+
+_IDENTITY = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+_LABEL_HEAD = ("version", "input_namespaces", "label_set_id", "reach_removed")
+
+
+def _label_head(
+    key: tuple[str, ...], row: dict[str, Any], *, include_tombstoned: bool
+) -> dict[str, Any]:
+    """A row of the world, or a head of the Postgres authority, as
+    `label_heads_by_identity_keys` reads it: its identity, version and label columns,
+    and its deletion with `include_tombstoned`, never its value."""
+    fields = _LABEL_HEAD + (("tombstoned_at",) if include_tombstoned else ())
+    return dict(zip(_IDENTITY, key, strict=True)) | {c: row.get(c) for c in fields}
 
 
 class _World:
@@ -50,6 +87,7 @@ class _World:
         self.revoked: set[str] = set()
         self.groups: dict[str, list[str]] = {"platform": ["user:u1"]}
         self.fleet = app.STEWARDSHIP_MIGRATION
+        self.rows_asked: list[list[tuple[str, ...]]] = []
 
     async def insert_event(self, row: dict[str, Any], **_: Any) -> None:
         """A row with the table's defaults for the columns its event leaves out."""
@@ -127,16 +165,48 @@ class _World:
     async def live_revisions(
         self, org: str, ns: str, *, identities: Sequence[tuple[str, str, str, str]], **_: Any
     ) -> list[dict[str, Any]]:
+        """The live rows named, under the namespace and its shadow, that the request's
+        label scope admits, as the store's read applies its condition."""
         self.asked += list(identities)
         named = set(identities)
+        scope = await label_scope.scope(org, [ns])
         return [
             dict(r)
             for r in self.memory
             if (r["agent"], r["user_id"], r["session_id"], r["memory_key"]) in named
+            and r["tombstoned_at"] is None
+            and label_scope.admits(r, scope)
         ]
 
+    async def label_heads(
+        self, keys: Sequence[tuple[str, ...]], *, include_tombstoned: bool = False, **_: Any
+    ) -> dict[tuple[str, ...], dict[str, Any]]:
+        """Each named key's newest row, a deleted one with `include_tombstoned`, whatever
+        the request may read, as `label_heads_by_identity_keys` reads it."""
+        self.rows_asked.append(list(keys))
+        return {
+            key: _label_head(key, r, include_tombstoned=include_tombstoned)
+            for r in self.memory
+            if (key := _identity_key(r)) in keys
+            and (include_tombstoned or r["tombstoned_at"] is None)
+        }
+
+    def deletes(
+        self, key: str, *, agent: str = "-", namespace: str = NS, version: int | None = None
+    ) -> None:
+        """The key's live row under `namespace`, tombstoned at `version` (the next one by
+        default) with the label it carried."""
+        (row,) = (
+            r
+            for r in self.memory
+            if (r["memory_key"], r["agent"], r["namespace"]) == (key, agent, namespace)
+            and r["tombstoned_at"] is None
+        )
+        row.update(tombstoned_at=datetime(2026, 1, 2), version=version or row["version"] + 1)
+
     def holds(self, key: str, *, agent: str = "-", user_id: str = "-", **over: Any) -> None:
-        """A live memory row under `key`, shared unless `user_id` says otherwise."""
+        """A live memory row under `key`, shared unless `user_id` says otherwise, stored
+        in the namespace with no label unless `over` says otherwise."""
         self.memory.append(
             {
                 "agent": agent,
@@ -147,6 +217,11 @@ class _World:
                 "hash_withheld": "",
                 "content_sha256": SHA,
                 "version": 7,
+                "namespace": NS,
+                "label_set_id": 0,
+                "reach_removed": [],
+                "input_namespaces": [],
+                "tombstoned_at": None,
                 **over,
             }
         )
@@ -182,6 +257,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     for name in ("insert_event", "target_events", "namespace_state"):
         monkeypatch.setattr(store, name, getattr(w, name))
     monkeypatch.setattr(app, "live_revisions", w.live_revisions)
+    monkeypatch.setattr(app, "label_heads_by_identity_keys", w.label_heads)
     monkeypatch.setattr(app, "direct_roles", direct_roles)
     monkeypatch.setattr(app, "get_client", lambda: object())
     monkeypatch.setattr("server.auth.machines.fleet_at", fleet_at)
@@ -202,9 +278,9 @@ async def _assign(key: str = "glossary/sla", **fields: Any) -> StewardshipAssign
     )
 
 
-async def _get(key: str = "glossary/sla") -> StewardshipGetOutput:
+async def _get(key: str = "glossary/sla", target_kind: str = "memory") -> StewardshipGetOutput:
     return await app.handle_stewardship_get(
-        StewardshipGetInput(org=ORG, namespace=NS, target_kind="memory", target_key=key)
+        StewardshipGetInput(org=ORG, namespace=NS, target_kind=target_kind, target_key=key)
     )
 
 
@@ -232,6 +308,180 @@ async def test_assign_refusal_names_the_grant_to_make(world: _World) -> None:
         "nobody@example.com holds no writer or admin grant on team; "
         "grant one with grants.create, or name a group"
     )
+
+
+async def test_a_dry_run_answers_as_the_write_would_and_appends_no_row(world: _World) -> None:
+    """A dry run passes every check of the write, so a caller that previews an
+    assignment reads the write's own answer: the refusal a steward without a grant or a
+    missing memory gets, else `changed` and the item the row would leave. It appends
+    nothing either way."""
+    with pytest.raises(ValidationError) as refused:
+        await _assign(steward="nobody@example.com", review_every_days=90, dry_run=True)
+    assert refused.value.message == (
+        "nobody@example.com holds no writer or admin grant on team; "
+        "grant one with grants.create, or name a group"
+    )
+    with pytest.raises(NotFoundError):
+        await _assign("notes/absent", steward=ANA, review_every_days=90, dry_run=True)
+    judged = await _assign(steward=" Ana@Example.com ", review_every_days=90, dry_run=True)
+    assert world.rows == [] and not (await _get()).found
+    assert judged.changed and judged.dry_run and judged.item is not None
+
+    written = await _assign(steward=ANA, review_every_days=90)
+    assert written.item is not None and not written.dry_run and len(world.rows) == 1
+    assert judged.item.model_dump(exclude=STAMP) == written.item.model_dump(exclude=STAMP)
+
+    # The stored assignment, sent again, would write nothing.
+    same = await _assign(steward=ANA, dry_run=True)
+    assert (same.changed, same.dry_run, same.item) == (False, True, written.item)
+    # A change is answered as it would read, and the stored row stays the newest.
+    ended = await _assign(review_every_days=0, dry_run=True)
+    assert ended.changed and ended.item is not None
+    assert (ended.item.review_every_days, ended.item.state) == (0, None)
+    assert world.assigns() == [("glossary/sla", ANA, 90)]
+    assert (await _get()).item == written.item
+
+
+async def test_a_dry_run_of_the_fallback_steward_answers_as_the_write_and_appends_no_row(
+    world: _World,
+) -> None:
+    """Fails when a dry run of the namespace's fallback steward appends a row, passes a
+    steward the write refuses, or answers another item than the write answers and the
+    get then reads back."""
+    with pytest.raises(ValidationError, match="the fallback steward is a person"):
+        await _assign("", target_kind="namespace", steward="group:platform", dry_run=True)
+    judged = await _assign("", target_kind="namespace", steward=f" {BO.title()} ", dry_run=True)
+    assert world.rows == [] and not (await _get("", "namespace")).found
+    assert judged.changed and judged.dry_run and judged.item is not None
+    assert (judged.item.target_kind, judged.item.agent, judged.item.steward) == (
+        "namespace",
+        "-",
+        BO,
+    )
+
+    written = await _assign("", target_kind="namespace", steward=BO)
+    assert written.item is not None and not written.dry_run and len(world.rows) == 1
+    assert judged.item.model_dump(exclude=STAMP) == written.item.model_dump(exclude=STAMP)
+    assert (await _get("", "namespace")).item == written.item
+
+    # Another fallback is judged against the stored one, which stays the fallback.
+    other = await _assign("", target_kind="namespace", steward=ANA, dry_run=True)
+    assert other.changed and other.item is not None
+    assert (other.item.steward, other.item.responsible) == (ANA, ANA)
+    same = await _assign("", target_kind="namespace", steward=BO, dry_run=True)
+    assert (same.changed, same.dry_run, same.item) == (False, True, written.item)
+    assert (await _list()).fallback_steward == BO and len(world.rows) == 1
+
+
+async def test_a_dry_run_of_a_group_steward_answers_as_the_write_and_appends_no_row(
+    world: _World,
+) -> None:
+    """Fails when a dry run that names a group appends a row, passes a group the write
+    refuses, or answers another item than the write answers and the get then reads
+    back."""
+    world.groups["empty"] = []
+    for group in ("group:empty", "group:unknown"):
+        with pytest.raises(ValidationError, match="is not a live group with a member"):
+            await _assign(steward=group, review_every_days=90, dry_run=True)
+    judged = await _assign(steward="group:platform", review_every_days=90, dry_run=True)
+    assert world.rows == [] and not (await _get()).found
+    assert judged.changed and judged.dry_run and judged.item is not None
+    assert (judged.item.steward, judged.item.problem) == ("group:platform", None)
+
+    written = await _assign(steward="group:platform", review_every_days=90)
+    assert written.item is not None and not written.dry_run and len(world.rows) == 1
+    assert judged.item.model_dump(exclude=STAMP) == written.item.model_dump(exclude=STAMP)
+    assert (await _get()).item == written.item
+
+    # A group that lost its members reads as a problem in the dry run of another field.
+    world.groups["platform"] = []
+    later = await _assign(review_every_days=60, dry_run=True)
+    assert later.changed and later.item is not None
+    assert (later.item.review_every_days, later.item.problem) == (60, "group_inactive")
+    assert world.assigns() == [("glossary/sla", "group:platform", 90)]
+
+
+def test_a_dry_run_over_http_is_audited_as_one_and_inserts_no_row(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a dry run sent to `POST /v1/stewardship.assign` inserts into
+    `loom.stewardship_events`, or leaves an audit row that does not say `dry_run`: a
+    reader of the audit log would count an assignment that was never made. The write
+    after it inserts the one row its answer describes, and its audit row says so."""
+    table = RecordingCH()
+    audited: list[dict[str, Any]] = []
+
+    async def audit(**row: Any) -> None:
+        audited.append(row)
+
+    served = wire(monkeypatch, [stewardship_assign])
+    admin = principal("admin", org=ORG, namespaces=(NS,), subject=BO, service_account=False)
+    monkeypatch.setattr(bearer, "authenticate_token", AsyncMock(return_value=admin))
+    monkeypatch.setattr(transport_common, "emit_op_audit", audit)
+    monkeypatch.setattr(store, "insert_event", functools.partial(INSERT_EVENT, ch=table))
+    target = {"org": ORG, "namespace": NS, "target_kind": "memory", "target_key": "glossary/sla"}
+    assignment = {**target, "steward": ANA, "review_every_days": 90}
+
+    judged = served.post(stewardship_assign, {**assignment, "dry_run": True})
+    assert judged.status_code == 200, judged.text
+    assert (judged.json()["changed"], judged.json()["dry_run"]) == (True, True)
+    assert table.inserted(store.TABLE) == [] and table.calls == []
+    (row,) = audited
+    assert (row["op_name"], row["org"], row["namespace"], row["actor"]) == (
+        "stewardship.assign",
+        ORG,
+        NS,
+        BO,
+    )
+    subject = row["subject"]
+    assert subject["dry_run"] is True
+    # The target and the interval as sent; the steward by its length, as any text is.
+    assert (subject["target_kind"], subject["target_key"]) == ("memory", "glossary/sla")
+    assert (subject["review_every_days"], subject["steward"]["chars"]) == (90, len(ANA))
+
+    written = served.post(stewardship_assign, assignment)
+    assert written.status_code == 200, written.text
+    item = StewardshipAssignOutput.model_validate(written.json()).item
+    assert item is not None and written.json()["dry_run"] is False
+    (stored,) = table.inserted(store.TABLE)
+    assert stored == {
+        "org": ORG,
+        "namespace": NS,
+        "target_kind": "memory",
+        "target_key": "glossary/sla",
+        "agent": item.agent,
+        "at": stored["at"],
+        "event": "assign",
+        "steward": ANA,
+        "review_every_days": 90,
+        "actor": f"human:{BO}",
+    }
+    assert (item.steward, item.review_every_days, item.assigned_by) == (ANA, 90, f"human:{BO}")
+    assert item.assigned_at == as_aware_utc(stored["at"])
+    assert [r["subject"]["dry_run"] for r in audited] == [True, False]
+
+
+async def test_an_assign_whose_item_cannot_be_read_appends_no_row(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the write appends its row before it reads the item it answers: a read
+    that fails then leaves an assignment stored by a call that answered an error, and
+    no audit row says who made it."""
+
+    async def unread(*_: Any, **__: Any) -> StewardshipGetOutput:
+        raise OverloadedError("the item could not be read")
+
+    monkeypatch.setattr(app, "_read_target", unread)
+    with pytest.raises(OverloadedError, match="the item could not be read"):
+        await _assign(steward=ANA, review_every_days=90)
+    assert world.rows == []
+
+
+async def test_a_dry_run_is_refused_while_a_replica_predates_the_table(world: _World) -> None:
+    """The write answers a retryable 503 during the rollout, so its dry run does too."""
+    world.fleet = app.STEWARDSHIP_MIGRATION - 1
+    with pytest.raises(OverloadedError, match="not every replica records stewardship"):
+        await _assign(steward=ANA, review_every_days=90, dry_run=True)
 
 
 @pytest.mark.parametrize("subject", ["user:u1", "sa:ci-bot", "agent:planner", "everyone", "*"])
@@ -654,9 +904,10 @@ async def test_a_row_revised_between_the_two_reads_is_read_again(world: _World) 
 
 
 class Postgres:
-    """The Postgres authority over the real `live_revisions`: `heads` holds the
-    authority's live head of the item's key, `published` is the version of that row
-    ClickHouse holds, and nothing is behind when a read waits for ClickHouse."""
+    """The Postgres authority over the real `live_revisions` and the real
+    `label_heads_by_identity_keys`: `heads` holds the authority's live head of the
+    item's key, `published` is the version of that row ClickHouse holds, and nothing is
+    behind when a read waits for ClickHouse."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, key: str = "glossary/sla") -> None:
         self.key = key
@@ -665,14 +916,26 @@ class Postgres:
                 "version": 8,
                 "value": "A promise.",
                 "redacted_at": None,
+                "namespace": NS,
+                "label_set_id": 0,
+                "reach_removed": [],
+                "input_namespaces": [],
             }
         }
         self.published = 8
-        self.ch = RecordingCH().on("FROM loom.memory FINAL", lambda _sql, _params: [self._row()])
+        self.ch = RecordingCH().on("FROM loom.memory FINAL", self._rows)
         monkeypatch.setattr(pg, "enabled", lambda: True)
         monkeypatch.setattr(pg_memory, "heads_by_keys", self._heads_by_keys)
         monkeypatch.setattr(pg_memory, "barrier", self._nothing_behind)
+        monkeypatch.setattr(pg_memory, "label_heads_by_identity_keys", self._label_heads)
         monkeypatch.setattr(app, "live_revisions", self._live_revisions)
+        monkeypatch.setattr(app, "label_heads_by_identity_keys", label_heads_by_identity_keys)
+
+    def _rows(self, sql: str, _params: Any) -> list[dict[str, Any]]:
+        """ClickHouse's row of the key, which a condition that leaves out the entries
+        its head carries (`hasAny(reach_removed, ...)`) does not return."""
+        carried = any(head["reach_removed"] for head in self.heads.values())
+        return [] if carried and "reach_removed" in sql else [self._row()]
 
     def _row(self) -> dict[str, Any]:
         return {
@@ -692,9 +955,24 @@ class Postgres:
         }
 
     async def _heads_by_keys(
-        self, keys: Sequence[tuple[str, ...]], **_: Any
+        self, keys: Sequence[tuple[str, ...]], *, include_tombstoned: bool = False, **_: Any
     ) -> dict[tuple[str, ...], dict[str, Any]]:
-        return {k: self.heads[k] for k in keys if k in self.heads}
+        return {
+            k: self.heads[k]
+            for k in keys
+            if k in self.heads
+            and (include_tombstoned or self.heads[k].get("tombstoned_at") is None)
+        }
+
+    async def _label_heads(
+        self, keys: Sequence[tuple[str, ...]], *, include_tombstoned: bool = False
+    ) -> dict[tuple[str, ...], dict[str, Any]]:
+        """`pg_memory.label_heads_by_identity_keys`: the heads' identity, version and
+        label columns alone."""
+        heads = await self._heads_by_keys(keys, include_tombstoned=include_tombstoned)
+        return {
+            k: _label_head(k, h, include_tombstoned=include_tombstoned) for k, h in heads.items()
+        }
 
     async def _nothing_behind(self, *_: Any, **__: Any) -> pg_memory.Barrier:
         return pg_memory.Barrier({})

@@ -5,9 +5,17 @@
 # and the source show in the drill-down (Library → Sources, and knowledge.source.list for
 # a namespace admin), never as a label.
 #
+# The sync pass publishes each source's age past its last successful turn, grouped by kind
+# alone: a source and its org are tenant values, which Health → Sources and
+# knowledge.source.list name. Paused sources export none.
+#
 # The knowledge_source_governance pass counts the active sources whose card's examples last
-# found nothing, or rely on a field the source's last complete listing lacked. Its process
+# failed, or rely on a field the source's last complete listing lacked. Its process
 # reports the count for an hour after each pass.
+#
+# The census holder counts the active worker sources whose newest catalogue contract row
+# says a qualification run no longer proves a word an earlier run under the same spec
+# proved. The catalogue leg rewrites that row on a change, and daily while it is set.
 groups:
   - name: loom-sources
     rules:
@@ -23,7 +31,7 @@ groups:
           job: __JOB__
         annotations:
           summary: "The {{ $labels.kind }} upstream's {{ $labels.method_class }} budget is exhausted"
-          description: "For 30 minutes callers stopped on the budget, or the upstream kept answering rate limits. Library → Sources shows which source is paused or throttled; the runbook lists the paused and throttled budgets by org and credential."
+          description: "For 30 minutes callers stopped on the budget, or the upstream kept answering rate limits. Health → Sources filtered to Paused lists the paused sources of the namespaces you administer, with their end times, and Library → Sources shows a namespace's; the runbook lists the paused and throttled budgets by org and credential."
           runbook_url: __RUNBOOK_URL__#loomupstreamthrottled
       - alert: LoomCatalogCardProbeFailing
         expr: max(loom_catalog_cards_probe_failing{job="__JOB__"}) > 0
@@ -32,6 +40,29 @@ groups:
           severity: warning
           job: __JOB__
         annotations:
-          summary: "A source card's examples find nothing, or name a field its source lacks"
-          description: "{{ $value }} active sources have a card whose last probe found nothing for an example, or whose examples rely on a field the source's last complete listing did not provide. ops.incidents names each as a source_contract incident with the reason card_probe_failing."
+          summary: "A source card's examples fail, or name a field its source lacks"
+          description: "{{ $value }} active sources have a card whose last probe failed an example, or whose examples rely on a field the source's last complete listing did not provide. ops.incidents names each as a source_contract incident with the reason card_probe_failing."
           runbook_url: __RUNBOOK_URL__#loomcatalogcardprobefailing
+      # A qualification run lost a word an earlier run proved: the source's computed rung
+      # dropped with it.
+      - alert: LoomSourceRequalifyFailed
+        expr: max(loom_source_requalify_sources{job="__JOB__"}) > 0
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "{{ $value }} sources lost a proven capability word on a qualification run"
+          description: "ops.incidents names each as a source_contract incident with the reason requalify_failed and the words it lost; the source's computed rung dropped with them. Qualify it again with knowledge.source.sync_now qualify=true once the upstream or the spec is fixed."
+          runbook_url: __RUNBOOK_URL__#loomsourcerequalifyfailed
+      # A source past its freshness bound: its last successful turn is older than its sync
+      # interval times knowledge_source_age_objective_factor. No `for:`, so it fires at the
+      # first evaluation that sees one.
+      - alert: LoomSourceSyncBehind
+        expr: max by (kind) (loom_knowledge_source_behind{job="__JOB__"}) > 0
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "{{ $value }} {{ $labels.kind }} source(s) have not synced within their freshness bound"
+          description: "Their last successful turn is older than the sync interval times knowledge_source_age_objective_factor. Health → Sources names each late source with its state, status, error and admin action; knowledge.source.list shows the same within one namespace."
+          runbook_url: __RUNBOOK_URL__#loomsourcesyncbehind

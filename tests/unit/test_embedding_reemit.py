@@ -19,7 +19,8 @@ from server.core.hashing import sha256_value
 from server.core.vectors.index import state as index_state
 from server.memory import store as M
 from server.memory.domain.vector_index import MEMORY_INDEX
-from tests.unit.memory_store import heads_from
+from server.memory.store.rows import IDENTITY_COLUMNS
+from tests.unit.memory_store import heads_from, pair_read_from
 
 
 @pytest.fixture(autouse=True)
@@ -658,14 +659,8 @@ async def test_an_older_high_set_paused_after_its_insert_does_not_retire_a_newer
     monkeypatch.setattr(set_commit, "insert_memory_versions", insert_then_writer_b_lands)
     monkeypatch.setattr(set_commit, "_project_set_entities_fail_open", no_projection)
     monkeypatch.setattr(set_commit, "project_stated_relations", no_projection)
-    existing = SimpleNamespace(
-        **{
-            k: _LIVE[k]
-            for k in ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
-        },
-        memory_type="semantic",
-        sensitivity="",
-    )
+    ident = {c: _LIVE[c] for c in IDENTITY_COLUMNS}
+    existing = M.MemoryRow.from_snapshot({**ident, "memory_type": "semantic", "value": "old"})
     w = set_commit._SetWrite(
         input=MemorySetInput(
             org="o",
@@ -680,7 +675,7 @@ async def test_an_older_high_set_paused_after_its_insert_does_not_retire_a_newer
         retyped_from="",
         existing=existing,
         expires_at=None,
-        memory_row={"version": v_a},
+        memory_row={**ident, "version": v_a},
     )
     await set_commit._set_plain_insert(w, ch)
     assert [r["content_excerpt"] for r in ch.live_emb()] == ["B"]
@@ -833,6 +828,36 @@ async def test_a_carried_column_rewrites_a_vector_whose_status_already_matches()
 
 
 @pytest.mark.asyncio
+async def test_a_carried_verified_is_whether_the_attestation_binds_the_rows_text() -> None:
+    """A search reads `verified` from the vector row, and loom.memory stores an attestation
+    in its place. Fails when the mirror writes anything but 1 for a row whose attestation
+    binds its stored content hash and 0 for any other, or writes a vector that holds the
+    flag already."""
+    ch = _RMTCH()
+    ch.emb.append({**_LIVE, "verified": 0})
+    attested = {**_LIVE, "verified_by": "human:reviewer", "verified_sha256": sha256_value("text")}
+    attested.pop("version")
+    unbound = [
+        attested | {"verified_by": "", "verified_sha256": ""},
+        attested | {"verified_sha256": sha256_value("an earlier text")},
+        # A row stored with no content hash proves no text the attestation could bind.
+        attested | {"content_sha256": "0"},
+    ]
+    for head in unbound:
+        assert await M.mirror_status_to_embeddings([head], ch=ch, carry=("verified",)) == 0
+        assert await M.mirror_status_to_embeddings([attested], ch=ch, carry=("verified",)) == 1
+        assert [r["verified"] for r in ch.live_emb()] == [1]
+        assert await M.mirror_status_to_embeddings([attested], ch=ch, carry=("verified",)) == 0
+        assert await M.mirror_status_to_embeddings([head], ch=ch, carry=("verified",)) == 1
+        assert [r["verified"] for r in ch.live_emb()] == [0]
+    # A row without an attestation column is refused: read with a default it would
+    # clear the flag of a row a person attested.
+    partial = {k: v for k, v in attested.items() if k != "verified_by"}
+    with pytest.raises(KeyError):
+        await M.mirror_status_to_embeddings([partial], ch=ch, carry=("verified",))
+
+
+@pytest.mark.asyncio
 async def test_an_explicit_version_override_is_kept() -> None:
     ch = _CH([dict(_LIVE)])
     await M.reemit_embedding_rows_for_key(*_KEY, ch=ch, tombstoned_at=datetime.now(), version=99)
@@ -893,7 +918,7 @@ def _patch_memory_io(mp: pytest.MonkeyPatch, ch: Any, row: Any) -> None:
             on_inserted()
         return None
 
-    mp.setattr("server.memory.store.lifecycle.written_heads_by_ids", heads_from(get_by_id))
+    mp.setattr("server.memory.store.lifecycle.heads_by_ids_for_write", heads_from(get_by_id))
     mp.setattr("server.memory.store.lifecycle.insert_memory_versions", no_insert)
     mp.setattr("server.memory.store.insert_memory_versions", no_insert)
     mp.setattr("server.memory.store.insert_versions_over_heads", no_insert)
@@ -912,6 +937,7 @@ async def _site_delete(ch, mp):
 
     mp.setattr(handlers, "get_client", lambda: ch)
     mp.setattr("server.memory.store.get_by_key", get_by_key)
+    pair_read_from(mp, get_by_key)
     await handlers.handle_memory_delete(
         MemoryDeleteInput(
             org="o", namespace="n", agent="a", user_id="u", session_id="s", memory_key="k"
@@ -945,9 +971,11 @@ async def _site_orphan_reconcile(ch, mp):
 
 async def _site_sensitivity_high(ch, mp):
     from server.memory.app import sensitivity_sweep as sweep
+    from server.memory.domain import protection
     from server.memory.store.sensitivity_sweep_sql import SORT_KEY
 
     async def relabelled(*_a, **_k):
+        assert protection.exempt_now()  # a person's pin keeps no secret in search
         return 1
 
     async def scanned_head(keys, **_k):
@@ -990,7 +1018,7 @@ async def _site_consolidated_dependent(ch, mp):
     summary = _memory_row(tags=["consolidated", "src:gone"])
 
     async def summaries(*_a, **_k):
-        return {M.identity_key(summary): frozenset({"gone"})}
+        return {M.identity_key(summary): {"tags": summary.tags}}
 
     async def none_live(*_a, **_k):
         return set()
@@ -1017,9 +1045,10 @@ async def _site_consolidate_merge(ch, mp):
     await consolidate._retire_merged(
         ch,
         MemoryConsolidateInput(org="o", namespace="n", agent="a", user_id="u", session_id="s"),
-        [{"memory_id": "mid", "memory_key": "k", "session_id": "s"}],
+        [{"memory_id": "mid", "namespace": "n", "memory_key": "k", "session_id": "s"}],
         canonical_key="canon",
         now_naive=datetime.now(),
+        namespace="n",
     )
 
 
@@ -1523,25 +1552,34 @@ async def test_a_merge_retires_only_the_rows_still_holding_the_text_it_read(monk
         object(),
         MemoryConsolidateInput(org="o", namespace="n", agent="a", user_id="u", session_id="s"),
         [
-            {"memory_id": "m-same", "memory_key": "k-same", "content_sha256": sha256_value("text")},
+            {
+                "memory_id": "m-same",
+                "namespace": "n",
+                "memory_key": "k-same",
+                "content_sha256": sha256_value("text"),
+            },
             {
                 "memory_id": "m-rewritten",
+                "namespace": "n",
                 "memory_key": "k-rewritten",
                 "content_sha256": sha256_value("text"),
             },
             {
                 "memory_id": "m-pinned",
+                "namespace": "n",
                 "memory_key": "k-pinned",
                 "content_sha256": sha256_value("text"),
             },
             {
                 "memory_id": "m-locked",
+                "namespace": "n",
                 "memory_key": "k-locked",
                 "content_sha256": sha256_value("text"),
             },
         ],
         canonical_key="canon",
         now_naive=datetime.now(),
+        namespace="n",
     )
     assert asked["strong"] is True and retired == ["k-same"]
 

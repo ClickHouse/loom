@@ -11,6 +11,7 @@ from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 
 from server.core.content_tag import CONTENT
 from server.core.hashing import hash_text
+from server.core.ifc import UNKNOWN
 from server.memory.domain import proposal_review, record_kinds, trust
 from server.memory.domain.definition_disputes import State
 from server.memory.domain.event_refs import EventFreshness
@@ -143,9 +144,14 @@ class OtherClaim(BaseModel):
     term: Annotated[str, CONTENT]  # as written
     applies_to: Annotated[dict[str, str], CONTENT]
     # The definition's `body`, cut at `OTHER_BODY_CHARS`; null when it is not a string,
-    # when the response already carries `RESPONSE_BODIES` bodies, or when the search
-    # keeps reviewed rows only and no person other than the writer attested the text.
+    # when the comparison that lists it already carries `RESPONSE_BODIES` bodies, when
+    # the search keeps reviewed rows only and no person other than the writer attested
+    # the text.
     body: str | None
+    # How the head's content entered memory: the row's class, or `imported` for a row
+    # that stores none or one Loom does not know (`provenance.fenced_class`). A reader
+    # fences as data the body of a claim whose class is `imported` or `external`.
+    source_class: str = ""
 
 
 class DefinitionDisputeDetail(BaseModel):
@@ -160,7 +166,9 @@ class DefinitionDisputeDetail(BaseModel):
     incomplete: bool
 
 
-# The bounds of one `DefinitionDisputeDetail`, and of the bodies one response carries.
+# The bounds of one `DefinitionDisputeDetail`, and of the bodies one comparison carries:
+# a search, a file read and a stack make one, a pack two, a code answer one for each
+# file whose lessons it reads.
 OTHER_CLAIMS = 3
 OTHER_BODY_CHARS = 600
 DISPUTE_NAMES = 8
@@ -173,7 +181,7 @@ class DiscussionFacts:
     (`decision_trust.facts_of`). Each fact names its own reason, so a guidance decided
     again reads them back from its reasons (`_discussion_in`)."""
 
-    unconfirmed: bool  # mined from a meeting or chat, and no person stands behind it
+    unconfirmed: bool  # mined from a discussion, and no person stands behind it
     flags_open: bool  # a check flag that no confirm or edit reviewed
     source_gone: bool  # its document left through a removal the cascade recorded
 
@@ -238,7 +246,7 @@ def guidance_for_row(
     `discussion`: a decision's trust facts, None for any other row."""
     status = str(row.get("status") or row.get("status_text") or "unknown")
     origin = row.get("source_class")
-    source = cast(Source, origin if origin in SOURCE_CLASSES else "unknown")
+    source = cast(Source, origin if origin in SOURCE_CLASSES else UNKNOWN)
     proc = cast(
         ProcedureState,
         procedure_status if procedure_status in get_args(ProcedureState) else "unknown",
@@ -349,9 +357,11 @@ def document_guidance(
 
 def at_code_state(guidance: UseGuidance, code_state: CodeState) -> UseGuidance:
     """`guidance` as its other facts decide it with the code at `code_state`: what a reader
-    serves for a revision whose links were checked against another branch than its answer's."""
+    serves for a revision whose links were checked against another branch than its answer's.
+    A definition's dispute and the other claims it carries are no fact of the code: both
+    are kept."""
     freshness = guidance.freshness.model_copy(update={"code": code_state})
-    return _decided(
+    decided = _decided(
         guidance.source_class,
         guidance.lifecycle,
         guidance.review,
@@ -363,6 +373,8 @@ def at_code_state(guidance: UseGuidance, code_state: CodeState) -> UseGuidance:
         pursuit=_pursuit_of(guidance.reasons),
         discussion=_discussion_in(guidance.reasons),
     )
+    decided.definition_dispute = guidance.definition_dispute
+    return decided
 
 
 def _discussion_in(reasons: list[Reason]) -> DiscussionFacts:

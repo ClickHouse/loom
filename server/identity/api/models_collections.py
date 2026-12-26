@@ -16,6 +16,7 @@ from server.identity.api.models import (
     ArchivedOnField,
     DecisionCategoriesField,
     DownRankFactorField,
+    FacetPersonGroupingField,
     PreferredNamespacesField,
 )
 from server.identity.api.models_attribution import (
@@ -33,12 +34,15 @@ from server.identity.api.models_labels import (
     LabelPersonWritesField,
     LabelPreviewField,
     LabelSettingsReadField,
+    LabelSettingsWrittenField,
     WorkingForField,
 )
 from server.identity.domain.collection_names import SHAPING
+from server.identity.domain.facet_grouping import GroupingPolicy
 from server.knowledge.api.models_anchors import ClientChannelIn, DocumentRulesOut
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 # Format characters a title keeps: the joiners emoji and some scripts need, the soft
 # hyphen, and the tag characters of subdivision flags. When titles are compared the soft
@@ -180,8 +184,9 @@ class CollectionSettingsSetInput(BaseModel):
     """Change only the settings sent of a collection: its archive (the date it is archived
     from, the namespaces that replace it and the factor a down-ranked search multiplies its
     hits by), the categories its mined decisions take, its default answer set, its
-    attribution opt-out list and its label settings, a change of the list, the default
-    label or the bots it works for previewed then confirmed."""
+    attribution opt-out list, whether reads may group by its person facets and its label
+    settings, a change of the list, the default label or the bots it works for previewed
+    then confirmed."""
 
     org: str
     namespace: str
@@ -192,6 +197,7 @@ class CollectionSettingsSetInput(BaseModel):
     assistant_default_namespaces: AnswerDefaultsField = None
     attribution_opt_out_add: OptOutAddField = None
     attribution_opt_out_remove: OptOutRemoveField = None
+    facet_person_grouping: FacetPersonGroupingField = None
     dry_run: DryRunField = False
     preview_sha256: PreviewShaField = None
     default_label: DefaultLabelField = None
@@ -222,10 +228,14 @@ class CollectionSettingsSetOutput(BaseModel):
         description="The stored decision categories; [] mines into the defaults.",
     )
     attribution_preview: AttributionPreviewField = None
+    label_person_writes: bool | None = Field(
+        default=None,
+        description="Whether people's writes here are labelled from their runs' reads, as "
+        "this call stores it (a dry run: would store it); null when the call did not name "
+        "label_person_writes.",
+    )
     label_preview: LabelPreviewField = None
-    # The label settings as this call stores them (a dry run: as stored now), when it
-    # names one; None otherwise.
-    label_settings: LabelSettingsReadField = None
+    label_settings: LabelSettingsWrittenField = None
 
 
 class CollectionDocumentRulesSetInput(BaseModel):
@@ -266,7 +276,7 @@ class CollectionDocumentRulesSetOutput(BaseModel):
     children_without: list[str]
 
 
-class CollectionListInput(ReplyChars, AudienceInput):
+class CollectionListInput(ReplyResume, PerItemInput, AudienceInput):
     """List the collections the caller can read, by name."""
 
     org: str
@@ -309,12 +319,18 @@ class _CollectionEntry(BaseModel):
     # when the server's setting applies.
     archived_down_rank_factor: float | None = None
     # The categories its mined decisions take; [] when it stores none, which mines into
-    # the defaults.
-    decision_categories: list[str] = Field(default_factory=list)
+    # the defaults; null when its registry row was not read.
+    decision_categories: list[str] | None = None
     # The namespaces an answer here reads when its request names none: whole to an admin
     # of the collection outside a narrowed audience, else only those the caller reaches.
     assistant_default_namespaces: list[str] = Field(default_factory=list)
     attribution_opt_out: OptOutReadField = None
+    # `deny` when facet counts and facets group_by over person-typed fields are refused
+    # here, else `allow`; null when it could not be read.
+    facet_person_grouping: GroupingPolicy | None = None
+    # Whether people's writes here are labelled from their runs' reads
+    # (`label_person_writes`); null when the label settings could not be read.
+    label_person_writes: bool | None = None
     label_settings: LabelSettingsReadField = None
 
 

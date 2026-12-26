@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,7 @@ from tests.unit.test_chunk_terms_view import _chunk, _chunks_table, postings_sch
 
 ROOT = Path(__file__).resolve().parents[2]
 VIEW_SETTING = "deduplicate_blocks_in_dependent_materialized_views"
+AT = datetime(2026, 3, 4, 5, 6, 7)  # a copy's time
 needs_clickhouse = pytest.mark.skipif(
     not clickhouse_local.CLICKHOUSE, reason="clickhouse binary not installed"
 )
@@ -89,10 +91,18 @@ async def test_every_insert_into_loom_chunks_sends_the_view_deduplication_settin
         to_version=8,
         to_revision=1,
         stamp=(0, 0, 0),
+        created_at=AT,
         ch=ch,  # type: ignore[arg-type]
     )
     move = chunks_repo.RevisionMove("u", revision=1, upto_version=7, to_version=8, tags=["t"])
-    assert await chunks_repo.copy_revisions("o", "n", [move], stamp=(0, 0, 0), ch=ch)  # type: ignore[arg-type]
+    assert await chunks_repo.copy_revisions(
+        "o",
+        "n",
+        [move],
+        stamp=(0, 0, 0),
+        created_at=AT,
+        ch=ch,  # type: ignore[arg-type]
+    )
     [(table, insert_settings)] = ch.inserts
     [(copy, _, copy_settings), (copies, _, copies_settings)] = ch.executed
     assert table == "loom.chunks" and copy.startswith("INSERT INTO loom.chunks SELECT")
@@ -126,17 +136,22 @@ def test_no_statement_updates_the_text_of_loom_chunks() -> None:
 
 
 async def test_delete_versions_deletes_term_rows_reads_them_back_then_deletes_chunk_rows() -> None:
-    """Fails when a write that deletes its own chunks leaves their postings, deletes the
-    chunk rows before the term rows are read back as gone (a term row carries no writer,
-    so one whose chunk row is gone is found by no erasure of the writer), deletes chunk
-    rows alone after the count (the term rows of a chunk written since would stay), does
-    not wait for the term rows' delete it reads back, waits for the second delete, names
-    a scope wider than the org and namespace, or computes the versions' ids inside a
-    delete, which the oldest release Loom runs on refuses."""
+    """Fails when a write that deletes its own chunks leaves their postings or the copies
+    of their vectors, deletes the chunk rows before the term rows are read back as gone
+    (a term row carries no writer, so one whose chunk row is gone is found by no erasure
+    of the writer), deletes chunk rows alone after the count (the term rows of a chunk
+    written since would stay), does not wait for the chunk rows' and copies' deletes or
+    the term rows' delete it reads back, waits for the second delete, names a scope wider
+    than the org and namespace, computes the versions' ids inside a delete, which the
+    oldest release Loom runs on refuses, or deletes the copies without reading, before and
+    after, the clusters that hold one (`vector_recentre.delete_recorded`): a re-centre
+    takes the clusters whose centroid still counts a deleted vector from those reads."""
     ch = _Recorder()
     await chunks_repo.delete_versions("o", "n", [("guide/setup", 41)], ch=ch)  # type: ignore[arg-type]
-    chunk_delete, term_rows, rows_left = (sql for sql, _, _ in ch.executed)
+    chunk_delete, copy_delete, term_rows, rows_left = (sql for sql, _, _ in ch.executed)
     assert chunk_delete.startswith("DELETE FROM loom.chunks WHERE")
+    assert chunk_delete.endswith(_WAITED)
+    assert copy_delete == chunk_delete.replace("loom.chunks", "loom.chunk_ivf", 1)
     versions = {"ns": "n", "rows": [("guide/setup", 41)]}
     ids_read = (
         "SELECT arrayMap(r -> sipHash64({ns:String}, r.1, r.2), "
@@ -147,16 +162,25 @@ async def test_delete_versions_deletes_term_rows_reads_them_back_then_deletes_ch
     # The deletes and the count between them name the ids the read answered.
     bound = {"org": "o", "ns": "n", "ids": [7]}
     read_back = f"SELECT count() AS term_rows FROM {scope} term != '' AND {ids}"
-    assert ch.read == [(ids_read, versions), (read_back, bound)]
+    of_versions = {"org": "o", **versions}
+    # The clusters that hold a copy of the versions: the recorder answers none, so the
+    # two reads around the copies' delete record nothing.
+    clusters = (
+        "SELECT groupUniqArray(cid) AS cids FROM loom.chunk_ivf WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND cid != 0 "
+        "AND ((source_uri, doc_version) IN {rows:Array(Tuple(String, UInt64))})"
+    )
+    assert ch.read == [(clusters, of_versions)] * 2 + [(ids_read, versions), (read_back, bound)]
     assert term_rows == f"DELETE FROM {scope} term != '' AND {ids} {_WAITED}"
     assert rows_left == f"DELETE FROM {scope} {ids} {_NOT_WAITED}"
-    assert [params for _, params, _ in ch.executed] == [{"org": "o", **versions}, bound, bound]
+    assert [params for _, params, _ in ch.executed] == [of_versions, of_versions, bound, bound]
 
     # A term row left: the chunk rows are not deleted.
     ch = _Recorder(term_rows=1)
     await chunks_repo.delete_versions("o", "n", [("guide/setup", 41)], ch=ch)  # type: ignore[arg-type]
     assert [sql.split(" WHERE ")[0] for sql, _, _ in ch.executed] == [
         "DELETE FROM loom.chunks",
+        "DELETE FROM loom.chunk_ivf",
         "DELETE FROM loom.chunk_terms",
     ]
     assert ch.executed[-1][0] == term_rows and ch.read[-1] == (read_back, bound)
@@ -206,10 +230,13 @@ _INSERT_CHUNKS = (
 def _kept(
     tmp_path: Any, *chunks: str, client: type[clickhouse_local.KeptCH] = clickhouse_local.KeptCH
 ) -> Any:
-    """The chunk table, the postings table and its view, holding `chunks`."""
+    """The chunk table, its coded copy, the postings table and its view, holding `chunks`
+    and no copy: `delete_versions` deletes the versions' copies and reads their clusters."""
     return client(
         tmp_path,
         _chunks_table(),
+        # as the chunk table: no row here carries a vector
+        clickhouse_local.ddl_less_vector_codec("chunk_ivf"),
         *postings_schema(),
         _INSERT_CHUNKS + ", ".join(chunks),
     )
@@ -354,7 +381,12 @@ def _only_postings(monkeypatch: pytest.MonkeyPatch) -> None:
     async def no_copies(*_: Any, **__: Any) -> dict[str, int]:
         return {}
 
+    async def no_principals(*_: Any, **__: Any) -> dict[str, int]:
+        return dict.fromkeys(census.PRINCIPAL_RESIDUE, 0)
+
     monkeypatch.setattr(census, "copy_residue", no_copies)
+    # A user census also counts the memory versions that name the user as a principal.
+    monkeypatch.setattr(census, "count_principals", no_principals)
 
 
 @needs_clickhouse
@@ -386,7 +418,9 @@ async def test_a_user_s_postings_are_erased_page_by_page_in_every_namespace(
     }
 
     async def residue() -> int:
-        found = await census.table_residue("o", "user_id", "alice", ch=ch, spellings=["alice"])  # type: ignore[arg-type]
+        found = await census.table_residue(
+            "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+        )  # type: ignore[arg-type]
         return found["loom.chunk_terms"]
 
     assert await residue() == 3
@@ -451,7 +485,9 @@ async def test_a_user_s_chunk_rows_stay_while_a_term_row_of_their_chunks_does(
     left = {("other", "a2", 7, ""), ("other", "a2", 7, "alpha"), ("other", "a2", 7, "three")}
 
     async def residue() -> int:
-        found = await census.table_residue("o", "user_id", "alice", ch=ch, spellings=["alice"])
+        found = await census.table_residue(
+            "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+        )
         return found["loom.chunk_terms"]
 
     ch.lost = frozenset({"other"})
@@ -527,5 +563,7 @@ async def test_a_chunk_written_between_the_count_and_the_second_delete_leaves_no
 
     assert await _postings(ch) == kept
     for scope, value in (("user_id", "alice"), ("namespace", "n")):
-        found = await census.table_residue("o", scope, value, ch=ch, spellings=[value])
+        found = await census.table_residue(
+            "o", scope, value, ch=ch, contact_keys=[], spellings=[value]
+        )
         assert found["loom.chunk_terms"] == 0, scope

@@ -46,7 +46,13 @@ async def _set(namespace: str, key: str, value: str, **more: Any) -> Any:
 
     return await handle_memory_set(
         MemorySetInput(
-            org=ORG, namespace=namespace, agent=AGENT, memory_key=key, value=value, **more
+            org=ORG,
+            namespace=namespace,
+            agent=AGENT,
+            memory_key=key,
+            value=value,
+            wait_for_verdict=True,  # the searches below read it
+            **more,
         )
     )
 

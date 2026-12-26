@@ -1,6 +1,6 @@
 """bench/knowledge_retrieval.py --compare: reports are paired by query id whatever
-their order, only over one corpus, query set, chunking and embedder, and the table in
-docs/benchmarks/results.md is what the comparison gives for the committed reports."""
+their order, only over one corpus, query set, chunking, embedder and op, and the table
+in docs/benchmarks/results.md is what the comparison gives for the committed reports."""
 
 from __future__ import annotations
 
@@ -133,6 +133,17 @@ def test_reports_of_different_fixtures_are_refused(field: str) -> None:
     other["instrument"][field] = "another"
     with pytest.raises(SystemExit, match=field):
         compare(baseline, [other])
+
+
+def test_a_report_that_names_no_op_searched_knowledge_search() -> None:
+    """Fails when a report written before the op was recorded does not pair with a
+    `knowledge.search` run, or pairs with a `search.query` one."""
+    unnamed, named = _report({"a-1": 0.0}), _report({"a-1": 1.0})
+    named["instrument"]["op"] = "knowledge.search"
+    assert compare(unnamed, [named])["all"]["metrics"]["recall@1"]["values"] == [0.0, 1.0]
+    named["instrument"]["op"] = "search.query"
+    with pytest.raises(SystemExit, match="op"):
+        compare(unnamed, [named])
 
 
 def test_the_mean_of_the_treatments_is_compared_and_a_lower_score_is_counted() -> None:

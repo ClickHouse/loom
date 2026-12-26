@@ -33,6 +33,11 @@ ALLOW: dict[str, str] = {
     # `_build_where`) as arguments; they compose, they do not filter.
     "_fact_leg_sql": "vector_search's SQL phase: receives the `where` list _build_where built there (run included)",
     "_nearest_within_sql": "bm25_hybrid's neighbour test inside _fact_leg_sql: receives that statement's own PREWHERE and WHERE (run included)",
+    "head_test_sql": (
+        "the fact leg's head set: each identity's newest version under the leg's identity "
+        "tests (its PREWHERE, the agent and model tests and `identity_bounds`); "
+        "the run test stays in the outer WHERE, as under FINAL, so no replaced version passes"
+    ),
     "_probe_key_reuse": "the key-axis corpus-shape probe: key reuse over the whole namespace, no rows read out",
     "_chunk_candidates_sql": "receives the chunk leg's predicates (run included) as a string",
     "_chunk_overlap_join": (
@@ -52,7 +57,7 @@ ALLOW: dict[str, str] = {
     "read_row_tags": "re-reads pooled / served keys for their `tags` — include_tags and the hard tag belt; serves no new row",
     "_chunk_parent_pred": "builds the chunk leg's parent semi-join predicate — narrows the leg that already carries `c.run_id`; serves no row itself",
     "retrieval/chunks.py:parents": "the tag filter's parent read inside _chunk_parent_pred: its WHERE joins the bounds `read_bounds` built there (run included)",
-    "_unserved_parent_pred": "builds the chunk leg's unserved-parent exclusion for _chunk_parent_pred — narrows the leg that already carries `c.run_id`; serves no row itself",
+    "_named_chunks": "the parent keys of the chunks a statement names, for _chunk_parent_pred — narrows the leg that already carries `c.run_id`; serves no row itself",
     "_parent_date_join": "the chunk leg's parent-date join: dates chunks the leg's predicates (run included) already chose, one row per parent key; serves no row itself",
     "_neighbour_parent_keys": "the parent keys of the neighbour windows for _parent_date_join: a superset of keys joined by key onto chunks the leg already scoped; serves no row itself",
     "_key_stats": "the key-match idf weights: key and stem counts over the namespace's keys, no rows read out (as _probe_key_reuse)",

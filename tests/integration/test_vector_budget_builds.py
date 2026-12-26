@@ -41,9 +41,10 @@ from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_index import INDEX_SPECS
 from server.settings import settings
-from tests.integration import _in_process, _vector_index
+from tests.integration import _copy_vectors, _in_process, _vector_index
 from tests.integration._eventually import overrides_adopted
 from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration._vector_search import whole_scope
 
 pytestmark = pytest.mark.slow
 
@@ -91,9 +92,11 @@ async def _stores_connected():
 @pytest.fixture(autouse=True)
 def _every_writer_writes_index_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     """The test is its namespaces' only writer and no search holds an older state: the
-    drop and the catch-up do not wait."""
+    drop and the catch-up do not wait, and a build takes the staging table's parts as they
+    are once their count stops falling."""
     monkeypatch.setattr(engine, "whole_after_ms", lambda: 0)
     monkeypatch.setattr(engine, "unread_after_ms", lambda: 0)
+    monkeypatch.setattr(vi, "MERGE_SETTLE_SECONDS", 0)
 
 
 class _Namespace:
@@ -105,6 +108,8 @@ class _Namespace:
         assert width, "the index table declares no vector index"
         params = {"org": self.org, "ns": self.ns, "model": MODEL, "dim": width, "docs": docs}
         await get_client().execute(_INSERT_ONE_VECTOR if one_vector else _INSERT_CHUNKS, params)
+        # Their copy rows, which the index fill takes each vector from.
+        await _copy_vectors.copy_written(self.org, self.ns)
 
     async def set_hnsw(self) -> None:
         await _vector_index.set_method(self.org, self.ns, vi.HNSW)
@@ -122,13 +127,16 @@ async def _pass(
 ) -> engine.Pass:
     """One pass under this ClickHouse's memory budget: `graphs` is the loaded bytes of
     the ready indexes it read, and `flights` the builds it read in flight."""
-    below_age_ms, below_live = await instances.read_below(get_client(), DOCUMENT_INDEX.migration)
+    below_age_ms, below_live, staging_live = await instances.read_below_both(
+        get_client(), DOCUMENT_INDEX.migration, DOCUMENT_INDEX.staging_migration
+    )
     return engine.Pass(
         plane=build.DOCUMENTS,
         model=MODEL,
         width=await index_state.declared_width(DOCUMENT_INDEX),
         below_age_ms=below_age_ms,
         below_live=below_live,
+        staging_live=staging_live,
         ready_graphs=dict(graphs or {}),
         limit=await budget.limit_bytes(),
         flights=flights or budget.Flights(),
@@ -166,13 +174,14 @@ async def test_an_org_past_its_share_is_held_and_another_org_builds(
     seeded = {("loom.chunk_vectors", a.org, "elsewhere"): limit // 2}
 
     outcomes: dict[str, list[str]] = {a.org: [], b.org: []}
-    for _ in range(8):
+    for _ in range(120):
         env = await _pass(seeded)
         for ns in (a, b):
             if outcomes[ns.org][-1:] not in ([vi.HELD], [vi.READY]):
                 outcomes[ns.org].append(await ns.turn(env))
         if outcomes[a.org][-1:] == [vi.HELD] and outcomes[b.org][-1:] == [vi.READY]:
             break
+        await asyncio.sleep(0.5)  # the mutation that builds B's graphs runs meanwhile
     assert (outcomes[a.org][-1], outcomes[b.org][-1]) == (vi.HELD, vi.READY), outcomes
 
     held = await a.state()
@@ -183,11 +192,12 @@ async def test_an_org_past_its_share_is_held_and_another_org_builds(
     admin_a = mint_test_token(org=a.org, namespaces=[NS], roles=["admin"], subject="ada")
     mine = await _status(http, admin_a, a.org, NS)
     assert mine.status_code == 200, mine.text[:300]
-    assert (mine.json()["reason"], mine.json()["budget_limit"]) == ("held", SHARE), mine.text
+    scope = whole_scope(mine.json())
+    assert (scope["reason"], scope["budget_limit"]) == ("held", SHARE), mine.text
     admin_b = mint_test_token(org=b.org, namespaces=[NS], roles=["admin"], subject="bea")
     theirs = await _status(http, admin_b, b.org, NS)
     assert theirs.status_code == 200, theirs.text[:300]
-    assert theirs.json()["budget_limit"] == "", theirs.text
+    assert whole_scope(theirs.json())["budget_limit"] == "", theirs.text
     for leaked in (a.org, SHARE, "elsewhere"):
         assert leaked not in theirs.text, leaked
 
@@ -216,7 +226,7 @@ async def test_builds_wait_for_a_slot_and_fill_at_background_priority() -> None:
             for state in states:
                 graphs |= budget.ready_graphs(DOCUMENT_INDEX, [state])
             env = await _pass(graphs, budget.flights(states))
-            for state in sorted(states, key=engine._turn_order):
+            for state in sorted(states, key=lambda s: engine._turn_order(s, {})):
                 if await engine.advance(state, env) == vi.QUEUED:
                     queued.add(f"{state.org}/{state.namespace}")
                 now = [await ns.state() for ns in spaces]
@@ -240,8 +250,8 @@ async def test_builds_wait_for_a_slot_and_fill_at_background_priority() -> None:
 async def test_hnsw_past_the_budget_is_refused_naming_the_setting(
     http: httpx.AsyncClient, mint_test_token: Any
 ) -> None:
-    """With a budget of one byte the set is refused with the setting's name, and the
-    namespace keeps its method."""
+    """With a budget of one byte the set is refused with the setting's name and the
+    graph's own need, and the namespace keeps the method it had: none of its own."""
     org = unique_org("budget-set")
     admin = mint_test_token(org=org, namespaces=[NS], roles=["admin", "writer"], subject="ada")
     headers = {"Authorization": f"Bearer {admin}"}
@@ -257,17 +267,16 @@ async def test_hnsw_past_the_budget_is_refused_naming_the_setting(
     try:
         added = await post("knowledge.add", source_uri="doc://one", content="one short note")
         assert added.status_code == 200, added.text[:300]
-        refused = await post("knowledge.vector_search_set", method="hnsw")
-        assert refused.status_code == 409, refused.text[:300]
-        detail = refused.json()["detail"]
-        assert (detail["code"], detail["reason"]) == ("PRECONDITION_FAILED", "not_eligible")
-        assert f"Ask a platform admin to raise {BUDGET}" in detail["message"], detail
+        for dry_run in (True, False):
+            refused = await post("knowledge.vector_search_set", method="hnsw", dry_run=dry_run)
+            assert refused.status_code == 422, refused.text[:300]
+            detail = refused.json()["detail"]
+            assert detail["reason"] == "budget_exceeded", detail
+            assert f"budget ({BUDGET}). Ask a platform admin to raise it" in detail["message"]
         status = await post("knowledge.vector_search_status")
         assert status.status_code == 200, status.text[:300]
-        assert (status.json()["method"], status.json()["refusal"]) == (
-            "brute_force",
-            detail["message"],
-        )
+        scope = whole_scope(status.json())
+        assert (scope["configured"], scope["source"]) == ("hnsw", "default")
     finally:
         for name in (BUDGET, MIN_CHUNKS):
             r = await http.post("/v1/admin/settings.set", json={"name": name, "clear": True})
@@ -294,7 +303,8 @@ async def test_an_unread_budget_begins_no_build_and_weighs_none(
     await ns.set_hnsw()
     before = await _vector_index.state_rows(ns.org)
 
-    env = await engine.read_pass(build.DOCUMENTS, [await ns.state()], [])
+    state = await ns.state()
+    env = await engine.read_pass(build.DOCUMENTS, [state], [state], [])
 
     assert env.limit is None and env.room is None
     assert await ns.turn(env) == "waiting"
@@ -309,10 +319,11 @@ async def test_an_unread_budget_begins_no_build_and_weighs_none(
     assert await ns.turn(await _pass()) == vi.BUILDING
 
 
-async def test_a_build_the_last_release_failed_for_the_cache_is_held_then_built() -> None:
-    """A build row the release before this one wrote as failed for the index cache is
-    read as held, and the turn that finds room goes on to `ready` with no reset and
-    nothing of the old reason left."""
+async def test_a_build_the_last_release_failed_for_the_cache_is_built_again() -> None:
+    """A build row the release before this one wrote as failed for the index cache, in
+    the middle of a build in the index table, is read as held and begins again in the
+    staging table: the turns that find room go on to `ready` with no reset and nothing
+    of the old reason left."""
     ns = _Namespace(unique_org("budget-older"))
     await ns.add(20)
     await ns.set_hnsw()
@@ -323,8 +334,8 @@ async def test_a_build_the_last_release_failed_for_the_cache_is_held_then_built(
         outcomes.append(await ns.turn(await _pass(full)))
     assert outcomes[-1] == vi.HELD, outcomes
     held = await ns.state()
-    older = {k: v for k, v in held.detail.items() if k not in (vi.LIMIT, vi.LOADED_BY)}
-    older.update(reason=vi.CACHE_TOO_SMALL, cache_bytes=limit)
+    older = {k: v for k, v in held.detail.items() if k not in (vi.LIMIT, vi.LOADED_BY, vi.STAGING)}
+    older.update(reason=vi.CACHE_TOO_SMALL, cache_bytes=limit, phase="settle")
     await index_state.write_build(
         DOCUMENT_INDEX,
         ns.org,
@@ -338,46 +349,33 @@ async def test_a_build_the_last_release_failed_for_the_cache_is_held_then_built(
     assert failed.build == vi.FAILED and failed.held()
 
     outcomes = [await ns.turn(await _pass())]
-    while outcomes[-1] != vi.READY and len(outcomes) < 8:
+    while outcomes[-1] != vi.READY and len(outcomes) < 120:
+        await asyncio.sleep(0.5)
         outcomes.append(await ns.turn(await _pass()))
 
-    assert outcomes[-1] == vi.READY, outcomes
+    assert outcomes[-1] == vi.READY, outcomes[-10:]
     ready = await ns.state()
     assert not {"reason", "cache_bytes", vi.LIMIT} & set(ready.detail)
     assert ready.reset == held.reset and ready.detail["checked_recall"] >= vi.RECALL_FLOOR
 
 
-# Merge a namespace's partition of the index table: the merge builds its graph, which no
-# fill builds.
-_MERGE = "OPTIMIZE TABLE loom.chunk_vectors PARTITION ID {id:String} FINAL"
-_PARTITION = (
-    "SELECT DISTINCT _partition_id AS id FROM loom.chunk_vectors "
-    "WHERE org = {org:String} AND namespace = {ns:String}"
-)
-
-
 async def test_a_build_reports_the_cache_growth_its_first_load_observed(
-    http: httpx.AsyncClient, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+    http: httpx.AsyncClient, mint_test_token: Any
 ) -> None:
     """A namespace of 10,000 chunks under one vector built to `ready` by the build's own
-    turns, its part merged into one with a graph before the checks and the vector index
+    turns, its staging part given its graph by the build's mutation and the vector index
     cache dropped before each turn: the check's first load measures the cache's growth
     on the replica that answered it, and the status reports that growth as the graph's
-    memory, `observed`, within 5% of the block model of the index's part."""
+    memory, `observed`, within 5% of the block model of the part."""
     ch = get_client()
     ns = _Namespace(unique_org("budget-observed"))
     await ns.add(1_000, one_vector=True)
     await ns.set_hnsw()
-    monkeypatch.setattr(engine, "whole_after_ms", lambda: 10**9)  # the catch-up waits
     outcomes: list[str] = []
-    while (await ns.state()).detail.get("phase") != vi.PHASE_CATCH_UP:
-        assert len(outcomes) < 6, outcomes
-        outcomes.append(await ns.turn(await _pass()))
-    (partition,) = await ch.query_all(_PARTITION, {"org": ns.org, "ns": ns.ns})
-    await ch.execute(_MERGE, {"id": partition["id"]})
-    monkeypatch.setattr(engine, "whole_after_ms", lambda: 0)
     while outcomes[-1:] != [vi.READY]:
-        assert len(outcomes) < 12, outcomes
+        assert len(outcomes) < 120, outcomes[-10:]
+        if outcomes:
+            await asyncio.sleep(0.5)
         await ch.execute("SYSTEM DROP VECTOR SIMILARITY INDEX CACHE")
         outcomes.append(await ns.turn(await _pass()))
 

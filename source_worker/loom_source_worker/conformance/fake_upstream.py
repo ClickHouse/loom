@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Final, Literal, get_args
 
 import httpx
@@ -140,8 +141,8 @@ class FaultyCaller:
     def __init__(self, inner: ToolCaller, faults: Faults) -> None:
         self._inner, self._injector = inner, _Injector(faults)
 
-    async def list_tools(self) -> list[ToolDefinition]:
-        return await self._inner.list_tools()
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
+        return await self._inner.list_tools(deadline=deadline)
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any], *, deadline: float
@@ -169,11 +170,17 @@ class HttpAnswer:
     body: bytes
 
 
+# A tool call as an epoch matches it: the tool's name and its canonical arguments.
+ToolKey = tuple[str, bytes]
+
+
 class Recorded:
     """One epoch's exchanges, matched on the whole request: method, path, sorted query and
     body for HTTP; tool name and canonical arguments for the protocol's tools. `scope` is the
-    container item the recording listed, '' for none; `misses` counts the requests no
-    exchange answered."""
+    container item the recording listed, '' for none; `clock` when the recording was made,
+    None when it names no time; `misses` counts the requests no exchange answered. `files`
+    names the file each exchange was recorded in, and `last_match` the one that answered
+    the last request, '' before one or for an exchange with no file."""
 
     def __init__(
         self,
@@ -181,13 +188,24 @@ class Recorded:
         scope: str = "",
         http: Mapping[HttpKey, HttpAnswer] | None = None,
         tools: tuple[ToolDefinition, ...] = (),
-        calls: Mapping[tuple[str, bytes], ToolResult] | None = None,
+        calls: Mapping[ToolKey, ToolResult] | None = None,
+        files: Mapping[HttpKey | ToolKey, str] | None = None,
+        clock: datetime | None = None,
     ) -> None:
         self.scope = scope
+        self.clock = clock
         self._http = dict(http or {})
         self._tools = tools
         self._calls = dict(calls or {})
+        self._files = dict(files or {})
         self.misses = 0
+        self.last_match = ""
+
+    def now(self) -> datetime:
+        """The clock a replayed reader reads: the recording's time, so a request that
+        names a time derived from it replays as recorded; the wall clock for a recording
+        that names none."""
+        return self.clock if self.clock is not None else datetime.now(UTC)
 
     def _miss(self) -> FixtureMiss:
         self.misses += 1
@@ -203,9 +221,11 @@ class Recorded:
 
     def answer(self, request: httpx.Request, body: bytes) -> httpx.Response:
         url = request.url
-        found = self._http.get(http_key(request.method, url.path, _query(url), body))
+        key = http_key(request.method, url.path, _query(url), body)
+        found = self._http.get(key)
         if found is None:
             raise self._miss()
+        self.last_match = self._files.get(key, "")
         return httpx.Response(
             found.status, headers=list(found.headers), content=found.body, request=request
         )
@@ -214,9 +234,11 @@ class Recorded:
         return list(self._tools)
 
     def result(self, name: str, arguments: dict[str, Any]) -> ToolResult:
-        found = self._calls.get((name, canonical(arguments)))
+        key = (name, canonical(arguments))
+        found = self._calls.get(key)
         if found is None:
             raise self._miss()
+        self.last_match = self._files.get(key, "")
         return found
 
 
@@ -232,7 +254,7 @@ class _ToolReplay:
     def __init__(self, recorded: Recorded) -> None:
         self._recorded = recorded
 
-    async def list_tools(self) -> list[ToolDefinition]:
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
         return self._recorded.tools()
 
     async def call_tool(

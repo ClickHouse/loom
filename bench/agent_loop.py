@@ -35,6 +35,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, fields, replace
@@ -71,6 +72,8 @@ PAUSED_AT_CAP = "the provider still paused the turn at the turn cap"
 REQUEST_ATTEMPTS = 6
 REQUEST_WAITS_429 = 12
 REQUEST_TIMEOUT_S = 300.0
+# Refusals one request may spend learning what its model takes, each a rebuilt send.
+MAX_NEGOTIATION = 4
 
 # Lists a JSON tool result may be trimmed in when they sit one level down.
 _NESTED_LIST_KEYS = ("results", "hits", "messages", "turns", "items")
@@ -197,11 +200,21 @@ class LoopResult:
     heads: list[RequestHead] = field(default_factory=list)  # one per paid request
 
 
+class RefusedRequest(httpx.HTTPStatusError):
+    """A model request the API refused, which `run_loop` raises with every request it
+    paid before it (`requests`)."""
+
+    def __init__(self, e: httpx.HTTPStatusError, requests: list[RequestUsage]) -> None:
+        super().__init__(str(e), request=e.request, response=e.response)
+        self.requests = requests
+
+
 class Dispatcher(Protocol):
     async def call(self, name: str, args: dict[str, Any], *, call_id: str = "") -> ToolOutcome:
-        """Never raises: a refused or failed call, HTTP or transport, returns
-        ToolOutcome(is_error=True) with a non-empty text. `call_id` is the model's
-        tool_use id; a Loom dispatcher may declare it as the call's tool_call_id."""
+        """A refused or failed call, HTTP or transport, returns ToolOutcome(is_error=True)
+        with a non-empty text. `call_id` is the model's tool_use id; a Loom dispatcher may
+        declare it as the call's tool_call_id, and raises ValueError for an id the
+        server's ledger would not record, which ends the whole loop, not one call."""
         ...
 
 
@@ -235,7 +248,8 @@ async def run_loop(
 
     A model request that still fails after its retries (429, 5xx, a transport error)
     ends the loop with `error` set and every request paid so far; any other HTTP error
-    (a request the API refuses, a bad key) raises, since every loop would fail alike."""
+    (a request the API refuses, a bad key) raises `RefusedRequest` with the requests paid
+    so far, since every loop would fail alike."""
     messages: list[dict[str, Any]] = [{"role": "user", "content": first_user}, *after_first]
     requests: list[RequestUsage] = []
     heads: list[RequestHead] = []
@@ -272,7 +286,7 @@ async def run_loop(
             break
         except httpx.HTTPStatusError as e:
             if not _retried_out(e):
-                raise
+                raise RefusedRequest(e, requests) from e
             error = f"model request failed: {e}"
             break
         container = str((data.get("container") or {}).get("id") or container)
@@ -426,6 +440,10 @@ class _Request:
     container: str
 
 
+class _NoRoom(Exception):
+    """A starved turn's re-send would carry no more room than the cut request did."""
+
+
 async def _send(
     client: httpx.AsyncClient,
     model: str,
@@ -437,7 +455,9 @@ async def _send(
 ) -> dict[str, Any]:
     """One model turn's reply. Each reply's usage goes into `requests` and its request's
     head into `heads` as it arrives, so a re-send that fails still leaves the paid first
-    reply counted."""
+    reply counted. A turn whose thinking spent its cap is re-sent within the negotiation
+    and sized again after each refusal, so a refusal that leaves no more room than the
+    cut request had keeps the cut reply."""
 
     def build() -> dict[str, Any]:
         return _payload(model, request, limits)
@@ -445,20 +465,29 @@ async def _send(
     payload, data = await _post_negotiated(client, model, build, model_sem)
     requests.append(_usage(data, request.forced))
     heads.append(_head(payload, request))
-    spent = _anthropic._thinking_tokens(data)
-    traits.note_hidden(model, spent)  # every reply sets the reserve, as Loom's client does
+    # Every reply sets the reserve, as Loom's client does.
+    _anthropic._note(model, data)
     if not _anthropic._thinking_starved(data):
         return data
-    # The reply spent its whole cap on thinking: send the same turn again with room.
+    # The reply spent its whole cap on thinking: send the same turn again with room,
+    # unless its cap already had all the room a re-send adds.
     sent_cap = int(payload["max_tokens"])
 
     def build_with_room() -> dict[str, Any]:
-        return {**build(), "max_tokens": traits.starved_cap(model, sent_cap, spent)}
+        # Sized on each build: a refusal that names the output limit lowers the room, and
+        # once it is no more than the cut request had, the turn keeps the cut reply.
+        room = traits.starved_cap(model, limits.max_tokens, sent_cap)
+        if room is None:
+            raise _NoRoom
+        return {**build(), "max_tokens": room}
 
-    payload, data = await _post_negotiated(client, model, build_with_room, model_sem)
+    try:
+        payload, data = await _post_negotiated(client, model, build_with_room, model_sem)
+    except _NoRoom:
+        return data
     requests.append(replace(_usage(data, request.forced), resent=True))
     heads.append(_head(payload, request))
-    traits.note_hidden(model, _anthropic._thinking_tokens(data))
+    _anthropic._note(model, data)
     return data
 
 
@@ -480,9 +509,9 @@ async def _post_negotiated(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """(the payload sent, the reply). A 400 that teaches the model's traits something (a
     field it refuses, its output limit) rebuilds the payload and sends it again, at most
-    traits.MAX_NEGOTIATION times; any other error raises."""
+    MAX_NEGOTIATION times; any other error raises."""
     payload = build()
-    for _ in range(traits.MAX_NEGOTIATION):
+    for _ in range(MAX_NEGOTIATION):
         try:
             return payload, await _post(client, payload, model_sem)
         except httpx.HTTPStatusError as e:
@@ -633,10 +662,14 @@ def _largest_list(obj: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
     return max(found, key=lambda pair: len(json.dumps(pair[0][pair[1]], ensure_ascii=False)))
 
 
+# A model id's date suffix, in either spelling: `-20251001` or `-2024-08-06`.
+_DATE_SUFFIX = re.compile(r"-(?:\d{8}|\d{4}-\d{2}-\d{2})$")
+
+
 def model_family(model: str) -> str:
-    """The model id without a date suffix: `claude-haiku-4-5-20251001` is `claude-haiku-4-5`."""
-    head, _, tail = model.rpartition("-")
-    return head if len(tail) == 8 and tail.isdigit() else model
+    """The model id without its provider prefix or date suffix: `claude-haiku-4-5-20251001`
+    is `claude-haiku-4-5`, and `openai/gpt-4o-2024-08-06` is `gpt-4o`."""
+    return _DATE_SUFFIX.sub("", model.rpartition("/")[2])
 
 
 def observed_cost_usd(model: str, requests: Sequence[RequestUsage]) -> float:

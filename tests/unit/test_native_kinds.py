@@ -21,11 +21,29 @@ from server.knowledge.domain.sources import KINDS, KnowledgeSource
 from server.transport import mcp_op
 
 # Each option key as a row stores it; a slice that declares an option adds its sample.
-STORED_SAMPLES: dict[str, Any] = {"author_tags": True, "include_comments": True}
+STORED_SAMPLES: dict[str, Any] = {
+    "author_tags": True,
+    "include_comments": True,
+    "rolling_days": 14,
+    "rolling_rederive": False,
+    "unshare_bound_s": 7200,
+    "private_channels": {"access": "members"},
+    "audience_attested": {"at": "2026-12-01T00:00:00+00:00", "sha256": "0" * 64},
+    "private_repositories_attested": {
+        "at": "2026-12-01T00:00:00+00:00",
+        "sha256": "0" * 64,
+        "repository_ids": [1000],
+    },
+    "archived": "retire",
+    "private_teams": {"access": "namespace"},
+    "private_teams_attested": {"at": "2026-12-01T00:00:00+00:00", "sha256": "0" * 64},
+}
 
 MINUTE, HOUR = 60, 3600
 LAG = {
     "gdrive": KindLag(30 * MINUTE, 26 * HOUR, HOUR),
+    # Every copy is shown to the whole namespace: no permission bound.
+    "github": KindLag(30 * MINUTE, 26 * HOUR, None),
     "linear": KindLag(30 * MINUTE, 26 * HOUR, HOUR),
     "notion": KindLag(HOUR, 26 * HOUR, None),
     "recording": KindLag(None, 26 * HOUR, None),
@@ -136,12 +154,14 @@ def test_the_refusal_names_the_first_option_that_cannot_be_set() -> None:
 
 def test_entry_options_answer_declared_options_alone() -> None:
     src = _source("gdrive", kind_options={"author_tags": False, "later_option": 3})
-    assert kinds.entry_options(src) == {"author_tags": False, "include_comments": False}
+    rolling = {"rolling_days": 28, "rolling_rederive": True}
+    assert kinds.entry_options(src) == {"author_tags": False, "include_comments": False, **rolling}
     # Unset answers the default: null for the author tags, whose default is per document
     # item type, never one value.
     assert kinds.entry_options(_source("gdrive")) == {
         "author_tags": None,
         "include_comments": False,
+        **rolling,
     }
     assert kinds.entry_options(_source("gdrive", "connected")) is None
     with pytest.raises(KeyError):
@@ -151,7 +171,8 @@ def test_entry_options_answer_declared_options_alone() -> None:
 @pytest.mark.parametrize("kind", KINDS)
 def test_author_types_follow_the_switch(kind: str) -> None:
     spec = SPECS[kind]
-    assert kinds.author_types(_source(kind)) == frozenset()
+    # Unset: the item types the kind tags by default (an issue thread's author).
+    assert kinds.author_types(_source(kind)) == spec.author_tags_default
     on = _source(kind, kind_options={"author_tags": True})
     assert kinds.author_types(on) == spec.document_item_types
     assert kinds.author_types(_source(kind, kind_options={"author_tags": False})) == frozenset()

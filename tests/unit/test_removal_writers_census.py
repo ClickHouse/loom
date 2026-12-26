@@ -1,6 +1,7 @@
 """Every removal record names how its removal was decided: each call of a record writer
 passes `decided`, and a source's documents are retired only through `retire_page`, which
-records the page before its deletes."""
+records the page before its deletes, but for an archive import's undo, whose job records
+who decided it (`_ArchiveSide.retire`)."""
 
 from __future__ import annotations
 
@@ -66,7 +67,10 @@ def test_a_source_document_is_retired_only_through_a_recorded_page() -> None:
         )
         if bare or dotted:
             callers.add((rel, fn))
-    assert callers == {(sync_file, "retire_page")}
+    assert callers == {
+        (sync_file, "retire_page"),
+        ("server/knowledge/app/source_sync_slack.py", "retire"),
+    }
 
 
 def test_the_census_finds_every_writer() -> None:

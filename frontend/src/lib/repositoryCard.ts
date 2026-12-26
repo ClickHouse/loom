@@ -1,4 +1,5 @@
-import type { CodeRepoSummary, InheritanceBlockedBy } from "../api";
+import type { CodeRepoSetAccessResult, CodeRepoSummary, InheritanceBlockedBy, InheritancePreview } from "../api";
+import { ApiError } from "./errors";
 import { creatorJoins, joinState, joinsThroughCreator, type JoinState } from "./joinActions";
 import {
   feedUnfilled,
@@ -347,25 +348,38 @@ function codeTarget(code: CodeFacet, st: JoinState): CodeRepoSummary | undefined
 
 /** Why a branch keeps its own readers, as its inheritance line ends. */
 const KEEPS_OWN_BECAUSE: Record<Exclude<InheritanceBlockedBy, "">, string> = {
-  field: "turned off",
-  undecided: "decided at the next registry refresh",
+  field: "set not to take them",
+  undecided: "waits for the code-repos refresher to decide it",
   classification: "classified differently",
   join_policy: "stricter join rule",
   unknown: "could not be read; reload",
+  several_trunks: "more than one entry could be the repository's trunk",
+  newer_trunk: "its trunk was added after it",
 };
+
+/** `field` with no value set: a restricted operator entry the rule gives false. */
+const RESTRICTED_BY_RULE = "restricted, and not set to take them";
 
 /**
  * The line a branch row shows about its trunk's readers, or null on a trunk and on a row
  * the server sent no inheritance for.
  */
-export function inheritanceLine(b: Pick<CodeRepoSummary, "inheritance" | "inheritance_blocked_by">): string | null {
+export function inheritanceLine(
+  b: Pick<CodeRepoSummary, "inheritance" | "inheritance_blocked_by" | "inherits_trunk_access">,
+): string | null {
   switch (b.inheritance) {
     case "inherits":
       return "Takes the trunk's readers";
     case "from_upgrade":
       return "Will take the trunk's readers once the upgrade completes";
     case "off": {
-      const why = b.inheritance_blocked_by ? KEEPS_OWN_BECAUSE[b.inheritance_blocked_by] : "";
+      const blocked = b.inheritance_blocked_by;
+      const why =
+        blocked === "field" && b.inherits_trunk_access == null
+          ? RESTRICTED_BY_RULE
+          : blocked
+            ? KEEPS_OWN_BECAUSE[blocked]
+            : "";
       return why ? `Keeps its own readers: ${why}` : "Keeps its own readers";
     }
     default:
@@ -373,11 +387,120 @@ export function inheritanceLine(b: Pick<CodeRepoSummary, "inheritance" | "inheri
   }
 }
 
+/** Why a branch's Inherit trunk access switch is off and disabled, when a grant would lift
+ *  it: only the `field` block, on a restricted repository. Other blocks have the reason line. */
+export const INHERIT_NEEDS_GRANT = "Only an org admin with a direct admin grant on this branch can turn this on";
+
+/** What a change of the trunk's access reaches, as the trunk's controls say it: every
+ *  branch that takes the trunk's readers, and for a restriction also a branch set to take
+ *  them that a stricter join rule alone keeps apart, which is restricted and keeps its rule
+ *  where that is stricter than the one written. */
+export const TRUNK_CHANGE_REACHES =
+  "Applies to the trunk and every branch that takes its readers. Restricting the trunk also restricts a branch set to take its readers that only a stricter join rule keeps apart.";
+
 /** The repository's trunk among the listed rows: the one the server names its own
- *  `trunk_namespace`, whose access change reaches its branches. None where the trunk is not
- *  listed, the repository has none or the server does not say. */
+ *  `trunk_namespace`, whose access change reaches its branches (`TRUNK_CHANGE_REACHES`).
+ *  None where the trunk is not listed, the repository has none or the server does not say:
+ *  each branch then has controls of its own. */
 export function trunkOf(facet: Pick<CodeFacet, "branches">): CodeRepoSummary | undefined {
   return facet.branches.find((b) => b.readable !== false && !!b.namespace && b.trunk_namespace === b.namespace);
+}
+
+/** The listed branches of the trunk `trunk` that take its readers, which a change of the
+ *  trunk's access reaches. */
+export function takesTrunkReaders(branches: readonly CodeRepoSummary[], trunk: string): CodeRepoSummary[] {
+  return branches.filter(
+    (b) => b.namespace !== trunk && b.trunk_namespace === trunk && !!b.inheritance && b.inheritance !== "off",
+  );
+}
+
+/** The listed branches of the trunk `trunk` that keep their own readers. A change of the
+ *  trunk's access leaves them, except a restriction, which also restricts one set to take
+ *  the trunk's readers that a stricter join rule alone keeps apart. */
+export function keepsOwnReaders(branches: readonly CodeRepoSummary[], trunk: string): CodeRepoSummary[] {
+  return branches.filter((b) => b.namespace !== trunk && b.trunk_namespace === trunk && b.inheritance === "off");
+}
+
+/**
+ * Whether the person may flip a branch's Inherit trunk access switch, and the note a
+ * disabled one carries: off is the branch admin's; on, the branch admin's on a standard
+ * repository and `may_turn_on_inheritance` on a restricted one.
+ */
+export function inheritSwitch(
+  b: Pick<
+    CodeRepoSummary,
+    | "my_role"
+    | "classification"
+    | "inherits_trunk_access"
+    | "inheritance"
+    | "inheritance_blocked_by"
+    | "may_turn_on_inheritance"
+  >,
+): { on: boolean; enabled: boolean; note: string } {
+  const on = b.inheritance === "inherits" || b.inheritance === "from_upgrade";
+  if (b.my_role !== "admin") return { on, enabled: false, note: "" };
+  if (on) return { on, enabled: true, note: "" };
+  if (b.inheritance_blocked_by !== "field") return { on, enabled: false, note: "" };
+  if (b.classification !== "restricted" || b.may_turn_on_inheritance) return { on, enabled: true, note: "" };
+  return { on, enabled: false, note: INHERIT_NEEDS_GRANT };
+}
+
+/** The dialog sentence before a restricted branch takes its trunk's readers. The count is
+ *  of every subject with a direct grant on the trunk, service accounts included. */
+export function inheritancePreviewMessage(branch: string, preview: InheritancePreview, changed: boolean): string {
+  const n = preview.direct_grant_holders;
+  const holders = n === 1 ? "person or account" : "people and accounts";
+  const who = `${n} ${holders} with a direct grant on the trunk ${preview.trunk} would read ${branch}.`;
+  return changed ? `The trunk's readers changed since the last preview. ${who}` : who;
+}
+
+/** A join rule's strictness, least first, as the server ranks it. */
+const JOIN_RANK: Readonly<Record<string, number>> = { open: 0, approval: 1, closed: 2 };
+
+/** What a failed trunk change that opens or loosens access adds to its error: the server
+ *  writes the trunk first, so one it cut short can leave a branch it had not reached
+ *  narrower than the trunk, which then keeps its own readers, and sending the change again
+ *  leaves that branch as it is. */
+export const WIDENING_CUT_SHORT =
+  "Where the trunk changed, a branch the change had not reached now keeps its own readers and is listed apart: change it on its own row.";
+
+/** Whether a trunk change to `classification` and `join_policy` that failed with `e` opened
+ *  or loosened the trunk `trunk` (by its access as listed) and failed on the server's side,
+ *  which may have written the trunk alone. */
+export function wideningCutShort(
+  trunk: Pick<CodeRepoSummary, "classification" | "join_policy">,
+  classification: string,
+  join_policy: string,
+  e: unknown,
+): boolean {
+  if (!(e instanceof ApiError) || e.status < 500) return false;
+  const was = trunk.classification === "restricted" ? "restricted" : "standard";
+  if (was === "restricted" && classification === "standard") return true;
+  const now = JOIN_RANK[String(trunk.join_policy ?? "")];
+  return classification === was && now !== undefined && JOIN_RANK[join_policy] < now;
+}
+
+/** Whether a confirm was refused because the trunk's grants changed since its preview. */
+export function previewChanged(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 409 && e.detail.reason === "preview_changed";
+}
+
+/** The toast after an access change on `b`: a trunk call names how many branches it changed. */
+export function accessChangeSummary(
+  b: Pick<CodeRepoSummary, "repo" | "branch">,
+  out: Pick<CodeRepoSetAccessResult, "classification" | "join_policy" | "applied_to" | "inheritance_turned_off">,
+  trunk: boolean,
+): string {
+  const head = `${b.repo}${trunk ? "" : ` @ ${b.branch}`}: ${out.classification}, ${out.join_policy}`;
+  const follows = "every process follows within a minute";
+  if (out.inheritance_turned_off) return `${head} — ${b.branch} no longer takes its trunk's readers; ${follows}`;
+  if (!trunk) return `${head}; ${follows}`;
+  // A server without branch inheritance changed the trunk alone.
+  if (out.applied_to === undefined) return `${head} — branches were not changed; repeat once the upgrade completes`;
+  const n = out.applied_to.length;
+  // A restriction also changes a branch that keeps its own, stricter join rule.
+  const also = n ? ` and the ${n} ${n === 1 ? "branch" : "branches"} it changed` : "";
+  return `${head} — the trunk${also}; ${follows}`;
 }
 
 /**

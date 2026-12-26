@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import time
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -253,6 +254,7 @@ def handler_env(monkeypatch: pytest.MonkeyPatch, clock: _Clock):
         return 0.30, 0.22, 0.62
 
     monkeypatch.setattr(h, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
     monkeypatch.setattr(h, "resolve_code_thresholds", _thresholds)
     from server.embedding import embedder as emb
 
@@ -265,6 +267,53 @@ def _run(inp: CodeSearchInput) -> dict[str, Any]:
     d = out.model_dump(mode="json")
     d.pop("trace_run_id", None)
     return d
+
+
+def test_mcp_places_keep_the_answer_without_the_risk_reads(
+    handler_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.lean_results import mcp_op_result
+    from server.transport.mcp_call import _validated_input
+
+    monkeypatch.setattr(settings, "code_risk_annotations", True)
+    repo = _Repo()
+    monkeypatch.setattr(h, "CodeRepo", lambda: repo)
+    reads = {
+        "unit_risk_rows": AsyncMock(return_value={}),
+        "pr_churn_for": AsyncMock(return_value={"src/a.cpp": 3}),
+        "functions_for_paths": AsyncMock(
+            return_value=[dict(path="src/a.cpp", start_line=1, end_line=5, symbol_id="a")]
+        ),
+        "tested_paths": AsyncMock(return_value={"src/a.cpp"}),
+        "edges_for_symbols": AsyncMock(return_value=[]),
+    }
+    for name, read in reads.items():
+        monkeypatch.setattr(repo, name, read, raising=False)
+
+    def run(**options: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        args = {"query": "where do we retry uploads", "top_k": 3, **options}
+        inp = _validated_input(1, OPERATIONS_BY_NAME["code.search"], args, "r")
+        assert isinstance(inp, CodeSearchInput)
+        raw = _run(inp)
+        return raw, mcp_op_result("code.search", raw, args, None)
+
+    raw, places = run()
+    assert places["results"] and places["retrieval_risk"]
+    assert not any(read.await_count for read in reads.values())
+    stages = {"stage_ms_risk_prefetch", "stage_ms_risk_annotate"}
+    assert (stages | {"risk_source", "risk_stale_units"}).isdisjoint(raw["retrieval_work"])
+    annotated, requested = run(annotate=True)
+    assert requested == places
+    assert annotated["retrieval_work"]["risk_source"] == "live"
+    assert stages <= annotated["retrieval_work"].keys()
+    assert {key: read.await_count for key, read in reads.items()} == {
+        "unit_risk_rows": 1,
+        "pr_churn_for": 1,
+        "functions_for_paths": 1,
+        "tested_paths": 1,
+        "edges_for_symbols": 2,
+    }
 
 
 def test_search_payload_is_unchanged_except_the_stage_keys(

@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from server.code.domain.index.state import UNREAD_REMOTE_REFUSAL
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -39,6 +40,9 @@ class CodeIngestResult:
     rechunked: int = 0  # files re-ingested this pass because the extractor stamp moved
     # Of those, files whose scoped stages found nothing to write
     rechunk_identical: int = 0
+    # Files the fill step read for their registration facts, and the rows it wrote
+    registration_files: int = 0
+    registration_rows: int = 0
     # Repository documents whose retirement a legal hold kept back this pass, each
     # recorded once as a deferral
     repo_documents_deferred: int = 0
@@ -47,7 +51,7 @@ class CodeIngestResult:
     # directly when their name gained its single definition
     dependents_reingested: int = 0
     dependents_queued: int = 0  # overflow beyond the per-commit cap
-    dependents_drained: int = 0  # queued paths reconcile re-extracted this pass
+    dependents_drained: int = 0  # queued paths the drain leg re-extracted this pass
     closure_resolved: int = 0
     dependents_ms: int = 0
     closure_ms: int = 0
@@ -70,9 +74,9 @@ class CodeIngestResult:
     # hold the exact point, this is what the pass row shows.
     partial: bool = False
     resume: str = ""
-    # The first cut of each phase (`commits`, `bootstrap`,
-    # `walk`, `documents`), so the next pass starts each phase at the entry this one
-    # starved; `resume` shows them all, first cut first.
+    # The first cut of each phase (`commits`, `bootstrap`, `drain`, `walk`, `documents`), so
+    # the next pass starts each phase at the entry this one starved; `resume` shows them
+    # all, first cut first.
     cuts: dict[str, str] = field(default_factory=dict)
     # Every (org, namespace) a cut or a held model call stopped this pass before it was
     # served in full: its parser tier is not known healthy from this pass.
@@ -95,6 +99,14 @@ class CodeIngestResult:
         if not self.tier_outcomes.get(key):
             self.tier_outcomes[key] = error
 
+    def fetch_failed(self, cfg: RepoConfig, step: str, remote: str, why: str) -> None:
+        """The fetch tier failed at `step` (`clone` or `fetch`): the record names the
+        step and `remote` before `why`, both as `gitrepo.failed_read` gives them for
+        the entry. Loom's refusal of the remote is recorded alone, so the record and
+        every reader of its error line hold no part of it."""
+        refused = why == UNREAD_REMOTE_REFUSAL
+        self.tier_failed(cfg, "fetch", why if refused else f"{step} {remote}: {why}")
+
     def held(self, cfg: RepoConfig) -> None:
         """A held model call stopped the entry this pass: no failure, not served."""
         self.unserved.add((cfg.org, cfg.namespace))
@@ -103,16 +115,15 @@ class CodeIngestResult:
         """The budget stopped the pass before `where` started on entry `cfg`. `where`
         is `<namespace>:<leg>[@detail]`, kept as `<org>/<namespace>:<leg>[@detail]`
         (two orgs may share a namespace); the first cut per phase is kept and `resume`
-        lists them, first cut first."""
+        lists them all, first cut first: a phase whose cut fell off would start its leg at
+        the first entry again."""
         self.partial = True
         self.unserved.add((cfg.org, cfg.namespace))
         where = f"{cfg.org}/{where}"
         phase = cut_phase(where)
         if phase and phase not in self.cuts:
             self.cuts[phase] = where
-        self.resume = (
-            "; ".join(self.cuts.values())[:200] if self.cuts else (self.resume or where[:200])
-        )
+        self.resume = "; ".join(self.cuts.values()) if self.cuts else (self.resume or where[:200])
 
     def rows_written(self) -> int:
         """Best effort: the rows the pass's legs report having written."""
@@ -123,6 +134,7 @@ class CodeIngestResult:
             + self.packs_built
             + self.briefs_built
             + self.unit_risk_rows
+            + self.registration_rows
         )
 
 
@@ -131,6 +143,7 @@ class CodeIngestResult:
 _PHASE_OF_LEG = {
     "commits": "commits",
     "bootstrap": "bootstrap",
+    "drain": "drain",
     "walk": "walk",
     "rechunk": "walk",
     "heal": "walk",

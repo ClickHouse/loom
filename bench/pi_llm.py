@@ -120,6 +120,10 @@ registration first, and a poll takes a slot too, so the run has no more
 requests in flight than that. An
 episode whose registration is not confirmed sends no write: each of its
 questions is a broken run of both arms with the receipt `namespace_not_registered`.
+An episode whose writes were each answered with an empty `written` list wrote
+no memory row and is asked nothing: each of its questions is a broken run of
+both arms with the receipt `zero_evidence`. A reply with no `written` field is
+no count and no receipt.
 
 Requests follow `bench/_http.py`'s policy. `memory.set_from_messages` is not
 idempotent and is not resent after a 5xx or a transport error;
@@ -170,8 +174,8 @@ import httpx
 try:
     from bench import supersession_audit
     from bench._gate import (
+        GATE_EXIT,
         GateResult,
-        Verdict,
         WithheldResult,
         add_gate_arguments,
         flip_rate,
@@ -190,8 +194,8 @@ try:
 except ModuleNotFoundError:  # `python bench/pi_llm.py` puts bench/ itself on sys.path
     import supersession_audit  # type: ignore[no-redef]
     from _gate import (  # type: ignore[no-redef]
+        GATE_EXIT,
         GateResult,
-        Verdict,
         WithheldResult,
         add_gate_arguments,
         flip_rate,
@@ -561,8 +565,8 @@ class Ingest:
     depth: int
     asked: list[Question]
     writes: list[dict[str, Any]]
-    # The refusal that ended the episode before its first ask: its questions
-    # are broken runs of both arms.
+    # Why the episode ended before its first ask, a refusal or a build that wrote
+    # no row (`ZERO_EVIDENCE`): its questions are broken runs of both arms.
     error: dict[str, Any] | None = None
     # The clock when its last write was answered.
     wrote_at: float | None = None
@@ -589,9 +593,11 @@ async def write_episode(
 ) -> Ingest:
     """Write one episode, once, for the questions of `kinds` both rounds ask.
     `llm_cache=False` sends `llm_cache: false` on the writes. A refused write
-    ends the episode with the refusal as its `error`. An episode with no
-    question at its depth sends nothing: its writes would be on no row, and
-    their completions would fill the server's cache uncounted."""
+    ends the episode with the refusal as its `error`, and writes that were each
+    answered with an empty `written` list end it with `ZERO_EVIDENCE`: the build
+    wrote no memory row for an ask to read. An episode with no question at its
+    depth sends nothing: its writes would be on no row, and their completions
+    would fill the server's cache uncounted."""
     entity = entity_of(ep)
     written = Ingest(ns, org, ep, depth, questions(ep, depth, kinds, base_day), [])
     if not written.asked:
@@ -602,6 +608,9 @@ async def write_episode(
     ]
     if any("bridge" in q.gold_facts for q in written.asked):
         writes.insert(0, (f"ep{ep}-bridge", *bridge_text(entity, owner_of(ep), base_day)))
+    # Whether every answered write said it wrote nothing. A reply with no
+    # `written` field says nothing of what it wrote.
+    wrote_nothing = True
     for session_id, obs_date, text in writes:
         body: dict[str, Any] = {
             "org": org,
@@ -621,6 +630,9 @@ async def write_episode(
             break
         written.writes.append(_write(session_id, res))
         written.wrote_at = _monotonic()
+        wrote_nothing = wrote_nothing and res.get("written") == []
+    if written.error is None and wrote_nothing:
+        written.error = {"status": 0, "code": ZERO_EVIDENCE}
     return written
 
 
@@ -743,6 +755,9 @@ def _item(
 # The receipt of a question whose episode's namespace registration was not
 # confirmed, and the `code` of its row's `error`.
 NOT_REGISTERED = "namespace_not_registered"
+# The receipt of a question whose episode's writes each returned an empty
+# `written` list, and the `code` of its row's `error`. A deferred write returns one.
+ZERO_EVIDENCE = "zero_evidence"
 
 
 def _unasked(
@@ -812,10 +827,11 @@ def gate_receipts(
 ) -> tuple[dict[Any, str], dict[Any, str]]:
     """The failure receipts of side A and side B: each `planned` item whose row
     carries `error`, because a write of its episode or every ask of its
-    question failed. The receipt is the error's `code`: `namespace_not_registered`
-    when its episode's namespace registration was not confirmed, else the
-    server's error code or `NETWORK`. A refusal that carried no code is
-    `request_error`."""
+    question failed, or its episode's writes wrote no row. The receipt is the
+    error's `code`: `namespace_not_registered` when its episode's namespace
+    registration was not confirmed, `zero_evidence` when its writes each
+    returned an empty `written` list, else the server's error code or `NETWORK`.
+    A refusal that carried no code is `request_error`."""
     items = set(planned)
     broken_a: dict[Any, str] = {}
     broken_b: dict[Any, str] = {}
@@ -1042,10 +1058,6 @@ def _line(row: dict) -> str:
 # Confirms the registration of an episode's namespace: (namespace, episode, depth).
 Register = Callable[[str, int, int], Awaitable[bool]]
 
-# The exit code of a run by its gate's verdict. 3 and not 1 for a gate with no
-# verdict: a caller tells "the comparison failed" from "the run could not say".
-GATE_EXIT: dict[Verdict, int] = {"pass": 0, "fail": 1, "unresolved": 3, "withheld": 3}
-
 
 async def settle(poll: Callable[[Ingest], Awaitable[bool]], written: list[Ingest]) -> dict:
     """The wait between a depth's two rounds: `poll` reads each namespace whose
@@ -1174,6 +1186,7 @@ def arm_delta(args: argparse.Namespace, items: Iterable[dict[str, Any]]) -> dict
     pair = paired_gate(
         labels[ARMS[0]],
         labels[ARMS[1]],
+        judge=None,
         clusters={key: str(key[0]) for key in keys},
         broken_a=broken[ARMS[0]],
         broken_b=broken[ARMS[1]],
@@ -1203,7 +1216,14 @@ def _arm_gate(
     a, b, clusters = gate_pairs(rows, planned)
     broken_a, broken_b = gate_receipts(rows, planned)
     return gate_from_args(
-        args, a, b, clusters=clusters, expected=planned, broken_a=broken_a, broken_b=broken_b
+        args,
+        a,
+        b,
+        judge=None,
+        clusters=clusters,
+        expected=planned,
+        broken_a=broken_a,
+        broken_b=broken_b,
     )
 
 

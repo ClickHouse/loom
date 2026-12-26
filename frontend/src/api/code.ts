@@ -4,6 +4,8 @@
 import { LONG_CALL_MS, post } from "../api";
 import type { CheckSummary, CodeId, RequestOpts, RunDecision, RunSummaryWire } from "../api";
 import type { TierHealth } from "../lib/tierHealth";
+import type { SourceCardSummary } from "./catalog";
+import type { WithheldTarget } from "./grants";
 
 // ---------------------------------------------------------------------------
 // Code plane (server/code/api/). Every input extends _CodeIdentity:
@@ -58,7 +60,7 @@ export interface CodeRepoSummary {
    *  exists on the branch namespace (fail-open true on a grants read failure, so adopt is
    *  never offered by mistake). `unreadable_reason`: why `readable` is false for this
    *  caller; `token_scope` = a restricted namespace where the caller holds a live grant
-   *  reaching viewer but the sign-in does not name it. */
+   *  reaching viewer but the token, no sign-in of theirs, does not name it. */
   /** The namespace's classification as resolved for this row ("restricted" | "standard");
    *  the card's pill reads it, never the viewer's own standing. */
   classification?: "standard" | "restricted";
@@ -95,13 +97,18 @@ export interface CodeRepoSummary {
    *  a trunk the caller maintains, and absent from a server without them. */
   pr_decisions?: CodeRepoPrDecisions | null;
   /** Whether this branch takes its trunk's readers: its stored or configured value, null on a
-   *  trunk and on a branch not decided yet. `inheritance` says whether it does (`inherits`),
-   *  will once every replica runs the release (`from_upgrade`) or keeps its own readers
-   *  (`off`, why in `inheritance_blocked_by`); "" on a trunk and on a row the caller may not
-   *  read. All three are absent from a server without branch inheritance. */
+   *  trunk, on a branch not decided yet and on an operator entry that sets none. `inheritance`
+   *  says whether it does (`inherits`), will once every live process runs migration 339
+   *  (`from_upgrade`) or keeps its own readers (`off`, why in `inheritance_blocked_by`); "" on a
+   *  trunk and on a row the caller may not read. All three are absent from a server without
+   *  branch inheritance. */
   inherits_trunk_access?: boolean | null;
   inheritance?: BranchInheritance;
   inheritance_blocked_by?: InheritanceBlockedBy;
+  /** Whether the caller may turn on this restricted branch's trunk readers (an org admin
+   *  with an admin grant of their own on it); false elsewhere, and absent from an older
+   *  server. A standard repository's branch admin turns it on from `my_role`. */
+  may_turn_on_inheritance?: boolean;
   /** The repository's trunk, whose access change also reaches every branch that takes its
    *  readers: the row's own namespace on the trunk, "" where the repository has none, on a
    *  branch registered before its trunk, on another entry on `master` or `main`, and on a
@@ -116,7 +123,15 @@ export type AudienceGrantsSource = "" | "op" | "config";
 export type BranchInheritance = "" | "inherits" | "from_upgrade" | "off";
 
 /** Why a branch keeps its own readers. */
-export type InheritanceBlockedBy = "" | "field" | "undecided" | "classification" | "join_policy" | "unknown";
+export type InheritanceBlockedBy =
+  | ""
+  | "field"
+  | "undecided"
+  | "classification"
+  | "join_policy"
+  | "unknown"
+  | "several_trunks"
+  | "newer_trunk";
 
 /** Each PR decision switch's effect sentence, worded by the server for the repository's forge;
  *  `read_back` is absent from a server without the read-back switch. */
@@ -203,6 +218,8 @@ export interface CodeRepoAddResult {
   /** Other branches registered in the same call, and per-branch refusals. */
   also?: { branch: string; namespace: string; remote_head: string }[];
   skipped?: { branch: string; reason: string }[];
+  /** Inputs this server does not know (a release behind), named rather than refused. */
+  ignored_args?: string[];
 }
 
 /** Any signed-in person adds a repository index and becomes its first maintainer (through a delegated token,
@@ -222,6 +239,9 @@ export async function addCodeRepo(
     scip_producer?: "" | "go" | "typescript" | "clang" | "python" | "jvm";
     /** More branches chosen at add time, each its own index. */
     branches?: string[];
+    /** What the namespace of each index is made of in place of the repository's own name:
+     *  `code-<name>`, or `code-<name>-<branch>` off `main` and `master`. */
+    name?: string;
   },
 ): Promise<CodeRepoAddResult> {
   return post<CodeRepoAddResult>("/v1/code.repo.add", { org, ...body });
@@ -319,9 +339,13 @@ export async function removeCodeRepoAll(
   );
 }
 
-/** A maintainer sets a repository's access — classification and join policy. Opening a
- *  restricted index needs `confirm` = namespace (the page passes it after the person
- *  types it); this op never sets a restricted index `open`. */
+/** A maintainer sets a repository's access — classification and join policy — or whether a
+ *  branch takes its trunk's readers. A call on the trunk applies its access to every branch
+ *  it changed, listed in `applied_to`, and leaves the others (`left_unchanged`). It changes
+ *  each branch that takes the trunk's readers, and a restriction also restricts a branch
+ *  set to take them under a stricter join rule, which keeps that rule. Opening a
+ *  restricted index needs `confirm` = namespace (the page passes it after the person types
+ *  it); this op never sets a restricted index `open`. */
 export interface CodeRepoSetAccessResult {
   org: string;
   namespace: string;
@@ -332,21 +356,35 @@ export interface CodeRepoSetAccessResult {
   previous_join_policy: string;
   directory_updated: boolean;
   effective_within_s: number;
+  /** The answer fields below are absent from a server without branch inheritance. */
+  inherits_trunk_access?: boolean | null;
+  /** The change set the branch apart from its trunk, so it no longer takes its readers. */
+  inheritance_turned_off?: boolean;
+  applied_to?: string[];
+  left_unchanged?: string[];
+  /** A dry run's answer: who would read a restricted branch once it takes its trunk's readers. */
+  preview?: InheritancePreview | null;
+}
+export interface InheritancePreview {
+  trunk: string;
+  direct_grant_holders: number;
+  preview_sha256: string;
+}
+/** One access change: an omitted field keeps its value. Inheritance changes alone. */
+export interface CodeRepoAccessChange {
+  classification?: "standard" | "restricted";
+  join_policy?: "open" | "approval" | "closed";
+  confirm?: string;
+  inherits_trunk_access?: boolean;
+  dry_run?: boolean;
+  preview_sha256?: string;
 }
 export async function setCodeRepoAccess(
   org: string,
   namespace: string,
-  classification: "standard" | "restricted",
-  join_policy: "open" | "approval" | "closed",
-  confirm = "",
+  change: CodeRepoAccessChange,
 ): Promise<CodeRepoSetAccessResult> {
-  return post<CodeRepoSetAccessResult>("/v1/code.repo.set_access", {
-    org,
-    namespace,
-    classification,
-    join_policy,
-    confirm,
-  });
+  return post<CodeRepoSetAccessResult>("/v1/code.repo.set_access", { org, namespace, ...change });
 }
 
 /** A maintainer binds the tracker record (issues, PRs, tests, incidents) a repository's
@@ -381,16 +419,25 @@ export interface RepoAudienceCounts {
   rows: number;
 }
 
+/** A dry run of an audience grants change: its counts, the hash its confirm sends and, for a
+ *  change that adds or drops `public`, each place the caller reads whose rows it withholds
+ *  (`withheld`, cut at its first 200 places when `withheld_truncated`). */
+export type RepoAudiencePreview = RepoAudienceCounts & {
+  preview_sha256: string;
+  withheld?: WithheldTarget[];
+  withheld_truncated?: boolean;
+};
+
 /** An audience grants change, as `code.repo.set_access` answers it: the list before and
- *  after (unchanged by a dry run), who set it, a dry run's counts with the hash its confirm
- *  sends, or a confirmed `public` addition's counts as it applied. */
+ *  after (unchanged by a dry run), who set it, a dry run's preview, or a confirmed `public`
+ *  addition's counts as it applied. */
 export interface CodeRepoSetAudienceResult {
   org: string;
   namespace: string;
   audience_grants: string[];
   previous_audience_grants: string[];
   audience_grants_source: AudienceGrantsSource;
-  audience_preview?: (RepoAudienceCounts & { preview_sha256: string }) | null;
+  audience_preview?: RepoAudiencePreview | null;
   audience_applied?: RepoAudienceCounts | null;
   ignored_args?: string[] | null;
 }
@@ -424,6 +471,16 @@ export interface CodeRepoSetDocumentsResult extends CodeRepoAnchorOptions, CodeR
   link_template: string;
   /** The fields the server did not read: a build a release behind names the anchor options. */
   ignored_args?: string[];
+  /** The document set's card as stored, with this call's lint advice; an older server
+   *  answers none. */
+  card?: SourceCardSummary | null;
+}
+
+/** The card of the repository's document set, each sent only when changed: its description
+ *  ("" clears it) and its tags ([] clears them). An unset one keeps the stored value. */
+export interface CodeRepoCardFields {
+  description?: string;
+  tags?: string[];
 }
 
 /** Where the documents go and how `{doc_path}` and the `path:` facets read; each is sent
@@ -450,7 +507,9 @@ export interface CodeRepoAnchorOptions {
 export async function setCodeRepoDocuments(
   org: string,
   namespace: string,
-  option: { enabled: boolean; paths: string[]; link_template: string } & CodeRepoAnchorOptions & CodeRepoPlacement,
+  option: { enabled: boolean; paths: string[]; link_template: string } & CodeRepoAnchorOptions &
+    CodeRepoPlacement &
+    CodeRepoCardFields,
 ): Promise<CodeRepoSetDocumentsResult> {
   return post<CodeRepoSetDocumentsResult>("/v1/code.repo.set_documents", { org, namespace, ...option });
 }
@@ -623,10 +682,23 @@ export interface CodeEdge {
   line?: number;
 }
 
+/** One place that puts a function in a table, an event emitter or a list: `text` says it. */
+export interface CodeRegistration {
+  text: string;
+  path: string;
+  line: number;
+}
+
 export interface CodeEdgesResult {
   edges: CodeEdge[];
   seed_symbols: string[];
   truncated: boolean;
+  /** Why the lists can be incomplete or empty, as for a name too many definitions hold. */
+  note?: string;
+  /** Callers only: where the function is registered, so what can call it without an edge. */
+  registrations?: CodeRegistration[];
+  /** How many registrations the server read and did not list. */
+  registrations_more?: number;
 }
 
 export async function codeCallers(id: CodeId, name: string, depth = 1): Promise<CodeEdgesResult> {

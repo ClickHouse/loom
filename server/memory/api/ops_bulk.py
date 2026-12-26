@@ -29,7 +29,7 @@ from server.memory.app.extract.handler import (
     handle_memory_set_from_messages,
 )
 from server.memory.app.query import handle_memory_bulk_get
-from server.memory.app.read_receipts import records_receipts
+from server.memory.app.read_receipts import records_receipts, records_write_check
 from server.operations.base import Operation, Role
 
 # ============================================================
@@ -54,11 +54,12 @@ memory_bulk_set = Operation(
     session_content=True,
     input_model=MemoryBulkSetInput,
     output_model=MemoryBulkSetOutput,
-    handler=handle_memory_bulk_set_op,
+    handler=records_write_check(handle_memory_bulk_set_op),
     idempotent=True,
     required_role=Role.WRITER,
     audit=False,
     stores_content=True,
+    contract=2,
     criticality="batch",
 )
 
@@ -67,7 +68,7 @@ memory_set_from_messages = Operation(
     session_content=True,
     input_model=MemorySetFromMessagesInput,
     output_model=MemorySetFromMessagesOutput,
-    handler=handle_memory_set_from_messages,
+    handler=records_write_check(handle_memory_set_from_messages),
     idempotent=False,  # each call re-runs the LLM and emits new versions
     required_role=Role.WRITER,
     audit=False,

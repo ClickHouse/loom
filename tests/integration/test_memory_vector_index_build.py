@@ -2,14 +2,18 @@
 few thousand search documents whose method is `hnsw` reaches `ready` with its recall
 check passed and every servable head in the index once, and an erasure, a purge
 request, revisions past the dead-row bound and the retention TTL each leave the index
-holding no copy its source no longer has.
+holding no copy its source no longer has. A `hnsw` row written in the index worker's own
+name, as a build of the index that chose its own namespaces left it, goes back to the
+class default at the key leg's migration and its partitions are dropped, while an
+admin's row beside it stays.
 
 A defect these fail on: a build that never reaches `ready` or passes a recall check
 below the floor, a servable head with no index row or one held twice, a user erasure
 whose rebuild copies a row of the user, a purge request that starts no rebuild or whose
 rebuild copies a deleted version, dead rows past the bound that start no build, an
 index a search may read while a process below the migration beats, a TTL that removes
-the documents and keeps their copies, and a statement ClickHouse refuses.
+the documents and keeps their copies, a worker's own `hnsw` row left on a graph or an
+admin's turned back, and a statement ClickHouse refuses.
 
 The method row is written with the selection's own writer and the documents straight
 into `loom.memory_embeddings`. Each test drives its own namespace's turns, so no other
@@ -22,19 +26,21 @@ import asyncio
 import json
 import os
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.core import instances
 from server.core.ch import get_client
+from server.core.schema.journal import split_statements
 from server.core.vectors.index import budget
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.erasure.app import saga_steps
 from server.memory.app.vector_index_build import MEMORY
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import KEY_LEG_MIGRATION, MEMORY_INDEX
 from server.memory.store import vector_index as repo
 from server.settings import settings
 from server.storage import retention_overrides
@@ -47,17 +53,20 @@ pytestmark = pytest.mark.oldest_clickhouse
 
 MODEL = "mem-idx-model"
 KEYS = 3000
+MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
 
 # `n` keys from the `first`th at `version`, half of them the user u-1's and half u-2's, their vectors
-# pseudo-random and distinct, `days` old. No index row goes in with them: what a write
-# that had not yet read the method leaves.
+# distinct and `days` old. Groups of 50 share half their coordinates so the exact
+# neighbours stand out from unrelated keys even after one user's rows are erased.
+# No index row goes in with them, as for a write that had not read the method.
 _INSERT = (
     "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, scope, "
     "memory_key, memory_type, embedding_model, embedding_dim, embedding, version, status, "
     "created_at, memory_key_embedding) "
     "SELECT {org:String}, {ns:String}, 'writer', if(number % 2 = 0, 'u-1', 'u-2'), '-', "
     "'private', concat('k-', leftPad(toString(number), 5, '0')), 'semantic', {model:String}, "
-    "{dim:UInt16}, arrayMap(i -> toFloat32(cityHash64(number, i, {version:UInt64}) % 2000) "
+    "{dim:UInt16}, arrayMap(i -> toFloat32(cityHash64("
+    "if(i % 2 = 0, intDiv(number, 50), number), i, {version:UInt64}) % 2000) "
     "/ 1000 - 1, range({dim:UInt16})), {version:UInt64}, 'active', "
     "now() - toIntervalDay({days:UInt32}), arrayMap(i -> toFloat32(0), range({dim:UInt16})) "
     "FROM numbers({first:UInt32}, {n:UInt32})"
@@ -81,9 +90,11 @@ _HOURS_AGO = "SELECT toString(now64(3, 'UTC') - toIntervalHour({h:UInt32})) AS t
 async def _ch_connected(monkeypatch: pytest.MonkeyPatch):
     """The test the namespace's only writer, so no write is still in flight under a
     state it read before the method row or the drop, and no search holds a state older
-    than a `building` row."""
+    than a `building` row. The build takes the staging table's parts as they are once
+    their count stops falling."""
     monkeypatch.setattr(engine, "whole_after_ms", lambda: 0)
     monkeypatch.setattr(engine, "unread_after_ms", lambda: 0)
+    monkeypatch.setattr(vi, "MERGE_SETTLE_SECONDS", 0)
     index_state.reset_cache()
     ch = get_client()
     await ch.connect()
@@ -124,22 +135,25 @@ class _Namespace:
         return await index_state.build_state(MEMORY_INDEX, self.org, self.ns)
 
     async def turn(self) -> str:
-        below_age_ms, below_live = await instances.read_below(get_client(), MEMORY_INDEX.migration)
+        below_age_ms, below_live, staging_live = await instances.read_below_both(
+            get_client(), MEMORY_INDEX.migration, MEMORY_INDEX.staging_migration
+        )
         env = engine.Pass(
             plane=MEMORY,
             model=MODEL,
             width=await self.width(),
             below_age_ms=below_age_ms,
             below_live=below_live,
+            staging_live=staging_live,
             limit=await budget.limit_bytes(),
         )
         return await engine.advance(await self.state(), env)
 
     async def until_ready(self) -> vi.IndexState:
         """Turns until the build is ready, half a second apart while it waits for the
-        merges that build the graphs."""
+        staging table's merges and the mutation that builds its graphs."""
         outcomes = [await self.turn()]
-        while outcomes[-1] != vi.READY and len(outcomes) < 40:
+        while outcomes[-1] != vi.READY and len(outcomes) < 120:
             await asyncio.sleep(0.5)
             outcomes.append(await self.turn())
         assert outcomes[-1] == vi.READY, outcomes
@@ -262,3 +276,30 @@ async def test_the_retention_ttl_removes_the_copies_with_their_documents() -> No
     finally:
         for table in tables:
             await get_client().execute(f"ALTER TABLE {table} REMOVE TTL")
+
+
+async def test_a_method_row_in_the_workers_name_goes_back_to_the_default_and_is_dropped() -> None:
+    """A namespace built under a `hnsw` row the index worker wrote in its own name, and
+    another whose row an admin wrote: the key leg's migration writes `default` over the
+    first alone, and the turn of a namespace no longer set to a graph drops its
+    partitions. The migration's statement runs on the test's org alone, as other tests
+    share the ClickHouse."""
+    ns = _Namespace("mem-idx-chosen")
+    await ns.add(1, n=100)
+    actor = MEMORY_INDEX.actor
+    await index_state.request_reset(MEMORY_INDEX, ns.org, [ns.ns], vi.RESET_SET, actor=actor)
+    await index_state.write_method(MEMORY_INDEX, ns.org, ns.ns, vi.HNSW, actor=actor)
+    await ns.until_ready()
+    assert await ns.index_is_the_heads() == 100
+    await index_state.write_method(MEMORY_INDEX, ns.org, "chosen-by-admin", vi.HNSW, actor="test")
+    await ns.audit_due()  # no fill statement of the build can still commit
+
+    migration = MIGRATIONS / f"{KEY_LEG_MIGRATION:03d}_memory_vector_key_leg.sql"
+    (step,) = [s for s in split_statements(migration.read_text()) if s.startswith("INSERT")]
+    await get_client().execute(f"{step} AND org = {{org:String}}", {"org": ns.org})
+    index_state.forget(MEMORY_INDEX, ns.org)
+    assert (await ns.state()).method == vi.DEFAULT
+    admin = await index_state.build_state(MEMORY_INDEX, ns.org, "chosen-by-admin")
+    assert admin.method == vi.HNSW
+    assert await engine.turn_off(MEMORY, await ns.state()) == vi.OFF
+    assert await ns.rows(_INDEX_ROWS) == []

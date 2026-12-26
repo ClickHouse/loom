@@ -6,10 +6,11 @@ batch starts, nothing is handed out after a hold, and a worker that dies names i
 batch. The rest runs the real command, `loom code backfill`, in spawned processes on
 stubbed stores: a worker runs its batches under the same bindings as the command's own
 batch, it stops inside its batch and then retires when the command, its workers or
-their whole process group is signalled or killed, and a worker that cannot start or
-retire fails the command. They need no ClickHouse and no server, so they are unit
-tests; each starts three interpreters and takes a few seconds. Two workers cut 1000
-files every 125 and 600 every 75; one process cuts them every 200 and 150."""
+their whole process group is signalled or killed, a signal to the group while they
+retire leaves the command interrupted, and a worker that cannot start or retire fails
+the command. They need no ClickHouse and no server, so they are unit tests; each
+starts three interpreters and takes a few seconds. Two workers cut 1000 files every
+125 and 600 every 75; one process cuts them every 200 and 150."""
 
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ import dataclasses
 import functools
 import json
 import logging
+import math
 import multiprocessing
 import os
 import signal
@@ -248,7 +250,14 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     async def _load() -> None:
         embedder._cached = FakeNGramEmbedder(dim=384)
 
+    blocks = bool(opts.get("retire_blocks")) and role == "worker"
+
     async def _retire(*_a: object) -> bool:
+        nonlocal blocks
+        if blocks:  # the first try waits for the group's signal; the retry after it does not
+            blocks = False
+            _note(log, role=role, event="retiring")
+            await asyncio.sleep(120)
         _note(log, role=role, event="retired")
         return not (opts.get("retire_fails") and role == "worker")
 
@@ -633,6 +642,32 @@ def test_a_signal_to_the_whole_group_stops_each_batch_before_its_worker_retires(
         assert mine.index("cancelled") < mine.index("flushed") < mine.index("retired")
 
 
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+def test_a_signal_to_the_whole_group_while_the_workers_retire_stays_an_interrupt(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], sig: signal.Signals
+) -> None:
+    """The signal lands while both workers retire, and stops them too (143 or 130): the
+    command stays interrupted, exiting 143 for a SIGTERM and raising KeyboardInterrupt
+    for a Ctrl-C (130 from `loom`). Fails while an interrupted worker turns the run into
+    one whose workers did not retire cleanly."""
+    proc, log = _spawn(tmp_path, 2, files=400, retire_blocks=True, group=True)
+
+    def _retiring() -> list[int]:
+        pids = [e["pid"] for e in _events(log) if e["event"] == "retiring"]
+        return pids if len(pids) == 2 else []
+
+    pids = _wait_for(_retiring)
+    os.killpg(proc.pid, sig)
+    proc.join(60)
+    err = capfd.readouterr().err
+    assert "did not retire cleanly" not in err
+    if sig == signal.SIGTERM:
+        assert proc.exitcode == 143
+    else:
+        assert "KeyboardInterrupt" in err
+    _wait_for(lambda: all(_gone(p) for p in pids))
+
+
 async def test_a_sigterm_after_the_parent_pipe_closes_lets_the_batch_flush(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -798,7 +833,8 @@ def test_each_worker_is_told_how_many_the_run_started(monkeypatch: pytest.Monkey
 
 
 def _host(monkeypatch: pytest.MonkeyPatch, *, cpus: int, free_gib: int) -> None:
-    """A host with `cpus` CPUs and room for `free_gib` processes in its free memory."""
+    """A host with `cpus` CPUs and `free_gib` GiB of free memory, room for as many
+    processes."""
     from server.core import web_workers
 
     def _default_workers(*, free: bool) -> int:
@@ -807,6 +843,7 @@ def _host(monkeypatch: pytest.MonkeyPatch, *, cpus: int, free_gib: int) -> None:
 
     monkeypatch.setattr(web_workers, "default_workers", _default_workers)
     monkeypatch.setattr(web_workers, "cpu_limit", lambda: cpus)
+    monkeypatch.setattr(web_workers, "free_memory", lambda: float(free_gib * 1024**3))
 
 
 @pytest.mark.parametrize(
@@ -835,17 +872,72 @@ def test_a_run_that_names_no_count_is_sized_from_the_host_and_its_files(
     embedding: int,
 ) -> None:
     """`embedding` is the count when a local model embeds the run's chunks inline: a
-    worker is started only for eight CPUs of its own to embed on."""
+    worker is started only for eight CPUs of its own to embed on. One with a token budget
+    runs one inference at a time on every CPU, and a worker would hold another copy."""
+    from server.embedding.local_models import PINNED
+
     _host(monkeypatch, cpus=cpus, free_gib=free_gib)
-    assert pool.sized(files, hosted=False, local=False) == workers
-    assert pool.sized(files, hosted=False, local=True) == embedding
-    assert pool.sized(files, hosted=True, local=False) == 1  # would multiply provider calls
+    small, budgeted = PINNED["bge-small"], PINNED["qwen3-0.6b"]
+    assert pool.sized(files, hosted=False, model=None, reused=False) == workers
+    assert pool.sized(files, hosted=False, model=None, reused=True) == workers
+    assert pool.sized(files, hosted=False, model=small, reused=True) == workers
+    assert pool.sized(files, hosted=False, model=small, reused=False) == embedding
+    assert pool.sized(files, hosted=True, model=None, reused=False) == 1  # provider calls
+    assert pool.sized(files, hosted=False, model=budgeted, reused=False) == 1
+    assert pool.sized(files, hosted=False, model=budgeted, reused=True) == 1
+
+
+@pytest.mark.parametrize(
+    ("cpus", "free_gib", "embedding", "reused"),
+    [
+        (32, 60, 4, 8),  # a copy for every worker the CPUs give
+        (32, 12, 4, 4),  # 12.9 GB less 32 streams' 3.5 GB holds four 2.25 GB copies
+        (32, 9, 2, 2),  # 9.7 GB less 3.5 GB holds two (three at 85 MB a stream)
+        (32, 8, 2, 2),  # 8.6 GB less 3.5 GB holds two
+        (32, 6, 1, 1),  # 6.4 GB less 3.5 GB holds one
+        (32, 2, 1, 1),  # not even the streams fit: the command's own process
+        (8, 6, 1, 2),  # 6.4 GB less 8 streams' 0.9 GB holds two
+    ],
+)
+def test_a_model_too_large_for_a_worker_s_gib_has_a_copy_for_each_worker_in_free_memory(
+    monkeypatch: pytest.MonkeyPatch, cpus: int, free_gib: int, embedding: int, reused: int
+) -> None:
+    """`local:arctic-m-v2` counts 2.25 GB loaded and 110 MB more for each stream
+    embedding a long text. The run's streams are one per CPU whatever its worker count,
+    and each worker that embeds a chunk loads its own copy, whether the run embeds most of
+    its chunks or few."""
+    from server.embedding.local_models import PINNED
+
+    _host(monkeypatch, cpus=cpus, free_gib=free_gib)
+    arctic = PINNED["arctic-m-v2"]
+    assert arctic.footprint is not None and arctic.max_batch_tokens is None
+    assert pool.sized(50_000, hosted=False, model=arctic, reused=False) == embedding
+    assert pool.sized(50_000, hosted=False, model=arctic, reused=True) == reused
+
+
+def test_a_model_s_footprint_bounds_no_count_where_free_memory_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """There `default_workers` already counts one, and nothing is divided by infinity."""
+    from server.core import web_workers
+    from server.embedding.local_models import PINNED
+
+    _host(monkeypatch, cpus=32, free_gib=60)
+    monkeypatch.setattr(web_workers, "default_workers", lambda *, free: 1)
+    monkeypatch.setattr(web_workers, "free_memory", lambda: math.inf)
+    assert pool.sized(50_000, hosted=False, model=PINNED["arctic-m-v2"], reused=True) == 1
 
 
 @pytest.mark.parametrize(
     ("flag", "setting", "model", "reused", "edge_pass", "workers"),
     [
         (None, 0, "local:bge-small", False, True, 4),  # sized for the model's streams
+        (None, 0, "local:qwen3-0.6b", False, True, 1),  # a token budget: no streams
+        (None, 0, "local:qwen3-0.6b", True, True, 1),  # each worker would load the model
+        (2, 0, "local:qwen3-0.6b", False, True, 2),  # the flag still wins
+        (None, 0, "local:arctic-m-v2", False, True, 4),  # 60 GiB holds a copy for each
+        (None, 0, "local:arctic-m-v2", True, True, 8),
+        (None, 0, "local", True, True, 8),  # the default alias, bge-small
         (None, 0, "local:bge-small", True, True, 8),  # vectors copied: sized for extraction
         (None, 0, None, False, True, 8),  # no inline embedding: no provider call to multiply
         (None, 0, "text-embedding-3-small", False, True, 1),  # a hosted embedder
@@ -880,6 +972,44 @@ def test_the_flag_then_the_setting_then_the_host_set_the_worker_count(
     args = argparse.Namespace(workers=flag)
     count = _worker_count(args, 50_000, embedder, edge_pass=edge_pass, reused=reused)
     assert count == workers
+
+
+@pytest.mark.parametrize(
+    ("flag", "setting", "asked"),
+    [
+        (4, 0, "4"),  # the flag
+        (None, 3, "3"),  # the setting
+        (None, 0, ""),  # sized from the host: 8 on a server
+        (1, 0, ""),
+    ],
+)
+def test_under_chdb_the_run_starts_no_worker_and_says_so_when_asked(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flag: int | None,
+    setting: int,
+    asked: str,
+) -> None:
+    """The run holds chDB's data directory from its connect, and the engine refuses it to
+    any other process: a worker would end the run, its refusal naming another process."""
+    import argparse
+
+    from server.cli.code_backfill import _worker_count
+    from server.settings import settings
+
+    _host(monkeypatch, cpus=32, free_gib=60)
+    monkeypatch.setattr(settings, "storage", "chdb")
+    monkeypatch.setattr(settings, "code_backfill_workers", setting)
+    monkeypatch.setattr(settings, "embedding_provider", "")
+    embedder = SimpleNamespace(model_name="local:bge-small")
+    args = argparse.Namespace(workers=flag)
+    assert _worker_count(args, 50_000, embedder, edge_pass=True, reused=True) == 1
+    out, err = capsys.readouterr()
+    said = (
+        f"workers: 1, not {asked}: LOOM_STORAGE=chdb runs in one process, which alone opens "
+        "its directory\n"
+    )
+    assert not out and err == (said if asked else "")
 
 
 def test_the_command_names_no_worker_count_by_default() -> None:

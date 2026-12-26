@@ -16,6 +16,7 @@ import json
 import os
 import time
 import uuid
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -258,7 +259,8 @@ async def test_a_document_rule_deletes_its_copy_at_once(
 
     records = await document_removals.removals_where(ORG, ns, state="removed", limit=100)
     assert [(r.source_uri, r.kind, r.cause) for r in records] == [(uri, "privacy", "rule")]
-    assert await document_purge._purge_batch(ORG, ns, records, "p_rules") == (1, 0, 0)
+    batch = await document_removals.purge_batch(ORG, ns, records, "p_rules")
+    assert await document_purge._record(batch, "p_rules") == Counter(purged=1)
     [(versions,)] = ch_client.query(
         "SELECT count() FROM loom.documents WHERE org = {org:String} "
         "AND namespace = {ns:String} AND source_uri = {uri:String}",

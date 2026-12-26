@@ -27,11 +27,17 @@ import pytest
 
 from server.core import mode_steps, pg
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index import methods
 from server.core.vectors.index import pg_state as s
 from server.settings import settings
 
 Key = tuple[str, str, str]
-_LAYERED = {s.WRITE_BUILD: vi.BUILD, s.WRITE_TERMS: "terms", s.WRITE_TERMS_RESET: "terms_reset"}
+_LAYERED = {
+    s.WRITE_BUILD: vi.BUILD,
+    s.WRITE_TERMS: "terms",
+    s.WRITE_TERMS_RESET: "terms_reset",
+    s._write_slot_sql(methods.UPGRADE_SLOT): methods.UPGRADE_SLOT,
+}
 
 
 class JsonbRefused(Exception):
@@ -65,6 +71,8 @@ class FakePg:
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(pg, "fetch", self.fetch)
         monkeypatch.setattr(pg, "execute", self.execute)
+        # The method's write commits in a transaction of its own: one statement here.
+        monkeypatch.setattr(pg, "execute_in_transaction", self.execute)
         return self
 
     def statements(self, *sqls: str) -> list[str]:
@@ -112,15 +120,22 @@ class FakePg:
         if sql == s.WRITE_METHOD:
             org, ns, value, actor = args
             self._write((org, ns, vi.METHOD), value, {}, actor, now)
+        elif sql == s.WRITE_UNSET_METHODS:
+            org, names, value, detail, actor = args
+            for ns in sorted(names):
+                if (org, ns, vi.METHOD) not in self.rows:
+                    self._write((org, ns, vi.METHOD), value, detail, actor, now)
         elif sql == s.WRITE_RESET:
             org, names, detail, actor = args
             for ns in sorted(names):
                 self._reset((org, ns, vi.RESET), detail, actor, now)
         elif sql in (s.WRITE_RESET_EVERY_INDEX, s.WRITE_RESTORE_RESET):
             detail, actor = args
+            restore = sql == s.WRITE_RESTORE_RESET
+            methods = (vi.HNSW, vi.IVF) if restore else (vi.HNSW,)
             for org, ns, slot in sorted(self.rows):
-                if slot == vi.METHOD and self.rows[(org, ns, slot)]["value"] == vi.HNSW:
-                    if sql == s.WRITE_RESTORE_RESET:
+                if slot == vi.METHOD and self.rows[(org, ns, slot)]["value"] in methods:
+                    if restore:
                         self._write((org, ns, vi.RESET), "", detail, actor, now)
                     else:
                         self._reset((org, ns, vi.RESET), detail, actor, now)
@@ -184,23 +199,36 @@ class FakePg:
                 {
                     "namespace": ns,
                     "slot": slot,
-                    "value": self.rows[(o, ns, slot)]["value"],
-                    "reason": self.rows[(o, ns, slot)]["detail"].get("reason"),
+                    "value": row["value"],
+                    "reason": row["detail"].get("reason"),
+                    "model": row["detail"].get("model"),
+                    "total": row["detail"].get("total"),
+                    "keeps_old_graph": slot == vi.BUILD
+                    and vi.serving_graph(row["value"], row["detail"]) is not None,
+                    "by_upgrade": (slot == vi.METHOD or slot.startswith(f"{vi.METHOD}/"))
+                    and row["detail"].get(vi.SOURCE) == vi.UPGRADE,
+                    "target": row["detail"].get("method"),
+                    "serving": row["detail"].get(vi.SERVING),
+                    "dropped": vi.DROPPED_AT in row["detail"],
                 }
                 for o, ns, slot in keys
                 if o == args[0]
+                for row in [self.rows[(o, ns, slot)]]
             ]
         if sql in (s.BUILD_STATES, s.ORG_BUILD_STATES, s.BUILD_STATE):
             scope = args
             return self._raw([k for k in keys if k[2] in build and k[: len(scope)] == scope])
         if sql == s.GRAPH_BYTES_HELD:
-            held = [
-                (o, ns, vi.graph_bytes(row["detail"].get(vi.GRAPH_BYTES)))
-                for (o, ns, slot), row in self.rows.items()
-                if slot == vi.BUILD
-                and (row["value"] == vi.READY or vi.READY_AT in row["detail"])
-                and self.rows.get((o, ns, vi.METHOD), {}).get("value") == vi.HNSW
-            ]
+            # A ready graph, one catching up, and a graph a build or a move to another
+            # method keeps serving, at the figure that graph's build recorded.
+            held: list[tuple[str, str, int]] = []
+            for (o, ns, slot), row in self.rows.items():
+                graph = vi.serving_graph(row["value"], row["detail"])
+                indexed = self.rows.get((o, ns, vi.METHOD), {}).get("value") == vi.HNSW
+                ready = row["value"] == vi.READY or vi.READY_AT in row["detail"]
+                if slot == vi.BUILD and (graph is not None or (indexed and ready)):
+                    facts = row["detail"] if graph is None else graph
+                    held.append((o, ns, vi.graph_bytes(facts.get(vi.GRAPH_BYTES))))
             return [
                 {
                     "deployment": sum(n for _, _, n in held),
@@ -227,6 +255,16 @@ class FakePg:
                 and k[2] == slot
                 and (names is None or k[1] in names)
                 and vi.FILL_STARTED_AT in self.rows[k]["detail"]
+            ]
+        if sql == s.MODELS_HOLDING:
+            return [
+                {
+                    "org": o,
+                    "namespace": ns,
+                    "model": self.rows[(o, ns, slot)]["detail"].get("model"),
+                }
+                for o, ns, slot in keys
+                if slot == args[0] and self.rows[(o, ns, slot)]["value"] == args[1]
             ]
         if sql in (s.SLOT_ROWS, s.ORG_SLOT_ROWS, s.NAMESPACE_SLOT_ROWS):
             slots, sample, *scope = args

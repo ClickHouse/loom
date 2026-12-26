@@ -14,7 +14,7 @@ from server.core.errors import VectorInputTooLargeError
 from server.embedding.bound import bounded_embed
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import identity as identity_app
-from server.memory.app.search import date_window
+from server.memory.app.search import date_window, type_check
 from server.memory.app.search.budget import SearchBudget
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.evidence import (
@@ -26,6 +26,7 @@ from server.memory.app.search.evidence_support import _evidence_support_count
 from server.memory.app.search.knobs import _floor_mode, _noise_floor
 from server.memory.app.search.scope import _SearchRun
 from server.memory.domain.graph_quality import entity_spellings
+from server.memory.domain.pack_rule import rule_of
 from server.memory.domain.search_sql import hard_tag_filter
 from server.observability import degradations
 
@@ -82,10 +83,14 @@ async def _predicate_verbs(ctx: SearchContext, predicate: str | None) -> list[st
 
 
 def _computes(input: MemorySearchInput) -> bool:
-    """False under `reviewed_only` or a date window: a computed row is no memory row, and
-    one placed in the window would hold a checked row's place until the last guard
-    dropped it."""
-    return not getattr(input, "reviewed_only", False) and not date_window.asked(input)
+    """False under `reviewed_only`, a date window or an entity type: a computed row is no
+    memory row, and one placed in the window would hold a checked row's place until the
+    last guard dropped it."""
+    return (
+        not getattr(input, "reviewed_only", False)
+        and not date_window.asked(input)
+        and not type_check.asked(input)
+    )
 
 
 def aggregate_refused(input: MemorySearchInput) -> bool:
@@ -110,6 +115,7 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
     if ctx.query_shape in ("aggregational", "temporal_diff") and not ctx.stated_value_update:
         try:
             from server.memory.app.retrieval import fetch_derived_aggregate
+            from server.memory.domain.probation import held_out
 
             intent = ctx.parser_derived_intent
             if intent is None and not ctx.llm_free:
@@ -148,6 +154,8 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
                         category_canonical_expanded=cat_expanded,
                         object_canonical_expanded=obj_expanded,
                         verbs=verbs,
+                        rule=rule_of(input),
+                        probation=held_out(),
                         **_read_identity(input),
                     )
                 )
@@ -168,6 +176,8 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
                         subject_canonical_expanded=subj_expanded,
                         object_canonical_expanded=obj_expanded,
                         verbs=verbs,
+                        rule=rule_of(input),
+                        probation=held_out(),
                         **_read_identity(input),
                     )
                     broadened = agg is not None
@@ -236,7 +246,7 @@ def _computed_answer_inputs(
     difference) need — their compute-once caches from the cascade's plan
     cache and the parser's specs. Returns the derived cache, the
     stated-value-update flag, the parser's derived intent, the temporal-diff
-    cache and its spec."""
+    cache and its spec, None for a pack (`_serve_line`)."""
     # Derived-answer aggregate leg. Computed lazily and at most once so the
     # fallback early-return and main return attach the SAME COUNT/SUM/
     # date-diff. Gated on the derived-answer query shapes; fail-open to None.
@@ -257,10 +267,16 @@ def _computed_answer_inputs(
     # the interval server-side with dateDiff. Computed at most once, cached
     # so early-return and main return attach the SAME interval. Fail-open to
     # None — a missing operand falls back to normal recall, never a guess.
+    # A pack asks for none: the row names no memory the pack could judge, and
+    # the operand read matches one agent, where a pack reads every agent's rows.
     _temporal_diff_cache: dict[str, Any] = search_budget.plan_cache.setdefault(
         ("temporal_diff", input.namespace, input.query), {}
     )
-    _temporal_diff_spec = parsed_intent.temporal_diff_spec() if parsed_intent is not None else None
+    _temporal_diff_spec = (
+        parsed_intent.temporal_diff_spec()
+        if parsed_intent is not None and input._serve_line is None
+        else None
+    )
     return (
         _derived_aggregate_cache,
         _stated_value_update,
@@ -285,6 +301,7 @@ async def _floor_and_computed_evidence(
         _noise_floor(input, run.ns_calibration),
         top_k=int(input.top_k),
         mode=_floor_mode(input),
+        chosen=input.min_similarity is not None,
     )
     # Computed-evidence injection: a computed scalar rides results[] as the
     # first row, before the abstain/calibration block so confidence accounts
@@ -302,22 +319,20 @@ async def _floor_and_computed_evidence(
         else None
     )
     _clock.mark("computed")
+    # A new list each: `final_hits` can be `ctx.final_hits` itself, whose rows recall credit
+    # names, and a computed row is no memory.
     if temporal_diff and not any(getattr(h, "source", "") == "computed" for h in final_hits):
-        final_hits.insert(
-            0,
+        final_hits = [
             _temporal_diff_evidence_hit(temporal_diff, final_hits, namespace=input.namespace),
-        )
+            *final_hits,
+        ]
     elif derived_aggregate and not any(
         getattr(h, "memory_key", "") == "derived_aggregate" for h in final_hits
     ):
-        final_hits.insert(
-            0,
-            _derived_evidence_hit(
-                derived_aggregate,
-                final_hits,
-                namespace=input.namespace,
-            ),
-        )
+        final_hits = [
+            _derived_evidence_hit(derived_aggregate, final_hits, namespace=input.namespace),
+            *final_hits,
+        ]
     evidence_support_count = 0
     try:
         evidence_support_count = await _evidence_support_count(input, final_hits)

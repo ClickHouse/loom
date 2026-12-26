@@ -47,8 +47,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from server.core import governance_journal, pg
 from server.core import object_store as objects
-from server.core import pg
 from server.core.ch import sequential_reads
 from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
@@ -459,14 +459,16 @@ async def row_names(held: Held, loc: objects.Location, *, ch: _CHClient | None =
 async def unwrite(held: Held, loc: objects.Location, *, ch: _CHClient | None = None) -> None:
     """Delete the row that switched the original to `loc`, by the location only it names;
     the object is the caller's to delete."""
-    if pg.enabled():
-        await pg_blobs.unwrite((held.org, held.namespace, held.sha), loc.uri())
-        return
-    ch = ch or _default_client()
-    await ch.execute(
-        f"DELETE FROM {TABLE} WHERE {_KEY} AND location = {{loc:String}}",
-        params={"org": held.org, "ns": held.namespace, "sha": held.sha, "loc": loc.uri()},
-    )
+    # A replace: the writer of the switch takes its own row back.
+    with governance_journal.not_journalled("knowledge.reingest"):
+        if pg.enabled():
+            await pg_blobs.unwrite((held.org, held.namespace, held.sha), loc.uri())
+            return
+        ch = ch or _default_client()
+        await ch.execute(
+            f"DELETE FROM {TABLE} WHERE {_KEY} AND location = {{loc:String}}",
+            params={"org": held.org, "ns": held.namespace, "sha": held.sha, "loc": loc.uri()},
+        )
 
 
 @dataclass(frozen=True)
@@ -686,8 +688,10 @@ async def unreferenced(
 async def owed_originals(org: str, namespace: str) -> set[str]:
     """Under the Postgres authority, the originals named by live documents of commits
     ClickHouse has not received yet (owed, or parked): needed, though no loom.documents
-    row names them yet. Read before the ClickHouse read it amends, so a row published in
-    between is read there. Filtered in Python: their number is not bounded."""
+    row names them yet; and the originals the namespace's open ingestion jobs name, each
+    the file it was uploaded with, the transcript it reads and the artifact it stored.
+    Read before the ClickHouse read it amends, so a row published in between is read
+    there. Filtered in Python: their number is not bounded."""
     if not pg.enabled():
         return set()
     from server.knowledge.store import pg_documents

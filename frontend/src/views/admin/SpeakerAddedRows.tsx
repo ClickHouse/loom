@@ -13,6 +13,9 @@ const ROWS_SHOWN = 50;
 
 export const COPIED = "Search commands copied";
 
+/** Beside a document covered by the preview's selection, which goes or stays with it. */
+export const COVERED_LINE = "To leave it out, leave the document out of the preview's selection.";
+
 /** How a line of a repository's kept head writes the person, as the CLI words it. */
 export const FORM_WORDS: Record<FormKind, string> = {
   identifier: "identifier",
@@ -145,7 +148,8 @@ export function AddedRows({
         />
       )}
       {problem && <Alert role="alert" state="danger" text={problem} />}
-      {rows.length > 0 && (
+      {/* A page of rows this caller is not shown lists none and still names the next. */}
+      {(rows.length > 0 || answer.added_next) && (
         <>
           <p className="font-medium">{plural(total, "row added from the search", "rows added from the search")}</p>
           <ul className="space-y-2">
@@ -204,8 +208,16 @@ function AddedRowItem({
   const token = addedToken(row);
   return (
     <li className="space-y-1">
-      <Checkbox label={`Leave ${token}: ${row.words}`} checked={left} disabled={busy} onCheckedChange={onLeaveOut} />
+      {/* A row the erasure does not change offers no leave-out, which would change nothing. */}
+      {row.erases ? (
+        <Checkbox label={`Leave ${token}: ${row.words}`} checked={left} disabled={busy} onCheckedChange={onLeaveOut} />
+      ) : (
+        <p>
+          {token}: {row.words}
+        </p>
+      )}
       <div className="ml-6 space-y-0.5 text-xs">
+        {row.label === "covered_by_selection" && row.kind === "document" && <p>{COVERED_LINE}</p>}
         {row.held && <p>On legal hold: erased when the hold is released.</p>}
         {row.value_withheld && <p>A high-sensitivity memory: matched by its key, its value not shown.</p>}
         {row.lines.map((l) => (
@@ -215,7 +227,7 @@ function AddedRowItem({
             {row.label === "head_kept" ? ` (${FORM_WORDS[l.kind]})` : ""}: {l.text}
           </p>
         ))}
-        {row.lines_gone > 0 && <p>{plural(row.lines_gone, "line", "lines")} no longer in its current text</p>}
+        {row.gone_line && <p>{row.gone_line}</p>}
         {row.not_searched && answer.not_searched_line && <p className="text-text-muted">{answer.not_searched_line}</p>}
         {row.label === "head_kept" && answer.follow_up_line && (
           <p className="text-text-muted">{answer.follow_up_line}</p>

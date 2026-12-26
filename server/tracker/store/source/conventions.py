@@ -5,25 +5,36 @@ report: where its CI-checks history lives and which paths are source code.
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 from server.settings import settings
+from server.tracker.domain import store_loom
 from server.tracker.store.source import contract_reports
 from server.tracker.store.source.qa_intel import redact_table_function
 
+if TYPE_CHECKING:
+    from server.tracker.domain.namespaces import TrackerNamespace
 
-def checks_config(org: str, namespace: str) -> tuple[str, str]:
+
+def checks_config(cfg: TrackerNamespace | None) -> tuple[str, str]:
     """(the FROM of the CI-checks reads, the repository whose
-    CI it is) for a tracker namespace — the source entry's `checks`
-    (`{"from", "repo"}`) first; else the tracker's own `checks` table when its
+    CI it is) for a tracker namespace bound to the store it reads — the source entry's
+    `checks` (`{"from", "repo"}`) first; else the tracker's own `checks` table when its
     report provides one (a view, or a mapped table); else the deployment's
     LOOM_TRACKER_CHECKS_FROM / _REPO. The repository defaults to the
-    namespace's only repository. ('', '') = no CI history for this tracker."""
+    namespace's only repository. ('', '') = no CI history for this tracker, or no
+    namespace."""
     from server.tracker.domain import sources
-    from server.tracker.domain.namespaces import tracker_namespace
 
-    cfg = tracker_namespace(org, namespace)
     if cfg is None:
         return "", ""
+    if cfg.store == "loom":
+        # Loom's store holds a CI history only as a derived `checks` table; the operator's
+        # FROM clause names the external database's
+        spec = cfg.store_spec
+        held = spec is not None and store_loom.report(spec).provides("checks")
+        repo = cfg.repos[0] if held and len(cfg.repos) == 1 else ""
+        return (f"{cfg.database}.checks", repo) if held else ("", "")
     ep = sources.endpoint(cfg.credential)
     frm = ep.checks_from if ep is not None else ""
     repo = ep.checks_repo if ep is not None else ""
@@ -42,10 +53,10 @@ def checks_config(org: str, namespace: str) -> tuple[str, str]:
     return frm.strip(), repo.strip()
 
 
-def checks_source_label(org: str, namespace: str) -> str:
+def checks_source_label(cfg: TrackerNamespace | None) -> str:
     """The checks FROM clause as callers read it and the rollup ledger stores
     it: no credential in it (`redact_table_function`)."""
-    return redact_table_function(checks_config(org, namespace)[0])
+    return redact_table_function(checks_config(cfg)[0])
 
 
 # Which paths are source code is the tracker's convention

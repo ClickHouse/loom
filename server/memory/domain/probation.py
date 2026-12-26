@@ -12,14 +12,34 @@ does not touch the stored vectors.
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.trust import attests
+
+# Set while memory.ask fills a pool that holds such rows out, so a figure a search computes
+# from many rows for it (the derived aggregate) leaves them out too.
+_HELD: ContextVar[bool] = ContextVar("probation_held", default=False)
 
 
 def is_probationary(hit: Any) -> bool:
-    return str(getattr(hit, "source_class", "") or "") == "external" and not bool(
-        getattr(hit, "verified", False)
+    """Whether the text `hit` shows comes from an `external` row nobody attested. A hit
+    whose text repeats other rows (a chunk, a session digest, a current-state observation,
+    a fact that shows a set chunk's passage) is held when one of them is such a row
+    (`_repeats_unattested_external`), whatever class it names, since a strictest class of
+    `imported` hides an `external` row beside it. Any other hit is held when it names
+    `external` and no attestation is live on it (`verified`), unless it is a figure
+    computed for memory.ask's pool, which counted no such row (`_probation_read`)."""
+    repeats = getattr(hit, "_repeats_unattested_external", None)
+    if repeats is not None:
+        return bool(repeats)
+    return (
+        str(getattr(hit, "source_class", "") or "") == "external"
+        and not bool(getattr(hit, "verified", False))
+        and not bool(getattr(hit, "_probation_read", False))
     )
 
 
@@ -33,10 +53,34 @@ def row_is_probationary(row: Any) -> bool:
     )
 
 
+def read_row_is_probationary(row: Mapping[str, Any]) -> bool:
+    """`is_probationary` for a fact row a read returns as a mapping, whose attestation is
+    the `verified` flag the read computed and whose class is the one its hit names
+    (`fenced_class`)."""
+    return fenced_class(str(row.get("source_class") or "")) == "external" and not bool(
+        int(row.get("verified") or 0)
+    )
+
+
 def exclude_unverified_external[H](hits: list[H]) -> tuple[list[H], int]:
     """Hits allowed into synthesis, and how many were held back."""
     kept = [h for h in hits if not is_probationary(h)]
     return kept, len(hits) - len(kept)
+
+
+@contextmanager
+def holding_out(on: bool) -> Iterator[None]:
+    """Run the block as the reads of a pool that holds probationary rows out when `on`."""
+    token = _HELD.set(on)
+    try:
+        yield
+    finally:
+        _HELD.reset(token)
+
+
+def held_out() -> bool:
+    """Whether the reads running now fill a pool that holds probationary rows out."""
+    return _HELD.get()
 
 
 # Ranking term: how much a row's provenance moves its score

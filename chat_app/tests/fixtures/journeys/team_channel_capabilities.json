@@ -1,0 +1,1 @@
+{ "op": "ops.capabilities", "answer": { "audience": "enforced", "write_labels": "enforced" } }

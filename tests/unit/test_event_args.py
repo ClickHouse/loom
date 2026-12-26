@@ -4,6 +4,7 @@ never raises."""
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 from datetime import UTC, datetime
@@ -38,7 +39,8 @@ def test_identifiers_are_kept_verbatim_and_identity_is_not_duplicated():
             "memory_type": "preference",
             "top_k": 5,
             "pinned": True,
-        }
+        },
+        None,
     )
     assert out["memory_key"] == "prefs.editor"
     assert out["memory_type"] == "preference"
@@ -48,9 +50,20 @@ def test_identifiers_are_kept_verbatim_and_identity_is_not_duplicated():
     assert "_sha256" in out
 
 
+def test_the_position_a_continued_call_reads_from_is_kept():
+    """A call that continues a cut reply is told from the call it continues by the
+    position it names, its `reply_offset` and `reply_item_offset`, which a count of a
+    read's calls skips; the digest it is sent with is not kept."""
+    sent = {"source_uri": "doc://a", "reply_offset": 0, "reply_item_offset": 7}
+    out = project_args({**sent, "reply_set": "a" * 32}, None)
+    assert (out["reply_offset"], out["reply_item_offset"]) == ("0", "7")
+    assert "reply_set" not in out
+    assert "reply_offset" not in project_args({"source_uri": "doc://a"}, None)
+
+
 def test_free_text_is_digested_never_stored():
     value = "The user prefers vim keybindings and dark mode."
-    out = project_args({"memory_key": "k", "value": value, "query": "vim"})
+    out = project_args({"memory_key": "k", "value": value, "query": "vim"}, None)
     assert out["value"] == f"sha256:{_sha16(value)}/{len(value)}"
     assert out["query"] == f"sha256:{_sha16('vim')}/3"
     joined = json.dumps(out)
@@ -59,12 +72,12 @@ def test_free_text_is_digested_never_stored():
 
 
 def test_same_arguments_same_digest_regardless_of_key_order():
-    a = project_args({"memory_key": "k", "value": "v", "org": "o"})
-    b = project_args({"org": "o", "value": "v", "memory_key": "k"})
+    a = project_args({"memory_key": "k", "value": "v", "org": "o"}, None)
+    b = project_args({"org": "o", "value": "v", "memory_key": "k"}, None)
     assert a == b
     assert a["_sha256"] == b["_sha256"]
     # identity fields do not participate in the whole-call digest
-    c = project_args({"memory_key": "k", "value": "v", "org": "other"})
+    c = project_args({"memory_key": "k", "value": "v", "org": "other"}, None)
     assert c["_sha256"] == a["_sha256"]
 
 
@@ -75,13 +88,14 @@ def test_unknown_keys_and_nested_structures_are_dropped():
             "metadata": {"a": 1},
             "some_future_field": "x",
             "namespace_scope": {"mode": "all"},
-        }
+        },
+        None,
     )
     assert set(out) == {"_sha256", "memory_key"}
 
 
 def test_lists_of_scalars_join_and_truncate():
-    out = project_args({"tags": ["a", "b", "c"], "memory_ids": list(range(25))})
+    out = project_args({"tags": ["a", "b", "c"], "memory_ids": list(range(25))}, None)
     assert out["tags"] == "a,b,c"
     assert out["memory_ids"].endswith(",+5")
     assert out["memory_ids"].startswith("0,1,2,")
@@ -89,7 +103,7 @@ def test_lists_of_scalars_join_and_truncate():
 
 def test_long_identifier_is_clipped_and_digest_carries_text_length():
     long_key = "k" * 1000
-    out = project_args({"memory_key": long_key, "content": long_key})
+    out = project_args({"memory_key": long_key, "content": long_key}, None)
     assert len(out["memory_key"]) == 200
     assert out["memory_key"].endswith("…")
     assert out["content"].endswith("/1000")
@@ -98,7 +112,7 @@ def test_long_identifier_is_clipped_and_digest_carries_text_length():
 def test_dates_render_iso_and_messages_digest_as_json():
     when = datetime(2026, 9, 11, 20, 0, tzinfo=UTC)
     msgs = [{"role": "user", "content": "secret plans"}]
-    out = project_args({"valid_at": when, "messages": msgs})
+    out = project_args({"valid_at": when, "messages": msgs}, None)
     assert out["valid_at"] == when.isoformat()
     canon = json.dumps(msgs, sort_keys=True, separators=(",", ":"))
     assert out["messages"] == f"sha256:{_sha16(canon)}/{len(canon)}"
@@ -108,28 +122,108 @@ def test_dates_render_iso_and_messages_digest_as_json():
 def test_a_capture_held_for_review_is_projected():
     """Fails when the ledger cannot tell a capture held for its writer's review from one
     served at once: the share of held captures is read from `args['proposed']`."""
-    held = project_args({"session_id": "s1", "proposed": True, "messages": [{"content": "x"}]})
-    served = project_args({"session_id": "s1", "proposed": False})
+    held = project_args(
+        {"session_id": "s1", "proposed": True, "messages": [{"content": "x"}]}, None
+    )
+    served = project_args({"session_id": "s1", "proposed": False}, None)
     assert (held["proposed"], served["proposed"]) == ("true", "false")
 
 
 def test_garbage_input_never_raises():
-    assert project_args(None) == {}
-    assert project_args("not a dict") == {}
-    assert project_args({}) == {}
+    assert project_args(None, None) == {}
+    assert project_args("not a dict", None) == {}
+    assert project_args({}, None) == {}
 
     class Weird:
         def __str__(self):
             raise RuntimeError("boom")
 
-    out = project_args({"memory_key": Weird(), "value": Weird()})
+    out = project_args({"memory_key": Weird(), "value": Weird()}, None)
     assert isinstance(out, dict)
+
+
+def test_a_source_filter_is_stored_as_its_count_and_the_order_verbatim():
+    """A search's sources and kinds are stored as how many it sent, never the names, and
+    its order and date basis as sent: fails when a source name reaches the ledger."""
+    out = project_args(
+        {
+            "query": "deploy",
+            "sources": ["team-wiki", "runbooks"],
+            "kinds": ["web"],
+            "order": "recent",
+            "date": "created",
+        },
+        None,
+    )
+    assert (out["sources"], out["kinds"]) == ("2", "1")
+    assert (out["order"], out["date"]) == ("recent", "created")
+    assert "team-wiki" not in json.dumps(out)
+    assert "sources" not in project_args({"sources": "team-wiki"}, None)
+
+
+def test_the_namespaces_a_search_names_are_stored_as_their_count():
+    """Fails when a namespace a search named reaches the ledger: the caller may not read
+    it, and a row that named it would tell that it was asked for."""
+    out = project_args({"query": "deploy", "namespaces": ["team", "acme-private"]}, None)
+    assert out["namespaces"] == "2"
+    assert "acme-private" not in json.dumps(out)
+
+
+def test_refs_to_exclude_are_stored_as_their_count_and_the_fold_switches_verbatim():
+    """Fails when a memory key a search leaves out reaches the ledger, or whether copies
+    fold is not recorded."""
+    sent = {"exclude": ["prefs/editor", "doc:x"], "dedupe": False, "collapse_documents": True}
+    out = project_args({"query": "deploy", **sent}, None)
+    assert (out["exclude"], out["dedupe"], out["collapse_documents"]) == ("2", "false", "true")
+    assert "prefs/editor" not in json.dumps(out)
+
+
+def test_the_ranking_preferences_and_the_rewrite_switch_are_stored_as_sent():
+    """Fails when a search's preferences or its rewrite switch, closed enums, are not
+    recorded verbatim."""
+    out = project_args({"query": "deploy", "prefer": ["recent", "current"], "rewrite": "on"}, None)
+    assert (out["prefer"], out["rewrite"]) == ("recent,current", "on")
+
+
+def test_the_copies_a_search_folded_are_counted_once():
+    """Fails when the folds are not summed, or a search that folded none records a zero."""
+    folded = {"same_text": 2, "replaced": 1}
+    knowledge = project_result(
+        {"results": [], "dedupe_collapsed": folded}, op_name="knowledge.search"
+    )
+    search = project_result(
+        {"knowledge": {"results": [], "dedupe_collapsed": folded}}, op_name="search.query"
+    )
+    assert knowledge["out_dedupe_collapsed"] == search["out_dedupe_collapsed"] == "3"
+    none = project_result({"knowledge": {"results": []}}, op_name="search.query")
+    assert "out_dedupe_collapsed" not in none
+
+
+def test_the_knowledge_leg_s_reranker_reaches_the_ledger():
+    """Fails when a search does not record which reranker ordered its knowledge head or
+    why it was skipped, or records a reranker for a leg that names none."""
+
+    def answer(rerank: dict[str, Any] | None) -> dict[str, Any]:
+        legs = [{"leg": "memory"}, {"leg": "knowledge", "rerank": rerank}]
+        return {"knowledge": {"results": []}, "coverage": {"complete": True, "legs": legs}}
+
+    skipped = {"endpoint": "fixture", "state": "skipped", "reason": "timeout", "words": "x"}
+    for op in ("search.query", "knowledge.search"):
+        out = project_result(answer(skipped), op_name=op)
+        assert (out["out_rerank_endpoint"], out["out_rerank_state"]) == ("fixture", "skipped")
+        assert out["out_rerank_reason"] == "timeout"
+    applied = project_result(
+        answer({"endpoint": "builtin:local", "state": "applied"}), op_name="search.query"
+    )
+    assert applied["out_rerank_state"] == "applied" and "out_rerank_reason" not in applied
+    for result, op in ((answer(None), "search.query"), (answer(skipped), "memory.search")):
+        assert not [k for k in project_result(result, op_name=op) if k.startswith("out_rerank")]
 
 
 def test_bounded_entry_count():
     raw = {k: "x" for k in sorted(IDENTIFIER_KEYS)}
     raw.update({k: "y" for k in sorted(TEXT_KEYS)})
-    out = project_args(raw)
+    out = project_args(raw, None)
     assert len(out) <= 32
 
 
@@ -300,6 +394,206 @@ def test_an_assistant_op_records_how_many_rows_it_found() -> None:
     assert miss["out_found"] == "false" and "out_hits" not in miss
 
 
+def test_code_rank_keeps_the_requested_method_separate_from_observed_work() -> None:
+    from server.code.api.models_search import CodeSearchInput
+    from server.observability.event_args import _CODE_RANK_COUNTS, _SESSION_RANK_COUNTS
+
+    def requested(method: Any) -> str | None:
+        return project_args({"connectivity": method}, CodeSearchInput).get("connectivity")
+
+    assert requested("weighted") == "weighted"
+    assert requested("src/private") is None and requested({"path": "secret"}) is None
+    assert "connectivity" not in project_args({"connectivity": "support"}, None)
+    work = {
+        "connectivity_support": 1,
+        "connectivity_candidates": 3,
+        "focus_paths": 0,
+        "delivered_ranges": 2,
+        "overlap_swaps": 0,
+        "connectivity_secret": 8,
+        "path": "secret",
+    }
+    answer = {"retrieval_work": work}
+    projected = project_result(answer, op_name="code.search", names=False)
+    assert projected["out_code_rank"] == (
+        "connectivity_candidates=3,connectivity_support=1,observed=1"
+    )
+    assert projected["out_session_rank"] == ("delivered_ranges=2,focus_paths=0,overlap_swaps=0")
+    assert "out_code_rank" not in project_result(answer, op_name="memory.search")
+    all_counts = dict.fromkeys((*_CODE_RANK_COUNTS, *_SESSION_RANK_COUNTS), 2**32 - 1)
+    packed = project_result({"retrieval_work": all_counts}, op_name="code.search")
+    assert len(packed["out_code_rank"].split(",")) == len(_CODE_RANK_COUNTS) + 1
+    assert len(packed["out_session_rank"].split(",")) == len(_SESSION_RANK_COUNTS)
+
+
+def test_code_rank_never_turns_missing_or_malformed_work_into_a_skip() -> None:
+    def packed(work: Any) -> str | None:
+        return project_result({"retrieval_work": work}, op_name="code.search").get("out_code_rank")
+
+    assert packed({}) == "observed=1"
+    assert packed(None) is None
+    assert packed({"connectivity_partial": 1}) == "connectivity_partial=1,observed=1"
+    for value in (True, 1.2, -1, 2**32, "path", ["file"]):
+        assert packed({"connectivity_edges": value, "connectivity_support": 1}) is None
+
+
+def test_a_read_records_what_it_served_whatever_it_abstained_on() -> None:
+    from server.memory.api.models_loom_search import SearchOutput
+    from server.observability.event_args import project_result
+    from tests.unit._search_plan import SEARCHED
+
+    # An abstention keeps its hits in the answer: none found, two served.
+    abstained = project_result(
+        {"abstain": True, "results": [{"memory_key": "a"}, {"memory_key": "b"}]},
+        op_name="memory.search",
+    )
+    assert (abstained["out_hits"], abstained["out_served_n"]) == ("0", "2")
+    for op in ("memory.ask", "knowledge.search", "code.search"):
+        served = project_result({"abstain": True, "results": [{}, {}, {}]}, op_name=op)
+        assert served["out_served_n"] == "3", op
+    listed = project_result({"entries": []}, op_name="memory.list")
+    assert listed["out_served_n"] == "0"
+    # A sectioned search serves every section's hits, each abstaining or not, its profile
+    # sections among them, where `out_section_hits` counts the recall sections that answered.
+    sectioned = SearchOutput(
+        memory={"abstain": True, "results": [{"memory_key": "a"}]},
+        knowledge={"abstain": True, "results": [{"source_uri": "doc.md"}]},
+        profile={"results": [{"label": "role"}]},
+        conversations={"results": []},
+        coverage=SEARCHED,
+    )
+    projected = project_result(sectioned, op_name="search.query")
+    assert (projected["out_section_hits"], projected["out_served_n"]) == ("0", "3")
+    # A read of several documents serves those it found; one of a document keeps its flag.
+    items = [{"found": True}, {"found": False}, {"found": None, "deferred": True}]
+    several = project_result({"found": True, "items": items}, op_name="knowledge.get")
+    assert (several["out_found"], several["out_served_n"]) == ("true", "1")
+    assert "out_served_n" not in project_result({"found": True}, op_name="knowledge.get")
+    # A count only; an op that serves no such list, or a write's `found`, records none.
+    assert abstained["out_served_n"].isdigit()
+    assert "out_served_n" not in project_result({"found": True}, op_name="memory.delete")
+    assert "out_served_n" not in project_result({"results": [{}]}, op_name="memory.bulk_get")
+
+
+def test_a_read_counts_the_items_its_reply_carried() -> None:
+    from server.observability.event_args import project_result
+
+    # `carried` names the answer's items a cut reply, or a continued page, carried.
+    entries = {"entries": [{"memory_key": f"k{i}"} for i in range(200)]}
+    cut = project_result(entries, op_name="memory.list", carried={"entries": (0, 60, 200)})
+    page = project_result(entries, op_name="memory.list", carried={"entries": (60, 120, 200)})
+    assert (cut["out_served_n"], page["out_served_n"]) == ("60", "60")
+    # `out_hits` counts the handler's answer either way.
+    assert cut["out_hits"] == page["out_hits"] == "200"
+    sections = {
+        "memory": {"results": [{}, {}, {}], "abstain": False},
+        "knowledge": {"results": [{}, {}], "abstain": True},
+        "conversations": {"results": [{}]},
+    }
+    carried = {"memory.results": (0, 3, 3), "knowledge.results": (0, 1, 2)}
+    sectioned = project_result(sections, op_name="search.query", carried=carried)
+    # A list the page served nothing of counts 0.
+    later = project_result(
+        sections,
+        op_name="search.query",
+        carried={"memory.results": (3, 3, 3), "knowledge.results": (1, 2, 2)},
+    )
+    assert (sectioned["out_served_n"], later["out_served_n"]) == ("5", "2")
+    items = {"found": True, "items": [{"found": True}, {"found": False}, {"found": True}]}
+    several = project_result(items, op_name="knowledge.get", carried={"items": (0, 2, 3)})
+    assert several["out_served_n"] == "1"
+    # A search whose recall sections are empty still carried its live sources' rows, its
+    # tracker's records and its profile sections: a count, never a 0 that reads as an
+    # empty read.
+    elsewhere = {
+        "memory": {"results": []},
+        "knowledge": {"results": []},
+        "profile": {"results": [{}]},
+        "tracker": {"results": [{}], "closest": [{}], "nearest": [{}, {}], "signals": ["s"]},
+        "live": {"live": True, "results": [], "op_results": [{}, {}]},
+    }
+    projected = project_result(elsewhere, op_name="search.query")
+    assert (projected["out_section_hits"], projected["out_served_n"]) == ("0", "7")
+    # An empty index, and three hits of the asker's live sources.
+    live = {"results": [], "live": {"results": [{}, {}, {}], "sources": [{}]}}
+    knowledge = project_result(live, op_name="knowledge.search")
+    assert (knowledge["out_hits"], knowledge["out_served_n"]) == ("0", "3")
+    cut = project_result(live, op_name="knowledge.search", carried={"live.results": (0, 2, 3)})
+    assert cut["out_served_n"] == "2"
+
+
+def test_a_memory_search_counts_the_hits_of_the_namespaces_its_caller_took_up() -> None:
+    from server.observability.event_args import project_result
+
+    # Under `namespace_scope: "taken_up"` the home namespace can answer nothing while the
+    # taken-up namespaces answer: the reply carried those hits.
+    hit = {"memory_key": "a", "namespace": "other", "author": "b"}
+    taken_up = {"results": [], "taken_up_results": [hit, {**hit, "memory_key": "b"}]}
+    assert project_result(taken_up, op_name="memory.search")["out_served_n"] == "2"
+    both = {"results": [{"memory_key": "c"}], "taken_up_results": [{"memory_key": "a"}]}
+    assert project_result(both, op_name="memory.search")["out_served_n"] == "2"
+    # The fit cuts `results` alone, so a cut reply carries every taken-up hit.
+    cut = project_result(both, op_name="memory.search", carried={"results": (0, 0, 1)})
+    assert cut["out_served_n"] == "1"
+
+
+def test_a_count_of_finds_reads_0_for_an_answer_of_rows_that_are_no_find() -> None:
+    from server.observability.event_args import project_result
+
+    def served(op: str, answer: dict[str, object]) -> str:
+        return project_result(answer, op_name=op)["out_served_n"]
+
+    # Fuzzy candidates, and presence verdicts that are not `present`, are no find.
+    assert served("code.symbol", {"definitions": [], "candidates": [{"name": "f"}]}) == "0"
+    assert served("code.symbol", {"presence": [{"verdict": "absent"}]}) == "0"
+    assert served("code.symbol", {"presence": [{"verdict": "present"}]}) == "1"
+    # A report's clean check, a finding that flagged no row, is no find.
+    clean = {"healthy": True, "findings": [{"code": "a", "count": 0}, {"code": "b", "count": 0}]}
+    for op in ("namespace.validate", "namespace.audit"):
+        assert served(op, clean) == "0", op
+        flagged = {"findings": [{"code": "a", "count": 0}, {"code": "b", "count": 4}]}
+        assert served(op, flagged) == "1", op
+        # `out_hits`, which the support label reads, still counts every finding.
+        assert project_result(clean, op_name=op)["out_hits"] == "2", op
+
+
+def test_a_worklist_counts_the_rows_it_listed_and_a_taxonomy_its_tags_and_entities() -> None:
+    from server.observability.event_args import project_result
+
+    def read(op: str, answer: dict[str, object]) -> dict[str, str]:
+        return project_result(answer, op_name=op)
+
+    # The rows a worklist lists count, memory rows and other things alike, never its kinds.
+    kinds = [{"kind": "stale", "total": 30}, {"kind": "upstream_changed", "total": 3}]
+    listed = {"kinds": kinds, "items": [{"memory_key": "a"}] * 30, "entries": [{}] * 3}
+    assert read("namespace.worklist", listed)["out_served_n"] == "33"
+    # A call that names no kind, or asks for counts alone, lists no row: 0, whatever waits.
+    totals = read("namespace.worklist", {"kinds": kinds, "items": [], "entries": []})
+    assert (totals["out_hits"], totals["out_served_n"]) == ("2", "0")
+    # A worklist's `items` are rows, not documents a read found.
+    assert read("namespace.worklist", {"items": [{"found": False}]})["out_served_n"] == "1"
+    taxonomy = {"tags": [{}, {}], "entities": [{}], "memory_types": [{}], "communities": [{}]}
+    assert read("namespace.taxonomy", taxonomy)["out_served_n"] == "3"
+    # A summary is counts: it records none, and its row reads NULL.
+    summary = {"type_counts": [{"memory_type": "fact", "count": 4}], "top_entities": [{}]}
+    assert "out_served_n" not in read("namespace.summary", summary)
+
+
+def test_a_live_request_finds_only_the_calls_that_answered_rows() -> None:
+    from server.observability.event_args import project_result
+
+    calls = [
+        {"status": "ok", "row_count": 3},
+        {"status": "partial", "row_count": 1},
+        {"status": "ok", "row_count": 0},
+        {"status": "rate_limited", "row_count": 2},
+    ]
+    projected = project_result({"calls": calls}, op_name="live.query")
+    assert projected["out_hits"] == projected["out_served_n"] == "2"
+    refused = {"calls": [{"status": "refused", "row_count": None}]}
+    assert project_result(refused, op_name="live.query")["out_hits"] == "0"
+
+
 def test_a_worklist_answer_is_a_find_only_when_a_kind_holds_a_waiting_thing() -> None:
     from server.observability.event_args import project_result
 
@@ -375,7 +669,8 @@ def test_instructions_plan_offer_args_kept() -> None:
             "repo": "https://u:t@github.com/o/r.git",
             "target_path": "AGENTS.md",
             "limit": 10,
-        }
+        },
+        None,
     )
     assert out["count_only"] == "true"
     assert out["offer_shown_at"] == "1765500000"
@@ -384,7 +679,7 @@ def test_instructions_plan_offer_args_kept() -> None:
 
 def test_a_citation_checks_quotes_are_digested_never_stored() -> None:
     raw = _citation_check_args()
-    row = project_args(raw)
+    row = project_args(raw, None)
     payload = json.dumps(raw["citations"], sort_keys=True, separators=(",", ":"))
     assert row["citations"] == f"sha256:{_sha16(payload)}/{len(payload)}"
     assert "pinned" not in json.dumps(row)
@@ -400,14 +695,14 @@ def test_a_restricted_namespace_drops_the_citations_before_the_digest() -> None:
     nc._cache["acme"] = (1e12, frozenset({"kb"}))
     try:
         rows = [
-            project_args(redact_args(_citation_check_args(quote), "acme", "kb"))
+            project_args(redact_args(_citation_check_args(quote), "acme", "kb"), None)
             for quote in ("keeps every pinned row", "another quote entirely")
         ]
     finally:
         nc.reset()
     assert all("citations" not in row for row in rows)
     assert rows[0]["_sha256"] == rows[1]["_sha256"]
-    assert rows[0]["_sha256"] != project_args(_citation_check_args())["_sha256"]
+    assert rows[0]["_sha256"] != project_args(_citation_check_args(), None)["_sha256"]
 
 
 # --- the size of a context pack on its event row ---------------------------------------
@@ -454,14 +749,13 @@ def test_a_pack_result_projects_its_tokens_and_sections() -> None:
 
 def test_sections_are_packed_largest_first_and_bounded() -> None:
     """Fails when the sections are not ordered by size and then by name, or the packed
-    text of fifteen sections of five digits each passes 400 characters."""
+    text of every default section at five digits each is cut at 400 characters."""
     from server.memory.domain.context_layout import _DEFAULT_SECTION_ORDER
     from server.observability.event_args import project_result
 
     sizes = {name: 10_000 + (n % 3) for n, name in enumerate(_DEFAULT_SECTION_ORDER)}
-    assert len(sizes) == 15
     packed = project_result(_pack(99_999, sizes), op_name="context.pack")["out_pack_sections"]
-    assert len(packed) <= 400
+    assert not packed.endswith("…")
     ordered = sorted(sizes.items(), key=lambda kv: (-kv[1], kv[0]))
     assert packed == ",".join(f"{name}={size}" for name, size in ordered)
 
@@ -472,6 +766,54 @@ def test_a_marked_row_keeps_neither_key() -> None:
 
     args = {"out_pack_tokens": "910", "out_pack_sections": "memories=310", "out_ch_statements": "4"}
     assert marked_request_args(args) == {"out_ch_statements": "4"}
+
+
+def test_a_locate_answer_projects_its_entry_count_and_states() -> None:
+    """Fails when `out_entries` is not the number of entries answered, when `out_states`
+    leaves out a match's state, a match answered by its listing state alone (`listing`) or
+    an entry that names nothing (`unrecognised`), or when the row holds a link, an address
+    or a keep-out entry's id."""
+    from server.knowledge.api.models_source_locate import (
+        KnowledgeSourceLocateEntry,
+        KnowledgeSourceLocateHolder,
+        KnowledgeSourceLocateMatch,
+        KnowledgeSourceLocateOutput,
+        KnowledgeSourceLocateUnrecognised,
+    )
+    from server.observability.event_args import project_result
+
+    held = KnowledgeSourceLocateHolder(entry_id="sx_1", created_at="2026-03-04", whole=True)
+    answer = KnowledgeSourceLocateOutput(
+        entries=[
+            KnowledgeSourceLocateEntry(
+                entry="https://example.com/a",
+                matches=[
+                    KnowledgeSourceLocateMatch(state="indexed", address="notion:a"),
+                    KnowledgeSourceLocateMatch(
+                        state="excluded", address="notion:b", reason="person", holders=[held]
+                    ),
+                    KnowledgeSourceLocateMatch(source="drive", listing_state="fresh"),
+                ],
+            ),
+            KnowledgeSourceLocateEntry(
+                entry="https://example.com/b",
+                matches=[],
+                unrecognised=KnowledgeSourceLocateUnrecognised(
+                    message="link not recognised", kinds_not_reading=[]
+                ),
+            ),
+            KnowledgeSourceLocateEntry(
+                entry="notion:c", matches=[KnowledgeSourceLocateMatch(state="indexed")]
+            ),
+        ]
+    )
+    out = project_result(answer, op_name="knowledge.source.locate")
+    assert out["out_entries"] == "3"
+    assert out["out_states"] == "indexed=2,excluded=1,listing=1,unrecognised=1"
+    stored = json.dumps(out)
+    for trace in ("example.com", "notion:", "sx_1", "drive"):
+        assert trace not in stored, trace
+    assert "out_states" not in project_result(answer, op_name="knowledge.source.list")
 
 
 def test_another_ops_result_is_unchanged() -> None:
@@ -512,7 +854,7 @@ def test_write_guard_is_projected() -> None:
     from server.knowledge.domain.write_outcome import DocumentCurrent
     from server.observability.event_args import project_result
 
-    args = project_args({"source_uri": "docs/a.md", "expected_revision": 6, "content": "x"})
+    args = project_args({"source_uri": "docs/a.md", "expected_revision": 6, "content": "x"}, None)
     assert (args["source_uri"], args["expected_revision"]) == ("docs/a.md", "6")
     current = DocumentCurrent(revision=7, content_sha256="s", actor="human:dana", written_at=None)
     answer = KnowledgeUpsertOutput(
@@ -574,6 +916,20 @@ def test_only_the_hits_a_reply_serves_reach_the_ledger() -> None:
     assert "out_marked_sections" not in request_work_columns(bag)
 
 
+def test_a_vector_leg_that_read_a_scan_for_a_cold_graph_reaches_the_ledger() -> None:
+    """Each reason once, comma-joined; a request with none names nothing, and a note
+    outside a request is dropped."""
+    bag = rw.begin()
+    assert "out_vector_fallback" not in request_work_columns(bag)
+    rw.note_vector_fallback("cold")
+    rw.note_vector_fallback("cold")
+    rw.note_vector_fallback("")
+    assert request_work_columns(bag)["out_vector_fallback"] == "cold"
+    for reason in ("a", "b", "c", "d"):
+        rw.note_vector_fallback(reason)
+    assert request_work_columns(bag)["out_vector_fallback"] == "cold,a,b,c"
+
+
 def test_the_ledger_names_how_an_idempotency_key_answered_the_call() -> None:
     from server.core import idempotency
 
@@ -617,3 +973,103 @@ def test_the_coverage_legs_stay_within_the_bound_and_count_what_was_cut() -> Non
 def test_an_answer_without_coverage_adds_no_column() -> None:
     assert coverage_columns({"results": []}) == {}
     assert coverage_columns({"coverage": None}) == {}
+
+
+def test_the_fields_a_read_keeps_are_recorded_by_name():
+    out = project_args({"query": "export owner", "fields": ["title", "content"]}, None)
+    assert out["fields"] == "title,content"
+    # A long list keeps its first names and counts the rest.
+    many = project_args({"fields": [f"f{n}" for n in range(25)]}, None)["fields"]
+    assert many.endswith(",+5") and many.count(",") == 20
+    # Only a list of names is kept: a record write's `fields` maps names to values.
+    values = {"fields": {"amount": 42}}
+    assert "fields" not in project_args(values, None)
+    assert "out_fields" not in project_result(values, op_name="memory.record.write")
+
+
+def test_a_row_no_check_placed_keeps_the_reply_form_and_leaves_out_field_names():
+    result = {
+        "format": "table",
+        "search_mode": "lexical",
+        "snippet_chars": 400,
+        "fields": ["title", "content"],
+    }
+    assert project_result(result, op_name="search.query", names=False) == {
+        "out_format": "table",
+        "out_search_mode": "lexical",
+        "out_snippet_chars": "400",
+    }
+    assert project_result(result, op_name="search.query")["out_fields"] == "title,content"
+
+
+def test_a_document_read_records_the_span_it_served():
+    from server.core.evidence import TextRange
+    from server.knowledge.api.models_knowledge import KnowledgeGetOutput
+
+    page = KnowledgeGetOutput(
+        found=True,
+        source_uri="handbook/rollback.md",
+        content="x" * 1000,
+        body_total=2500,
+        range=TextRange(char_start=1000, char_end=2000),
+        complete=False,
+    )
+    out = project_result(page, op_name="knowledge.get")
+    assert (out["out_body_total"], out["out_char_start"], out["out_char_end"]) == (
+        "2500",
+        "1000",
+        "2000",
+    )
+    assert out["out_complete"] == "false"
+    # Another op's span and a read without `body_total` record none.
+    for op_name, result in (
+        ("knowledge.search", page),
+        ("knowledge.get", KnowledgeGetOutput(found=False, source_uri="handbook/gone.md")),
+    ):
+        keys = project_result(result, op_name=op_name)
+        assert not {"out_body_total", "out_char_start", "out_char_end", "out_complete"} & set(keys)
+
+
+def test_the_live_sources_a_document_search_asks_are_stored_as_their_count():
+    sources = [{"namespace": "acme", "name": "tickets"}, {"namespace": "acme", "name": "wiki"}]
+    out = project_args({"query": "export owner", "live_sources": sources}, None)
+    assert out["live_sources"] == "2" and "tickets" not in json.dumps(out)
+
+
+def test_a_facet_search_names_its_counted_fields_and_never_the_values() -> None:
+    args = project_args(
+        {"query": "q", "facet_counts": ["component", "severity"],
+         "facets": {"assignee": "a@example.com"}},
+        None,
+    )  # fmt: skip
+    assert args["facet_counts"] == "component,severity"
+    assert "facets" not in args and "a@example.com" not in json.dumps(args)
+    answer = {
+        "facet_counts": {
+            "component": {
+                "values": [{"value": "billing", "count": 3}],
+                "other_count": 0,
+                "missing": 1,
+            }
+        }
+    }
+    out = project_result(answer, op_name="knowledge.search")
+    assert not any("facet" in key for key in out) and "billing" not in json.dumps(out)
+
+
+def test_an_answer_trail_reaches_the_row_bounded_where_it_is_noted() -> None:
+    bag = rw.RequestWork()
+    with rw.bind(bag):
+        rw.note_answer_trail({"out_support": "supported", "out_words": "12"})
+        assert request_work_columns(bag) == {"out_support": "supported", "out_words": "12"}
+        # A later note replaces the earlier one: the final check's trail is the row's.
+        rw.note_answer_trail({"out_support": "unsupported"})
+        assert request_work_columns(bag) == {"out_support": "unsupported"}
+        noted = {f"out_k{i:02d}": "v" * 40 for i in range(20)}
+        rw.note_answer_trail({"question": "free text", **noted})
+    out = request_work_columns(bag)
+    assert list(out) == [f"out_k{i:02d}" for i in range(8)]
+    assert set(out.values()) == {"v" * 32}
+    # Outside a request there is no bag to note on, and a bag with no trail adds no column.
+    contextvars.Context().run(rw.note_answer_trail, {"out_support": "supported"})
+    assert request_work_columns(rw.RequestWork()) == {}

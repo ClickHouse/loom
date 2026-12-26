@@ -264,7 +264,14 @@ async def _refused_nothing(e: BaseException) -> bool:
 
 def _backoff(attempts: int) -> float:
     """A refused job's wait: the delivery interval, doubled at each claim it has had."""
-    return min(settings.pg_delivery_interval_seconds * 2.0 ** max(attempts - 1, 0), _MAX_BACKOFF_S)
+    delay = float(settings.pg_delivery_interval_seconds)
+    if delay <= 0:
+        return 0.0
+    for _ in range(attempts - 1):
+        if delay >= _MAX_BACKOFF_S:
+            break
+        delay *= 2
+    return min(delay, _MAX_BACKOFF_S)
 
 
 async def insert(table: str, rows: list[dict[str, Any]]) -> None:

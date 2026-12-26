@@ -64,14 +64,21 @@ def history_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     async def no_copies(*_a: Any, **_k: Any) -> dict[str, int]:
         return {}
 
+    async def no_principals(*_a: Any, **_k: Any) -> dict[str, int]:
+        return dict.fromkeys(erasure_census.PRINCIPAL_RESIDUE, 0)
+
     row = tuple(s for s in erasure_census._CENSUS if s.table == HISTORY)
     monkeypatch.setattr(erasure_census, "_CENSUS", row)
     monkeypatch.setattr(erasure_census, "copy_residue", no_copies)
+    # A user census also counts the memory versions that name the user as a principal.
+    monkeypatch.setattr(erasure_census, "count_principals", no_principals)
     monkeypatch.setattr(lease_writes, "fenced", fenced)
 
 
 async def _left(ch: KeptCH, user: str) -> int:
-    residue = await erasure_census.table_residue("o", "user_id", user, ch=ch, spellings=[user])
+    residue = await erasure_census.table_residue(
+        "o", "user_id", user, ch=ch, contact_keys=[], spellings=[user]
+    )
     return residue[HISTORY]
 
 

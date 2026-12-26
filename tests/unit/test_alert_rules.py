@@ -62,6 +62,21 @@ CLOSED = {
     # The transcriber queue-age gauge's format and route: audio or video, up or down.
     "format",
     "route",
+    # The erasure saga gauges' scope type: one of the five erasure scopes.
+    "scope_type",
+    # The rerank metrics' endpoint: a configured endpoint's name or a builtin's kind.
+    "endpoint",
+    # A backup's table group: governance, memory or content.
+    "table_group",
+    # The search leg CPU gauges' leg (`leg_work.SEARCH_LEGS`) and exported quantile.
+    "leg",
+    "quantile",
+    # An answer's support grade and whether a citation or a name failed its check.
+    "grade",
+    "check_failed",
+    # An `after_write.schedule` step's name: a fixed one, or an op's name with a fixed
+    # suffix, such as `<op>.follow` or `<op>.drop-undeclared`.
+    "step",
 }
 JOB = 'job="__JOB__"'
 # The job `make check-alerts` renders (release loom in namespace loom), and another
@@ -128,11 +143,11 @@ class _Meter:
 def instruments(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, tuple[str, str]]]:
     """Every instrument a server process makes at startup, Postgres ones included. The
     registrations keep their instruments in module globals, restored afterwards."""
-    from server.observability import metrics, metrics_gauges, otel, pg_pipeline
+    from server.observability import metrics, metrics_gauges, otel, pg_pipeline, roots
     from server.settings import settings
 
     monkeypatch.setattr(settings, "pg_dsn", "postgres://loom@pg/loom")
-    modules: list[ModuleType] = [otel, metrics, metrics_gauges, pg_pipeline]
+    modules: list[ModuleType] = [otel, metrics, metrics_gauges, pg_pipeline, roots]
     saved = [(m, dict(vars(m))) for m in modules]
     try:
         meter = _Meter()
@@ -147,6 +162,14 @@ def instruments(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, tuple[str
             agent_trusts_probe=dict,
             index_cache_probe=dict,
             slack_follow_probe=dict,
+            unshare_probe=dict,
+            requalify_probe=dict,
+            recording_stall_probe=dict,
+            permission_recheck_probe=dict,
+            backup_probe=dict,
+            restore_drill_probe=dict,
+            replicas_probe=dict,
+            search_leg_probe=dict,
         )
         yield meter.made
     finally:

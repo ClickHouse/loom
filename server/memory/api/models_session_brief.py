@@ -33,8 +33,9 @@ from server.memory.domain.session_brief import (
     BriefEvent,
     BriefSections,
 )
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 MAX_EVENTS = 4000
 # Each prefix is one primary-key range of the list's read.
@@ -44,7 +45,7 @@ _KEY_OR_EMPTY = r"^$|" + STORED_KEY_PATTERN
 Trigger = Literal["precompact", "session_end", "stop", "manual", "model"]
 
 
-class SessionBriefSaveInput(_Identity, AudienceInput):
+class SessionBriefSaveInput(_Identity, PerItemInput, AudienceInput):
     """Revise (or start) one brief. Give `events` (what happened since the
     last save) or `sections` (a brief you wrote yourself), or both."""
 
@@ -127,7 +128,7 @@ class SessionBriefSaveOutput(AudienceEcho):
     stats: SessionBriefStats = Field(default_factory=SessionBriefStats)
 
 
-class SessionBriefGetInput(_Identity, ReplyChars, AudienceInput):
+class SessionBriefGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """Load a brief: by `brief_key`, else the newest brief a given session
     wrote (`from_session`), else the newest for `project`."""
 
@@ -209,7 +210,7 @@ class SessionBriefGetOutput(AudienceEcho):
     repos: list[str] = Field(default_factory=list)
 
 
-class SessionBriefListInput(_Identity, ReplyChars, AudienceInput):
+class SessionBriefListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # Only briefs of this project; empty = every project.
     project: str = Field(default="", max_length=120)
     # True = only the calling agent's briefs; default every agent's.

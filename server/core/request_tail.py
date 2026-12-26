@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import Context, ContextVar, copy_context
 from functools import partial
@@ -12,6 +12,7 @@ from typing import Any, NamedTuple
 
 import anyio
 
+from server.core import request_work, shielded
 from server.core.ch import class_timeout_s, current_query_tag, query_tag, statement_timeout
 
 log = logging.getLogger("loom.request_tail")
@@ -27,6 +28,8 @@ class RequiredTailError(RuntimeError):
 
 
 PublicationFence = Callable[[Callable[[], Awaitable[None]]], Awaitable[None]]
+# A step run once the response ended, told whether it was delivered (`after_response`).
+ResponseEnd = Callable[[bool], Coroutine[Any, Any, None]]
 
 
 class _Publication(NamedTuple):
@@ -50,6 +53,7 @@ class _Tail:
     __slots__ = (
         "closed",
         "completed",
+        "endings",
         "has_required",
         "keys",
         "lock",
@@ -58,7 +62,7 @@ class _Tail:
         "steps",
     )
 
-    def __init__(self) -> None:
+    def __init__(self, *, ends_response: bool = False) -> None:
         self.steps: list[tuple[str, Callable[[], Awaitable[Any]], bool]] = []
         self.keys: set[str] = set()
         self.closed = False
@@ -67,6 +71,9 @@ class _Tail:
         self.required_failed = False
         self.lock = asyncio.Lock()
         self.publications: dict[int, _Publication] = {}
+        # The `after_response` steps, on the tail of a request's response alone: a
+        # streamed body's own tail ends no response.
+        self.endings: list[tuple[Context, ResponseEnd]] | None = [] if ends_response else None
 
 
 _tail: ContextVar[_Tail | None] = ContextVar("loom_request_tail", default=None)
@@ -128,6 +135,37 @@ def defer_required(step: Callable[[], Awaitable[Any]]) -> bool:
     return True
 
 
+def after_response(step: ResponseEnd) -> bool:
+    """Run `step(delivered)` once the request's response ended, in this context:
+    `delivered` when a 2xx status and the last body frame were handed to the server, past
+    every required step and publication check, and the transport did not answer an error
+    in place of this call's result (`request_work.withhold_answer`); False when the
+    response was withheld, failed or cut off. A step must not raise. False, with nothing
+    registered, outside the open tail of a request's response (a streamed body's own
+    tail, or none): the caller then decides at once."""
+    tail = _tail.get()
+    if tail is None or tail.closed or tail.endings is None:
+        return False
+    tail.endings.append((copy_context(), step))
+    return True
+
+
+async def _response_ended(tail: _Tail, delivered: bool) -> None:
+    """Start each `after_response` step in the context it was registered in (the
+    handler's has unwound by now) and wait for them; a cancelled wait leaves them running
+    to their end (`shielded.held`)."""
+    ended = [context.run(_end, step, delivered) for context, step in tail.endings or ()]
+    if ended:
+        await asyncio.wait(ended)
+
+
+def _end(step: ResponseEnd, delivered: bool) -> asyncio.Task[None]:
+    """`step` started in the current context, told the response was not delivered when
+    the transport withheld its call's result (`request_work.answer_withheld`)."""
+    delivered = delivered and not request_work.answer_withheld()
+    return shielded.held(step(delivered), name="request.response-end")
+
+
 class _PublicationGroup:
     def __init__(self, tail: _Tail | None, parent: dict[int, _Publication] | None) -> None:
         self.tail, self.parent = tail, parent
@@ -184,6 +222,17 @@ def discard_publication(owner: object) -> None:
         if target is None:
             target = tail.publications
         target.pop(id(owner), None)
+
+
+def retains_publication() -> bool:
+    """Whether the call in progress retained strict final-response evidence: in its open
+    publication group, else on the request's tail. A proof retained under
+    `streaming_scope`, which keeps it on the tail, is not read while a group is open."""
+    held = _publication_group.get()
+    if held is None:
+        tail = _tail.get()
+        held = tail.publications if tail is not None else None
+    return bool(held)
 
 
 async def _publication_check(context: Context, check: Callable[[], Awaitable[Any]]) -> None:
@@ -478,20 +527,27 @@ class RequestTailMiddleware:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
-        tail = _Tail()
+        tail = _Tail(ends_response=True)
         token = _tail.set(tail)
         primary: BaseException | None = None
+        # The status sent, and whether the last body frame went out after it.
+        status, delivered = 0, False
 
         async def _send(message: dict[str, Any]) -> None:
-            if message.get("type") == "http.response.start":
+            nonlocal status, delivered
+            kind = message.get("type")
+            if kind == "http.response.start":
                 await settle(tail)
                 await _publish(tail, lambda: send(message))
-            elif message.get("type") == "http.response.body" and message.get("body"):
+                status = int(message["status"])
+            elif kind == "http.response.body" and message.get("body"):
                 # Empty completion frames publish no bytes; the client may already
                 # have consumed Content-Length and started its next request.
                 await _publish_body(tail, message, send)
             else:
                 await send(message)
+            if kind == "http.response.body" and not message.get("more_body", False):
+                delivered = 200 <= status < 300
 
         try:
             await self.app(scope, receive, _send)
@@ -502,23 +558,26 @@ class RequestTailMiddleware:
             try:
                 try:
                     await settle(tail)
-                except BaseException:  # cleanup failure must not replace a primary outcome
-                    if primary is None:
-                        raise
-            finally:
-                _tail.reset(token)
+                finally:
+                    _tail.reset(token)
+                    await _response_ended(tail, delivered)
+            except BaseException:  # cleanup failure must not replace a primary outcome
+                if primary is None:
+                    raise
 
 
 __all__ = [
     "RequestTailMiddleware",
     "RequiredTailError",
     "active",
+    "after_response",
     "defer",
     "defer_once",
     "defer_required",
     "publication_group",
     "retain_publication",
     "discard_publication",
+    "retains_publication",
     "deferred",
     "drain_required",
     "required_active",

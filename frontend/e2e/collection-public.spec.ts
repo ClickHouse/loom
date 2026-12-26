@@ -17,6 +17,7 @@ const COLLECTIONS = [
 ];
 const PREVIEW = {
   items_readable: 12,
+  items_without_removals: 12,
   rows_readable: 30,
   feeding_sources: [{ name: "eng-wiki", kind: "web", sync_status: "ok", last_synced_at: at }],
   feeding_sources_truncated: false,
@@ -85,7 +86,7 @@ test("a platform admin grants a collection to the public after its dry run, and 
   const dialog = page.getByRole("dialog", { name: "Members of Engineering" });
   await dialog.getByRole("button", { name: ACTION }).click();
   const step = dialog.getByRole("region", { name: TITLE });
-  await expect(step.getByText("12 items become readable outside the org.")).toBeVisible();
+  await expect(step.getByText("12 items with no removal entry become readable outside the org.")).toBeVisible();
   await expect(step.getByText("Sources that write into it: eng-wiki.")).toBeVisible();
   expect(created[0]).toMatchObject({ namespace: "col-eng", subject: "public", role: "viewer", dry_run: true });
   expect(created[0]).not.toHaveProperty("preview_sha256");
@@ -101,7 +102,7 @@ test("a platform admin grants a collection to the public after its dry run, and 
   await dialog.getByRole("button", { name: `Remove ${PUBLIC}` }).click();
   const confirm = page.getByRole("dialog", { name: "Stop making Engineering readable outside the org?" });
   await expect(confirm).toContainText("This server cannot count the rows this hides yet.");
-  await confirm.getByRole("button", { name: "Remove", exact: true }).click();
+  await confirm.getByRole("button", { name: "Stop sharing", exact: true }).click();
   await expect(dialog.getByText(PUBLIC, { exact: true })).toHaveCount(0);
   expect(revoked.map((b) => [b.subject, b.dry_run])).toEqual([
     ["public", true],

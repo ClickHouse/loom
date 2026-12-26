@@ -1,8 +1,9 @@
 /** The label settings on the Governance tab: an org admin's default label change shows
  *  who loses reach before Confirm, which sends the dry run's hash; a subject that changed
- *  since says so and offers the dry run again; a namespace admin sees only the settings
- *  they set; a group declassifies only on a collection; and a setting a server a release
- *  behind ignored is a failure. */
+ *  since says so and offers the dry run again; a label naming namespaces the viewer cannot
+ *  read is locked, as are settings the server could not read; a namespace admin sees only
+ *  the settings they set; a group declassifies only on a collection; and a setting a
+ *  server a release behind ignored is a failure. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import type { NamespaceInfo } from "../../api";
@@ -32,6 +33,7 @@ const INFO = {
   conflict_threshold: null,
   visibility: "private",
   attribution_opt_out: [],
+  label_person_writes: false,
   decision_categories: [],
   label_settings: null,
   created_at: "",
@@ -39,6 +41,7 @@ const INFO = {
 } as NamespaceInfo;
 const PREVIEW = {
   grant_holders: 30,
+  persons_judged: 30,
   persons_losing: 12,
   groups_losing: 2,
   rows_withheld: 340,
@@ -135,6 +138,43 @@ describe("the label settings", () => {
     ]);
   });
 
+  // Fails when a dry run that judged only some grant holders reads as a full count.
+  it("says more may lose reach when only some people were checked", () => {
+    const lines = labelPreviewLines(
+      { ...PREVIEW, grant_holders: 3000, persons_judged: 200, persons_losing: 0, groups_losing: 0 },
+      NAMESPACE,
+    );
+    expect(lines.slice(0, 2)).toEqual([
+      { text: "Nobody checked loses reach", warning: false },
+      { text: "Checked 200 of 3,000 people one by one, admins first: more may lose reach.", warning: false },
+    ]);
+  });
+
+  // Fails when a working_for change's counts are missing before Confirm, or a capped
+  // delegator count reads as exact.
+  it("shows what the named bots read before Confirm, marking a capped count", () => {
+    const counts = {
+      ...PREVIEW,
+      working_for_rows: 1200,
+      working_for_rows_not_by_named_bots: 800,
+      working_for_delegators_without_grant: 5000,
+      working_for_delegators_capped: true,
+    };
+    expect(labelPreviewLines(counts, NAMESPACE).map((l) => l.text)).toEqual([
+      "12 people and 2 groups lose reach",
+      "340 rows are withheld",
+      "Admins who lose this namespace's administration: ada@example.com, bo@example.com (and 1 more)",
+      "Rows in this namespace: 1,200",
+      "Rows not written by these bots: 800",
+      "Delegators of these bots with no grant here: 5,000+",
+      "You keep reach.",
+    ]);
+    const exact = labelPreviewLines({ ...counts, working_for_delegators_capped: false }, NAMESPACE);
+    expect(exact.map((l) => l.text)).toContain("Delegators of these bots with no grant here: 5,000");
+    const none = labelPreviewLines({ ...PREVIEW, working_for_rows: null }, NAMESPACE);
+    expect(none.some((l) => l.text.startsWith("Rows in this"))).toBe(false);
+  });
+
   // Fails when a stale confirm is shown as a plain failure or offers Confirm again.
   it("says the namespace changed since the dry run and offers it again", async () => {
     answers = [
@@ -168,6 +208,69 @@ describe("the label settings", () => {
     await userEvent.clear(field);
     await userEvent.type(field, "m, k, m");
     expect(within(row).getByRole("button", { name: "Dry run…" })).toBeDisabled();
+  });
+
+  // Fails when a label naming namespaces the viewer cannot read can be edited, which would
+  // send the shown names alone and drop the others, or when it locks the bots too.
+  it("locks a default label that names namespaces the viewer cannot read", async () => {
+    const hidden = {
+      ...INFO,
+      label_settings: {
+        default_label: ["k"],
+        default_label_hidden: 2,
+        working_for: [],
+        declassify_role: "admin",
+        label_person_writes: false,
+        declassify_review: false,
+      },
+    } as NamespaceInfo;
+    answers = [{ label_preview: PREVIEW }];
+    const row = await panel(NAMESPACE, hidden);
+    expect(within(row).getByLabelText("Default label")).toBeDisabled();
+    expect(within(row).getByRole("button", { name: "Dry run…" })).toBeDisabled();
+    expect(
+      within(row).getByText(
+        "It also names 2 namespaces you cannot read, so only an org admin who reads them changes it.",
+      ),
+    ).toBeInTheDocument();
+    await userEvent.type(within(row).getByLabelText("Working for"), "triage");
+    await userEvent.click(within(row).getByRole("button", { name: "Dry run…" }));
+    await settle();
+    const [[, dry]] = posted() as unknown as [[string, Record<string, unknown>]];
+    expect(dry).toMatchObject({ working_for: ["triage"], dry_run: true });
+    expect(dry["default_label"]).toBeUndefined();
+    await userEvent.click(within(row).getByRole("button", { name: "Cancel" }));
+    fetchMock.mockClear();
+    await userEvent.click(within(row).getByRole("checkbox", { name: "List labelled rows for review" }));
+    await userEvent.click(within(row).getByRole("button", { name: "Save labels" }));
+    await settle();
+    const [[, body]] = posted() as unknown as [[string, Record<string, unknown>]];
+    expect(body).toMatchObject({ declassify_review: true });
+    expect(body["default_label"]).toBeUndefined();
+  });
+
+  // Fails when emptying the label leaves the stored bots, which the server refuses without one.
+  it("clears the bots with the label", async () => {
+    const labelled = {
+      ...INFO,
+      label_settings: {
+        default_label: ["k"],
+        default_label_hidden: 0,
+        working_for: ["triage"],
+        declassify_role: "admin",
+        label_person_writes: false,
+        declassify_review: false,
+      },
+    } as NamespaceInfo;
+    answers = [{ label_preview: PREVIEW }];
+    const row = await panel(NAMESPACE, labelled);
+    await userEvent.clear(within(row).getByLabelText("Default label"));
+    expect(within(row).getByLabelText("Working for")).toBeDisabled();
+    expect(within(row).getByLabelText("Working for")).toHaveValue("");
+    await userEvent.click(within(row).getByRole("button", { name: "Dry run…" }));
+    await settle();
+    const [[, dry]] = posted() as unknown as [[string, Record<string, unknown>]];
+    expect(dry).toMatchObject({ default_label: [], working_for: [], dry_run: true });
   });
 
   // Fails when a dry run that finds the values held reads as a server fault.
@@ -234,6 +337,23 @@ describe("the label settings", () => {
     expect(within(row).getByLabelText("Default label")).toBeDisabled();
     expect(within(row).getByRole("checkbox", { name: "List labelled rows for review" })).toBeDisabled();
     expect(screen.getByText("This server does not serve this setting yet.")).toBeInTheDocument();
+  });
+
+  // Fails when settings the server could not read show as the defaults and can be changed,
+  // which would compare a change with values the namespace may not hold.
+  it("locks the settings the server could not read", async () => {
+    const unread = { ...INFO, degraded: ["namespace.get: label_settings_unread (BackendUnavailableError)"] };
+    const row = await panel(NAMESPACE, unread);
+    expect(within(row).getByLabelText("Default label")).toBeDisabled();
+    expect(within(row).getByRole("checkbox", { name: "List labelled rows for review" })).toBeDisabled();
+    expect(
+      within(row).getByText(
+        "Loom couldn't read the label settings, so they can't be changed now. Open the settings again in a minute.",
+      ),
+    ).toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("checkbox", { name: "List labelled rows for review" }));
+    await settle();
+    expect(posted()).toEqual([]);
   });
 
   // Fails when a setting the server ignored passes as saved or as a mere warning.

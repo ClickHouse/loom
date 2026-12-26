@@ -4,50 +4,68 @@ history), and what an erasure of them would change (docs/architecture/speaker-er
 
 The person's upstream ids are resolved before any block, each with the step that found it:
 a chat member id a map stores beside one of the person's emails (S8) or a chat
-workspace's lookup answers for an email, and each id the request gives, the code-host
-logins among them; a chat member id the request leaves out is none of them. Every block
-matches documents by the person's keys, every chat member id among them, as an erasure
-built from the answer does, and in a repository's namespace lists the change-history rows
-of the person's code-host logins, each login answered as those rows write it; a history
-read from elsewhere than the code host names no login, and its block says it was not
-searched. The chat member ids stay within what an erasure request takes (MAX_IDENTIFIERS):
-a namespace whose ids would take them past it is not searched.
-The ids and the search forms are answered to the requester only: nothing stored holds
-them in clear.
+workspace's lookup answers for an email, a chat member id or a code-host, tracker or wiki
+user id held by a participant whose stored identity holds an email's person key (S10),
+and each id the request gives, the code-host logins and the code-host, tracker and wiki
+user ids among them; a chat member id the request leaves out is none of them. Every block
+matches documents by the person's keys, every chat member id and user id among them, as
+an erasure built from the answer does, and in a repository's namespace lists the
+change-history rows of the person's code-host logins, each login answered as those rows
+write it; a history read from elsewhere than the code host names no login, and its block
+says it was not searched. The chat member ids, and the other upstream ids, stay within
+what an erasure request takes (MAX_IDENTIFIERS): a namespace whose ids would take them
+past it is not searched. The ids and the search forms are answered to the requester only:
+nothing stored holds them in clear.
 
 Each page of a namespace block hands its rows of the preview record to one writer
 (`speaker_items.PreviewWriter`), which inserts them before the answer: what it listed,
 under the answer's `preview_id`, as addresses, revisions, name, turn and run hashes and
-decision keys, never text. A confirmation reads the record, so its request carries only
-the admin's edits. Once every block has ended, each also lists the documents, memories and
-shadow rows built from its listed documents, or from the person's items behind its mirror
-lines (`_mirrored`), that quote or name the person (`speaker_derived`), and the record
-holds every one found and each of those items. The audit row holds hashed identifiers.
-One deadline bounds the whole call: the upstream lookups take at most LOOKUP_S of it, no
-namespace block starts after it, and a namespace not searched is answered in
-`unchecked_namespaces`, never dropped.
-Blocks run PREVIEW_CONCURRENCY at a time, each over pages of PAGE documents. A block holds
-one page, the documents its answer lists (at most MAX_PREVIEW_DOCUMENTS live and as many
-deleted) and one entry per decision found, cut to MAX_DECISIONS_LISTED of each kind for
-the answer; the writer holds at most one insert.
+decision keys, never text, the hash of each upstream id S10 found, and the person keys
+of the records the person's upstream ids name in their sources' identity streams, which
+match a decision's owner and decision maker. A confirmation reads the record, so its
+request carries only the admin's edits. Once every block has ended, each also lists the
+documents, memories and shadow rows built from its listed documents that quote or name
+the person (`speaker_derived`), and the record holds every one found, with the rows built
+from the person's copies behind its mirror lines and those copies themselves, under their
+mirrors (`_mirrored`). The audit row holds hashed identifiers. One deadline bounds the
+whole call: the upstream lookups take at most LOOKUP_S of it, no namespace block starts
+after it, and a namespace not searched is answered in `unchecked_namespaces`, never
+dropped. Blocks run PREVIEW_CONCURRENCY at a time, each over pages of PAGE documents. A
+block holds one page, the documents its answer lists (at most MAX_PREVIEW_DOCUMENTS live
+and as many deleted) and one entry per decision found, cut to MAX_DECISIONS_LISTED of
+each kind for the answer; the writer holds at most one insert. The call also holds one
+entry per derived row found, with the start of its text and its sources, from the page
+that finds it until `speaker_derived.finish_blocks` once every block has ended: whether a
+row is listed, past the cap, hidden or outside is known only then.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, field, replace
+from itertools import groupby
 from typing import Any, cast
 
 from server.auth import authz
 from server.auth import context as auth_context
+from server.auth.fail_closed import note_answered_unverified, noting_failures
 from server.auth.jwt import AuthInfo
-from server.auth.org_view import OrgWideView, admits_org_wide, org_wide_view
+from server.auth.org_view import OrgWideView, admits_org_wide, org_wide_view_read
 from server.code.app import person_rows
+from server.core import instances
 from server.core.background import bounded_gather
+from server.core.ch import decision_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -80,6 +98,7 @@ from server.erasure.app import speaker_added, speaker_derived, speaker_outside
 from server.erasure.app.speaker_authz import across_namespaces
 from server.erasure.domain import added_rows, keep_out
 from server.erasure.domain import speaker_match as sm
+from server.erasure.domain.per_item_rows import PERSON_PER_ITEM_MIGRATION
 from server.erasure.domain.person_hash import (
     SPEAKER_KINDS,
     label_hashes,
@@ -95,14 +114,17 @@ from server.erasure.domain.scopes import (
 )
 from server.erasure.store import speaker_items
 from server.erasure.store.speaker_items import Item, dumps, key_text
-from server.knowledge.app import legal_holds, person_directory
+from server.knowledge.app import identity_stream, legal_holds, person_directory
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain import kinds as source_kinds
 from server.knowledge.domain.discussion import normalize_name
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, hold_label
 from server.knowledge.domain.sources import KnowledgeSource, json_object
-from server.memory.app import speaker_decisions
+from server.memory.app import entity_key, speaker_decisions
+from server.memory.app.person_identity import linked_keys
 from server.memory.app.speaker_decisions import FoundDecision
+from server.memory.domain import person_identity
+from server.memory.domain.decision_verdicts import Judged, Judgement
 from server.memory.domain.lineage import MemoryKey, item_type_of
 from server.operations.base import Role
 from server.settings import settings
@@ -160,13 +182,20 @@ class _Reach:
 
 
 async def _authorized_namespaces(
-    input: ErasureSpeakerPreviewInput, caller: AuthInfo | None
+    input: ErasureSpeakerPreviewInput,
+    caller: AuthInfo | None,
+    *,
+    recorded: Collection[str] | None = None,
 ) -> _Reach:
-    return await authorized_namespaces(input.org, input.namespaces, caller)
+    return await authorized_namespaces(input.org, input.namespaces, caller, recorded=recorded)
 
 
 async def authorized_namespaces(
-    org: str, namespaces: Sequence[str], caller: AuthInfo | None
+    org: str,
+    namespaces: Sequence[str],
+    caller: AuthInfo | None,
+    *,
+    recorded: Collection[str] | None = None,
 ) -> _Reach:
     """The namespaces the caller may search: who may preview them may also export what a
     preview of them found. An org admin admitted by the org-wide view alone is refused a
@@ -174,7 +203,15 @@ async def authorized_namespaces(
     a collection it may not read, with the text of a missing grant; under `["*"]` such
     namespaces are left out, and are not counted: S0 reads the caller's org-wide view,
     one row past `erasure_preview_org_max_namespaces`, and more rows refuse the preview
-    422 `preview_org_too_large`, naming and counting none of them."""
+    422 `preview_org_too_large`, naming and counting none of them. A view a failed read
+    cut (`org_wide_view_read`) refuses as a view that cannot be told does, a named
+    namespace it leaves out and `["*"]` alike, and so does an org scope a failed read cut
+    under `["*"]` (`every_namespace_scope`); each refusal is marked the server's: what a
+    cut read leaves out may be a namespace the caller reads. `recorded`, for a call that
+    continues a preview: under `["*"]` those of the namespaces its record answered that
+    the same scope and view admit, by name alone, in place of S0. The first call's reach
+    also held repository histories and namespaces with no discussion document, which S0
+    does not read."""
     named = sorted(set(namespaces))
     star = named == ["*"]
     if not star and any(is_reserved_name(ns) for ns in named):
@@ -189,18 +226,31 @@ async def authorized_namespaces(
             if not authz.org_wide_admin(caller, org):
                 raise _needs_admin(named[0])
             view_needed = True
-    view = await org_wide_view(caller, org) if caller is not None and view_needed else None
+    view, cut = (
+        await org_wide_view_read(caller, org)
+        if caller is not None and view_needed
+        else (None, False)
+    )
     if view_needed and not star:
         for ns in named:
             if view is None or not admits_org_wide(ns, view):
+                if cut:
+                    note_answered_unverified()
                 raise _needs_admin(ns)
     if not star:
         return _Reach(named)
-    scope = await auth_context.every_namespace_scope(org)
+    if cut:
+        raise _cut_view(org)
+    scope, cut = await noting_failures(auth_context.every_namespace_scope(org))
+    if cut:
+        raise _cut_view(org)
     if (view_needed and view is None) or not scope.accessible:
         raise AuthInsufficientError(
             f"cannot preview {quoted_name(org)}: namespace classification unavailable"
         )
+    if recorded is not None:
+        found = await auth_context.admitted(scope, sorted(recorded))
+        return _Reach(_in_view(found, view), scope, view, tuple(found))
     cap = settings.erasure_preview_org_max_namespaces
     found = await docs.discussion_namespaces(
         org, limit=cap + 1, where=scope.where, params=scope.params
@@ -208,6 +258,15 @@ async def authorized_namespaces(
     if len(found) > cap:
         raise ValidationError(_ORG_TOO_LARGE, reason="preview_org_too_large")
     return _Reach(_in_view(found, view), scope, view, tuple(found))
+
+
+def _cut_view(org: str) -> AuthInsufficientError:
+    """The refusal of `["*"]` when a read the caller's view or org scope needs failed,
+    marked the server's: it would search fewer namespaces than the caller reads."""
+    note_answered_unverified()
+    return AuthInsufficientError(
+        f"cannot preview {quoted_name(org)}: your view of its namespaces cannot be read yet"
+    )
 
 
 def _in_view(found: Iterable[str], view: OrgWideView | None) -> list[str]:
@@ -298,6 +357,14 @@ def _uid(kind: str, ident: str) -> str:
     return f"{kind}:{ident}"
 
 
+def _identified_item(org: str, ns: str, m: sm.MatchedId) -> Item:
+    """The record's row of an upstream id S10 found: a chat member id's `slack_id` hash or
+    another id's `uid` hash, as the stored scope holds each."""
+    if m.kind == sm.CHAT_KIND:
+        return speaker_items.identified_item(ns, "slack_id", person_hash(org, "slack_id", m.id))
+    return speaker_items.identified_item(ns, "uid", person_hash(org, "uid", _uid(m.kind, m.id)))
+
+
 @dataclass(frozen=True, slots=True)
 class _Ids:
     """The person's upstream ids as the sources answered them, before any block. The chat
@@ -305,8 +372,13 @@ class _Ids:
     names by each of them."""
 
     chat: tuple[sm.MatchedId, ...]  # by id
-    stored_in: frozenset[str]  # the namespaces whose maps store one beside an email (S8)
+    # the namespaces whose maps store one beside an email (S8) or on a participant whose
+    # identity holds an email's key (S10)
+    stored_in: frozenset[str]
     logins: tuple[str, ...]  # the code-host logins given, as the histories searched write them
+    # The ids given that key the authors of their kind's items (`sm.keys_items`), then
+    # those S10 found that none of them is
+    items: tuple[sm.MatchedId, ...]
     names: Mapping[str, str]  # chat member id -> the name its account shows now
     # ns -> its chat sources whose workspace's names were not read in full: a member id
     # with no name may have one there
@@ -314,22 +386,40 @@ class _Ids:
     repositories: Mapping[str, str]  # a searched repository namespace -> its repository
     # The chat member ids found from an email, as a block that answers them lists them
     resolved: tuple[SpeakerResolved, ...]
+    # (kind, id) of each upstream id S10 found, a chat member id's under CHAT_KIND: every
+    # block that answers one records its hash
+    identified: frozenset[tuple[str, str]]
 
-    def matched(self, ns: str, *, chat: bool) -> list[sm.MatchedId]:
+    @property
+    def item_uids(self) -> tuple[str, ...]:
+        return tuple(_uid(m.kind, m.id) for m in self.items)
+
+    def matched(self, ns: str, *, chat: bool, kinds: Collection[str]) -> list[sm.MatchedId]:
         """The ids the namespace's block answers: the chat member ids where the namespace
-        holds a chat source or document (`chat`) or a map storing one beside an email, so
-        every block whose documents they may key answers them; and in a repository
-        namespace the code-host logins."""
+        holds a chat source or document (`chat`), a map storing one beside an email or
+        holding one on a participant whose identity holds an email's key (S8, S10), so
+        every block whose documents they may key answers them; the item ids, given or
+        found by S10, of `kinds`, those whose items the namespace may hold; and in a
+        repository namespace the code-host logins."""
         out = list(self.chat) if chat or ns in self.stored_in else []
+        out.extend(m for m in self.items if m.kind in kinds)
         if ns in self.repositories:
             # No map stores a login beside an email: every one is given.
             out.extend(sm.MatchedId(sm.CODE_HOST_KIND, login, "supplied") for login in self.logins)
         return out
 
+    def identified_rows(self, org: str, ns: str, matched: Sequence[sm.MatchedId]) -> list[Item]:
+        """The block's record rows of the ids S10 found among `matched`, each its person
+        hash, which a confirmation adds to its stored scope whatever its request names.
+        Every block that answers such an id records it, as the chat member ids and the item
+        ids key every block that answers them."""
+        return [_identified_item(org, ns, m) for m in matched if (m.kind, m.id) in self.identified]
+
     def person(self, person: sm.ClearPerson, ns: str) -> sm.ClearPerson:
-        """`person` keyed by every chat member id, and in a repository namespace by each
-        login as the upstream id `<kind>:<id>`."""
-        keyed = person.with_slack(m.id for m in self.chat)
+        """`person` keyed by every chat member id and every item id, given or found by S10,
+        and in a repository namespace by each login, each id as the upstream id
+        `<kind>:<id>`."""
+        keyed = person.with_slack(m.id for m in self.chat).with_uids(self.item_uids)
         if ns not in self.repositories:
             return keyed
         return keyed.with_uids(_uid(sm.CODE_HOST_KIND, login) for login in self.logins)
@@ -339,10 +429,29 @@ def _given(values: Iterable[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(v.strip() for v in values))
 
 
+def _upstream(input: ErasureSpeakerPreviewInput) -> list[tuple[str, str]]:
+    """The upstream ids given as (kind, id), each once, a user id as its kind's maps store
+    it (the input model writes it so)."""
+    given = (v.partition(":") for v in input.identifiers.upstream_ids)
+    return list(dict.fromkeys((kind, ident.strip()) for kind, _, ident in given))
+
+
 def _logins(input: ErasureSpeakerPreviewInput) -> tuple[str, ...]:
     """The code-host logins given, each once."""
-    given = (v.partition(":") for v in input.identifiers.upstream_ids)
-    return _given(ident for kind, _, ident in given if kind == sm.CODE_HOST_KIND)
+    return tuple(
+        ident
+        for kind, ident in _upstream(input)
+        if kind == sm.CODE_HOST_KIND and not sm.keys_items(kind, ident)
+    )
+
+
+def _item_ids(input: ErasureSpeakerPreviewInput) -> tuple[sm.MatchedId, ...]:
+    """The upstream ids given that key the authors of their kind's items, each once."""
+    return tuple(
+        sm.MatchedId(kind, ident, "supplied")
+        for kind, ident in _upstream(input)
+        if sm.keys_items(kind, ident)
+    )
 
 
 def _spelled(logins: Sequence[str], stored: Iterable[str]) -> tuple[str, ...]:
@@ -355,31 +464,87 @@ def _spelled(logins: Sequence[str], stored: Iterable[str]) -> tuple[str, ...]:
     return _given(a for login in logins for a in by_lower.get(login.lower(), [login]))
 
 
+async def _stored_ids(
+    org: str, namespaces: Sequence[str], emails: Sequence[str]
+) -> tuple[list[docs.StoredId], docs.IdentifiedIds, frozenset[str], frozenset[str]]:
+    """(the member ids the chat maps store beside one of `emails` (S8), each with its
+    email; the upstream ids the maps hold on a participant whose stored identity holds an
+    email's person key (S10); the namespaces either read did not read in full; the emails'
+    person keys, which also match a decision's owner and decision maker).
+    EntityKeyUnavailable, before either read, while the entity hash key cannot be loaded:
+    S10 would miss every participant it finds only by identity."""
+    if not emails:
+        return [], docs.IdentifiedIds(), frozenset(), frozenset()
+    await entity_key.ensure()
+    # each email's person key -> that email; a blank email has none
+    keyed = {k: e for e in emails if (k := person_identity.email_key(org, e)) is not None}
+    (stored, cut), identified = await asyncio.gather(
+        docs.stored_ids(org, namespaces, emails), docs.identified_ids(org, namespaces, keyed)
+    )
+    return stored, identified, cut | identified.capped, frozenset(keyed)
+
+
+async def _upstream_keys(
+    org: str, srcs: docs.SpeakerSources, ids: _Ids, searched: Collection[str]
+) -> list[str]:
+    """The person keys of the records the person's chat member and item ids name in the
+    identity stream of each searched source of their kind, sorted and distinct: those a
+    participant of theirs is linked by (`person_identity.linked_keys`). A failed read
+    raises, since taken for no link it would leave the person's keys on a decision the
+    erasure keeps; only the preview holds the ids in clear. Decision statements: the keys
+    decide what the erasure clears, and the census counts by the same keys, so it cannot
+    see one a short answer left out."""
+    by_kind: dict[str, list[str]] = {}
+    for m in (*ids.chat, *ids.items):
+        by_kind.setdefault(m.kind, []).append(m.id)
+    reads = [
+        linked_keys(
+            org,
+            person_identity.IdentityScope(s.namespace, identity_stream.origin(s)),
+            by_kind[s.kind],
+        )
+        for s in srcs.active
+        if s.namespace in searched and s.kind in by_kind
+    ]
+    with decision_reads():
+        found = await bounded_gather(PREVIEW_CONCURRENCY, reads)
+    return sorted({k for linked in found for keys in linked.values() for k in keys})
+
+
 def _within_request(
     input: ErasureSpeakerPreviewInput,
     namespaces: Sequence[str],
     stored: Sequence[docs.StoredId],
+    upstream: Sequence[docs.IdentifiedId],
     slack: docs.SlackResolution,
 ) -> tuple[list[str], frozenset[str]]:
     """(the namespaces searched, those left unsearched): each namespace in turn while the
-    chat member ids given, with those its maps store beside an email (S8) and its
-    workspaces' lookups found and those of the namespaces before it, number at most
-    MAX_IDENTIFIERS, the most an erasure request takes. Every one keys every block and the
-    request, so a namespace that would take them past it is left out whole, never searched
-    by part of the person's ids. An id left out is none of them."""
+    chat member ids given, with those its maps store beside an email or on a participant
+    whose identity holds an email's key (S8, S10) and its workspaces' lookups found, and
+    the upstream ids given, with those S10 found there (`upstream`), each with those of
+    the namespaces before it number at most MAX_IDENTIFIERS, the most of a kind an erasure
+    request takes. Every one keys every block and the request, so a namespace that would
+    take them past it is left out whole, never searched by part of the person's ids. An id
+    left out is none of them."""
     left_out = set(input.identifiers.left_out_slack_user_ids)
-    by_ns: dict[str, set[str]] = {}
+    chat: dict[str, set[str]] = {}
     for r in stored:
-        by_ns.setdefault(r.namespace, set()).add(r.id)
+        chat.setdefault(r.namespace, set()).add(r.id)
     for ns in namespaces:
         for f in slack.of_namespace(ns)[0]:
-            by_ns.setdefault(ns, set()).update(f.member_ids)
+            chat.setdefault(ns, set()).update(f.member_ids)
+    uids: dict[str, set[str]] = {}
+    for u in upstream:
+        uids.setdefault(u.namespace, set()).add(_uid(u.kind, u.id))
     held = set(_given(input.identifiers.slack_user_ids))
+    held_uids = set(input.identifiers.upstream_ids)
     searched: list[str] = []
     for ns in namespaces:
-        more = by_ns.get(ns, set()) - held - left_out
-        if len(held) + len(more) <= MAX_IDENTIFIERS:
+        more = chat.get(ns, set()) - held - left_out
+        more_uids = uids.get(ns, set()) - held_uids
+        if max(len(held) + len(more), len(held_uids) + len(more_uids)) <= MAX_IDENTIFIERS:
             held |= more
+            held_uids |= more_uids
             searched.append(ns)
     return searched, frozenset(namespaces) - frozenset(searched)
 
@@ -388,6 +553,7 @@ async def _resolve(
     input: ErasureSpeakerPreviewInput,
     emails: Sequence[str],
     stored_rows: Sequence[docs.StoredId],
+    identified: docs.IdentifiedIds,
     slack: docs.SlackResolution,
     searched: Collection[str],
     logins: tuple[str, ...],
@@ -395,14 +561,26 @@ async def _resolve(
     *,
     deadline: float,
 ) -> _Ids:
-    """The person's ids: the chat member ids given, every one S8 read beside an email and
-    every one a workspace's lookup found in the namespaces `searched`, none the request
-    leaves out. Each workspace that answered and that a namespace in `searched` reads is
-    asked every id's name, side by side, by `deadline`. A chat source whose workspace did
-    not answer, or whose names pass was not read in full, reads no names: a member id may
-    be one of its members, so whether it has a name in that namespace is not known."""
+    """The person's ids: the chat member ids given, every one S8 read beside an email, S10
+    read on a participant whose identity holds an email's key and a workspace's lookup
+    found in the namespaces `searched`, none the request leaves out; S10's are found by
+    their email as S8's are. The item ids given, then each other upstream id S10 read
+    there that none of them is, found by email too. Each workspace that answered and that
+    a namespace in `searched` reads is asked every id's name, side by side, by
+    `deadline`. A chat source whose workspace did not answer, or whose names pass was not
+    read in full, reads no names: a member id may be one of its members, so whether it
+    has a name in that namespace is not known."""
     left_out = frozenset(input.identifiers.left_out_slack_user_ids)
-    kept = [r for r in stored_rows if r.namespace in searched and r.id not in left_out]
+
+    def kept_of(rows: Sequence[docs.StoredId]) -> list[docs.StoredId]:
+        return [r for r in rows if r.namespace in searched and r.id not in left_out]
+
+    by_identity = kept_of(identified.member_ids)
+    kept = [*kept_of(stored_rows), *by_identity]
+    upstream = {(u.kind, u.id) for u in identified.upstream_ids if u.namespace in searched}
+    given = _item_ids(input)
+    found_only = upstream - {(m.kind, m.id) for m in given}
+    items = (*given, *(sm.MatchedId(k, i, "email") for k, i in sorted(found_only)))
     stored: dict[str, set[str]] = {}
     for r in kept:
         stored.setdefault(r.email, set()).add(r.id)
@@ -438,10 +616,12 @@ async def _resolve(
         chat=tuple(found[i] for i in ids),
         stored_in=frozenset(r.namespace for r in kept),
         logins=logins,
+        items=items,
         names=names,
         names_unread={ns: tuple(sorted(n)) for ns, n in names_unread.items()},
         repositories=repositories,
         resolved=_resolved(lookups, stored),
+        identified=frozenset((sm.CHAT_KIND, r.id) for r in by_identity) | upstream,
     )
 
 
@@ -449,8 +629,9 @@ def _resolved(
     lookups: Sequence[docs.SlackFound], stored: Mapping[str, set[str]]
 ) -> tuple[SpeakerResolved, ...]:
     """Each email's member ids: by the workspace whose lookup found them, then those only
-    a map stores beside it (S8), with no workspace. A request builder that reads only
-    `resolved` so keys the request by every chat member id found from an email."""
+    a map stores beside it or on a participant whose identity holds its key (S8, S10),
+    with no workspace. A request builder that reads only `resolved` so keys the request
+    by every chat member id found from an email."""
     lines = [
         SpeakerResolved(email=f.email, workspace=f.workspace, member_ids=list(f.member_ids))
         for f in lookups
@@ -506,12 +687,18 @@ class _Ctx:
     # where from): the logins given do not search it
     elsewhere: Mapping[str, tuple[str, str]]
     counts_mirrors: bool  # a platform admin: a mirror line carries the person's count there
-    # The person keys of the upstream ids the preview matched: a decision's owner and
-    # decision maker are matched by them, and the record keeps them for the confirmation.
+    # The person keys a decision's owner and decision maker are matched by: the emails'
+    # and those of the records the upstream ids name (`_upstream_keys`)
     person_keys: frozenset[str] = frozenset()
 
     def sources_in(self, ns: str) -> _Sources:
         return self.by_namespace.get(ns, _NO_SOURCES)
+
+    def item_kinds(self, ns: str) -> Collection[str]:
+        """The kinds whose item ids the namespace's block answers: its sources' kinds, or
+        every kind where the block is read in full, which reads every document an item id
+        keys whatever its source."""
+        return sm.UPSTREAM_KINDS if ns in self.triage.full else self.sources_in(ns).kinds
 
 
 async def speaker_preview(
@@ -532,18 +719,27 @@ async def speaker_preview(
     deadline = clock() + PREVIEW_DEADLINE_S
     lookups_by = time.monotonic() + LOOKUP_S
     reach = await _authorized_namespaces(input, caller)
-    carried = await speaker_added.carried(org, input.from_erasure) if input.from_erasure else None
+    carried = (
+        await speaker_added.carried(org, input.from_erasure, None, _room(input))
+        if input.from_erasure
+        else None
+    )
     logins = _logins(input)
     # Only an entry whose history is read from the code host names its authors by login;
     # another's block says its history was not searched.
-    repositories = person_rows.login_repositories(org) if logins else {}
-    elsewhere = person_rows.histories_elsewhere(org) if logins else {}
+    repositories, elsewhere = (
+        (person_rows.login_repositories(org), person_rows.histories_elsewhere(org))
+        if logins
+        else ({}, {})
+    )
     reach, authors = await _code_reach(org, reach, logins, repositories, elsewhere)
     namespaces, past_cap = reach.split()
     _check_named(input, namespaces)
-    stored, cut = await docs.stored_ids(org, namespaces, emails) if emails else ([], frozenset())
-    # A namespace whose stored ids S8 did not read in full is left unsearched, and none of
-    # its ids keys another; so is one whose ids would take the request past its bound.
+    stored, identified, cut, email_keys = await _stored_ids(org, namespaces, emails)
+    # A namespace whose stored ids S8 or S10 did not read in full is left unsearched, and
+    # none of its ids keys another; so is one whose ids would take the request past its
+    # bound. More accounts than S10 reads holding the person's identity in one namespace is
+    # a shared address, whose accounts are other people's.
     searched = [ns for ns in namespaces if ns not in cut]
     preview_id = str(uuid.uuid4())
     record = speaker_items.PreviewWriter(org, preview_id)
@@ -554,7 +750,11 @@ async def speaker_preview(
     # One whose copies in its mirror were not counted (`docs.MAX_MIRRORS_COUNTED`) is left
     # unsearched too.
     searched, over = _within_request(
-        input, [ns for ns in searched if ns not in srcs.uncounted], stored, slack
+        input,
+        [ns for ns in searched if ns not in srcs.uncounted],
+        [*stored, *identified.member_ids],
+        identified.upstream_ids,
+        slack,
     )
     in_search = frozenset(searched)
     searched_repositories = {ns: r for ns, r in repositories.items() if ns in in_search}
@@ -564,13 +764,19 @@ async def speaker_preview(
         input,
         emails,
         stored,
+        identified,
         slack,
         in_search,
         spelled,
         searched_repositories,
         deadline=lookups_by,
     )
-    triage = await _triage(input, searched, person.with_slack(m.id for m in ids.chat))
+    triage = await _triage(
+        input, searched, person.with_slack(m.id for m in ids.chat).with_uids(ids.item_uids)
+    )
+    upstream_keys = await _upstream_keys(org, srcs, ids, in_search)
+    # Always, [] included: a confirmation stores them, and refuses a record without the row.
+    await record.add([(speaker_items.PREVIEW_PERSON_KEYS, "", "", dumps({"keys": upstream_keys}))])
     ctx = _Ctx(
         input=input,
         person=person,
@@ -584,47 +790,24 @@ async def speaker_preview(
         ids=ids,
         elsewhere={ns: h for ns, h in elsewhere.items() if ns in in_search},
         counts_mirrors=caller is None or caller.has_role(Role.PLATFORM_ADMIN),
+        person_keys=email_keys.union(upstream_keys),
     )
 
-    # a block's derived rows: a full block's, or one with a mirror line
-    finders: dict[str, speaker_derived.PreviewFinder] = {}
+    finders: dict[str, speaker_derived.PreviewFinder] = {}  # each block's derived rows
 
     async def one(ns: str) -> SpeakerPreviewNamespace | None:
         if clock() > deadline:
             return None
-        _, missed = slack.of_namespace(ns)
-        chat = sm.CHAT_KIND in ctx.sources_in(ns).kinds or triage.holds_chat(ns)
-        matched = ids.matched(ns, chat=chat)
-        # Every block the chat member ids key lists them all, so a builder that reads only
-        # `resolved` keys its request by each.
-        resolved = list(ids.resolved) if any(m.kind == sm.CHAT_KIND for m in matched) else []
-        person_ns = ids.person(person, ns)
-        rows: list[Item] = []
-        if ns not in triage.full:
-            block = await _light_block(ctx, ns, person_ns, missed, resolved, matched)
-        else:
-            try:
-                held = await legal_holds.held_set(org, ns)
-                block, rows, finders[ns] = await _namespace_block(
-                    ctx, ns, person_ns, held, missed, resolved, matched
-                )
-            except HoldsUnreadable as e:
-                # The hold set, or a page's source tags (`held_documents`): never list a
-                # held document as erasable.
-                raise HoldsUnreadableError(_HOLDS_UNREAD) from e
-            except docs.OwedHeadsTooMany:
-                return None
-        await _mirrored(ctx, ns, person_ns, block.mirrors, finders)
-        await record.add([*rows, record.marker(ns)])
-        return block
+        return await _recorded_block(ctx, slack, ns, finders)
 
     blocks = await bounded_gather(PREVIEW_CONCURRENCY, [one(ns) for ns in searched])
     answered = [b for b in blocks if b is not None]
-    org_reach = caller is None or authz.org_wide_admin(caller, org)
-    await _derived(ctx, answered, finders, org_reach=org_reach)
+    await _derived(
+        ctx, answered, finders, org_reach=caller is None or authz.org_wide_admin(caller, org)
+    )
     # Closes the record: every row is written before the answer.
     added = await _person_and_added(
-        input, caller, (preview_id, record), (person, ctx.person_keys), ids, answered, carried
+        input, caller, (preview_id, record), person, ids, answered, carried
     )
     unchecked_ns = sorted(
         {ns for ns, b in zip(searched, blocks, strict=True) if b is None}
@@ -633,31 +816,47 @@ async def speaker_preview(
         | srcs.uncounted
         | over
     )
+    keyed = person.with_slack(m.id for m in ids.chat).with_uids(_matched_uids(answered))
+    outside = await _left_outside(org, caller, keyed, namespaces, ctx.may_admin)
+    mirrors_cut = ctx.counts_mirrors and any(f.cut for f in finders.values())
+    return _output(preview_id, answered, unchecked_ns, {**outside, **added}, mirrors_cut)
+
+
+def _matched_uids(answered: Sequence[SpeakerPreviewNamespace]) -> set[str]:
+    """Each id other than a chat member id that an answered block matches, as
+    `<kind>:<id>`: the upstream ids a request built from the answer names, which the
+    confirmation of it judges the copies earlier erasures left by. A given id no block
+    matches is not among them, and a login is as the histories searched write it."""
+    return {_uid(m.kind, m.id) for b in answered for m in b.matched_ids if m.kind != sm.CHAT_KIND}
+
+
+def _output(
+    preview_id: str,
+    answered: list[SpeakerPreviewNamespace],
+    unchecked_ns: list[str],
+    fields: Mapping[str, Any],
+    mirrors_cut: bool,
+) -> ErasureSpeakerPreviewOutput:
+    """The answer from the blocks answered, the namespaces left unsearched, and the fields
+    of the rows outside the caller's reach (`_left_outside`) and of the record's added
+    rows (`_person_and_added`); `mirrors_cut`: a search from a mirror line's copies was cut
+    where the caller is told so."""
+    matched_any = any(b.documents or b.code_rows for b in answered)
+    # A mirror whose count the caller may not see is a place the answer could not check.
+    unchecked_any = bool(unchecked_ns) or any(
+        b.unchecked or any(m.count is None for m in b.mirrors) for b in answered
+    )
     return ErasureSpeakerPreviewOutput(
         namespaces=answered,
         preview_id=preview_id,
-        leads_with_unchecked=_leads_with_unchecked(answered, unchecked_ns),
+        leads_with_unchecked=not matched_any and unchecked_any,
         as_of=naive_utc_now(),
         truncated=any(b.documents_more or b.code_rows_more or b.derived_more for b in answered)
-        or bool(unchecked_ns),
+        or bool(unchecked_ns)
+        or mirrors_cut,
         unchecked_namespaces=unchecked_ns,
         derived_line=DERIVED_LINE,
-        **await _left_outside(
-            org, caller, person.with_slack(m.id for m in ids.chat), namespaces, ctx.may_admin
-        ),
-        **added,
-    )
-
-
-def _leads_with_unchecked(
-    answered: Sequence[SpeakerPreviewNamespace], unchecked_ns: Sequence[str]
-) -> bool:
-    """Nothing matched and something could not be checked; a mirror whose count the
-    caller may not see is a place the answer could not check."""
-    matched_any = any(b.documents or b.code_rows for b in answered)
-    return not matched_any and (
-        bool(unchecked_ns)
-        or any(b.unchecked or any(m.count is None for m in b.mirrors) for b in answered)
+        **fields,
     )
 
 
@@ -665,19 +864,18 @@ async def _person_and_added(
     input: ErasureSpeakerPreviewInput,
     caller: AuthInfo | None,
     writing: tuple[str, speaker_items.PreviewWriter],
-    persons: tuple[sm.ClearPerson, frozenset[str]],
+    person: sm.ClearPerson,
     ids: _Ids,
     answered: Sequence[SpeakerPreviewNamespace],
     carried: speaker_added.Carried | None,
 ) -> dict[str, Any]:
-    """The record's person rows, then the rows this call adds with those a completed
+    """The record's person row, then the rows this call adds with those a completed
     erasure carries, which close the record; answers the answer's search forms and added
-    fields. A carried row is answered only as the listing shows it: one the caller does
-    not read, or gone since, is never named. The person-keys row is written always, `[]`
-    when no upstream id matched: a record without it is an earlier build's."""
+    fields, with the call that carries the erasure's next rows. A carried row is answered
+    only as the listing shows it: one the caller does not read, or gone since, is never
+    named."""
     org, given = input.org, input.identifiers
     preview_id, record = writing
-    person, person_keys = persons
     identifiers = _identifiers(input, ids.logins, answered)
     keyed = person.with_slack(m.id for m in ids.chat).with_uids(
         _uid(sm.CODE_HOST_KIND, login) for login in ids.logins
@@ -685,38 +883,47 @@ async def _person_and_added(
     person_row = speaker_added.PersonRecord(
         at=record.at,
         digest=_digest(input),
-        person=speaker_added.hashed_person(org, keyed),
+        person=sm.HashedPerson.of_clear(org, keyed),
         forms=keep_out.form_kinds(org, identifiers, given.speaker_names),
         parts=_hash_parts(org, answered),
     )
-    keys_row = (speaker_items.PREVIEW_PERSON_KEYS, "", "", json.dumps(sorted(person_keys)))
-    await record.add([person_row.item(), keys_row])
+    await record.add([person_row.item()])
     # The blocks' rows reach the store before any added key is labelled: a document the
     # preview listed or a derived row it recorded is covered by its selection.
     await record.close()
     resolver = speaker_added.Resolver(
         org, preview_id, person_row, record, _may_erase(org, caller, person_row.parts)
     )
-    await resolver.add(input.added_rows, carried.pages if carried else ())
-    forms = {"search_forms": list(keep_out.forms_of(identifiers, given.speaker_names))}
+    await _add_rows(resolver, input, carried)
+    common = {
+        "search_forms": list(keep_out.forms_of(identifiers, given.speaker_names)),
+        "carried_next": speaker_added.carry_call(
+            org, preview_id, _arguments(input, preview_id), carried
+        ),
+    }
     if not resolver.recorded:
-        return {**forms, **_no_added(person_row, resolver.unrecorded)}
+        return {**common, **_no_added(person_row, resolver.unrecorded)}
     left_out = carried.left_out if carried else ()
     fields = await _added_fields(input, preview_id, person_row, resolver.unrecorded, left_out)
-    return {**forms, **fields}
+    return {**common, **fields}
 
 
 async def _continue(
     input: ErasureSpeakerPreviewInput, caller: AuthInfo | None
 ) -> ErasureSpeakerPreviewOutput:
-    """A call with `preview_id`: its pages added to that preview's record, with the
-    record's stamp, and the record's added rows listed from `added_cursor`, without
-    previewing again. The caller must still be allowed to preview every namespace the
-    preview searched, and send the identifiers it was asked for (else 422
-    `preview_mismatch`); the listing shows only the rows this caller reads."""
+    """A call with `preview_id`: its pages, and the next rows of a completed erasure a
+    `carried_cursor` names, added to that preview's record with the record's stamp, and
+    the record's added rows listed from `added_cursor`, without previewing again. The
+    caller must still be allowed to preview every namespace the preview searched, under
+    `["*"]` as the first call's scope and view admit them, and send the identifiers it
+    was asked for (else 422 `preview_mismatch`); the listing shows only the rows this
+    caller reads. The record is read before the caller is authorized, but a missing one
+    is answered only after."""
     org, preview_id = input.org, str(input.preview_id)
-    reach = await _authorized_namespaces(input, caller)
     record = await speaker_added.person_record(org, preview_id)
+    reach = await _authorized_namespaces(
+        input, caller, recorded=record.parts if record is not None else ()
+    )
     if record is None:
         raise PreconditionFailedError(_CONTINUE_GONE, reason="preview_stale")
     if record.digest != _digest(input) or not set(record.parts) <= set(reach.namespaces):
@@ -724,14 +931,20 @@ async def _continue(
             "send the identifiers and namespaces this preview was asked for",
             reason="preview_mismatch",
         )
+    carried = (
+        await speaker_added.carried_on(org, preview_id, input.carried_cursor, _room(input))
+        if input.carried_cursor
+        else None
+    )
     unrecorded = []
-    if input.added_rows:
+    if input.added_rows or carried:
         writer = speaker_items.PreviewWriter(org, preview_id, at=record.at)
         resolver = speaker_added.Resolver(
             org, preview_id, record, writer, _may_erase(org, caller, record.parts)
         )
-        await resolver.add(input.added_rows)
+        await _add_rows(resolver, input, carried)
         unrecorded = resolver.unrecorded
+    left_out = carried.left_out if carried else ()
     return ErasureSpeakerPreviewOutput(
         namespaces=[],
         preview_id=preview_id,
@@ -740,8 +953,40 @@ async def _continue(
         continued=True,
         derived_line=DERIVED_LINE,
         outside_line=OUTSIDE_LINE,
-        **await _added_fields(input, preview_id, record, unrecorded, ()),
+        carried_next=speaker_added.carry_call(
+            org, preview_id, _arguments(input, preview_id), carried
+        ),
+        **await _added_fields(input, preview_id, record, unrecorded, left_out),
     )
+
+
+async def _add_rows(
+    resolver: speaker_added.Resolver,
+    input: ErasureSpeakerPreviewInput,
+    carried: speaker_added.Carried | None,
+) -> None:
+    """`resolver` over the call's own pages and those a completed erasure carries. A
+    namespace whose holds could not be read refuses the call, as a namespace block does:
+    an added document is never labelled without its hold."""
+    try:
+        await resolver.add(input.added_rows, carried.pages if carried else ())
+    except HoldsUnreadable as e:
+        raise HoldsUnreadableError(_HOLDS_UNREAD) from e
+
+
+def _room(input: ErasureSpeakerPreviewInput) -> int:
+    """The pages a call may carry from a completed erasure: what its own `added_rows`
+    leave of MAX_ADDED_PAGES, so a call resolves no more pages whatever sent them."""
+    return added_rows.MAX_ADDED_PAGES - len(input.added_rows)
+
+
+def _arguments(input: ErasureSpeakerPreviewInput, preview_id: str) -> dict[str, Any]:
+    """The arguments a call to this preview's record repeats."""
+    return {
+        "namespaces": input.namespaces,
+        "identifiers": input.identifiers.model_dump(exclude_defaults=True),
+        "preview_id": preview_id,
+    }
 
 
 _CONTINUE_GONE = (
@@ -762,13 +1007,18 @@ def _may_erase(
 ) -> Callable[[str], Awaitable[bool]]:
     """Whether a confirmation may erase an added row of a namespace: one the preview
     searched, or one `speaker_added.may_erase_outside` admits for this caller. Asked once
-    a namespace."""
+    a namespace. A grant that could not be read answers no, and the answer's `degraded`
+    notes say so: the row is labelled `not_erased_outside`, and a preview made once the
+    grant reads labels it again."""
     known: dict[str, bool] = dict.fromkeys(searched, True)
     org_wide = caller is None or authz.org_wide_admin(caller, org)
 
     async def may(ns: str) -> bool:
         if ns not in known:
-            known[ns] = await speaker_added.may_erase_outside(org, ns, org_wide=org_wide)
+            verdict = await speaker_added.may_erase_outside(org, ns, org_wide=org_wide)
+            if verdict is None:
+                speaker_added.note_unchecked()
+            known[ns] = verdict is True
         return known[ns]
 
     return may
@@ -783,23 +1033,26 @@ async def _added_fields(
 ) -> dict[str, Any]:
     """The answer's added rows from `added_cursor`, the call that lists the next page,
     and the hash over the record with them; a leave-out carried from an erasure is kept
-    only for a row this preview recorded again."""
+    only for a row this preview recorded again that the caller is shown, every one
+    recorded so far. A call that only lists a later page answers no hash (''), only the
+    count, so a client that follows every page reads the whole record once: the call that
+    added the last pages answered the hash over every row."""
     org = input.org
     page = await speaker_added.listing(org, preview_id, record, input.added_cursor)
-    part, total = await speaker_added.added_part(org, preview_id)
-    parts = {**record.parts, added_rows.ADDED_PART: part} if part else dict(record.parts)
-    arguments = {
-        "namespaces": input.namespaces,
-        "identifiers": input.identifiers.model_dump(exclude_defaults=True),
-        "preview_id": preview_id,
-    }
+    if input.added_cursor and not (input.added_rows or input.carried_cursor):
+        sha256 = ""
+        total = await speaker_items.count(org, preview_id, speaker_items.PREVIEW_ADDED)
+    else:
+        part, total = await speaker_added.added_part(org, preview_id)
+        parts = {**record.parts, added_rows.ADDED_PART: part} if part else dict(record.parts)
+        sha256 = sm.preview_sha256(parts)
     return {
-        "preview_sha256": sm.preview_sha256(parts),
+        "preview_sha256": sha256,
         "added_rows": page.rows,
         "added_rows_total": total,
-        "added_next": speaker_added.next_call(arguments, page.next_cursor),
+        "added_next": speaker_added.next_call(_arguments(input, preview_id), page.next_cursor),
         "added_unrecorded": list(unrecorded),
-        "added_left_out": await _recorded_tokens(org, preview_id, left_out),
+        "added_left_out": await speaker_added.left_out_shown(org, preview_id, left_out),
         "not_searched_line": added_rows.NOT_SEARCHED_LINE,
         "follow_up_line": added_rows.FOLLOW_UP_LINE,
     }
@@ -815,18 +1068,6 @@ def _no_added(record: speaker_added.PersonRecord, unrecorded: Sequence[Any]) -> 
     }
 
 
-async def _recorded_tokens(org: str, preview_id: str, tokens: Sequence[str]) -> list[str]:
-    by_ns: dict[str, list[str]] = {}
-    for t in tokens:
-        ns, key = added_rows.parse_token(t)
-        by_ns.setdefault(ns, []).append(key)
-    out: list[str] = []
-    for ns, keys in sorted(by_ns.items()):
-        found = await speaker_items.values(org, preview_id, speaker_items.PREVIEW_ADDED, ns, keys)
-        out += [added_rows.token(ns, k) for k in keys if k in found]
-    return out
-
-
 async def _left_outside(
     org: str,
     caller: AuthInfo | None,
@@ -834,12 +1075,57 @@ async def _left_outside(
     namespaces: Sequence[str],
     may_admin: Callable[[str], Awaitable[bool]],
 ) -> dict[str, Any]:
-    """The answer's fields of the rows earlier erasures of the person left outside their
-    reach: an org-wide caller's confirmation erases them in every namespace, so its
-    preview reads every one; another's reads the namespaces it searches."""
+    """The answer's fields of the decisions and derived rows outside the caller's reach:
+    what its confirmation reaches (an org-wide caller's, every namespace, as
+    `speaker_saga.authorize` decides), and the rows earlier erasures of the person left,
+    read in every namespace for an org-wide caller and in those it names for another."""
     org_wide = caller is None or authz.org_wide_admin(caller, org)
     left = await speaker_outside.preview(org, person, None if org_wide else namespaces, may_admin)
-    return {"outside_rows": left.rows, "outside_rows_more": left.more, "outside_line": OUTSIDE_LINE}
+    return {
+        "decisions_reach": "org" if org_wide else "scope",
+        "outside_rows": left.rows,
+        "outside_rows_more": left.more,
+        "outside_line": OUTSIDE_LINE,
+    }
+
+
+async def _recorded_block(
+    ctx: _Ctx,
+    slack: docs.SlackResolution,
+    ns: str,
+    finders: dict[str, speaker_derived.PreviewFinder],
+) -> SpeakerPreviewNamespace | None:
+    """One namespace's block, light or full as the triage chose, with its rows handed to
+    the preview record before it is answered, so a confirmation reads what it listed. A
+    block leaves its finder of derived rows in `finders`: a light block's holds those found
+    from the person's copies behind its mirror lines alone. None leaves the namespace in
+    `unchecked_namespaces`."""
+    org, ids = ctx.input.org, ctx.ids
+    _, missed = slack.of_namespace(ns)
+    chat = sm.CHAT_KIND in ctx.sources_in(ns).kinds or ctx.triage.holds_chat(ns)
+    matched = ids.matched(ns, chat=chat, kinds=ctx.item_kinds(ns))
+    # Every block the chat member ids key lists them all, so a builder that reads only
+    # `resolved` keys its request by each.
+    resolved = list(ids.resolved) if any(m.kind == sm.CHAT_KIND for m in matched) else []
+    person_ns = ids.person(ctx.person, ns)
+    rows: list[Item] = []
+    if ns not in ctx.triage.full:
+        block, rows, finders[ns] = await _light_block(ctx, ns, person_ns, missed, resolved, matched)
+    else:
+        try:
+            held = await legal_holds.held_set(org, ns)
+            block, rows, finders[ns] = await _namespace_block(
+                ctx, ns, person_ns, held, missed, resolved, matched
+            )
+        except HoldsUnreadable as e:
+            # The hold set, or a page's source tags (`held_documents`): never list a
+            # held document as erasable.
+            raise HoldsUnreadableError(_HOLDS_UNREAD) from e
+        except docs.OwedHeadsTooMany:
+            return None
+    found = ids.identified_rows(org, ns, matched)
+    await ctx.record.add([*found, *rows, *_ids_rows(ns, block), ctx.record.marker(ns)])
+    return block
 
 
 def _identifiers(
@@ -848,8 +1134,8 @@ def _identifiers(
     blocks: Sequence[SpeakerPreviewNamespace],
 ) -> keep_out.Identifiers:
     """The identifiers a text may name the person by (`keep_out.forms_of` reads their
-    forms): the emails, each code-host login as the histories searched write it (every
-    upstream id given is one, `UPSTREAM_KINDS`), each chat member id given or matched
+    forms): the emails, each code-host login as the histories searched write it (an item
+    id given is no form: a text names no one by it), each chat member id given or matched
     with its display names and current name."""
     given = input.identifiers
     members: dict[str, list[str]] = {i: [] for i in given.slack_user_ids}
@@ -885,18 +1171,24 @@ async def _derived(
 ) -> None:
     """Each answered block's derived rows and their record rows, once every block has
     ended (`speaker_derived.finish_blocks`): the person's own listed documents are those
-    of every block, and the erasure's reach is the one the request will carry, the org for
-    an org admin, else the namespaces answered here. The per-item rows the caller may not
-    see are counted on the mirror lines of the answered blocks, every one in reach, and
-    each line carries its figure (`derived`) for a platform admin only."""
+    of every block, their copies those `_copies_found` adds, and the erasure's reach is
+    the widest the request may carry, as the confirmation reaches a derived row
+    (`scopes.in_reach`): the org for an org admin, else the namespaces answered here and
+    the mirrors their lines offer. A row in a mirror the request leaves is counted
+    outside the reach at the confirmation. The per-item rows the caller may not see are
+    counted on the mirror lines of the answered blocks, every one in reach, and each line
+    carries its figure (`derived`) for a platform admin only."""
     blocks = {b.namespace: b for b in answered}
+    reached = set(blocks) | {m.code for b in answered for m in b.mirrors}
+    picked = [f for ns, f in finders.items() if ns in blocks]
+    own = {(b.namespace, d.source_uri) for b in answered for d in b.documents}
     rows = await speaker_derived.finish_blocks(
         ctx.input.org,
-        [f for ns, f in finders.items() if ns in blocks],
-        {(b.namespace, d.source_uri) for b in answered for d in b.documents},
-        in_reach=lambda ns: org_reach or ns in blocks,
+        picked,
+        own | await _copies_found(ctx, answered, picked),
+        in_reach=lambda ns: org_reach or ns in reached,
         may_admin=ctx.may_admin,
-        lines={m.code for b in answered for m in b.mirrors},
+        mirror_codes={m.code for b in answered for m in b.mirrors},
     )
     behind: dict[str, int] = {}  # mirror code -> the rows counted on its line
     for ns, found in sorted(rows.items()):
@@ -913,6 +1205,33 @@ async def _derived(
         for b in answered:
             for m in b.mirrors:
                 m.derived = behind.get(m.code, 0)
+
+
+async def _copies_found(
+    ctx: _Ctx,
+    answered: Sequence[SpeakerPreviewNamespace],
+    finders: Sequence[speaker_derived.PreviewFinder],
+) -> set[tuple[str, str]]:
+    """The documents the blocks found as derived rows, stored in a mirror behind a line of
+    `answered`, whose turn map ties the person by an email or an id as that line's block
+    keys them: copies of theirs the bounded search from the line (`_mirrored`) did not
+    match, past its bound or while it waits for the fleet, which go with the line as the
+    copies the search matched do and are dropped from the derived rows whatever the bound.
+    One that names them by a name alone holds no words of theirs as far as the erasure
+    knows, as `_copy_runs` reads a copy, so it stays a derived row, judged on its text.
+    Read a page of a mirror at a time."""
+    block_of: dict[str, str] = {}  # mirror code -> the first answered block with its line
+    for b in answered:
+        for m in b.mirrors:
+            block_of.setdefault(m.code, b.namespace)
+    matched = set().union(*(f.mirrored for f in finders))
+    found = sorted(set().union(*(f.documents_in(block_of) for f in finders)) - matched)
+    copies: set[tuple[str, str]] = set()
+    for code, of_mirror in groupby(found, key=lambda doc: doc[0]):
+        person = ctx.ids.person(ctx.person, block_of[code])
+        async for page in _copies_tying(ctx, person, code, [uri for _c, uri in of_mirror]):
+            copies.update((code, uri) for uri, _d, _m in page)
+    return copies
 
 
 def _admin_check(org: str, authorized: Sequence[str]) -> Callable[[str], Awaitable[bool]]:
@@ -935,22 +1254,25 @@ def _admin_check(org: str, authorized: Sequence[str]) -> Callable[[str], Awaitab
 
 @dataclass
 class _Derived:
-    """A decision the block found: its key, what one page answered of it, the record and
-    proposal ids any page found quoting the person, the documents it was found from,
-    whether its namespace is outside the caller's reach, and its judgement once the
-    block's pages have all been read."""
+    """A decision the block found: its key, what the first page that found it answered,
+    the record and proposal ids any page found quoting the person, whether any page found
+    it quoting or naming them, the documents it was found from, whether its namespace is
+    outside the caller's reach, per document the keyed hashes of its quotes of the
+    person's turns there, and its judgement once the block's pages have all been read."""
 
     key: MemoryKey
     found: FoundDecision | None
-    quoted: set[str]
-    sources: set[str]
-    outside: bool
-    judged: speaker_decisions.Judged | None = None
-    outcome_text: str = ""  # a decision found by its people fields alone: its row's outcome
-
-    @property
-    def quoting(self) -> bool:
-        return self.judged is not None and self.judged.judgement == "quoting"
+    quoted: set[str] = field(default_factory=set)
+    sources: set[str] = field(default_factory=set)
+    outside: bool = False
+    # What a decision with no record version is judged by: its pages' findings.
+    quoting: bool = False
+    named: bool = False
+    quotes: dict[str, set[str]] = field(default_factory=dict)
+    judged: Judged | None = None
+    # A decision found by its people fields alone: its row's outcome and `copied_class`.
+    outcome_text: str = ""
+    source_class: str = ""
 
 
 @dataclass
@@ -1046,12 +1368,10 @@ async def _namespace_block(
         ctx, ns, person, missed, matched, pending_cut=cut, unattributed=block.unattributed
     )
     suggestions = await _suggestions(ctx, ns, person, block.labels_seen, unchecked)
-    quoting = sorted(block.quoting.values(), key=lambda d: (d.namespace, d.memory_key))
-    naming = sorted(block.naming.values(), key=lambda d: (d.namespace, d.memory_id))
-    quoting, naming = quoting[:MAX_DECISIONS_LISTED], naming[:MAX_DECISIONS_LISTED]
-    purged = {d.memory_id for d in block.quoting.values() if not d.scrub_only}
+    quoting, naming = _listed(block)
+    purged = {d.memory_id for d in block.quoting.values() if not (d.scrub_only or d.kept)}
     titles = await _titles(ctx, ns, suggestions, purged)
-    beside = await _beside(ctx, ns, person, matched, block.labels_by_id)
+    beside = await _beside(ctx, ns, person, matched, block.labels_by_id, block.finder)
     block.finder.decisions.update(f.key for f in block.derived.values())
     answer = SpeakerPreviewNamespace(
         namespace=ns,
@@ -1072,25 +1392,41 @@ async def _namespace_block(
         code_rows_more=beside.code_rows_more,
         mirrors=beside.mirrors,
     )
+    return answer, _derived_rows(ns, block, quoting, naming), block.finder
+
+
+def _listed(block: _Block) -> tuple[list[SpeakerQuotingDecision], list[SpeakerNamingDecision]]:
+    """The decisions the block's answer lists, each list to MAX_DECISIONS_LISTED."""
+    quoting = sorted(block.quoting.values(), key=lambda d: (d.namespace, d.memory_key))
+    naming = sorted(block.naming.values(), key=lambda d: (d.namespace, d.memory_id))
+    return quoting[:MAX_DECISIONS_LISTED], naming[:MAX_DECISIONS_LISTED]
+
+
+def _derived_rows(
+    ns: str,
+    block: _Block,
+    quoting: Sequence[SpeakerQuotingDecision],
+    naming: Sequence[SpeakerNamingDecision],
+) -> list[Item]:
+    """One preview_derived row per decision the block found: listed (`quoting`,
+    `naming`), counted past its cap, or counted outside the caller's reach, with the
+    documents it was found from and the keyed hashes of its quotes of the person's turns
+    in each."""
     listed = {d.memory_id for d in quoting} | {d.memory_id for d in naming}
-    return answer, _derived_rows(ns, block, listed), block.finder
-
-
-def _derived_rows(ns: str, block: _Block, listed: set[str]) -> list[Item]:
-    """One preview_derived row per decision the block found: listed, counted past its cap,
-    or counted outside the caller's reach, with the documents it was found from."""
     rows: list[Item] = []
     for mid, f in sorted(block.derived.items()):
         if f.judged is None or not f.judged.judgement:
             continue
         state = "outside" if f.outside else "listed" if mid in listed else "past_cap"
-        value = {
+        value: dict[str, Any] = {
             "kind": "decision",
             "basis": "names" if f.judged.judgement == "naming" else "quotes",
             "state": state,
             "namespace": f.key[0],
             "source_keys": sorted(f.sources),
         }
+        if f.quotes:
+            value["quotes"] = {uri: sorted(h) for uri, h in f.quotes.items()}
         rows.append((speaker_items.PREVIEW_DERIVED, ns, key_text(f.key), dumps(value)))
     return rows
 
@@ -1103,7 +1439,7 @@ class _PageFacts:
     rows: list[Item] = field(default_factory=list)
     runs: dict[str, set[tuple[str, ...]]] = field(default_factory=dict)
     labels: dict[str, frozenset[str]] = field(default_factory=dict)
-    turn_ids: dict[str, tuple[int, frozenset[int]]] = field(default_factory=dict)
+    turn_ids: dict[tuple[str, int], frozenset[int]] = field(default_factory=dict)
 
 
 async def _page(
@@ -1139,8 +1475,9 @@ async def _page(
             needles=ctx.needles,
             person_keys=ctx.person_keys,
         )
-        _keep_decisions(block, found)
-    await block.finder.page(facts.runs, facts.labels)
+        _keep_decisions(ctx, block, found)
+    # `_take` keeps runs, maybe none, for every document it lists.
+    await block.finder.page(facts.runs, facts.runs.keys())
     await ctx.record.add(facts.rows)
 
 
@@ -1184,27 +1521,43 @@ def _take(
     if holds:
         block.held.append(SpeakerHeld(source_uri=d.source_uri, hold_ids=holds))
     if m_all.basis in sm.STRONG_BASES:
-        block.labels_seen.update(normalize_name(label) for label in m_all.labels)
+        # UNNAMED names no one: no stored label is suggested by it.
+        block.labels_seen.update(
+            normalize_name(label) for label in m_all.labels if label != sm.UNNAMED
+        )
     for ident, labels in sm.labels_by_id(d.turn_map, m_all.turn_ids).items():
         block.labels_by_id.setdefault(ident, set()).update(labels)
     bodies = {t.turn_id: sm.turn_body(d.text, t) for t in d.turn_map.turns}
-    said = [bodies[i] for i in m.turn_ids]
+    chosen_ids = set(m.turn_ids)
+    said = [t for t in d.turn_map.turns if t.turn_id in chosen_ids]
+    hashes = {t.turn_id: sm.turn_sha256(t.speaker, bodies[t.turn_id]) for t in said}
     org = ctx.input.org
     value = {
         "rev": d.row.revision,
         "deleted": deleted,
         "held": bool(holds),
         "matched": label_hashes(org, m_all.labels),
-        "turns": [{"hash": h} for h in m.turn_hashes],
+        # Each selected turn's hash, identity (`passage_identity`) and label's name hash
+        # (`selection_hash`): a confirmation tells a passage the source removed from one
+        # whose words changed, and judges a derived row by the labels it erases alone.
+        "turns": [
+            {
+                "hash": hashes[t.turn_id],
+                "id": sm.passage_identity(d.turn_map, t),
+                "label": sm.selection_hash(org, t.speaker),
+            }
+            for t in said
+        ],
     }
     facts.rows.append((speaker_items.PREVIEW_DOC, ns, d.source_uri, dumps(value)))
-    runs = facts.runs[d.source_uri] = sm.quote_runs(said)
+    runs = facts.runs[d.source_uri] = sm.quote_runs([bodies[t.turn_id] for t in said])
     if runs:
-        # A row of its own: no confirmation reads them, and they outweigh the rest.
-        runs_value = dumps({"runs": sorted(sm.quote_run_hashes(org, runs))})
-        facts.rows.append((speaker_items.PREVIEW_RUNS, ns, d.source_uri, runs_value))
+        # A row of its own: a confirmation reads it only for a passage gone from its item,
+        # and it outweighs the rest.
+        record = sm.runs_record(org, {hashes[t.turn_id]: bodies[t.turn_id] for t in said})
+        facts.rows.append((speaker_items.PREVIEW_RUNS, ns, d.source_uri, dumps(record)))
     facts.labels[d.source_uri] = frozenset(person.selection_key(n) for n in names)
-    facts.turn_ids[d.source_uri] = (d.row.revision, frozenset(m.turn_ids))
+    facts.turn_ids[(d.source_uri, d.row.revision)] = frozenset(m.turn_ids)
     matched = frozenset(m_all.turn_ids)
     block.mentions += sm.mention_count(d.turn_map, d.text, matched, ctx.needles)
     block.change_docs[d.source_uri] = sm.ChangeDoc(
@@ -1250,17 +1603,22 @@ def _document(
     )
 
 
-def _keep_decisions(block: _Block, found: Sequence[FoundDecision]) -> None:
-    """Gather the decisions one page found, each with the ids it found quoting the person:
-    a decision is judged once the block's pages have all been read."""
+def _keep_decisions(ctx: _Ctx, block: _Block, found: Sequence[FoundDecision]) -> None:
+    """Gather the decisions one page found, each with the ids it found quoting the person
+    and the keyed hashes of its quotes of the person's turns: a decision is judged once
+    the block's pages have all been read."""
     for f in found:
         seen = block.derived.get(f.memory_id)
         if seen is None:
-            seen = block.derived[f.memory_id] = _Derived(f.key, f, set(), set(), False)
+            seen = block.derived[f.memory_id] = _Derived(f.key, f)
         seen.found = seen.found or f
         seen.quoted |= f.quoted
+        seen.quoting |= f.quoting
+        seen.named |= f.naming
         if f.source_uri:
             seen.sources.add(f.source_uri)
+        for uri, text in f.turn_quotes:
+            seen.quotes.setdefault(uri, set()).update(sm.quote_hashes(ctx.input.org, [text]))
 
 
 async def _holding(ctx: _Ctx, block: _Block, ns: str) -> None:
@@ -1269,14 +1627,14 @@ async def _holding(ctx: _Ctx, block: _Block, ns: str) -> None:
     if not ctx.person_keys:
         return
     async for page in speaker_decisions.holding_pages(
-        ctx.input.org, ns, ctx.person_keys, limit=speaker_decisions.RECORD_PAGE
+        ctx.input.org, ns, ctx.person_keys, limit=speaker_decisions.HOLDING_PAGE
     ):
-        for k, (memory_id, outcome) in (
+        for k, (memory_id, outcome, source_class) in (
             await speaker_decisions.served_outcomes(ctx.input.org, page)
         ).items():
             if memory_id not in block.derived:
                 block.derived[memory_id] = _Derived(
-                    k, None, set(), set(), False, outcome_text=outcome
+                    k, None, outcome_text=outcome, source_class=source_class
                 )
 
 
@@ -1285,33 +1643,25 @@ async def _judge_block(ctx: _Ctx, block: _Block) -> None:
     stored record it holds, then listed by its judgement where the caller administers its
     namespace: `quoting` and `scrub_only` among the quoting decisions (the second marked
     `scrub_only`), `naming` among the naming ones (`by_field` when a stored record or a
-    proposal links the person); counted outside otherwise. Each is listed once."""
-    by_ns: dict[str, dict[MemoryKey, set[str]]] = {}
-    for gathered in block.derived.values():
-        by_ns.setdefault(gathered.key[0], {})[gathered.key] = gathered.quoted
-    judged: dict[MemoryKey, speaker_decisions.Judged] = {}
-    for ns, quoted in sorted(by_ns.items()):
-
-        async def quoted_of(
-            pairs: list[tuple[MemoryKey, str]], quoted: dict[MemoryKey, set[str]] = quoted
-        ) -> set[tuple[MemoryKey, str]]:
-            return {(k, i) for k, i in pairs if i in quoted.get(k, ())}
-
-        judged |= await speaker_decisions.judge_keys(
-            ctx.input.org,
-            ns,
-            list(quoted),
-            quoted_of,
-            person_keys=ctx.person_keys,
-            needles=ctx.needles,
-        )
+    proposal links the person); counted outside otherwise. Each is listed once. Another
+    writer's than the extractor's, which an erasure never deletes, is marked `kept`."""
+    quoted = {d.key: d.quoted for d in block.derived.values()}
+    judged = await speaker_decisions.judge_keys(
+        ctx.input.org,
+        quoted,
+        speaker_decisions.quoted_in(quoted),
+        person_keys=ctx.person_keys,
+        needles=ctx.needles,
+    )
     for mid, d in block.derived.items():
         j = judged.get(d.key)
-        if j is None and d.found is not None and not d.found.versioned:
-            # No record version: the row's record and edges, as the page judged them.
-            j = speaker_decisions.Judged(
-                "quoting" if d.found.quoting else "naming" if d.found.naming else ""
-            )
+        if d.found is not None and not d.found.versioned:
+            # No record version: the row's edges as the pages judged them, quoting when any
+            # page found them quoting, naming when any named the person; a stored record
+            # holding the person's keys still makes it a naming one.
+            held = j is not None and j.by_field
+            page: Judgement = "quoting" if d.quoting else "naming" if d.named or held else ""
+            j = Judged(page, by_field=held, versioned=False)
         d.judged = j
         if j is None or not j.judgement:
             continue
@@ -1321,6 +1671,8 @@ async def _judge_block(ctx: _Ctx, block: _Block) -> None:
             block.outside.add(mid)
             continue
         outcome = d.found.outcome if d.found is not None else d.outcome_text
+        # Another writer's than the extractor's: an erasure changes it and never deletes it.
+        kept = not speaker_decisions.purgeable(d.key)
         if j.judgement in ("quoting", "scrub_only"):
             found = d.found
             block.quoting[mid] = SpeakerQuotingDecision(
@@ -1331,11 +1683,18 @@ async def _judge_block(ctx: _Ctx, block: _Block) -> None:
                 frozen=bool(found.frozen_by) if found is not None else False,
                 frozen_by=found.frozen_by if found is not None else "",
                 source_uri=found.source_uri if found is not None else "",
+                source_class=found.source_class if found is not None else d.source_class,
                 scrub_only=j.judgement == "scrub_only",
+                kept=kept,
             )
         else:
             block.naming[mid] = SpeakerNamingDecision(
-                memory_id=mid, namespace=ns, outcome=outcome, by_field=j.by_field
+                memory_id=mid,
+                namespace=ns,
+                outcome=outcome,
+                source_class=d.found.source_class if d.found is not None else d.source_class,
+                by_field=j.by_field,
+                kept=kept,
             )
 
 
@@ -1508,23 +1867,47 @@ def _names_lines(ctx: _Ctx, ns: str, matched: Sequence[sm.MatchedId]) -> list[Sp
 
 
 def _no_author_lines(ctx: _Ctx, ns: str, person: sm.ClearPerson) -> list[SpeakerUnchecked]:
-    """A source whose items name their authors by an account no map keys yet: an email or
-    an upstream id finds none of the person's items there."""
-    if not (person.emails or ctx.input.identifiers.upstream_ids):
-        return []
-    return [
-        SpeakerUnchecked(
-            source_name=s.name,
-            documents=None,
-            reason="no_author_ids",
-            hint=f"{_source_label(ctx, ns, s.name)}: its items name their authors by an "
-            "account Loom does not resolve, so the emails and ids given do not find the "
-            "person's items there. Add the name as it appears there, or pick one Loom "
-            "suggests, to search them.",
+    """A source the identifiers given cannot search: its items key authors by an id of a
+    kind of which the request gives, and S10 found, none (`KindSpec.author_id_form`), or
+    some or all of them name authors by display name alone. A request of names and chat
+    member ids alone searches by label, so it is answered such a line only for a kind
+    whose turns carry no names (`KindSpec.names_authors`)."""
+    by_label = not (person.emails or ctx.input.identifiers.upstream_ids)
+    given = {m.kind for m in ctx.ids.items}  # S10's ids among them
+    out: list[SpeakerUnchecked] = []
+    for s in ctx.sources_in(ns).served:
+        spec = source_kinds.spec(s.kind)
+        if spec is None or not spec.author_id_form or (by_label and spec.names_authors):
+            continue
+        keyed = spec.authors_keyed(s.items)
+        if keyed == "all" and s.kind in given:
+            continue
+        label = _source_label(ctx, ns, s.name)
+        if keyed != "none" and s.kind not in given and not spec.names_authors:
+            why = (
+                "its blocks name their authors by account id alone, so only that id finds "
+                f"the person's blocks there. Give the id as {spec.author_id_form} to search "
+                "them."
+            )
+        elif keyed != "none" and s.kind not in given:
+            why = (
+                "its items name their authors by account id, so the emails and ids given do "
+                f"not find the person's items there. Give the id as {spec.author_id_form}, "
+                "or add the name as it appears there, to search them."
+            )
+        else:
+            some = "some of its items name" if keyed == "some" else "its items name"
+            why = (
+                f"{some} their authors by display name alone, so the emails and ids given "
+                "do not find the person's items there. Add the name as it appears there, or "
+                "pick one Loom suggests, to search them."
+            )
+        out.append(
+            SpeakerUnchecked(
+                source_name=s.name, documents=None, reason="no_author_ids", hint=f"{label}: {why}"
+            )
         )
-        for s in ctx.sources_in(ns).served
-        if (spec := source_kinds.spec(s.kind)) is not None and spec.authors_unkeyed
-    ]
+    return out
 
 
 # ============================================================
@@ -1549,9 +1932,11 @@ async def _beside(
     person: sm.ClearPerson,
     matched: Sequence[sm.MatchedId],
     labels: Mapping[str, set[str]],
+    finder: speaker_derived.PreviewFinder,
 ) -> _Beside:
     """The block's matched ids, its change-history rows by the code-host logins or the line
-    saying its history was not searched, and its mirror lines."""
+    saying its history was not searched, and its mirror lines, the person's items behind
+    which go to the block's `finder` (`_mirrored`)."""
     org = ctx.input.org
     rows: list[SpeakerCodeRow] = []
     more = 0
@@ -1570,13 +1955,9 @@ async def _beside(
             )
             for r in found
         ]
-    return _Beside(
-        _matched_ids(ctx, ns, matched, labels),
-        rows,
-        more,
-        await _mirror_lines(ctx, ns, person),
-        unchecked,
-    )
+    lines = await _mirror_lines(ctx, ns, person)
+    await _mirrored(ctx, person, lines, finder)
+    return _Beside(_matched_ids(ctx, ns, matched, labels), rows, more, lines, unchecked)
 
 
 def _elsewhere_line(repository: str, host: str) -> SpeakerUnchecked:
@@ -1590,6 +1971,15 @@ def _elsewhere_line(repository: str, host: str) -> SpeakerUnchecked:
         hint=f"{repository} change history: its rows name their authors by {by}, not GitHub "
         "logins, so the person's rows there were not searched.",
     )
+
+
+def _ids_rows(ns: str, block: SpeakerPreviewNamespace) -> list[Item]:
+    """The record's row of the upstream ids a block matched, each as its hash with its kind
+    and step: what the erasure's receipt lists, never an id in clear."""
+    if not block.matched_ids:
+        return []
+    ids = [{"kind": m.kind, "id_sha256": m.id_sha256, "step": m.step} for m in block.matched_ids]
+    return [(speaker_items.PREVIEW_IDS, ns, "", dumps({"ids": ids}))]
 
 
 def _matched_ids(
@@ -1638,41 +2028,90 @@ async def _mirror_lines(ctx: _Ctx, ns: str, person: sm.ClearPerson) -> list[Spea
 
 async def _mirrored(
     ctx: _Ctx,
-    ns: str,
     person: sm.ClearPerson,
     lines: Sequence[SpeakerMirrorLine],
-    finders: dict[str, speaker_derived.PreviewFinder],
+    finder: speaker_derived.PreviewFinder,
 ) -> None:
-    """The person's items behind each mirror line of block `ns`: the live copies there
-    whose turn map names them (S1, at most MAX_PREVIEW_DOCUMENTS a mirror), a page at a
-    time, each recorded under the mirror (`preview_doc` with state `mirror`, and its run
-    hashes as a listed document's are) and handed to the block's finder, which finds the
-    rows built from them. Nothing of a copy is answered: a line reads the same whatever
-    its mirror holds."""
-    if not lines:
+    """The rows built from the person's copies behind a block's mirror `lines`: the live
+    copies there that tie them by an email, an upstream id or a chat member id (S1, at
+    most MAX_PREVIEW_DOCUMENTS a mirror; `_copy_runs`), searched only once every live
+    process records and erases such copies (`PERSON_PER_ITEM_MIGRATION`), since a build
+    before it would keep, or export to any admin of its namespace, a row built from them.
+    A page at a time, each matching copy is recorded under its mirror (`_copy_record`), so
+    the confirmation judges a row built from it against the words read here, and goes to
+    the block's `finder` with the run hashes of their words there, which judges the
+    documents built from it; then the shadow rows whose label carries a matching copy are
+    found once (`mirrored_items`), and the copies they carry are read again, a page at a
+    time, to judge them. Nothing of a copy is answered: a line reads the same whatever its
+    mirror holds, and only a requester who sees its count is told the copies were cut. A
+    copy this search does not match goes with its line all the same (`_copies_found`), and
+    a document linked to a mirror whose copies it cut is hidden
+    (`speaker_derived.finish_blocks`)."""
+    if not lines or not await instances.fleet_at_cached(PERSON_PER_ITEM_MIGRATION):
         return
     org, keys = ctx.input.org, person.speaker_keys()
-    finder = finders.setdefault(ns, speaker_derived.PreviewFinder(org, ns, ctx.needles))
+    matched: list[tuple[str, str]] = []
     for line in lines:
-        uris = await docs.candidate_uris(org, line.code, keys, limit=MAX_PREVIEW_DOCUMENTS)
-        for start in range(0, len(uris), PAGE):
-            loaded = await docs.load_current(org, line.code, uris[start : start + PAGE])
-            rows: list[Item] = []
-            hashes: dict[str, frozenset[str]] = {}
-            for uri, d in loaded.items():
-                m = sm.match_turn_map(person, d.turn_map, d.text, selected=None)
-                if not m.basis:
-                    continue
-                mine = set(m.turn_ids)
-                said = [sm.turn_body(d.text, t) for t in d.turn_map.turns if t.turn_id in mine]
-                hashes[uri] = sm.quote_run_hashes(org, sm.quote_runs(said))
-                value = {"state": speaker_items.PREVIEW_MIRRORED, "rev": d.row.revision}
-                rows.append((speaker_items.PREVIEW_DOC, line.code, uri, dumps(value)))
-                if hashes[uri]:
-                    runs = dumps({"runs": sorted(hashes[uri])})
-                    rows.append((speaker_items.PREVIEW_RUNS, line.code, uri, runs))
-            await ctx.record.add(rows)
-            await finder.mirrored_page(line.code, hashes)
+        uris = await docs.candidate_uris(org, line.code, keys, limit=MAX_PREVIEW_DOCUMENTS + 1)
+        if len(uris) > MAX_PREVIEW_DOCUMENTS:
+            finder.cut.add(line.code)
+        async for hashes in _copy_runs(ctx, person, line.code, uris[:MAX_PREVIEW_DOCUMENTS]):
+            await ctx.record.add(
+                [row for uri, runs in hashes.items() for row in _copy_record(line.code, uri, runs)]
+            )
+            await finder.mirrored_documents(line.code, hashes)
+            matched += [(line.code, uri) for uri in hashes]
+    carried = await finder.mirrored_items(matched)
+    for code, of_mirror in groupby(carried, key=lambda item: item[0]):
+        async for hashes in _copy_runs(ctx, person, code, [uri for _c, uri in of_mirror]):
+            await finder.mirrored_shadows(code, hashes)
+
+
+def _copy_record(mirror: str, uri: str, runs: frozenset[str]) -> list[Item]:
+    """The record's rows of one of the person's copies the search matched, under its
+    mirror: a `preview_doc` row in state MIRROR_STATE, which the confirmation's gate reads,
+    and a `preview_runs` row with the keyed runs of their words there when it holds any,
+    which the saga copies to judge a row built from the copy."""
+    rows: list[Item] = [
+        (speaker_items.PREVIEW_DOC, mirror, uri, dumps({"state": speaker_items.MIRROR_STATE}))
+    ]
+    if runs:
+        rows.append((speaker_items.PREVIEW_RUNS, mirror, uri, dumps({"runs": sorted(runs)})))
+    return rows
+
+
+async def _copies_tying(
+    ctx: _Ctx, person: sm.ClearPerson, mirror: str, uris: Sequence[str]
+) -> AsyncIterator[list[tuple[str, docs.LoadedDoc, sm.DocMatch]]]:
+    """A page (PAGE) of `uris` in `mirror` at a time: each live copy whose turn map ties
+    the person by an email, an upstream id or a chat member id (`sm.STRONG_BASES`), with
+    its head and the person's match there. A copy that names them by a name alone is no
+    copy of theirs: its words may be a namesake's."""
+    for start in range(0, len(uris), PAGE):
+        loaded = await docs.load_current(ctx.input.org, mirror, uris[start : start + PAGE])
+        yield [
+            (uri, d, m)
+            for uri, d in loaded.items()
+            if (m := sm.match_turn_map(person, d.turn_map, d.text, selected=None)).basis
+            in sm.STRONG_BASES
+        ]
+
+
+async def _copy_runs(
+    ctx: _Ctx, person: sm.ClearPerson, mirror: str, uris: Sequence[str]
+) -> AsyncIterator[dict[str, frozenset[str]]]:
+    """A page (PAGE) of `uris` in `mirror` at a time: each live copy that ties the person
+    (`_copies_tying`), with the keyed run hashes of their words there. A copy that names
+    them by a name alone holds nothing of theirs, as the mirror's rewrite leaves it
+    (`speaker_saga.plan_document`)."""
+    org = ctx.input.org
+    async for page in _copies_tying(ctx, person, mirror, uris):
+        yield {uri: _said_runs(org, d, m) for uri, d, m in page}
+
+
+def _said_runs(org: str, d: docs.LoadedDoc, m: sm.DocMatch) -> frozenset[str]:
+    """The keyed run hashes of the person's words in a copy (`m`, their match there)."""
+    return sm.text_run_hashes(org, sm.turn_bodies(d.text, d.turn_map, m.turn_ids))
 
 
 # ============================================================
@@ -1799,14 +2238,22 @@ async def _light_block(
     missed: Sequence[docs.SlackMiss],
     resolved: list[SpeakerResolved],
     matched: Sequence[sm.MatchedId],
-) -> SpeakerPreviewNamespace:
+) -> tuple[SpeakerPreviewNamespace, list[Item], speaker_derived.PreviewFinder]:
     """A namespace no turn map of which names the person: what could not be checked,
-    suggestions when something could not, the titles that may name them, and what the
-    block answers beside documents."""
+    suggestions when something could not, the titles that may name them, the decisions a
+    stored record of which holds the person's keys as owner or decision maker, which a
+    confirmation reads there as in a full block, and what the block answers beside
+    documents; with the decisions' rows of the preview record, and the block's finder,
+    which holds the rows found from the person's items behind its mirror lines."""
     unchecked = _unchecked(ctx, ns, ctx.person, missed, matched)
     suggestions = await _suggestions(ctx, ns, ctx.person, set(), unchecked) if unchecked else []
-    beside = await _beside(ctx, ns, person, matched, {})
-    return SpeakerPreviewNamespace(
+    block = _Block(speaker_derived.PreviewFinder(ctx.input.org, ns, ctx.needles))
+    await _holding(ctx, block, ns)
+    await _judge_block(ctx, block)
+    quoting, naming = _listed(block)
+    beside = await _beside(ctx, ns, person, matched, {}, block.finder)
+    block.finder.decisions.update(f.key for f in block.derived.values())
+    answer = SpeakerPreviewNamespace(
         namespace=ns,
         documents=[],
         unchecked=[*unchecked, *beside.unchecked],
@@ -1814,8 +2261,9 @@ async def _light_block(
         name_suggestions=suggestions,
         titles_naming=await _titles(ctx, ns, suggestions, set()),
         held=[],
-        decisions_quoting=[],
-        decisions_naming=[],
+        decisions_quoting=quoting,
+        decisions_naming=naming,
+        decisions_outside_scope=len(block.outside),
         mentions=0,
         changes=[],
         matched_ids=beside.matched_ids,
@@ -1823,6 +2271,7 @@ async def _light_block(
         code_rows_more=beside.code_rows_more,
         mirrors=beside.mirrors,
     )
+    return answer, _derived_rows(ns, block, quoting, naming), block.finder
 
 
 # ============================================================

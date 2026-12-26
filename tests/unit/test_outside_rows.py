@@ -1,20 +1,28 @@
 """`loom.speaker_outside_rows` over its production table on clickhouse-local: a record
 reads back every field, rows are found by any of the person's hashes in the namespaces
 asked, two erasures that leave the same row keep their own hashes, a mark writes the next
-version with every column carried, a namespace erasure deletes its rows, a preview lists
-the rows where its caller administers and counts the rest, and a later confirmation over
-the stored rows purges a decision whose source a rewrite emptied, on the runs recorded.
+version with the other columns carried and the hashes cleared, a namespace erasure
+deletes its rows, a user erasure deletes those whose key names the user and the census
+counts none left, a preview lists the rows where its caller administers (a shadow row
+only where it reads every namespace of each label the row was left under, read past the
+ones it may not list) and counts the rest, and a later confirmation over the stored rows
+purges a decision whose source a rewrite emptied, on the runs recorded.
 
-A defect these fail on: a column a mark drops or a read misbinds, a row found by another
-person's hash or in a namespace not asked, one erasure's record overwriting another's, a
-marked row listed again, a namespace erasure that leaves a row, a row listed where its
-caller does not administer, or a judgement that reads only the source's current words."""
+A defect these fail on: a column a mark drops or a read misbinds, a judged row that keeps
+the person's hashes, a row found by another person's hash or in a namespace not asked,
+one erasure's record overwriting another's, a marked row listed again, a namespace
+erasure that leaves a row, a user erasure that leaves a row naming the user or deletes
+another's, a row listed where its caller does not administer, two agents' memories of
+one key listed alike, a shadow row listed to a caller its label withholds it from or
+taking a place in the list, or a judgement that reads only the source's current words."""
 
 from __future__ import annotations
 
 import json
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,7 +30,7 @@ import pytest
 from server.erasure.app import speaker_outside, speaker_saga
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import label_hashes, person_hash
-from server.erasure.store import derived_rows, outside_rows
+from server.erasure.store import census, derived_rows, outside_rows
 from server.erasure.store.outside_rows import Left, OutsideRow
 from server.erasure.store.speaker_items import key_text
 from server.memory.domain.lineage import EXTRACTOR_AGENT
@@ -97,21 +105,17 @@ async def _found(ch: KeptCH, person: list[str], **kw: Any) -> list[OutsideRow]:
 
 
 async def test_a_record_reads_back_every_field(ch: KeptCH) -> None:
-    await outside_rows.record(
-        ORG,
-        E1,
-        [_left("ops", DECISION_KEY), _left("wiki", DOC_KEY, "document", "names")],
-        ANA,
-        ch=ch,
-    )
+    document = replace(_left("wiki", DOC_KEY, "document", "names"), label_set_id=3)
+    await outside_rows.record(ORG, E1, [_left("ops", DECISION_KEY), document], ANA, ch=ch)
     rows = await _found(ch, ANA)
     assert [replace(r, recorded_at=None) for r in rows] == [
         OutsideRow("ops", DECISION_KEY, E1, "decision", "quotes", tuple(ANA), tuple(sorted(RUNS))),
-        OutsideRow("wiki", DOC_KEY, E1, "document", "names", tuple(ANA), ()),
+        OutsideRow("wiki", DOC_KEY, E1, "document", "names", tuple(ANA), (), 3),
     ]
     assert all(r.recorded_at is not None for r in rows)
     [stored] = await ch.query_all("SELECT * FROM loom.speaker_outside_rows WHERE namespace = 'ops'")
-    assert set(stored) == set(outside_rows.COLUMNS)
+    # The writer builds every column the table has.
+    assert set(stored) == set(outside_rows._row(ORG, rows[0], 1))
     assert sw.EMAIL not in json.dumps(stored, default=str)
 
 
@@ -142,8 +146,8 @@ async def test_two_erasures_that_leave_one_row_keep_their_own_hashes(ch: KeptCH)
     assert [r.erasure_id for r in await _found(ch, BEN)] == [E3]
     # A preview lists and counts the row once, quoting since one erasure found it quoting.
     assert await outside_rows.counts(ORG, None, ANA, ch=ch) == {"ops": 1}
-    assert await outside_rows.listed(ORG, ["ops"], ANA, limit=10, ch=ch) == [
-        outside_rows.Listed("ops", DECISION_KEY, "decision", "quotes")
+    assert await outside_rows.listed(ORG, ["ops"], ANA, kinds=KINDS, limit=10, ch=ch) == [
+        outside_rows.Listed("ops", DECISION_KEY, "decision", "quotes", (0,))
     ]
 
 
@@ -161,17 +165,22 @@ async def test_a_read_pages_past_the_last_key(ch: KeptCH) -> None:
     assert [k[1] for k in seen] == sorted(k[1] for k in seen)
 
 
-async def test_a_mark_writes_the_next_version_with_every_column_carried(ch: KeptCH) -> None:
+async def test_a_mark_writes_the_next_version_with_the_hashes_cleared(ch: KeptCH) -> None:
+    """The judged row keeps its key, kind, basis, label set and time, and no hash of the
+    person or their words, which nothing reads once it is judged."""
     await outside_rows.record(
         ORG, E1, [_left("ops", DECISION_KEY), _left("wiki", DOC_KEY, "document")], ANA, ch=ch
     )
     read = "SELECT * FROM loom.speaker_outside_rows FINAL WHERE row_key = {k:String}"
     [before] = await ch.query_all(read, {"k": DECISION_KEY})
+    assert before["person_sha256"] and before["runs_sha256"]
     assert await outside_rows.mark_removed(ORG, [("ops", DECISION_KEY, E1)], E2, ch=ch) == 1
     [after] = await ch.query_all(read, {"k": DECISION_KEY})
     assert after["removed_by"] == E2 and after["version"] > before["version"]
-    assert {k: v for k, v in after.items() if k not in ("removed_by", "version")} == {
-        k: v for k, v in before.items() if k not in ("removed_by", "version")
+    assert (after["person_sha256"], after["runs_sha256"]) == ([], [])
+    changed = ("removed_by", "version", "person_sha256", "runs_sha256")
+    assert {k: v for k, v in after.items() if k not in changed} == {
+        k: v for k, v in before.items() if k not in changed
     }
     assert [r.namespace for r in await _found(ch, ANA)] == ["wiki"]
     assert await outside_rows.counts(ORG, None, ANA, ch=ch) == {"wiki": 1}
@@ -179,6 +188,50 @@ async def test_a_mark_writes_the_next_version_with_every_column_carried(ch: Kept
     assert await outside_rows.mark_removed(ORG, [("ops", DECISION_KEY, E1)], E3, ch=ch) == 0
     [again] = await ch.query_all(read, {"k": DECISION_KEY})
     assert again["removed_by"] == E2
+
+
+class _InexactCH(_TypedCH):
+    """A server whose profile turns off FINAL's exact mode for skip indexes: a statement
+    keeps it only by sending it."""
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+        off = {"use_skip_indexes_if_final": 1, "use_skip_indexes_if_final_exact_mode": 0}
+        kw["settings"] = {**off, **(kw.get("settings") or {})}
+        return await super().query_all(sql, params, **kw)
+
+
+async def test_a_marked_row_stays_judged_where_the_profile_turns_exact_mode_off(
+    tmp_path: Path,
+) -> None:
+    """A mark clears the person's hashes, so the bloom index skips its granule: without
+    exact mode FINAL reads the older unjudged version, and a later preview would list and
+    judge the row again. Fails when a read by the person's hashes leaves the mode to the
+    server's default."""
+    ch = _InexactCH(tmp_path, ddl("speaker_outside_rows"))
+    await outside_rows.record(ORG, E1, [_left("ops", DECISION_KEY)], ANA, ch=ch)
+    assert await outside_rows.mark_removed(ORG, [("ops", DECISION_KEY, E1)], E2, ch=ch) == 1
+    assert await _found(ch, ANA) == []
+    assert await outside_rows.counts(ORG, None, ANA, ch=ch) == {}
+    assert await outside_rows.listed(ORG, ["ops"], ANA, kinds=KINDS, limit=9, ch=ch) == []
+
+
+async def test_a_record_written_again_at_its_first_version_stays_below_a_later_mark(
+    ch: KeptCH,
+) -> None:
+    """A replay after a restore writes the row at the version it was first written at:
+    a later erasure's mark still wins, and the row reads as first recorded."""
+    first = 1_766_000_000_123_456_789
+    await outside_rows.record(ORG, E1, [_left("ops", DECISION_KEY)], ANA, version=first, ch=ch)
+    read = "SELECT * FROM loom.speaker_outside_rows FINAL WHERE row_key = {k:String}"
+    [before] = await ch.query_all(read, {"k": DECISION_KEY})
+    at = datetime.fromtimestamp(first // 1_000_000 / 1_000, UTC).replace(tzinfo=None)
+    assert before["version"] == first
+    assert str(before["recorded_at"]).startswith(at.isoformat(sep=" ", timespec="milliseconds"))
+    await outside_rows.mark_removed(ORG, [("ops", DECISION_KEY, E1)], E2, ch=ch)
+    await outside_rows.record(ORG, E1, [_left("ops", DECISION_KEY)], ANA, version=first, ch=ch)
+    [after] = await ch.query_all(read, {"k": DECISION_KEY})
+    assert after["removed_by"] == E2
+    assert await _found(ch, ANA) == []
 
 
 async def test_a_namespace_erasure_deletes_its_rows_judged_or_not(ch: KeptCH) -> None:
@@ -190,6 +243,42 @@ async def test_a_namespace_erasure_deletes_its_rows_judged_or_not(ch: KeptCH) ->
     assert await outside_rows.delete_namespace(ORG, "ops", ch=ch) == 3
     rows = await ch.query_all("SELECT namespace FROM loom.speaker_outside_rows")
     assert [r["namespace"] for r in rows] == ["wiki"]
+
+
+async def test_a_user_erasure_deletes_the_rows_whose_key_names_the_user(ch: KeptCH) -> None:
+    """A decision, memory and shadow row of u1, judged or not, go; another user's memory,
+    a decision of no user and a document stay, and the census counts none of u1's left."""
+
+    def memory(kind: str, ns: str, user: str, key: str) -> str:
+        return derived_rows.memory_key_text(kind, (ns, "bot", user, "s1", key))
+
+    mine = [
+        _left("ops", key_text(("ops", EXTRACTOR_AGENT, "u1", "s1", "ship-friday"))),
+        _left("wiki", memory("memory", "wiki", "u1", "notes/ship"), "memory"),
+        _left("wiki", memory("shadow", "wiki~derived", "u1", "notes/ship"), "shadow"),
+    ]
+    others = [
+        _left("ops", DECISION_KEY),
+        _left("wiki", memory("memory", "wiki", "u2", "notes/ship"), "memory"),
+        _left("wiki", DOC_KEY, "document"),
+    ]
+    await outside_rows.record(ORG, E1, [*mine, *others], ANA, ch=ch)
+    await outside_rows.mark_removed(ORG, [("ops", mine[0].row_key, E1)], E2, ch=ch)
+    [sub] = [s for s in census._CENSUS if s.table == outside_rows.TABLE]
+
+    async def residue() -> int:
+        row = await ch.query_one(
+            f"SELECT count() AS n FROM {outside_rows.TABLE} WHERE org = {{org:String}}"
+            f" AND {sub.predicate('user_id')}",
+            {"org": ORG, "uid": "u1"},
+        )
+        return int((row or {})["n"])
+
+    assert await residue() >= len(mine)  # a merge may fold the marked decision's versions
+    assert await outside_rows.delete_user(ORG, "u1", ch=ch) >= len(mine)
+    assert await residue() == 0
+    rows = await ch.query_all(f"SELECT row_key FROM {outside_rows.TABLE} ORDER BY row_key")
+    assert sorted(r["row_key"] for r in rows) == sorted(r.row_key for r in others)
 
 
 async def test_a_preview_lists_the_rows_where_its_caller_administers_and_counts_the_rest(
@@ -208,9 +297,9 @@ async def test_a_preview_lists_the_rows_where_its_caller_administers_and_counts_
         return ns != "vault"
 
     found = await speaker_outside.preview(ORG, person, None, may_admin)
-    assert [(r.kind, r.namespace, r.key, r.basis) for r in found.rows] == [
-        ("decision", "ops", "ship-friday", "quotes"),
-        ("memory", "wiki", "notes/ship", "names"),
+    assert [(r.kind, r.namespace, r.key, r.agent, r.basis) for r in found.rows] == [
+        ("decision", "ops", "ship-friday", EXTRACTOR_AGENT, "quotes"),
+        ("memory", "wiki", "notes/ship", "bot", "names"),
     ]
     assert found.more == 1
     # A namespace admin's preview reads only the namespaces it searches.
@@ -221,6 +310,92 @@ async def test_a_preview_lists_the_rows_where_its_caller_administers_and_counts_
     assert await speaker_outside.preview(ORG, other, None, may_admin) == (
         speaker_outside.PreviewRows(rows=[], more=0)
     )
+
+
+async def test_a_preview_tells_two_memories_of_one_key_apart_by_their_identity(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two agents' memories of one key in a namespace, both left outside: each listed with
+    the agent, user and session its row key holds; a document with none."""
+    monkeypatch.setattr(outside_rows, "_default_client", lambda: ch)
+    bot = derived_rows.memory_key_text("memory", ("wiki", "bot", "-", "-", "notes/ship"))
+    scribe = derived_rows.memory_key_text("memory", ("wiki", "scribe", "u1", "s1", "notes/ship"))
+    left = [_left("wiki", bot, "memory"), _left("wiki", scribe, "memory")]
+    await outside_rows.record(ORG, E1, [*left, _left("wiki", DOC_KEY, "document")], ANA, ch=ch)
+
+    async def may_admin(ns: str) -> bool:
+        return True
+
+    person = sm.ClearPerson.of([sw.EMAIL], [], [])
+    found = await speaker_outside.preview(ORG, person, ["wiki"], may_admin)
+    assert [(r.kind, r.key, r.agent, r.user_id, r.session_id) for r in found.rows] == [
+        ("document", "wiki://acme/notes", "", "", ""),
+        ("memory", "notes/ship", "bot", "-", "-"),
+        ("memory", "notes/ship", "scribe", "u1", "s1"),
+    ]
+
+
+async def test_a_preview_lists_a_shadow_row_only_where_each_label_it_was_left_under_reads(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An admin of wiki reads every namespace of label 7 but not of label 9: a shadow row
+    left under 9, or under 7 by one erasure and 9 by another, is counted, never listed."""
+    monkeypatch.setattr(outside_rows, "_default_client", lambda: ch)
+    shadow = "wiki~derived"
+    readable = derived_rows.memory_key_text("shadow", (shadow, "bot", "-", "-", "notes/a"))
+    hidden = derived_rows.memory_key_text("shadow", (shadow, "bot", "-", "-", "notes/b"))
+    left = [
+        replace(_left("wiki", readable, "shadow"), label_set_id=7),
+        replace(_left("wiki", hidden, "shadow"), label_set_id=9),
+    ]
+    await outside_rows.record(ORG, E1, left, ANA, ch=ch)
+
+    async def scope(org: str, namespaces: Any) -> Any:
+        return SimpleNamespace(shadows={shadow: frozenset({7})})
+
+    async def may_admin(ns: str) -> bool:
+        return True
+
+    monkeypatch.setattr(speaker_outside.label_scope, "scope", scope)
+    monkeypatch.setattr(speaker_outside.auth_context, "current_auth", lambda: object())
+    person = sm.ClearPerson.of([sw.EMAIL], [], [])
+    found = await speaker_outside.preview(ORG, person, ["wiki"], may_admin)
+    assert [(r.kind, r.namespace, r.key) for r in found.rows] == [("shadow", "wiki", "notes/a")]
+    assert found.more == 1
+    await outside_rows.record(ORG, E2, [replace(left[0], label_set_id=9)], ANA, ch=ch)
+    again = await speaker_outside.preview(ORG, person, ["wiki"], may_admin)
+    assert (again.rows, again.more) == ([], 2)
+
+
+async def test_rows_the_caller_may_not_list_take_no_place_in_the_list(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a list of two: the shadow rows whose label the caller cannot read come first
+    in key order, and the preview reads past them to list two rows it can, counting the
+    rest."""
+    monkeypatch.setattr(outside_rows, "_default_client", lambda: ch)
+    monkeypatch.setattr(speaker_outside, "LISTED_MAX", 2)
+    shadow = "wiki~derived"
+
+    def row(key: str, label: int) -> Left:
+        text = derived_rows.memory_key_text("shadow", (shadow, "bot", "-", "-", key))
+        return replace(_left("wiki", text, "shadow"), label_set_id=label)
+
+    left = [row(f"notes/{k}", 9) for k in "ab"] + [row(f"notes/{k}", 7) for k in "cde"]
+    await outside_rows.record(ORG, E1, left, ANA, ch=ch)
+
+    async def scope(org: str, namespaces: Any) -> Any:
+        return SimpleNamespace(shadows={shadow: frozenset({7})})
+
+    async def may_admin(ns: str) -> bool:
+        return True
+
+    monkeypatch.setattr(speaker_outside.label_scope, "scope", scope)
+    monkeypatch.setattr(speaker_outside.auth_context, "current_auth", lambda: object())
+    person = sm.ClearPerson.of([sw.EMAIL], [], [])
+    found = await speaker_outside.preview(ORG, person, ["wiki"], may_admin)
+    assert [r.key for r in found.rows] == ["notes/c", "notes/d"]
+    assert found.more == 3
 
 
 async def test_a_per_item_row_is_judged_later_and_never_listed_or_counted(
@@ -236,9 +411,8 @@ async def test_a_per_item_row_is_judged_later_and_never_listed_or_counted(
     found = {r.row_key: (r.per_item, r.mirror_line) for r in await _found(ch, ANA)}
     assert found == {shadow: (True, MIRROR), DOC_KEY: (False, "")}
     assert await outside_rows.counts(ORG, None, ANA, ch=ch) == {"wiki": 1}
-    assert [r.row_key for r in await outside_rows.listed(ORG, ["wiki"], ANA, limit=9, ch=ch)] == [
-        DOC_KEY
-    ]
+    listed = await outside_rows.listed(ORG, ["wiki"], ANA, kinds=KINDS, limit=9, ch=ch)
+    assert [r.row_key for r in listed] == [DOC_KEY]
     person = sm.ClearPerson.of([sw.EMAIL], [], [])
 
     async def may_admin(ns: str) -> bool:
@@ -264,7 +438,7 @@ async def test_a_row_stored_in_a_mirror_is_never_listed_or_counted_whatever_its_
     await outside_rows.record(ORG, E1, [_left(MIRROR, memo, "memory")], ANA, ch=ch)
     assert [(r.namespace, r.per_item) for r in await _found(ch, ANA)] == [(MIRROR, False)]
     assert await outside_rows.counts(ORG, None, ANA, ch=ch) == {}
-    assert await outside_rows.listed(ORG, [MIRROR], ANA, limit=9, ch=ch) == []
+    assert await outside_rows.listed(ORG, [MIRROR], ANA, kinds=KINDS, limit=9, ch=ch) == []
 
 
 async def test_a_later_confirmation_purges_a_decision_its_sources_rewrite_emptied(

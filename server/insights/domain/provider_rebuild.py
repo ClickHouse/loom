@@ -11,7 +11,13 @@ from dataclasses import dataclass
 from typing import Literal
 
 RebuildAction = Literal[
-    "reembed", "invalidate_cache", "derive_prefix", "preserve_history", "derive_index"
+    "reembed",
+    "invalidate_cache",
+    "derive_prefix",
+    "preserve_history",
+    "derive_index",
+    "refresh_catalog",
+    "derive_copy",
 ]
 
 
@@ -26,34 +32,84 @@ class EmbeddingSurface:
 # Two vectors in one row (memory text and key) are deliberately separate entries.
 EMBEDDING_SURFACES = (
     EmbeddingSurface("categories", "embedding", "reembed"),
+    # The narrow coded copy of `chunks` vectors, where every document chunk's vector but
+    # an access mirror's and a derived shadow's is read. Its twin carries no live row: each
+    # page of the `chunks` rebuild writes the copy rows of its new vectors into it
+    # (`COPY_TWINS`), and publication refuses until it holds one for each.
+    EmbeddingSurface("chunk_ivf", "embedding", "derive_copy"),
     # The index table for document vectors: copies of `chunks` vectors under a vector
     # index of one width. It gets no twin and no re-embedding: publication empties it
     # and declares its index for the new width.
     EmbeddingSurface("chunk_vectors", "embedding", "derive_index"),
+    # The staging table a build of that index fills before it moves the parts in: the
+    # index table's structure, emptied and declared for the new width with it. A build
+    # in flight begins again under the new model.
+    EmbeddingSurface("chunk_vectors_staging", "embedding", "derive_index"),
     EmbeddingSurface("chunks", "embedding", "reembed"),
     EmbeddingSurface("code_answers", "question_embedding", "reembed"),
     EmbeddingSurface("code_chunks", "embedding", "reembed"),
     EmbeddingSurface("code_chunks_prefix", "embedding", "derive_prefix"),
+    # The code class's graph table and its staging table, as `chunk_vectors`: copies of
+    # the code tables' vectors, emptied and declared for the new width at publication.
+    EmbeddingSurface("code_hnsw", "embedding", "derive_index"),
+    EmbeddingSurface("code_hnsw_staging", "embedding", "derive_index"),
     EmbeddingSurface("code_summaries", "embedding", "reembed"),
     EmbeddingSurface("conversation_embeddings", "embedding", "reembed"),
+    # The other classes' graph and staging tables, as the code class's.
+    EmbeddingSurface("conversations_hnsw", "embedding", "derive_index"),
+    EmbeddingSurface("conversations_hnsw_staging", "embedding", "derive_index"),
     EmbeddingSurface("embedding_cache", "embedding", "invalidate_cache"),
+    EmbeddingSurface("entities_hnsw", "embedding", "derive_index"),
+    EmbeddingSurface("entities_hnsw_staging", "embedding", "derive_index"),
     EmbeddingSurface("entity_summaries", "summary_embedding", "reembed"),
     EmbeddingSurface("entity_vectors", "entity_embedding", "reembed"),
-    # Events are immutable observations of past operations, not the live index.
-    # Rewriting their captured vectors would falsify historical evidence.
+    # Events are immutable observations of past calls, not the live index, and no writer
+    # fills their vector column: a rebuild leaves the table as it is.
     EmbeddingSurface("events", "embedding", "preserve_history"),
+    # The catalogue refresh derives every line from the current cards. Clearing
+    # it also covers an endpoint change that keeps the model name and width.
+    EmbeddingSurface("knowledge_catalog_index", "embedding", "refresh_catalog"),
     EmbeddingSurface("memory_chunks", "embedding", "reembed"),
     EmbeddingSurface("memory_embeddings", "embedding", "reembed"),
     EmbeddingSurface("memory_embeddings", "memory_key_embedding", "reembed"),
     # The index table for memory search vectors, as `chunk_vectors` is for chunks.
     EmbeddingSurface("memory_vectors", "embedding", "derive_index"),
+    EmbeddingSurface("memory_vectors_staging", "embedding", "derive_index"),
+    EmbeddingSurface("other_hnsw", "embedding", "derive_index"),
+    EmbeddingSurface("other_hnsw_staging", "embedding", "derive_index"),
     EmbeddingSurface("qa_item_embeddings", "embedding", "reembed"),
     EmbeddingSurface("query_nodes", "embedding", "reembed"),
     EmbeddingSurface("session_summaries", "summary_embedding", "reembed"),
+    EmbeddingSurface("tracker_hnsw", "embedding", "derive_index"),
+    EmbeddingSurface("tracker_hnsw_staging", "embedding", "derive_index"),
+    # The centroids of the clustered coded copies, trained in the old model's space and
+    # worthless in the new one: its twin is published empty, and each scope trains again.
+    EmbeddingSurface("vector_centroids", "centroid", "invalidate_cache"),
 )
 
 # Actions whose table gets no rebuild twin: it is not snapshotted, prepared or renamed.
-NO_TWIN_ACTIONS: frozenset[RebuildAction] = frozenset({"preserve_history", "derive_index"})
+NO_TWIN_ACTIONS: frozenset[RebuildAction] = frozenset(
+    {"preserve_history", "derive_index", "refresh_catalog"}
+)
+
+# Actions whose twin carries no live row, so the snapshot copies none either: a cache's
+# twin is published empty, and a copy's is filled from the rebuilt rows of the table it
+# copies.
+EMPTY_TWIN_ACTIONS: frozenset[RebuildAction] = frozenset({"invalidate_cache", "derive_copy"})
+
+# Each copy's twin and the table whose rebuilt rows fill it. The copy's own rebuild step,
+# which comes first in `REBUILD_TABLES`, empties it.
+COPY_TWINS: dict[str, str] = {"chunk_ivf": "chunks"}
+
+# The tables whose rows may store no vector beside a positive `embedding_dim`: the vector
+# is in the copy, and the rebuild embeds the row's text all the same.
+VECTOR_IN_COPY: frozenset[str] = frozenset(COPY_TWINS.values())
+
+EMPTY_TWIN_TABLES = tuple(
+    dict.fromkeys(
+        surface.table for surface in EMBEDDING_SURFACES if surface.action in EMPTY_TWIN_ACTIONS
+    )
+)
 
 REBUILD_TABLES = tuple(
     dict.fromkeys(
@@ -61,12 +117,13 @@ REBUILD_TABLES = tuple(
     )
 )
 
-# Tables whose rows a model change must rewrite; the cache is keyed by model.
+# A catalogue alone also requires publication to clear its old vectors.
+# The model-keyed embedding cache alone does not.
 REEMBED_TABLES = tuple(
     dict.fromkeys(
         surface.table
         for surface in EMBEDDING_SURFACES
-        if surface.action in ("reembed", "derive_prefix")
+        if surface.action in ("reembed", "derive_prefix", "refresh_catalog")
     )
 )
 

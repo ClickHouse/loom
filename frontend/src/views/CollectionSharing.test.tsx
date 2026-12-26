@@ -658,7 +658,9 @@ describe("the collection header", () => {
     const dialog = await screen.findByRole("dialog");
     await within(dialog).findByText("ada");
     fireEvent.click(within(dialog).getByRole("button", { name: "Add member" }));
-    fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "bob" } });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /login handle, email/i }), {
+      target: { value: "bob" },
+    });
     fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
     await waitFor(() => expect(invites.invite).toHaveBeenCalled());
     let answer: (v: unknown) => void = () => {};
@@ -741,7 +743,9 @@ describe("the collection header", () => {
     fireEvent.click(screen.getByRole("button", { name: "Share" }));
     let dialog = await screen.findByRole("dialog");
     fireEvent.click(await within(dialog).findByRole("button", { name: "Add member" }));
-    fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "bob" } });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /login handle, email/i }), {
+      target: { value: "bob" },
+    });
     fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
     await waitFor(() => expect(invites.invite).toHaveBeenCalled());
     const through = await within(dialog).findByRole("region", { name: "Also can see it, through Engineering" });

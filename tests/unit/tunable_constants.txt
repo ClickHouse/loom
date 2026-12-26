@@ -230,7 +230,6 @@ server/code/domain/index/test_conventions.py::_MAX_NAMES
 server/code/domain/index/test_conventions.py::_MAX_SIBLINGS
 server/code/domain/pr_check.py::_BODY_TOKENS_MAX
 server/code/domain/pr_lexemes.py::_CATEGORY_MAX_LEN
-server/code/domain/pr_lexemes.py::_MAX_ISSUES
 server/code/domain/search_scope.py::MAX_GLOBS
 server/code/domain/search_scope.py::MAX_LANGS
 server/code/domain/search_scope.py::PATTERN_MAX
@@ -245,7 +244,6 @@ server/code/workers/summary.py::_BATCH
 server/core/ch.py::_FENCE_MAX_S
 server/core/ch.py::_OVERLOADED_LOG_EVERY_S
 server/core/ch.py::_POOL_TIMEOUTS_TOTAL
-server/core/ch.py::_QUERY_TAG_MAX
 server/core/ch_schema_guard.py::_SCHEMA_GUARD_MAX_PENDING
 server/core/ch_schema_guard.py::_SCHEMA_GUARD_TTL_S
 server/core/fail_open.py::FAIL_OPEN_LOG_INTERVAL_S
@@ -316,7 +314,6 @@ server/llm/client.py::_MAX_OVERRIDE_CLIENTS
 server/llm/gateway.py::_MAX_LIFE_S
 server/llm/gateway.py::_RENEW_BEFORE_S
 server/llm/gateway.py::_RETRY_S
-server/llm/traits.py::MAX_NEGOTIATION
 server/memory/api/models_apply.py::MAX_KEYS
 server/memory/api/models_common.py::SET_PEERS_MAX
 server/memory/api/models_context_offload.py::DEFAULT_TTL_SECONDS

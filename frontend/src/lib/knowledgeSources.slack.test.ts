@@ -11,6 +11,7 @@ import {
   syncBadge,
   type KnowledgeSourceSync,
   channelPhrase,
+  excludedAuthors,
   credentialLabel,
   emptySourceForm,
   KIND_FORM,
@@ -323,7 +324,7 @@ describe("a slack source that follows Slack", () => {
     expect(syncBadge(limited).tip).toBe(`Stopped by the source's rate limit; continues at ${listTimeTitle(due)}.`);
     const past = sync({ status: "rate_limited", paused_until: "2026-12-15T11:00:00+00:00" });
     expect(rateLimitLine(past, NOW)).toBe("");
-    expect(syncBadge(past, undefined, 0, "", NOW).tip).toBe(
+    expect(syncBadge(past, undefined, 0, "", { now: NOW }).tip).toBe(
       "Stopped by the source's rate limit; continues at the next sync pass.",
     );
     expect(rateLimitLine(sync({ paused_until: due }))).toBe("");
@@ -339,5 +340,20 @@ describe("a slack source that follows Slack", () => {
     ).toBe(false);
     expect(slackErrorShown(sync({ error: "rate_limited" }), left)).toBe(true);
     expect(slackErrorShown(sync({ error: "not_in_channel: #design" }), [])).toBe(true);
+  });
+});
+
+describe("excludedAuthors", () => {
+  it("sends the loom_answer entry first, then each typed id once", () => {
+    expect(excludedAuthors(true, "U0123ABCD\n\nB0BUILD01\nU0123ABCD")).toEqual([
+      "answer_app",
+      "U0123ABCD",
+      "B0BUILD01",
+    ]);
+  });
+
+  it("sends an empty list when nothing is left out", () => {
+    expect(excludedAuthors(false, " \n")).toEqual([]);
+    expect(excludedAuthors(false, "answer_app")).toEqual([]);
   });
 });

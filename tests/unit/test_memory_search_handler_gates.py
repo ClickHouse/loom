@@ -230,6 +230,50 @@ async def test_verdict_uses_the_retained_excerpt_when_bodies_are_omitted(search_
     assert not result.abstain
 
 
+@pytest.mark.parametrize("promoted", [False, True])
+async def test_a_packs_verdict_rests_on_the_hits_it_prints(
+    search_env, monkeypatch: pytest.MonkeyPatch, promoted: bool
+) -> None:
+    """Fails when the best match of a pack's query is an idea nobody decided, or the promoted
+    copy of one, and the weak rows left carry its confidence: the prompt hook injects a
+    section by that verdict."""
+    from server.memory.app.search import guidance, handle_memory_search
+    from server.memory.domain.fact_scope import ServeLine
+    from server.memory.domain.search_types import SHARED_AGENT
+
+    idea = replace(_svc_hit("idea", sim=0.95), tags=["decision:proposed"])
+    if promoted:  # `loom.shared` holds no tags: the source's row says that nobody decided it
+        held = {"version": 42, "content_sha256": "a" * 64}
+        idea = replace(idea, tags=[], identity=(SHARED_AGENT, "-", "-"), **held)
+        source = dict(held, memory_type="decision", tags=["decision:proposed"], pinned=0)
+
+        async def shared_heads(org: str, keys: Any) -> dict[Any, Any]:
+            return {("ns", "idea"): dict(held, promoted_from=["o/ns/a/-/-/idea"])}
+
+        async def heads(keys: Any) -> dict[Any, Any]:
+            return dict.fromkeys(keys, source)
+
+        monkeypatch.setattr(guidance, "shared_guidance_heads", shared_heads)
+        monkeypatch.setattr(guidance, "guidance_heads", heads)
+    weak = _svc_hit("weak", sim=0.20)
+
+    async def packed(*hits: SearchHit) -> Any:
+        search_env.hits = list(hits)
+        asked = _input()
+        asked._serve_line = ServeLine()
+        return await handle_memory_search(asked)
+
+    alone, beside = await packed(weak), await packed(idea, weak)
+    assert [hit.memory_key for hit in beside.results] == ["weak"]
+    assert alone.abstain and beside.abstain
+    assert beside.calibration_explanation == alone.calibration_explanation
+    assert beside.retrieval_confidence == alone.retrieval_confidence
+    # An explicit search serves the idea, and is judged on it.
+    explicit = await _run(search_env)
+    assert [hit.memory_key for hit in explicit.results] == ["idea", "weak"]
+    assert not explicit.abstain
+
+
 async def test_belief_support_binds_exact_namespace_and_key_pairs(monkeypatch) -> None:
     from server.memory.app.search import evidence_support
 
@@ -1151,8 +1195,10 @@ def test_exclude_keys_is_bounded() -> None:
     import pytest as _pytest
     from pydantic import ValidationError
 
+    from server.knowledge.api.models_docset import EXCLUDE_WIRE_MAX
+
     with _pytest.raises(ValidationError):
-        _input(exclude_keys=[f"k{i}" for i in range(201)])
+        _input(exclude_keys=[f"k{i}" for i in range(EXCLUDE_WIRE_MAX + 1)])
     assert _input().exclude_keys == []
 
 
@@ -1161,13 +1207,19 @@ async def test_the_iterative_retry_is_one_level_deep_and_credits_once(
 ) -> None:
     """The judge says "not answered": one child pass runs the suggested query, never
     re-enters again, and leaves recall credit and the trace/exposure side channels to the
-    parent, which records them once for what it serves."""
+    parent, which records them once for what it serves. The suggested query was written
+    from the hits' excerpts, so the child pass is sent as a composed query whose trace row
+    would store no text, whether or not it logs one."""
     from server.memory.app.search import handler, output
+    from server.memory.app.search.telemetry import _build_trace_row
+    from server.observability import genai
 
     search_env.hits = [_svc_hit("mid", sim=0.50, rank=1.0), _svc_hit("other", sim=0.48, rank=0.2)]
     search_env.judge_result = (False, "a better question")
     touched: list[tuple[str, bool]] = []
     finished: list[tuple[str, bool]] = []
+    inputs: list[MemorySearchInput] = []
+    traced: list[str] = []
 
     async def _touch(ctx: Any) -> None:
         touched.append((ctx.input.query, getattr(ctx.input, "_merged_into_parent", False)))
@@ -1176,15 +1228,30 @@ async def test_the_iterative_retry_is_one_level_deep_and_credits_once(
 
     async def _finish(ctx: Any, out: Any, hits: Any) -> None:
         finished.append((ctx.input.query, getattr(ctx.input, "_merged_into_parent", False)))
+        inputs.append(ctx.input)
         await real_finish(ctx, out, hits)
+
+    def _trace(input: MemorySearchInput, *_a: Any, **_k: Any) -> None:
+        traced.append(input.query)
 
     monkeypatch.setattr(handler, "_schedule_auto_touch", _touch)
     monkeypatch.setattr(handler, "_finish_search_output", _finish)
+    monkeypatch.setattr(output, "_schedule_trace_log", _trace)
     await _run(search_env, recipe="quality")
     assert "a better question" in [q for q, _m in finished]
     assert len(search_env.judge_calls) == 1  # the child pass does not judge again
     assert [q for q, merged in touched] == [touched[0][0]] and touched[0][1] is False
     assert sorted(merged for _q, merged in finished) == [False, True]
+    assert traced == [_input().query]  # one row, the parent's
+    (retry,) = [i for i in inputs if i.query == "a better question"]
+    # The excerpts name no class, so the query is copied text.
+    assert (retry._query_class, retry._query_storable) == ("imported", False)
+    genai.set_identity(org="o", namespace="ns", capture_level="all")
+    try:
+        empty = SimpleNamespace(results=[])
+        assert _build_trace_row(retry, empty, SimpleNamespace(model_name="m"), 1)["query"] == ""
+    finally:
+        genai.set_identity()
 
 
 async def test_the_iterative_retry_merges_a_row_its_pass_served_shaped_once(search_env) -> None:
@@ -1590,3 +1657,30 @@ async def test_a_parked_page_keeps_the_term_legs_note(search_env, monkeypatch) -
     out = await _run(search_env, top_k=1, paging=True)
     assert out.next_page and parked["hits"]
     assert parked["degraded"] == ["memory.search: term_definitions_withheld (ConnectionError)"]
+
+
+async def test_discarded_empty_retry_records_one_search_and_one_gap(
+    search_env, monkeypatch
+) -> None:
+    from server.memory import store
+    from server.memory.app.search import handler, output
+
+    search_env.hits = []
+    finished = []
+    logged = []
+    gaps = []
+    finish = output._finish_search_output
+
+    async def capture(ctx: Any, out: Any, hits: Any) -> None:
+        finished.append(ctx.input._pass_depth)
+        await finish(ctx, out, hits)
+
+    monkeypatch.setattr(store, "read_your_writes_enabled", lambda: True)
+    monkeypatch.setattr(handler, "_finish_search_output", capture)
+    monkeypatch.setattr(
+        output, "_schedule_trace_log", lambda inp, *a, **kw: logged.append(inp.query)
+    )
+    monkeypatch.setattr(output, "_record_gap_miss", lambda inp, out: gaps.append(inp.query))
+    await _run(search_env)
+    assert finished == [1, 0]
+    assert logged == gaps == [_input().query]

@@ -72,11 +72,13 @@ def legs(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
         return leg
 
-    async def resolve(inp: Any) -> knowledge_search.SearchRequest:
+    async def resolve(inp: Any, *, scope: Any = None) -> knowledge_search.SearchRequest:
         legs["knowledge"].append(inp)
         return knowledge_search.SearchRequest(inp.model_copy(deep=True), (inp.namespace,), ())
 
-    async def prepare(org: str, _ns: Any, *, keeps_stale: bool = False) -> Any:
+    async def prepare(
+        org: str, _ns: Any, *, keeps_stale: bool = False, counts_left_out: bool = False
+    ) -> Any:
         return source_access.ReadPlan(org, keeps_stale=keeps_stale)
 
     async def knowledge(_request: Any, _plan: Any) -> knowledge_search.CheckedSearch:
@@ -163,7 +165,7 @@ async def test_the_repository_documents_take_every_literal_field(
     knowledge section."""
     asked: list[KnowledgeSearchInput] = []
 
-    async def resolve_search(inp: KnowledgeSearchInput) -> Any:
+    async def resolve_search(inp: KnowledgeSearchInput, *, scope: Any = None) -> Any:
         asked.append(inp)
         return SimpleNamespace(namespaces=(inp.namespace,))
 
@@ -179,7 +181,7 @@ async def test_the_repository_documents_take_every_literal_field(
         literal="auto",
     )
     await repo_docs.resolve_repo_search(
-        loom_plan._knowledge_input(request, "this"), repo_namespace="code-kj"
+        loom_plan.knowledge_input(request, "this", order="relevance"), repo_namespace="code-kj"
     )
 
     def literal_fields(inp: KnowledgeSearchInput) -> tuple[Any, ...]:
@@ -236,6 +238,77 @@ def test_auto_also_keeps_the_word_and_key_matches(literal: str, kept: list[str])
     section, dropped = fanout.knowledge_above_floor(knowledge, 0.3, literal=literal)  # type: ignore[arg-type]
     assert [h["source_uri"] for h in section["results"]] == kept
     assert dropped == 5 - len(kept)
+
+
+@pytest.mark.parametrize(
+    ("fields", "literal", "kept"), [({}, "auto", ["words", "key"]), ({"literal": "off"}, "off", [])]
+)
+def test_the_literal_passes_run_unless_the_request_turns_them_off(
+    legs: dict[str, Any], fields: dict[str, Any], literal: str, kept: list[str]
+) -> None:
+    """Fails when `search.query` does not ask its knowledge search for the literal passes
+    by default, sends them on when the request turns them off, or its floor leaves out a
+    far match by words or by key under the default."""
+    legs["documents"] = [
+        _doc("words", 0.05, "words"),
+        _doc("key", 0.05, "key"),
+        _doc("far", 0.05, "meaning"),
+    ]
+    payload, cov = _searched(**fields)
+    (asked,) = legs["knowledge"]
+    assert asked.literal == literal
+    assert [h["source_uri"] for h in payload["knowledge"]["results"]] == kept
+    assert cov.trimmed.get("below_floor") == 3 - len(kept)
+
+
+@pytest.mark.parametrize(
+    ("fields", "named"),
+    [
+        ({"query": "", "contains": WHOLE_ID_NEEDLE}, False),
+        ({"order": "recent"}, False),
+        ({"order": "recent", "literal": "auto"}, True),
+        ({}, False),
+    ],
+)
+def test_applied_names_literal_only_when_the_request_sent_it(
+    fields: dict[str, Any], named: bool
+) -> None:
+    """A search ordered by date runs no literal passes: fails when `applied` names the
+    `literal` default a listing never sent as served `off`, or leaves out an `auto` the
+    listing sent."""
+    asked = SearchInput(**{"org": "acme", "namespace": HOME, "query": "deploy", **fields})
+    order = loom_plan.served_order(asked).order
+    knowledge = loom_plan.knowledge_input(asked, "this", order=order)
+    applied = knowledge_search._literal_applied(knowledge)
+    assert [(a.field, a.requested, a.served) for a in applied] == (
+        [("literal", "auto", "off")] if named else []
+    )
+
+
+@pytest.mark.parametrize(
+    ("fields", "same"),
+    [
+        ({"query": "", "contains": WHOLE_ID_NEEDLE}, True),
+        ({"order": "recent"}, True),
+        ({"order": "recent", "literal": "auto"}, False),
+    ],
+)
+def test_a_listing_cursor_digests_literal_only_when_sent(
+    fields: dict[str, Any], same: bool
+) -> None:
+    """A listing that sends no `literal` cuts the cursor a build defaulting to `off` cuts
+    for it, so its pages continue on either build: fails when the default reaches the
+    cursor digest, or an `auto` the listing sent leaves it."""
+    asked = SearchInput(**{"org": "acme", "namespace": HOME, "query": "deploy", **fields})
+
+    def digest(input: SearchInput) -> str:
+        order = loom_plan.served_order(input).order
+        return knowledge_search._cursor_digest(
+            loom_plan.knowledge_input(input, "this", order=order)
+        )
+
+    off = asked.model_copy(update={"literal": "off"})
+    assert (digest(asked) == digest(off)) is same
 
 
 @pytest.mark.parametrize(

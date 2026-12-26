@@ -1,0 +1,46 @@
+[project]
+name = "loom-chat-app"
+version = "0.1.0"
+description = "Chat answer app for Loom."
+requires-python = ">=3.12"
+license = { text = "Apache-2.0" }
+dependencies = [
+  "asyncpg>=0.30",
+  "clickhouse-loom[machine]>=1.4",
+  "httpx>=0.27",
+  "markdown-it-py==4.3.0",
+  "opentelemetry-api>=1.45.2",
+  "opentelemetry-exporter-otlp-proto-http>=1.27",
+  "opentelemetry-sdk>=1.45.2",
+  "pillow>13.0.0",
+  "pydantic>=2.9",
+  "pyyaml>=6.0",
+  "uvicorn>=0.34,<1",
+  "websockets>=15,<16",
+]
+
+[project.scripts]
+chat-app = "loom_chat_app.cli:main"
+
+[dependency-groups]
+test = [
+  "mypy==2.3.1",
+  "pytest==9.2.0",
+  "pytest-asyncio==1.5.0",
+  "ruff==0.16.9",
+  "starlette>=0.52",
+  "types-PyYAML",
+]
+
+[tool.uv.sources]
+clickhouse-loom = { path = "../sdk/python" }
+# Pillow with the upstream ImageMath fix: the archive the server's lock builds, verified
+# by its hash in uv.lock. The build needs the JPEG, zlib and FreeType headers.
+pillow = { url = "https://github.com/python-pillow/Pillow/archive/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08.tar.gz" }
+
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["loom_chat_app"]

@@ -17,6 +17,7 @@ const EXCLUDE = "knowledge.source.exclude";
 const RESTORE = "knowledge.restore";
 const MOVE = "knowledge.move";
 const CASCADE = "decision.cascade";
+const REGISTER = "namespace.register";
 // The actor of a source sync's own retirements (server.knowledge.domain.sources).
 const SYNC_ACTOR = "worker:knowledge-source-sync";
 // A restorable delete's window, from its time (server/knowledge/app/restore.py).
@@ -64,6 +65,13 @@ const DOCUMENT_LABELS: Record<string, string> = {
   [REWRITTEN]: "Document rewritten",
   [HOLD_WAIT_FINISHED]: "Waiting erasure finished",
 };
+/** The team vocabulary rows' labels, which the event chip reads too: by op, not by group, so
+ *  the other `namespace.*` events keep theirs. */
+const ONTOLOGY_LABELS: Record<string, string> = {
+  "namespace.register_ontology": "Term saved",
+  "namespace.confirm_ontology": "Term confirmed",
+  "namespace.set_inherited_ontology": "Inherited term changed",
+};
 /** A document check's timeline labels; an exclusion and a refused restore read by row. */
 const TIMELINE_LABELS: Record<string, string> = {
   ...DOCUMENT_LABELS,
@@ -97,11 +105,19 @@ const RULES_LABELS: Record<string, string> = {
 const EXCLUDED = "Excluded from its source";
 const LET_BACK_IN = "Let back in";
 
-/** A plain label for an event type: a document row's own label, else "memory.restore"
- *  reads "Memory restore", "knowledge.restore" "Document restore"; a type with no group is
- *  "Other event". */
+/** Every event type with a label of its own: the documents', the team vocabulary's and
+ *  governance.declassified. */
+const OWN_LABELS: Record<string, string> = {
+  ...ONTOLOGY_LABELS,
+  ...DOCUMENT_LABELS,
+  "governance.declassified": "Declassified",
+};
+
+/** A plain label for an event type: a row's own label, else "memory.restore" reads "Memory
+ *  restore", "knowledge.restore" "Document restore"; a type with no group is "Other
+ *  event". */
 export function eventLabel(eventType: string): string {
-  const own = DOCUMENT_LABELS[eventType];
+  const own = OWN_LABELS[eventType];
   if (own) return own;
   const dot = eventType.indexOf(".");
   if (dot <= 0) return "Other event";
@@ -134,10 +150,12 @@ export function exclusionLabel(subject: Record<string, unknown>): string {
   return letsBackInOnly(subject) ? LET_BACK_IN : EXCLUDED;
 }
 
-/** A row that deleted nothing: a dry run or a preview (set_retention's, a legal hold's). */
-export function isPreview(row: Pick<AuditEntry, "subject">): boolean {
+/** A row that deleted nothing: a dry run or a preview (set_retention's, a legal hold's), or
+ *  a `namespace.register` call that answered `registered: false`, which wrote nothing. */
+export function isPreview(row: Pick<AuditEntry, "event_type" | "subject">): boolean {
   const s = subjectRecord(row.subject);
-  return s["dry_run"] === true || s["action"] === "preview";
+  if (s["dry_run"] === true || s["action"] === "preview") return true;
+  return row.event_type === REGISTER && s["registered"] === false;
 }
 
 /** A link to zoom.us or a subdomain of it, other than the address a recording source stores

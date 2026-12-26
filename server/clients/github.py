@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, Awaitable, Callable, Collection
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -30,7 +30,12 @@ _API = "https://api.github.com"
 
 
 class GitHubError(RuntimeError):
-    pass
+    """A forge read that failed. `status` is the HTTP status of a refused request, 0 when
+    the forge gave none (a timeout, a body that is not the JSON asked for)."""
+
+    def __init__(self, message: str, *, status: int = 0) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class RateLimited(GitHubError):
@@ -83,18 +88,19 @@ def _headers(token: str) -> dict[str, str]:
     return h
 
 
-def _rate_limited(resp: Any) -> bool:
+def rate_limit_answer(status: int, headers: Mapping[str, str], body: bytes) -> bool:
     """GitHub answers both an exhausted primary budget and a secondary limit
     with 403 or 429: the primary with `X-RateLimit-Remaining: 0`, the
-    secondary with a `Retry-After` header or a message naming the limit. A
-    403 with none of these is a permission refusal."""
-    if resp.status_code == 429:
+    secondary with a `Retry-After` header or a message naming the limit in the
+    `body`'s first 500 bytes. A 403 with none of these is a permission
+    refusal."""
+    if status == 429:
         return True
-    if resp.status_code != 403:
+    if status != 403:
         return False
-    if resp.headers.get("X-RateLimit-Remaining") == "0" or resp.headers.get("Retry-After"):
+    if headers.get("X-RateLimit-Remaining") == "0" or headers.get("Retry-After"):
         return True
-    return "rate limit" in resp.text[:500].lower()
+    return b"rate limit" in body[:500].lower()
 
 
 async def _get(url: str, token: str, params: dict[str, Any] | None = None) -> Any:
@@ -106,13 +112,15 @@ async def _get(url: str, token: str, params: dict[str, Any] | None = None) -> An
         resp = await get_client().get(url, headers=_headers(token), params=params)
     except httpx.RequestError as e:
         raise GitHubError(f"GET {url} -> {type(e).__name__}: {e}") from e
-    if _rate_limited(resp):
+    if rate_limit_answer(resp.status_code, resp.headers, resp.content):
         retry_after = resp.headers.get("Retry-After")
         if retry_after:
             raise RateLimited(f"rate limited ({resp.status_code}); retry after {retry_after}s")
         raise RateLimited(f"rate limited until {resp.headers.get('X-RateLimit-Reset')}")
     if not resp.is_success:
-        raise GitHubError(f"GET {url} -> {resp.status_code}: {resp.text[:200]}")
+        raise GitHubError(
+            f"GET {url} -> {resp.status_code}: {resp.text[:200]}", status=resp.status_code
+        )
     try:
         return resp.json()
     except ValueError as e:
@@ -308,6 +316,13 @@ async def merged_pr(repo: str, token: str, number: int) -> MergedPR | None:
     if merged is None:
         return None
     return await _hydrate_pr(repo, token, pr, merged, _parse_dt(pr.get("updated_at")))
+
+
+async def merged_pr_body(repo: str, token: str, number: int) -> str | None:
+    """The description of PR `number` of `repo` (owner/name), or None when it is not
+    merged: one read, with none of the files `merged_pr` reads."""
+    pr = await _get_object(f"{_API}/repos/{repo}/pulls/{int(number)}", token)
+    return str(pr.get("body") or "") if _parse_dt(pr.get("merged_at")) else None
 
 
 def pr_base_ref(pr: dict[str, Any]) -> str:

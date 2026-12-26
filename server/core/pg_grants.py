@@ -28,8 +28,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.core import grant_cache, mode_steps, pg
+from server.core.ascii_case import ascii_lower
 from server.core.errors import ValidationError, caller_text
+from server.core.grant_sql import refuse_undecided
 from server.core.logging_config import log_value
+from server.core.pg_registry import each_spelling
 
 log = logging.getLogger(__name__)
 
@@ -51,12 +54,16 @@ NAMES = (
     "status",
     "pending_role",
     "pending_since",
+    "field_classes",
+    "expires_at",
+    "reason",
 )
 # The columns a writer sets; Postgres sets `version` but for a versioned write.
 _WRITTEN = tuple(c for c in NAMES if c != "version")
-_TIMES = frozenset({"granted_at", "revoked_at", "pending_since"})
+_TIMES = frozenset({"granted_at", "revoked_at", "pending_since", "expires_at"})
 _KEY = ("org", "namespace", "subject")
-# What a writer leaves out takes the ClickHouse table's default.
+# What a writer leaves out takes the ClickHouse table's default; a row names its expiry and
+# reason (`grant_sql.refuse_undecided`).
 _DEFAULTS: dict[str, Any] = {
     "role": "",
     "granted_by": "",
@@ -64,6 +71,7 @@ _DEFAULTS: dict[str, Any] = {
     "status": "active",
     "pending_role": None,
     "pending_since": None,
+    "field_classes": (),
 }
 _VERSION_MAX = 2**63 - 1  # not a setting: the largest version a bigint column stores
 # Nanoseconds since the epoch on the Postgres clock, as the writers' `time.time_ns()`.
@@ -91,8 +99,10 @@ VERIFIED_EMAIL = (
 def head_values(row: Mapping[str, Any]) -> dict[str, Any]:
     """A grant row as a writer builds it for ClickHouse, as the head's values: every column
     but `version`, a left-out one at its default, times aware UTC in whole seconds. A column
-    the table lacks or text Postgres cannot store is refused (ValidationError), before
-    anything is written."""
+    the table lacks or text Postgres cannot store is refused (ValidationError), and a row
+    that leaves out its expiry or reason (`grant_sql.refuse_undecided`), before anything is
+    written."""
+    refuse_undecided([row])
     out: dict[str, Any] = {**_DEFAULTS, "granted_at": datetime.now(UTC)}
     for column, value in row.items():
         if column not in NAMES:
@@ -107,6 +117,8 @@ def head_values(row: Mapping[str, Any]) -> dict[str, Any]:
         out[column] = _time(column, out[column])
     for column in ("role", "granted_by", "status"):
         out[column] = str(out[column] or _DEFAULTS[column])
+    out["field_classes"] = [str(c) for c in out["field_classes"] or ()]
+    out["reason"] = str(out["reason"] or "")
     if not all(out.get(c) for c in _KEY):
         raise ValidationError("a grant row names its org, namespace and subject")
     return {c: out[c] for c in _WRITTEN}
@@ -148,16 +160,31 @@ async def count(where: str, *args: Any) -> int:
     return int(await pg.fetchval(sql, *args))
 
 
+def person_grants(columns: str, condition: str = "true", spellings: str = "$2::text[]") -> str:
+    """A subquery of `columns` of the grants of org `$1` that meet `condition` and whose
+    lower-cased subject is one of `spellings`, a text array of lower-cased spellings. Each
+    spelling probes `namespace_grants_by_subject` beside the org, and `OFFSET 0` keeps a
+    cached generic plan from reading the org's rows instead (`pg_registry.each_spelling`)."""
+    return f"""(
+    SELECT g.* FROM {each_spelling(spellings)} AS s
+    CROSS JOIN LATERAL (
+        SELECT {columns} FROM loom.namespace_grants
+        WHERE org = $1 AND lower(subject) = s.spelling AND {condition}
+        OFFSET 0
+    ) AS g
+)"""
+
+
+_GRANTED_NAMESPACES = (
+    f"SELECT DISTINCT namespace FROM {person_grants('namespace')} AS g ORDER BY namespace"
+)
+
+
 async def granted_namespaces(org: str, subjects: Sequence[str]) -> list[str]:
     """The namespaces of `org` where one of `subjects`, in any case, holds a row, in name
     order. Both sides fold ASCII letters alone, as ClickHouse's lower() does."""
-    found = await pg.fetch_rows(
-        "SELECT DISTINCT namespace FROM loom.namespace_grants WHERE org = $1"
-        ' AND lower(subject) = ANY(SELECT lower(s COLLATE "C") FROM unnest($2::text[]) AS s)'
-        " ORDER BY namespace",
-        org,
-        list(subjects),
-    )
+    spellings = [ascii_lower(s) for s in subjects]
+    found = await pg.fetch_rows(_GRANTED_NAMESPACES, org, spellings)
     return [str(r["namespace"]) for r in found]
 
 

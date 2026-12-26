@@ -17,6 +17,7 @@ from server.code.api.models_context import (
     CodeMapOutput,
 )
 from server.code.api.models_search import CodeSearchInput
+from server.code.app import task_hits
 from server.code.app.common import (
     new_trace_run_id,
     require_code_intel,
@@ -25,10 +26,11 @@ from server.code.app.common import (
 )
 from server.code.app.index_status import _s, _ts_or_empty
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
-from server.code.app.stable_head import at_stable_head
+from server.code.app.stable_head import at_stable_head, indexed_head, kept_under
 from server.code.store.index import CodeRepo
 from server.core.ch import current_query_tag, set_query_tag
 from server.core.ttl_cache import TtlCache
+from server.memory.app import search_pages
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -47,7 +49,7 @@ _MAP_CACHE: TtlCache[tuple[str, str, str, int, str], _MapArtifact] = TtlCache(
 
 async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPackOutput:
     from server.code.app.index.packs import estimate_tokens, fit_pack_budget
-    from server.code.app.index.task_pack import task_title
+    from server.code.app.index.task_pack import build_task_pack, task_title
 
     require_code_intel()
     started = time.monotonic()
@@ -132,19 +134,42 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
             trace_run_id=_trace(route="pack_unavailable", ids=[], tokens=tokens),
         )
 
+    searched: task_hits.Searched | None = None
+    # A replay of a cut briefing is traced under its own route, as a code.search page is,
+    # so the calls that searched are told apart from their pages.
+    replay = ""
     if input.task.strip():
-        briefing = await _task_briefing(repo, org, ns, input)
-        if briefing:
-            text, named = briefing
+        if input.page:
+            # A replay of a cut briefing: its hits as the first call's search found them,
+            # read again by key, with no search.
+            hits = await task_hits.read_hits(repo, org, ns, input.page)
+            if hits is None:
+                search_pages.note_page_expired(task_hits.OP)
+                return CodeContextPackOutput(
+                    context="",
+                    tokens_used=0,
+                    source="task",
+                    trace_run_id=_trace(route="pack_page_expired", ids=[], tokens=0),
+                )
+            replay = "_page"
+        else:
+            hits = await _task_hits(org, ns, input)
+            searched = task_hits.Searched(org, ns, hits)
+        if hits:
+            with code_span("context_pack.task_build"):
+                text, named = await build_task_pack(
+                    repo, org, ns, task=input.task, hits=hits, token_budget=input.token_budget
+                )
             tokens = estimate_tokens(text)
             out = CodeContextPackOutput(
                 context=text,
                 tokens_used=tokens,
                 source="task",
                 merge_commit_sha="",
-                trace_run_id=_trace(route="pack_task", ids=named[:50], tokens=tokens),
+                trace_run_id=_trace(route=f"pack_task{replay}", ids=named[:50], tokens=tokens),
             )
             out._paths = named
+            out._searched = searched
             return out
 
     # Orientation mode: repo map + top module cards.
@@ -153,23 +178,25 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
     map_text = await _with_repo_docs(org, ns, artifact.text, input.token_budget)
     map_text, _ = fit_pack_budget(map_text, input.token_budget)
     tokens = estimate_tokens(map_text)
-    return CodeContextPackOutput(
+    out = CodeContextPackOutput(
         context=map_text,
         tokens_used=tokens,
         source="orientation",
         merge_commit_sha="",
         trace_run_id=_trace(
-            route="pack_orientation", ids=["map"] if map_text else [], tokens=tokens
+            route=f"pack_orientation{replay}", ids=["map"] if map_text else [], tokens=tokens
         ),
     )
+    # A task whose search found nothing is answered the map: a cut parks the empty list,
+    # so its replays serve the map with no search.
+    out._searched = searched
+    return out
 
 
-async def _task_briefing(
-    repo: CodeRepo, org: str, ns: str, input: CodeContextPackInput
-) -> tuple[str, list[str]] | None:
-    """One code.search for the task, then the briefing built around its files. None when the
-    search finds nothing in the index — the orientation map answers then."""
-    from server.code.app.index.task_pack import build_task_pack
+async def _task_hits(org: str, ns: str, input: CodeContextPackInput) -> list[dict[str, Any]]:
+    """The hits of one code.search for the task, best first, which the briefing is built
+    around; none when the search finds nothing in the index (the orientation map answers
+    then)."""
     from server.code.app.search.handler import handle_code_search
 
     with code_span("context_pack.task_search"):
@@ -185,13 +212,7 @@ async def _task_briefing(
                 user_id=input.user_id,
             )
         )
-    hits = [r if isinstance(r, dict) else r.model_dump() for r in (found.results or [])]
-    if not hits:
-        return None
-    with code_span("context_pack.task_build"):
-        return await build_task_pack(
-            repo, org, ns, task=input.task, hits=hits, token_budget=input.token_budget
-        )
+    return [r if isinstance(r, dict) else r.model_dump() for r in (found.results or [])]
 
 
 async def _with_repo_docs(org: str, ns: str, text: str, token_budget: int) -> str:
@@ -265,8 +286,8 @@ async def _render_map(
 ) -> _MapArtifact:
     set_query_tag(current_query_tag() or "code.map")
     key = (org, ns, module_prefix, token_budget)
-    head = await repo.get_state(org, ns, "git_head")
-    if (cached := _MAP_CACHE.get((*key, head))) is not None:
+    head = await indexed_head(repo, org, ns)
+    if (cached := _MAP_CACHE.get((*key, kept_under(org, ns, head)))) is not None:
         return cached
 
     async def build(at: str) -> _MapArtifact:
@@ -277,7 +298,7 @@ async def _render_map(
         repo, org, ns, build, what="rendering the map", head=head
     )
     if kept:  # a map a read left smaller is served, not kept
-        _MAP_CACHE.put((*key, head), artifact)
+        _MAP_CACHE.put((*key, kept_under(org, ns, head)), artifact)
     return artifact
 
 

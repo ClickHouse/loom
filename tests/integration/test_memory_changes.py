@@ -273,9 +273,11 @@ async def test_changes_names_the_rollback_dry_run_keys(
     ch_client,
 ) -> None:
     """For one instant T, the change list since T and a rollback dry run for T name the
-    same keys. Fails when the number of keys differs from the plan's four counts, when
-    a key of the plan's sample is not listed, or when T at a version's recorded time
-    makes one of the two name that version and the other not."""
+    same keys, but a key whose head is purged: the plan counts it as `skipped_no_head`,
+    and the change list leaves it out, as a read by key serves none of its history.
+    Fails when the number of keys differs from the plan's counts, when a key of the
+    plan's sample is not listed, or when T at a version's recorded time makes one of the
+    two name that version and the other not."""
     now = _now()
     t0, t, tw = (now - timedelta(hours=h) for h in (12, 10, 5))
     _put(ch_client, me, "steady", "never touched", t0)
@@ -298,12 +300,10 @@ async def test_changes_names_the_rollback_dry_run_keys(
     plan = r.json()
     out = await _changes(client, me, since=t)
     listed = set(_kinds(out))
-    planned = sum(
-        plan[n] for n in ("reinstate", "remove", "skipped_no_head", "skipped_already_gone")
-    )
-    assert len(listed) == planned, (sorted(listed), plan)
+    planned = sum(plan[n] for n in ("reinstate", "remove", "skipped_already_gone"))
+    assert len(listed) == planned and plan["skipped_no_head"] == 1, (sorted(listed), plan)
     assert {s["memory_key"] for s in plan["sample"]} <= listed, (plan["sample"], sorted(listed))
-    assert listed == {"updated", "deleted", "restored", "created", "created-and-gone", "purged"}
+    assert listed == {"updated", "deleted", "restored", "created", "created-and-gone"}
     assert plan["version_at"] >= _stamp(t)
     # One microsecond earlier, both name the version recorded at T.
     earlier = t - timedelta(microseconds=1)

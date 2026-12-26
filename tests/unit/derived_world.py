@@ -17,7 +17,6 @@ import pytest
 
 from server.core.naming import is_shadow
 from server.erasure.app import hold_waits, speaker_saga
-from server.erasure.domain import speaker_match as sm
 from server.erasure.store import derived_rows, speaker_items
 from server.erasure.store import hold_waits as waits_store
 from server.knowledge.app import speaker_documents
@@ -55,6 +54,7 @@ class Memo:
     values: list[Any]
     redacted: set[int] = field(default_factory=set)
     tombs: set[int] = field(default_factory=set)
+    label_set_id: int = 0  # a shadow row's label set
 
     @property
     def tombstoned(self) -> bool:
@@ -95,8 +95,10 @@ class DerivedWorld:
         self.pages[(ns, uri)] = p
         return p
 
-    def memo(self, key: str, *values: Any, ns: str = WIKI, agent: str = "bot") -> Memo:
-        m = Memo((ns, agent, "-", "-", key), list(values))
+    def memo(
+        self, key: str, *values: Any, ns: str = WIKI, agent: str = "bot", label_set_id: int = 0
+    ) -> Memo:
+        m = Memo((ns, agent, "-", "-", key), list(values), label_set_id=label_set_id)
         self.memos[m.key] = m
         return m
 
@@ -129,12 +131,11 @@ class DerivedWorld:
             speaker_items.dumps(value)
         )
 
-    def preview_runs(self, uri: str, words: Sequence[str], *, ns: str = NS) -> None:
-        """The keyed runs a preview recorded for one of the person's items."""
-        runs = sorted(sm.text_run_hashes(ORG, list(words)))
-        self.world.item_store[(ERASURE_ID, speaker_items.PREVIEW_RUNS, ns, uri)] = (
-            speaker_items.dumps({"runs": runs})
-        )
+    def preview_runs(self, uri: str, *, ns: str = NS) -> None:
+        """The run row the preview recorded for one of the person's items, under the
+        erasure's id, as speaker.suppress copies it."""
+        row = (speaker_items.PREVIEW_RUNS, ns, uri)
+        self.world.item_store[(ERASURE_ID, *row)] = self.world.item_store[(sw.PREVIEW_ID, *row)]
 
     def copy_preview(self) -> None:
         """The preview record's documents under the erasure's id, as speaker.suppress copies."""
@@ -178,6 +179,17 @@ class DerivedWorld:
             while found := [(u, v) for u, v in found if u in below]:
                 yield found[:limit]  # pages of two: a read past the first
                 found = found[limit:]
+
+        async def revision_numbers_below(
+            org: str, ns: str, below: Mapping[str, int], **kw: Any
+        ) -> dict[str, list[int]]:
+            d.calls.append("revision_numbers_below")
+            out = {
+                u: sorted(r for r in d.pages[(ns, u)].revisions if r < b)
+                for u, b in below.items()
+                if (ns, u) in d.pages
+            }
+            return {u: rs for u, rs in out.items() if rs}
 
         async def revision_plan(
             org: str, ns: str, revisions: Mapping[str, Sequence[int]]
@@ -246,7 +258,7 @@ class DerivedWorld:
                     memory_id=f"id-{k[4]}",
                     version=m.version(top),
                     value=json.dumps(m.values[top]),
-                    label_set_id=0,
+                    label_set_id=m.label_set_id,
                     gone=m.tombstoned or top in m.redacted,
                     tombstoned=m.tombstoned,
                 )
@@ -384,6 +396,19 @@ class DerivedWorld:
                 for (the_id, k, n, _key), raw in d.world.item_store.items()
             )
 
+        async def preview_holds_copies(
+            org: str, preview_id: str, mirrors: Sequence[str], **kw: Any
+        ) -> bool:
+            if not mirrors:  # no statement, as the store's
+                return False
+            d.calls.append("preview_holds_copies")
+            return any(
+                (the_id, k) == (preview_id, speaker_items.PREVIEW_DOC)
+                and n in mirrors
+                and value(raw).get("state") == speaker_items.MIRROR_STATE
+                for (the_id, k, n, _key), raw in d.world.item_store.items()
+            )
+
         async def drop_caches(org: str, namespaces: Any) -> None:
             d.calls.append("drop_caches")
             d.dropped.append(set(namespaces))
@@ -400,6 +425,7 @@ class DerivedWorld:
         monkeypatch.setattr(speaker_documents, "erase_derived", erase_derived)
         monkeypatch.setattr(speaker_documents, "derived_residue", derived_residue)
         monkeypatch.setattr(derived_rows, "revisions_below", revisions_below)
+        monkeypatch.setattr(derived_rows, "revision_numbers_below", revision_numbers_below)
         monkeypatch.setattr(derived_rows, "memory_heads_at", memory_heads_at)
         monkeypatch.setattr(derived_rows, "memory_versions", memory_versions)
         monkeypatch.setattr(derived_rows, "stored_versions", stored_versions)
@@ -407,6 +433,7 @@ class DerivedWorld:
         monkeypatch.setattr(derived_rows, "erased_left", erased_left)
         monkeypatch.setattr(derived_rows, "versions_left", versions_left)
         monkeypatch.setattr(speaker_items, "preview_holds", preview_holds)
+        monkeypatch.setattr(speaker_items, "preview_holds_copies", preview_holds_copies)
         monkeypatch.setattr(derived_erasure, "tombstone", tombstone)
         monkeypatch.setattr(derived_erasure, "redact", redact)
         monkeypatch.setattr(legal_holds, "held_documents", held_documents)

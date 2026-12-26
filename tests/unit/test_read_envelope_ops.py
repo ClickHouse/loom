@@ -15,7 +15,8 @@ from typing import Any
 from pydantic import BaseModel
 
 from server.core import past_time, read_envelope
-from server.core.read_envelope import Applied, Coverage, Cut, Envelope, NextCall
+from server.core.ifc import ItemMeta
+from server.core.read_envelope import Applied, AudienceEcho, Coverage, Cut, Envelope, NextCall
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 
 # The read ops whose answers carry the envelope.
@@ -24,14 +25,25 @@ ENVELOPE_OPS = (
     "knowledge.search",
     "knowledge.get",
     "knowledge.list",
+    "knowledge.query",
     "insights.query",
+    "insights.catalog",
+    "stewardship.get",
     "memory.search",
+    "memory.get",
+    "memory.get_by_id",
+    "memory.list",
+    "memory.history",
+    "memory.record.query",
+    "memory.record.history",
     "memory.for_file",
     "context.pack",
     "conversation.search",
     "skill.list",
+    "knowledge.composite.list",
 )
-# The envelope's fields, checked on the top level of an answer.
+# The envelope's fields and a content read's audience echo, checked on the top level of an
+# answer.
 ENVELOPE_TYPES: dict[str, Any] = {
     "coverage": Coverage,
     "applied": list[Applied],
@@ -44,6 +56,14 @@ ENVELOPE_TYPES: dict[str, Any] = {
 }
 # A hit's own continuation, checked one level into each list of models.
 HIT_TYPES: dict[str, Any] = {"next": NextCall}
+# The information-flow label every document hit and fetch carries
+# (docs/reference/read-envelope.md#evidence-fields), `meta` served as `_meta`.
+LABEL_TYPES: dict[str, Any] = {
+    "source_class": str,
+    "audience_label": str,
+    "machine_authored": bool,
+    "meta": ItemMeta,
+}
 # Names that repeat an envelope meaning on the top level of an answer. A top-level
 # `next` would repeat `cut.next`, the reply's one continuation.
 DUPLICATE_NAMES = frozenset(
@@ -91,6 +111,9 @@ LEGACY: dict[tuple[str, str], str] = {
     ("memory.search", "taken_up_results[].next"): (
         "stable; a continuation hint in words on each hit"
     ),
+    ("memory.search", "private_results[].next"): (
+        "stable; a continuation hint in words on each hit"
+    ),
     ("memory.for_file", "namespaces_skipped"): (
         "stable; names what a `fanout_limit` leg's `namespaces` names"
     ),
@@ -99,6 +122,15 @@ LEGACY: dict[tuple[str, str], str] = {
     ),
     ("context.pack", "partial_reason"): "stable; why `partial` is set",
     ("skill.list", "next_cursor"): "experimental; cursor paging until the list adopts `cut.next`",
+    ("memory.get", "next"): "stable; on a miss, where the key is live and how to read it, in words",
+    ("memory.get", "withheld"): (
+        "stable; why a version read at another time has no text, a word and not a count"
+    ),
+    ("memory.get_by_id", "withheld"): (
+        "stable; why a version read at another time has no text, a word and not a count"
+    ),
+    ("memory.list", "next_cursor"): "stable; the cursor of a list at another time",
+    ("memory.history", "next_cursor"): "experimental; cursor paging over older revisions",
 }
 
 
@@ -139,8 +171,9 @@ def test_every_envelope_op_is_registered() -> None:
 
 
 def test_the_types_are_the_envelope_fields() -> None:
-    """The checked names and types are the envelope's own fields."""
-    fields = {k: _bare(v.annotation) for k, v in Envelope.model_fields.items()}
+    """The checked names and types are the envelope's own fields and the audience echo."""
+    echoed = Envelope.model_fields | AudienceEcho.model_fields
+    fields = {k: _bare(v.annotation) for k, v in echoed.items()}
     assert fields == ENVELOPE_TYPES
 
 
@@ -168,6 +201,18 @@ def test_every_answer_the_transport_cuts_types_the_cut_as_the_envelope() -> None
         if name in ("truncated", "cut") and _bare(info.annotation) != ENVELOPE_TYPES[name]
     }
     assert wrong == {}
+
+
+def test_a_document_hit_and_a_fetch_carry_the_label_fields() -> None:
+    """Fails when a `knowledge.search` hit or a `knowledge.get` answer loses a label field
+    the read envelope documents, types it otherwise, or serves `meta` by another name."""
+    search = OPERATIONS_BY_NAME["knowledge.search"].output_model
+    (hit,) = _hit_models(search.model_fields["results"].annotation)
+    fetch = OPERATIONS_BY_NAME["knowledge.get"].output_model
+    for model in (hit, fetch):
+        fields = model.model_fields
+        assert {k: _bare(fields[k].annotation) for k in LABEL_TYPES} == LABEL_TYPES, model
+        assert fields["meta"].alias == "_meta", model
 
 
 def test_every_legacy_reason_starts_with_the_op_maturity() -> None:
@@ -291,3 +336,52 @@ def test_knowledge_hits_below_the_floor_are_trimmed_apart_from_weak_memory_hits(
     assert af.held_back_note(coverage, payload["memory"], knowledge) == (
         " Withheld 3 memory hit(s): too weak to be an answer (explain=true shows them)."
     )
+
+
+def _sparse_answers() -> dict[str, BaseModel]:
+    """An answer of each read that leaves an envelope field out while it holds its
+    default, each with its required fields and no envelope field set: the four
+    `SparseEnvelope` outputs, a `knowledge.synthesize` calculation, which is a
+    `knowledge.query` answer, and `search.query`'s, which applies the same rule."""
+    from server.insights.api.models_analysis import InsightsCatalogOutput, InsightsQueryOutput
+    from server.knowledge.api.models_knowledge import SynthesizeCalculation
+    from server.knowledge.api.models_query import KnowledgeQueryOutput, QueryReceipt
+    from server.memory.api.models_loom_search import SearchOutput
+    from server.memory.api.models_stewardship import StewardshipGetOutput
+
+    receipt = QueryReceipt(snapshots=[], plan={}, sql="SELECT 1", params={})
+    result = {"columns": [], "rows": [], "complete": True, "receipt": receipt}
+    limits = {"max_result_rows": 1, "max_execution_s": 1.0, "max_rows_to_read": 1}
+    return {
+        "knowledge.query": KnowledgeQueryOutput(**result),
+        "knowledge.synthesize calculation": SynthesizeCalculation(**result, citation="[1]"),
+        "insights.query": InsightsQueryOutput(),
+        "insights.catalog": InsightsCatalogOutput(tables=[], **limits),
+        "stewardship.get": StewardshipGetOutput(found=False),
+        "search.query": SearchOutput(),
+    }
+
+
+# A value of each envelope field other than its default, `set_changed: false` among them.
+ENVELOPE_SET: dict[str, Any] = {
+    "coverage": Coverage(complete=True, summary="Read 1 row."),
+    "applied": [Applied(field="limit", requested=500, served=100)],
+    "truncated": True,
+    "cut": Cut(reason="limit"),
+    "ignored_args": ["since"],
+    "namespaces_unread_count": 1,
+    "set_changed": False,
+}
+
+
+def test_a_sparse_answer_sends_an_envelope_field_only_while_it_is_set() -> None:
+    """Fails when an answer sends an unset envelope field (`truncated: false`, a null
+    `coverage`, an empty `applied`), or leaves out one that is set: a serializer of the
+    output's own replaces the one that leaves them out."""
+    assert sorted(ENVELOPE_SET) == sorted(Envelope.model_fields)
+    for op, answer in _sparse_answers().items():
+        assert Envelope.model_fields.keys().isdisjoint(answer.model_dump(mode="json")), op
+        for name, value in ENVELOPE_SET.items():
+            dumped = answer.model_copy(update={name: value}).model_dump(mode="json")
+            sent = Envelope(**{name: value}).model_dump(mode="json")[name]
+            assert dumped.get(name, "absent") == sent, (op, name)

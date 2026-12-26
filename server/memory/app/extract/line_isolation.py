@@ -21,9 +21,10 @@ import re
 from collections.abc import Iterable, Sequence
 from typing import Any, Final
 
-from server.auth.machines import fleet_at_cached
+from server.core.ascii_case import ascii_lower
 from server.core.ch import get_client
 from server.core.errors import BackendUnavailableError, LoomServerError
+from server.core.instances import fleet_at_cached
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.app.provenance import session_owner
 from server.memory.domain import fact_scope
@@ -44,7 +45,7 @@ def capture_line(state: WorkflowState) -> ServeLine:
     person = fact_scope.person_tag(state.org, owner) if owner else ""
     return ServeLine(
         lineage=fact_scope.tag_value(tags, fact_scope.LINEAGE_PREFIX)
-        or fact_scope.ascii_lower(state.session_id),
+        or ascii_lower(state.session_id),
         repo=fact_scope.tag_value(tags, fact_scope.REPO_PREFIX),
         branch=fact_scope.tag_value(tags, fact_scope.BRANCH_PREFIX),
         person=person[len(fact_scope.PERSON_PREFIX) :],
@@ -89,7 +90,7 @@ def _is_scoped_label(fact: dict[str, Any]) -> bool:
 
 async def _scope_fleet_ready() -> bool:
     """Whether every replica runs `fact_scope.SCOPE_MIGRATION`: one fleet read per
-    `machines.FLEET_CACHE_S` per process."""
+    `instances.FLEET_CACHE_S` per process."""
     return await fleet_at_cached(fact_scope.SCOPE_MIGRATION)
 
 

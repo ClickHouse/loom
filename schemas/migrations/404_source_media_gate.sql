@@ -1,0 +1,6 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- transcribes a source's media (`SOURCE_MEDIA_MIGRATION` in
+-- server/knowledge/domain/media.py). knowledge.source.add and knowledge.source.update take
+-- a recording source's `transcribe` or a Drive source's `audio` and `video` only once every
+-- live process runs this version (`machines.fleet_at`): an older build refuses those
+-- options, and its workers would fail a source media job they cannot read.

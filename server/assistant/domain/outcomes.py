@@ -10,14 +10,21 @@ words themselves (docs/architecture/assistant.md, "Failures and next steps").
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
 from server.assistant.domain.limits import MAX_MESSAGE_CHARS
+from server.assistant.domain.support import NONE, UNSUPPORTED
 from server.core.errors import ANSWER_BOUNDS, ErrorCategory, default_code
 
+# What a client does with an answer that ended: one supported or unchecked, one cut short
+# at a budget, one whose claims nothing it read backs, an abstention, and a question the
+# caller narrows by a choice.
+AnswerOutcome = Literal["ok", "ok_partial", "ok_unsupported", "no_answer", "needs_choice"]
+# The same for a refusal or a failure, each with its next step: one vocabulary for both.
 Outcome = Literal[
+    AnswerOutcome,
     "duplicate",
     "rate_limited",
     "too_broad",
@@ -110,6 +117,20 @@ ROWS: Final[Mapping[str, OutcomeRow]] = {
         "configuration",
     ),
     "turn_key": OutcomeRow("misconfigured", "The request's turn key is invalid.", False, "input"),
+    "option": OutcomeRow(
+        "misconfigured",
+        "The request carries an option Loom does not accept. Fix the named option and ask again.",
+        False,
+        "input",
+    ),
+    # One sentence for every fault of the earlier messages (a label, a length, their
+    # count): the error's message names which.
+    "history": OutcomeRow(
+        "misconfigured",
+        "The request's history is not valid. Fix what the error names and ask again.",
+        False,
+        "input",
+    ),
     "other": OutcomeRow("error", _UNAVAILABLE, None, None),
 }
 
@@ -127,6 +148,8 @@ _BY_REASON: Final[Mapping[tuple[str, str], str]] = {
     ("ASSISTANT_UPSTREAM_FAILED", "unknown_name"): "unchecked",
     ("ASSISTANT_UPSTREAM_FAILED", "tool_failed"): "failed",
     ("ASSISTANT_UPSTREAM_FAILED", "model_failed"): "failed",
+    # The model asked for a call outside the answer's plan: to the asker, a failed model.
+    ("ASSISTANT_UPSTREAM_FAILED", "tool_outside_plan"): "failed",
     ("ASSISTANT_UPSTREAM_FAILED", "namespace_not_in_set"): "failed",
     ("ASSISTANT_UPSTREAM_FAILED", "provider_refused"): "misconfigured",
     ("BACKEND_UNAVAILABLE", "spend_unread"): "unavailable",
@@ -139,6 +162,8 @@ _BY_REASON: Final[Mapping[tuple[str, str], str]] = {
     ("VALIDATION_FAILED", "namespaces_over_limit"): "namespaces",
     ("VALIDATION_FAILED", "default_namespaces_over_limit"): "default_namespaces",
     ("VALIDATION_FAILED", "turn_key_invalid"): "turn_key",
+    ("VALIDATION_FAILED", "option_invalid"): "option",
+    ("VALIDATION_FAILED", "history_invalid"): "history",
 }
 # Reasons that decide the row whatever the code.
 _ANY_CODE: Final[Mapping[str, str]] = {
@@ -197,30 +222,53 @@ def _unverified(code: str, detail: Mapping[str, Any]) -> bool:
     return code in _ACCESS_CODES and detail.get("retryable") is True
 
 
-def infer_reason(code: str, detail: Mapping[str, Any]) -> str:
+# The reason a validation error of a field over its length implies, by (field, type).
+_OVER_LENGTH: Final[Mapping[tuple[str, str], str]] = {
+    ("question", "string_too_long"): "question_too_long",
+    ("namespaces", "too_long"): "namespaces_over_limit",
+}
+
+
+def validation_reason(errors: Sequence[Any], *, option_fields: frozenset[str] = frozenset()) -> str:
+    """The reason a validation refusal's listed `errors` imply, '' for none: the question
+    or the namespace list over its length (`question_too_long`, `namespaces_over_limit`),
+    `history_invalid` for errors under the earlier messages (`history`), as the chat route
+    refuses the same input, `option_invalid` for errors naming a field of `option_fields`
+    (the request's answer options)."""
+    listed = [(list(e.get("loc") or ()), e) for e in errors if isinstance(e, Mapping)]
+    for loc, e in listed:
+        if len(loc) == 1 and (reason := _OVER_LENGTH.get((str(loc[0]), str(e.get("type"))))):
+            return reason
+    if any(loc and loc[0] == "history" for loc, _ in listed):
+        return "history_invalid"
+    if any(loc and loc[0] in option_fields for loc, _ in listed):
+        return "option_invalid"
+    return ""
+
+
+def infer_reason(
+    code: str, detail: Mapping[str, Any], *, option_fields: frozenset[str] = frozenset()
+) -> str:
     """The reason an error `code` with `detail` implies when its raiser set none, '' for
-    none: `question_too_long` for a validation refusal whose listed errors hold the
-    question over its length, `no_read` for an access refusal whose check ran."""
-    if code == "VALIDATION_FAILED" and any(
-        isinstance(e, Mapping)
-        and list(e.get("loc") or ()) == ["question"]
-        and e.get("type") == "string_too_long"
-        for e in _listed(detail)
-    ):
-        return "question_too_long"
+    none: what a validation refusal's listed errors imply (`validation_reason`, which reads
+    `option_fields`), `no_read` for an access refusal whose check ran."""
+    if code == "VALIDATION_FAILED":
+        return validation_reason(_listed(detail), option_fields=option_fields)
     if code in _ACCESS_CODES and not _unverified(code, detail):
         return "no_read"
     return ""
 
 
-def annotated(detail: Mapping[str, Any], status: int) -> dict[str, Any]:
-    """`detail` with `reason` (only when inferred), `outcome`, `next_step` and, where the
-    row decides them, `category` and `retryable`, which override the error's own. A
-    detail with no code takes the code its status implies. Idempotent: a second call
-    changes nothing."""
+def annotated(
+    detail: Mapping[str, Any], status: int, *, option_fields: frozenset[str] = frozenset()
+) -> dict[str, Any]:
+    """`detail` with `reason` (only when inferred, `option_fields` as `infer_reason` reads
+    them), `outcome`, `next_step` and, where the row decides them, `category` and
+    `retryable`, which override the error's own. A detail with no code takes the code its
+    status implies. Idempotent: a second call changes nothing."""
     out = dict(detail)
     code = str(out.get("code") or default_code(status))
-    if not out.get("reason") and (inferred := infer_reason(code, out)):
+    if not out.get("reason") and (inferred := infer_reason(code, out, option_fields=option_fields)):
         out["reason"] = inferred
     # A check that could not run is the server's fault, not the caller's missing grant.
     if _unverified(code, out):
@@ -234,3 +282,19 @@ def annotated(detail: Mapping[str, Any], status: int) -> dict[str, Any]:
     if row.category is not None:
         out["category"] = row.category
     return out
+
+
+def answer_outcome(*, support: str, wrapped_up: bool, clarification: bool) -> AnswerOutcome:
+    """The outcome of an answer that ended: `needs_choice` when it asks the caller to
+    choose, `no_answer` when it claims nothing (`support` none), `ok_partial` when a
+    budget cut its reading short, `ok_unsupported` when what it read does not back it,
+    else `ok`."""
+    if clarification:
+        return "needs_choice"
+    if support == NONE:
+        return "no_answer"
+    if wrapped_up:
+        return "ok_partial"
+    if support == UNSUPPORTED:
+        return "ok_unsupported"
+    return "ok"

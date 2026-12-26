@@ -1,5 +1,7 @@
 """How the mapped reader reads a result through a mapping: its paths, its dates, the
-revision that carries a listed link, and what of a mapping this build's reader runs.
+revision that carries a listed link, the answers its matchers and error states name,
+and which transport runs a mapping. The request an HTTP call sends, and the bound and
+the value of an answer, are the same for a live operation of a live profile.
 
 A path is a version 1 list of object keys or a version 2 JSON path (`jsonpath`). A key
 list keeps the reader's rules of version 1. A JSON path reaches nothing through an
@@ -10,17 +12,25 @@ with `protocol`: no value is guessed.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
+from collections import abc
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, Literal
+from urllib.parse import quote, urlencode
+
+import httpx
 
 from . import jsonpath
-from ._syntax import folded_revision, utf8_size
+from ._syntax import canonical, folded_revision, utf8_size
 from .jsonpath import Star
-from .mapping import DateFormat, HttpCall, Mapping, PathSpec
-from .sync_types import ReaderError
+from .mapping import PLACEHOLDER, DateFormat, HttpCall, Mapping, Matcher, PathSpec
+from .sync_types import ReaderCode, ReaderError, ToolResult
 
 EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
+# The `Accept` header of an HTTP call, by the result it reads.
+_ACCEPT: Final = {"json": "application/json", "text": "text/*"}
 _DIGITS: Final = re.compile(r"[0-9]{1,20}")
 
 
@@ -233,22 +243,115 @@ def fields_profile(m: Mapping) -> frozenset[str]:
     return frozenset(name for name, paths in mapped.items() if any(p is not None for p in paths))
 
 
-def unsupported(m: Mapping) -> tuple[str, ...]:
-    """The version 2 features of `m` the mapped reader of this build does not run, in a
-    fixed order. A worker leaves out a mapping that names any: a half-run feature would
-    write a partial document."""
-    fetch, listing = m.fetch, m.listing
-    tombstones = (fetch.tombstone, listing.tombstone if listing else None)
-    calls = (fetch.http, listing.http if listing else None, *(op.call for op in m.live_ops))
-    features = {
-        "http": any(isinstance(call, HttpCall) for call in calls),
-        "follow_ups": bool(fetch.follow_ups),
-        "levels": listing is not None and bool(listing.levels),
-        "pagination": listing is not None and listing.pagination is not None,
-        "tombstone": any(one is not None for one in tombstones),
-        "error_states": bool(m.error_states),
-        "expired_cursor": listing is not None and listing.expired_cursor is not None,
-        "pacing": m.pacing is not None,
-        "text/html": fetch.media_type == "text/html",
-    }
-    return tuple(name for name, used in features.items() if used)
+def placeholder_text(value: Any) -> str:
+    """A placeholder's value as a request writes it: a string as it is, a number or a
+    boolean as JSON writes it."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool | int | float):
+        return json.dumps(value)
+    raise ReaderError("protocol")
+
+
+def request_target(
+    call: HttpCall,
+    values: abc.Mapping[str, Any],
+    marker: str = PLACEHOLDER,
+    *,
+    keep_empty: bool = False,
+) -> str:
+    """The path and query of `call` with its placeholders, `{marker: name}`, filled:
+    each path part one encoded segment. A path part with no value refuses; a query key
+    with none is left out, and so is one whose value is "" unless `keep_empty`."""
+    parts: list[str] = []
+    for part in call.path:
+        value = part if isinstance(part, str) else values.get(part.get(marker, ""))
+        if value is None or value == "":
+            raise ReaderError("protocol")
+        parts.append(quote(placeholder_text(value), safe=""))
+    query = []
+    for key, part in call.query.items():
+        value = part if isinstance(part, str) else values.get(part.get(marker, ""))
+        if value is not None and (keep_empty or value != ""):
+            query.append((key, placeholder_text(value)))
+    path = "/" + "/".join(parts)
+    return f"{path}?{urlencode(query, quote_via=quote)}" if query else path
+
+
+def request_headers(call: HttpCall) -> httpx.Headers:
+    """The headers `call` sends: the `Accept` of the result it reads, which the
+    mapping's own headers replace in any spelling."""
+    headers = httpx.Headers({"accept": _ACCEPT[call.result]})
+    headers.update(call.headers)
+    return headers
+
+
+def sized(result: ToolResult, most: int) -> ToolResult:
+    """`result`, refused `too_large` when its texts and structured content pass `most`
+    bytes."""
+    try:
+        total = sum(map(size, result.texts))
+        if result.structured is not None:
+            total += len(canonical(result.structured))
+    except (TypeError, ValueError):
+        raise ReaderError("protocol") from None
+    if total > most:
+        raise ReaderError("too_large")
+    return result
+
+
+def result_value(structured: Any, texts: Sequence[str], mode: str) -> Any:
+    """The value an answer holds, read as `mode` says: its structured content, its one
+    text, or that text parsed as JSON."""
+    if mode == "structured":
+        if structured is None:
+            raise ReaderError("protocol")
+        return structured
+    if len(texts) != 1:
+        raise ReaderError("protocol")
+    if mode == "text":
+        return texts[0]
+    try:
+        return json.loads(texts[0])
+    except (ValueError, RecursionError):
+        raise ReaderError("protocol") from None
+
+
+def transport(m: Mapping) -> Literal["tool", "http"] | None:
+    """How every call of `m` reaches its upstream: `tool` when each calls a protocol
+    tool, `http` when each is an HTTP request; None for a mapping that mixes the two,
+    which no reader runs."""
+    kinds = {isinstance(call, HttpCall) for call in m.calls()}
+    if len(kinds) != 1:
+        return None
+    return "http" if kinds.pop() else "tool"
+
+
+def matches(matcher: Matcher | None, *, is_error: bool, texts: Sequence[str]) -> bool:
+    """Whether an answer is the one `matcher` names: its error flag equals the
+    matcher's, and its one text starts with the matcher's prefix."""
+    return (
+        matcher is not None
+        and is_error == matcher.is_error
+        and len(texts) == 1
+        and texts[0].startswith(matcher.text_prefix)
+    )
+
+
+# The code a matched error state ends the turn with.
+_STATE_CODES: Final[abc.Mapping[str, ReaderCode]] = {
+    "needs_reconnect": "reconnect_required",
+    "rate_limited": "rate_limited",
+    "upstream_disabled": "upstream_disabled",
+}
+
+
+def error_state(m: Mapping, *, is_error: bool, texts: Sequence[str]) -> ReaderError | None:
+    """The error that ends the turn in the first of the mapping's error states an answer
+    matches, None when it matches none. `upstream_disabled` carries the mapping's own
+    `action`, never the upstream's text; a matched rate limit carries no observation, so
+    the turn's share keeps its own pace."""
+    for state in m.error_states:
+        if matches(state.matcher, is_error=is_error, texts=texts):
+            return ReaderError(_STATE_CODES[state.state], detail=state.action)
+    return None

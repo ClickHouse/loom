@@ -18,9 +18,10 @@ import logging
 from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any
 
-from server.core import request_work, write_deadline
+from server.core import request_tail, request_work, write_deadline
 from server.core.naming import SENTINEL, present
 from server.observability import audit
+from server.operations.content_writes import WRITES
 
 if TYPE_CHECKING:
     from server.core.idempotency import Scope
@@ -63,8 +64,8 @@ def _audit_namespace(op: Operation, input_obj: Any, response_body: Any, gated: s
 
 def _audit_subject(op: Operation, input_obj: Any, response_body: Any) -> dict[str, Any]:
     """The audit row's subject: the op's `audit_subject`, else the validated
-    input with its text values hashed (`audit.input_subject`); {} when either
-    fails (the row is still written)."""
+    input with its text values as their length (`audit.input_subject`); {} when
+    either fails (the row is still written)."""
     try:
         if op.audit_subject:
             return op.audit_subject(input_obj, response_body)
@@ -140,7 +141,8 @@ async def post_handler_rows(
     """The rows one successful call leaves, for either transport. `org` /
     `namespace` are the tenant the gate authorized (the request's, else the
     plane default a code.* / tracker.* op was admitted under); the audit and
-    budget rows name it. `response_body` and `replay_headers` are what a
+    budget rows name it, or the namespace the call's rows are filed in
+    (`request_work.filed_in`). `response_body` and `replay_headers` are what a
     replay of this call's idempotency key answers with."""
     from server.observability.budgets import judged_budget_ms, loom_ms
     from server.transport._common import emit_budget_violation, emit_op_audit
@@ -148,6 +150,8 @@ async def post_handler_rows(
     if write_deadline.passed():
         log.warning("%s rows after %s not written: past its write deadline", transport, op.name)
         return
+    if filed := request_work.filed_in():
+        org, namespace = filed
     rows: list[tuple[str, Awaitable[Any]]] = []
     try:
         # Per consumer, then per op, then the declaration, plus the gates' own waits.
@@ -193,12 +197,22 @@ async def post_handler_rows(
     recorded = _recorded_namespace(op, org)
     checks = _recorded_checks(op, org, recorded) if recorded is not None else None
     # The gate gave no scope to a call with no key, a read-only op or one that keeps no
-    # replay. An answer rebuilt from what an earlier send committed is not stored: each
-    # resend rebuilds it, and so is answered and counted as a committed replay.
+    # replay of the call. An answer rebuilt from what an earlier send committed is not
+    # stored: each resend rebuilds it, and so is answered and counted as a committed
+    # replay. A call that kept a publication proof stores none: its answer is checked
+    # against the caller's access before each send, so its resend runs the handler. Nor
+    # does a read that served an item whose namespace could not be read: a replay would
+    # record what the answer keeps as the whole of what it served, so its resend runs the
+    # handler, which records the run as incomplete again. A write stores its answer
+    # anyway: running its resend would apply the write a second time, which costs more
+    # than a replay that records less than the call read (the call marked its own run
+    # incomplete).
     if (
         idem_scope is not None
         and idem_body_hash is not None
         and not request_work.replayed()
+        and not request_tail.retains_publication()
+        and (op.name in WRITES or not request_work.served_unknown())
         and recorded is not None
         and checks is not None
     ):
@@ -218,6 +232,9 @@ async def post_handler_rows(
                     response_headers=replay_headers,
                     row_namespace=recorded,
                     handler_checks=checks,
+                    served_namespaces=request_work.served_namespaces(),
+                    served_items=request_work.served_items(),
+                    touched_labelled=request_work.touched_labelled(),
                 ),
             )
         )

@@ -19,17 +19,34 @@ def test_the_speaker_erasure_gate_names_its_migration() -> None:
     assert int(migration.name.split("_", 1)[0]) == SPEAKER_ERASURE_MIGRATION
 
 
-def test_the_per_item_gate_names_the_migration_that_adds_the_outside_rows_columns() -> None:
-    [migration] = MIGRATIONS.glob("*_person_erasure_per_item_rows.sql")
-    assert int(migration.name.split("_", 1)[0]) == PERSON_PER_ITEM_MIGRATION
-    statements = [
-        ln.strip() for ln in migration.read_text().splitlines() if not ln.startswith("--")
-    ]
-    assert " ".join(s for s in statements if s) == (
+def _statements(migration: Path) -> str:
+    lines = [ln.strip() for ln in migration.read_text().splitlines() if not ln.startswith("--")]
+    return " ".join(s for s in lines if s)
+
+
+def test_the_per_item_gate_names_the_migration_past_the_outside_rows_columns() -> None:
+    """The gate is a file of no statement above the one that adds the outside rows'
+    columns and the one that indexes the label sets the preview's search from the person's
+    copies reads: the first build that records the copies and erases them as sources."""
+    [columns] = MIGRATIONS.glob("*_person_erasure_per_item_rows.sql")
+    assert _statements(columns) == (
         "ALTER TABLE loom.speaker_outside_rows"
         " ADD COLUMN IF NOT EXISTS `per_item` UInt8 DEFAULT 0,"
         " ADD COLUMN IF NOT EXISTS `mirror_line` LowCardinality(String) DEFAULT '';"
     )
+    [indexed] = MIGRATIONS.glob("*_person_erasure_mirrored_rows.sql")
+    index = (
+        "ADD INDEX IF NOT EXISTS label_set_bloom label_set_id"
+        " TYPE bloom_filter(0.01) GRANULARITY 4;"
+    )
+    assert _statements(indexed) == (
+        f"ALTER TABLE loom.memory {index} ALTER TABLE loom.memory_versions {index}"
+    )
+    [gate] = MIGRATIONS.glob("*_person_erasure_copies_gate.sql")
+    assert int(gate.name.split("_", 1)[0]) == PERSON_PER_ITEM_MIGRATION
+    assert _statements(gate) == ""
+    below = (int(m.name.split("_", 1)[0]) for m in (columns, indexed))
+    assert all(PERSON_PER_ITEM_MIGRATION > n for n in below)
 
 
 def test_the_person_decision_gate_names_its_comment_only_migration() -> None:
@@ -38,9 +55,18 @@ def test_the_person_decision_gate_names_its_comment_only_migration() -> None:
     assert all(ln.startswith("--") for ln in migration.read_text().splitlines() if ln.strip())
 
 
-def test_eight_tables_belong_to_a_speaker_step() -> None:
+def test_nineteen_tables_belong_to_a_speaker_step() -> None:
     owned = {s.table: s.speaker_step for s in census._CENSUS if s.speaker_step}
     assert owned == {
+        **dict.fromkeys(
+            (
+                "loom.code_gh_items",
+                "loom.code_pr_decision_reads",
+                "loom.code_pr_history",
+                "loom.code_pr_reviews",
+            ),
+            "speaker.code_rows",
+        ),
         "loom.memory": "speaker.decisions",
         "loom.memory_versions": "speaker.decisions",
         "loom.decision_reviews": "speaker.decisions",
@@ -49,6 +75,13 @@ def test_eight_tables_belong_to_a_speaker_step() -> None:
         "loom.discussion_turns": "speaker.rewrite",
         "loom.read_receipts": "speaker.receipts",
         "loom.read_receipts_private": "speaker.receipts",
+        "loom.entity_records": "speaker.entities",
+        "loom.entity_pairs": "speaker.entities",
+        "loom.item_links": "speaker.entities",
+        "loom.item_link_ends": "speaker.entities",
+        "loom.link_target_checks": "speaker.entities",
+        "loom.address_aliases": "speaker.entities",
+        "loom.address_alias_owners": "speaker.entities",
     }
     assert census.census_tables("speaker") == [s.table for s in census._CENSUS if s.speaker_step]
 
@@ -72,6 +105,8 @@ def test_the_suppressions_are_a_guard_a_speaker_census_does_not_count() -> None:
         ({"loom.read_receipts_private": 1}, {"speaker.receipts"}),
         ({"events:loom.agent_events": 2}, {"speaker.receipts"}),
         ({"events:loom.agent_spend_hourly": 1}, {"speaker.receipts"}),
+        ({"loom.entity_records": 1}, {"speaker.entities"}),
+        ({"address_alias_owners": 1}, {"speaker.entities"}),
         ({"loom.documents": 0, "versions:loom.chunks": 0}, set()),
     ],
 )

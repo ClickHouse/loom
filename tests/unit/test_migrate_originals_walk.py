@@ -7,12 +7,14 @@ ClickHouse: the store calls are stubbed."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 
 from server.knowledge.app import originals
 from server.knowledge.store import blobs
+from tests.unit.ch_fake import RecordingCH
 
 
 def _held(n: int) -> blobs.Held:
@@ -436,3 +438,55 @@ async def test_a_switch_the_sweep_took_deletes_its_object(
     assert await originals._settle(_held(0), 0, loc, None) is False
     # No row can name the move's own object again: it goes now, not after the bucket walk's age.
     assert deleted == [("bucket", ["k"])]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_a_switch_an_erasure_took_is_taken_back_inside_its_journal_path(
+    authority: str,
+    monkeypatch: pytest.MonkeyPatch,
+    census_guard: Callable[[Any], None],
+    pooled_guard: Callable[[Any], Any],
+) -> None:
+    """An erasure of the namespace registered as the switch landed: the move deletes the
+    row it switched, in ClickHouse or under the Postgres authority in the catalog, and
+    then its object, while the guard refuses a delete outside a journal path that holds
+    its table."""
+    from server.core import governance_journal, pg
+    from server.core import object_store as objects
+
+    held, loc = _held(0), objects.Location("bucket", "k")
+    ch = RecordingCH()
+    census_guard(ch)
+    in_postgres: list[tuple[str, tuple[Any, ...]]] = []
+    deleted: list[tuple[str, list[str]]] = []
+
+    async def the_namespaces_erasure(*a: Any) -> list[Any]:
+        return [originals._Erasure("e1", "namespace", held.namespace, "in_progress")]
+
+    async def execute(sql: str, *args: Any) -> str:
+        in_postgres.append((sql, args))
+        return "DELETE 1"
+
+    async def delete(bucket: str, keys: list[str]) -> None:
+        deleted.append((bucket, keys))
+
+    monkeypatch.setattr(originals, "_erasures_since", the_namespaces_erasure)
+    monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
+    monkeypatch.setattr(pg, "execute", pooled_guard(execute))
+    monkeypatch.setattr(objects, "delete", delete)
+
+    assert await originals._settle(held, 0, loc, ch) is False  # type: ignore[arg-type]
+
+    assert governance_journal.bypasses() == []
+    key = (held.org, held.namespace, held.sha, loc.uri())
+    if authority == "postgres":
+        [(sql, args)] = in_postgres
+        assert sql.startswith("DELETE FROM loom.document_catalog WHERE ") and args == key
+        assert ch.calls == []
+    else:
+        [sent] = ch.calls
+        assert sent.sql.startswith("DELETE FROM loom.document_blobs WHERE ")
+        assert tuple(sent.params[k] for k in ("org", "ns", "sha", "loc")) == key
+        assert in_postgres == []
+    assert deleted == [("bucket", ["k"])]  # after its row: the object no row names

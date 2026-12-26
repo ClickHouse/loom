@@ -27,9 +27,12 @@ a native source writes it, keeps its bytes.
 | `checked_at` more than 5 minutes ahead of the server                                                   | `status: access_missing`, `reason: checked_at`; nothing written          |
 | `checked_at` up to 5 minutes ahead                                                                     | stored as the server's time, so the list is never trusted past its bound |
 
-A group admits nobody until the source's memberships are known: the access rule names
-the limit `groups_not_expanded`. `anyone` admits every signed-in reader, as it does for a
-native mirrored source.
+A group admits nobody until the source's memberships are known: the access rule of a
+source without an [identity stream](#identity-stream) names the limit
+`groups_not_expanded`. The limit follows the option, not the reads: a source with the
+stream on names no limit even while its worker reads no groups (`no_identity_reader`),
+and its sync answer's `identities` shows whether the groups are being read. `anyone`
+admits every signed-in reader, as it does for a native mirrored source.
 
 ## Where a copy lands
 
@@ -96,6 +99,81 @@ check later in the request drops a source whose row was rewritten since. A copy 
 only for its list's age, which the list otherwise admits the reader to, is counted
 `acl_stale` in the answer's coverage, as a native source's copy under a stale listing is.
 
+## Identity stream
+
+A worker source assigned with `identity_stream: true` reads its users and groups in
+identity turns of their own (`turn_kind: identities`), which hold the source's turn
+lease, so a source runs one turn of either kind at a time, and draw on its upstream
+budget under the method class `identity`. A document turn calls no identity read. Users
+become entity records of the source's `identity_kind` in its namespace, under the
+origin `stream:<source name>`; only an address the upstream verified becomes a record's
+contact match value. A mirrored source's group memberships are stored in
+`loom.knowledge_group_members` under the mirror, the group's name spelled as a list
+entry is (trimmed, lower-cased), its members as verified addresses and its `read_at` the
+turn's start. A mirrored source's first identity turn with groups makes its namespace's
+mirror when it has none, as a document turn's first upload with a list does.
+
+A listed group admits a reader while its row is within the source's
+`permission_lag_bound_s`, the bound a copy's own list is judged by, and nobody after.
+A read trusts the memberships only while the stream is on: once it is off, no
+membership of the source is read and its groups admit nobody, however recent the rows.
+An identity turn starts half the bound after the last whole one, so the memberships are
+read again before they expire; one that did not end whole leaves `read_at` where it was,
+and its unsent groups age out. The next turn after it waits `min(interval, bound / 2)`,
+doubled for each such turn in a row up to 16 times, a partial turn counted as a failed
+one: a source whose groups pass what one turn stores ends partial every turn. The last
+page of a whole turn retires the groups it did not send. A claimed identity turn is
+recorded in the source's sync state as failed until its last page lands, with the users
+and groups it sent so far, so a turn whose lease lapses stays failed, waits as a failed
+one does and is counted failed when the next is claimed, and the source's document turns
+run meanwhile. The sync answer's `identities` shows the identity clock, how the last
+turn ended, and how it recorded its users (`users_status`: `kind_unknown` when the
+namespace defines no entity kind of the source's `identity_kind`).
+
+A reader in more of one source's groups than
+`LOOM_KNOWLEDGE_IDENTITY_MAX_GROUPS_PER_READER` is admitted there only by an entry that
+names them. The count is stored as the source's over-cap row, the group `''`, which no
+list can name: its members are the readers past the cap, or `*` when more than 20,000
+are or the count could not be read. A crawl publication counts the whole membership set
+it writes. The last page of every identity turn counts every live group the source
+holds, which over a turn that did not end whole includes groups it did not send and only
+caps more readers; a page that stores groups for a source with no live over-cap row
+writes one of `*` in the same insert, so no group admits anyone before a count. The read
+fetches the row in the statement that fetches the listed groups, which compares each
+member with the reader's verified addresses in ClickHouse: only whether a row names the
+reader, and whether the over-cap row is `*`, leaves it. A group's membership is judged
+as read at the older of its own row's `read_at` and the over-cap row's, so an over-cap
+row past the bound leaves every group of its source stale: a group-listed copy is then
+counted `acl_stale`, and an [explanation](#explaining-access) answers
+`membership_stale`. A source without an over-cap row, which only a crawl publication of
+an earlier build leaves, caps nobody. A change of the setting applies from each source's
+next count. An [explanation](#explaining-access) of a reader the row names answers
+`group_cap_exceeded`, and of a group member while the row is `*`, `group_cap_unknown`.
+Each over-cap row an identity turn writes is counted in
+`loom.knowledge.access.group_cap` (`exceeded` when it names a reader, `unreadable` when
+the count failed); a read keeps no diagnostic of a mirror, and a crawl publication runs
+as private work, so neither counts. The cap counts a person's groups: a bot that reads
+as a group its source's `reads_as` maps it to
+([who may read](document-sources.md#who-may-read)) is admitted while that group's row is
+within the source's bound, whoever its members, and no over-cap row applies to it.
+
+The [governance journal](governance-journal.md#governance-field-changes) records the
+over-cap row by rules of its own (`governance_fields.ROW_KINDS`), the reverse of a
+group's: a new over-cap row, or a reader it adds, restricts, and the record of a new row
+carries its readers; a reader it drops, or its tombstone, widens. A group's own row
+widens with a member it adds and restricts with one it drops or its tombstone. A
+widening of either is made again by `knowledge.source.sync_now` for a crawled source,
+and by the source's next identity turn, due within half its bound, for a worker source.
+While a build without the over-cap row serves, its crawl publication tombstones a crawl
+source's over-cap row and journals the tombstone by a group's rules, as a restriction,
+although it lifts the cap.
+
+A build without identity turns stores a source's options without `identity_stream`
+each time it assigns, pauses or resumes the source (an update of its discovery switch or
+its `reads_as` mapping keeps them), which ends its identity turns, and its groups admit
+nobody from that write until the stream is assigned again
+([rolling upgrades](rolling-upgrades.md)).
+
 ## Default deny
 
 What a list does not name is not admitted: an unread list, an empty one, a group whose
@@ -135,7 +213,10 @@ there too. No count moves with a copy it leaves out: a hidden copy is not counte
 `acl_stale`, and an access set whose copies it hides does not admit the reader to a
 catalogue card's counts (`ReadPlan.admits`). A read by address (`knowledge.get` and every read that names its
 document) asks only the read check, so a reader who holds the link still opens the
-document.
+document. A source profile's dry run (`knowledge.source.update` with `dry_run`) draws
+copies its caller did not name, so it keeps a mirrored copy of its sample under the same
+filter, once, at the check that admits the copy: the proof it retains renews the read
+check before the answer is sent, not this filter.
 
 A namespace administrator turns this off for one source with `discover_org_wide`
 (`knowledge.source.add`, `knowledge.source.update` sent alone, or
@@ -160,6 +241,118 @@ a link is handed on, and an administrator needs it to act on the report. A calle
 admin lists and reads only the reports they filed, so no other reader of the namespace
 finds the address there.
 
+## Which reads serve per-item content
+
+A per-item item is a copy read through its own list, as above. A per-item row is a stored
+row derived from such a copy, or one kept in a person's own scope. Every op that answers
+content is in one of four classes (`server/operations/content.py`, `CENSUS`), and a unit
+test fails on a content op without one:
+
+| Class      | Ops                                                                                             | Per-item content when the call does not ask                                          |
+| ---------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `bulk`     | `memory.list`, `memory.bulk_get`, `memory.keys`, `memory.export_evidence`, `namespace.snapshot` | no item; the caller's own rows                                                       |
+| `recall`   | `context.pack`, `memory.for_file`, `session.brief_get`                                          | none                                                                                 |
+| `read`     | every other content op: questions, answers and reads by key or address                          | every item and row the caller's per-item check admits                                |
+| `rendered` | `decision.pr_block`, `memory.instructions_plan`                                                 | none, whatever the call sends: the text reaches readers Loom cannot check one by one |
+
+The input of every op but a rendered one takes `include_per_item`: `false` serves no
+per-item content, `"own"` the rows the caller wrote and no item, `true` every item and
+row the caller's per-item check admits. A rendered op takes no such field, so a call that
+sends it has it named in `ignored_args`. The transport resolves the call once, after the
+read scope, from the op's class, the field, the client's build and the automatic mark,
+and binds the answer for the request (`server/core/per_item_scope.py`); every read takes
+it from there and never reads the field. A mirrored copy follows the answer's items in
+the read plan (`source_access.prepare`), on every document read and in the knowledge
+section and the memory stack of `context.pack`. The resolved `rows` say which
+rows carrying per-item entries a read serves; no stored row carries any yet, so none is
+left out.
+
+The document search of `knowledge.search`, `search.query` and `context.pack`, and the
+knowledge passages of the pack's memory stack, count what the call leaves out, and the
+answer carries one `applied` entry, `{field: "include_per_item", requested, served,
+reason: "left_out", left_out}`. `served` is `{items, rows}`, the answer's items (`none`,
+`admitted`) and rows (`none`, `own`, `admitted`). `left_out` counts the left-out copies
+a search that served them would gather before the page is cut
+(`source_search.count_left_out`): on each leg, the first ones its statement ranks that
+the caller's per-item check admits and search would show, as many as a served leg takes,
+of no document among the ordinary heads a served pass reads beside them
+(`LegPools.serving`). The bound falls after the check, as it does for a served copy, so a
+copy the caller cannot open takes no place in it. The count reads no copy's row, so
+where a served read decides by the copies it found, a call that sends `true` can gather
+a different number:
+
+- A search that reads its private namespaces first (`namespace_scope: all_mine`) reads
+  its public ones when no ordinary hit answers the query, and counts their copies too. A
+  search that served the copies stops there when one of them answers it.
+- The knowledge passages of the memory stack count at their first width. A stack that
+  served the copies reads its wider width when the agent's rules or the noise filter
+  leave one of them out.
+
+The entry is sent with 0 when nothing was left out, so an answer reads the same whether
+or not a copy the caller cannot open matched, and with `left_out: null` when a read of
+the count failed, since a partial count would read as exact; so does a read that counts
+and does not finish, such as a pack section that fails or that its `deadline_ms` cuts. A
+call counts when it leaves per-item content out by its class or by sending `false` or
+`"own"`; one that sends `true` counts only on a `bulk` or `recall` op, or when the
+client marks the read automatic (below), and never from a person's dashboard session or
+on a person's export (`erasure.export` of a `user_id` scope), which no collection limit
+bounds. An export of a namespace or a namespace list that sends `true` resolves as any
+other `read` call: it takes the limits and counts only when the client marks it
+automatic. Other reads count nothing and answer no entry.
+Under a scope that serves no item, only a read that counts binds the sources it leaves
+out (`counts_left_out` of `source_access.prepare`), and only its plan marks the call
+counted (`ReadPlan.counting`). Any other document read reads no mirror and counts
+nothing, so a call whose other reads counted answers `left_out: null`.
+
+The count reads the mirror but does not mark the request ([the
+mark](document-sources.md#the-mirror)): it serves no copy, counts only copies the
+caller's own check admits, each one the caller may read, runs as private work, so no
+log, trace, metric or cache records what it read, and its number reaches the answer's
+`applied` entry alone. A call that leaves the mirrored copies out is not marked whatever
+the mirror holds, so the mark tells nothing either.
+
+Two request headers change how a call resolves:
+
+- `X-Loom-Read: automatic` marks a read a client makes on its own, as a plugin hook or
+  an SDK recall callback does. A marked call that sends `true` takes the `recall`
+  collection limit and counts, as a `recall` call does.
+- `X-Loom-SDK: <client>/<version>` names a first-party client's build. A build at or
+  above its client's entry in `client_build.PER_ITEM_RELEASE` is of the release that
+  serves these defaults. Over HTTP, a call that names no such build (an absent or
+  malformed header, a client the map does not name, an earlier version) and sends no
+  `include_per_item` on one of the reads an earlier release's stores and hooks make on
+  their own (`client_build.EARLIER_AUTOMATIC_READS`: `memory.get`, `memory.search`,
+  `memory.proposals`, `memory.user_corrections.list`, `session.brief_list`,
+  `knowledge.search`, `knowledge.list`, `knowledge.get`, `conversation.get`,
+  `conversation.threads`) is served every item its check admits and only its own rows,
+  and counts what that left out.
+
+An MCP tool call reads neither header: a model chose to make it, so it is never
+automatic and never an earlier client's read.
+
+Each entry is the first version of its client past every release tag: the next minor
+above the highest version any tag gives it (`tests/fixtures/previous_release.json`,
+written by hand with `make previous-release`). The Go, Ruby and Rust SDKs keep their
+version across server releases and carry their entry in the tree. The Python and
+TypeScript SDKs carry the server's version, which only the release pull request sets, so
+`scripts/release/prepare.py` refuses a release below their entry, in its `bump` and in
+the tag run's `check`; until that release a build from `main` names the release already
+out and is served as an earlier client, which serves less.
+
+Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
+resources and prompts, a worker), a read serves no per-item content and counts nothing.
+`GET /v1/knowledge.download` binds the `read` class beside its read scope, from the same
+caller facts the op endpoint resolves, so a mirrored copy is downloaded under its list,
+as `knowledge.get` reads it.
+
+A person's dashboard session is the token one of the dashboard's three sign-ins minted,
+the identity provider's, the password one and self sign-up, each with the claim
+`cl: "dashboard"` (`server/auth/sign_in_client.py`); no other mint writes it, and a
+token minted from another does not inherit it. The claim says how a token was minted, not
+which program holds it: a program given such a token, or a person's password to mint one,
+reads as that person's dashboard. A token without it, from a CLI login, a service account,
+an agent, a delegation or an earlier server, is no dashboard session.
+
 ## The fleet gate
 
 A build before the gate migration reads a list that carries `checked_at` as unread, and
@@ -179,9 +372,15 @@ live process, in every deployment, to run the migration (`machines.fleet_at` of
   `access_missing`, and its turn ends at the first one, storing nothing.
 - `ops.capabilities` answers `access_lists: enforced` then, and `pending` before.
 
-The dashboard offers the mirrored choice only while `ops.capabilities` answers
-`enforced`, and `loom knowledge source assign` exits 1 when the server names `access` in
-`ignored_args`.
+With `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off, `knowledge.source.worker_assign` and
+its preview refuse a new `access: mirrored` assignment, or a switch of a namespace source
+to it, with 422 `BAD_CONFIG`, `reason: mirrored_sources_off`, and write nothing; a
+resent mirrored assignment is taken, so its worker keeps its turns. `ops.capabilities`
+answers `mirrored_sources: false` then.
+
+The dashboard offers the mirrored choice only while `ops.capabilities` answers `enforced`
+and does not answer `mirrored_sources: false`, and `loom knowledge source assign` exits 1
+when the server names `access` in `ignored_args`.
 
 A second gate, `DISCOVERABILITY_MIGRATION` (`310_discoverability_gate.sql`), covers the
 class and the switch, which a build before it does not read: it reads a list with a key
@@ -201,6 +400,12 @@ serves one. A previous build that rewrites the registry row of a namespace assig
 writes what it read; a namespace assignment's stored registration holds no bound, so
 the rewrite keeps it whole. The namespace assignments of a previous build keep working
 unchanged beside the new one.
+
+A previous build serves per-item content as before: it reads no `include_per_item`,
+names it in `ignored_args` and answers no `include_per_item` entry. No row carries
+per-item entries yet, so a mixed fleet serves no more per-item content than either build.
+From the deploy on, neither the knowledge section nor the memory stack of `context.pack`
+serves a mirrored passage to a call that does not send `include_per_item: true`.
 
 Search and listing hide `org` and `link` copies from the deploy on, without waiting for
 the gate, since the class of a list stored without one is derived on read; a previous
@@ -279,14 +484,15 @@ queues no removal entry, so the switch's entry is what finishes its namespace co
 
 ## A person's erasure
 
-A speaker erasure neither searches nor changes a mirrored assignment's copies: they are
-kept apart for the readers each copy's list admits, as a mirrored Drive source's files
-are. The preview names such a source among what it could not check, with no count, and
-says so. A worker's upload carries no turns, so its later uploads are stored as sent: an
-upload is kept out only where an erasure removed the same document of the namespace
-whole, read from the namespace's entries under the document's namespace address, as the
-exclusion list names it. Removing the source, or erasing the namespace, removes its
-copies.
+A worker's upload carries no turns, so a speaker erasure that includes the namespace's
+mirror line changes none of a mirrored assignment's copies: it rewrites the person's
+turns in the mirror's other copies. The copies are kept apart for the readers each copy's
+list admits, as a mirrored Drive source's files are. The preview names such a source
+among what it could not check, with no count, and says so. A worker's later uploads are
+stored as sent: an upload is kept out only where an erasure removed the same document of
+the namespace whole, read from the namespace's entries under the document's namespace
+address, as the exclusion list names it. Removing the source, or erasing the namespace,
+removes its copies.
 
 ## What a namespace admin is shown
 
@@ -294,9 +500,19 @@ copies.
 counts of each assigned source: `access_stale`, its copies whose list is past the
 source's bound now, counted in the mirror on a request marked as reading it, left out
 when they could not be counted and 0 for a namespace source; `access_missing`, the
-documents its last turn could not store for want of a list; and `withheld_n1`, those its
+documents its last turn could not store for want of a usable list, those whose list its
+worker found past the source's lag (`acl_stale`) among them; and `withheld_n1`, those its
 worker kept back because the server stored no lists. Any other caller is answered none of
 the three keys and costs no statement.
+
+The counts can name one document twice. A document whose new list is missing or too old
+keeps its copy, with the list stored before, and once that list passes the bound the copy
+is in `access_stale` as well. The worker ages a list on the same bound, so a row it found
+past it whose copy exists is in both counts at once. The worker's turn count `acl_stale`
+counts the upstream documents it sent nothing of. The withheld reason of the same name
+counts copies: in an answer's coverage, the stored copies a reader was not shown for
+their list's age, and in `loom.knowledge.access.withheld`, the uploads that came with a
+list already past the bound.
 
 A read of a mirror is private work, so no read path counts a stale list in a shared
 metric. The `LoomAccessListStale` alert reads two counters kept outside it instead. The
@@ -357,12 +573,20 @@ deployment opens to the whole org, which needs no grant. A copy a worker keeps f
 owner admits its owner alone, as a read admits it. A source's own authority, such as a
 crawl's delegation or a connection, is not checked again.
 
-A copy that every read leaves out is `copy_withheld` and admits nobody: the copy of a
-source assigned to a worker whose connection nobody verified within the bound, or one a
+An item that every read leaves out is `copy_withheld` and admits nobody: the copy of a
+source assigned to a worker whose connection nobody verified within the bound, one a
 switch to `access: mirrored` left in the namespace while its retirement waits
-([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)).
-Each copy is judged at the namespace and address that store it, against the stamps a read
-compares; a mirror holds no stamp, so a mirrored copy is judged by its own list alone.
+([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)),
+a document of a source set to withhold whose deletion clock is past its bound
+([a source past its deletion bound](document-sources.md#a-source-past-its-deletion-bound)),
+any mirrored copy while sign-in is off, or a connected or crawl source's copy while
+`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is off, as a read leaves it out whatever its
+list and the source's own authority say
+([access follows the source](document-sources.md#access-follows-the-source)).
+Each is judged at the namespace and address that store it, as a read judges it: a copy
+against the stamps a read compares, a source's document by the tags its stored rows carry.
+A mirror holds no stamp and no such withhold, so a mirrored copy is judged by its own list
+alone.
 
 A namespace admin explains the items of the namespace's shared sources, the ones no person
 owns; a platform admin explains any item, a person's connected source included. Which
@@ -380,31 +604,34 @@ access decision:
   (`org_admin`, `platform_admin`), the second for a person with a verified email in the
   org unless the caller is a platform admin;
 - whether a group a copy's list names holds the person (`listed_group`,
-  `membership_stale`), never which group;
-- whether reads withhold a copy of the item (`copy_withheld`), whoever the person is: its
-  source's state, which `knowledge.source.list` shows a viewer of an assigned source.
+  `membership_stale`, `group_cap_exceeded`, `group_cap_unknown`), never which group;
+- whether reads withhold the item (`copy_withheld`), whoever the person is: its source's
+  state, which `knowledge.source.list` shows a viewer of an assigned source, and the
+  catalogue a reader of a source set to withhold, as its deletion clock.
 
-| Code                 | Meaning                                                                              |
-| -------------------- | ------------------------------------------------------------------------------------ |
-| `item_not_found`     | No such item in the namespace, or one the caller may not explain                     |
-| `namespace_grant`    | A grant gives the person viewer on the namespace, or it is their own                 |
-| `org_admin`          | No grant, but the person is an org admin, who reads this namespace                   |
-| `platform_admin`     | No grant, but the deployment names the person a platform admin, who reads it         |
-| `no_namespace_grant` | Neither a grant nor an admin role gives the person viewer on the namespace           |
-| `not_a_person`       | A bot, an agent or a group: only a list open to anyone admits it                     |
-| `identity_ambiguous` | The address ties to more than one account, so nothing is judged for it               |
-| `no_verified_email`  | The person has no verified email, so no email, domain or group entry matches         |
-| `copy_withheld`      | Reads leave the copy out: its source went unverified, or switched to mirrored access |
-| `list_unread`        | The copy has no current access list: nobody reads it                                 |
-| `list_stale`         | The copy's list, or its source's listing, is older than the source's bound           |
-| `anyone`             | The list admits anyone                                                               |
-| `listed_owner`       | The person owns the copy                                                             |
-| `listed_email`       | A verified email of the person is on the list                                        |
-| `listed_domain`      | The person's verified domain is on the list                                          |
-| `listed_group`       | The person is in a listed group whose membership was read within the bound           |
-| `membership_stale`   | A listed group holds the person, but its membership was read past the bound          |
-| `not_listed`         | No entry of the list names the person, or the copy is a worker's for its owner alone |
-| `not_discoverable`   | The list admits the person, but search and listing leave the copy out for them       |
+| Code                 | Meaning                                                                                                                                                                     |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `item_not_found`     | No such item in the namespace, or one the caller may not explain                                                                                                            |
+| `namespace_grant`    | A grant gives the person viewer on the namespace, or it is their own                                                                                                        |
+| `org_admin`          | No grant, but the person is an org admin, who reads this namespace                                                                                                          |
+| `platform_admin`     | No grant, but the deployment names the person a platform admin, who reads it                                                                                                |
+| `no_namespace_grant` | Neither a grant nor an admin role gives the person viewer on the namespace                                                                                                  |
+| `not_a_person`       | A bot, an agent or a group: only a list open to anyone admits it                                                                                                            |
+| `identity_ambiguous` | The address ties to more than one account, so nothing is judged for it                                                                                                      |
+| `no_verified_email`  | The person has no verified email, so no email, domain or group entry matches                                                                                                |
+| `copy_withheld`      | Reads leave the item out: its source went unverified, switched to mirrored access, is set to withhold past its deletion bound, or is a mirrored copy the deployment stopped |
+| `list_unread`        | The copy has no current access list: nobody reads it                                                                                                                        |
+| `list_stale`         | The copy's list, or its source's listing, is older than the source's bound                                                                                                  |
+| `anyone`             | The list admits anyone                                                                                                                                                      |
+| `listed_owner`       | The person owns the copy                                                                                                                                                    |
+| `listed_email`       | A verified email of the person is on the list                                                                                                                               |
+| `listed_domain`      | The person's verified domain is on the list                                                                                                                                 |
+| `listed_group`       | The person is in a listed group whose membership was read within the bound                                                                                                  |
+| `membership_stale`   | A listed group holds the person, but its membership was read past the bound                                                                                                 |
+| `group_cap_exceeded` | A listed group holds the person, but they are in more of the source's groups than allowed                                                                                   |
+| `group_cap_unknown`  | A listed group holds the person, but the source's over-cap count is not known for them                                                                                      |
+| `not_listed`         | No entry of the list names the person, or the copy is a worker's for its owner alone                                                                                        |
+| `not_discoverable`   | The list admits the person, but search and listing leave the copy out for them                                                                                              |
 
 `not_discoverable` follows the rule of [who discovers a copy](#who-discovers-a-copy): the
 copy is org-wide or link-shared, its source does not set `discover_org_wide`, and the
@@ -412,10 +639,14 @@ list's owner, email and group entries do not name the person. `reads` is unchang
 since a fetch by the copy's address serves it.
 
 Each code appears once, in the table's order. A grant, admin role, list, membership,
-directory row or copy stamp that cannot be read answers 503 `BACKEND_UNAVAILABLE` and no
-code: a failed grant read is never `no_namespace_grant`, and an unread stamp is never
-`copy_withheld`, though a read leaves the copy out while its stamps are unread. A namespace
-that holds more assigned sources or switches than one stamp read returns
+directory row, copy stamp, registration or clocks row of a source a card withholds, or a
+document's tags that cannot be read answers 503 `BACKEND_UNAVAILABLE` and no code. So
+does a withhold card read that fails while the process holds no last good answer for the
+namespace, which it keeps for up to 600 s; with one, explain answers from it, as a read
+does. A failed grant read is never `no_namespace_grant`, and an unread stamp, card,
+registration, clock or tags read is never `copy_withheld`, though a read leaves the item
+out while they are unread. A namespace that holds more assigned sources or switches than
+one stamp read returns
 ([unverified copies](document-sources.md#copies-of-a-connection-nobody-verified)) has its
 stamps unread on every request, so an explain of a copy address there refuses until it
 holds fewer.

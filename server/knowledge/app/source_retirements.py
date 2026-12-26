@@ -12,6 +12,11 @@ source's own key range that the sync wrote (`store.assigned_copies`), so a docum
 person or an agent wrote is never one of them. Under the Postgres authority the range
 also holds the copies whose newest commit has not reached ClickHouse yet, read from
 Postgres (`documents.copies_owed`).
+
+Each pass first retires the evidence of an org identity source that was removed
+(`org_identity.retire_orphaned`): a removal only writes the inactive row, and the org's
+memberships, people and directory aliases serve until a pass retires them, within
+`ORPHAN_SECONDS` of each pass.
 """
 
 from __future__ import annotations
@@ -28,7 +33,7 @@ from datetime import datetime, timedelta
 
 from server.code.app.index.pass_budget import PassBudget
 from server.core import governance_journal, leases, pg
-from server.core.ch import sequential_reads
+from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import HoldsUnreadableError, LegalHoldError
 from server.core.pg_lease import PublicationPending
@@ -37,6 +42,7 @@ from server.knowledge.app import (
     document_removals,
     legal_holds,
     mirrors,
+    org_identity,
     private_sync,
     source_sync,
     writes,
@@ -94,6 +100,8 @@ ASSIGNED_PAGE = 500  # not a setting: knowledge.bulk_delete's own bound, one com
 REQUEST_SECONDS = 20.0  # not a setting: what a remove spends retiring before it answers
 CLEAR_MARGIN_SECONDS = 60.0  # not a setting: one statement's bound past a sync turn's
 SCAN_SECONDS = 15.0  # not a setting: the copy age scan's share of the pass, a quarter
+# not a setting: the share of the pass that retires a removed org identity source's evidence
+ORPHAN_SECONDS = 10.0
 _SCAN_START = ("", "", "")
 
 
@@ -101,18 +109,21 @@ _SCAN_START = ("", "", "")
 class Expired:
     """What one pass of the copy age scan counted: sources whose copies it queued for
     retirement, `silent` when their last turn ended ok, importing or failed (the worker
-    stopped asking) and `waiting` when they wait for a person (needs_reconnect, blocked,
-    revoked) or are paused; and `silent_over_day`, the sources `schedule.silent` holds
-    for: inside the bound and not paused, their last turn ended ok or importing, and
-    nobody has verified them for more than a day; and `stale_lists`, the mirrored sources,
-    not paused, holding a copy whose access list is past the source's bound, which no
-    reader is shown. Each is one page of the scan, so on a deployment with more assigned
-    sources than a page it is not a total."""
+    stopped asking) and `waiting` when they wait for a person (`schedule.NEEDS_PERSON`:
+    needs_reconnect, blocked, revoked, upstream_disabled) or are paused; and
+    `silent_over_day`, the sources `schedule.silent` holds for: inside the bound and not
+    paused, their last turn ended ok or importing, and nobody has verified them for more
+    than a day; and `stale_lists`, the mirrored sources, not paused, holding a copy
+    whose access list is past the source's bound, which no reader is shown. Each is one
+    page of the scan, so on a deployment with more assigned sources than a page it is
+    not a total."""
 
     silent: int = 0
     waiting: int = 0
     silent_over_day: int = 0
     stale_lists: int = 0
+    # Org identity sources with no complete identity turn within their bound.
+    org_identity_stale: int = 0
 
 
 def _after() -> tuple[tuple[str, str], tuple[str, str, str]]:
@@ -170,6 +181,7 @@ async def run_once() -> None:
             silent_over_day=found.silent_over_day,
         )
         metrics.record_access_stale_sources(found.stale_lists)
+        metrics.record_org_identity_stale(found.org_identity_stale)
         if found.silent or found.waiting or found.silent_over_day:
             log.info(
                 "%s: expired_silent=%d expired_waiting=%d silent_over_day=%d",
@@ -180,12 +192,40 @@ async def run_once() -> None:
             )
 
 
+async def _retire_orphaned(started: float, found: Expired) -> bool:
+    """Retire the evidence of each removed org identity source within the pass's first
+    `ORPHAN_SECONDS`, and count the designated sources gone stale into `found`; False when
+    the budget cut the retirement, so the pass is not idle. A failed read is noted and the
+    rest of the pass runs; the stale count is read whatever the retirement did, so a
+    retirement that fails every pass does not silence it."""
+    finished = True
+    try:
+        with query_tag("knowledge.identity.retire"):
+            done = await org_identity.retire_orphaned(
+                PassBudget(started, started + ORPHAN_SECONDS),
+                worker=WORKER,
+                actor=SYNC_WORKER_ACTOR,
+            )
+    except Exception:  # noqa: BLE001 — a failed read retires nothing; the scan and queue run
+        _failure()
+    else:
+        for _ in range(done.failed):
+            _failure()
+        finished = not done.cut
+    try:
+        found.org_identity_stale = await org_identity.stale_sources()
+    except Exception:  # noqa: BLE001 — an unread count keeps the retirement's outcome
+        _failure()
+    return finished
+
+
 async def _run_once(found: Expired) -> None:
     started = time.monotonic()
     run = source_sync.Pass(
         PassBudget(started, started + MAX_PASS_SECONDS * 0.75),
         int(settings.knowledge_source_retire_documents_per_pass),
     )
+    finished = await _retire_orphaned(started, found)
     queue_at, scan_at = _after()
     scan_at = await _expire_unverified(scan_at, PassBudget(started, started + SCAN_SECONDS), found)
     # Left before the queue is read, so a queue that cannot be read keeps the scan's place.
@@ -194,7 +234,7 @@ async def _run_once(found: Expired) -> None:
     if not page:
         pass_context.set_cursor(_cursor(("", ""), scan_at))
         # A scan with sources left, or one that queued an entry, is not put off.
-        if scan_at == _SCAN_START and not (found.silent or found.waiting):
+        if finished and scan_at == _SCAN_START and not (found.silent or found.waiting):
             pass_context.mark_idle()
         return
     for row in page:
@@ -594,7 +634,7 @@ async def _deleted_page(
     Those `tag` marks, or for '' those of the source's key range."""
     prefix = "" if tag else assigned_prefix(src.source_id)
     with sequential_reads():  # and the records just written of the live copies
-        page = await store.deleted_copies(
+        page = await store.sync_copies(
             src.org, namespace, tag=tag, prefix=prefix, since=since, after=after, limit=n
         )
         records = await document_removals.removed_records_of(
@@ -833,7 +873,7 @@ async def retire_listed(
     *,
     decided: Decided,
     records: Deferrals | None = None,
-) -> None:
+) -> bool:
     """Retire the copies at `uris`, each a live copy of the source `item` names where its
     copies live (`item.home`), ASSIGNED_PAGE at most: one commit and one audit row, which
     names the source, the count, `item.reason`, how it was decided, the pass and the
@@ -846,17 +886,20 @@ async def retire_listed(
     refuses a copy an upload in flight writes back. A copy under legal hold is kept, with
     a deferral through `records` when given, and unread holds keep every copy: the queue
     retries until nothing holds a copy, and the release leg runs a reported copy's
-    deferral."""
+    deferral. True once every copy is settled, retired or kept under a hold this call
+    read; False when the holds cannot be read or a hold refuses the delete, which keeps
+    copies with no deferral: a caller whose copies have no queue entry refuses its own
+    call then, so that it is sent again (`source_worker_turns._retire_uris`)."""
     try:
         held = await legal_holds.held_documents(item.org, item.home, uris)
     except HoldsUnreadable as e:
         log.warning("source %s: legal holds unread, no copy retired: %s", item.source_id, e)
-        return
+        return False
     if records is not None and held:
         await records.defer(held)
     uris = [uri for uri in uris if uri not in held]
     if not uris:
-        return
+        return True
     pass_id = records.pass_id if records is not None else new_pass_id()
     rows = await document_removals.record_retiring(
         item.org,
@@ -904,6 +947,7 @@ async def retire_listed(
         # After the audit row, which a deleted document's reason matches to its
         # tombstone, and on any failure too: no candidate of the page stays open.
         await document_removals.settle_retiring(rows, retired)
+    return bool(retired)  # the delete committed
 
 
 def _assigned_entry(src: KnowledgeSource) -> queue.Retirement:

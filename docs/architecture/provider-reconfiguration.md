@@ -30,6 +30,16 @@ Key rotation and LLM-only changes can activate without rebuilding vectors.
 Changing an embedding provider, endpoint, model or dimensions creates a queued
 transition. It must not activate against vectors from the previous space.
 
+During a rolling upgrade, wait until every replica runs a build that clears
+`knowledge_catalog_index` before changing or resetting the embedder in **Models & keys**.
+A different replica can take each step. A replica that omits the catalogue can
+refuse the snapshot or publish while leaving vectors from the previous endpoint.
+Wait the same way across an upgrade that adds a table to the rebuild, as the one that
+adds the coded copy of document vectors (`chunk_ivf`) does: a replica refuses a rebuild
+whose table list is not its own, so a change one build started stops at the first step
+the other build takes.
+Let a pending change finish before rolling back any replica.
+
 The runtime closes its local model-work admission gate when it observes an
 unfinished transition, including a failed transition. Existing admitted work can
 finish; new data-plane requests receive a retryable maintenance response, and
@@ -46,7 +56,11 @@ native data-plane CLI command enrolls in `loom._provider_participants` before
 loading committed settings or admitting work. A transition requires each existing
 participant to acknowledge the same configuration ID after requests, worker
 passes, registered finite child tasks and buffered writes have drained. A newborn
-loads either the pending closed gate or the committed replacement before serving.
+loads either the pending closed gate or the committed replacement before serving. A
+process acknowledges no transition, and runs none of its steps, while a live replica of
+any deployment runs a build before migration 441 (`instances.fleet_at_cached`): such a
+build publishes the coded copy of document vectors empty, and this one reads every
+namespace's vectors from it. A transition saved during that rollout waits for its end.
 
 On [Loom Lite](loom-lite.md#process-model) chDB holds the data directory exclusively.
 Only the current process can write to its engine. The transition and the health
@@ -123,9 +137,16 @@ refresh.
 The first coordinator checkpoint freezes endpoint/model identity and valid
 configured prefix widths. Restarting does not adopt changed prefix settings.
 Rebuild clients use raw provider requests with explicit credentials, bypassing
-both process and shared serving caches. Sibling requests finish cancellation
-before a failed batch releases ownership. Activation clears process-cache vectors
-and the old probed width before rebuilding serving calibration.
+both process and shared serving caches. Each table keeps its purpose: `code_answers`
+and `query_nodes` are re-embedded as queries, every other table as documents, and each
+text is cut to the target's limit as its write path cuts it (a code row on the `code`
+path, a document chunk on `span`), so a text sized for the old embedder does not fail
+the batch; a search's stored query (`query_nodes`) is cut as a search cuts its query,
+to a local pin's query lane where the pin sets one. A node stores only the query as
+typed, not the dates, HyDE passage or respelling its search may have embedded with it,
+so the rebuild gives such a node the vector of the bare query. Sibling requests finish
+cancellation before a failed batch releases ownership. Activation clears process-cache
+vectors and the old probed width before rebuilding serving calibration.
 
 ### Where a stopped participant can be retired
 
@@ -188,12 +209,12 @@ identities, not a current lifecycle participant whose context was lost.
 
 ## Rebuild staging
 
-The rebuild inventory accounts for all known live vector columns. History vectors
-are preserved; caches and derived code prefixes have separate actions. The index
-table `chunk_vectors` has the `derive_index` action: its rows are copies of `chunks`
-vectors under a vector index of one width, so it gets no staging copy and no prepared
-table, and [publication](#publication-primitives) empties it. Unknown
-vector surfaces fail the preflight instead of being silently omitted.
+The rebuild inventory accounts for each live vector column. It preserves history
+vectors and treats caches and derived code prefixes separately. The `derive_index`
+tables `chunk_vectors` and `memory_vectors` hold copies under fixed-width indexes.
+The `refresh_catalog` table `knowledge_catalog_index` holds lines and vectors
+derived from catalogue cards. [Publication](#publication-primitives) empties all
+three without making staging copies. An unknown vector column fails preflight.
 
 The implemented staging primitives require an exclusive coordinator lease and
 drained writers:
@@ -223,6 +244,34 @@ drained writers:
   it is empty, without calling an embedding provider. This also invalidates old
   endpoint-specific entries when the model label is unchanged. The served cache
   remains untouched until its replacement is published.
+- The coded copy of document vectors (`chunk_ivf`) has the `derive_copy` action: its
+  rows are the vectors of `chunks`, where most of them are stored alone, so it carries
+  no live row. Its snapshot is created empty from the live table's columns (`EMPTY AS`),
+  and its target from the snapshot (`AS`); the cache's snapshot is created empty the
+  same way. The copy's own step, before the `chunks` step in `REBUILD_TABLES`, empties
+  its target, and each page of the `chunks` rebuild then writes the copy rows of the
+  vectors it embedded into it, in the fresh tier: the vector and the fields the rebuild
+  set from the page itself, every other column the chunk's own from the `chunks`
+  snapshot but those that place the row in a cluster and the partition key, which takes
+  the live table's default (`provider_copy_twin.write_copy_page`). A chunk with no vector
+  and a derived shadow's chunk take none. Once every live replica runs migration 441
+  (`chunk_writes.vectors_dropped`), the page stages its chunks without the vectors its
+  copy rows hold, each width kept, as a live write stores them
+  (`vector_copy.drops_vector`), so each chunk is staged once; an access mirror's and a
+  derived shadow's chunks keep theirs. The verification refuses until the copy's target
+  holds a row for each chunk of positive width the `chunks` target holds
+  (`verify_copy_twin`), so a rebuild whose pages a build before this one staged is
+  discarded and saved again, and the `chunks` verification accepts an empty vector
+  beside its width only where the copy holds it.
+  The table publication swaps in is prepared from the live table's definition with the
+  codec declared for the new width (`provider_prepared_ddl`), filled from that target.
+  Publication clears the namespaces' `generation`, `copy/documents`, `maintenance` and
+  `recentre` rows, so each clustered namespace is read whole until its `ivf` build
+  trains again ([clusters of the coded copy](clickhouse.md#clusters-of-the-coded-copy)),
+  and last counts the live chunk rows of the new model in the namespaces whose vectors
+  are in the copy, which every write copies first (`vector_copy_state.recount`), for at
+  most `RECOUNT_SECONDS`, since writers stay drained until the rebuild ends; the index
+  worker's daily count writes any row it left.
 - Tracker pages hydrate title/body text through the namespace's existing source
   gate and normal indexing recipe. Matching includes tenant, kind, item number,
   repository source ID and stored text digest. Tombstones need no source read.
@@ -337,16 +386,18 @@ way is not compared: its views follow the renamed backups, and the rebind's
 identity check guards the resume.
 
 After the last replacement table is live and before the views are re-created,
-publication resets the `derive_index` surface
-(`server/insights/store/provider_index.py`). `chunk_vectors` is truncated when it holds
-rows; the statement carries `max_table_size_to_drop = 0`, so the server's table-size
-limit does not refuse it. Its index is dropped and declared again when the declared
-dimension or quantization differs from the active model's width
-([the index table](clickhouse.md#where-there-is-a-vector-index-and-why-not-elsewhere)),
-and ClickHouse then refuses every insert of another width. Each statement is decided by
-what the table holds and declares, so a publication repeated after a lost response
-truncates nothing twice and leaves a declared index alone; at most it sends a
-`DROP INDEX IF EXISTS` that finds no index. No worker writes the table, so it stays empty afterwards.
+publication clears the derived indexes (`server/insights/store/provider_index.py`).
+It truncates each nonempty table with `max_table_size_to_drop = 0` so the server's
+table-size limit allows it. For `chunk_vectors` and `memory_vectors` it declares
+the [vector index](clickhouse.md#where-there-is-a-vector-index-and-why-not-elsewhere)
+again if its dimension or quantization differs from the target. A repeated
+publication after a lost response leaves empty tables and matching indexes alone.
+
+A catalogue vector alone requires this step. An endpoint can change while the
+model name and width stay the same, in which case the catalogue refresh would
+reuse the stored vector. Clearing the refresh markers with the lines makes each
+namespace with sources due for refresh. Catalogue hits return as the governance
+worker embeds the cards again.
 
 These one-way renames leave a temporary gap at the live name. All readers and
 writers must remain drained until every table is published and verified. The

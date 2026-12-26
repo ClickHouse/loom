@@ -8,11 +8,11 @@ NULL; a layered write that loses a fill start another writer stamped; a version 
 not newer than the held row's or not a whole millisecond; two resets that lock their rows
 in different orders and deadlock; a read whose rows or ages differ from ClickHouse's on
 the same rows; a purge window whose close differs from the one ClickHouse's statement
-writes; a build-slot read that walks the postings rows; a detail holding a NUL or a
-lone surrogate that Postgres refuses or reads back changed; a boot copy of the
-ClickHouse table that copies a row twice, loses its version or its detail, or fails on a
-name Postgres cannot store; and a build whose chunk keys hold a NUL that never reaches
-`ready`.
+writes; a build-slot read that walks the postings rows; a state read that loses the
+model or the total a row's detail holds; a detail holding a NUL or a lone surrogate that
+Postgres refuses or reads back changed; a boot copy of the ClickHouse table that copies
+a row twice, loses its version or its detail, or fails on a name Postgres cannot store;
+and a build whose chunk keys hold a NUL that never reaches `ready`.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ import pytest
 from server.core import mode_steps, pg
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc
-from server.core.vectors.index import budget, pg_state
+from server.core.vectors.index import budget, methods, pg_state
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.erasure.domain.scopes import Unfinished
@@ -40,7 +40,7 @@ from server.knowledge.domain import chunk_terms as terms
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunk_terms as terms_store
 from server.settings import settings
-from tests.integration import _vector_index
+from tests.integration import _copy_vectors, _vector_index
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
 
@@ -520,8 +520,8 @@ async def test_the_reads_answer_as_clickhouses_statements_on_the_same_rows(
             await index_state.read_fill_wait(DOCUMENT_INDEX, org, None),
             await index_state.read_fill_wait(DOCUMENT_INDEX, org, ["a", "e"]),
             await index_state.read_fill_wait(DOCUMENT_INDEX, org, ["f"]),
-            await steps_memory.chunk_terms_fill_wait_seconds(org, None),
-            await steps_memory.chunk_terms_fill_wait_seconds(org, ["t"]),
+            await steps_memory.fill_wait_seconds(steps_memory.TERMS_FILL, org, None),
+            await steps_memory.fill_wait_seconds(steps_memory.TERMS_FILL, org, ["t"]),
         ]
     limit = vi.FILL_TIME_LIMIT_SECONDS
     pg_waits = [
@@ -569,6 +569,36 @@ async def test_the_reads_answer_as_clickhouses_statements_on_the_same_rows(
     assert brief["u"].detail["suspects"] == ["11"]
     for ns in ("t", "u"):
         assert brief[ns].step(below_age_ms=10**9) == pg_terms[ns].step(below_age_ms=10**9)
+
+
+async def test_a_graph_a_build_keeps_serving_reads_as_clickhouse_reads_it(
+    dsn: str, ch: Any
+) -> None:
+    """A build that keeps the graph it replaces serving: both stores' state reads flag its
+    row, and both stores' sums count that graph's figure in place of the build's own; a
+    build whose searches scan meanwhile is neither flagged nor counted."""
+    org, now = unique_org("cvs"), int(time.time() * 1000)
+    building = {"reset": 0, "model": "m", "width": 3, vi.STAGING: True}
+    building |= {"phase": vi.PHASE_MERGE, vi.GRAPH_BYTES: 7}
+    graph = {"rows": 10, vi.GRAPH_BYTES: 30}
+    await _write_both(
+        ch,
+        org,
+        [
+            ("s", vi.METHOD, vi.HNSW, {}, now - 3_000),
+            ("s", vi.BUILD, vi.BUILDING, {**building, vi.SERVING: vi.HNSW, vi.GRAPH: graph}, now),
+            ("b", vi.METHOD, vi.HNSW, {}, now - 3_000),
+            ("b", vi.BUILD, vi.BUILDING, {**building, vi.SERVING: vi.BRUTE_FORCE}, now),
+        ],
+    )
+    with _clickhouse_authority():
+        ch_rows = await index_state.read_state(DOCUMENT_INDEX, org)
+        ch_held = await index_state.graph_bytes_held(DOCUMENT_INDEX, org, "s")
+    pg_rows = await pg_state.read_state(org)
+    pg_held = await pg_state.graph_bytes_held(org, "s")
+    for rows in (ch_rows, pg_rows):
+        assert index_state.SlotValues.of_rows(rows).serving_graphs == {("s", vi.BUILD)}
+    assert (pg_held.org, pg_held.namespace) == (ch_held.org, ch_held.namespace) == (30, 30)
 
 
 async def test_a_layered_detail_is_clickhouses_merge(dsn: str, ch: Any) -> None:
@@ -631,8 +661,14 @@ async def test_the_build_slot_reads_walk_no_postings_row(dsn: str) -> None:
     ):
         plan = "\n".join(r[0] for r in await pg.fetch(f"EXPLAIN {statement}", *args))
         assert "chunk_vector_state_build" in plan, plan
+    await pg.execute(
+        _PG_ROW, org, "a", methods.COPY_SLOT, vi.READY, {"model": "m", "total": 12}, at
+    )
     state = await pg_state.read_state(org)
-    assert len(state) == 1003 and set(state[0]) == {"namespace", "slot", "value", "reason"}
+    assert len(state) == 1004
+    assert set(state[0]) == {"namespace", "slot", "value", "reason", "model", "total"}
+    [copy] = [r for r in state if r["slot"] == methods.COPY_SLOT]
+    assert (copy["model"], copy["total"]) == ("m", 12)
 
 
 async def test_a_chunk_key_postgres_cannot_store_is_kept_exactly(dsn: str, ch: Any) -> None:
@@ -755,6 +791,8 @@ async def test_a_namespace_whose_chunk_keys_hold_a_nul_builds_to_ready(dsn: str,
     assert width, "the index table declares no vector index"
     params = {"org": org, "ns": "docs", "model": model, "dim": width, "n": 300}
     await ch.execute(_NUL_CHUNKS, params)
+    # Their copy rows, which the index fill takes each vector from.
+    await _copy_vectors.copy_written(org, "docs")
     await _vector_index.set_method(org, "docs")
 
     state = await _vector_index.build_until_ready(org, "docs", model=model)

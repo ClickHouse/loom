@@ -214,49 +214,6 @@ async def find_stale_paths(
     return res
 
 
-async def drain_dependents_pending(
-    repo: Any,
-    cfg: Any,
-    head: str,
-    *,
-    budget: int,
-    embedding_model: str,
-    ingest_file: Any = None,
-    show_file: Any = None,
-    stop_after: float | None = None,
-) -> Any:
-    """Re-extract up to `budget` paths a commit's dependents cap left in
-    code_index_state `dependents_pending`, at `head` and edges-only, before the
-    stale-path heal spends the rest of the budget. Never touches the git_head watermark."""
-    if ingest_file is None:
-        from server.code.app.index.ingest import ingest_file as _if
-
-        ingest_file = _if
-    if show_file is None:
-        from server.code.app.index.gitrepo import show_file as _sf
-
-        show_file = _sf
-    from server.code.app.index.denylist import load_denylist
-    from server.code.app.index.dependents import drain_pending
-
-    async def rules() -> Any:
-        return await load_denylist(cfg, head, show_file)
-
-    return await drain_pending(
-        repo,
-        cfg.org,
-        cfg.namespace,
-        head=head,
-        git_dir=cfg.git_dir,
-        budget=budget,
-        show_file=show_file,
-        ingest_file=ingest_file,
-        embedding_model=embedding_model,
-        load_rules=rules,
-        stop_after=stop_after,
-    )
-
-
 async def resolve_heal_dependents(
     repo: Any,
     cfg: Any,
@@ -271,7 +228,7 @@ async def resolve_heal_dependents(
     change the name table as a commit's files do, so the untouched files whose edges or
     declined sites name what they added, removed or retired are re-resolved the same way
     (`pass_commit.resolve_dependents`): the per-commit caps, the overflow queued in
-    `dependents_pending` for the next reconcile to drain. None when nothing ran; with
+    `dependents_pending` for the next pass's drain. None when nothing ran; with
     `reraise`, a failed step raises once it is recorded. A failure reading what the step
     needs (the denylist, the embedder) is recorded the same way."""
     if not stats:
@@ -394,25 +351,37 @@ async def resolve_owed_dependents(
     return deps
 
 
-async def owe_dependents(repo: Any, cfg: Any, owed: dict[str, Any], paths: list[str]) -> None:
+async def owe_dependents(
+    repo: Any, cfg: Any, owed: dict[str, Any], paths: list[str], *, sha: str = ""
+) -> None:
     """Before a writer changes `paths` (the reconcile's heal, backfill and tombstones,
     `loom code reconcile --heal`), record their symbols as they are (`symbol_keys`)
-    in their own row (`dependents.OWED_KEY`) and in `owed`. Once the write
-    lands a path is no longer stale, so this record is what tells the next run the
-    dependents step is still owed when this one dies before it. A path already owed
-    keeps its older record."""
+    in their own row (`dependents.OWED_KEY`) and in `owed`, with the commit `sha` the
+    writes land at ("" for the head the index holds; the CLI heals at the branch tip).
+    Once the write lands a path is no longer stale, so this record is what tells the
+    next run the dependents step is still owed when this one dies before it. A path
+    already owed keeps its older record."""
     from server.settings import settings
 
     if not (settings.code_ingest_dependents_enabled or settings.code_closure_repair_enabled):
         return
+    await owe_symbols(repo, cfg.org, cfg.namespace, owed, paths, sha=sha)
+
+
+async def owe_symbols(
+    repo: Any, org: str, ns: str, owed: dict[str, Any], paths: list[str], *, sha: str = ""
+) -> None:
+    """Record `paths`' symbols as they are in `owed` and in its row (`owe_dependents`
+    without the settings check; the commit walk records each round with it, and the
+    commit `sha` its writes land at)."""
     new = [p for p in paths if p not in owed]
     if not new:
         return
     from server.code.app.index.dependents import owe
 
-    keys = await symbol_keys(repo, cfg.org, cfg.namespace, new)
+    keys = await symbol_keys(repo, org, ns, new)
     owed.update(keys)
-    await owe(repo, cfg.org, cfg.namespace, keys)
+    await owe(repo, org, ns, keys, sha=sha)
 
 
 @dataclass

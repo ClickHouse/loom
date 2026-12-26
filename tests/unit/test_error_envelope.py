@@ -48,6 +48,8 @@ PERSONAL_NS = personal_name("dev", "someone-else")
     [
         ("VALIDATION_FAILED", 422, ("input", False)),
         ("PRECONDITION_FAILED", 409, ("input", False)),
+        # The same turn key answers the same way until its window ends: use the run id.
+        ("ANSWER_ALREADY_STARTED", 409, ("input", False)),
         ("LOCKED", 423, ("input", False)),
         ("AUTH_INVALID", 401, ("auth", False)),
         ("AUTH_INSUFFICIENT", 403, ("auth", False)),
@@ -529,7 +531,7 @@ def test_the_maintenance_middleware_answers_carry_their_class(
     from server.core.model_work_gate import ModelWorkGate
     from server.transport.model_maintenance import ModelMaintenanceMiddleware
 
-    monkeypatch.setattr(deployment_config, "drift", lambda: state == "drift")
+    monkeypatch.setattr(deployment_config, "drifted", lambda: state == "drift")
     gate = ModelWorkGate()
     if state != "drift":
         gate.close("t", refusal="off the gateway" if state == "refused" else "")

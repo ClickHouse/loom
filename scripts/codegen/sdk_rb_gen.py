@@ -9,11 +9,14 @@ Two files under `sdk/ruby/lib/clickhouse/loom/generated/`:
   `/v1/<group>.<rest>`: the group is the op name's first segment and the method is
   the rest with `.` turned into `_`, as in the Python SDK (`tracker.source.add` →
   `client.tracker.source_add`). A method that would shadow a method every Ruby
-  object has takes a trailing underscore (`memory.inspect` → `memory.inspect_`).
+  object has takes a trailing underscore (`memory.inspect` → `memory.inspect_`), and so
+  does a group that would shadow one or a method of the client (`identity.members_in` →
+  `client.identity_.members_in`).
 - `errors.rb`: one `Error` subclass per server error code (`PINNED_CONFLICT` →
   `ClickHouse::Loom::PinnedConflict`), from the same sources as the errors
-  reference (`docs_reference.py`), and `ERROR_CLASSES`, the code → class map
-  `Error.from_response` reads.
+  reference (`docs_reference.py`), `ERROR_CLASSES`, the code → class map
+  `Error.from_response` reads, and `REASON_CLASSES`, each refusal reason with a class of
+  its own (`server.core.refusals`).
 
 So a new server op or error code reaches the Ruby SDK by regeneration alone.
 
@@ -40,7 +43,9 @@ from scripts.codegen.common import (  # noqa: E402
     every_agent_ops,
     pascal,
     past_time_ops,
+    reason_classes,
     session_content_ops,
+    stores_content_ops,
 )
 
 COMMAND = "python scripts/codegen/sdk_rb_gen.py"
@@ -66,8 +71,8 @@ RUBY_OBJECT_METHODS = frozenset(
 )
 
 #: Methods the client defines by hand. A group of one of these names would be
-#: hidden behind it; `search` is the one the client resolves itself (`client.search`
-#: with no query is the `search.*` group).
+#: hidden behind it, so it takes a trailing underscore; `search` is the one the client
+#: resolves itself (`client.search` with no query is the `search.*` group).
 CLIENT_METHODS = frozenset(
     {"base_url", "call", "delete", "get", "identity", "op_group", "retry_policy", "set"}
 )
@@ -122,7 +127,7 @@ OPTIONS_KEYWORD = "request_options"
 
 def split_op(name: str) -> tuple[str, str]:
     """`tracker.source.add` → (`tracker`, `source_add`); `memory.inspect` → (`memory`,
-    `inspect_`)."""
+    `inspect_`); `identity.members_in` → (`identity_`, `members_in`)."""
     group, _, rest = name.partition(".")
     method = rest.replace(".", "_")
     if method in RUBY_OBJECT_METHODS:
@@ -130,7 +135,7 @@ def split_op(name: str) -> tuple[str, str]:
     if not (group.isidentifier() and method.isidentifier() and group.islower()):
         raise SystemExit(f"op {name!r} has no valid Ruby method name")
     if group in RUBY_OBJECT_METHODS or group in CLIENT_METHODS:
-        raise SystemExit(f"op group {group!r} would shadow a method of the Ruby client")
+        group += "_"
     return group, method
 
 
@@ -235,6 +240,13 @@ def build_ops() -> str:
         *[f"        {json.dumps(name)}," for name in session_content_ops()],
         "      ].freeze",
         "",
+        "      # The writes that store content under a label the server computes: a client",
+        "      # built with require_write_labels sends one only once the server reports",
+        "      # labels enforced.",
+        "      STORES_CONTENT = [",
+        *[f"        {json.dumps(name)}," for name in stores_content_ops()],
+        "      ].freeze",
+        "",
         '      # The reads whose agent defaults to every agent\'s rows: Client#call sends "*"',
         "      # there, not the bound agent, unless the input names one.",
         "      EVERY_AGENT_OPS = [",
@@ -263,7 +275,8 @@ def build_ops() -> str:
 
 
 def _group_class(group: str, ops: list[tuple[str, OpFacts, list[str], str]]) -> list[str]:
-    out = [f"      # The `{group}.*` operations.", f"      class {pascal(group)}Ops < OpGroup"]
+    prefix = group.removesuffix("_")  # a group that would shadow a method has a suffix
+    out = [f"      # The `{prefix}.*` operations.", f"      class {pascal(group)}Ops < OpGroup"]
     for i, (method, facts, required, summary) in enumerate(ops):
         # Only what the registry declares: an op above the viewer floor has no read flag.
         traits = [facts.role]
@@ -335,6 +348,13 @@ def build_errors() -> str:
         "    # The Error subclass for each server code; a code not listed raises Error itself.",
         "    ERROR_CLASSES = {",
         *[f"      {json.dumps(code)} => {name}," for code, name, _s, _d in rows],
+        "    }.freeze",
+        "",
+        "    # Each refusal reason with an error class of its own, by the class's name: an",
+        "    # answer whose code is the class's code and whose reason is listed raises that",
+        "    # class (refusals.rb).",
+        "    REASON_CLASSES = {",
+        *[f"      {json.dumps(r)} => {json.dumps(c)}," for r, c in reason_classes().items()],
         "    }.freeze",
         "  end",
         "end",

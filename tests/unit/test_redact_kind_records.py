@@ -18,14 +18,21 @@ from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Any
 
+import pydantic
 import pytest
 
 import server.memory.store as memory_repo
 from server.core.hashing import sha256_value
+from server.memory.api.models_crud import MemoryRedactInput
 from server.memory.app import curation
 from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.record_kinds import KINDS, row_text
-from server.memory.domain.redaction_lineage import RecordStamp, Version, records_of_versions
+from server.memory.domain.redaction_lineage import (
+    ERASURE_SCRUB_REASON,
+    RecordStamp,
+    Version,
+    records_of_versions,
+)
 from server.memory.store import pg_memory, pg_records, redaction
 from server.memory.store.history import HistoryTarget
 from server.settings import settings
@@ -89,14 +96,16 @@ def _ch(
     new: str = json.dumps(_fields("new")),
     old_sha: str = _sha("old"),
     new_sha: str = _sha("new"),
+    beside: Sequence[dict[str, Any]] = (),
 ) -> RecordingCH:
-    """The key's two versions and the two decision records written with them; every count
-    twin finds `rows_per_table` rows."""
+    """The key's two versions and the two decision records written with them, and the
+    records `beside`; every count twin finds `rows_per_table` rows."""
     ch = RecordingCH()
     ch.on(
         "argMin(record_json, version)",
         [
             {"rid": _OLD, "schema": "decision", "first_version": 11, "fields": old},
+            *beside,
             {"rid": _NEW, "schema": "decision", "first_version": 21, "fields": new},
         ],
     )
@@ -337,7 +346,7 @@ async def test_a_failed_record_purge_fails_the_redaction(monkeypatch: pytest.Mon
 
     ch = _ch(monkeypatch)
     monkeypatch.setattr(ch, "execute", refuse)
-    monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", no_profiles)
     monkeypatch.setattr(memory_repo, "redact_versions", redact_versions)
     monkeypatch.setattr(memory_repo, "key_derivative_scrubs", derivatives)
@@ -352,56 +361,60 @@ async def test_a_failed_record_purge_fails_the_redaction(monkeypatch: pytest.Mon
     assert ch.bumps == []  # type: ignore[attr-defined]
 
 
-@pytest.mark.parametrize(
-    ("keep", "seen_after"), [(True, ["derived rows"]), (False, ["records", "derived rows"])]
+# The record of version 10 as a person erasure leaves a version it scrubbed: its texts
+# emptied and marked scrubbed; and one marked so that still holds its text.
+_SCRUBBED = json.dumps(
+    {"category": "storage", "scenario": "", "reasoning": "", "outcome": "", "scrubbed": True}
 )
-async def test_a_person_erasure_keeps_the_records_it_rewrote_itself(
-    monkeypatch: pytest.MonkeyPatch, keep: bool, seen_after: list[str]
+_MARKED_ONLY = json.dumps({**_fields("old"), "scrubbed": True})
+
+
+@pytest.mark.parametrize(
+    ("old", "stated_only", "purged"),
+    [
+        (_SCRUBBED, True, 0),
+        (_SCRUBBED, False, 1),
+        (json.dumps(_fields("old")), True, 1),
+        (_MARKED_ONLY, True, 1),
+    ],
+)
+async def test_a_person_erasure_purges_only_the_records_stating_the_text(
+    monkeypatch: pytest.MonkeyPatch, old: str, stated_only: bool, purged: int
 ) -> None:
-    """A person erasure scrubs a kept decision's earlier version: it rewrote that version's
-    record in place and keeps it, so the redaction it runs purges no record table."""
-    seen: list[str] = []
-
-    async def head(*_a: Any, **_k: Any) -> Any:
-        return SimpleNamespace(
-            memory_id=_MEMORY,
-            version=20,
-            lock_mode="",
-            lock_until=None,
-            redacted_at=None,
-            content_sha256=_sha("new"),
+    """A person erasure scrubs a kept decision's earlier version: it emptied that version's
+    record in place and keeps it, so the redaction it runs purges no record a scrub left.
+    A record still stating the version's text is purged whatever asked, one marked
+    scrubbed included."""
+    ch = _ch(monkeypatch, old=old)
+    assert (
+        await curation._purge_kind_records(
+            "acme", _target(), [10], _head(), stated_only=stated_only
         )
-
-    async def nothing(*_a: Any, **_k: Any) -> list[Any]:
-        return []
-
-    async def derivatives(*_a: Any, **_k: Any) -> list[Any]:
-        seen.append("derived rows")
-        return []
-
-    async def purge(*_a: Any, **_k: Any) -> int:
-        seen.append("records")
-        return 1
-
-    _ch(monkeypatch).strict = False  # the reads after the scrub find nothing more
-    monkeypatch.setattr(memory_repo, "get_by_key", head)
-    monkeypatch.setattr(memory_repo, "profile_keys_built_from", nothing)
-    monkeypatch.setattr(memory_repo, "redact_versions", nothing)
-    monkeypatch.setattr(memory_repo, "key_derivative_scrubs", derivatives)
-    monkeypatch.setattr(curation, "_purge_kind_records", purge)
-    monkeypatch.setattr("server.code.domain.index.repos.require_registry_read", lambda: None)
-
-    await curation.redact_version(
-        "acme",
-        _target(),
-        10,
-        memory_id=_MEMORY,
-        reason="person erasure",
-        redacted_by="ops",
-        gated=False,
-        keep_records=keep,
+        == purged
     )
-    assert seen == seen_after
+    deletes = [_table(s.sql) for s in ch.statements(kind="execute")]
+    assert deletes == (list(_DECISION_TABLES) if purged else [])
+
+
+_BESIDE = "00000000-0000-0000-0000-0000000000a3"
+
+
+@pytest.mark.parametrize(("stated_only", "purged"), [(True, 0), (False, 2)])
+async def test_a_person_erasure_keeps_a_record_stamped_in_a_scrubbed_versions_span(
+    monkeypatch: pytest.MonkeyPatch, stated_only: bool, purged: int
+) -> None:
+    """Two overlapping writes stamped two records in version 10's span: the erasure emptied
+    the one it scrubbed and kept the other as written, which states no version's text.
+    The erasure's redaction of version 10 purges neither; `memory.redact`'s purges both,
+    as written with the version. Fails when the erasure deletes a record it kept."""
+    beside = {"rid": _BESIDE, "schema": "decision", "first_version": 12}
+    _ch(monkeypatch, old=_SCRUBBED, beside=[{**beside, "fields": json.dumps(_fields("other"))}])
+    assert (
+        await curation._purge_kind_records(
+            "acme", _target(), [10], _head(), stated_only=stated_only
+        )
+        == purged
+    )
 
 
 async def test_under_postgres_the_journals_versions_bound_a_record(
@@ -557,11 +570,40 @@ async def test_clickhouse_alone_reads_and_purges_no_postgres_record(
     assert [_table(s.sql) for s in ch.statements(kind="execute")] == list(_DECISION_TABLES)
 
 
+@pytest.mark.parametrize("reason", [ERASURE_SCRUB_REASON, "pii", "person erasure 7", ""])
+def test_a_caller_may_not_send_the_person_erasure_scrub_reason(reason: str) -> None:
+    """A redaction a restore replays keeps the records a person erasure kept when its
+    reason is the erasure's, so `memory.redact` refuses that reason from a caller and
+    takes any other. Fails when a caller's redaction can be replayed by the erasure's
+    narrower rule."""
+    body = {"org": "acme", "memory_id": _MEMORY, "version": 10, "reason": reason}
+    if reason == ERASURE_SCRUB_REASON:
+        with pytest.raises(pydantic.ValidationError, match="may not be"):
+            MemoryRedactInput(**body)
+    else:
+        assert MemoryRedactInput(**body).reason == reason
+
+
+_PURGED = [("acme", "team", _KEY, [_OLD], ("decision",))]
+
+
+@pytest.mark.parametrize(
+    ("reason", "old", "purges"),
+    [
+        ("pii|ops", json.dumps(_fields("old")), _PURGED),
+        ("pii|ops", _SCRUBBED, _PURGED),
+        ("person erasure|ops", _SCRUBBED, []),
+        ("person erasure|ops", json.dumps(_fields("old")), _PURGED),
+    ],
+)
 async def test_reconcile_runs_the_record_purge_of_a_recorded_redaction(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, reason: str, old: str, purges: list[tuple[Any, ...]]
 ) -> None:
     """`loom reconcile` runs a recorded redaction again through `redact_version`, so a
-    redaction recorded without the purge deletes the record when it is replayed."""
+    redaction recorded without the purge deletes the record when it is replayed. A person
+    erasure's scrub of a version of a decision it keeps purges no record it scrubbed when
+    replayed: the erasure emptied the version's record and keeps it in the decision's
+    history; a record still stating the version's text is purged whatever the reason."""
     from server.memory.app import restore_reconcile
 
     purged: list[tuple[Any, ...]] = []
@@ -597,9 +639,9 @@ async def test_reconcile_runs_the_record_purge_of_a_recorded_redaction(
     async def none(*_a: Any, **_k: Any) -> None:
         return None
 
-    _ch(monkeypatch)
+    _ch(monkeypatch, old=old)
     monkeypatch.setattr(memory_repo, "find_history_target", find)
-    monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", no_rows)
     monkeypatch.setattr(memory_repo, "redact_versions", no_rows)
     monkeypatch.setattr(memory_repo, "key_derivative_scrubs", no_rows)
@@ -615,9 +657,9 @@ async def test_reconcile_runs_the_record_purge_of_a_recorded_redaction(
     monkeypatch.setattr("server.memory.app.link_suggestions.scrub_redacted", zero)
     monkeypatch.setattr("server.code.domain.index.repos.require_registry_read", lambda: None)
 
-    entry = {"org": "acme", "memory_id": _MEMORY, "version": 10, "redaction_reason": "pii|ops"}
+    entry = {"org": "acme", "memory_id": _MEMORY, "version": 10, "redaction_reason": reason}
     assert await restore_reconcile.replay_redaction(entry, "clickhouse") == "redacted"
-    assert purged == [("acme", "team", _KEY, [_OLD], ("decision",))]
+    assert purged == purges
 
 
 _OTHER_WRITER = "00000000-0000-0000-0000-0000000000b1"

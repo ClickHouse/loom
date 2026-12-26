@@ -146,6 +146,20 @@ async def group(org: str, group_id: str) -> dict[str, Any] | None:
     return found[0] if found else None
 
 
+async def display_names(org: str, group_ids: Sequence[str]) -> list[dict[str, Any]]:
+    """The id and display name of each live group of `group_ids` in `org`, one statement
+    that reads no member."""
+    ids = [g for g in group_ids if not pg.unstorable(g)]
+    if not ids or pg.unstorable(org):
+        return []
+    return await pg.fetch_rows(
+        "SELECT group_id, display_name FROM loom.principal_groups"
+        " WHERE org = $1 AND group_id = ANY($2::text[]) AND NOT deleted",
+        org,
+        ids,
+    )
+
+
 async def group_page(
     org: str, filtered: tuple[str, str] | None, limit: int, offset: int
 ) -> tuple[int, list[dict[str, Any]]]:
@@ -181,6 +195,40 @@ async def member_groups(org: str, member: str) -> list[str]:
         member,
     )
     return [str(r["group_id"]) for r in found]
+
+
+async def listed(org: str, group_id: str, members: Sequence[str]) -> list[str]:
+    """Those of `members` the live group `group_id` of `org` lists, on the group's key: one
+    statement for them all. A member Postgres cannot store is listed by no group."""
+    found = await pg.fetch_rows(
+        "SELECT m.member FROM loom.principal_group_members m"
+        " JOIN loom.principal_groups g ON g.org = m.org AND g.group_id = m.group_id"
+        " WHERE m.org = $1 AND m.group_id = $2 AND m.member = ANY($3::text[])"
+        " AND NOT g.deleted",
+        org,
+        group_id,
+        pg.storable(members),
+    )
+    return [str(r["member"]) for r in found]
+
+
+async def members_of(org: str, group_ids: Sequence[str]) -> dict[str, list[str]]:
+    """The members of each live group of `group_ids` in `org`, sorted, in one statement on
+    the members' key; a deleted or absent group, or one with none, is left out. An id
+    Postgres cannot store names no group, so it is not sent."""
+    ids = sorted({g for g in group_ids if not pg.unstorable(g)})
+    if not ids:
+        return {}
+    found = await pg.fetch_rows(
+        "SELECT m.group_id, array_agg(m.member ORDER BY m.member) AS members"
+        " FROM loom.principal_group_members m"
+        " JOIN loom.principal_groups g ON g.org = m.org AND g.group_id = m.group_id"
+        " WHERE m.org = $1 AND m.group_id = ANY($2::text[]) AND NOT g.deleted"
+        " GROUP BY m.group_id",
+        org,
+        ids,
+    )
+    return {str(r["group_id"]): [str(m) for m in r["members"]] for r in found}
 
 
 async def groups_with_members(org: str) -> list[str]:

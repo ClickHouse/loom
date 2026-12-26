@@ -12,7 +12,9 @@ from typing import Any
 from server.cli._apply import add_apply_flags
 from server.cli.access import _add_mint_token_parser, _add_revoke_token_parser, _cmd_claim_release
 from server.cli.authority_migrate import add_parser as _add_authority_parser
+from server.cli.backup import _add_backup_parser
 from server.cli.cell import _add_cell_parser
+from server.cli.compliance_chain import add_parser as _add_compliance_parser
 from server.cli.dispatch import run_parsed
 from server.cli.doctor import (
     _DOCTOR_HELP,
@@ -22,13 +24,19 @@ from server.cli.doctor import (
     _cmd_report,
     _version,
 )
+from server.cli.governance_journal import _add_governance_journal_parser
 from server.cli.hygiene import _add_namespace_hygiene_parsers, _add_namespaces_adopt_parser
 from server.cli.import_brain import _add_brain_import_parser
 from server.cli.import_clickgap import _add_clickgap_import_parser
 from server.cli.import_native_memory import _add_native_import_parser
 from server.cli.import_recall import _add_recall_import_parser
 from server.cli.install import _INSTALL_HELP, _add_install_flags, _cmd_install
-from server.cli.login import SDK_COMMANDS, add_login_parsers, run_sdk_command
+from server.cli.login import (
+    VERIFY_CHAIN,
+    add_login_parsers,
+    run_sdk_command,
+    runs_sdk_command,
+)
 from server.cli.maintenance import (
     _add_activity_trivia_parser,
     _add_memory_repair_parsers,
@@ -52,6 +60,7 @@ from server.cli.reports import (
     _cmd_export_actions,
 )
 from server.cli.restore import _add_reconcile_parser, _add_restore_cleanup_parser
+from server.cli.restore_drill import _add_restore_drill_parser
 from server.cli.router import _add_router_parser
 from server.cli.serve import _add_serve_and_migrate_parsers
 from server.cli.shell import _add_shell_client_parsers
@@ -62,32 +71,12 @@ from server.cli.tracker import (
     register_tracker_probe,
 )
 from server.cli.tracker_feed import register_tracker_feed
-from server.core.env_file import env_file_path
+from server.cli.upgrade_check import _add_upgrade_parser
 
 
 def _cmd_version(_args: argparse.Namespace) -> int:
     print(_version())
     return 0
-
-
-def _load_dotenv_like_the_container() -> None:
-    """Put every `.env` key in os.environ, as compose's env_file does for the
-    container. Pydantic reads only LOOM_* keys; the provider keys read
-    straight from os.environ (OPENAI_API_KEY, COHERE_API_KEY, ...) would
-    otherwise be unset on the host, and an embedding command would run on
-    the fake embedder and write unusable vectors. The shell's own exports
-    win. The file is the one `Settings` reads: LOOM_ENV_FILE, else `.env` in
-    the working directory (not python-dotenv's upward search from this
-    module); empty for none."""
-    env_file = env_file_path()
-    if env_file is None:
-        return
-    try:
-        from dotenv import load_dotenv
-
-        load_dotenv(env_file, override=False)
-    except Exception:  # noqa: BLE001 — best effort; pydantic still reads LOOM_*
-        pass
 
 
 # the QA operator CLIs, registered by `main`
@@ -317,7 +306,7 @@ def _add_integrity_and_stats_parsers(sub: Any) -> None:
 
 
 def _add_version_install_demo_init_parsers(sub: Any) -> None:
-    """The `version`, `install`, `demo` and `init` subcommands."""
+    """The `version`, `install`, `demo`, `evaluate` and `init` subcommands."""
     p_ver = sub.add_parser("version", help="Print installed Loom version.")
     p_ver.set_defaults(func=_cmd_version)
 
@@ -326,27 +315,33 @@ def _add_version_install_demo_init_parsers(sub: Any) -> None:
     p_install.set_defaults(func=_cmd_install)
 
     from server.cli.demo import register_demo_cli
+    from server.cli.evaluate import register_evaluate_cli
     from server.cli.init import register_init_cli
 
     register_demo_cli(sub)
+    register_evaluate_cli(sub)
     register_init_cli(sub)
 
 
 def _add_sso_parsers(sub: Any) -> None:
     from server.cli.bots import register_bot_cli
+    from server.cli.contracts import register_contracts_cli
     from server.cli.identity import register_identity_cli
     from server.cli.sso import register_sso_cli
 
     register_sso_cli(sub)
     register_bot_cli(sub)
+    register_contracts_cli(sub)
     register_identity_cli(sub)
 
 
 # Every subcommand `main` registers, in `loom --help` order (the order the
 # parsers are added is the order argparse lists them).
-# The SDK's commands (`SDK_COMMANDS`) come first in `loom --help`; the server package's
-# client and operator commands follow.
+# The server's `compliance` family comes first, so an SDK command of that name keeps the
+# server's parser (`add_login_parsers` skips it); the SDK's commands (`SDK_COMMANDS`)
+# follow, then the server package's client and operator commands.
 _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
+    _add_compliance_parser,
     add_login_parsers,
     _add_module_parsers,
     _add_reembed_parser,
@@ -367,6 +362,10 @@ _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
     _add_namespace_hygiene_parsers,
     _add_reconcile_parser,
     _add_restore_cleanup_parser,
+    _add_governance_journal_parser,
+    _add_backup_parser,
+    _add_restore_drill_parser,
+    _add_upgrade_parser,
     _add_authority_parser,
     _add_org_usage_parser,
     _add_router_parser,
@@ -383,19 +382,20 @@ _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
 
 def main(argv: list[str] | None = None) -> int:
     raw = sys.argv[1:] if argv is None else argv
-    if raw and raw[0] in SDK_COMMANDS:
+    if runs_sdk_command(raw):
         # Before the checkout's .env, which describes the server and would
         # otherwise override the user's own session (LOOM_API_KEY, LOOM_BASE_URL).
         return run_sdk_command(raw)
-    if raw[:1] != ["lite"]:
-        # Loom Lite's server reads its data directory's settings file (`server.cli.lite`),
-        # never the start directory's.
-        _load_dotenv_like_the_container()
+    if raw[:2] == VERIFY_CHAIN:
+        # Parsed alone, without building every server command's parser.
+        from server.cli import compliance_chain
+
+        return compliance_chain.main(raw[2:])
     parser = argparse.ArgumentParser(
         prog="loom",
-        description="Loom — vendor-neutral agent memory plane on ClickHouse. The SDK's "
-        "commands, from `login`, come first; the server package's client and operator "
-        "commands follow.",
+        description="Loom — vendor-neutral agent memory plane on ClickHouse. `compliance` "
+        "and the SDK's commands, from `login`, come first; the server package's client and "
+        "operator commands follow.",
     )
     parser.add_argument("--version", action="version", version=f"loom {_version()}")
     sub = parser.add_subparsers(dest="cmd", required=True, metavar="COMMAND")

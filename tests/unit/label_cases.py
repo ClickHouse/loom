@@ -5,13 +5,14 @@ and `test_labels_writer_rules.py` every row of `WRITER_RULE_CASES`: delegated, t
 person, person-audience and declared-complete writes. `test_label_lapse.py` runs every
 row of `LAPSE_CASES`: each grant or setting change that lapses a removal, or does not.
 
-The world: a company-wide namespace `c` granted to everyone in the org, restricted
-namespaces `r1` and `r2`, `k` used as a default label, a collection `p` granted to the
-public, the org-readable code namespace `code-a`, and an access mirror."""
+The world: the default target `c`, restricted namespaces `r1` and `r2`, `e00` to `e09`,
+which some cases grant to everyone in the org, `k` used as a default label, a collection
+`p` granted to the public, the org-readable code namespace `code-a`, and an access
+mirror."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from typing import Any
 
 from server.core.label_scope import GrantChange, LapseReason, Primitives, Removal
@@ -38,7 +39,6 @@ class Case:
     kind: WriterKind = "registered_bot"
     max: int = 16
     family: str = "sa:x"
-    extra: dict[str, Any] = field(default_factory=dict)
 
 
 def target(namespace: str = "c", **facts: Any) -> TargetFacts:
@@ -199,6 +199,32 @@ CASES: list[Case] = [
         target(granted_everyone=EVERYONE),
         Refusal("label_too_wide", RESTRICTED[:17], cause="width"),
     ),
+    Case(
+        "width_counts_a_namespace_once_whatever_its_incarnations",
+        Evidence(run=("r1#0", "r1#2"), run_recorded=True),
+        target(),
+        label("r1#0", "r1#2"),
+        max=1,
+    ),
+    Case(
+        "width_refusal_names_each_namespace_once",
+        Evidence(run=("r1#0", "r1#2", "r2#0"), run_recorded=True),
+        target(),
+        Refusal("label_too_wide", ("r1", "r2"), cause="width"),
+        max=1,
+    ),
+    Case(
+        "bot_declares_unread_everyone_collection",
+        Evidence(declared=("e00#0",), labels_given=True, unread=("e00#0",)),
+        target(granted_everyone=EVERYONE, default_label=frozenset({"e00"})),
+        label("e00#0"),
+    ),
+    Case(
+        "bot_declares_unread_target",
+        Evidence(declared=("c#0",), labels_given=True, unread=("c#0",)),
+        target(),
+        label(declaration="external"),
+    ),
 ]
 
 
@@ -312,6 +338,17 @@ WRITER_RULE_CASES: list[Case] = [
         label("k#0", declaration="complete", excluded_reads=(MIRROR,)),
     ),
     Case(
+        "complete_excluded_skips_removed",
+        Evidence(
+            run=("c#0", "e00#0", "r1#0"),
+            run_recorded=True,
+            labels_given=True,
+            complete=True,
+        ),
+        target(granted_everyone={"e00": "everyone"}),
+        label(declaration="complete", excluded_reads=("r1",)),
+    ),
+    Case(
         "complete_without_items",
         Evidence(run=("k#0",), run_recorded=True, complete=True),
         target(),
@@ -344,6 +381,12 @@ WRITER_RULE_CASES: list[Case] = [
         label("user:p1/sa:x"),
     ),
     Case(
+        "person_audience_labels_empty",
+        Evidence(labels_given=True, request_audience="user:p1"),
+        target(),
+        label("user:p1/sa:x"),
+    ),
+    Case(
         "companion_cites_person_audience_run",
         Evidence(cited_run=("c#0",), cited=True, cited_audiences=("user:p1",)),
         target(),
@@ -355,6 +398,14 @@ WRITER_RULE_CASES: list[Case] = [
         Evidence(derived_from=("user:p1/sa:y",), derived_from_given=True),
         target(),
         label("user:p1"),
+    ),
+    Case(
+        # An older build appends `#0` to a person entry it labels a write with from a run
+        # this build recorded: the entry is still the person's, in its form.
+        "item_of_an_older_builds_person_entries",
+        Evidence(derived_from=("r1#0", "user:p1/sa:x#0", "user:P1#0"), derived_from_given=True),
+        target(),
+        label("r1#0", "user:p1", "user:p1/sa:x"),
     ),
     Case(
         "declared_person_entries_lower_cased",

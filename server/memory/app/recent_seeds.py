@@ -18,29 +18,10 @@ from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.observability import degradations
 
-_SQL = """
-SELECT arrayJoin(entities) AS entity, max(created_at) AS last_seen
-FROM (
-    SELECT entities, created_at
-    FROM loom.memory FINAL
-    WHERE org = {org:String} AND __NAMES__
-      AND status = 'active' AND tombstoned_at IS NULL
-      -- a row labelled high after the extractor ran keeps entities mined from its value
-      AND sensitivity != 'high'
-      AND notEmpty(entities)__SCOPE__
-    ORDER BY created_at DESC
-    LIMIT {n:UInt32}
-)
-GROUP BY entity
-ORDER BY last_seen DESC, entity
-LIMIT {lim:UInt32}
-"""
-
 
 def build_query(
     *,
     org: str,
-    namespace: str,
     agent: str | None,
     user_id: str | None,
     session_id: str | None,
@@ -51,13 +32,13 @@ def build_query(
     """The statement and parameters, reading what `label` (the namespace's
     `label_scope.scope`) lets the request read. `agent='*'`/None and `user_id`/`session_id`
     '-' or None widen the scope the way memory.search does."""
-    scope = ""
     params: dict[str, Any] = {
         "org": org,
         "n": max(1, int(memories)),
         "lim": max(1, int(limit)),
     }
     names = label_scope.namespaces_sql(label, params)
+    scope = ""
     if agent and agent not in ("*", "-"):
         scope += " AND agent = {agent:String}"
         params["agent"] = agent
@@ -67,7 +48,24 @@ def build_query(
     if session_id and session_id != "-":
         scope += " AND session_id = {sid:String}"
         params["sid"] = session_id
-    return _SQL.replace("__NAMES__", names).replace("__SCOPE__", scope), params
+    sql = f"""
+SELECT arrayJoin(entities) AS entity, max(created_at) AS last_seen
+FROM (
+    SELECT entities, created_at
+    FROM loom.memory FINAL
+    WHERE org = {{org:String}} AND {names}
+      AND status = 'active' AND tombstoned_at IS NULL
+      -- a row labelled high after the extractor ran keeps entities mined from its value
+      AND sensitivity != 'high'
+      AND notEmpty(entities){scope}
+    ORDER BY created_at DESC
+    LIMIT {{n:UInt32}}
+)
+GROUP BY entity
+ORDER BY last_seen DESC, entity
+LIMIT {{lim:UInt32}}
+"""
+    return sql, params
 
 
 async def recent_seed_entities(
@@ -89,7 +87,6 @@ async def recent_seed_entities(
         ch = ch or get_client()
         sql, params = build_query(
             org=org,
-            namespace=namespace,
             agent=agent,
             user_id=user_id,
             session_id=session_id,

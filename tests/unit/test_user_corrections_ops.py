@@ -52,6 +52,7 @@ def _group(n: int = 2, **over: Any) -> dict[str, Any]:
         "stated_key": "",
         "repo_tag": REPO,
         "reopened": 0,
+        "source_class": "derived",
         **over,
     }
 
@@ -285,11 +286,12 @@ async def test_undecline_by_subject_or_offer_id(
     ).undeclined == 0
 
 
-def test_decisions_are_audited_with_ids_and_a_subject_digest() -> None:
-    """`loom.audit_log` outlives an erasure of the events: an undecline keeps an offer id
-    as sent and a subject, model output from the user's session text, as its digest."""
+def test_decisions_are_audited_with_ids_and_a_subject_length() -> None:
+    """`loom.audit_log` outlives an erasure of the events, and any viewer reads it: an
+    undecline keeps an offer id as sent and a subject, model output from the user's
+    session text, as its length alone, since a guess of so short a text tests against
+    any hash of it."""
     from server.memory.api import ops_user_corrections
-    from server.observability import audit
 
     subject = ops_user_corrections.user_corrections_undecline.audit_subject
     assert subject is not None
@@ -298,13 +300,13 @@ def test_decisions_are_audited_with_ids_and_a_subject_digest() -> None:
         sent = UserCorrectionsUndeclineInput(org="o", namespace="n", subject=named)
         return subject(sent, {"undeclined": undeclined})
 
-    assert undecline("use_internal_db01_host", 1) == {
-        "subject": audit.digest("use_internal_db01_host"),
-        "undeclined": 1,
-    }
+    assert undecline("use_internal_db01_host", 1) == {"subject": {"chars": 22}, "undeclined": 1}
     assert undecline(OFFER, 0) == {"offer_id": OFFER, "undeclined": 0}
     # An id followed by a newline is a subject: the whole text must be the id.
-    assert undecline(f"{OFFER}\n", 0) == {"subject": audit.digest(f"{OFFER}\n"), "undeclined": 0}
+    assert undecline(f"{OFFER}\n", 0) == {
+        "subject": {"chars": len(OFFER) + 1},
+        "undeclined": 0,
+    }
     for op in ops_user_corrections.OPERATIONS:
         if op.audit and op.audit_subject is None:
             # Shaped by `audit.input_subject`, which keeps a naming field as sent.
@@ -411,7 +413,7 @@ def _row(
         expires_at=None,
         tags=tags,
         content_sha256="c" * 64,
-        **over,
+        **{"source_class": "asserted", **over},
     )
 
 
@@ -545,6 +547,38 @@ async def test_stated_offer_me_writes_person_row(
         "stored",
         "Pinned for you: your sessions in this namespace get it at start.",
     )
+
+
+@pytest.mark.parametrize("apply_to", ["me", "team"])
+async def test_a_copied_offer_is_named_so_and_its_accept_writes_it_copied(
+    monkeypatch: pytest.MonkeyPatch, table: _Store, writes: _Writes, apply_to: str
+) -> None:
+    """An offer names the class of its newest correction, `imported` for one it does not
+    know, and an accept writes the instruction with that class, so a memory pinned from a
+    copied correction is fenced as the correction is; an offer of the capture's own turns
+    writes `derived`. A `me` accept that copies a stated memory's words writes that
+    memory's copied class, `imported` for one that names no class."""
+    from server.memory.app.user_corrections_ops import handle_user_corrections_list
+
+    _caller(monkeypatch)
+    for stored, named in (("imported", "imported"), ("", "imported"), ("derived", "")):
+        table.groups[DANA] = [_group(source_class=stored)]
+        out = await handle_user_corrections_list(
+            UserCorrectionsListInput(org="o", namespace="n", offers_only=True)
+        )
+        assert [o.source_class for o in out.offers] == [named]
+        writes.sets.clear()
+        table.inserted.clear()
+        await _accept(apply_to)
+        ((written, _),) = writes.sets
+        assert written.source_class == (named or "derived")
+    for stated, copied in (("external", "external"), ("", "imported")):
+        _stated(table, writes, _row("staging url", ["scope:session"], source_class=stated))
+        writes.sets.clear()
+        table.inserted.clear()
+        await _accept(apply_to)
+        ((written, _),) = writes.sets
+        assert written.source_class == (copied if apply_to == "me" else "derived")
 
 
 async def test_stated_own_person_row(

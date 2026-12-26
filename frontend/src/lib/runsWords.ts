@@ -12,7 +12,7 @@ export const servedByRequest = (id: string) => `Served by request ${shortRequest
 export const REQUEST_LINK = "What this request served";
 export const LOOK_FOR_REQUEST = "Look for a request with this id";
 export const REQUEST_LOADING = "Loading what this request served";
-export const REQUEST_NOTHING = "This request served nothing that was recorded.";
+export const REQUEST_NOTHING = "This request served nothing that was recorded, or nothing that you may list.";
 export const REQUEST_FAILED = "The request could not be read.";
 export const RETRY = "Retry";
 export const REQUEST_RELEASE_BEHIND =
@@ -20,6 +20,9 @@ export const REQUEST_RELEASE_BEHIND =
 /** What Back names on the page a chip of a request's or a run's read list opens. */
 export const BACK_TO_REQUEST = "the request";
 export const BACK_TO_RUN = "the run";
+
+/** Why a memory counts as likely used, on a run and in its session's timeline. */
+export const LIKELY_USED = "Loom saw a distinctive term of the memory in the agent's work.";
 
 export const OPEN_SKILL = "Open this skill";
 export const RUNS_SERVED_THIS = "Runs that were served this";

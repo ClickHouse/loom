@@ -5,6 +5,7 @@ and the governance row a writer's delta leaves."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from datetime import UTC, datetime, timedelta, timezone
@@ -38,6 +39,11 @@ def _row(**over: Any) -> dict[str, Any]:
         "optout_reaction": "",
         "secret_policy": "",
         "secret_allow_patterns": [],
+        "exclude_authors": ["answer_app"],
+        "bot_threads_exclude": 0,
+        "bot_threads_keep_channels": [],
+        "bot_threads_keep_authors": [],
+        "backfill_days": None,
         "version": 7,
         **over,
     }
@@ -105,6 +111,11 @@ class TestDecodeControls:
         got = sc.decode_controls(row, kind="gdrive", source_id=SID).controls
         assert (got.secret_policy, got.secret_allow_patterns) == ("hold", ("acme-\\d+",))
 
+    def test_github_decodes_its_retention(self) -> None:
+        row = _row(retention_days=365, retention_scope="all")
+        got = sc.decode_controls(row, kind="github", source_id=SID).controls
+        assert (got.retention_days, got.retention_scope) == (365, "all")
+
     def test_slack_decodes_its_retention_and_its_reaction(self) -> None:
         assert "slack" in sc.RETENTION_KINDS and sc.REACTION_KINDS == {"slack"}
         row = _row(retention_days=30, optout_reaction="no_entry_sign")
@@ -136,11 +147,118 @@ class TestMerge:
         sent = sc.merge("linear", blank, RetentionRequest(retention_days=30, retention_scope="all"))
         assert sent.retention_days == 30
 
+    def test_github_needs_all_named_once(self) -> None:
+        """An issue is no meeting transcript: retention there names every document."""
+        blank = StoredControls(sc.defaults("github", SID), "")
+        with pytest.raises(BadConfigError) as e:
+            sc.merge("github", blank, RetentionRequest(retention_days=365))
+        assert e.value.extra["reason"] == "scope_required"
+        sent = sc.merge(
+            "github", blank, RetentionRequest(retention_days=365, retention_scope="all")
+        )
+        assert (sent.retention_days, sent.retention_scope) == (365, "all")
+
     def test_out_of_range_days_are_refused(self) -> None:
         blank = StoredControls(sc.defaults("gdrive", SID), "")
         with pytest.raises(BadConfigError) as e:
             sc.merge("gdrive", blank, RetentionRequest(retention_days=36501))
         assert e.value.extra["reason"] == "out_of_range"
+
+
+class TestBackfillWindow:
+    ADDED = datetime(2026, 6, 1, tzinfo=UTC)
+
+    def test_an_assigned_sources_window_decodes_and_null_reads_every_item(self) -> None:
+        """Fails when a stored window is lost on the read, NULL reads as 0, a row without
+        the column reads as every item, or a source of another kind decodes one."""
+        got = sc.decode_controls(
+            _row(retention_days=0, backfill_days=365), kind="mcp", source_id=SID
+        )
+        assert got.controls.backfill_days == 365 and got.controls.retention_scope == "all"
+        assert sc.decode_controls(_row(), kind="mcp", source_id=SID).controls.backfill_days is None
+        without = {k: v for k, v in _row().items() if k != "backfill_days"}
+        with pytest.raises(ControlsUnreadable):
+            sc.decode_controls(without, kind="mcp", source_id=SID)
+        assert (
+            sc.decode_controls(
+                _row(backfill_days=0), kind="mcp", source_id=SID
+            ).controls.backfill_days
+            == 0
+        )
+        for over in ({"backfill_days": 36501}, {"backfill_days": -1}, {"backfill_days": "a"}):
+            with pytest.raises(ControlsUnreadable):
+                sc.decode_controls(_row(**over), kind="mcp", source_id=SID)
+        with pytest.raises(ControlsUnreadable):
+            sc.decode_controls(_row(backfill_days=30), kind="gdrive", source_id=SID)
+
+    def test_an_assigned_source_takes_retention(self) -> None:
+        """Fails when retention on an assigned source reads as unreadable, which blocks it."""
+        assert sc.ASSIGNED_KIND in sc.RETENTION_KINDS
+        got = sc.decode_controls(_row(retention_days=90), kind="mcp", source_id=SID).controls
+        assert got.retention_days == 90
+
+    def test_the_window_counts_back_from_the_sources_creation(self) -> None:
+        """Fails when 0 reads items from before the source was added, which Slack's 0 never
+        does, or a window counts from anything but the creation."""
+
+        def floor(days: int | None) -> datetime | None:
+            return Controls(SID, backfill_days=days).item_floor(self.ADDED)
+
+        assert floor(None) is None
+        assert floor(0) == self.ADDED
+        assert floor(30) == self.ADDED - timedelta(days=30)
+        # Slack's floor from the same anchor and days: the two meanings of 0 and 30 agree.
+        from server.knowledge.domain import slack
+
+        for days in (0, 30):
+            assert floor(days) == slack.read_floor(self.ADDED.isoformat(), days)
+
+    def test_the_upload_floor_is_the_later_of_retention_and_the_window(self) -> None:
+        now = datetime(2026, 12, 1, tzinfo=UTC)
+        assert Controls(SID).upload_floor(self.ADDED, now) is None
+        assert Controls(SID, 30).upload_floor(self.ADDED, now) == sc.retention_cutoff(30, now)
+        assert Controls(SID, backfill_days=10).upload_floor(
+            self.ADDED, now
+        ) == self.ADDED - timedelta(days=10)
+        both = Controls(SID, 365, backfill_days=10)
+        assert both.upload_floor(self.ADDED, now) == self.ADDED - timedelta(days=10)
+        assert Controls(SID, 30, backfill_days=365).upload_floor(
+            self.ADDED, now
+        ) == sc.retention_cutoff(30, now)
+
+    def test_an_item_is_past_retention_or_before_the_window_by_its_own_floor(self) -> None:
+        """Fails when an item time inside retention counts as past it, one before the
+        cut-off does not, or the window's floor is not the one that counts back from the
+        source's creation; a source with neither keeps nothing out."""
+        now = datetime(2026, 12, 1, tzinfo=UTC)
+        old = self.ADDED - timedelta(days=100)
+        window = Controls(SID, backfill_days=30)
+        assert window.before_window(old, self.ADDED)
+        assert not window.before_window(self.ADDED - timedelta(days=29), self.ADDED)
+        assert not window.past_retention(old, now)
+        retention = Controls(SID, 30)
+        assert retention.past_retention(now - timedelta(days=31), now)
+        assert not retention.past_retention(now - timedelta(days=29), now)
+        assert not retention.before_window(old, self.ADDED)
+        assert not Controls(SID).past_retention(old, now)
+        assert not Controls(SID).before_window(old, self.ADDED)
+
+    def test_a_save_keeps_the_window_sends_one_or_clears_it(self) -> None:
+        """Fails when a retention change drops the window, `backfill_all` keeps it, or a sent
+        window does not replace it."""
+        stored = StoredControls(Controls(SID, 0, "all", backfill_days=365), "")
+        assert sc.merge("mcp", stored, RetentionRequest(retention_days=30)).backfill_days == 365
+        assert sc.merge("mcp", stored, RetentionRequest(backfill_days=0)).backfill_days == 0
+        assert sc.merge("mcp", stored, RetentionRequest(backfill_all=True)).backfill_days is None
+        kept = sc.merge("mcp", stored, RetentionRequest(backfill_days=730))
+        assert (kept.retention_days, kept.backfill_days) == (0, 730)
+
+    def test_an_applied_change_keeps_the_window(self) -> None:
+        """Fails when a retention change applied after its hour drops the window saved
+        beside it."""
+        now = StoredControls(Controls(SID, 90, "all", backfill_days=0), "", 3)
+        got = sc.applied(now, sc.decode_change(_change()))
+        assert (got.retention_days, got.backfill_days) == (30, 0)
 
 
 class TestChanges:
@@ -212,6 +330,22 @@ class TestPreview:
         assert a != sc.preview_sha256({**values, "retention_days": 31}, NOW, ["a", "b"])
         assert a != sc.preview_sha256(values, NOW + sc.PREVIEW_BUCKET, ["a", "b"])
 
+    @pytest.mark.parametrize("n", [0, 1, 2, 2001])
+    def test_the_hash_is_its_head_then_the_sorted_addresses_line_ended(self, n: int) -> None:
+        """Fails when a statement that hashes the head and the addresses itself no longer
+        gives the hash a preview stored."""
+        values = {"op": "archive_undo", "job_id": "ai_" + "a" * 24}
+        uris = [f"chat://acme/C1/{i:05d}" for i in range(n)]
+        whole = sc.digest_head(values, NOW) + b"".join(u.encode() + b"\n" for u in uris)
+        assert (
+            sc.preview_sha256(values, NOW, uris)
+            == hashlib.sha256(whole if uris else whole + b"\n").hexdigest()
+        )
+        assert sc.digest_head(values, NOW) == (
+            b'loom-source-preview:v1\n{"job_id":"ai_aaaaaaaaaaaaaaaaaaaaaaaa","op":"archive_undo"}\n'
+            + b"2026-12-13T13:02:00.000Z\n"
+        )
+
     def test_a_change_deletes_only_what_it_newly_passes(self) -> None:
         none, thirty, sixty = Controls(SID), Controls(SID, 30, "discussions"), Controls(SID, 60)
         old = Item("a", NOW - timedelta(days=40), "meeting_transcript")
@@ -260,8 +394,21 @@ class TestStateDelta:
             "retention_pending": 3,
             "retention_pending_held": 0,
             "retention_unknown_time": 0,
+            "store_deleted_held": 0,
         }
         assert sc.counts_of({"counts": {"retention_pending": True}})["retention_pending"] == 0
+
+    def test_a_delta_replaces_the_counts_it_gives_and_keeps_the_others(self) -> None:
+        """A recount of retention after a controls change leaves the store deletions a
+        pass held as they were."""
+        row = sc.apply_state_delta(
+            None, "", SID, StateDelta(counts={"retention_pending": 3, "store_deleted_held": 4})
+        )
+        row = sc.apply_state_delta(row, SID, SID, StateDelta(counts={"retention_pending": 1}))
+        assert sc.counts_of(row)["retention_pending"] == 1
+        assert sc.counts_of(row)["store_deleted_held"] == 4
+        row = sc.apply_state_delta(row, SID, SID, StateDelta(counts={"store_deleted_held": 0}))
+        assert sc.counts_of(row)["store_deleted_held"] == 0
 
     def test_where_the_retention_leg_stopped_holds_for_its_controls_version(self) -> None:
         after = (NOW, "https://a/1")
@@ -310,6 +457,24 @@ class TestTimesAndBounds:
         files = [f.name for f in sorted(migrations.glob("*.sql")) if creates.search(f.read_text())]
         assert files == [f"{sc.SOURCE_CONTROLS_MIGRATION:03d}_knowledge_source_controls.sql"]
 
+    def test_each_retention_gate_names_its_file(self) -> None:
+        """Fails when a renumbered migration leaves a kind's retention gate waiting on
+        another file."""
+        migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+        assert sc.RETENTION_GATES == {"github": sc.GITHUB_RETENTION_MIGRATION}
+        named = f"{sc.GITHUB_RETENTION_MIGRATION:03d}_github_retention_gate.sql"
+        assert (migrations / named).is_file()
+
+    def test_the_window_gate_names_the_migration_that_adds_the_column(self) -> None:
+        """Fails when a renumbered migration leaves the window's gate waiting on another
+        file."""
+        migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+        adds = re.compile(
+            r"ALTER TABLE loom\.knowledge_source_controls\s+ADD COLUMN IF NOT EXISTS `backfill_days`"
+        )
+        files = [f.name for f in sorted(migrations.glob("*.sql")) if adds.search(f.read_text())]
+        assert files == [f"{sc.SOURCE_BACKFILL_MIGRATION:03d}_source_controls_backfill.sql"]
+
     def test_one_instant_compares_equal_however_it_was_read(self) -> None:
         aware = datetime(2026, 11, 4, 11, 15, 0, 456789, tzinfo=UTC)
         naive = aware.replace(tzinfo=None)
@@ -351,3 +516,38 @@ class TestTimesAndBounds:
         from server.knowledge.app import source_governance
 
         assert sc.CHANGES_WINDOW >= source_governance.SETTLE_AFTER + timedelta(days=1)
+
+
+@pytest.mark.parametrize(
+    ("kind", "days", "gated"),
+    [("github", 365, True), ("github", 0, False), ("gdrive", 30, False)],
+)
+def test_retention_on_a_gated_kind_waits_for_the_fleet(
+    monkeypatch: pytest.MonkeyPatch, kind: str, days: int, gated: bool
+) -> None:
+    """Fails when retention on a `github` source is written while a replica that reads
+    the row as unreadable still runs: that replica would block the source's turns."""
+    import asyncio
+
+    from server.auth import machines
+    from server.core.errors import OverloadedError
+    from server.knowledge.app import source_controls
+
+    seen: list[int] = []
+    behind = {sc.GITHUB_RETENTION_MIGRATION}
+
+    async def fleet_at(ch: Any, migration: int) -> bool:
+        seen.append(migration)
+        return migration not in behind
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+    controls = sc.SOURCE_CONTROLS_MIGRATION
+    if gated:
+        with pytest.raises(OverloadedError):
+            asyncio.run(source_controls.require_controls_fleet(kind, days))
+        assert seen == [controls, sc.GITHUB_RETENTION_MIGRATION]
+        behind.clear()
+        seen.clear()
+    asyncio.run(source_controls.require_controls_fleet(kind, days))
+    assert seen == ([controls, sc.GITHUB_RETENTION_MIGRATION] if gated else [controls])

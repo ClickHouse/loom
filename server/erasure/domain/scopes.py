@@ -14,9 +14,9 @@ import json
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 
-from server.core.naming import is_reserved_name, named
+from server.core.naming import is_mirror_name, is_reserved_name, named
 from server.erasure.domain.person_hash import (
     label_hashes,
     normalize_identifier,
@@ -30,6 +30,10 @@ from server.knowledge.domain.session_refs import MAX_SESSION_ID, NO_SESSION
 # of `run.retract_credit` answers that run as not found.
 ERASED = "<erased>"
 
+# The writer an erasure names on the work it asks of other planes: an index rebuild, the
+# kind status written again after a user's experiments go.
+ERASURE_ACTOR = "process:erasure"
+
 # The columns of a document version that name a person other than its writer, each with
 # the column of when it was set: who published the revision from a draft (at its text
 # write), who protected the document, and who chose the hidden passages every reader is
@@ -40,6 +44,25 @@ PERSON_COLUMNS = {
     "protected_by": "protected_at",
     "hidden_visible_by": "hidden_visible_at",
 }
+
+# The columns of a memory version that name the principal of an act on the memory: who
+# checked its content and who locked it, each with the column of when it was set; who wrote
+# the version; and who settled a conflict over it, in the `resolve:` marker that
+# conflicts.resolve appends to the trace of each row it retires
+# (`resolve:<decision>:<reason>:<by>`, `<by>` the token's principal on a bulk accept and
+# the request's text otherwise, with or without a kind). A user erasure writes `<erased>`
+# where they name the user on a memory it keeps, of the principal's kind, and keeps the act.
+# The check, the lock and the marker are rewritten on every version of any writer's memory.
+# The writer is rewritten on every version of a memory other than the user's own: one whose
+# first and current versions were each written by them or by a token they made, which keeps
+# their name as its writer on every version and is listed in `memories_written_left`.
+# Neither the writer nor the trace dates the act: a version that carries the row forward
+# keeps both under its own time, so a time bound takes a memory by its earliest version
+# naming the user (`memory_names`).
+MEMORY_ACTS = {"verified_by": "verified_at", "locked_by": "locked_at"}
+WRITER = "actor"
+RESOLVER = "source_trace"
+MEMORY_PRINCIPALS = (*MEMORY_ACTS, WRITER, RESOLVER)
 
 # The migration that adds the session erasure's index and ledger TTL. A `session` scope is
 # written only once every live replica runs it: a build before it refuses the scope type
@@ -59,25 +82,62 @@ HOLD_WAITS_MIGRATION = 253
 # tests/unit/test_erasure_census_speaker.py ties it to the file. Not a setting.
 SPEAKER_ERASURE_MIGRATION = 261
 
-# The comment-only migration of the first build whose person erasure judges a decision
-# version by version and matches its owner and decision maker by the person's keys: its
-# stored scope carries `person_keys`, which an earlier build's parser refuses, so every
-# confirmation waits until every live replica runs it, and a decision's people fields,
-# versions and proposals are written only from then on.
-# tests/unit/test_erasure_census_speaker.py ties it to the file. Not a setting.
-PERSON_DECISION_MIGRATION = 408
+# The migration whose build keys a speaker erasure by the person's upstream ids, writes
+# their hashes into the keep-out entry, strips the code plane's change-history rows
+# (`speaker.code_rows`), rewrites the copies a mirror line includes and purges the copies of
+# a passage its source removed since the preview: an older build parses no such scope,
+# refuses such a passage as stale, and has no such step. PERSON_DECISION_MIGRATION, which
+# every confirmation waits for, implies it. tests/unit/test_speaker_prepare_refusals.py
+# ties it to the file. Not a setting.
+PERSON_SOURCES_MIGRATION = 327
+
+# The migration whose build reads an included mirror by every stored version of its
+# documents, not their heads alone, and purges the versions below a head that no longer
+# holds the person. A scope that includes a mirror holds `mirror_versions`, which an older
+# build's parser refuses: such a build would run the saga with those versions left and its
+# census blind to them. SCOPE_VERSIONS_MIGRATION implies it.
+# tests/unit/test_speaker_prepare_refusals.py ties it to the file. Not a setting.
+MIRROR_VERSIONS_MIGRATION = 371
+
+# The migration whose build reads the versions below the heads of the scope's namespaces:
+# `speaker.decisions` judges a decision by the person's turns in the map of the revision
+# its edge cites, not by the head alone, and past the documents the preview listed the
+# saga reads every document any stored version of which names the person by email, Slack
+# id or upstream id, purging the versions below a head that no longer does. Every stored
+# scope holds `scope_versions`, which an older build's parser refuses: such a build would
+# leave those decisions and versions, and its census would count neither.
+# PERSON_DECISION_MIGRATION, which every confirmation waits for, implies it.
+# tests/unit/test_speaker_prepare_refusals.py ties it to the file. Not a setting.
+SCOPE_VERSIONS_MIGRATION = 380
+
+# The migration whose build lists and selects the person's turns that carry no label, and
+# a participant entry of theirs with no name and no turn, under `(unnamed)`
+# (`speaker_match.UNNAMED`): an older build's saga selects no such turn or entry, so it
+# would leave them and its census would not count them. PERSON_DECISION_MIGRATION, which
+# every confirmation waits for, implies it.
+# tests/unit/test_speaker_prepare_refusals.py ties it to the file. Not a setting.
+UNNAMED_LABEL_MIGRATION = 392
 
 # The comment-only migration of the first build whose speaker saga runs `speaker.derived`:
 # a confirmation whose preview record holds a derived document, memory or shadow row is
 # accepted only once every live replica runs it, so no older build resumes the saga without
 # the step. tests/unit/test_speaker_derived_step.py ties it to the file. Not a setting.
-PERSON_DERIVED_MIGRATION = 363
+PERSON_DERIVED_MIGRATION = 399
 
 # The comment-only migration of the first build whose speaker saga runs `speaker.added`
 # and writes an entry's added addresses, forms and units: a confirmation whose preview
 # record keeps a row the requester added is accepted only once every live replica runs
 # it. tests/unit/test_speaker_added_prepare.py ties it to the file. Not a setting.
-PERSON_ADDED_MIGRATION = 365
+PERSON_ADDED_MIGRATION = 406
+
+# The comment-only migration of the first build whose person erasure judges a decision
+# version by version and matches its owner and decision maker by the person's keys: an
+# earlier build's saga judges a decision by its active record alone, and its parser
+# refuses the `person_keys` every stored scope holds, so every confirmation waits until
+# every live replica runs it, and a decision's people fields, versions and proposals are
+# written only from then on.
+# tests/unit/test_erasure_census_speaker.py ties it to the file. Not a setting.
+PERSON_DECISION_MIGRATION = 445
 
 # The most namespaces one speaker preview searches, and one speaker erasure names, as a
 # `namespace_list` erasure's (`NAMESPACE_LIST_MAX`).
@@ -106,13 +166,27 @@ SESSION_TABLES: dict[str, str] = {
     "loom.memory_suggestion_jobs": "session_id",
     "loom.memory_suggestions": "session_id",
     "loom.memory_suggestion_rejections": "session_id",
+    "loom.memory_change_requests": "session_id",
     "loom.run_state": "session_id",
     "loom.run_checks": "session_id",
     "loom.run_intents": "session_id",
     "loom.code_run_links": "session_id",
     "loom.run_reads": "session_id",
 }
+# The column that names a session's namespace where `namespace` names another: a run's
+# reads hold the namespace read there, and the namespace the request named as its own.
+SESSION_NAMESPACE_COLUMNS: dict[str, str] = {"loom.run_reads": "session_namespace"}
+# The second session a row of a table above names, by the same rule: a request's asker,
+# where `session_id` is the memory's.
+_SECOND_SESSION: dict[str, str] = {"loom.memory_change_requests": "asked_session"}
 _SESSION_KEYS = frozenset({"namespace", "session_id"})
+
+
+def session_columns(table: str) -> tuple[str, ...]:
+    """The columns that name a session in `table`, any of which puts a row in its erasure;
+    () for a table no session saga empties."""
+    named = (SESSION_TABLES.get(table), _SECOND_SESSION.get(table))
+    return tuple(column for column in named if column is not None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,19 +271,20 @@ def _scope_namespaces(scope_type: str, scope_value: str) -> list[str]:
 
 
 def names_reserved(scope_type: str, scope_value: str) -> bool:
-    """Whether a namespace scope names a mirror or a code store."""
+    """Whether a namespace scope names a reserved name: a mirror, a code store or a derived
+    shadow."""
     return any(is_reserved_name(ns) for ns in _scope_namespaces(scope_type, scope_value))
 
 
 def only_reserved(scope_type: str, scope_value: str) -> bool:
-    """Whether a namespace scope names mirrors and code stores and nothing else: such a saga
-    is a platform admin's to see."""
+    """Whether a namespace scope names reserved names and nothing else: such a saga is a
+    platform admin's to see."""
     names = _scope_namespaces(scope_type, scope_value)
     return bool(names) and all(is_reserved_name(ns) for ns in names)
 
 
 def shown_scope(scope_type: str, scope_value: str) -> str:
-    """A saga's scope as it is answered or audited: a mirror's or a code store's name as
+    """A saga's scope as it is answered or audited: a reserved name (`is_reserved_name`) as
     `-`, a namespace list without them, a speaker scope as its counts
     (`speaker_summary`), every other scope as it is."""
     if scope_type == "speaker":
@@ -242,9 +317,9 @@ def may_cover(scope_type: str, scope_value: str, namespace: str) -> bool:
     may (a caller narrows those by writer); an unreadable list or unknown scope does too.
     A session scope never does: it deletes one session's raw turns, which only memory
     intake waits for (`may_cover_intake`). Nor does a speaker scope: it touches only
-    discussion documents and extractor decisions, whose readers ask
-    `may_cover_documents`; answering True would stop every memory feature of its
-    namespaces while it runs."""
+    discussion documents, extractor decisions and the person's entity rows and mention
+    links, whose readers ask `may_cover_documents` and `may_cover_links`; answering True
+    would stop every memory feature of its namespaces while it runs."""
     if scope_type in ("session", "speaker"):
         return False
     return names_namespace(scope_type, scope_value, namespace) is not False
@@ -252,12 +327,26 @@ def may_cover(scope_type: str, scope_value: str, namespace: str) -> bool:
 
 def may_cover_documents(scope_type: str, scope_value: str, namespace: str) -> bool:
     """Whether an erasure of this scope may reach the documents of `namespace`: a speaker
-    scope its own namespaces (every one when its value cannot be read), any other scope
-    as `may_cover`. What readers of document text and originals ask."""
+    scope its own namespaces and the mirrors it includes (every one when its value cannot
+    be read), any other scope as `may_cover`. What readers of document text and originals
+    ask."""
     if scope_type != "speaker":
         return may_cover(scope_type, scope_value, namespace)
     try:
-        return namespace in speaker_fence_of(scope_value).namespaces
+        return speaker_fence_of(scope_value).covers(namespace)
+    except ValueError:
+        return True
+
+
+def may_cover_links(scope_type: str, scope_value: str, namespace: str) -> bool:
+    """Whether an erasure of this scope may reach the mention links of `namespace` and
+    their target checks: a speaker scope those its entity step reaches
+    (`SpeakerFence.reaches_entities`; every namespace when its value cannot be read), any
+    other scope as `may_cover`. What the link target check pass asks."""
+    if scope_type != "speaker":
+        return may_cover(scope_type, scope_value, namespace)
+    try:
+        return speaker_fence_of(scope_value).reaches_entities(namespace)
     except ValueError:
         return True
 
@@ -397,12 +486,21 @@ _REQUEST_KEYS = frozenset(
         "titles",
         "include_naming_decisions",
         "retitle_later",
+        "mirrors",
         "added_left_out",
     }
 )
 # A request key that is accepted, never read, and named in `ignored_args`: the preview
 # record holds the turns.
 IGNORED_REQUEST_KEYS = frozenset({"preview_turns"})
+# Stored only in a scope that includes a mirror, always `true`: the saga reads the mirror
+# by every stored version (MIRROR_VERSIONS_MIGRATION), and a build before it refuses the
+# scope whole, as its parser refuses any key it does not know.
+_MIRROR_VERSIONS = "mirror_versions"
+# Stored in every scope, always `true`: the saga reads the versions below the heads of the
+# scope's namespaces (SCOPE_VERSIONS_MIGRATION), and a build before it refuses the scope
+# whole.
+_SCOPE_VERSIONS = "scope_versions"
 _STORED_KEYS = _REQUEST_KEYS | {
     "v",
     "title_tokens",
@@ -412,9 +510,17 @@ _STORED_KEYS = _REQUEST_KEYS | {
     "report",
     "added_namespaces",
     "added_sha256",
+    _MIRROR_VERSIONS,
+    _SCOPE_VERSIONS,
     "person_keys",
 }
 _IDENTIFIER_KINDS = ("emails", "slack_user_ids", "speaker_names")
+# The person's upstream ids, `<kind>:<id>` as the source writes the id (a code-host
+# login): beside the other identifiers, and stored only when there are any.
+_UPSTREAM_IDS = "upstream_ids"
+# What a confirmation does with the copies a mirror line names.
+MirrorChoice = Literal["include", "leave"]
+_MIRROR_CHOICES = frozenset({"include", "leave"})
 _SLACK_ID = re.compile(r"^[UW][A-Z0-9]{2,20}$")
 _HASH = re.compile(r"^[0-9a-f]{64}$")
 _UUID = re.compile(UUID_PATTERN)
@@ -450,6 +556,11 @@ class SpeakerScope:
     # stored: the documents whose labels the admin narrowed, copied to the entries
     narrowed: Mapping[str, Mapping[str, tuple[str, ...]]] = field(default_factory=dict)
     decisions_reach: DecisionReach = "scope"
+    # `<kind>:<id>` in a request, `person_hash(org, "uid", ...)` once stored.
+    upstream_ids: tuple[str, ...] = ()
+    # mirror namespace -> include | leave, per mirror line of the preview; a line not named
+    # is left: its copies stay.
+    mirrors: Mapping[str, MirrorChoice] = field(default_factory=dict)
     # The rows the requester added from the identifier search that this erasure leaves,
     # each NS/address or NS/memory_id as the preview listed it; every other added row the
     # preview record holds is erased by its label.
@@ -460,8 +571,25 @@ class SpeakerScope:
     # which the saga's copy of the record must match; '' for none
     added_sha256: str = ""
     # stored: the person keys of the upstream ids the preview matched, which a decision's
-    # owner and decision maker are matched by; None for a scope an earlier build stored
+    # owner and decision maker are matched by with the emails' keys; () for none, None for
+    # a scope a build before PERSON_DECISION_MIGRATION stored
     person_keys: tuple[str, ...] | None = None
+
+    @property
+    def included_mirrors(self) -> tuple[str, ...]:
+        """The mirrors whose copies of the person's items the erasure rewrites, by name."""
+        return tuple(sorted(m for m, choice in self.mirrors.items() if choice == "include"))
+
+
+def in_reach(scope: SpeakerScope, namespace: str) -> bool:
+    """Whether the erasure reaches a decision or derived row of `namespace`: an org-wide
+    admin's reaches every namespace, another's the namespaces it names and the mirrors the
+    request includes."""
+    return (
+        scope.decisions_reach == "org"
+        or namespace in scope.namespaces
+        or namespace in scope.included_mirrors
+    )
 
 
 def _strings(value: object, what: str) -> tuple[str, ...]:
@@ -508,16 +636,19 @@ def _speaker_namespaces(value: object) -> tuple[str, ...]:
 
 
 def _identifiers(value: object, *, hashed: bool) -> tuple[tuple[str, ...], ...]:
-    if not isinstance(value, dict) or set(value) - set(_IDENTIFIER_KINDS):
+    """(emails, slack_user_ids, speaker_names, upstream_ids)."""
+    kinds = (*_IDENTIFIER_KINDS, _UPSTREAM_IDS)
+    if not isinstance(value, dict) or set(value) - set(kinds):
         raise ValueError(
-            "speaker scope_value: identifiers holds emails, slack_user_ids and speaker_names"
+            "speaker scope_value: identifiers holds emails, slack_user_ids, speaker_names "
+            "and upstream_ids"
         )
-    found = tuple(_strings(value.get(k, []), k) for k in _IDENTIFIER_KINDS)
+    found = tuple(_strings(value.get(k, []), k) for k in kinds)
     if not any(found):
         raise ValueError("speaker scope_value: name at least one identifier")
     if any(len(ids) > MAX_IDENTIFIERS for ids in found):
         raise ValueError(f"speaker scope_value: at most {MAX_IDENTIFIERS} identifiers of a kind")
-    emails, slack, names = found
+    emails, slack, names, upstream = found
     if hashed:
         if not all(_HASH.match(h) for ids in found for h in ids):
             raise ValueError("speaker scope_value: a stored identifier is a 64-hex hash")
@@ -526,7 +657,25 @@ def _identifiers(value: object, *, hashed: bool) -> tuple[tuple[str, ...], ...]:
         raise ValueError("speaker scope_value: an email holds '@'; a Slack id is U… or W…")
     if any(not normalize_identifier("name", n) for n in names):
         raise ValueError("speaker scope_value: a speaker name is blank")
+    if any(not normalize_identifier("uid", u) for u in upstream):
+        raise ValueError("speaker scope_value: an upstream id is KIND:ID")
     return found
+
+
+def _mirrors(value: object, namespaces: Collection[str]) -> dict[str, MirrorChoice]:
+    if not isinstance(value, dict) or len(value) > MAX_SPEAKER_NAMESPACES:
+        raise ValueError(
+            f"speaker scope_value: mirrors maps at most {MAX_SPEAKER_NAMESPACES} mirrors to a "
+            "choice"
+        )
+    out: dict[str, MirrorChoice] = {}
+    for code, choice in value.items():
+        if not is_mirror_name(str(code)) or code in namespaces:
+            raise ValueError("speaker scope_value: mirrors names the mirror a preview line names")
+        if choice not in _MIRROR_CHOICES:
+            raise ValueError("speaker scope_value: a mirror choice is include or leave")
+        out[str(code)] = choice
+    return out
 
 
 def _left_out(value: object) -> tuple[str, ...]:
@@ -552,6 +701,101 @@ def _hashes(value: Mapping[str, Mapping[str, tuple[str, ...]]], what: str) -> in
     return n
 
 
+def _sql_strings(names: Collection[str]) -> str:
+    """`names` as a ClickHouse array literal: code constants, never a caller's value."""
+    assert all(re.fullmatch(r"[a-z0-9_:]+", n) for n in names), names
+    return "[" + ", ".join(f"'{n}'" for n in sorted(names)) + "]"
+
+
+# A speaker scope in `scope_value` parsed once: its top-level keys and each one's JSON
+# text, '' for an absent key and none at all for a value that is not a JSON object. A
+# scope runs to a few MB; the terms below read only the small texts of `v`, `namespaces`
+# and `identifiers`; the call still copies every value, `selection`, `narrowed` and
+# `titles` included, and a statement's filter and its columns each make it.
+_SPEAKER_PAIRS = "JSONExtractKeysAndValuesRaw(scope_value)"
+_SPEAKER_KEYS = f"arrayMap(p -> p.1, {_SPEAKER_PAIRS})"
+
+
+def _speaker_raw(key: str) -> str:
+    return f"arrayFirst(p -> p.1 = '{key}', {_SPEAKER_PAIRS}).2"
+
+
+# The JSON text of a speaker scope's identifiers, which `erasure.list` counts.
+SPEAKER_SCOPE_IDENTIFIERS = _speaker_raw("identifiers")
+# The emails a speaker scope's identifiers hold, which a `person_email` list matches.
+SPEAKER_SCOPE_EMAILS = f"JSONExtract({SPEAKER_SCOPE_IDENTIFIERS}, 'emails', 'Array(String)')"
+# The same emails read by path, for a filter that makes no full parse of a scope.
+SPEAKER_SCOPE_EMAILS_BY_PATH = "JSONExtract(scope_value, 'identifiers', 'emails', 'Array(String)')"
+
+
+def _held(raw: str) -> str:
+    """The namespaces the JSON text `raw` of a scope's `namespaces` holds, as
+    `held_speaker_namespaces` reads them: a non-empty array of strings, none empty or `*`;
+    none when they cannot be read so."""
+    items = f"JSONExtractArrayRaw({raw})"
+    return f"""if(notEmpty({items})
+       AND arrayAll(n -> JSONType(n) = 'String' AND JSONExtractString(n) NOT IN ('', '*'),
+                    {items}),
+       JSONExtract({raw}, 'Array(String)'),
+       CAST([], 'Array(String)'))"""
+
+
+# The namespaces a speaker scope's `namespaces` key holds, whatever else the scope holds.
+# A scope the parser accepts holds its namespaces; the view decides one it refuses by
+# these (`speaker_authz.visible_scopes`).
+SPEAKER_SCOPE_HELD = _held(_speaker_raw("namespaces"))
+# The same namespaces read by path, for a filter that makes no full parse of a scope (a
+# list filter with no admin term, as an org-wide admin's, whose `person_email` term reads
+# `SPEAKER_SCOPE_EMAILS_BY_PATH`), which then copies none of its values. A statement that
+# parses the scope anyway reads `SPEAKER_SCOPE_HELD`: reading both costs more than either.
+SPEAKER_SCOPE_HELD_BY_PATH = _held("JSONExtractRaw(scope_value, 'namespaces')")
+
+# The namespaces a speaker scope in `scope_value` names, as `parse_speaker_scope` reads
+# them: none where the parser refuses the value for the parts `erasure.list` reads, the
+# scope's shape, version and keys (what a build meets in a scope a later build wrote), its
+# namespaces (`_speaker_namespaces`) and its identifier kinds (`_identifiers`). A later
+# build that changes what a scope holds below that bumps its version (rolling-upgrade
+# rule); the rest of a scope Loom writes through the parser.
+SPEAKER_SCOPE_NAMESPACES = f"""if(if(has({_SPEAKER_KEYS}, 'v'),
+          JSONExtractString({_speaker_raw("v")}) = '{_STORED}'
+          AND arrayAll(k -> has({_sql_strings(_STORED_KEYS)}, k), {_SPEAKER_KEYS}),
+          arrayAll(k -> has({_sql_strings(_REQUEST_KEYS | IGNORED_REQUEST_KEYS)}, k),
+                   {_SPEAKER_KEYS}))
+       AND length({SPEAKER_SCOPE_HELD}) BETWEEN 1 AND {MAX_SPEAKER_NAMESPACES}
+       AND JSONType({SPEAKER_SCOPE_IDENTIFIERS}) = 'Object'
+       AND arrayAll(k -> has({_sql_strings((*_IDENTIFIER_KINDS, _UPSTREAM_IDS))}, k),
+                    JSONExtractKeys({SPEAKER_SCOPE_IDENTIFIERS})),
+       {SPEAKER_SCOPE_HELD},
+       CAST([], 'Array(String)'))"""
+
+
+def held_speaker_namespaces(scope_value: str) -> tuple[str, ...]:
+    """The namespaces a speaker scope's `namespaces` key holds, whatever else it holds, as
+    `SPEAKER_SCOPE_HELD` reads them: a non-empty array of strings, none empty or `*`; none
+    when they cannot be read so. A key named twice reads its first value, as ClickHouse
+    reads it, and a value ClickHouse does not parse (`NaN`) holds none."""
+    try:
+        parsed = json.loads(
+            scope_value or "", object_pairs_hook=_first_of_each, parse_constant=_no_constant
+        )
+    except ValueError:
+        return ()
+    names = parsed.get("namespaces") if isinstance(parsed, dict) else None
+    if not isinstance(names, list) or not names:
+        return ()
+    if not all(isinstance(n, str) and n not in ("", "*") for n in names):
+        return ()
+    return tuple(names)
+
+
+def _first_of_each(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    return dict(reversed(pairs))
+
+
+def _no_constant(name: str) -> NoReturn:
+    raise ValueError(f"not JSON: {name}")
+
+
 def parse_speaker_scope(scope_value: str) -> SpeakerScope:
     """A `speaker` scope in its request form (clear identifiers, no `v`) or its stored
     form (`v` = speaker:v1, hashed). ValueError, never quoting an identifier, for any
@@ -572,7 +816,7 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
     if preview_id and not (isinstance(preview_id, str) and _UUID.match(preview_id)):
         raise ValueError("speaker scope_value: preview_id is the id the preview answered")
     namespaces = _speaker_namespaces(parsed.get("namespaces"))
-    emails, slack, names = _identifiers(parsed.get("identifiers"), hashed=hashed)
+    emails, slack, names, upstream = _identifiers(parsed.get("identifiers"), hashed=hashed)
     selection = _by_document(parsed.get("selection", {}), "selection", namespaces)
     if sum(len(d) for d in selection.values()) > MAX_SELECTED_DOCUMENTS:
         raise ValueError(
@@ -602,12 +846,12 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
     preview = parsed.get("preview_sha256", "")
     if preview and not (isinstance(preview, str) and _HASH.match(preview)):
         raise ValueError("speaker scope_value: preview_sha256 is a 64-hex hash")
+    for key in (_MIRROR_VERSIONS, _SCOPE_VERSIONS):
+        if parsed.get(key, True) is not True:
+            raise ValueError(f"speaker scope_value: {key} is true when stored")
     added_sha256 = parsed.get("added_sha256", "")
     if added_sha256 and not (isinstance(added_sha256, str) and _HASH.match(added_sha256)):
         raise ValueError("speaker scope_value: added_sha256 is a 64-hex hash")
-    person_keys = (
-        _strings(parsed["person_keys"], "person_keys") if "person_keys" in parsed else None
-    )
     return SpeakerScope(
         namespaces=namespaces,
         emails=emails,
@@ -624,20 +868,40 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
         report=(str(report.get("namespace") or ""), str(report.get("report_id") or "")),
         narrowed=narrowed,
         decisions_reach=reach,
+        upstream_ids=upstream,
+        mirrors=_mirrors(parsed.get("mirrors", {}), namespaces),
         added_left_out=_left_out(parsed.get("added_left_out", [])),
         added_namespaces=tuple(_strings(parsed.get("added_namespaces", []), "added_namespaces")),
         added_sha256=str(added_sha256 or ""),
-        person_keys=person_keys,
+        person_keys=(
+            _strings(parsed["person_keys"], "person_keys") if "person_keys" in parsed else None
+        ),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class IdentifiedHashes:
+    """The hashes of the upstream ids a speaker preview found by the person's stored
+    identity, as its record holds them: each chat member id's `slack_id` hash and each
+    other upstream id's `uid` hash (`<kind>:<id>`). A confirmation adds them to the
+    request's, so its stored scope matches those participants whatever the request
+    names."""
+
+    slack_ids: frozenset[str] = frozenset()
+    uids: frozenset[str] = frozenset()
+
+
+_NONE_IDENTIFIED = IdentifiedHashes()
 
 
 def hashed_identifiers(org: str, scope: SpeakerScope) -> dict[str, list[str]]:
     """A request's identifiers as its stored form holds them: each kind's `person_hash`
-    values, sorted and distinct."""
+    values, sorted and distinct, its upstream ids too."""
     return {
         "emails": sorted({person_hash(org, "email", e) for e in scope.emails}),
         "slack_user_ids": sorted({person_hash(org, "slack_id", x) for x in scope.slack_user_ids}),
         "speaker_names": label_hashes(org, scope.speaker_names),
+        _UPSTREAM_IDS: sorted({person_hash(org, "uid", u) for u in scope.upstream_ids}),
     }
 
 
@@ -649,21 +913,31 @@ def hash_speaker_scope(
     narrowed: Mapping[str, Mapping[str, Sequence[str]]],
     decisions_reach: DecisionReach,
     report: tuple[str, str] = ("", ""),
+    identified: IdentifiedHashes = _NONE_IDENTIFIED,
     added_namespaces: Sequence[str] = (),
     added_sha256: str = "",
     person_keys: Sequence[str] | None = None,
 ) -> str:
     """The stored form of a request's scope: every identifier and selected label as its
-    `person_hash`, the title token hashes added; `narrowed` holds name hashes already.
-    The added rows' leave-outs, namespaces and hash only when there are any, so a scope
-    with none reads as an earlier build stored it; `person_keys` (the upstream ids' person
-    keys the preview recorded) sorted and distinct whenever given, `[]` included. Sorted
-    keys, compact: the text the ledger and every fence reader hold."""
-    stored = {
+    `person_hash`, the title token hashes added; `narrowed` holds name hashes already, and
+    `identified` the hashes of the upstream ids the preview found by the person's stored
+    identity, each added to the request's of its kind. Sorted keys, compact: the text the
+    ledger and every fence reader hold. The upstream ids and the mirror choices are stored
+    only when there are any, `mirror_versions` only when a mirror is included, and
+    `scope_versions` always. The added rows' leave-outs, namespaces and hash only when
+    there are any, so a scope with none reads as the build before them stored it.
+    `person_keys`, the upstream ids' person keys the preview recorded, sorted and
+    distinct, whenever given, [] included."""
+    identifiers = hashed_identifiers(org, scope)
+    for kind, found in (("slack_user_ids", identified.slack_ids), (_UPSTREAM_IDS, identified.uids)):
+        identifiers[kind] = sorted({*identifiers[kind], *found})
+    if not identifiers[_UPSTREAM_IDS]:
+        del identifiers[_UPSTREAM_IDS]
+    stored: dict[str, Any] = {
         "v": _STORED,
         "preview_id": scope.preview_id,
         "namespaces": list(scope.namespaces),
-        "identifiers": hashed_identifiers(org, scope),
+        "identifiers": identifiers,
         "title_tokens": sorted(title_token_hashes(org, scope.speaker_names, scope.emails)),
         "selection": {
             ns: {uri: label_hashes(org, labels) for uri, labels in docs.items()}
@@ -680,7 +954,12 @@ def hash_speaker_scope(
         "decisions_reach": decisions_reach,
         "preview_sha256": preview_sha256,
         "report": {"namespace": report[0], "report_id": report[1]},
+        _SCOPE_VERSIONS: True,
     }
+    if scope.mirrors:
+        stored["mirrors"] = dict(scope.mirrors)
+    if scope.included_mirrors:
+        stored[_MIRROR_VERSIONS] = True
     if scope.added_left_out:
         stored["added_left_out"] = list(scope.added_left_out)
     if added_namespaces:
@@ -693,26 +972,42 @@ def hash_speaker_scope(
 
 
 def speaker_summary(scope_value: str) -> str:
-    """A speaker scope as anyone who may read its saga gets it: its namespaces and how
-    many identifiers of each kind, never a hash or an address; '{}' when unreadable."""
+    """`summary_of_scope` of a speaker scope in either form."""
+    return summary_of_scope(read_speaker_scope(scope_value))
+
+
+def read_speaker_scope(scope_value: str) -> SpeakerScope | None:
+    """`parse_speaker_scope`, None for a value it refuses."""
     try:
-        scope = parse_speaker_scope(scope_value)
+        return parse_speaker_scope(scope_value)
     except ValueError:
+        return None
+
+
+def summary_of_scope(scope: SpeakerScope | None) -> str:
+    """A speaker scope as anyone who may read its saga gets it: its namespaces and how
+    many identifiers of each kind, never a hash or an address; '{}' for an unreadable one
+    (None)."""
+    if scope is None:
         return "{}"
     return speaker_summary_of(
-        scope.namespaces, len(scope.emails), len(scope.slack_user_ids), len(scope.speaker_names)
+        scope.namespaces,
+        len(scope.emails),
+        len(scope.slack_user_ids),
+        len(scope.speaker_names),
+        len(scope.upstream_ids),
     )
 
 
-def speaker_summary_of(namespaces: Sequence[str], emails: int, slack_ids: int, names: int) -> str:
-    """`speaker_summary` from its parts, as a ledger page reads them."""
-    return json.dumps(
-        {
-            "namespaces": list(namespaces),
-            "identifiers": {"emails": emails, "slack_user_ids": slack_ids, "speaker_names": names},
-        },
-        sort_keys=True,
-    )
+def speaker_summary_of(
+    namespaces: Sequence[str], emails: int, slack_ids: int, names: int, upstream: int = 0
+) -> str:
+    """`speaker_summary` from its parts, as a ledger page reads them; the upstream ids'
+    count only where there are any."""
+    identifiers = {"emails": emails, "slack_user_ids": slack_ids, "speaker_names": names}
+    if upstream:
+        identifiers[_UPSTREAM_IDS] = upstream
+    return json.dumps({"namespaces": list(namespaces), "identifiers": identifiers}, sort_keys=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -722,6 +1017,18 @@ class SpeakerFence:
 
     namespaces: tuple[str, ...]
     decisions_reach: DecisionReach
+    mirrors: tuple[str, ...] = ()  # the mirrors whose copies it rewrites as well
+
+    def covers(self, namespace: str) -> bool:
+        """Whether the saga rewrites documents of `namespace`, or purges its decisions in
+        a namespace-scoped reach."""
+        return namespace in self.namespaces or namespace in self.mirrors
+
+    def reaches_entities(self, namespace: str) -> bool:
+        """Whether the saga erases the person's entity rows and mention links in
+        `namespace`: every namespace under an org-wide confirmation, those it covers
+        otherwise, its included mirrors among them (`speaker_saga.entity_reach`)."""
+        return self.decisions_reach == "org" or self.covers(namespace)
 
 
 def speaker_fence_of(scope_value: str) -> SpeakerFence:
@@ -737,7 +1044,11 @@ def speaker_fence_of(scope_value: str) -> SpeakerFence:
     reach = parsed.get("decisions_reach")
     if reach not in ("org", "scope"):
         raise ValueError("speaker scope_value: decisions_reach is org or scope")
-    return SpeakerFence(_speaker_namespaces(parsed.get("namespaces")), reach)
+    namespaces = _speaker_namespaces(parsed.get("namespaces"))
+    mirrors = _mirrors(parsed.get("mirrors", {}), namespaces)
+    return SpeakerFence(
+        namespaces, reach, tuple(sorted(m for m, c in mirrors.items() if c == "include"))
+    )
 
 
 def names_ignored_keys(scope_value: str) -> list[str]:

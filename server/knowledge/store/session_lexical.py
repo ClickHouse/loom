@@ -12,13 +12,13 @@ every granule. The conversations index is on `lowerUTF8(content)`, the evidence 
 stored column `content_lc`.
 
 A read of recorded turns takes its namespace condition from the request's label scope,
-loaded once into `TurnFilter.label` (`with_label`); the projection's rows and the evidence
+loaded once into `TurnFilter.label` (`load_label`); the projection's rows and the evidence
 hold no label column and are named by the namespaces alone.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -109,12 +109,12 @@ class TurnFilter:
     partition_floor: str = ""
     # Only the rows of a named session: '' and '-' name none.
     named_session: bool = False
-    # What the request may read of `namespaces` (`with_label`): a read of recorded turns
+    # What the request may read of `namespaces` (`load_label`): a read of recorded turns
     # takes its namespace condition from it.
     label: label_scope.LabelScope | None = None
 
 
-async def with_label(f: TurnFilter) -> TurnFilter:
+async def load_label(f: TurnFilter) -> TurnFilter:
     """`f` with the request's label scope over its namespaces."""
     return replace(f, label=await label_scope.scope(f.org, f.namespaces))
 
@@ -127,7 +127,7 @@ def _label(f: TurnFilter) -> label_scope.LabelScope:
     if f.label is None:
         if label_scope.installed():
             raise RuntimeError("a read of recorded turns whose label scope was never loaded")
-        return label_scope.plain(targets)
+        return label_scope.every_row(*targets)
     if f.label.targets != targets:
         raise RuntimeError("a read of recorded turns under another set of namespaces' scope")
     return f.label
@@ -671,13 +671,15 @@ async def session_source(
 
 
 def _window_params(
-    org: str, session_id: str, first: int, last: int, writers: Sequence[str] | None
+    org: str,
+    session_id: str,
+    numbers: Collection[int],
+    writers: Sequence[str] | None,
 ) -> dict[str, Any]:
     params: dict[str, Any] = {
         "org": org,
         "sid": session_id,
-        "first": int(first),
-        "last": int(last),
+        "turns": sorted({int(n) for n in numbers}),
     }
     if writers is not None:
         # A turn with no writer ('') is nobody's, whatever the list holds.
@@ -689,20 +691,19 @@ async def conversation_window(
     org: str,
     namespace: str,
     session_id: str,
-    first: int,
-    last: int,
+    numbers: Collection[int],
     *,
     writers: Sequence[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """S9: the live recorded turns numbered `first` to `last` of one session, in order, as
+    """S9: the live recorded turns of one session numbered as `numbers` names, in order, as
     `_conversation_turns` numbers them for search: each with who said it (`said`), when
     (`ts`), its live writers (`writers`) and its text (`turn_text`). `total` is the
     session's highest number. With `writers`, only the turns one of them logged; None reads
     every turn. Every turn of the session is read once to number it, so each carries its
-    text: the window is cut by number after the numbering."""
+    text: the turns are picked by number after the numbering, and only those are sent."""
     ch = ch or _default_client()
-    params = _window_params(org, session_id, first, last, writers)
+    params = _window_params(org, session_id, numbers, writers)
     names, key = await label_scope.terms(params, org=org, targets=[namespace])
     turns = _conversation_turns(f"{key} AND thread_id = {{sid:String}}", "true", names)
     mine = "" if writers is None else "AND hasAny(writers, {writer_list:Array(String)})"
@@ -710,7 +711,7 @@ async def conversation_window(
         f"""
         SELECT n, said, first_ts AS ts, writers, turn_text, total
         FROM (SELECT *, max(n) OVER () AS total FROM ({turns}))
-        WHERE n BETWEEN {{first:UInt32}} AND {{last:UInt32}} AND live {mine}
+        WHERE n IN {{turns:Array(UInt32)}} AND live {mine}
         ORDER BY n
         """,
         params=params,
@@ -721,13 +722,12 @@ async def evidence_window(
     org: str,
     namespace: str,
     session_id: str,
-    first: int,
-    last: int,
+    numbers: Collection[int],
     *,
     writers: Sequence[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """S10: the kept turns numbered `first` to `last` of one session, in order, as
+    """S10: the kept turns of one session numbered as `numbers` names, in order, as
     `_evidence_turns` numbers them for search, in the row shape of `conversation_window`
     (`writers` holds the first copy's writer). With `writers`, only the turns one of them
     wrote; None reads every turn."""
@@ -738,10 +738,10 @@ async def evidence_window(
         f"""
         SELECT n, said, ts, [writer] AS writers, turn_text, total
         FROM (SELECT *, max(n) OVER () AS total FROM ({turns}))
-        WHERE n BETWEEN {{first:UInt32}} AND {{last:UInt32}} {mine}
+        WHERE n IN {{turns:Array(UInt32)}} {mine}
         ORDER BY n
         """,
-        params={**_window_params(org, session_id, first, last, writers), "ns": namespace},
+        params={**_window_params(org, session_id, numbers, writers), "ns": namespace},
     )
 
 
@@ -760,8 +760,9 @@ async def evidence_page(
     score first then newest (`relevance`, paged by `offset`), or newest first (`recent`,
     paged by the keyset `cursor`, the last row's (observed_at, evidence_id)). Each turn is
     one row however many extraction windows kept it: its first copy written, chosen before
-    the page is cut, so a turn never shows on two pages. `matched` is how many of `counted`
-    it holds. The copies are collapsed over every candidate, so the sort is not a top-N."""
+    the page is cut, so a turn never shows on two pages, with that copy's `source_class`.
+    `matched` is how many of `counted` it holds. The copies are collapsed over every
+    candidate, so the sort is not a top-N."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"lim": int(limit), "off": int(offset) if order == "relevance" else 0}
     terms = where(f, params, table=EVIDENCE)
@@ -777,11 +778,11 @@ async def evidence_page(
     return await ch.query_all(
         f"""
         SELECT toString(evidence_id) AS eid, session_id, said, actor,
-               toString(observed_at) AS observed, content, matched
+               toString(observed_at) AS observed, content, matched, source_class
         FROM (
             {words}
             SELECT evidence_id, namespace, session_id, role, content_sha256,
-                   toString(role) AS said, actor, observed_at, content,
+                   toString(role) AS said, actor, observed_at, content, source_class,
                    {score} AS lexical, {matched} AS matched
             FROM loom.memory_evidence
             WHERE {" AND ".join(terms)}

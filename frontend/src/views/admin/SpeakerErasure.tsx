@@ -26,6 +26,7 @@ import {
   type SpeakerPreviewBody,
   type SpeakerPreviewDocument,
   type SpeakerPreviewNamespace,
+  type SpeakerQuotingDecision,
   type SpeakerIdentifiers,
   type SpeakerResolved,
 } from "../../api/speakerErasure";
@@ -35,9 +36,10 @@ import { progressText, useExportFile } from "../../lib/useExportFile";
 import { useIdentity, useStore } from "../../lib/state";
 import { hasOrgAdminClaim } from "../../lib/role";
 import { ApiError } from "../../lib/errors";
-import { humanizeError } from "../../lib/errorWords";
+import { humanizeError, isRolloutIncomplete } from "../../lib/errorWords";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast } from "../../components/Toast";
+import { DegradedNotes } from "../../components/ui/DegradedNotes";
 import { Alert, ChoiceGroup, Chip, SectionHeading, TipTarget, type AlertProps } from "../../components/ui";
 import { AddedRows, addedToken } from "./SpeakerAddedRows";
 
@@ -53,7 +55,7 @@ const ITEM_NOUNS: Record<string, [string, string]> = {
   issue_thread: ["issue", "issues"],
 };
 const STEPS: Record<MatchStep, string> = {
-  email: "stored beside the email",
+  email: "found from the email (stored beside it, or in the participant's stored identity)",
   slack_id: "found from the email by the Slack workspace",
   supplied: "given",
 };
@@ -70,9 +72,9 @@ const LEFT_OUT_HELP =
 // Why a namespace goes unchecked, the causes `unchecked_namespaces` covers, and what to do
 // about those that previewing it again at once does not change.
 const UNCHECKED_WHY =
-  "A namespace goes unchecked when the preview ran out of time, past the first 500 namespaces, past the first 200 mirrors whose copies it counts, when its chats store more than 100 Slack member IDs beside the emails, when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs found for the emails there, with those of the namespaces checked before it, would pass the 20 one erasure takes. Documents waiting for delivery land in a moment: preview again then. One still unchecked when previewed alone holds more member IDs for the emails than one erasure takes: preview it by the person's member IDs or names without the email, which leaves out what matches only by the email.";
+  "A namespace goes unchecked when the preview ran out of time, past the first 500 namespaces, past the first 200 mirrors whose copies it counts, when its chats store more than 100 Slack member IDs beside the emails, when more than 100 of its accounts hold one of the emails (a shared address), when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs or other accounts found for the emails there, with those of the namespaces checked before it, would number more than 20 of a kind, the most one erasure takes. Documents waiting for delivery land in a moment: preview again then. One still unchecked when previewed alone holds more IDs for the emails than one erasure takes, or shares an email among more than 100 accounts: preview it by the person's member IDs, accounts or names without the email, which leaves out what matches only by the email.";
 const NOTHING_TO_ERASE =
-  "This preview names the person by accounts in other sources alone, which an erasure does not take: the change-history rows and mirror copies it lists are for review only.";
+  "This preview matched no account and was given no email, Slack member ID or name, so an erasure would name no one. Preview again with one of them.";
 const BASIS: Record<SpeakerPreviewDocument["match_basis"], string> = {
   email: "email",
   uid: "account",
@@ -92,7 +94,6 @@ export const NOT_ADDED_YET =
 export const ORG_TOO_LARGE_LINE =
   "Too many namespaces for one org-wide preview; choose namespaces to preview (500 at a time).";
 const STARTED = "Erasure started; it shows below as in progress until it ends";
-const ALSO_USER = "Also erase what is filed under this email…";
 /** The word the admin types to erase. */
 export const CONFIRM_WORD = "erase";
 
@@ -220,6 +221,43 @@ interface Choices {
   keepTitles: string[];
   includeNamingDecisions: boolean;
   retitleLater: boolean;
+  /** The mirror codes whose copies the erasure leaves; every other mirror line is included. */
+  leaveMirrors: string[];
+}
+
+/** What a confirmation of the preview does with the decisions and derived rows counted
+ *  outside the caller's reach: an org-wide admin's reaches them (`org`); a namespace
+ *  admin's leaves those outside its namespaces and records each it would erase
+ *  (`recorded`); an answer from a server a release behind says neither and records none
+ *  (`older`). */
+type OutsideFate = "org" | "recorded" | "older";
+
+function outsideFate(answer: SpeakerPreview): OutsideFate {
+  if (answer.decisions_reach === "org") return "org";
+  return answer.decisions_reach === "scope" && answer.outside_line ? "recorded" : "older";
+}
+
+/** The line on `n` decisions in namespaces the caller doesn't administer. */
+function decisionsOutsideLine(n: number, fate: OutsideFate): string {
+  const them = n === 1 ? "it" : "them";
+  const head = `${plural(n, "decision that quotes or names", "decisions that quote or name")} this person ${n === 1 ? "is" : "are"} in namespaces you don't administer`;
+  if (fate === "org") return `${head}: as an org-wide admin, this erasure reaches ${them} too.`;
+  if (fate === "recorded")
+    return `${head}: this erasure leaves ${them} and records each it would erase for a later preview.`;
+  return `${head}: only an org admin's erasure can change ${them}.`;
+}
+
+/** The line on `n` derived records the caller can't list: in namespaces it doesn't
+ *  administer, or shadow rows whose label holds a namespace it can't read. */
+function derivedOutsideLine(n: number, fate: OutsideFate): string {
+  const them = n === 1 ? "it" : "them";
+  const head = `${plural(n, "derived record that quotes or names", "derived records that quote or name")} this person ${n === 1 ? "is" : "are"}`;
+  if (fate === "org")
+    return `${head} where you can't list ${them}: as an org-wide admin, this erasure reaches ${them} too.`;
+  if (fate === "recorded") {
+    return `${head} where you can't list ${them}: this erasure reaches any in its own namespaces and leaves the rest, recording each it would erase for a later preview.`;
+  }
+  return `${head} in namespaces this erasure does not reach: only an org admin's erasure can change ${them}.`;
 }
 
 /** The confirm step's summary, from the answer on screen and the choices made against it. */
@@ -232,17 +270,19 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices, addedLe
   const kept = titles.filter((t) => choices.keepTitles.includes(t)).length;
   const quotingAll = answer.namespaces.flatMap((b) => b.decisions_quoting);
   const namingAll = answer.namespaces.flatMap((b) => b.decisions_naming);
-  const quoting = quotingAll.filter((d) => !d.scrub_only).length;
-  const decisions = quoting + (choices.includeNamingDecisions ? namingAll.length : 0);
+  const { deleted: quoting, stays, asWritten } = quotingCounts(quotingAll);
+  // A decision another writer holds stays whatever the naming option asks.
+  const staying = choices.includeNamingDecisions ? namingAll.filter((d) => d.kept) : namingAll;
+  const decisions = quoting + namingAll.length - staying.length;
   const lines = [
     `Erase this person's words? Their turns are removed from ${plural(selected.length, "document", "documents")}, ` +
       `${plural(titles.length - kept, "title is", "titles are")} rewritten, older versions are purged, and ` +
       `${plural(decisions, "decision is", "decisions are")} deleted. Later syncs will not bring them back. This cannot be undone.`,
   ];
-  const stays = quotingAll.length - quoting;
   if (stays > 0) lines.push(`${staysLine(stays)}.`);
-  const unlinked = namingAll.filter((d) => d.by_field).length;
-  if (!choices.includeNamingDecisions && unlinked > 0) {
+  if (asWritten > 0) lines.push(`${asWrittenLine(asWritten)}.`);
+  const unlinked = staying.filter((d) => d.by_field).length;
+  if (unlinked > 0) {
     lines.push(
       `${plural(unlinked, "decision that names this person stays", "decisions that name this person stay")}, no longer linked to this person as owner or decision maker.`,
     );
@@ -274,46 +314,57 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices, addedLe
     );
   }
   for (const b of answer.namespaces) {
-    for (const m of b.mirrors ?? []) lines.push(mirrorLine(m));
+    for (const m of b.mirrors ?? []) lines.push(mirrorLine(m, null, choices.leaveMirrors.includes(m.code)));
     const rows = (b.code_rows ?? []).length + (b.code_rows_more ?? 0);
     if (rows > 0) {
       lines.push(
-        `${plural(rows, "change-history row", "change-history rows")} by this person's login in ${b.namespace} ${rows === 1 ? "is" : "are"} listed for review: this erasure does not change them.`,
+        `${plural(rows, "change-history row", "change-history rows")} by this person's login in ${b.namespace} ${rows === 1 ? "loses its" : "lose their"} text: each keeps its number, files and merge commit.`,
       );
     }
   }
+  const fate = outsideFate(answer);
   const outside = answer.namespaces.reduce((n, b) => n + b.decisions_outside_scope, 0);
-  if (outside > 0) {
-    lines.push(
-      `${plural(outside, "decision that quotes", "decisions that quote")} this person ${outside === 1 ? "is" : "are"} in namespaces you don't administer and ${outside === 1 ? "stays" : "stay"}, recorded for a later preview.`,
-    );
-  }
-  // The rows not listed are judged the same way, so they count as rows that may go.
+  if (outside > 0) lines.push(decisionsOutsideLine(outside, fate));
+  // The rows not listed are judged the same way, so they count as rows that may go. A row
+  // whose basis rests on copies behind a mirror line the confirmation leaves is kept, and
+  // no listed row says which line it rests on, so a line left makes the count a bound too.
   const derivedMore = answer.namespaces.reduce((n, b) => n + (b.derived_more ?? 0), 0);
+  const leavesLine = answer.namespaces.some((b) =>
+    (b.mirrors ?? []).some((m) => choices.leaveMirrors.includes(m.code)),
+  );
   const derived =
     derivedOf(answer).filter((r) => r.basis === "quotes" || choices.includeNamingDecisions).length + derivedMore;
   if (derived > 0) {
     lines.push(
-      `${derivedMore > 0 ? "Up to " : ""}${plural(derived, "derived record", "derived records")} built from this person's items ${derived === 1 ? "is" : "are"} erased with every version.`,
+      `${derivedMore > 0 || leavesLine ? "Up to " : ""}${plural(derived, "derived record", "derived records")} built from this person's items ${derived === 1 ? "is" : "are"} erased with every version.`,
     );
   }
   const derivedOutside = answer.namespaces.reduce((n, b) => n + (b.derived_outside_scope ?? 0), 0);
-  if (derivedOutside > 0) {
-    lines.push(
-      `${plural(derivedOutside, "derived record that quotes or names", "derived records that quote or name")} this person ${derivedOutside === 1 ? "is" : "are"} in namespaces this erasure does not reach and ${derivedOutside === 1 ? "stays" : "stay"}, recorded for a later preview.`,
-    );
-  }
+  if (derivedOutside > 0) lines.push(derivedOutsideLine(derivedOutside, fate));
   if (answer.derived_line) lines.push(answer.derived_line);
   const earlier = answer.outside_rows?.length ?? 0;
+  const earlierMore = answer.outside_rows_more ?? 0;
   if (earlier > 0) {
+    const verb = choices.includeNamingDecisions
+      ? earlier === 1
+        ? "it quotes or names"
+        : "they quote or name"
+      : earlier === 1
+        ? "it quotes"
+        : "they quote";
     lines.push(
-      `${plural(earlier, "record an earlier erasure left", "records earlier erasures left")} outside ${earlier === 1 ? "its" : "their"} reach ${earlier === 1 ? "is" : "are"} judged again, and erased while ${earlier === 1 ? "it quotes" : "they quote"} this person.`,
+      `${plural(earlier, "record an earlier erasure left", "records earlier erasures left")} outside ${earlier === 1 ? "its" : "their"} reach ${earlier === 1 ? "is" : "are"} judged again, and erased while ${verb} this person.`,
     );
   }
-  if ((outside > 0 || derivedOutside > 0 || earlier > 0) && answer.outside_line) lines.push(answer.outside_line);
+  if ((outside > 0 || derivedOutside > 0 || earlier > 0 || earlierMore > 0) && answer.outside_line) {
+    lines.push(answer.outside_line);
+  }
   const added = answer.added_rows_total ?? 0;
   if (added > 0) {
-    const left = addedLeftOut.length;
+    // Every leave-out the request sends, but one carried onto a listed row the erasure
+    // does not change, which leaves nothing out: a row not listed yet is counted too.
+    const unchanged = new Set((answer.added_rows ?? []).filter((r) => !r.erases).map(addedToken));
+    const left = addedLeftOut.filter((t) => !unchanged.has(t)).length;
     lines.push(
       `${plural(added, "row added from the identifier search is", "rows added from the identifier search are")} changed as ${added === 1 ? "its" : "each"} label says` +
         (left > 0 ? `, less ${plural(left, "row", "rows")} left out.` : "."),
@@ -339,9 +390,14 @@ export function namingLabel(decisions: number, derived: number): string {
   return `Also delete the ${what} that ${decisions + derived === 1 ? "names" : "name"} this person without quoting them`;
 }
 
-/** What a mirror line says: the per-item copies a person erasure leaves, and those of a
- *  source no longer mirrored, which the switch is retiring. */
-export function mirrorLine(line: Pick<SpeakerMirrorLine, "sources" | "retiring">, count?: number | null): string {
+/** What a mirror line says: the per-item copies a person erasure erases the person's words
+ *  in, or leaves when `left`, and those of a source no longer mirrored, which the switch is
+ *  retiring. */
+export function mirrorLine(
+  line: Pick<SpeakerMirrorLine, "sources" | "retiring">,
+  count?: number | null,
+  left = false,
+): string {
   const retiring = new Set(line.retiring ?? []);
   const kept = line.sources.filter((s) => !retiring.has(s));
   const switched = line.sources.filter((s) => retiring.has(s));
@@ -351,7 +407,10 @@ export function mirrorLine(line: Pick<SpeakerMirrorLine, "sources" | "retiring">
   const said: string[] = [];
   if (kept.length > 0) {
     said.push(
-      `${kept.join(", ")} ${kept.length === 1 ? "keeps" : "keep"} per-item copies in ${mirror}: this erasure does not change them. Removing the source or erasing the namespace removes them.`,
+      `${kept.join(", ")} ${kept.length === 1 ? "keeps" : "keep"} per-item copies in ${mirror}: ` +
+        (left
+          ? "this erasure leaves them. Removing the source or erasing the namespace removes them."
+          : "this erasure erases this person's words there too, whether or not you can read the mirror."),
     );
   }
   if (switched.length > 0) {
@@ -403,8 +462,9 @@ export function matchedAccounts(answer: SpeakerPreview): MatchedAccount[] {
 }
 
 /** The member IDs each workspace's lookup found for an email, each line once. A line with
- *  no workspace holds IDs only a stored chat holds beside the email: `matched_ids` shows
- *  those, with how they were found. */
+ *  no workspace holds IDs only a stored chat holds beside the email or on a participant
+ *  whose stored identity holds its person key: `matched_ids` shows those, with how they
+ *  were found. */
 export function resolvedLines(answer: SpeakerPreview): SpeakerResolved[] {
   const out = new Map<string, SpeakerResolved>();
   for (const b of answer.namespaces) {
@@ -454,6 +514,8 @@ export function erasureRefusal(e: unknown): { text: string; stale: boolean } {
         stale: false,
       };
     }
+    // A refusal that waits for every server to run the release reads as an upgrade, never as load.
+    if (isRolloutIncomplete(e)) return { text: humanizeError(e), stale: false };
     if (e.code === "OVERLOADED") return { text: e.serverMessage || e.message, stale: false };
     if (e.code === "AUTH_INSUFFICIENT") return { text: "Erasing across namespaces needs an org admin.", stale: false };
   }
@@ -475,38 +537,41 @@ export interface SpeakerStart {
   fromErasure?: string;
 }
 
-/** `prev` with the added rows of a call that continued its record: the new hash and
- *  `next`'s page of the list, after the rows already listed when `more`. */
+/** `answer` with `notes` joined to its `degraded`, each note once. */
+function withNotes(answer: SpeakerPreview, notes: string[]): SpeakerPreview {
+  return notes.length > 0 ? { ...answer, degraded: [...new Set([...(answer.degraded ?? []), ...notes])] } : answer;
+}
+
+/** `prev` with the added rows of a call that continued its record: `next`'s page of the
+ *  list and its hash, or with `more` the page after the rows already listed and `prev`'s
+ *  hash, which a call that only lists a later page does not answer; `next`'s notes join
+ *  `prev`'s. */
 function withAdded(
   prev: SpeakerPreview,
   next: SpeakerPreview,
   more: boolean,
   unrecorded: SpeakerAddedUnrecorded[] = next.added_unrecorded ?? [],
 ): SpeakerPreview {
-  return {
-    ...prev,
-    preview_sha256: next.preview_sha256,
-    added_rows: more ? [...(prev.added_rows ?? []), ...(next.added_rows ?? [])] : (next.added_rows ?? []),
-    added_rows_total: next.added_rows_total,
-    added_next: next.added_next ?? null,
-    added_unrecorded: more ? prev.added_unrecorded : unrecorded,
-  };
+  return withNotes(
+    {
+      ...prev,
+      preview_sha256: more ? prev.preview_sha256 : next.preview_sha256,
+      added_rows: more ? [...(prev.added_rows ?? []), ...(next.added_rows ?? [])] : (next.added_rows ?? []),
+      added_rows_total: next.added_rows_total,
+      added_next: next.added_next ?? null,
+      added_unrecorded: more ? prev.added_unrecorded : unrecorded,
+    },
+    next.degraded ?? [],
+  );
 }
 
 /** The page that erases one person's words and items across sources: who, then where their
  *  words and items are and what an erasure would change, then a confirm step whose summary is built
  *  from the answer on screen. Identifiers and the answer stay in component state only: a
- *  reload returns to the erasures table. `onAlsoUser`, given to an org admin, is offered
- *  with the started toast to erase the first email's user across the org. */
-export function SpeakerErasure({
-  onBack,
-  start = {},
-  onAlsoUser,
-}: {
-  onBack: (started?: boolean) => void;
-  start?: SpeakerStart;
-  onAlsoUser?: (userId: string) => void;
-}) {
+ *  reload returns to the erasures table. The started toast offers no user erasure, which
+ *  belongs after every erasure of a person's words has completed and the person has been
+ *  answered. */
+export function SpeakerErasure({ onBack, start = {} }: { onBack: (started?: boolean) => void; start?: SpeakerStart }) {
   const identity = useIdentity();
   const whoami = useStore((s) => s.whoami);
   const mine = useStore((s) => s.myNamespaces);
@@ -536,6 +601,7 @@ export function SpeakerErasure({
     keepTitles: [],
     includeNamingDecisions: false,
     retitleLater: true,
+    leaveMirrors: [],
   });
   // The namespaces and names the answer's request named, and the namespaces an earlier
   // answer left unchecked past them: Preview again sends the namespaces again, keeps the
@@ -595,19 +661,26 @@ export function SpeakerErasure({
     if (answer === null && start.fromErasure) body.from_erasure = start.fromErasure;
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(SPEAKER_PREVIEW_MS)]);
-      // Preview again carries every row added so far, each read again by the new preview.
+      // Preview again carries every row added so far, each read again by the new preview;
+      // the notes of listing them say which rows could not be carried.
       let carried: AddedRowsPage[] = [];
+      let carriedTokens = new Set<string>();
+      let listedNotes: string[] = [];
       if (again && answer) {
         const added = identifiers.speaker_names.filter((n) => !askedNames.includes(n));
         Object.assign(body, { selection: narrowedSelection(answer, selection, added) }, earlierOf(answer));
-        carried = pagesOf(await allAdded(answer, signal));
+        const listed = await allAdded(answer, signal);
+        carried = pagesOf(listed.rows);
+        carriedTokens = new Set(listed.rows.map(addedToken));
+        listedNotes = listed.degraded;
         if (carried.length > 0) body.added_rows = carried.slice(0, MAX_ADDED_PAGES);
       }
-      let answered = await speakerPreview(identity.org, body, signal);
+      let answered = withNotes(await speakerPreview(identity.org, body, signal), listedNotes);
       const ignored = answered.ignored_args ?? [];
       // An older server previews afresh without the rows it was sent.
       if (body.added_rows && ignored.includes("added_rows")) throw new Error(NOT_ADDED_YET);
       if (body.from_erasure && ignored.includes("from_erasure")) setUncarried(true);
+      answered = await carryRest(answered, signal);
       const rested = carried.slice(MAX_ADDED_PAGES);
       if (rested.length > 0) answered = await addPages(answered, rested, { namespaces, identifiers }, signal);
       const left = [...new Set([...answered.unchecked_namespaces, ...rest])];
@@ -617,16 +690,25 @@ export function SpeakerErasure({
       setAskedRest(rest);
       setAskedNames(identifiers.speaker_names);
       setAskedIds(identifiers);
-      // A leave-out stays while its row is added again; one the answer carries joins them.
+      // The new answer starts a new record: a leave-out stays only while its row was
+      // carried into it and added again, and the ones a completed erasure carried join
+      // them, so the request names no row the record lacks.
       const dropped = new Set((next.added_unrecorded ?? []).map(addedToken));
-      setAddedLeftOut((l) => [...new Set([...l.filter((t) => !dropped.has(t)), ...(next.added_left_out ?? [])])]);
+      const kept = (t: string) => carriedTokens.has(t) && !dropped.has(t);
+      setAddedLeftOut((l) => [...new Set([...l.filter(kept), ...(next.added_left_out ?? [])])]);
       setSelection(selectionOf(next));
       setChanged(false);
       // A kept title the new answer no longer lists is dropped with it.
       const titles = new Set(
         next.namespaces.flatMap((b) => b.titles_naming.map((t) => `${b.namespace}/${t.source_uri}`)),
       );
-      setChoices((c) => ({ ...c, keepTitles: c.keepTitles.filter((t) => titles.has(t)) }));
+      // So is a left mirror it no longer answers.
+      const codes = new Set(next.namespaces.flatMap((b) => (b.mirrors ?? []).map((m) => m.code)));
+      setChoices((c) => ({
+        ...c,
+        keepTitles: c.keepTitles.filter((t) => titles.has(t)),
+        leaveMirrors: c.leaveMirrors.filter((m) => codes.has(m)),
+      }));
       requestAnimationFrame(() => document.getElementById(headingId)?.focus());
     } catch (e) {
       // Cancel returns to where it came from, every entry and choice kept, with no message.
@@ -656,15 +738,42 @@ export function SpeakerErasure({
     return page;
   };
 
-  /** Every row the answer's record holds as added: those listed and the pages past them. */
-  const allAdded = async (from: SpeakerPreview, signal: AbortSignal): Promise<SpeakerAddedRow[]> => {
-    const rows = [...(from.added_rows ?? [])];
-    for (let next = from.added_next; next; ) {
-      const page = await toRecord(next.arguments, signal);
+  /** Every row the answer's record holds as added that the caller is shown now, with the
+   *  notes of listing them: the record is listed again from its first page, so a row an
+   *  earlier listing left out behind a grant it could not read is carried once the grant
+   *  reads, and its note stays while it does not. Nothing for an answer that added none. */
+  const allAdded = async (
+    from: SpeakerPreview,
+    signal: AbortSignal,
+  ): Promise<{ rows: SpeakerAddedRow[]; degraded: string[] }> => {
+    const rows: SpeakerAddedRow[] = [];
+    const degraded: string[] = [];
+    let next: SpeakerPreviewBody | undefined =
+      (from.added_rows_total ?? 0) > 0
+        ? { namespaces: asked, identifiers: askedIds ?? identifiers, preview_id: from.preview_id }
+        : undefined;
+    while (next) {
+      const page = await toRecord(next, signal);
       rows.push(...(page.added_rows ?? []));
-      next = page.added_next;
+      degraded.push(...(page.degraded ?? []));
+      next = page.added_next?.arguments;
     }
-    return rows;
+    return { rows, degraded };
+  };
+
+  /** `to` with the rest of a completed erasure's added rows carried into its record, a call
+   *  at a time while one names `carried_next`: the last call's hash, list and leave-outs,
+   *  which cover every row carried, and every call's notes. Throws for an older server. */
+  const carryRest = async (to: SpeakerPreview, signal: AbortSignal): Promise<SpeakerPreview> => {
+    let last = to;
+    const degraded: string[] = [];
+    while (last.carried_next) {
+      last = await toRecord(last.carried_next.arguments, signal);
+      degraded.push(...(last.degraded ?? []));
+    }
+    if (last === to) return to;
+    const carriedAll = withAdded(to, { ...last, degraded }, false, to.added_unrecorded ?? []);
+    return { ...carriedAll, added_left_out: last.added_left_out ?? [], carried_next: null };
   };
 
   /** `to` with `pages` added to its record, MAX_ADDED_PAGES a call, with the request it was
@@ -677,14 +786,16 @@ export function SpeakerErasure({
   ): Promise<SpeakerPreview> => {
     let last = to;
     const unrecorded = [...(to.added_unrecorded ?? [])];
+    const degraded: string[] = [];
     for (let i = 0; i < pages.length; i += MAX_ADDED_PAGES) {
       last = await toRecord(
         { ...asked, preview_id: to.preview_id, added_rows: pages.slice(i, i + MAX_ADDED_PAGES) },
         signal,
       );
       unrecorded.push(...(last.added_unrecorded ?? []));
+      degraded.push(...(last.degraded ?? []));
     }
-    return withAdded(to, last, false, unrecorded);
+    return withAdded(to, { ...last, degraded }, false, unrecorded);
   };
 
   /** One added-rows call against the answer on screen, its wait shown; Cancel ends it with
@@ -734,6 +845,7 @@ export function SpeakerErasure({
         reference: reference.trim(),
         requester,
         reportId: start.reportId,
+        leaveMirrors: choices.leaveMirrors,
         addedLeftOut,
       },
     );
@@ -763,9 +875,7 @@ export function SpeakerErasure({
     try {
       const body = requestOf(answer);
       await requestSpeakerErasure(identity.org, body);
-      const first = identifiers.emails[0];
-      if (onAlsoUser && first) toast(STARTED, "ok", { action: { label: ALSO_USER, run: () => onAlsoUser(first) } });
-      else toast(STARTED, "ok");
+      toast(STARTED, "ok");
       onBack(true);
     } catch (e) {
       const refused = erasureRefusal(e);
@@ -865,7 +975,7 @@ export function SpeakerErasure({
           />
           <Field
             label="Accounts in other sources"
-            helper="KIND:ID as the source writes it, one per line, such as the code-host login github:octo."
+            helper="KIND:ID as the source writes it, one per line: a code-host login (github:octo) or a user id (github:id:<number>, linear:<user id>, notion:<user id>)."
             value={accounts}
             onChange={setAccounts}
             disabled={busy !== null}
@@ -951,8 +1061,15 @@ export function SpeakerErasure({
               }
               onMore={() =>
                 continued("Listing more added rows.", async (from, signal) => {
-                  if (!from.added_next) return from;
-                  return withAdded(from, await toRecord(from.added_next.arguments, signal), true);
+                  // A page can list none of its rows to this caller and still name the next:
+                  // read on until a page lists one or the list ends.
+                  let to = from;
+                  while (to.added_next) {
+                    const page = await toRecord(to.added_next.arguments, signal);
+                    to = withAdded(to, page, true);
+                    if ((page.added_rows ?? []).length > 0) break;
+                  }
+                  return to;
                 })
               }
             />
@@ -1151,10 +1268,11 @@ function PreviewStep({
         )),
       )}
       <Titles blocks={blocks} />
-      <Decisions blocks={blocks} />
-      <Derived blocks={blocks} line={answer.derived_line ?? ""} />
+      <Decisions blocks={blocks} fate={outsideFate(answer)} />
+      <Derived blocks={blocks} line={answer.derived_line ?? ""} fate={outsideFate(answer)} />
       <LeftOutside answer={answer} />
       {added}
+      <DegradedNotes notes={answer.degraded ?? []} />
       {blocks.flatMap((b) => b.changes).length > 0 && (
         <ul className="list-disc pl-5 text-sm">
           {blocks.flatMap((b) =>
@@ -1223,7 +1341,10 @@ function ConfirmStep({
   const titles = answer.namespaces.flatMap((b) =>
     b.titles_naming.filter((t) => t.can_retitle).map((t) => ({ token: `${b.namespace}/${t.source_uri}`, ...t })),
   );
-  const naming = answer.namespaces.reduce((n, b) => n + b.decisions_naming.length, 0);
+  const naming = answer.namespaces.reduce((n, b) => n + b.decisions_naming.filter((d) => !d.kept).length, 0);
+  const mirrors = answer.namespaces.flatMap((b) =>
+    (b.mirrors ?? []).filter((m) => m.sources.some((src) => !(m.retiring ?? []).includes(src))),
+  );
   const namingDerived = derivedOf(answer).filter((r) => r.basis === "names").length;
   return (
     <div className="space-y-4">
@@ -1245,6 +1366,25 @@ function ConfirmStep({
                 change({
                   keepTitles:
                     on === true ? [...choices.keepTitles, t.token] : choices.keepTitles.filter((x) => x !== t.token),
+                })
+              }
+            />
+          ))}
+        </fieldset>
+      )}
+      {mirrors.length > 0 && (
+        <fieldset className="space-y-1">
+          <legend className="text-sm font-medium">Mirrors of per-item sources</legend>
+          {mirrors.map((m) => (
+            <Checkbox
+              key={m.code}
+              label={`Leave the copies ${m.sources.join(", ")} ${m.sources.length === 1 ? "keeps" : "keep"} in mirror ${m.code}`}
+              checked={choices.leaveMirrors.includes(m.code)}
+              disabled={busy}
+              onCheckedChange={(on) =>
+                change({
+                  leaveMirrors:
+                    on === true ? [...choices.leaveMirrors, m.code] : choices.leaveMirrors.filter((x) => x !== m.code),
                 })
               }
             />
@@ -1575,6 +1715,17 @@ const OUTSIDE_NOUNS: Record<SpeakerOutsideRow["kind"], string> = {
   shadow: "shadow row",
 };
 
+/** A listed row's agent, user and session, each that is set: what tells two memories of
+ *  one key in a namespace apart. */
+function outsideIdentity(r: SpeakerOutsideRow): string[] {
+  const parts: [string, string][] = [
+    ["agent", r.agent],
+    ["user", r.user_id],
+    ["session", r.session_id],
+  ];
+  return parts.filter(([, v]) => v && v !== "-").map(([label, v]) => `${label} ${v}`);
+}
+
 /** The rows earlier erasures of the person left outside their reach: listed where the
  *  caller administers, counted elsewhere, with the line on who erases such a copy, which
  *  also shows when this preview's confirmation would leave one. */
@@ -1593,8 +1744,13 @@ function LeftOutside({ answer }: { answer: SpeakerPreview }) {
           </p>
           <ul className="list-disc pl-5">
             {rows.map((r) => (
-              <li key={`${r.kind}/${r.namespace}/${r.key}`}>
-                {OUTSIDE_NOUNS[r.kind]} · {r.namespace}/{r.key} · {r.basis === "quotes" ? "quoted them" : "named them"}
+              <li key={JSON.stringify([r.kind, r.namespace, r.agent, r.user_id, r.session_id, r.key])}>
+                {[
+                  OUTSIDE_NOUNS[r.kind],
+                  `${r.namespace}/${r.key}`,
+                  ...outsideIdentity(r),
+                  r.basis === "quotes" ? "quoted them" : "named them",
+                ].join(" · ")}
               </li>
             ))}
           </ul>
@@ -1602,8 +1758,8 @@ function LeftOutside({ answer }: { answer: SpeakerPreview }) {
       )}
       {more > 0 && (
         <p>
-          {plural(more, "more record", "more records")} left outside the reach of earlier erasures, in namespaces you
-          don't administer or past the 500 listed.
+          {plural(more, "more record", "more records")} left outside the reach of earlier erasures, where you can't list{" "}
+          {more === 1 ? "it" : "them"} or past the 500 listed.
         </p>
       )}
       {answer.outside_line && <p className="text-xs text-text-muted">{answer.outside_line}</p>}
@@ -1620,7 +1776,7 @@ const DERIVED_KINDS: { kind: SpeakerDerivedRow["kind"]; one: string; many: strin
 /** The rows built from the person's items that quote or name them, per kind, each with its
  *  basis and the link it records; the counts of those in the erasure's reach it does not
  *  list and of those outside its reach; and the fixed line on how an erasure judges them. */
-function Derived({ blocks, line }: { blocks: SpeakerPreviewNamespace[]; line: string }) {
+function Derived({ blocks, line, fate }: { blocks: SpeakerPreviewNamespace[]; line: string; fate: OutsideFate }) {
   const rows = blocks.flatMap((b) => b.derived_rows ?? []);
   const more = blocks.reduce((n, b) => n + (b.derived_more ?? 0), 0);
   const outside = blocks.reduce((n, b) => n + (b.derived_outside_scope ?? 0), 0);
@@ -1637,13 +1793,7 @@ function Derived({ blocks, line }: { blocks: SpeakerPreviewNamespace[]; line: st
           {more === 1 ? "it" : "them"}; an erasure judges {more === 1 ? "it" : "them"} too.
         </p>
       )}
-      {outside > 0 && (
-        <p>
-          {plural(outside, "derived record that quotes or names", "derived records that quote or name")} this person{" "}
-          {outside === 1 ? "is" : "are"} in namespaces this erasure does not reach: this erasure leaves{" "}
-          {outside === 1 ? "it" : "them"} and records {outside === 1 ? "it" : "them"} for a later preview.
-        </p>
-      )}
+      {outside > 0 && <p>{derivedOutsideLine(outside, fate)}</p>}
       {line && <p className="text-xs text-text-muted">{line}</p>}
     </section>
   );
@@ -1719,17 +1869,39 @@ function Titles({ blocks }: { blocks: SpeakerPreviewNamespace[] }) {
   );
 }
 
-/** Kept decisions whose earlier versions or pending proposals quote the person. */
+/** The quoting decisions an erasure deletes, those that stay because only their earlier
+ *  versions or pending proposals quote the person, and those another writer recorded that
+ *  stay with their current version as written. */
+function quotingCounts(all: SpeakerQuotingDecision[]): { deleted: number; stays: number; asWritten: number } {
+  const stays = all.filter((q) => q.scrub_only).length;
+  const asWritten = all.filter((q) => !q.scrub_only && q.kept).length;
+  return { deleted: all.length - stays - asWritten, stays, asWritten };
+}
+
+/** Kept decisions, whose earlier versions and pending proposals lose the person's words. */
 function staysLine(n: number): string {
   return `${plural(n, "decision stays", "decisions stay")}; this person's words are removed from ${n === 1 ? "its" : "their"} earlier versions and pending proposals`;
 }
 
-function Decisions({ blocks }: { blocks: SpeakerPreviewNamespace[] }) {
+/** Kept decisions another writer recorded whose current version quotes the person: that
+ *  version stays as written, and only the earlier ones and pending proposals lose the
+ *  person's words. */
+function asWrittenLine(n: number): string {
+  const one = n === 1;
+  return (
+    `${plural(n, "decision recorded directly stays", "decisions recorded directly stay")} as written: ` +
+    `${one ? "its current version still quotes" : "their current versions still quote"} this person, ` +
+    "whose words are removed only from earlier versions and pending proposals"
+  );
+}
+
+function Decisions({ blocks, fate }: { blocks: SpeakerPreviewNamespace[]; fate: OutsideFate }) {
   const all = blocks.flatMap((b) => b.decisions_quoting);
-  const quoting = all.filter((q) => !q.scrub_only);
-  const stays = all.length - quoting.length;
+  const { stays, asWritten } = quotingCounts(all);
+  const quoting = all.filter((q) => !q.scrub_only && !q.kept);
   const naming = blocks.flatMap((b) => b.decisions_naming);
   const unlinked = naming.filter((d) => d.by_field).length;
+  const always = naming.filter((d) => d.kept).length;
   const outside = blocks.reduce((n, b) => n + b.decisions_outside_scope, 0);
   const mentions = blocks.reduce((n, b) => n + b.mentions, 0);
   const kept = quoting.filter((q) => q.frozen).length;
@@ -1738,9 +1910,16 @@ function Decisions({ blocks }: { blocks: SpeakerPreviewNamespace[] }) {
     unlinked > 0
       ? `, unlinking ${one ? "it" : `${unlinked.toLocaleString()} of them`} from this person as owner or decision maker`
       : "";
+  // A decision another writer holds is kept whatever the naming option asks.
+  const direct = "recorded directly";
+  const unless = always === naming.length ? `, ${direct},` : ` unless asked to delete ${one ? "it" : "them"} too,`;
   const namingKept =
-    `An erasure keeps ${one ? "this decision" : "these decisions"} unless asked to delete ${one ? "it" : "them"} too, ` +
+    `An erasure keeps ${one ? "this decision" : "these decisions"}${unless} ` +
     `and removes this person's words from ${one ? "its" : "their"} earlier versions and pending proposals${unlinking}.`;
+  const alwaysKept =
+    always > 0 && always < naming.length
+      ? ` ${always.toLocaleString()} of them, ${direct}, ${always === 1 ? "stays" : "stay"} whatever you choose.`
+      : "";
   if (!all.length && !naming.length && !outside && !mentions) return null;
   return (
     <section className="space-y-1 text-sm">
@@ -1752,16 +1931,12 @@ function Decisions({ blocks }: { blocks: SpeakerPreviewNamespace[] }) {
         </p>
       )}
       {stays > 0 && <p>{staysLine(stays)}.</p>}
-      {outside > 0 && (
-        <p>
-          {plural(outside, "decision that quotes or names", "decisions that quote or name")} this person{" "}
-          {outside === 1 ? "is" : "are"} in namespaces you don't administer: this erasure leaves{" "}
-          {outside === 1 ? "it" : "them"} and records {outside === 1 ? "it" : "them"} for a later preview.
-        </p>
-      )}
+      {asWritten > 0 && <p>{asWrittenLine(asWritten)}.</p>}
+      {outside > 0 && <p>{decisionsOutsideLine(outside, fate)}</p>}
       {naming.length > 0 && (
         <p>
           {plural(naming.length, "decision names", "decisions name")} this person without quoting them. {namingKept}
+          {alwaysKept}
         </p>
       )}
       {mentions > 0 && (

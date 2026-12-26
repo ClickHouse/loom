@@ -96,6 +96,8 @@ import { ListState } from "../components/ui/ListState";
 import { DropZone } from "../components/ui/DropZone";
 import { captureFileDrop } from "../lib/folderUpload";
 import { ListTime } from "../components/ui/ListTime";
+import { AuthorityBadge, authorityShown, CreatedAt, createdShown } from "../components/ReadEvidence";
+import { parseChTime } from "../lib/chTime";
 import { ExternalLink } from "../components/ui/ExternalLink";
 import { DiscussionTurns } from "../components/DiscussionTurns";
 import { displayLink } from "../lib/displayLink";
@@ -132,9 +134,11 @@ import type { ClaimCreateVersion } from "../flows/CreateCollectionDialog";
 import { useTreeHeight } from "../lib/useTreeHeight";
 import { DocumentAtTime, DocumentRevisions, PAST_READ_ONLY } from "./DocumentAtTime";
 import { LibraryPassages, PASSAGES_PANEL_ID } from "./LibraryPassages";
+import { DOC_PAGE_CHARS, DocumentRange, joinPage } from "./DocumentRange";
 import { CheckQuote } from "./CheckQuote";
 import { ReportProblemButton } from "../flows/ReportProblemButton";
 import { AskToRemoveButton } from "../flows/AskToRemoveButton";
+import type { RemovalNoun } from "../flows/AskToRemoveDialog";
 import { ASK_TO_REMOVE } from "../lib/reportWords";
 import { SchemaCheckSection } from "../flows/SchemaCheckSection";
 import { EditDocumentMetadataDialog } from "../flows/EditDocumentMetadataDialog";
@@ -162,6 +166,7 @@ import { useLinkTemplates } from "../components/docs/MarkCallout";
 import { ReplacedByBadge } from "../components/docs/ReplacedByBadge";
 import { TrustLine } from "../components/docs/TrustLine";
 import { LegalHoldBadge, orderedHolds } from "../components/LegalHoldBadge";
+import { LabelBadge } from "../components/LabelBadge";
 import {
   canPlace,
   holdErrorCopy,
@@ -248,9 +253,9 @@ const HIDDEN_FILTER_IGNORED = "Holds hidden text is not available on this deploy
 const HIDDEN_CHOICE_IGNORED = "Choosing the hidden passages agents read is not available on this deployment yet.";
 // The eleven fields a Library row and its dialogs read. Unprojected, a page of a hundred
 // is 72 kB, a third of it the content_preview no row renders (the row shows the
-// description). A document's source link, source date and hidden-text fields come with
-// its row when set and are not named: a server that predates them refuses a name it
-// does not know.
+// description). A document's source link, source date and hidden-text fields, and a held
+// document's hold fields, come with its row when set and are not named: a server that
+// predates them refuses a name it does not know.
 const LIBRARY_LIST_FIELDS = [
   "source_uri",
   "title",
@@ -737,7 +742,7 @@ export function Documents() {
   // The document a namespace admin places a legal hold on from its menu.
   const [holding, setHolding] = useState<KnowledgeEntry | null>(null);
   // The transcript or thread a reader asks the namespace's admins to remove, from its menu.
-  const [askingRemoval, setAskingRemoval] = useState<{ entry: KnowledgeEntry; noun: DiscussionNoun } | null>(null);
+  const [askingRemoval, setAskingRemoval] = useState<{ entry: KnowledgeEntry; noun: RemovalNoun } | null>(null);
   // The copy Exclude from its source… asks about, with the document rule's dry run.
   const [excluding, setExcluding] = useState<
     | (DocumentRuleProbe & {
@@ -1349,14 +1354,9 @@ export function Documents() {
   // Bumped by each open and by leaving the place: what an older open reads arrives too late.
   const openSeq = useRef(0);
   // The previewed document as read for open `opened`: at a record time, the passages of
-  // then; else with the passages its original hid, which a person reads to review them;
-  // null, said, when the read fails.
+  // then, whole; else as `readNow` reads it; null, said, when the read fails.
   const readPreview = (r: KnowledgeEntry, opened: number) =>
-    getKnowledge(
-      placeOf(r),
-      r.source_uri,
-      then ? { knownAsOf: then } : r.holds_hidden_text ? { includeHidden: true } : {},
-    )
+    (then ? getKnowledge(placeOf(r), r.source_uri, { knownAsOf: then }) : readNow(placeOf(r), r))
       .then((d) => {
         // No block: today's document from a server that did not read the time.
         if (then && !d.history_coverage) throw new Error(NOT_ANSWERED);
@@ -1938,6 +1938,8 @@ export function Documents() {
   const pastPanel = !!then || !!pastDoc;
   // The open marks of the document as it is now, each above its section in the text.
   const previewMarks = (!pastPanel && previewDoc?.found && previewDoc.stale_sections) || [];
+  // Where the document as it is now came from and who wrote it, "" when the read states none.
+  const previewProvenance = !pastPanel && previewDoc?.found ? provenanceLine(previewDoc) : "";
   // A document with no stored file shows its text where the file would be, once it is read.
   const textInPlace = !previewLoading && !!previewEntry && !previewEntry.has_blob;
   // A linked mark's callout, once the document's text shows it.
@@ -2558,6 +2560,11 @@ export function Documents() {
       </PageContainer>,
     );
   }
+
+  // Only the namespace's own copy: a mirrored one, served with no properties, is removed
+  // where its source is held, and the request would find nothing here.
+  const askNoun =
+    !repository && !then && previewDoc?.found && previewDoc.properties ? previewRemovalNoun(previewDoc) : null;
 
   return libraryPage(
     <PageContainer>
@@ -3186,6 +3193,34 @@ export function Documents() {
                 </span>
               </>
             )}
+            {/* As a search hit of the document says them. */}
+            {createdShown(previewDoc?.created_at) && (
+              <>
+                <span>·</span>
+                <CreatedAt time={previewDoc?.created_at} />
+              </>
+            )}
+            {/* A repository's file names its repository and is never checked. */}
+            {previewDoc?.synced_from && previewDoc.text_owner?.kind === "source" && (
+              <>
+                <span>·</span>
+                <span>
+                  {parseChTime(previewDoc.synced_from.synced_at) ? (
+                    <>
+                      Checked <ListTime time={previewDoc.synced_from.synced_at} quiet />
+                    </>
+                  ) : (
+                    "Last check unknown"
+                  )}
+                </span>
+              </>
+            )}
+            {authorityShown(previewDoc?.authority) && (
+              <>
+                <span>·</span>
+                <AuthorityBadge authority={previewDoc.authority} />
+              </>
+            )}
             {/* Only a link that passed the check is an `href`. */}
             {previewLink && (
               <>
@@ -3212,6 +3247,7 @@ export function Documents() {
             {previewEntry?.on_hold && previewEntry.hold_ids?.length ? (
               <LegalHoldBadge holdIds={previewEntry.hold_ids} namespace={previewNs} facts={holdFacts} />
             ) : null}
+            {!pastPanel && previewDoc?.found && <LabelBadge label={previewDoc.label} />}
             {!pastPanel && (
               <ReplacedByBadge replacedBy={previewDoc?.replaced_by} pageNs={previewNs} onOpen={openPassage} />
             )}
@@ -3312,15 +3348,13 @@ export function Documents() {
                   }}
                 />
               )}
-              {/* A meeting transcript or a Slack thread, as the server names one: a person
-                  in it asks the namespace's admins to remove it or their words. Only the
-                  namespace's own copy: a mirrored one, served with no properties, is removed
-                  where its source is held, and the request would find nothing here. */}
-              {!repository && !then && previewDoc?.found && previewDoc.discussion?.kind && previewDoc.properties && (
+              {/* A meeting, a thread or a page that names who wrote its blocks: a person in
+                  it asks the namespace's admins to remove it or their words. */}
+              {askNoun && (
                 <AskToRemoveButton
                   place={placeOf(previewEntry)}
                   target={{ source_uri: previewEntry.source_uri }}
-                  noun={previewDoc.discussion.kind === "chat" ? "thread" : "meeting"}
+                  noun={askNoun}
                 />
               )}
               <Tip
@@ -3400,6 +3434,18 @@ export function Documents() {
             </div>
           )}
         </div>
+        {previewEntry && previewDoc?.found && !previewDoc.history_coverage && (
+          <DocumentRange
+            key={`range:${placeOf(previewEntry).namespace}/${previewEntry.source_uri}`}
+            doc={previewDoc}
+            place={placeOf(previewEntry)}
+            onPage={(shown, page) => {
+              // A page joins the read it follows: one that lands after another read or
+              // another document replaced it is dropped.
+              setPreviewDoc((d) => (d === shown ? joinPage(shown, page) : d));
+            }}
+          />
+        )}
         <JumpList marks={previewMarks} onJump={(m) => jumpToCallout(m, () => setShowText(true))} />
         {previewEntry && previewDoc?.found && previewDoc.discussion && !pastPanel && (
           // Keyed by the document and its revision: a rewrite reads its turns from the start.
@@ -3423,6 +3469,7 @@ export function Documents() {
               onChoose={(visible) => void chooseHidden(visible)}
             />
           )}
+          {previewProvenance && <p className="mt-2 text-xs text-text-muted">{previewProvenance}</p>}
           {previewDoc?.found && !pastPanel && !!previewDoc.bidi_controls && (
             <p className="mt-2 text-xs text-text-muted">{bidiLine(previewDoc.bidi_controls)}</p>
           )}
@@ -3450,7 +3497,17 @@ export function Documents() {
               owner={previewDoc.text_owner}
               writeReason={writerReason(previewNs)}
               onUpload={repository ? undefined : () => replaceFromPreview(previewEntry)}
-              onReplace={repository ? undefined : () => replaceFromPreview(previewEntry, previewDoc.content ?? "")}
+              // A text read in part is no text to start a replacement from: a read served by
+              // range holds the whole text only once it is complete.
+              onReplace={
+                repository
+                  ? undefined
+                  : () =>
+                      replaceFromPreview(
+                        previewEntry,
+                        previewDoc.range && !previewDoc.complete ? undefined : (previewDoc.content ?? ""),
+                      )
+              }
               onOpenSource={openPassage}
               openDrafts={previewEntry.open_drafts ?? undefined}
               onReviewDraft={setDraft}
@@ -3532,6 +3589,7 @@ export function Documents() {
                 onReload={reopenPreview}
                 derivedFrom={previewDoc.derived_from}
                 properties={previewDoc.properties}
+                facets={previewDoc.facets}
                 onOpen={openPassage}
                 restsOn={previewDoc.rests_on}
                 owner={previewDoc.text_owner}
@@ -3618,6 +3676,34 @@ export function Documents() {
   );
 }
 
+const SOURCE_CLASS_LABELS: Record<string, string> = {
+  imported: "Imported",
+  external: "Fetched",
+  extracted: "Extracted",
+  derived: "Derived",
+  observed: "Observed",
+};
+const AUTHOR_KIND_LABELS: Record<string, string> = {
+  person: "written by a person",
+  bot: "written by a bot",
+  agent: "written by an agent",
+};
+
+/** Where a document's text came from, who wrote it and how its writer knows it, as one
+ *  line: "Imported · written by a bot · reported". "" when the read states none of them;
+ *  text written directly (`asserted`) names no class. */
+export function provenanceLine(
+  doc: Pick<KnowledgeDocument, "source_class" | "author_kind" | "evidence_class">,
+): string {
+  return [
+    SOURCE_CLASS_LABELS[doc.source_class ?? ""],
+    AUTHOR_KIND_LABELS[doc.author_kind ?? ""],
+    doc.evidence_class || undefined,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 /** The note under a document whose text holds bidirectional controls. */
 export function bidiLine(n: number): string {
   return `The text holds ${n === 1 ? "1 bidirectional control" : `${n} bidirectional controls`}, which can make it read in another order than it displays.`;
@@ -3633,6 +3719,26 @@ function downloadLabel(r: KnowledgeEntry): string {
   return ["Download" + (kind ? ` ${kind}` : " original file"), size].filter(Boolean).join(", ");
 }
 
+/** What the preview's read of now asks of a document. One whose original hid text
+ *  (`hidden`) is read with those passages, for a person to choose which ones agents read,
+ *  and whole: the choice sends every passage shown, so a page's list would drop the others.
+ *  One with open marks (`marked`) is read whole too, so each callout sits at its section.
+ *  Any other document is read a page at a time. */
+function previewRead(hidden: boolean, marked: boolean): { includeHidden?: true; replyChars?: number } {
+  if (hidden) return { includeHidden: true };
+  return marked ? {} : { replyChars: DOC_PAGE_CHARS };
+}
+
+/** The preview's read of `r` now, as `previewRead` asks by its list row. A first page that
+ *  finds what the row, read earlier, did not name (open marks, or hidden passages left out
+ *  of its text) has the document read again as `previewRead` asks by that page. */
+async function readNow(place: { org: string; namespace: string }, r: KnowledgeEntry): Promise<KnowledgeDocument> {
+  const d = await getKnowledge(place, r.source_uri, previewRead(!!r.holds_hidden_text, !!r.marks?.length));
+  const hidden = !!d.hidden_omitted;
+  if (d.complete !== false || !(hidden || d.stale_sections?.length)) return d;
+  return getKnowledge(place, r.source_uri, previewRead(hidden, true));
+}
+
 /** How the document came in, by where its text is changed: a pasted or written text is not
  *  an upload. The read's owner, else the listed row's: a read at a record time or of one
  *  revision names none, and the label holds while the read is in flight. From a server that
@@ -3640,7 +3746,11 @@ function downloadLabel(r: KnowledgeEntry): string {
 function cameFrom(doc: KnowledgeDocument | null, entry: KnowledgeEntry): string {
   const owner = doc?.text_owner ?? entry.text_owner;
   if (owner?.kind === "loom") return "Added as text";
-  if (owner?.kind === "source") return owner.source_name ? `Synced from ${owner.source_name}` : "Synced";
+  if (owner?.kind === "source") {
+    // The source a search hit of the copy names, else the one its owner names.
+    const name = doc?.synced_from?.name || owner.source_name;
+    return name ? `Synced from ${name}` : "Synced";
+  }
   if (owner?.kind === "repository") return `Mirrored from ${owner.repo_name || "a repository"}`;
   return owner?.kind === "file" || entry.has_blob ? "Uploaded" : "Added";
 }
@@ -3667,7 +3777,7 @@ interface DocRowActions {
   exclude: (r: KnowledgeEntry) => void;
   /** Ask the namespace's admins to remove a transcript or a thread; null where no request
    *  is asked (a trunk, a record time). */
-  askRemoval: ((r: KnowledgeEntry, noun: DiscussionNoun) => void) | null;
+  askRemoval: ((r: KnowledgeEntry, noun: RemovalNoun) => void) | null;
   move: (r: KnowledgeEntry) => void;
   /** Selection, for the bulk writes, by the row's key; a row whose writes are unavailable has none. */
   toggle: (key: string, range?: boolean) => void;
@@ -3798,14 +3908,22 @@ interface DocRowProps {
 // server/knowledge/domain/sources.py).
 const LISTING_TITLE = /^Meeting \d{9,12} \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/;
 
-type DiscussionNoun = "meeting" | "thread";
-
 /** What a row is as a discussion a person in it may ask to remove: a transcript of one of
  *  the place's recording sources, or a Slack thread; null for any other row, whose
  *  metadata a list row does not carry (the preview offers the request for those). */
-function discussionNoun(r: KnowledgeEntry, recordingLinks: boolean | null | undefined): DiscussionNoun | null {
+function discussionNoun(r: KnowledgeEntry, recordingLinks: boolean | null | undefined): RemovalNoun | null {
   if (recordingLinks !== undefined) return "meeting";
   return r.source_uri.startsWith("slack://") ? "thread" : null;
+}
+
+/** What a read document is as an item a person in it may ask to remove: a meeting or a
+ *  thread (a chat, issue, change request or email thread) as the server names its
+ *  discussion, or a page of a page store, whose map names who wrote its blocks as the
+ *  server's `turn_mapped_doc` reads it; null for any other document. */
+function previewRemovalNoun(doc: KnowledgeDocument): RemovalNoun | null {
+  const kind = doc.discussion?.kind;
+  if (kind) return kind === "chat" ? "thread" : "meeting";
+  return doc.synced_from?.kind === "notion" ? "page" : null;
 }
 
 // Memoised: a hundred rows of Click UI checkboxes, badges, icons and menus rendered again
@@ -3846,7 +3964,7 @@ const DocRow = memo(function DocRow({
         { label: "Replace content", icon: "refresh", reason: writeReason, onSelect: () => replace(r) },
         { label: "Edit details", icon: "pencil", reason: writeReason, onSelect: () => edit(r) },
         { label: "Move to…", icon: "arrow-right", reason: writeReason, onSelect: () => move(r) },
-        { label: "Stewardship…", icon: "user", onSelect: () => actions.steward(r) },
+        { label: "Owners & review dates…", icon: "user", onSelect: () => actions.steward(r) },
         ...(placeHold ? [{ label: "Place legal hold…", icon: "lock", onSelect: placeHold } satisfies RowMenuItem] : []),
       ];
   const menu: RowMenuItem[] = [

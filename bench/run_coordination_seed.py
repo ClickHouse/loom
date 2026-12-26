@@ -174,6 +174,7 @@ import httpx
 from server.code.domain.index.remote import reference_tag
 from server.code.store import run_links
 from server.code.store.index import CodeRepo
+from server.core import label_scope
 from server.core.ch import get_client, own_write_reads, query_tag
 from server.core.ch_names import database
 from server.core.datetimes import naive_utc_now_ms
@@ -618,8 +619,8 @@ def decision_record_rows(
     org: str, namespace: str, n: int, template: dict[str, Any], *, now: datetime
 ) -> list[dict[str, Any]]:
     """`n` active decision records of `namespace`, each a copy of `template` (a record the
-    decision handler wrote: `schema_id` and `record_json`) under a key of its own, recorded
-    by one of `n // 5` other runs over the last 90 days."""
+    decision handler wrote: `schema_id`, `record_json` and `source_class`) under a key of
+    its own, recorded by one of `n // 5` other runs over the last 90 days."""
     record = json.loads(template["record_json"])
     rows = []
     for i in range(n):
@@ -650,6 +651,10 @@ def decision_record_rows(
                 "created_at": at,
                 "updated_at": at,
                 "tombstoned_at": None,
+                # The handler's class: a row left at '' is read as `imported` and fenced.
+                "source_class": str(template["source_class"]),
+                # No label: a seeded record derives from no read of another namespace.
+                **label_scope.head_defaults(),
             }
         )
     return rows
@@ -807,7 +812,7 @@ async def _seed_code_catch_up(args: argparse.Namespace) -> dict[str, Any]:
     page = [pr for _, pr in window[args.catch_up_limit : 2 * args.catch_up_limit]]
     linked = await _linked_runs(args.org, remote, page[: args.runs])
     template = await ch.query_one(
-        "SELECT toString(schema_id) AS schema_id, schema_name, record_json"
+        "SELECT toString(schema_id) AS schema_id, schema_name, record_json, source_class"
         " FROM loom.memory_records WHERE org = {org:String} AND namespace = {ns:String}"
         " AND JSONExtractString(record_json, 'run_id') != '' LIMIT 1",
         {"org": args.org, "ns": _CATCH_UP_TEAMS[0]},

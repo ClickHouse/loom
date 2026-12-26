@@ -5,8 +5,9 @@ restore of either finds them. A preview record lives in ClickHouse alone, and a 
 it did not answer reads as none.
 
 A defect these fail on: a ClickHouse row written ahead of a failed Postgres insert, a
-read that trusts one store alone, an older value of a document winning, and a page that
-skips an item one store holds past the other's page.
+read that trusts one store alone, an older value of a document winning, a page that
+skips an item one store holds past the other's page, and a read by keys that binds more
+keys than one ClickHouse form field carries.
 """
 
 from __future__ import annotations
@@ -17,9 +18,12 @@ from typing import Any
 
 import pytest
 
+from server.core import ch_params
 from server.core.datetimes import naive_utc_now
+from server.erasure.domain.scopes import IdentifiedHashes
 from server.erasure.store import speaker_items
 from server.erasure.store.speaker_items import After, Item
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.speaker_world import ERASURE_ID, NS, ORG, WHEN
 
 # Values as the saga writes them: sorted keys, compact.
@@ -243,6 +247,44 @@ async def test_a_record_too_close_to_its_ttl_or_with_no_stamp_holds_none_of_it(
     assert await speaker_items.read_preview(ORG, PREVIEW_ID, NS, ch=stores) is None  # type: ignore[arg-type]
 
 
+async def test_the_ids_found_by_identity_are_read_in_one_statement_bounded_per_kind() -> None:
+    """Fails when a confirmation reads another preview's ids, another kind's rows, a
+    namespace its request does not name or a record too old to confirm, takes a member id
+    hash for an upstream id's or the reverse, or reads them without a bound on each kind."""
+    rows = [
+        {"value": "slack_id", "key": "h1"},
+        {"value": "slack_id", "key": "h2"},
+        {"value": "uid", "key": "h3"},
+    ]
+    ch = RecordingCH().on("SELECT value, key", rows)
+    before = naive_utc_now()
+    found = await speaker_items.read_identified(ORG, PREVIEW_ID, ["ops", NS, NS], limit=21, ch=ch)  # type: ignore[arg-type]
+    assert found == IdentifiedHashes(frozenset({"h1", "h2"}), frozenset({"h3"}))
+    [read] = ch.statements()
+    since = read.params.pop("since")
+    assert read.params == {
+        "org": ORG,
+        "id": PREVIEW_ID,
+        "kind": speaker_items.PREVIEW_IDENTIFIED,
+        "nss": sorted({NS, "ops"}),
+        "limit": 21,
+    }
+    confirmable = speaker_items.PREVIEW_CONFIRMABLE
+    assert before - confirmable <= since <= naive_utc_now() - confirmable
+    assert "requested_at > {since:DateTime}" in read.sql
+    assert "LIMIT {limit:UInt32} BY value" in read.sql
+    assert speaker_items.identified_item(NS, "uid", "h3") == (
+        speaker_items.PREVIEW_IDENTIFIED,
+        NS,
+        "h3",
+        "uid",
+    )
+    assert speaker_items.PREVIEW_IDENTIFIED not in speaker_items.PREVIEW_ROWS  # never copied
+    none = await speaker_items.read_identified(ORG, PREVIEW_ID, [], limit=21, ch=ch)  # type: ignore[arg-type]
+    assert none == IdentifiedHashes()
+    assert len(ch.calls) == 1
+
+
 # Fails when a saga copies a record whose rows merges may already have removed.
 async def test_a_marker_is_answered_only_within_the_age_asked(stores: Stores) -> None:
     copyable = speaker_items.PREVIEW_COPYABLE
@@ -312,3 +354,45 @@ async def test_the_record_writer_bounds_each_insert_by_write_bytes(
     await writer.add([big])  # a row past the bound goes alone
     await writer.close()
     assert writes == [runs[:1], runs[1:2], runs[2:], [big]]
+
+
+# Keys as a call adding 20 pages of rows sends them: long addresses of one namespace, and
+# the two keys of each memory, about 200 KB rendered, past the field ClickHouse carries.
+_LONG_KEYS = [
+    *(f"drive://acme/shared/finance/2026/quarterly-review-{i:05d}.xlsx" for i in range(1500)),
+    *(
+        json.dumps([NS, "extractor", f"user-{i:05d}", "-", f"owner-of-{i:05d}"])
+        for i in range(1500)
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param(
+            lambda ch: speaker_items.values(
+                ORG, PREVIEW_ID, speaker_items.PREVIEW_ADDED, NS, _LONG_KEYS, ch=ch
+            ),
+            id="values",
+        ),
+        pytest.param(
+            lambda ch: speaker_items.preview_keys(
+                ORG, PREVIEW_ID, speaker_items.PREVIEW_DERIVED, _LONG_KEYS, ch=ch
+            ),
+            id="preview_keys",
+        ),
+    ],
+)
+async def test_a_read_by_keys_binds_one_field_at_a_time_and_reads_every_key(
+    stores: Stores, read: Any
+) -> None:
+    """Fails when a read binds a call's whole key list in one parameter: ClickHouse
+    refuses a field past its limit, and the whole preview call fails."""
+    stores.pg_on = False
+    assert not ch_params.fits(_LONG_KEYS)
+    ch = RecordingCH(strict=False)
+    await read(ch)
+    bound = [s.params["keys"] for s in ch.calls]
+    assert len(bound) > 1 and all(ch_params.fits(part) for part in bound)
+    assert [k for part in bound for k in part] == sorted(set(_LONG_KEYS))

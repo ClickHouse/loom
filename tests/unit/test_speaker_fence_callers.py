@@ -18,11 +18,13 @@ from typing import Any
 import pytest
 
 from server.erasure.app import ledger_reads
-from server.erasure.domain import ledger_sql
+from server.erasure.domain import ledger_sql, scopes
 from server.erasure.store import ledger, pg_ledger
 from server.knowledge.app import move, past_time, restore
 from server.memory.store import past_time as memory_past_time
+from tests.unit import clickhouse_local
 from tests.unit import speaker_world as sw
+from tests.unit.clickhouse_local import CLICKHOUSE
 
 FENCE = '{"v":"speaker:fence","namespaces":["eng"],"decisions_reach":"org"}'
 
@@ -48,6 +50,28 @@ def test_the_fence_form_of_a_large_scope_carries_no_selection() -> None:
     )
     assert not {"selection", "narrowed", "preview_turns", "identifiers"} & set(json.loads(fence))
     assert len(fence) < len(json.dumps(parsed)) / 3
+
+
+MIRROR = "acl-0123456789abcdef0123abcd"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize("mirrors", [None, {MIRROR: "include"}, {MIRROR: "leave"}])
+def test_the_fence_form_clickhouse_builds_reads_as_the_stored_scope(
+    mirrors: dict[str, str] | None,
+) -> None:
+    """Fails when the fence form ClickHouse builds does not parse, or drops the mirror
+    lines a stored scope holds (a scope with none builds `{}`)."""
+    stored = sw.stored(sw.request(mirrors=mirrors), reach="scope")
+    [row] = clickhouse_local.run(
+        [],
+        f"SELECT {ledger_sql.FENCE_SCOPE_VALUE} AS scope_value"
+        " FROM (SELECT 'speaker' AS scope_type, {s:String} AS scope_value)",
+        {"s": stored},
+    )
+    fence = scopes.speaker_fence_of(row["scope_value"])
+    assert fence == scopes.speaker_fence_of(stored)
+    assert fence.mirrors == ((MIRROR,) if mirrors == {MIRROR: "include"} else ())
 
 
 @pytest.fixture

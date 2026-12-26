@@ -19,7 +19,7 @@ from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.clients import _vendor, connected_oauth
 from server.clients._checked_access import CheckedAccess
-from server.core import ch, grant_cache
+from server.core import ch, grant_cache, secrets_at_rest
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.secrets_at_rest import seal, unseal
 from server.erasure.app import ledger_reads
@@ -86,7 +86,6 @@ class _World:
             "identity_provider": "gateway",
             "cell": "",
             "jwt_secret": "connected-source-authority-test-root",
-            "jwt_secret_previous": "",
             "public_base_url": "https://app.example/prefix",
             "connect_gdrive_client_id": "document-client",
             "connect_gdrive_client_secret": "document-client-secret",
@@ -169,7 +168,7 @@ class _World:
             assert params["sub"] in ("person", "person@example.com")
             rank = grant_rank(self.grant.name.lower()) if self.grant else 0
             return {
-                "grants": [("shared-space", rank)],
+                "grants": [("shared-space", rank, [])],
                 "spellings": ["person", "person@example.com"],
                 "held": ["person", "person@example.com"],
             }
@@ -323,7 +322,7 @@ async def world(monkeypatch: pytest.MonkeyPatch):
 
 async def _resolve() -> accounts.SourceAuthority:
     return await accounts.resolve(
-        "team", "shared-space", "documents", deadline=time.monotonic() + 60
+        "team", "shared-space", "documents", deadline=time.monotonic() + 60, live_read=True
     )
 
 
@@ -350,6 +349,25 @@ async def test_canonical_owner_reads_through_a_checked_native_checkout(world) ->
     assert _ACCESS not in repr(authority) and _ROTATED not in repr(authority)
 
 
+async def test_an_indexed_read_stops_while_mirrored_sources_are_off(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The switch is part of the owner's standing, which every read of the copies checks
+    (`validate_indexed`) and every turn: turned off once the source exists, its copies
+    answer no read, and turned on again they do, with nothing refreshed."""
+    state, _http = world
+    assert state.source is not None
+    auth = _auth()
+    with acting_as(auth):
+        await accounts.validate_indexed(state.source, auth)
+        monkeypatch.setattr(accounts.settings, "knowledge_mirrored_sources_enabled", False)
+        with pytest.raises(ValidationError, match="^the connected account is unavailable$"):
+            await accounts.validate_indexed(state.source, auth)
+        monkeypatch.setattr(accounts.settings, "knowledge_mirrored_sources_enabled", True)
+        await accounts.validate_indexed(state.source, auth)
+    assert state.refresh_requests == [] and state.writes == []
+
+
 @pytest.mark.parametrize("refusal", ("source-id", "owner", "org"))
 async def test_resolution_refuses_a_different_source_owner_or_tenant_before_refresh(
     world, refusal: str
@@ -365,6 +383,7 @@ async def test_resolution_refuses_a_different_source_owner_or_tenant_before_refr
                 "shared-space",
                 "documents",
                 deadline=time.monotonic() + 60,
+                live_read=True,
                 expected_source_id="replacement-id" if refusal == "source-id" else "",
             )
     assert state.refresh_requests == [] and state.writes == []
@@ -382,6 +401,27 @@ async def test_service_or_creator_attribution_cannot_select_the_persons_account(
     )
     with acting_as(auth), pytest.raises(AuthInsufficientError):
         await _resolve()
+    assert state.refresh_requests == [] and state.writes == []
+
+
+async def test_the_owners_personal_agent_token_cannot_probe_their_connected_source(world) -> None:
+    """A probe drives the account, so it takes the owner's own sign-in session: their
+    personal agent token with `live_accounts`, which reads the account live, is refused
+    before any refresh."""
+    state, _http = world
+    assert state.source is not None
+    auth = _auth(
+        subject="sa:laptop-ab12cd",
+        is_service_account=True,
+        session_id=None,
+        first_party=False,
+        parents=("primary-token",),
+        creator="person@example.com",
+        reads_as_creator=True,
+        live_accounts=True,
+    )
+    with acting_as(auth), pytest.raises(AuthInsufficientError):
+        await accounts.resolve_probe(state.source, deadline=time.monotonic() + 60)
     assert state.refresh_requests == [] and state.writes == []
 
 
@@ -406,6 +446,30 @@ async def test_source_metadata_and_keeper_fence_are_required_before_refresh(worl
         with pytest.raises(ValidationError):
             await accounts.token_for(source, deadline=time.monotonic() + 60)
     assert state.refresh_requests == [] and state.writes == []
+
+
+async def test_a_refresh_whose_successor_cannot_be_sealed_spends_nothing(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the provider rotates the refresh token while the key manager has not
+    unwrapped the sealing root: the successor could not be kept, and the account would
+    stop, its owner having to connect again."""
+    state, _http = world
+    source = state.source
+    assert source is not None
+    # The stored token opens under the root it was sealed with, now the previous one.
+    monkeypatch.setattr(
+        accounts.settings, "sealing_secret_previous", accounts.settings.sealing_secret
+    )
+    monkeypatch.setattr(accounts.settings, "sealing_secret", "")
+    monkeypatch.setattr(accounts.settings, "sealing_kms_key", "wrapped-root")
+    monkeypatch.setattr(secrets_at_rest, "_unwrapped", "")
+    with acting_as(_auth()), pytest.raises(secrets_at_rest.SealingUnavailable):
+        await accounts.token_for(source, deadline=time.monotonic() + 60)
+    assert state.refresh_requests == [] and state.writes == []
+    current = state.rows[_KEY]
+    assert current.active and not current.refresh_id
+    assert unseal(CREDENTIAL_PURPOSE, current.credential_enc) == _REFRESH
 
 
 async def test_owner_account_scim_and_outright_revocation_are_live_before_refresh(world) -> None:

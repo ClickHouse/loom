@@ -85,6 +85,7 @@ async def test_a_get_under_no_agent_serves_the_live_row_over_a_newer_retired_one
                 "memory_key": "style_v2",
                 "value": "Always use 2-space indentation throughout the project",
                 "memory_type": "semantic",
+                "wait_for_verdict": True,
             },
         )
         assert winner["conflict_verdict"] == "conflict", winner

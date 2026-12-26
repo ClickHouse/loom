@@ -93,7 +93,11 @@ def _history(rng: random.Random, start: datetime) -> list[SimpleNamespace]:
 
 
 def _insert(
-    ch: Any, org: str, histories: dict[str, list[SimpleNamespace]], user_id: str = "-"
+    ch: Any,
+    org: str,
+    histories: dict[str, list[SimpleNamespace]],
+    user_id: str = "-",
+    table: str = "loom.memory_versions",
 ) -> None:
     columns = [
         "org",
@@ -143,7 +147,7 @@ def _insert(
         for key, rows in histories.items()
         for r in rows
     ]
-    ch.insert("loom.memory_versions", data, column_names=columns)
+    ch.insert(table, data, column_names=columns)
 
 
 def _instants(rng: random.Random, histories: dict[str, list[SimpleNamespace]]) -> list[int]:
@@ -577,9 +581,14 @@ async def test_change_kinds_sql_agrees_with_function(store_client, ch_client) ->
     start = datetime.now(UTC).replace(microsecond=0) - timedelta(days=2)
     histories = {f"k{i:04d}": _history(rng, start) for i in range(_HISTORIES)}
     _insert(ch_client, org, histories)
+    # Each key's head is its newest version, which the head check the statement applies
+    # serves: a delete whose history holds it, no `high` version, no window.
+    heads = {key: [max(rows, key=lambda r: r.version)] for key, rows in histories.items()}
+    _insert(ch_client, org, heads, table="loom.memory")
     bounds = _instants(rng, histories)
     windows = [tuple(sorted(rng.sample(bounds, 2))) for _ in range(12)]
     windows.append((bounds[0] - 10**12, bounds[-1] + 10**12))
+    now_s = int(datetime.now(UTC).timestamp())
     kinds_seen: Counter[str] = Counter()
     for since_ns, until_ns in windows:
         expected = {
@@ -587,7 +596,7 @@ async def test_change_kinds_sql_agrees_with_function(store_client, ch_client) ->
             for key, rows in histories.items()
             if (change := _expected_change(rows, since_ns, until_ns)) is not None
         }
-        query = ChangeQuery(org, "twin", "a", None, None, since_ns, until_ns)
+        query = ChangeQuery(org, "twin", "a", None, None, since_ns, until_ns, now_s)
         got = await changed_keys(
             query,
             scope=WHOLE_NAMESPACE,

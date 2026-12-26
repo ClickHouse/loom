@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "../test/rtl";
+import { cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as E from "../lib/entityIdentity";
 import { useStore } from "../lib/state";
@@ -25,6 +25,7 @@ describe("the entity chip's identity", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    history.replaceState(null, "", "/");
   });
 
   it("names the alias an automatic join made, with Not the same and Open identity", async () => {
@@ -46,6 +47,16 @@ describe("the entity chip's identity", () => {
       "href",
       "/graph?namespace=team&seed=memory-card.tsx&panel=identity",
     );
+  });
+
+  it("builds Open identity's address from the name trimmed and lower-cased, and a plain click goes to it", () => {
+    vi.mocked(entityHistory).mockResolvedValue({ decisions: [], entity: null });
+    render(<EntityChipIdentity entity=" K8s " scope={scope} elsewhere={false} onLeave={(go) => go()} />);
+    const address = "/graph?namespace=team&seed=k8s&panel=identity";
+    const link = screen.getByRole("link", { name: E.OPEN_IDENTITY });
+    expect(link).toHaveAttribute("href", address);
+    fireEvent.click(link);
+    expect(window.location.pathname + window.location.search).toBe(address);
   });
 
   it("offers Revoke… for a name a person joined, saying who decided", async () => {

@@ -1,24 +1,35 @@
-"""`loom knowledge source list|inspect|check|add|update|rotate|sync-now|assign|exclude|push|remove`
-and its `worker-*` commands: a namespace's document sources over a running server's
-`knowledge.source.*` ops, as the token's principal. `inspect` prints one stored source
-and `check` probes one; both are in `server.cli.knowledge_source_inspect`. `push` reads,
-starts, confirms and ends the change notifications a source's provider sends; its
-commands are in `server.cli.knowledge_source_push`. Items are given as pasted links
+"""`loom knowledge source list|inspect|check|locate|add|update|rotate|sync-now|assign|exclude|
+push|remove`, `import-archive` and its `worker-*` commands: a namespace's document sources
+over a running server's `knowledge.source.*` ops, as the token's principal. `inspect`
+prints one stored source and `check` probes one; both are in
+`server.cli.knowledge_source_inspect`. `locate`, in `server.cli.knowledge_source_locate`,
+prints where Loom stands on links or stored addresses. `push` reads, starts, confirms and
+ends the change notifications a source's provider sends; its commands are in
+`server.cli.knowledge_source_push`. `import-archive` uploads a chat source's workspace
+export, previews its import and confirms it, and cancels or undoes an import; it is in
+`server.cli.knowledge_source_archive`. Items are given as pasted links
 (`--link`), as `TYPE[:VALUE]` (`--item`) or as JSON objects (`--item-json`), a recording
-source's meetings as `--meeting-id`; `--kind-option` sets a shared native source's
+source's meetings as `--meeting-id` or its whole config as a JSON file (`--config`), and
+one that reads named people needs `--participants-notified`, worded as Slack's notice;
+`--kind-option` sets a shared native source's
 options, typed as `loom call` types a field; a credential is read from a file, never from
 the command line, by `add` and by `rotate`, which replaces it. A `slack` add or an
 update that adds channels, reads one again (`--read-again`), confirms the notice of a
 channel the follow item waits on (`--confirm-channel`) or widens the backfill window
 (`--backfill-days`, 0 to 3,650) needs `--members-notified`: without it the command prints
 the notice to post in each channel and the command that confirms it, and writes nothing.
-An add of a follow item alone needs none, since nothing of a followed channel is read
-before its notice is confirmed. A field an older server did not apply ends the command
-with 1. `add --retention-days` and `--retention-scope` set the retention a source starts
-with, `add --rule-json` the exclusion rules, and `--follow-store` makes a recording
-source delete what Zoom deleted, read back with `knowledge.source.inspect` after the add;
-the SDK CLI's `loom sources retention` and `loom sources rules` change them later.
-`update --pause` and `--resume` pause and resume a worker source, and `update
+An add of follow and propose items alone needs none, since nothing of a followed or
+offered channel is read before its notice is confirmed, and an offered one is read once
+a person adds the app; Loom never joins a channel. `add --private-channels
+members|namespace` reads private channels on a restricted namespace, and `namespace`
+access needs `--audience-attested`; both are set when the source is added, as is a
+`linear` source's `--private-teams-attested`, which its `private_teams` access `namespace`
+(`--kind-option`) needs. A field an older server did not apply ends the command with 1.
+`add --retention-days` and `--retention-scope` set the retention a source starts with,
+`add --rule-json` the exclusion rules, and `--follow-store` makes a recording source
+delete what Zoom deleted, read back with `knowledge.source.inspect` after the add; the SDK
+CLI's `loom sources retention` and `loom sources rules` change them later.
+`update --pause` and `--resume` pause and resume a source, and `update
 --description`, `--tag`, `--item-description`, `--item-tag`, `--authority`,
 `--example-json`, `--archived-on` and `--preferred` set a source's card, alone in their
 call. `sync-now` records a sync request and prints when its sync pass starts; `list` names
@@ -32,23 +43,25 @@ copies withheld for a stale access list and documents not stored without one. `a
 names the worker subject that syncs a source and takes no credential; with `--dry-run` it
 previews the assignment in words and writes nothing. A switch of its `--access` to
 `namespace` widens who reads the copies, so it needs `--preview-sha256`: sent without it,
-the command prints the preview and the command that confirms it, and exits 2. `exclude`
+the command prints the preview and the command that confirms it, and exits 2.
+`--identity-stream` turns on the identity turns that read the source's users and groups,
+and `--identity-kind` names the entity kind its users are recorded as. `exclude`
 keeps documents out of a source by their addresses, and with `--remove` lets them back
 in. `remove` retires a source of any kind and sends nothing unless the name is typed
-again. A pause, a resume, a refresh and a removal of a
-worker source say what becomes of its stored copies (`_copies_sentence`). The `worker-*`
-commands call the source worker setup ops: a selection is given as `--resource` flags or
-a JSON file, and `worker-preview --save` writes the answer `worker-register
---preview-file` reads. `worker-resources` prints one page of the ids and titles of the
-caller's own worker account, which `--resource` takes, and `worker-capabilities` what
-the server behind that account supports. `worker-connect` prints where a person connects
-their own account and starts nothing: the browser that finishes a connection holds its
-cookie. `live` reads one resource of a
-worker source and stores nothing. Those ops answer only a call that declares session
-protection (`server.cli._client.declares`). `search` names up to three connected sources
-in one `knowledge.search` and prints each source's hits and outcome, never the stored
-passages. A command that words its answer ends with, on standard error, the fields the
-server did not apply and what the answer is missing (`_call`)."""
+again. A pause, a resume, a refresh and a removal of a worker source, and the pause of a
+mirrored source, say what becomes of its stored copies (`_copies_sentence`). The
+`worker-*` commands call the source worker setup ops: a selection is given as
+`--resource` flags or a JSON file, and `worker-preview --save` writes the answer
+`worker-register --preview-file` reads. `worker-resources` prints one page of the ids
+and titles of the caller's own worker account, which `--resource` takes, and
+`worker-capabilities` what the server behind that account supports. `worker-connect`
+prints where a person connects their own account and starts nothing: the browser that
+finishes a connection holds its cookie. `live` reads one resource of a worker source and
+stores nothing. Those ops answer only a call that declares session protection
+(`server.cli._client.declares`). `search` names up to three connected sources in one
+`knowledge.search` and prints each source's hits and outcome, never the stored passages.
+A command that words its answer ends with, on standard error, the fields the server did
+not apply and what the answer is missing (`_call`)."""
 
 from __future__ import annotations
 
@@ -59,7 +72,7 @@ import shlex
 import sys
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Literal, get_args, get_origin
@@ -87,6 +100,7 @@ from server.cli._client import (
     stored_without,
     typed_command,
     unapplied,
+    undeclared_hint,
 )
 from server.cli._paths import create_private
 from server.cli._transcript_exports import sanitize_display_title
@@ -128,6 +142,40 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "Use after `loom knowledge source list` shows a held retirement you have checked.",
     )
     p_sync.set_defaults(func=_cmd_sync_now)
+    _register_assign(ssub)
+    p_remove = ssub.add_parser(
+        "remove",
+        help="Retire a source: its row goes inactive and its credential is cleared. The "
+        "copies of a mirrored source and of one assigned to a worker subject always go; "
+        "for an assigned source the answer's documents_pending counts those still live "
+        "(knowledge.source.remove).",
+    )
+    _common(p_remove)
+    p_remove.add_argument("--name", required=True, help="The source's name in the namespace")
+    p_remove.add_argument(
+        "--confirm", required=True, help="Type the source's name again to confirm"
+    )
+    p_remove.add_argument(
+        "--delete-documents",
+        action="store_true",
+        help="Remove the source's documents for good, every copy, which cannot be restored; "
+        "a namespace source's documents stay by default",
+    )
+    _removal_options(p_remove, "privacy, with --delete-documents only")
+    p_remove.set_defaults(func=_cmd_remove)
+    _register_exclude(ssub)
+    _register_push(ssub)
+    _register_archive(ssub)
+    _register_worker_setup(ssub)
+    _register_worker_resources(ssub)
+    _register_worker_capabilities(ssub)
+    _register_worker_links(ssub)
+    _register_live(ssub)
+    _register_search(ssub)
+
+
+def _register_assign(ssub: Any) -> None:
+    """`assign`: a source's worker assignment, with its access, identity and mail options."""
     p_assign = ssub.add_parser(
         "assign",
         help="Assign a source to a worker subject, or change that assignment; who reads the "
@@ -145,7 +193,13 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         help="The subject whose token syncs the source: an agent's, sa:<trust>:<agent>, "
         "or a service account's",
     )
-    p_assign.add_argument("--reader", required=True, help="The reader the worker runs")
+    p_assign.add_argument(
+        "--reader",
+        required=True,
+        help="The reader the worker runs; push for a source the owner's own service sends "
+        "(PushSession in the SDKs), with the push profile digest, --selection listed and the "
+        "one --item '*'",
+    )
     p_assign.add_argument("--ref", required=True, help="The host's id of the connection")
     p_assign.add_argument(
         "--generation", required=True, type=int, help="The connection's generation, from 1"
@@ -195,6 +249,39 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "read it; left out, the deployment's default",
     )
     p_assign.add_argument(
+        "--identity-stream",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Whether the worker also reads the source's users and groups, in identity turns "
+        "of their own: users become entity records of --identity-kind, and with --access "
+        "mirrored a group entry admits the group's members. Left out: off for a new source, "
+        "and an assigned source keeps its own",
+    )
+    p_assign.add_argument(
+        "--identity-kind",
+        default=None,
+        metavar="KIND",
+        help="The entity kind the source's users are recorded as, one the namespace defines. "
+        "Left out: person for a new source, and an assigned source keeps its own",
+    )
+    p_assign.add_argument(
+        "--owner-webhook",
+        default=None,
+        metavar="WEBHOOK_ID",
+        help="Of a table or push source: the webhook_id of a webhook of the namespace that "
+        "takes source.erasure_notice, told when an erasure removes documents of the source; "
+        "'' clears it. Left out, the source keeps its own",
+    )
+    p_assign.add_argument(
+        "--derived",
+        choices=("true", "false"),
+        default=None,
+        help="Of a table or push source: true when its documents are produced from Loom "
+        "reads, so each declares labels or derived_from_run. Left out, the source keeps its "
+        "own",
+    )
+    _mailing(p_assign, shape=True)
+    p_assign.add_argument(
         "--preview-sha256",
         default="",
         metavar="HASH",
@@ -206,45 +293,39 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "--dry-run", action="store_true", help="Preview the assignment and write nothing"
     )
     p_assign.set_defaults(func=_cmd_assign)
-    p_remove = ssub.add_parser(
-        "remove",
-        help="Retire a source: its row goes inactive and its credential is cleared. The "
-        "copies of a mirrored source and of one assigned to a worker subject always go; "
-        "for an assigned source the answer's documents_pending counts those still live "
-        "(knowledge.source.remove).",
-    )
-    _common(p_remove)
-    p_remove.add_argument("--name", required=True, help="The source's name in the namespace")
-    p_remove.add_argument(
-        "--confirm", required=True, help="Type the source's name again to confirm"
-    )
-    p_remove.add_argument(
-        "--delete-documents",
-        action="store_true",
-        help="Remove the source's documents for good, every copy, which cannot be restored; "
-        "a namespace source's documents stay by default",
-    )
-    _removal_options(p_remove, "privacy, with --delete-documents only")
-    p_remove.set_defaults(func=_cmd_remove)
-    _register_exclude(ssub)
-    _register_push(ssub)
-    _register_worker_setup(ssub)
-    _register_worker_resources(ssub)
-    _register_worker_capabilities(ssub)
-    _register_worker_links(ssub)
-    _register_live(ssub)
-    _register_search(ssub)
 
 
 def _register_reads(ssub: Any) -> None:
-    """`list`, then `inspect` and `check`."""
-    p_list = ssub.add_parser("list", help="List the namespace's sources, items and sync state.")
+    """`list`, then `inspect`, `check` and `locate`."""
+    text = "List the namespace's sources, items and sync state (knowledge.source.list)."
+    p_list = ssub.add_parser("list", help=text, description=text)
     _common(p_list)
+    shown = p_list.add_mutually_exclusive_group()
+    shown.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the answer as JSON, as the command does without --progress or --unread",
+    )
+    shown.add_argument(
+        "--progress",
+        action="store_true",
+        help="Print a table of each source's first and last complete listing, listing "
+        "progress, write rate and last good pass instead",
+    )
+    shown.add_argument(
+        "--unread",
+        action="store_true",
+        help="Print a table of what each source's last complete full listing did not read, "
+        "by reason, instead; an admin of the namespace is shown the counts",
+    )
     p_list.set_defaults(func=_cmd_list)
     # Imported here: the module takes its helpers from this one.
     from server.cli.knowledge_source_inspect import register_knowledge_source_inspect_cli
 
     register_knowledge_source_inspect_cli(ssub)
+    from server.cli.knowledge_source_locate import register_knowledge_source_locate_cli
+
+    register_knowledge_source_locate_cli(ssub)
 
 
 def _register_exclude(ssub: Any) -> None:
@@ -294,10 +375,18 @@ def _register_push(ssub: Any) -> None:
     register_knowledge_source_push_cli(ssub)
 
 
+def _register_archive(ssub: Any) -> None:
+    # Imported here: the module takes its helpers from this one.
+    from server.cli.knowledge_source_archive import register_knowledge_source_archive_cli
+
+    register_knowledge_source_archive_cli(ssub)
+
+
 def _register_add(ssub: Any) -> None:
     p_add = ssub.add_parser(
         "add",
-        help="Register a source from links or items (a recording source: Zoom meeting ids), "
+        help="Register a source from links or items (a recording source: meeting ids with "
+        "--meeting-id, or a --config file that names people to read), "
         "probed with the credential before anything is stored; a source added with a "
         "credential file is read by every reader of the namespace; a namespace admin may "
         "declare its upstream rate (knowledge.source.add).",
@@ -305,7 +394,9 @@ def _register_add(ssub: Any) -> None:
     _common(p_add)
     p_add.add_argument("--name", required=True, help="The source's name in the namespace")
     p_add.add_argument(
-        "--kind", required=True, help="The source kind: gdrive, linear, notion, recording or slack"
+        "--kind",
+        help="The source kind: gdrive, github, linear, notion, recording or slack; recording "
+        "when --config is given and --kind is not",
     )
     _items(p_add)
     _include(p_add, "default docs, slides, pdf, pptx")
@@ -315,6 +406,13 @@ def _register_add(ssub: Any) -> None:
         default=[],
         help="A numeric Zoom meeting id (9 to 12 digits); repeat for several, up to 20; "
         "recording only",
+    )
+    p_add.add_argument(
+        "--config",
+        metavar="FILE",
+        help="recording: the source's config as a JSON object file (- reads standard input), "
+        'such as {"provider": "zoom", "scope": "users", "users": ["ada@example.com"]}; '
+        "not with --meeting-id",
     )
     links = p_add.add_mutually_exclusive_group()
     links.add_argument(
@@ -330,11 +428,12 @@ def _register_add(ssub: Any) -> None:
         action="store_false",
         help="Citations carry no Zoom link (the default)",
     )
-    p_add.add_argument(
-        "--credential-file",
-        required=True,
-        help="The file holding the source's read-only credential (slack: the app's xoxb- bot "
-        "token, bare or as JSON); - reads it from stdin",
+    _credential(
+        p_add,
+        "The file holding the source's read-only credential (slack: the app's xoxb- bot "
+        'token, bare or as JSON; github: {"app_id", "installation_id", "private_key"} as '
+        'JSON, or the App flags instead; linear: the API key, or an app\'s {"client_id", '
+        '"client_secret"} as JSON); - reads it from stdin',
     )
     p_add.add_argument(
         "--retention-days",
@@ -347,7 +446,7 @@ def _register_add(ssub: Any) -> None:
         "--retention-scope",
         choices=("discussions", "all"),
         help="What retention reaches: meeting transcripts and Slack items, or every document "
-        "(notion and linear need all); default the kind's",
+        "(notion, linear and github need all); default the kind's",
     )
     p_add.add_argument(
         "--rule-json",
@@ -364,6 +463,7 @@ def _register_add(ssub: Any) -> None:
         "sync pass; default off",
     )
     p_add.add_argument("--dry-run", action="store_true", help="Probe and store nothing")
+    p_add.add_argument("--profile-file", metavar="FILE", help=_PROFILE_FILE_ADD)
     p_add.add_argument("--no-mining", action="store_true", help=_NO_MINING)
     p_add.add_argument(
         "--backfill-days",
@@ -373,9 +473,211 @@ def _register_add(ssub: Any) -> None:
         "0-3,650 (default 30); change it with update",
     )
     _attesting(p_add)
+    _private_channels(p_add)
+    _private_teams(p_add)
     _kind_option(p_add)
     _rating(p_add)
+    _tiering(p_add)
     p_add.set_defaults(func=_cmd_add)
+
+
+# The tiers `--tier` takes; `update` takes `inherit` too, which sends ''.
+_TIERS = ("production", "staging", "development")
+_INHERIT = "inherit"
+
+
+def _tiering(p: argparse.ArgumentParser, *, update: bool = False) -> None:
+    """`--tier` and `--tier-override-reason`, each None when not given."""
+    p.add_argument(
+        "--tier",
+        choices=(*_TIERS, _INHERIT) if update else _TIERS,
+        default=None,
+        help=(
+            "The source's environment tier, inherit to take the deployment's; given alone. A "
+            "tier other than the deployment's with no override stops the source's sync"
+            if update
+            else "The source's environment tier; default the deployment's. A tier other than "
+            "the deployment's needs --tier-override-reason"
+        ),
+    )
+    p.add_argument(
+        "--tier-override-reason",
+        default=None,
+        metavar="TEXT",
+        help="A namespace admin's reason the source runs on a deployment of another tier, "
+        "recorded with who gave it and when; used only when the tiers differ",
+    )
+
+
+def _tier_body(args: argparse.Namespace) -> dict[str, Any]:
+    """The tier fields a run sends; `inherit` as ''."""
+    body: dict[str, Any] = {}
+    if args.tier is not None:
+        body["tier"] = "" if args.tier == _INHERIT else args.tier
+    if args.tier_override_reason is not None:
+        body["tier_override_reason"] = args.tier_override_reason
+    return body
+
+
+def _tier_flags(args: argparse.Namespace) -> list[str]:
+    """The run's tier flags, for a command that runs it again."""
+    return [
+        *(option("--tier", args.tier) if args.tier is not None else []),
+        *(
+            option("--tier-override-reason", args.tier_override_reason)
+            if args.tier_override_reason is not None
+            else []
+        ),
+    ]
+
+
+def _tier_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
+    """One line for each listed source whose tier check is a mismatch, with the commands
+    that resolve it (`_tier_line`), and for each one that syncs on an admin's override.
+    An answer without the field, an older server's or one of a source with no tier, names
+    none."""
+    session = session_words(args)
+    lines = []
+    for source in out.get("sources") or []:
+        check = source.get("tier_check") if isinstance(source, dict) else None
+        if not isinstance(check, dict):
+            continue
+        name = str(source.get("name") or "")
+        if check.get("state") == "mismatch":
+            lines.append(_tier_line(args, name, check, session))
+        elif check.get("state") == "override":
+            lines.append(
+                f"{_one_line(name)}: tier {_one_line(str(check.get('tier')))}, override "
+                f"recorded for this {_one_line(str(check.get('deployment_tier')))} deployment"
+            )
+    return lines
+
+
+def _tier_line(
+    args: argparse.Namespace, name: str, check: Mapping[str, Any], session: list[str]
+) -> str:
+    """The `TIER` line of a source whose tier check is a mismatch."""
+    words = ["loom", "knowledge", "source", "update"]
+    words += [*option("--namespace", args.namespace), *option("--name", name)]
+    tier = str(check.get("tier"))
+    inherit = printed_command([*words, "--tier", _INHERIT], session)
+    override = printed_command([*words, "--tier", tier, "--tier-override-reason", "<why>"], session)
+    return (
+        f"TIER {_one_line(name)}: tier {_one_line(tier)} does not match this "
+        f"{_one_line(str(check.get('deployment_tier')))} deployment; sync stopped. Set the "
+        f"tier: {inherit} (or {override}, a namespace admin)."
+    )
+
+
+def _private_channels(p: argparse.ArgumentParser) -> None:
+    # On add only: a source's access is set when it is added.
+    p.add_argument(
+        "--private-channels",
+        choices=("members", "namespace"),
+        default=None,
+        help="slack, on a restricted namespace when the deployment allows it: read the private "
+        "channels the app is in; members: each copy is readable by the channel's current "
+        "members only; namespace: by every reader of the namespace, which needs "
+        "--audience-attested",
+    )
+    p.add_argument(
+        "--audience-attested",
+        action="store_true",
+        default=False,
+        help="slack: state that the namespace's readers are the intended audience of the "
+        "private channels the source reads; only a person gives it",
+    )
+
+
+def _private_teams(p: argparse.ArgumentParser) -> None:
+    # On add only: a source's access is set when it is added.
+    p.add_argument(
+        "--private-teams-attested",
+        action="store_true",
+        default=False,
+        help="linear: attest that every reader of the namespace may read the issues of the "
+        'private teams the source reads, which --kind-option private_teams:=\'{"access": '
+        '"namespace"}\' needs; only a person gives it',
+    )
+
+
+def _private_options(args: argparse.Namespace) -> dict[str, Any]:
+    """The `kind_options` the private-channel, private-team and private-repository flags
+    give."""
+    out: dict[str, Any] = {}
+    if access := getattr(args, "private_channels", None):
+        out["private_channels"] = {"access": access}
+    if getattr(args, "audience_attested", False):
+        out["audience_attested"] = True
+    if getattr(args, "private_teams_attested", False):
+        out["private_teams_attested"] = True
+    if getattr(args, "private_repositories_attested", None):
+        out["private_repositories_attested"] = True
+    return out
+
+
+def _private_flags(args: argparse.Namespace) -> list[str]:
+    """The run's private-channel, private-team and private-repository flags, for a command
+    that runs it again."""
+    access = getattr(args, "private_channels", None)
+    flags = option("--private-channels", access) if access else []
+    if getattr(args, "audience_attested", False):
+        flags.append("--audience-attested")
+    if getattr(args, "private_teams_attested", False):
+        flags.append("--private-teams-attested")
+    if getattr(args, "private_repositories_attested", None):
+        flags.append("--private-repositories-attested")
+    return flags
+
+
+def _credential(p: argparse.ArgumentParser, help: str) -> None:
+    """`--credential-file`, or a GitHub App's key file with its id and installation, one of
+    the two required."""
+    given = p.add_mutually_exclusive_group(required=True)
+    given.add_argument("--credential-file", help=help)
+    given.add_argument(
+        "--app-key-file",
+        help="github: the file that holds the GitHub App's private key; with --app-id and "
+        "--installation-id it makes the credential; - reads it from stdin",
+    )
+    p.add_argument("--app-id", help="github, with --app-key-file: the GitHub App's id or client id")
+    p.add_argument(
+        "--installation-id",
+        type=int,
+        help="github, with --app-key-file: the id of the App's installation that holds the "
+        "repositories",
+    )
+
+
+def _credential_text(args: argparse.Namespace) -> str | None:
+    """The credential a run gives: `--credential-file`'s text, or the JSON the GitHub App
+    flags make; None with the reason printed."""
+    app = (args.app_id, args.installation_id)
+    if args.app_key_file is None:
+        if app != (None, None):
+            print("--app-id and --installation-id go with --app-key-file", file=sys.stderr)
+            return None
+        return _text_file(args.credential_file, "--credential-file")
+    if None in app:
+        print("--app-key-file: give --app-id and --installation-id with it", file=sys.stderr)
+        return None
+    key = _text_file(args.app_key_file, "--app-key-file")
+    if key is None:
+        return None
+    return json.dumps(
+        {"app_id": args.app_id, "installation_id": args.installation_id, "private_key": key}
+    )
+
+
+def _credential_flags(args: argparse.Namespace) -> list[str]:
+    """The run's credential flags, for a command that runs it again."""
+    if args.app_key_file is None:
+        return ["--credential-file", args.credential_file]
+    return [
+        *option("--app-id", args.app_id),
+        *option("--installation-id", str(args.installation_id)),
+        *option("--app-key-file", args.app_key_file),
+    ]
 
 
 def _register_rotate(ssub: Any) -> None:
@@ -386,23 +688,30 @@ def _register_rotate(ssub: Any) -> None:
     )
     _common(p_rotate)
     p_rotate.add_argument("--name", required=True, help="The source's name in the namespace")
-    p_rotate.add_argument(
-        "--credential-file",
-        required=True,
-        help="The file holding the replacement credential, of the same form as add's; - reads "
-        "it from stdin",
+    _credential(
+        p_rotate,
+        "The file holding the replacement credential, of the same form as add's; - reads it "
+        "from stdin",
     )
     p_rotate.set_defaults(func=_cmd_rotate)
+
+
+_UPDATE_HELP = (
+    "Add and remove a source's items, read a Slack channel again, confirm the notice of its "
+    "followed channels or change its backfill window, change its file kinds or turn its "
+    "decision mining on or off, the added items probed with the stored credential; pause or "
+    "resume a source's sync; set a source's card; declare its upstream rate; set the age past "
+    "which its copies are rechecked live; preview and apply a change of its link profile; "
+    "cancel and resume the backfill an apply starts; or set the hosts whose pages its "
+    "items' links are quoted from (knowledge.source.update)."
+)
 
 
 def _register_update(ssub: Any) -> None:
     p_update = ssub.add_parser(
         "update",
-        help="Add and remove a source's items, read a Slack channel again, confirm the notice "
-        "of its followed channels or change its backfill window, change its file kinds or "
-        "turn its decision mining on or off, the added items probed with the stored "
-        "credential; pause or resume a worker source; set a source's card; or declare its "
-        "upstream rate (knowledge.source.update).",
+        help=_UPDATE_HELP,
+        description=_UPDATE_HELP,
         # A flag is spelled out: `--confirm` is no `--confirm-channel`, which starts reading.
         allow_abbrev=False,
     )
@@ -441,13 +750,148 @@ def _register_update(ssub: Any) -> None:
         help="slack, with --confirm-channel: the SHA-256 of the notice you posted (inspect "
         "prints it); a changed notice refuses the run and prints the new one",
     )
+    p_update.add_argument(
+        "--config",
+        metavar="FILE",
+        help="A recording source's whole config as a JSON file (- reads standard input); it "
+        "replaces the stored one",
+    )
     _mining(p_update)
     _pausing(p_update)
     _attesting(p_update)
     _carding(p_update)
+    _mailing(p_update, shape=False)
     _kind_option(p_update)
+    p_update.add_argument(
+        "--rolling-days",
+        type=int,
+        default=None,
+        metavar="N",
+        help="gdrive: the rolling window, 2 to 30 days: each copy is derived again before it "
+        "is N days old (kind_options.rolling_days)",
+    )
     _rating(p_update, clears=True)
+    p_update.add_argument(
+        "--recheck-after-s",
+        type=_recheck_seconds,
+        default=None,
+        metavar="SECONDS",
+        help="A shared or connected source whose copies are read per item: once a copy's "
+        "access list is older than this, a read asks the source before serving it and "
+        "withholds it when the source gives no answer; 0 turns it off. Given alone.",
+    )
+    _profiling(p_update)
+    p_update.add_argument(
+        "--derivation",
+        choices=("cancel", "resume"),
+        default=None,
+        help="cancel stops the profile backfill; resume restarts it after a cancel (not "
+        "--resume, which resumes a paused source). A namespace admin's, given alone.",
+    )
+    _tiering(p_update, update=True)
+    _unfurling(p_update)
     p_update.set_defaults(func=_cmd_update)
+
+
+def _unfurling(p: argparse.ArgumentParser) -> None:
+    """The unfurl option's flags of `update`, each None or [] when not given."""
+    p.add_argument(
+        "--unfurl-host",
+        action="append",
+        default=[],
+        metavar="HOST",
+        help="A host whose pages the links in the source's items are quoted from, after each "
+        "item's text; under outbound_hosts_mode=enforce, one on the outbound host allowlist. "
+        "Repeatable: the flags name the whole list. The unfurl options go alone, a namespace "
+        "admin's; an update keeps what it does not name",
+    )
+    for flag, what in (
+        ("--unfurl-per-item", "Links quoted per item"),
+        ("--unfurl-timeout-s", "Seconds one item's fetches may take together"),
+        ("--unfurl-max-chars", "Characters kept per quoted page"),
+    ):
+        p.add_argument(
+            flag,
+            type=_unfurl_limit,
+            default=None,
+            metavar="N",
+            help=f"{what}, at most the deployment's limit; setting takes that limit",
+        )
+    p.add_argument(
+        "--unfurl-key-pattern",
+        action="append",
+        default=[],
+        metavar="RE",
+        help="An RE2 pattern: a link one matches may carry a key and is never requested. "
+        "Repeatable: the flags name the whole list",
+    )
+    p.add_argument(
+        "--no-unfurl-key-patterns",
+        action="store_const",
+        const=True,
+        default=None,
+        help="Clear the source's unfurl key patterns",
+    )
+    p.add_argument(
+        "--no-unfurl",
+        action="store_const",
+        const=True,
+        default=None,
+        help="Turn unfurl off: no link of the source's items is quoted from its next change",
+    )
+
+
+def _unfurl_limit(value: str) -> int | str:
+    """An unfurl limit: a whole number, or `setting` to take the deployment's."""
+    if value == _SETTING:
+        return value
+    if not value.isdecimal():
+        raise argparse.ArgumentTypeError(
+            f"a whole number, or {_SETTING} to take the deployment's limit"
+        )
+    return int(value)
+
+
+def _recheck_seconds(value: str) -> int:
+    """`--recheck-after-s`: a whole number of seconds; the server holds it to its bound."""
+    if not value.isdecimal():
+        raise argparse.ArgumentTypeError("the recheck age is a whole number of seconds")
+    return int(value)
+
+
+_PROFILE_FILE = "A JSON file of source-profile keys to change (not the loom login profile)"
+_PROFILE_FILE_ADD = (
+    _PROFILE_FILE + ", stored with the source by a namespace admin; a refused profile stores "
+    "no source; - reads it from stdin"
+)
+PROFILE_APPLY_HINT = "dry run: nothing was written; a namespace admin re-runs with --apply to write"
+
+
+def _profiling(p: argparse.ArgumentParser) -> None:
+    """`update`'s link profile flags: the file, previewed unless `--apply`, sent alone."""
+    p.add_argument(
+        "--profile-file",
+        metavar="FILE",
+        help=_PROFILE_FILE + "; previews the change over the source's stored items unless "
+        "--apply, and goes with no other change; - reads it from stdin",
+    )
+    # No parser default: an update without --profile-file prints no profile hint.
+    applying = p.add_mutually_exclusive_group()
+    applying.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="With --profile-file: preview the change and write nothing (the default)",
+    )
+    applying.add_argument(
+        "--apply",
+        action="store_true",
+        help="With --profile-file: write the change; a namespace admin's",
+    )
+    p.add_argument(
+        "--json",
+        action="store_true",
+        help="With --profile-file: print the answer as JSON",
+    )
 
 
 def _backfill_days(value: str) -> int:
@@ -692,7 +1136,7 @@ def _items(p: argparse.ArgumentParser, prefix: str = "", verb: str = "read") -> 
         action="append",
         default=[],
         metavar="TYPE[:VALUE]",
-        help=f"An item to {verb} as TYPE[:VALUE], e.g. folder:<id>; repeatable",
+        help=f"An item to {verb} as TYPE[:VALUE], e.g. team:ENG or folder:<id>; repeatable",
     )
     p.add_argument(
         f"--{prefix}item-json",
@@ -700,6 +1144,15 @@ def _items(p: argparse.ArgumentParser, prefix: str = "", verb: str = "read") -> 
         default=[],
         help=f'An item to {verb} as JSON, such as {{"type": "folder", "id": "..."}}; repeatable',
     )
+    if not prefix:
+        p.add_argument(
+            "--exclude-data-source",
+            action="append",
+            default=[],
+            metavar="ID_OR_LINK",
+            help="notion, beside a workspace item: a data source whose rows are not read, by "
+            "its id or a link to it (an exclude_data_source item); repeatable",
+        )
 
 
 def _kind_option(p: argparse.ArgumentParser) -> None:
@@ -720,7 +1173,9 @@ def _include(p: argparse.ArgumentParser, then: str) -> None:
         action="append",
         default=None,
         help="gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, "
-        f"txt, csv, html), {then}; repeatable",
+        f"txt, csv, html, audio, video), {then}; linear: the data sets of the team and "
+        "workspace items given beside it (issues, projects, project_updates, documents, "
+        "customer_requests), comma-separated; repeatable",
     )
 
 
@@ -749,6 +1204,21 @@ def _attesting(p: argparse.ArgumentParser) -> None:
         help="slack: say you posted the notice in each channel the call adds, reads again or "
         "confirms, or whose window it widens; without it such a call prints the notice and "
         "writes nothing, and a dry run of such a call prints it either way",
+    )
+    p.add_argument(
+        "--participants-notified",
+        action="store_true",
+        default=None,
+        help="recording: say you told the people whose meetings the source reads that Loom "
+        "copies them; without it a config that reads named people prints the notice and "
+        "writes nothing, and a dry run prints it either way",
+    )
+    p.add_argument(
+        "--private-repositories-attested",
+        action="store_true",
+        default=None,
+        help="github: state that the namespace's readers are the intended audience of the "
+        "source's private repositories, which are read only with it; only a person gives it",
     )
 
 
@@ -885,18 +1355,148 @@ def _pausing(p: argparse.ArgumentParser) -> None:
         dest="paused",
         action="store_true",
         default=None,
-        help="Pause a worker source: it is not synced until it is resumed. Given alone.",
+        help="Pause a source: it is not synced until it is resumed. Given alone.",
     )
     group.add_argument(
         "--resume",
         dest="paused",
         action="store_false",
         default=None,
-        help="Resume a paused worker source. Given alone.",
+        help="Resume a paused source. Given alone.",
     )
 
 
 _AUTHORITIES = ("primary", "authoritative", "corroborating", "unrated")
+
+
+def _mailing(p: argparse.ArgumentParser, *, shape: bool) -> None:
+    """The mail source options; on `update`, card options, given alone."""
+    if shape:
+        p.add_argument(
+            "--shape",
+            choices=("email_thread",),
+            default=None,
+            help="email_thread: a mail source, which reads the mailboxes --mailbox names, each "
+            "thread as one document",
+        )
+    p.add_argument(
+        "--mailbox",
+        action="append",
+        default=None,
+        metavar="MAILBOX",
+        help="A mailbox or list archive the mail source reads; repeatable. The mailboxes "
+        "given replace the stored list, and the attestation of one they drop is withdrawn",
+    )
+    p.add_argument(
+        "--attest-mailbox",
+        nargs=3,
+        action="append",
+        default=[],
+        metavar=("MAILBOX", "PURPOSE", "OWNER"),
+        help="A person admin's attestation of a mailbox the directory reports no type for: "
+        "its purpose and the team that owns it; repeatable, three values each. Adds or "
+        "replaces this mailbox's attestation; others stay",
+    )
+    p.add_argument(
+        "--withdraw-attestation",
+        action="append",
+        default=[],
+        metavar="MAILBOX",
+        help="Withdraw this mailbox's attestation; repeatable. Others stay",
+    )
+    p.add_argument(
+        "--acknowledge-wide-credential",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="A person admin's acknowledgement that the credential's reach cannot be checked "
+        "against the named mailboxes; never admits one that reaches more",
+    )
+
+
+def _mail_body(args: argparse.Namespace) -> dict[str, Any]:
+    """The mail fields the run gives: each flag sent only when given."""
+    body: dict[str, Any] = {}
+    if getattr(args, "shape", None) is not None:
+        body["shape"] = args.shape
+    if args.mailbox is not None:
+        body["mailboxes"] = list(dict.fromkeys(args.mailbox))
+    acts = [{"address": a, "purpose": p, "owner": o} for a, p, o in args.attest_mailbox]
+    acts += [{"address": a, "withdraw": True} for a in args.withdraw_attestation]
+    if acts:
+        body["mailbox_attestations"] = acts
+    if args.acknowledge_wide_credential is not None:
+        body["mailbox_credential_ack"] = args.acknowledge_wide_credential
+    return body
+
+
+# The mail fields only a person admin sends: `PERSON_ONLY_FIELDS` of `loom call`.
+_PERSON_ACTS = ("mailbox_attestations", "mailbox_credential_ack")
+# What `loom call` says before it sends a person's act (the SDK's `loom._person_only`),
+# word for word: the server package does not depend on the SDK.
+_NO_TERMINAL = "{cmd}: a person must run this in their own terminal; agents: tell the user"
+_LIMIT_TEXT = (
+    "Loom tells a person from an agent by token kind only: sign-in, loom login and "
+    "--user-token tokens are people; Standard and My coding agent tokens are agents. An "
+    "agent that can run commands as you (a shell holding your loom login session) acts as "
+    "you, and review does not stop it. Give agents their own tokens."
+)
+_SINGLE_USER_TEXT = (
+    "On this single-user server, protection and Agent drafts hold against MCP calls only."
+)
+_PROMPT = "{cmd}: {reason}. Send it as you? [y/N] "
+_DECLINED = "nothing was changed"
+
+
+def _person_refusal(args: argparse.Namespace, cmd: str, body: Mapping[str, Any]) -> int | None:
+    """None when `body` may be sent: it takes no person admin's act, or the person at the
+    terminal agreed. A shell an agent runs can hold the person's `loom login` session, so
+    `cmd` asks first, as `loom call` does, and otherwise exits 2 without a terminal and 1
+    on a no, with nothing sent. A run with no token, as on a single-user server, says what
+    holds there."""
+    sent = [f for f in _PERSON_ACTS if f in body]
+    if not sent:
+        return None
+    reason = f"it sets {', '.join(sent)}"
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(_NO_TERMINAL.format(cmd=f"{cmd} ({reason})"), file=sys.stderr)
+        return 2
+    print(_LIMIT_TEXT, file=sys.stderr)
+    if not jwt_claims(connect(args)[0]):
+        print(_SINGLE_USER_TEXT, file=sys.stderr)
+    try:
+        agreed = input(_PROMPT.format(cmd=cmd, reason=reason)).strip().lower() in {"y", "yes"}
+    except EOFError:
+        agreed = False
+    if agreed:
+        return None
+    print(_DECLINED, file=sys.stderr)
+    return 1
+
+
+def _mailbox_lines(out: Mapping[str, Any]) -> list[str]:
+    """Each mailbox an answer names, with its line, and the refusal of a refused one."""
+    lines = []
+    for m in out.get("mailboxes") or []:
+        lines.append(f"mailbox {m.get('address')}: {m.get('text')}")
+        if m.get("scope_text"):
+            lines.append(f"  {m.get('scope_text')}")
+        if m.get("refusal"):
+            lines.append(f"  {m.get('refusal')}")
+    return lines
+
+
+def _mailbox_refusal(line: str, detail: Mapping[str, Any]) -> list[str]:
+    """A refused mailbox: the text of each the guard refused, after its address when the
+    text does not name it (a credential's refusal), else `line`."""
+    refused = detail.get("mailboxes")
+    if isinstance(refused, list) and refused:
+        return [_named(m) for m in refused if isinstance(m, dict)]
+    return [line]
+
+
+def _named(refused: Mapping[str, Any]) -> str:
+    address, text = str(refused.get("address") or ""), str(refused.get("text") or "")
+    return text if address in text else f"{address}: {text}"
 
 
 def _carding(p: argparse.ArgumentParser) -> None:
@@ -930,7 +1530,8 @@ def _carding(p: argparse.ArgumentParser) -> None:
         default=[],
         metavar="KEY=TEXT",
         help="An item's description, by its item key such as channel:<id>; KEY= removes it; "
-        "repeatable",
+        "repeatable. KEY is the `key` of an `items` entry in "
+        "`loom sources catalog --source NAME --json`.",
     )
     p.add_argument(
         "--item-tag",
@@ -938,7 +1539,8 @@ def _carding(p: argparse.ArgumentParser) -> None:
         default=[],
         metavar="KEY=TAG",
         help="Tag an item, KEY=TAG; repeat for more tags on one item. The tags given for an "
-        "item replace its stored tags; KEY= removes them.",
+        "item replace its stored tags; KEY= removes them. KEY is the `key` of an `items` "
+        "entry in `loom sources catalog --source NAME --json`.",
     )
     p.add_argument(
         "--authority",
@@ -1044,6 +1646,8 @@ def _typed_items(values: list[str], flag: str = "--item") -> list[dict[str, Any]
     with no value), or None (with the reason printed) for one that is not one. A value
     that starts with `{` is JSON, which argparse read as an abbreviation of `{flag}-json`
     before this flag existed."""
+    from server.knowledge.domain.sources import TRACKER_ID_RE
+
     out = []
     for value in values:
         if value.lstrip().startswith("{"):
@@ -1053,19 +1657,40 @@ def _typed_items(values: list[str], flag: str = "--item") -> list[dict[str, Any]
         if not kind:
             print(f"{flag}: expected TYPE[:VALUE], got {value[:80]!r}", file=sys.stderr)
             return None
-        out.append({"type": kind, "id": ident} if ident else {"type": kind})
+        if kind == "team" and ident and not TRACKER_ID_RE.fullmatch(ident.lower()):
+            out.append({"type": kind, "key": ident})  # the server resolves a key to its id
+        else:
+            out.append({"type": kind, "id": ident} if ident else {"type": kind})
     return out
 
 
+_TRACKER_ITEMS = ("team", "workspace")
+
+
+def _included(
+    items: list[dict[str, Any]], include: list[str] | None
+) -> tuple[list[dict[str, Any]], list[str] | None]:
+    """The call's items and its own `include`: given beside team or workspace items, the
+    data sets go into each of them (a tracker source's are each item's), comma-separated
+    values split; else `include` stays the call's."""
+    if not include or not any(i.get("type") in _TRACKER_ITEMS for i in items):
+        return items, include
+    sets = [d.strip() for value in include for d in value.split(",") if d.strip()]
+    return [{**i, "include": sets} if i.get("type") in _TRACKER_ITEMS else i for i in items], None
+
+
 def _all_items(args: argparse.Namespace, prefix: str = "") -> list[dict[str, Any]] | None:
-    """The `--{prefix}item-json` and `--{prefix}item` items, in that order, or None with
-    the reason printed."""
+    """The `--{prefix}item-json`, `--{prefix}item` and, unprefixed, `--exclude-data-source`
+    items, in that order, or None with the reason printed."""
     attr = prefix.replace("-", "_")
     given = _item_objects(getattr(args, f"{attr}item_json"), f"--{prefix}item-json")
     if given is None:
         return None
     typed = _typed_items(getattr(args, f"{attr}item"), f"--{prefix}item")
-    return None if typed is None else given + typed
+    if typed is None:
+        return None
+    excluded = [] if prefix else getattr(args, "exclude_data_source", None) or []
+    return given + typed + [{"type": "exclude_data_source", "id": v} for v in excluded]
 
 
 def _option_form(annotation: Any) -> str:
@@ -1195,10 +1820,12 @@ def _call(
     notes: Callable[[dict[str, Any]], list[str]] | None = None,
     unserved: str = "",
     whole: bool = False,
+    reported: Sequence[str] = (),
 ) -> int:
     """Call `op` and print its answer: as JSON, followed on stderr by the lines `notes`
     makes of it, or through `show` for a command that words it. After `show`, on stderr:
-    the fields the server did not apply and what the answer is missing (`print_notes`),
+    the fields the server did not apply, but for those of `reported`, which the command
+    reports itself (`refuse_unapplied`), and what the answer is missing (`print_notes`),
     unless `whole` says that `show` printed the answer itself as JSON, which holds both;
     then one line when the answer shown carries the server's mark of private source text
     (the JSON holds the mark itself). A refusal prints one line, or what `refused` makes
@@ -1233,8 +1860,8 @@ def _call(
         refusal = detail if isinstance(detail, dict) else {}
         code = str(refusal.get("code") or "")
         lines = [f"{op} → {line}"] if refused is None else refused(args, f"{op} → {line}", refusal)
-        if code == "SESSION_PROTECTION_REQUIRED" and not declares():
-            lines.append(UNDECLARED_HINT)
+        if hint := undeclared_hint(code):
+            lines.append(hint)
         if status == 401 and not token:
             lines.append(not_signed_in(args))
         if lines:
@@ -1247,7 +1874,7 @@ def _call(
     else:
         show(out)
         if not whole:
-            print_notes(out)
+            print_notes(out, reported=reported)
         if out.get("mirrored") is True:
             print("This answer holds text from a private source.", file=sys.stderr)
     # A worker setup op and a live read answer a refusal as a 200 carrying its `status`.
@@ -1434,6 +2061,25 @@ def _waiting_line(args: argparse.Namespace, name: str, source: dict[str, Any]) -
     return [f"{_one_line(name)}: {said}; see: {inspect}"]
 
 
+def _proposed_line(args: argparse.Namespace, name: str, source: dict[str, Any]) -> list[str]:
+    """One line for a source whose propose item has offers: how many wait for a
+    confirmation, how many for the app and, the app in them, how many for a place under
+    the follow limit, and the `inspect` command that lists them and prints the command
+    that confirms them. A caller below admin is answered no count."""
+    propose = source.get("propose")
+    if not isinstance(propose, dict):
+        return []
+    counts = [propose.get(key) for key in ("proposed", "awaiting", "awaiting_place")]
+    proposed, awaiting, for_place = (n if isinstance(n, int) and n > 0 else 0 for n in counts)
+    if not proposed and not awaiting and not for_place:
+        return []
+    inspect = _again(args, "inspect", ["--name", name], notified=False)
+    said = f"{proposed} channel{'' if proposed == 1 else 's'} proposed, {awaiting} awaiting the app"
+    if for_place:
+        said += f", {for_place} awaiting a place under the follow limit"
+    return [f"{_one_line(name)}: {said}; see: {inspect}"]
+
+
 def _source_lines(
     out: dict[str, Any], lines_of: Callable[[dict[str, Any], dict[str, Any]], list[str]]
 ) -> list[str]:
@@ -1459,7 +2105,28 @@ def _slack_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
         name = str(source.get("name") or "")
         follow = _follow_line(_one_line(name), sync, now)
         lines = [follow] if follow else []
-        return lines + _channel_lines(args, name, source) + _waiting_line(args, name, source)
+        return (
+            lines
+            + _channel_lines(args, name, source)
+            + _waiting_line(args, name, source)
+            + _proposed_line(args, name, source)
+        )
+
+    return _source_lines(out, lines_of)
+
+
+def _disabled_lines(out: dict[str, Any]) -> list[str]:
+    """For each listed source whose upstream API is turned off: its reason and what an
+    admin does. An answer without `disabled`, an older server's, names none."""
+
+    def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
+        off = sync.get("disabled")
+        if sync.get("status") != "upstream_disabled" or not isinstance(off, dict):
+            return []
+        name, reason = str(source.get("name") or ""), str(off.get("reason") or "")
+        action = str(off.get("action") or "")
+        said = f"the upstream API is turned off ({_one_line(reason)}). {_one_line(action)}"
+        return [f"{_one_line(name)}: {said}"]
 
     return _source_lines(out, lines_of)
 
@@ -1509,6 +2176,114 @@ def _paused_lines(out: dict[str, Any]) -> list[str]:
     return _source_lines(out, lines_of)
 
 
+def _link_lines(out: dict[str, Any]) -> list[str]:
+    """For each listed source whose last sync pass counted any link: what it wrote,
+    tombstoned, refused by reason, found invalid and cut at the per-item cap. An answer
+    without the fields, an older server's, names none."""
+
+    def count(sync: dict[str, Any], name: str) -> int:
+        value = sync.get(name)
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+    def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
+        found = sync.get("links_refused")
+        refused = {
+            str(k): v
+            for k, v in (found if isinstance(found, dict) else {}).items()
+            if isinstance(v, int) and not isinstance(v, bool) and v > 0
+        }
+        counts = [count(sync, f"links_{n}") for n in ("written", "retracted", "invalid", "capped")]
+        if not any(counts) and not refused:
+            return []
+        written, retracted, invalid, capped = counts
+        reasons = ", ".join(f"{_one_line(r)} {n}" for r, n in sorted(refused.items()))
+        name = _one_line(str(source.get("name") or ""))
+        when = _one_line(str(sync.get("last_synced_at") or ""))
+        return [
+            f"{name}: links last pass ({when}): {written} written, {retracted} retracted, "
+            f"{sum(refused.values())} refused{f' ({reasons})' if reasons else ''}, "
+            f"{invalid} invalid, {capped} capped"
+        ]
+
+    return _source_lines(out, lines_of)
+
+
+def _extractor_lines(out: dict[str, Any]) -> list[str]:
+    """For each listed source, a line per reference extractor its profile runs: what it
+    matched, linked and dropped since its version first ran, and the items its scan read
+    in part where there are any. An answer without the field, an older server's, names
+    none."""
+
+    def count(value: Any) -> int:
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+    def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
+        name = _one_line(str(source.get("name") or ""))
+        lines = []
+        for e in source.get("extractors") or ():
+            if not isinstance(e, dict):
+                continue
+            dropped = e.get("dropped")
+            n = sum(count(v) for v in dropped.values()) if isinstance(dropped, dict) else 0
+            cut = count(e.get("read_in_part"))
+            label = _one_line(f"{e.get('origin')}/{e.get('id')}@{e.get('version')}")
+            part = f", {cut} item{'' if cut == 1 else 's'} read in part" if cut else ""
+            lines.append(
+                f"{name}: extractor {label}: {count(e.get('matched'))} matched, "
+                f"{count(e.get('linked'))} linked, {n} dropped{part} since this version first ran"
+            )
+        return lines
+
+    return _source_lines(out, lines_of)
+
+
+# What a cancelled re-derivation stops, and what goes on.
+_DERIVATION_CANCELLED = "the backfill stops; items the sync reads again still re-derive"
+
+
+def _derivation_line(name: str, derivation: Mapping[str, Any]) -> str:
+    """A source's re-derivation in words, '' while it is current: its state and profile
+    version, its counts when the answer holds them, and what a cancel stops."""
+
+    def count(value: Any) -> int:
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+    state = str(derivation.get("state") or "current")
+    if state == "current":
+        return ""
+    done, total = count(derivation.get("done")), count(derivation.get("total"))
+    progress = f"{done:,} / {total:,}" if total else ""
+    if state == "cancelled":
+        at = f" at {progress}" if progress else ""
+        return _one_line(f"{name}: derivation cancelled{at}: {_DERIVATION_CANCELLED}")
+    found = derivation.get("unprocessed")
+    unprocessed = {
+        str(k): n
+        for k, v in (found if isinstance(found, dict) else {}).items()
+        if (n := count(v)) > 0
+    }
+    parts = [f"{state} v{count(derivation.get('profile_version'))}"]
+    if progress:
+        parts.append(progress)
+    if unprocessed:
+        parts.append(f"unprocessed: {_counted(unprocessed)}")
+    return _one_line(f"{name}: derivation {', '.join(parts)}")
+
+
+def _derivation_lines(out: dict[str, Any]) -> list[str]:
+    """For each listed source whose re-derivation is not current: its line
+    (`_derivation_line`). An answer without the field, an older server's, names none."""
+
+    def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
+        found = source.get("derivation")
+        if not isinstance(found, dict):
+            return []
+        line = _derivation_line(str(source.get("name") or ""), found)
+        return [line] if line else []
+
+    return _source_lines(out, lines_of)
+
+
 def _reader_option_lines(out: dict[str, Any]) -> list[str]:
     """For each listed source whose worker reported its reader's options: each option
     that is set, a nested one as its first value with the rest in parentheses. An
@@ -1535,6 +2310,42 @@ def _reader_option_lines(out: dict[str, Any]) -> list[str]:
     return _source_lines(out, lines_of)
 
 
+def _age_words(seconds: int) -> str:
+    """An age in whole days, or in hours under a day."""
+    if seconds >= 86400:
+        return f"{seconds // 86400} d"
+    return f"{seconds // 3600} h" if seconds >= 3600 else "<1 h"
+
+
+def _rolling_lines(out: dict[str, Any]) -> list[str]:
+    """For each listed source whose rolling window applies (`sync.rolling_since`): its
+    window, how many copies were derived again and how many media copies were handed to
+    transcription again, or that none is in strict mode, and once the governance pass read
+    them the age of its oldest copy and the copies removed with none derived again. An
+    answer without the fields, an older server's, names none."""
+    from server.knowledge.domain.rolling import DEFAULT_DAYS
+
+    def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
+        if not sync.get("rolling_since"):
+            return []
+        options = source.get("kind_options")
+        options = options if isinstance(options, dict) else {}
+        name = _one_line(str(source.get("name") or ""))
+        window = f"{name}: {options.get('rolling_days') or DEFAULT_DAYS}-day window"
+        age, purged = sync.get("max_derived_age_s"), sync.get("purged_unrederived")
+        tail = f"; oldest copy {_age_words(age)}" if isinstance(age, int) and age > 0 else ""
+        tail += f"; {purged} removed unrederived" if isinstance(purged, int) and purged > 0 else ""
+        if options.get("rolling_rederive") is False:
+            return [f"{window}: copies not re-derived{tail}"]
+        total, queued = sync.get("rederived_total"), sync.get("rederive_queued")
+        count = f"{total if isinstance(total, int) else 0} copies re-derived"
+        if isinstance(queued, int) and queued > 0:
+            count += f"; {queued} handed to transcription again"
+        return [f"{window}: {count}{tail}"]
+
+    return _source_lines(out, lines_of)
+
+
 def _tags_pending_lines(out: dict[str, Any]) -> list[str]:
     """For each listed source whose copies do not all carry its card's tags yet: that they
     are being retagged. An answer without the field, an older server's, names none."""
@@ -1549,14 +2360,16 @@ def _tags_pending_lines(out: dict[str, Any]) -> list[str]:
     return _source_lines(out, lines_of)
 
 
-def _utc_minute(raw: Any) -> str:
-    """An ISO time of an answer as `2026-12-13 15:05 UTC`; as sent when it does not read."""
+def _minute(raw: Any, zone: tzinfo | None = UTC) -> str:
+    """An ISO time of an answer to the minute in `zone`, the local zone for None, as
+    `2026-12-13 15:05 UTC`: UTC when it names no offset, and as sent when it does not
+    read."""
     try:
         at = datetime.fromisoformat(str(raw))
     except ValueError:
         return _one_line(str(raw))
-    at = at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
-    return at.strftime("%Y-%m-%d %H:%M UTC")
+    at = at if at.tzinfo is not None else at.replace(tzinfo=UTC)
+    return at.astimezone(zone).strftime("%Y-%m-%d %H:%M %Z")
 
 
 def _cancel_command(args: argparse.Namespace, name: str, change: dict[str, Any]) -> str:
@@ -1598,7 +2411,7 @@ def _governance_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str
                 continue
             line = (
                 f"{name}: {change.get('documents', 0)} documents will be deleted at "
-                f"{_utc_minute(change.get('deletes_at'))} ({_one_line(str(change.get('id')))})."
+                f"{_minute(change.get('deletes_at'))} ({_one_line(str(change.get('id')))})."
             )
             stop = _cancel_command(args, stored_name, change)
             if change.get("confirmed_by") is not None and stop:
@@ -1616,7 +2429,7 @@ def _governance_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str
 # Each access count of a source entry and what it counts, in the order a line names them.
 _ACCESS_COUNTS = (
     ("access_stale", "copies withheld because their access list is older than its bound"),
-    ("access_missing", "documents not stored because they have no list"),
+    ("access_missing", "documents not stored because they have no usable list"),
     ("withheld_n1", "kept back by the worker"),
 )
 
@@ -1624,8 +2437,8 @@ _ACCESS_COUNTS = (
 def _access_lines(sources: Sequence[Mapping[str, Any]]) -> list[str]:
     """`<name>: ...` of each listed source whose access counts, which a namespace admin
     alone is answered, are not all zero: its copies withheld for a list past the source's
-    bound, its documents not stored for want of a list, and those its worker kept back,
-    each part only when non-zero."""
+    bound, its documents not stored for want of a usable list, and those its worker kept
+    back, each part only when non-zero."""
     lines = []
     for source in sources:
         if not isinstance(source, Mapping):
@@ -1657,25 +2470,174 @@ def _lifecycle_lines(sources: Sequence[Mapping[str, Any]]) -> list[str]:
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
+    if args.progress:
+        return _call(args, "knowledge.source.list", {}, show=_print_progress)
+    if args.unread:
+        return _call(args, "knowledge.source.list", {}, show=_print_unread)
+
     def notes(out: dict[str, Any]) -> list[str]:
         return (
             _lifecycle_lines(out.get("sources") or [])
             + _held_lines(args, out)
+            + _tier_lines(args, out)
             + _suite_held_lines(args, out)
             + _slack_lines(args, out)
+            + _disabled_lines(out)
             + _revoked_lines(args, out)
             + _paused_lines(out)
             + _reader_option_lines(out)
+            + _rolling_lines(out)
             + _tags_pending_lines(out)
             + _governance_lines(args, out)
             + _access_lines(out.get("sources") or [])
+            + _link_lines(out)
+            + _extractor_lines(out)
+            + _derivation_lines(out)
         )
 
     return _call(args, "knowledge.source.list", {}, notes=notes)
 
 
-_RECORDING_ITEMS = "a recording source takes --meeting-id, not --link, --item or --item-json"
-_MEETING_ID_ALONE = "--meeting-id and --recording-links go with --kind recording"
+# What `list --progress` prints for an answer whose sources carry no `progress`.
+_NO_PROGRESS = "This server does not report progress."
+
+
+def _print_progress(out: dict[str, Any]) -> None:
+    """`list --progress`: one row a source, its engine, when its first and its last
+    complete listing ended, how far its current listing has come (`_progress_words`), the
+    documents its passes wrote in the last hour and when its newest good pass ended; '—'
+    for what the answer leaves empty."""
+    sources = [s for s in out.get("sources") or [] if isinstance(s, dict)]
+    if sources and not any("progress" in s for s in sources):
+        print(_NO_PROGRESS, file=sys.stderr)
+        return
+    rows = [
+        (
+            "SOURCE",
+            "ENGINE",
+            "FIRST COMPLETE",
+            "LAST COMPLETE",
+            "PROGRESS",
+            "WRITTEN/H",
+            "LAST GOOD PASS",
+        )
+    ]
+    for source in sources:
+        found, sync = source.get("progress"), source.get("sync")
+        progress: dict[str, Any] = found if isinstance(found, dict) else {}
+        synced: dict[str, Any] = sync if isinstance(sync, dict) else {}
+        passes = [p for p in source.get("last_good_pass") or [] if isinstance(p, dict)]
+        ended = max((str(p.get("ended_at") or "") for p in passes), default="")
+        rate = progress.get("rate_per_hour")
+        rows.append(
+            (
+                str(source.get("name") or ""),
+                str(progress.get("engine") or "—"),
+                str(synced.get("first_full_at") or "—"),
+                str(synced.get("last_full_at") or "—"),
+                _progress_words(progress),
+                f"{rate:,}" if type(rate) is int else "—",
+                ended or "—",
+            )
+        )
+    _print_table(rows)
+
+
+def _print_table(rows: Sequence[Sequence[str]]) -> None:
+    """`rows`, the first its header, as columns aligned to their widest cell."""
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    for row in rows:
+        print(
+            "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+        )
+
+
+def _print_unread(out: dict[str, Any]) -> None:
+    """`list --unread`: one row a source, when its last complete full listing was recorded
+    and what it did not read (`unread_counts`); '—' for a source the answer gives no
+    summary of."""
+    rows = [("SOURCE", "LISTING", "NOT READ")]
+    for source in out.get("sources") or ():
+        if not isinstance(source, dict):
+            continue
+        found = source.get("unread")
+        unread: dict[str, Any] = found if isinstance(found, dict) else {}
+        rows.append(
+            (
+                _one_line(str(source.get("name") or "")),
+                _one_line(str(unread.get("at") or "—")),
+                unread_counts(unread) if unread else "—",
+            )
+        )
+    _print_table(rows)
+
+
+# What an admin below platform admin is told of a source whose every item is private.
+PRIVATE_ONLY = "platform admins only: every item of the source is private"
+
+
+def unread_counts(unread: dict[str, Any]) -> str:
+    """An `unread` summary's counts as `reason=n`, then `reason=unknown` for each reason
+    whose count could not be read; `none` when it counts nothing, and `PRIVATE_ONLY` for a
+    record only platform admins are shown (`private_only`)."""
+    if unread.get("private_only") is True:
+        return PRIVATE_ONLY
+    counts = unread.get("counts")
+    pairs = [
+        f"{_one_line(str(reason))}={n}"
+        for reason, n in (counts.items() if isinstance(counts, dict) else ())
+        if type(n) is int
+    ]
+    pairs += [f"{_one_line(str(r))}=unknown" for r in unread.get("uncounted") or ()]
+    return ", ".join(pairs) or "none"
+
+
+def _progress_words(progress: dict[str, Any]) -> str:
+    """A source's `progress` in the words the dashboard shows without the rate: its items
+    and documents done, of the upstream's estimate, and the pages a worker committed, "so
+    far" while its listing runs. '—' when it says nothing, as for a source whose counts the
+    caller is not shown (`scope: admitted`), whose figures the list leaves null."""
+
+    def number(key: str) -> int | None:
+        value = progress.get(key)
+        return value if type(value) is int else None
+
+    def noun(n: int, singular: str) -> str:
+        return singular if n == 1 else f"{singular}s"
+
+    if progress.get("scope") == "admitted":
+        return "—"
+    done, estimate = number("documents_done"), number("documents_total_estimate")
+    parts = []
+    items, total = number("items_done"), number("items_total")
+    if items is not None and total is not None:
+        parts.append(f"{items:,} of {total:,} {noun(total, 'item')}")
+    if done is not None:
+        parts.append(
+            f"{done:,} of ~{estimate:,} {noun(estimate, 'document')}"
+            if estimate
+            else f"{done:,} {noun(done, 'document')}"
+        )
+    if (pages := number("pages_listed")) is not None:
+        parts.append(f"{pages:,} {noun(pages, 'page')}")
+    if not parts:
+        return "—"
+    return ", ".join(parts) + ("" if progress.get("listing_ended_at") else " so far")
+
+
+_RECORDING_ITEMS = (
+    "a recording source takes --meeting-id or --config, not --link, --item or --item-json"
+)
+_MEETING_ID_ALONE = "--meeting-id, --config and --recording-links go with --kind recording"
+_BOTH_STDIN = (
+    "--config and --credential-file cannot both read standard input: give one of them a file"
+)
+# Printed after a refusal of a recording add that names a config key an older build does
+# not read: the message alone reads as the person's mistake.
+_OLDER_BUILD = (
+    "A Loom process may run an older build that does not read these recording options yet; "
+    "retry once the rollout is done."
+)
 # What to do about a field an older server added the source without, after the line that
 # says it was not applied.
 _LINKS_NOT_ADDED = "Turn recording links on once every replica runs this build."
@@ -1693,6 +2655,11 @@ _ACCESS_NOT_STORED = (
 )
 # A widening refused for a `preview_sha256` its preview no longer matches.
 _PREVIEW_CHANGED = "what the change does has changed since its preview; run it again with --dry-run"
+_PROFILE_NOT_ADDED = "Set the profile after the upgrade with:"
+# An add the server stored whose profile then failed: `degraded` in the answer says why.
+_PROFILE_NOT_STORED = (
+    "The source was added without its profile; the answer's degraded says why. Set it with:"
+)
 _FOLLOW_NOT_ADDED = (
     "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… "
     "after the upgrade."
@@ -1743,37 +2710,90 @@ def _retention_command(args: argparse.Namespace) -> str:
     return printed_command(words, sdk_words(args))
 
 
+def _profile_command(args: argparse.Namespace) -> str:
+    """The update that sets the profile an add sent, from the same file, in the run's
+    namespace, org and server (`_again`); a profile read from standard input is printed as
+    `<file>`, as `_replayed_flags` prints it."""
+    flags = ["--name", args.name, "--profile-file", _replayed_path(args.profile_file), "--apply"]
+    return _again(args, "update", flags, notified=False)
+
+
+def _replayed_path(path: str) -> str:
+    """A file flag's value in a printed command: `<file>` for `-`, standard input, which a
+    replayed command would wait on with nothing to read."""
+    return "<file>" if path == "-" else path
+
+
 def _add_items(args: argparse.Namespace) -> dict[str, Any] | None:
-    """An add's items as its body sends them: a recording source's meetings in `config`,
-    another kind's links and item objects; None, with the reason printed, for items the
-    kind does not take."""
-    if args.kind.strip().lower() == "recording":
-        if args.link or args.item_json or args.item:
-            print(_RECORDING_ITEMS, file=sys.stderr)
-            return None
-        if not args.meeting_id:
-            print("give --meeting-id", file=sys.stderr)
-            return None
-        return {"config": {"provider": "zoom", "ids": args.meeting_id}}
-    if args.meeting_id or args.recording_links:
+    """An add's items as its body sends them: a recording source's meetings or config in
+    `config`, another kind's links and item objects; None, with the reason printed, for
+    items the kind does not take."""
+    kind = args.kind.strip().lower()
+    if kind == "recording":
+        return _recording_items(args)
+    if args.participants_notified:
+        print("--participants-notified: recording only", file=sys.stderr)
+        return None
+    if args.meeting_id or args.recording_links or args.config is not None:
         print(_MEETING_ID_ALONE, file=sys.stderr)
         return None
-    if not args.link and not args.item_json and not args.item:
+    excluded = getattr(args, "exclude_data_source", None)
+    if not args.link and not args.item_json and not args.item and not excluded:
         print("give --link, --item or --item-json", file=sys.stderr)
         return None
     items = _all_items(args)
     if items is None:
         return None
-    return {**({"items": items} if items else {}), **({"links": args.link} if args.link else {})}
+    # A tracker source's data sets go into its items; another kind's include is the call's.
+    items, include = _included(items, args.include) if kind == "linear" else (items, args.include)
+    return {
+        **({"items": items} if items else {}),
+        **({"links": args.link} if args.link else {}),
+        **({"include": include} if include else {}),
+    }
 
 
-def _cmd_add(args: argparse.Namespace) -> int:
+def _recording_items(args: argparse.Namespace) -> dict[str, Any] | None:
+    """A recording add's `config`: its meeting ids, or the `--config` file's object, with
+    the statement `--participants-notified` makes; None with the reason printed."""
+    if args.link or args.item_json or args.item or getattr(args, "exclude_data_source", None):
+        print(_RECORDING_ITEMS, file=sys.stderr)
+        return None
+    if args.backfill_days is not None:
+        print("recording: put backfill_days in the --config file", file=sys.stderr)
+        return None
+    if args.config is not None and args.meeting_id:
+        print("give --meeting-id or --config, not both", file=sys.stderr)
+        return None
+    if args.config is not None:
+        config = _json_file(args.config, "--config", dict, "not a JSON object")
+        if config is None:
+            return None
+    elif args.meeting_id:
+        config = {"provider": "zoom", "ids": args.meeting_id}
+    else:
+        print("give --meeting-id or --config", file=sys.stderr)
+        return None
+    if args.participants_notified:
+        config = {**config, "participants_notified": True}
+    return {"config": config}
+
+
+def _reads_people(body: Mapping[str, Any]) -> bool:
+    """Whether a recording add's config reads named people, which needs the notice: any
+    scope but an id list."""
+    config = body.get("config")
+    return isinstance(config, dict) and str(config.get("scope") or "ids") != "ids"
+
+
+def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
+    """The body an add sends for the run's flags, or None with the reason printed."""
     fields = _add_items(args)
     if fields is None:
-        return 2
-    credential = _text_file(args.credential_file, "--credential-file")
+        return None
+    credential = _credential_text(args)
     if credential is None:
-        return 2
+        return None
     body: dict[str, Any] = {
         "name": args.name,
         "kind": args.kind,
@@ -1781,8 +2801,6 @@ def _cmd_add(args: argparse.Namespace) -> int:
         "dry_run": args.dry_run,
         **fields,
     }
-    if args.include:
-        body["include"] = args.include
     if args.no_mining:
         body["mine_decisions"] = False
     # Off is the default, so it is never sent.
@@ -1793,7 +2811,7 @@ def _cmd_add(args: argparse.Namespace) -> int:
     if rule_json := getattr(args, "rule_json", None):
         rules = _item_objects(rule_json, "--rule-json")
         if rules is None:
-            return 2
+            return None
         body["rules"] = rules
     if getattr(args, "backfill_days", None) is not None:
         body["backfill_days"] = args.backfill_days
@@ -1802,26 +2820,47 @@ def _cmd_add(args: argparse.Namespace) -> int:
     if args.kind_option:
         options = _kind_options(args.kind_option)
         if options is None:
-            return 2
+            return None
         body["kind_options"] = options
+    if private := _private_options(args):
+        body["kind_options"] = {**body.get("kind_options", {}), **private}
     budget = _flag_rate(args)
     if _rate_refused(args, budget or {}):
-        return 2
+        return None
     if budget is not None:
         body["rate_budget"] = budget
-    slack = args.kind.strip().lower() == "slack"
-    notice_free = slack and _notice_free(args, fields)
+    if args.profile_file is not None:
+        profile = _profile_object(args.profile_file)
+        if profile is None:
+            return None
+        body["profile"] = profile
+    return body | _tier_body(args)
+
+
+def _cmd_add(args: argparse.Namespace) -> int:
+    if not args.kind and args.config is None:
+        print("give --kind", file=sys.stderr)
+        return 2
+    args.kind = args.kind or "recording"
+    if args.config == "-" and args.credential_file == "-":
+        print(_BOTH_STDIN, file=sys.stderr)
+        return 2
+    body = _add_body(args)
+    if body is None:
+        return 2
+    kind = args.kind.strip().lower()
+    notice_free = kind == "slack" and _notice_free(args, body)
     if notice_free:
         # Nothing is read before each channel's notice is confirmed: no attestation.
         body.pop("members_notified", None)
         if args.dry_run:
             return _notice_free_dry_run(args, body)
-    elif slack and (args.dry_run or "members_notified" not in body):
-        return _slack_dry_run(args, body)
-    after = {"retention": f"  {_retention_command(args)}"} if retention else {}
-    # A dry run stores nothing, so its line asks for the add again after the upgrade.
-    check = _AppliedCheck(body, after, stored=not args.dry_run)
-    code = check.exit_code(_call(args, "knowledge.source.add", body, show=check, whole=True))
+    elif kind == "slack" and (args.dry_run or "members_notified" not in body):
+        return _notice_dry_run(args, body, confirm=_MEMBERS)
+    elif kind == "recording" and _reads_people(body):
+        if args.dry_run or body["config"].get("participants_notified") is not True:
+            return _notice_dry_run(args, body, confirm=_PARTICIPANTS)
+    code = _added(args, body)
     if code == 0 and notice_free:
         inspect = _again(args, "inspect", ["--name", args.name], notified=False)
         print(
@@ -1833,9 +2872,52 @@ def _cmd_add(args: argparse.Namespace) -> int:
     return _follow_store_read(args)
 
 
+def _added(args: argparse.Namespace, body: dict[str, Any]) -> int:
+    """The add call: its answer, then on stderr the not-applied line for the fields it
+    ignored, each with the command that sets it, and the update that sets a profile the
+    server stored the source without. 1 for either, else the call's code."""
+    after = {"retention": f"  {_retention_command(args)}"} if "retention" in body else {}
+    if args.profile_file is not None:
+        after["profile"] = f"  {_profile_command(args)}"
+    # A dry run stores nothing, so its line asks for the add again after the upgrade.
+    check = _AppliedCheck(body, after, stored=not args.dry_run)
+    code = check.exit_code(
+        _call(args, "knowledge.source.add", body, show=check, refused=_add_refusal, whole=True)
+    )
+    if code == 0 and check.stored and "profile" in after and check.answer.get("profile") is None:
+        # A server that runs profiles answers one with every add it stored with one.
+        print(_PROFILE_NOT_STORED, after["profile"], sep="\n", file=sys.stderr)
+        return 1
+    return code
+
+
+# Printed after an add refused for a tier other than the deployment's.
+_TIER_OVERRIDE_HINT = 'Add --tier-override-reason "<why>" (a namespace admin) to add it anyway.'
+
+
+def _add_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
+    """A refused add: a config that reads named people sent without the statement prints
+    the notice and the add command with `--participants-notified`; a tier other than the
+    deployment's, sent without a reason, is followed by `_TIER_OVERRIDE_HINT`; a recording
+    add refused for a config key an older build does not read is followed by
+    `_OLDER_BUILD`. Any other refusal as `_profile_unserved` reads it."""
+    from server.knowledge.domain.recording_scope import KEYS
+
+    if detail.get("reason") == "notice_required":
+        notice = str(detail.get("notice") or "")
+        command = _again(args, "add", *_replayed_flags(args, {}), confirm=_PARTICIPANTS)
+        return _notice_lines(notice, _TELL_PARTICIPANTS, command)
+    if detail.get("reason") == "tier_mismatch":
+        return [line, _TIER_OVERRIDE_HINT]
+    newer = KEYS - {"provider", "ids"}
+    if args.kind.strip().lower() == "recording" and any(f"'{k}'" in line for k in newer):
+        return [line, _OLDER_BUILD]
+    return _profile_unserved(args, line, detail)
+
+
 # Slack items that read nothing until each channel's notice is confirmed, so an add that
 # holds only these asks for no attestation.
-_NOTICE_FREE_ITEMS = frozenset({"follow"})
+_NOTICE_FREE_ITEMS = frozenset({"follow", "propose"})
 _WAITS_FOR_NOTICE = "Nothing is read until each channel's notice is confirmed."
 
 
@@ -1854,7 +2936,7 @@ def _notice_free_dry_run(args: argparse.Namespace, body: dict[str, Any]) -> int:
 
     def show(out: dict[str, Any]) -> None:
         print(json.dumps(out, indent=2, sort_keys=True), flush=True)
-        add = _again(args, "add", *_add_flags(args, out), notified=False)
+        add = _again(args, "add", *_replayed_flags(args, out), notified=False)
         inspect = _again(args, "inspect", ["--name", args.name], notified=False)
         lines = [
             "Then add the source:",
@@ -1868,7 +2950,7 @@ def _notice_free_dry_run(args: argparse.Namespace, body: dict[str, Any]) -> int:
 
 
 def _cmd_rotate(args: argparse.Namespace) -> int:
-    credential = _text_file(args.credential_file, "--credential-file")
+    credential = _credential_text(args)
     if credential is None:
         return 2
     body = {"name": args.name, "credential": credential}
@@ -1880,12 +2962,38 @@ _TELL_MEMBERS = (
     "Tell each channel's members that Loom reads it (notice below), then run again with "
     "--members-notified."
 )
+# What an update that turned mining on prints before the notice, with channels waiting.
+_TELL_MINING = (
+    "Tell each channel's members that a model reads it to find decisions (notice below), "
+    "then run the command after it."
+)
+# The status of a read channel waiting for a notice that names mining
+# (`slack.MINING_PENDING_NOTICE`); not imported, so `loom` starts without the domain.
+MINING_PENDING_NOTICE = "mining_pending_notice"
+# What a recording add or update whose config reads named people prints before the notice
+# without `--participants-notified`.
+_TELL_PARTICIPANTS = (
+    "Tell the people whose meetings this source reads that Loom copies them (notice "
+    "below), then run again with --participants-notified."
+)
 _NO_NOTICE = "Loom could not build the notice. Check again."
+# The flag that states a notice was given, by kind: a Slack source's channel members, a
+# recording source's participants.
+_MEMBERS = "--members-notified"
+_PARTICIPANTS = "--participants-notified"
+# The first lines a notice is printed under, by its flag: an add without the flag, and an
+# asked dry run.
+_TELL = {_MEMBERS: _TELL_MEMBERS, _PARTICIPANTS: _TELL_PARTICIPANTS}
+_GIVE = {
+    _MEMBERS: "Post this notice in each channel:",
+    _PARTICIPANTS: "Give this notice to the people whose meetings this source reads:",
+}
 # The line an add prints after the not-applied line for a field it has a remedy for.
 _REMEDY: Mapping[str, str] = {
     "recording_links": _LINKS_NOT_ADDED,
     "retention": _RETENTION_NOT_ADDED,
     "rules": _RULES_NOT_ADDED,
+    "profile": _PROFILE_NOT_ADDED,
 }
 
 
@@ -1896,14 +3004,16 @@ def _again(
     answered: Sequence[str] = (),
     *,
     notified: bool = True,
+    confirm: str = _MEMBERS,
 ) -> str:
-    """The command that runs `verb` again, with `--members-notified` unless `notified` is
-    False: the server, profile and org the run was given, the namespace, then `flags`,
-    each value quoted, then `answered`, the words an answer gave, each escaped too. Never
-    the token, and never a server `connect` resolved: one from the environment, a session
-    or the config file can carry a credential nobody typed."""
+    """The command that runs `verb` again, with `confirm` (the flag that states the notice
+    was given) unless `notified` is False: the server, profile and org the run was given,
+    the namespace, then `flags`, each value quoted, then `answered`, the words an answer
+    gave, each escaped too. Never the token, and never a server `connect` resolved: one
+    from the environment, a session or the config file can carry a credential nobody
+    typed."""
     words = ["loom", "knowledge", "source", verb, *session_words(args)]
-    tail = [*answered, "--members-notified"] if notified else list(answered)
+    tail = [*answered, confirm] if notified else list(answered)
     return typed_command([*words, "--namespace", args.namespace, *flags], tail)
 
 
@@ -1916,6 +3026,8 @@ def _item_flags(args: argparse.Namespace, prefix: str = "") -> list[str]:
         flags += [f"--{prefix}item-json", item]
     for item in getattr(args, f"{attr}item", None) or []:
         flags += [f"--{prefix}item", item]
+    for value in [] if prefix else getattr(args, "exclude_data_source", None) or []:
+        flags += ["--exclude-data-source", value]
     return flags
 
 
@@ -1933,9 +3045,10 @@ def _notice_lines(notice: str, first: str, command: str) -> list[str]:
     return [first, "", notice, "", command]
 
 
-def _slack_dry_run(args: argparse.Namespace, body: dict[str, Any]) -> int:
-    """A Slack dry run, or an add without `--members-notified`: the dry run, then the
-    notice to post and the command that adds the source, with the window the notice
+def _notice_dry_run(args: argparse.Namespace, body: dict[str, Any], *, confirm: str) -> int:
+    """A dry run of an add that needs a notice, or such an add without `confirm`, the flag
+    that states the notice was given: the dry run, then the notice and the command that
+    adds the source with every flag the run was given and the window the notice
     describes. Exit 0 for an asked dry run, 2 for an add that wrote nothing, 1 when the
     notice was not built."""
     asked = bool(args.dry_run)
@@ -1946,29 +3059,67 @@ def _slack_dry_run(args: argparse.Namespace, body: dict[str, Any]) -> int:
         if asked:
             print(json.dumps(out, indent=2, sort_keys=True))
         notice = str(out.get("notice") or "")
-        first = "Post this notice in each channel:" if asked else _TELL_MEMBERS
-        lines = _notice_lines(notice, first, _again(args, "add", *_add_flags(args, out)))
+        first = _GIVE[confirm] if asked else _TELL[confirm]
+        command = _again(args, "add", *_replayed_flags(args, out), confirm=confirm)
+        lines = _notice_lines(notice, first, command)
         if asked and notice:
             lines[-1:] = ["Then add the source:", lines[-1]]
-        print("\n".join(lines), file=sys.stderr)
+        print("\n".join(lines + _projection_lines(out)), file=sys.stderr)
 
     # An asked dry run prints the answer itself.
-    code = _call(args, "knowledge.source.add", body | {"dry_run": True}, show=show, whole=asked)
+    code = _call(
+        args,
+        "knowledge.source.add",
+        body | {"dry_run": True},
+        show=show,
+        refused=_add_refusal,
+        whole=asked,
+    )
     if code or not notice:
         return code or 1
     return 0 if asked else 2
 
 
-def _add_flags(args: argparse.Namespace, out: dict[str, Any]) -> tuple[list[str], list[str]]:
-    """The flags of the add command a Slack dry run prints, and the window its answer
-    names, as the answer's words."""
+def _replayed_flags(
+    args: argparse.Namespace, out: Mapping[str, Any]
+) -> tuple[list[str], list[str]]:
+    """The flags of the add command a dry run prints, every one the body carries, so the
+    source it adds is the one the dry run checked; and the window its answer names, as the
+    answer's words. A config or profile read from standard input is printed as `<file>`:
+    a replayed `-` would wait for input that is gone."""
     flags = ["--name", args.name, "--kind", args.kind, *_item_flags(args)]
-    flags += [*_option_flags(args), "--credential-file", args.credential_file]
+    for meeting in args.meeting_id:
+        flags += ["--meeting-id", meeting]
+    if args.config is not None:
+        flags += option("--config", _replayed_path(args.config))
+    flags += [*_option_flags(args), *_private_flags(args)]
+    flags += _credential_flags(args)
+    for kind in args.include or []:
+        flags += option("--include", kind)
     if args.no_mining:
         flags.append("--no-mining")
-    flags += _retention_flags(args)
+    if args.recording_links:
+        flags.append("--recording-links")
+    flags += _retention_flags(args) + ["--follow-store"] * bool(args.follow_store)
+    for rule in args.rule_json:
+        flags += option("--rule-json", rule)
+    flags += _rate_flags(args) + _tier_flags(args)
+    if args.profile_file is not None:
+        flags += option("--profile-file", _replayed_path(args.profile_file))
     days = out.get("backfill_days")
     return flags, [] if days is None else option("--backfill-days", str(days))
+
+
+def _rate_flags(args: argparse.Namespace) -> list[str]:
+    """The run's declared rate flags, for a command that runs it again."""
+    flags: list[str] = []
+    if args.declared_rps is not None:
+        flags += ["--declared-rps", repr(args.declared_rps)]
+    if args.burst is not None:
+        flags += ["--burst", repr(args.burst)]
+    for method, rps in args.class_rps:
+        flags += ["--class-rps", f"{method}={rps!r}"]
+    return flags
 
 
 def _asked(body: Mapping[str, Any]) -> list[str]:
@@ -1981,12 +3132,120 @@ def _asked(body: Mapping[str, Any]) -> list[str]:
     ]
 
 
+# The first sync's or backfill's clause in place of its days at a daily quota of 0.
+_NO_QUOTA = (
+    "and this namespace transcribes nothing until knowledge_stt_daily_audio_seconds is raised"
+)
+# Why a recording source's hours may be fewer: the meetings counted have no transcript file.
+_MEETING_TRANSCRIPTS = (
+    "These hours count meetings without a transcript file; one the store has a meeting "
+    "transcript for is written from it and not transcribed (transcripts: all)."
+)
+# What an answer says of a source that transcribes when its projection could not be read.
+_UNREAD = (
+    "The audio and video this source transcribes could not be counted just now; a later "
+    "dry run or check counts them."
+)
+
+
+def _projection_lines(out: Mapping[str, Any]) -> list[str]:
+    """The transcription lines of an add dry run's or a check's answer `out`: its
+    projection's (`_transcription_lines`), or the one line saying it could not be read
+    (`transcription_unread`)."""
+    if out.get("transcription_unread"):
+        return [_UNREAD]
+    return _transcription_lines(out.get("transcription"))
+
+
+def _transcription_lines(t: object) -> list[str]:
+    """What an add dry run's or a check's `transcription` projection says, the sentences
+    the dashboard shows (`transcriptionLines`): the hours a window transcribes against the
+    namespace's daily quota (for a Drive source that transcribes each file once, that it
+    does), the first sync's (Drive) or backfill's (recording) hours, days and cost, and a
+    warning when the quota does not cover a window; in place of them one warning when no
+    transcriber, or no price, would take the media. "At least" in place of "about" for a
+    floor (`cut`), "about" for an estimate (`estimated`), else "at most" for a recording
+    source that keeps the store's own meeting transcripts (`meeting_transcripts`), with a
+    line saying why. [] for none."""
+    if not isinstance(t, dict):
+        return []
+    recording = t.get("backfill_days") is not None
+    if t.get("route") == "none":
+        item = "meeting without a transcript" if recording else "audio or video file"
+        return [
+            "No transcriber serves audio or video on this deployment, so nothing is "
+            f"transcribed: each {item} is counted no_extractor. An operator enables one (the "
+            "chart's transcriber.enabled, or audio and video routes in document_extractors_json)."
+        ]
+    if t.get("route") == "unpriced":
+        return [
+            "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so "
+            "nothing is transcribed: each job ends stt_unpriced. A platform admin sets the price."
+        ]
+    if t.get("cut"):
+        about = "at least"
+    else:
+        about = "at most" if t.get("meeting_transcripts") and not t.get("estimated") else "about"
+    window = _days(t.get("window_days"))
+    quota = f"this namespace transcribes up to {_hours(t.get('daily_quota_hours'))} a day."
+    if t.get("audio_hours_per_window") is None:
+        lines = [f"Each audio or video file is transcribed once, as it is new or changed; {quota}"]
+    else:
+        lines = [
+            f"{about.capitalize()} {_hours(t.get('audio_hours_per_window'))} of audio to "
+            f"transcribe every {window}{_cost(t.get('cost_usd_per_window'))}; {quota}"
+        ]
+    first = f"{about} {_hours(t.get('backfill_hours'))} of audio"
+    if recording:
+        first = f"First backfill: {first} over the last {_days(t.get('backfill_days'))}"
+    else:
+        first = f"First sync: {first}"
+    cost = _cost(t.get("backfill_cost_usd"))
+    if t.get("backfill_days_at_quota") is None:  # a quota of 0
+        lines.append(f"{first}{cost}, {_NO_QUOTA}.")
+    else:
+        at_quota = _days(t.get("backfill_days_at_quota"))
+        lines.append(f"{first}, about {at_quota} at the daily quota{cost}.")
+    if t.get("meeting_transcripts"):
+        lines.append(_MEETING_TRANSCRIPTS)
+    if t.get("fits") is False:
+        then = (
+            "meetings wait longer and longer for a transcript."
+            if recording
+            else "copies expire before they are transcribed again."
+        )
+        lines.append(
+            f"That is more than the daily quota transcribes in {window} "
+            f"(knowledge_stt_daily_audio_seconds): {then}"
+        )
+    if t.get("route") == "unread":
+        lines.append("The transcriber could not be read just now, so its cost is not known.")
+    return lines
+
+
+def _hours(raw: object) -> str:
+    """Hours as the projection lines print them: one decimal, thousands separated."""
+    return f"{raw if isinstance(raw, int | float) else 0:,.1f} h"
+
+
+def _days(raw: object) -> str:
+    """A count of days, thousands separated."""
+    n = raw if isinstance(raw, int) else 0
+    return f"{n:,} day" if n == 1 else f"{n:,} days"
+
+
+def _cost(raw: object) -> str:
+    """A cost clause, ", about $3.60"; '' for none."""
+    return f", about ${raw:,.2f}" if isinstance(raw, int | float) else ""
+
+
 class _AppliedCheck:
     """An answer's `show`: the answer as JSON, then on stderr one not-applied line for the
     fields the run asked (`_asked`) that the answer's `ignored_args` names (an older server
     answers without applying them). `stored`: the request was an add that made the source,
     which now stands without them, so the line says so, never asks for the add again, and
-    each field's `_REMEDY` and line of `after` follow it."""
+    each field's `_REMEDY` and line of `after` follow it. Then an add dry run's
+    transcription projection (`_projection_lines`). `answer` keeps the answer."""
 
     def __init__(
         self, body: dict[str, Any], after: Mapping[str, str] | None = None, *, stored: bool = False
@@ -1995,33 +3254,42 @@ class _AppliedCheck:
         self.after = after or {}
         self.stored = stored
         self.missed: list[str] = []
+        self.answer: dict[str, Any] = {}
 
     def __call__(self, out: dict[str, Any]) -> None:
+        self.answer = out
         # Flushed: a script reads standard output whole before the line on standard error.
         print(json.dumps(out, indent=2, sort_keys=True), flush=True)
         self.missed = unapplied(out, _asked(self.body))
+        for line in [*self._unapplied_lines(), *_projection_lines(out)]:
+            print(line, file=sys.stderr)
+
+    def _unapplied_lines(self) -> list[str]:
         if not self.missed:
-            return
+            return []
         then = stored_without(self.missed, "the source") if self.stored else THEN_RETRY
-        print(not_applied_line(self.missed, then), file=sys.stderr)
-        if not self.stored:
-            return
-        for field in self.missed:
-            for line in (_REMEDY.get(field), self.after.get(field)):
-                if line:
-                    print(line, file=sys.stderr)
+        lines = [not_applied_line(self.missed, then)]
+        if self.stored:
+            for field in self.missed:
+                lines += [line for line in (_REMEDY.get(field), self.after.get(field)) if line]
+        return lines
 
     def exit_code(self, code: int) -> int:
         """1 for an answer that left a sent field unapplied, else `code`."""
         return 1 if code == 0 and self.missed else code
 
 
-# What an answer's `copies` word says of a worker source's stored copies; `expiring`
-# is worded with the answer's two times.
+# What an answer's `copies` word says of a source's stored copies: a worker source's
+# `kept`, `retiring`, `expiring` (worded with the answer's two times) or `none`, and
+# `withheld_after_acl_bound` after the pause of a mirrored source Loom syncs itself
+# (shared, connected or crawl).
 _COPIES = {
     "kept": "Stored copies are kept.",
     "retiring": "Its stored copies will be removed.",
     "none": "Nothing is stored for this source.",
+    "withheld_after_acl_bound": (
+        "Its copies are withheld once its last listing is older than the permission bound."
+    ),
 }
 _NOT_CHANGED = (
     "Not changed: the server that answered does not pause or refresh worker sources yet. Try again."
@@ -2177,9 +3445,25 @@ def _assign_command(args: argparse.Namespace, preview_sha256: str) -> str:
         ("--max-documents", args.max_documents),
         ("--access", args.access),
         ("--permission-lag-bound-s", args.permission_lag_bound_s),
+        ("--identity-kind", args.identity_kind),
+        ("--owner-webhook", args.owner_webhook),
+        ("--derived", args.derived),
     ):
         if given is not None:
             words += option(flag, str(given))
+    if args.identity_stream is not None:
+        words.append("--identity-stream" if args.identity_stream else "--no-identity-stream")
+    if args.shape is not None:
+        words += option("--shape", args.shape)
+    for address in args.mailbox or []:
+        words += option("--mailbox", address)
+    for address, purpose, owner in args.attest_mailbox:
+        words += ["--attest-mailbox", address, purpose, owner]
+    for address in args.withdraw_attestation:
+        words += option("--withdraw-attestation", address)
+    if args.acknowledge_wide_credential is not None:
+        ack = args.acknowledge_wide_credential
+        words.append("--acknowledge-wide-credential" if ack else "--no-acknowledge-wide-credential")
     words += option("--preview-sha256", preview_sha256)
     return printed_command(words, session_words(args))
 
@@ -2214,6 +3498,8 @@ def _show_assign_preview(out: dict[str, Any], args: argparse.Namespace) -> None:
     else:
         print("Later matches are not included: only the items named are read.")
     print(f"Items named: {out.get('item_count', 0)}.")
+    for line in _mailbox_lines(out):
+        print(line)
     if confirm := str(out.get("preview_sha256") or ""):
         print(f"preview_sha256: {confirm}")
         print(f"To confirm: {_assign_command(args, confirm)}")
@@ -2252,11 +3538,17 @@ def _cmd_assign(args: argparse.Namespace) -> int:
     }
     if args.max_documents is not None:
         body["max_documents"] = args.max_documents
-    # Sent only when given: a re-sent assignment keeps the source's access and bound.
-    if args.access is not None:
-        body["access"] = args.access
-    if args.permission_lag_bound_s is not None:
-        body["permission_lag_bound_s"] = args.permission_lag_bound_s
+    # Sent only when given: a re-sent assignment keeps the source's access, bound and
+    # identity options.
+    for field in ("access", "permission_lag_bound_s", "identity_stream", "identity_kind"):
+        if (value := getattr(args, field)) is not None:
+            body[field] = value
+    # Kept on the source's card: a run that leaves one out keeps the card's.
+    if args.owner_webhook is not None:
+        body["owner_webhook"] = args.owner_webhook
+    if args.derived is not None:
+        body["derived"] = args.derived == "true"
+    body.update(_mail_body(args))
     if args.preview_sha256:
         body["preview_sha256"] = args.preview_sha256
     # A server that does not read `access` names it in `ignored_args`: the run exits 1, and
@@ -2265,6 +3557,9 @@ def _cmd_assign(args: argparse.Namespace) -> int:
     after = {"access": _ACCESS_NOT_STORED} if args.access == "mirrored" else {}
     check = _AppliedCheck(body, after, stored=not args.dry_run)
     if not args.dry_run:
+        # The preview writes nothing, so any admin sends it the person's fields.
+        if (refused := _person_refusal(args, "loom knowledge source assign", body)) is not None:
+            return refused
         reasons: list[str] = []
         code = _call(
             args,
@@ -2305,7 +3600,7 @@ def _widening_refused(line: str, refusal: Mapping[str, Any], reasons: list[str])
         if reason == "preview_changed":
             reasons.append(reason)
             return [_PREVIEW_CHANGED]
-    return [line]
+    return _mailbox_refusal(line, refusal)
 
 
 def _cmd_remove(args: argparse.Namespace) -> int:
@@ -2343,6 +3638,24 @@ def _show_removed(out: dict[str, Any]) -> None:
 
 # The dests of the declared rate's options of `update`, each None or [] when not given.
 _RATE_OPTIONS = ("declared_rps", "burst", "class_rps", "no_rate_budget")
+# The dests of the unfurl option's flags of `update`, each None or [] when not given, and
+# the limit flags with the field each sets.
+_UNFURL_OPTIONS = (
+    "unfurl_host",
+    "unfurl_per_item",
+    "unfurl_timeout_s",
+    "unfurl_max_chars",
+    "unfurl_key_pattern",
+    "no_unfurl_key_patterns",
+    "no_unfurl",
+)
+_UNFURL_LIMITS = (
+    ("unfurl_per_item", "per_item"),
+    ("unfurl_timeout_s", "timeout_s"),
+    ("unfurl_max_chars", "max_chars"),
+)
+# The limit flags' word for the deployment's limit: the update sends null.
+_SETTING = "setting"
 # The dests of every `update` flag that changes the source, each None or [] when not
 # given (`--no-mining` gives False): `--pause`, `--resume` and the card options
 # (`_CARD_OPTIONS`) are given without them, and the rate options beside `--pause` and
@@ -2351,6 +3664,7 @@ _UPDATE_CHANGES = (
     "link",
     "item",
     "item_json",
+    "exclude_data_source",
     "remove_link",
     "remove_item",
     "remove_item_json",
@@ -2361,10 +3675,19 @@ _UPDATE_CHANGES = (
     "notice_sha256",
     "mining",
     "members_notified",
+    "private_repositories_attested",
     "kind_option",
+    "rolling_days",
+    "config",
+    "participants_notified",
+    "recheck_after_s",
+    "tier",
+    "tier_override_reason",
     *_RATE_OPTIONS,
+    *_UNFURL_OPTIONS,
 )
-# The dests of the card options of `update`, each None, [] or False when not given.
+# The dests of the card options of `update`, each None, [] or False when not given
+# (`--acknowledge-wide-credential` None alone: `_card_given`).
 _CARD_OPTIONS = (
     "description",
     "tag",
@@ -2378,6 +3701,10 @@ _CARD_OPTIONS = (
     "clear_examples",
     "archived_on",
     "preferred",
+    "mailbox",
+    "attest_mailbox",
+    "withdraw_attestation",
+    "acknowledge_wide_credential",
 )
 
 
@@ -2401,9 +3728,18 @@ def _pause(args: argparse.Namespace) -> int:
     return _call(args, "knowledge.source.update", body, show=show, refused=_control_refusal)
 
 
+def _card_given(args: argparse.Namespace, dest: str) -> bool:
+    """Whether the run gives card option `dest`; `--description ''` and
+    `--no-acknowledge-wide-credential` count."""
+    value = getattr(args, dest)
+    if dest == "acknowledge_wide_credential":
+        return value is not None
+    return value not in (None, [], False)
+
+
 def _card_asked(args: argparse.Namespace) -> bool:
-    """Whether the run sets a card option; `--description ''` counts."""
-    return any(getattr(args, dest) not in (None, [], False) for dest in _CARD_OPTIONS)
+    """Whether the run sets a card option."""
+    return any(_card_given(args, dest) for dest in _CARD_OPTIONS)
 
 
 def _pairs(values: list[str], flag: str) -> list[tuple[str, str]] | None:
@@ -2489,7 +3825,7 @@ def _card_body(
         body["archived_on"] = args.archived_on
     if args.preferred is not None:
         body["preferred_sources"] = list(dict.fromkeys(p for p in args.preferred if p))
-    return body
+    return body | _mail_body(args)
 
 
 def _card_lines(body: Mapping[str, Any], out: Mapping[str, Any]) -> list[str]:
@@ -2498,8 +3834,8 @@ def _card_lines(body: Mapping[str, Any], out: Mapping[str, Any]) -> list[str]:
     which the not-applied line names."""
     card = out.get("card")
     if not isinstance(card, dict):
-        return []
-    lines = [
+        return _mailbox_lines(out)
+    lines = _mailbox_lines(out) + [
         f"advice: {f.get('field')}: {f.get('rule')}"
         if f.get("action") == "advise"
         else f"hidden: {f.get('field')}: {f.get('rule')} {f.get('detail')}"
@@ -2520,6 +3856,8 @@ def _card_lines(body: Mapping[str, Any], out: Mapping[str, Any]) -> list[str]:
 def _card_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
     """A refused card: the message, then each refusing finding."""
     found = detail.get("findings") or []
+    if not found:
+        return _mailbox_refusal(line, detail)
     return [line, *(f"{f.get('field')}: {f.get('rule')} {f.get('detail')}" for f in found)]
 
 
@@ -2535,6 +3873,8 @@ def _card_update(args: argparse.Namespace) -> int:
     if texts is None or tagged is None or examples is None:
         return 2
     body = _card_body(args, texts, tagged, examples)
+    if (refused := _person_refusal(args, "loom knowledge source update", body)) is not None:
+        return refused
     if args.add_tag or args.remove_tag:
         stored = _stored_card(args)
         if stored is None:
@@ -2607,9 +3947,127 @@ def _rate_update(args: argparse.Namespace) -> int:
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
 
+# Why an update sends no unfurl option when inspect answers one with no stored form: the
+# option is stored whole, so it would drop what the run does not name.
+_UNFURL_UNREAD = (
+    "knowledge.source.inspect answered no stored unfurl option for this source, so none is "
+    "sent: it shows one only to a namespace admin."
+)
+
+
+def _stored_unfurl(args: argparse.Namespace) -> dict[str, Any] | None:
+    """The source's unfurl option as `knowledge.source.inspect` stores it (`unfurl.stored`),
+    {} when it stores none or none this server can read; None once it has printed why the
+    run cannot change it."""
+    if (out := _inspected(args)) is None:
+        return None
+    view = out.get("unfurl")
+    if not isinstance(view, dict) or view.get("readable") is False:
+        return {}
+    stored = view.get("stored")
+    if isinstance(stored, dict):
+        return stored
+    print(_UNFURL_UNREAD, file=sys.stderr)
+    return None
+
+
+def _merged_unfurl(args: argparse.Namespace, stored: Mapping[str, Any]) -> dict[str, Any]:
+    """`stored` with the run's unfurl flags in place of what they name: a list flag names
+    the whole list, a limit flag its limit (`setting` sends null)."""
+    option: dict[str, Any] = {
+        "hosts": list(stored.get("hosts") or []),
+        **{field: stored.get(field) for _, field in _UNFURL_LIMITS},
+        "key_patterns": list(stored.get("key_patterns") or []),
+    }
+    if args.unfurl_host:
+        option["hosts"] = list(args.unfurl_host)
+    for dest, field in _UNFURL_LIMITS:
+        if (value := getattr(args, dest)) is not None:
+            option[field] = None if value == _SETTING else value
+    if args.unfurl_key_pattern:
+        option["key_patterns"] = list(args.unfurl_key_pattern)
+    if args.no_unfurl_key_patterns:
+        option["key_patterns"] = []
+    return option
+
+
+def _unfurl_update(args: argparse.Namespace) -> int:
+    """`update`'s unfurl options, given alone. The server stores the option whole, so the
+    flags are merged onto the stored one, read first through `knowledge.source.inspect`:
+    an update changes only what it names, and `--no-unfurl` turns it off. A source with no
+    option takes one only with its hosts (`--unfurl-host`)."""
+    others = [d for d in _UPDATE_CHANGES if d not in _UNFURL_OPTIONS]
+    if args.paused is not None or any(getattr(args, d) not in (None, []) for d in others):
+        print("unfurl options go alone, with no other change", file=sys.stderr)
+        return 2
+    if args.no_unfurl:
+        if any(getattr(args, d) not in (None, []) for d in _UNFURL_OPTIONS if d != "no_unfurl"):
+            print("--no-unfurl goes without the other unfurl options", file=sys.stderr)
+            return 2
+        option: dict[str, Any] = {"hosts": []}
+    else:
+        if args.no_unfurl_key_patterns and args.unfurl_key_pattern:
+            print("--no-unfurl-key-patterns goes without --unfurl-key-pattern", file=sys.stderr)
+            return 2
+        if (stored := _stored_unfurl(args)) is None:
+            return 1
+        option = _merged_unfurl(args, stored)
+        if not option["hosts"]:
+            print(
+                "the source has no unfurl option to change: name its hosts with --unfurl-host",
+                file=sys.stderr,
+            )
+            return 2
+    body: dict[str, Any] = {"name": args.name, "unfurl": option}
+    check = _AppliedCheck(body)
+    return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
+
+
+def _recheck_update(args: argparse.Namespace) -> int:
+    """`update --recheck-after-s`: the flag alone, as the server takes it."""
+    others = [d for d in _UPDATE_CHANGES if d != "recheck_after_s"]
+    if args.paused is not None or any(getattr(args, d) not in (None, []) for d in others):
+        print("--recheck-after-s is given alone, with no other change", file=sys.stderr)
+        return 2
+    body: dict[str, Any] = {"name": args.name, "recheck_after_s": args.recheck_after_s}
+    check = _AppliedCheck(body)
+    return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
+
+
+def _tier_update(args: argparse.Namespace) -> int:
+    """`update --tier` and `--tier-override-reason`: given alone, as the server takes
+    them. An answer whose tier check is a mismatch prints the `TIER` line too: the
+    source's sync stopped."""
+    tiers = ("tier", "tier_override_reason")
+    others = [d for d in _UPDATE_CHANGES if d not in tiers]
+    if args.paused is not None or any(getattr(args, d) not in (None, []) for d in others):
+        print("--tier and --tier-override-reason are given alone", file=sys.stderr)
+        return 2
+    body: dict[str, Any] = {"name": args.name, **_tier_body(args)}
+    check = _AppliedCheck(body)
+
+    def show(out: dict[str, Any]) -> None:
+        check(out)
+        tier = out.get("tier_check")
+        if isinstance(tier, dict) and tier.get("state") == "mismatch":
+            print(_tier_line(args, args.name, tier, session_words(args)), file=sys.stderr)
+
+    return check.exit_code(_call(args, "knowledge.source.update", body, show=show, whole=True))
+
+
 def _cmd_update(args: argparse.Namespace) -> int:
+    if args.derivation is not None:
+        return _derivation_update(args)
+    if args.profile_file is not None or args.dry_run or args.apply or args.json:
+        return _profile_update(args)
     if _card_asked(args):
         return _card_update(args)
+    if args.tier is not None or args.tier_override_reason is not None:
+        return _tier_update(args)
+    if args.recheck_after_s is not None:
+        return _recheck_update(args)
+    if any(getattr(args, d) not in (None, []) for d in _UNFURL_OPTIONS):
+        return _unfurl_update(args)
     if any(getattr(args, d) not in (None, []) for d in _RATE_OPTIONS):
         return _rate_update(args)
     if args.paused is not None:
@@ -2621,6 +4079,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
     removed = _all_items(args, "remove-")
     if removed is None:
         return 2
+    added, include = _included(added, args.include)
     body: dict[str, Any] = {
         "name": args.name,
         "add_items": added,
@@ -2628,8 +4087,8 @@ def _cmd_update(args: argparse.Namespace) -> int:
         "remove_items": removed,
         "remove_links": args.remove_link,
     }
-    if args.include:
-        body["include"] = args.include
+    if include:
+        body["include"] = include
     if args.mining is not None:
         body["mine_decisions"] = args.mining
     if args.read_again:
@@ -2654,11 +4113,68 @@ def _cmd_update(args: argparse.Namespace) -> int:
         if options is None:
             return 2
         body["kind_options"] = options
+    if args.rolling_days is not None:
+        # The server checks the bound: an update names no kind to check it by here.
+        body["kind_options"] = {**body.get("kind_options", {}), "rolling_days": args.rolling_days}
+    if args.config is not None or args.participants_notified:
+        config = _update_config(args)
+        if config is None:
+            return 2
+        body["config"] = config
+    if args.private_repositories_attested:
+        body["kind_options"] = {
+            **body.get("kind_options", {}),
+            "private_repositories_attested": True,
+        }
     check = _AppliedCheck(body)
+
+    def show(out: dict[str, Any]) -> None:
+        check(out)
+        for line in _mining_lines(args, out):
+            print(line, file=sys.stderr)
+
     code = _call(
-        args, "knowledge.source.update", body, show=check, refused=_update_refusal, whole=True
+        args, "knowledge.source.update", body, show=show, refused=_update_refusal, whole=True
     )
     return check.exit_code(code)
+
+
+def _channel_label(channel: Mapping[str, Any]) -> str:
+    """`#name (id)` of an answer's channel, each on one line."""
+    name, cid = (_one_line(str(channel.get(k) or "")) for k in ("name", "id"))
+    return f"#{name} ({cid})"
+
+
+def _mining_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
+    """After an update that turned a Slack source's mining on while read channels wait for
+    a notice that names it (the answer's `hint`): the hint, the first CONFIRM_CHANNELS of
+    those channels and how many more, the notice and the command that confirms them,
+    pinned to that notice; `inspect` prints the command for the rest. Nothing otherwise."""
+    hint = str(out.get("hint") or "")
+    channels = [c for c in out.get("channels") or () if isinstance(c, dict)]
+    waiting = [c for c in channels if c.get("status") == MINING_PENDING_NOTICE]
+    if not hint or not waiting:
+        return []
+    shown = waiting[:CONFIRM_CHANNELS]
+    lines = [hint, *(_channel_label(c) for c in shown)]
+    if len(waiting) > CONFIRM_CHANNELS:
+        lines.append(f"and {len(waiting) - CONFIRM_CHANNELS} more: inspect prints their command")
+    notice = str(out.get("notice") or "")
+    ids = [str(c.get("id") or "") for c in shown]
+    flags = ["--name", args.name, *_confirm_flags(args, ids, sha256_text(notice) if notice else "")]
+    return lines + _notice_lines(notice, _TELL_MINING, _again(args, "update", flags))
+
+
+def _update_config(args: argparse.Namespace) -> dict[str, Any] | None:
+    """The `config` an update sends: the `--config` file's object, with the statement
+    `--participants-notified` makes; None with the reason printed."""
+    if args.config is None:
+        print("--participants-notified goes with --config", file=sys.stderr)
+        return None
+    config = _json_file(args.config, "--config", dict, "not a JSON object")
+    if config is None:
+        return None
+    return {**config, "participants_notified": True} if args.participants_notified else config
 
 
 def _update_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
@@ -2668,8 +4184,11 @@ def _update_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any])
     command pins the printed notice's SHA-256 unless the run pinned one, so a notice changed
     before the rerun is refused rather than confirmed unseen. A confirmation naming channels
     that no longer wait for their notice prints the command that confirms the others. Any
-    other refusal as it is."""
+    other refusal as it is. A recording update whose config reads named people, sent
+    without `--participants-notified`, is answered the same way with its notice."""
     reason = detail.get("reason")
+    if reason == "notice_required":
+        return _config_refusal(args, detail)
     if reason == "not_pending":
         named = {str(c.get("id")) for c in detail.get("channels") or () if isinstance(c, dict)}
         rest = [c for c in args.confirm_channel if c.strip().upper() not in named]
@@ -2692,6 +4211,20 @@ def _update_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any])
     return _notice_lines(notice, _TELL_MEMBERS, _again(args, "update", flags))
 
 
+def _config_refusal(args: argparse.Namespace, detail: Mapping[str, Any]) -> list[str]:
+    """A recording update refused for its missing notice: the notice, and the update
+    command again with the run's options and `--participants-notified`."""
+    flags = ["--name", args.name, *_item_flags(args), *_item_flags(args, "remove-")]
+    for kind in args.include or []:
+        flags += option("--include", kind)
+    if args.mining is not None:
+        flags.append("--mining" if args.mining else "--no-mining")
+    flags += _option_flags(args)
+    flags += option("--config", _replayed_path(args.config))
+    command = _again(args, "update", flags, confirm=_PARTICIPANTS)
+    return _notice_lines(str(detail.get("notice") or ""), _TELL_PARTICIPANTS, command)
+
+
 def _confirm_flags(args: argparse.Namespace, channels: list[str], digest: str = "") -> list[str]:
     """`--confirm-channel` for each of `channels`, then `--notice-sha256`: the run's, else
     `digest`, else none; none at all without channels."""
@@ -2700,6 +4233,257 @@ def _confirm_flags(args: argparse.Namespace, channels: list[str], digest: str = 
     flags = [word for c in channels for word in ("--confirm-channel", c)]
     pinned = args.notice_sha256 or digest
     return flags + (option("--notice-sha256", pinned) if pinned else [])
+
+
+_PROFILE_KEYS = ("profile", "dry_run")
+
+
+def _profile_object(path: str) -> dict[str, Any] | None:
+    """`--profile-file`'s JSON object, or None with the reason printed."""
+    found = _json_file(path, "--profile-file", dict, "expected a JSON object of profile keys")
+    return dict(found) if found is not None else None
+
+
+def _other_changes(args: argparse.Namespace) -> list[str]:
+    """The update flags given that change a source's settings, card or pause: none goes
+    with a profile change or a cancel or resume of its backfill."""
+    other = [d for d in _UPDATE_CHANGES if getattr(args, d) not in (None, [])]
+    other += [d for d in _CARD_OPTIONS if _card_given(args, d)]
+    if args.paused is not None:
+        other.append("pause" if args.paused else "resume")
+    return other
+
+
+def _profile_update(args: argparse.Namespace) -> int:
+    """`update --profile-file`: a body of the name, the profile and, unless `--apply`,
+    `dry_run`, so a writer previews what a namespace admin applies. Refused before any
+    call (exit 2): `--dry-run`, `--apply` or `--json` without the file, and the file
+    beside a flag that changes something else."""
+    if args.profile_file is None:
+        flag = "--dry-run" if args.dry_run else "--apply" if args.apply else "--json"
+        print(f"{flag} goes with --profile-file", file=sys.stderr)
+        return 2
+    if other := _other_changes(args):
+        print(
+            "--profile-file is changed on its own: run it without "
+            + ", ".join("--" + d.replace("_", "-") for d in other),
+            file=sys.stderr,
+        )
+        return 2
+    profile = _profile_object(args.profile_file)
+    if profile is None:
+        return 2
+    body: dict[str, Any] = {"name": args.name, "profile": profile}
+    if not args.apply:
+        body["dry_run"] = True
+    shown = _ProfileShown(body, as_json=args.json)
+    code = _call(
+        args, "knowledge.source.update", body, show=shown, refused=_profile_unserved, whole=True
+    )
+    return 1 if code == 0 and shown.missed else code
+
+
+def _derivation_update(args: argparse.Namespace) -> int:
+    """`update --derivation cancel|resume`: a body of the name and the action alone, and
+    one line for the answer. Refused before any call (exit 2) beside any flag that
+    changes something else; a server that does not read `derivation` names it in
+    `ignored_args`, which prints the not-applied line (exit 1)."""
+    other = _other_changes(args)
+    if args.profile_file is not None:
+        other.append("profile_file")
+    other += [d for d in ("dry_run", "apply", "json") if getattr(args, d)]
+    if other:
+        print(
+            "--derivation is given alone: run it without "
+            + ", ".join("--" + d.replace("_", "-") for d in other),
+            file=sys.stderr,
+        )
+        return 2
+    body = {"name": args.name, "derivation": args.derivation}
+    missed: list[str] = []
+
+    def show(out: dict[str, Any]) -> None:
+        missed.extend(unapplied(out, ["derivation"]))
+        if missed:
+            print(not_applied_line(missed, THEN_RETRY), file=sys.stderr)
+            return
+        found = out.get("derivation")
+        name = _one_line(str(out.get("name") or args.name))
+        line = _derivation_line(name, found) if isinstance(found, dict) else ""
+        print(line or f"{name}: derivation current", flush=True)
+
+    code = _call(args, "knowledge.source.update", body, show=show, whole=True)
+    return 1 if code == 0 and missed else code
+
+
+def _profile_unserved(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
+    """A 422 that refuses a profile key as unknown comes from a server that predates the
+    key: said so, by the key's name. Any other refusal as it is."""
+    for error in detail.get("errors") or ():
+        loc = error.get("loc")
+        if error.get("type") == "extra_forbidden" and isinstance(loc, list) and len(loc) == 2:
+            if loc[0] == "profile":
+                return [
+                    f"this server does not run profile.{loc[1]} yet; try again after the upgrade"
+                ]
+    return [line]
+
+
+def _link_line(sign: str, link: Mapping[str, Any]) -> str:
+    return (
+        f"    {sign} {link.get('relation')} {link.get('from')} -> {link.get('to')} "
+        f"({link.get('authority')}, {link.get('asserter')})"
+    )
+
+
+def _counted(counts: Mapping[str, Any]) -> str:
+    return ", ".join(f"{reason} {n}" for reason, n in sorted(counts.items()))
+
+
+def _span(entry: Mapping[str, Any]) -> str:
+    """A preview entry's characters in the stored text as `start-end`; `?-?` without."""
+    span = entry.get("span")
+    start, end = span if isinstance(span, list) and len(span) == 2 else ("?", "?")
+    return f"{start}-{end}"
+
+
+def _match_line(match: Mapping[str, Any]) -> str:
+    """A reference extractor's match in a preview: the extractor, the span, the matched
+    text on one line, the address it resolved to and its outcome."""
+    text = json.dumps(str(match.get("text") or ""), ensure_ascii=False)
+    return _one_line(
+        f"    * {match.get('extractor')} {_span(match)} {text} -> "
+        f"{match.get('address') or '-'} {match.get('outcome')}"
+    )
+
+
+def _key_line(key: Mapping[str, Any]) -> str:
+    """One exact key a write under the previewed profile gives an item's chunks, and the
+    characters of the stored text it was matched at."""
+    return _one_line(f"    key {key.get('kind')}:{key.get('value')} {_span(key)}")
+
+
+def _strip_line(strip: Mapping[str, Any]) -> str:
+    """One passage a previewed strip rule removes from an item's stored text, as
+    `start-end` characters of it."""
+    return _one_line(
+        f"    strip {strip.get('rule')} {strip.get('start')}-{strip.get('end')} "
+        f"{strip.get('excerpt')!r}"
+    )
+
+
+def _block_line(block: Mapping[str, Any]) -> str:
+    """One machine block a previewed block rule reads, with its author and whether it
+    counts."""
+    state = str(block.get("reason") or block.get("state"))
+    if block.get("state") == "valid" and not block.get("trusted"):
+        state = "untrusted"
+    return _one_line(f"    block {block.get('block')} by {block.get('author') or '?'}: {state}")
+
+
+def _facet_line(facet: Mapping[str, Any]) -> str:
+    sign = {"added": "+", "removed": "-"}.get(str(facet.get("change")), " ")
+    return _one_line(
+        f"    {sign} facet {facet.get('field')}={facet.get('value')}  ({facet.get('rule_id')})"
+    )
+
+
+def _dropped_lines(dropped: Mapping[str, Any]) -> list[str]:
+    """An item's drops in a preview: the link and extractor reasons on one line, then a
+    line per facet rule and reason (`facet:<rule_id>:<reason>`)."""
+    from server.knowledge.domain.facets import COUNT_PREFIX
+
+    plain = {k: n for k, n in dropped.items() if not k.startswith(COUNT_PREFIX)}
+    lines = [f"    dropped: {_counted(plain)}"] if plain else []
+    for key, n in sorted(dropped.items()):
+        if key.startswith(COUNT_PREFIX):
+            rule, _, reason = key.removeprefix(COUNT_PREFIX).partition(":")
+            lines.append(_one_line(f"    dropped {rule}: {reason} {n}"))
+    return lines
+
+
+def _preview_lines(preview: Mapping[str, Any]) -> list[str]:
+    """A profile preview in words: how many items it read, the rule changes, the totals,
+    then each listed item with its added (+), rewritten (~) and removed (-) links, its
+    facet values (+ added, - removed, unchanged), what it dropped, its reference
+    extractors' matches (*), the exact keys its chunks would get (key), the passages its
+    strip rules remove (strip), its machine blocks (block) and whether only a fetch makes
+    it whole, then the stored items the apply's backfill would re-derive, where the
+    answer counts any."""
+    sampled = int(preview.get("sampled") or 0)
+    lines = [f"Previewed {sampled} item{'' if sampled == 1 else 's'}"]
+    for key, changes in sorted((preview.get("rules") or {}).items()):
+        for word in ("added", "removed", "changed"):
+            if ids := changes.get(word):
+                lines.append(f"  {key} {word}: {', '.join(ids)}")
+    totals = preview.get("totals") or {}
+    if totals:
+        lines.append(f"  totals: {_counted(totals)}")
+    for item in preview.get("items") or ():
+        lines.append(f"  {item.get('source_uri')}: {int(item.get('unchanged') or 0)} unchanged")
+        lines += [_link_line("+", link) for link in item.get("added") or ()]
+        lines += [_link_line("~", link) for link in item.get("changed") or ()]
+        lines += [_link_line("-", link) for link in item.get("removed") or ()]
+        lines += [_facet_line(facet) for facet in item.get("facets") or ()]
+        for word in ("refused", "invalid"):
+            if counts := item.get(word):
+                lines.append(f"    {word}: {_counted(counts)}")
+        lines += _dropped_lines(item.get("dropped") or {})
+        matches = item.get("matches") or ()
+        lines += [_match_line(m) for m in matches]
+        if (more := int(item.get("matches_total") or 0) - len(matches)) > 0:
+            lines.append(f"    {more} more match{'' if more == 1 else 'es'}")
+        keys = item.get("keys") or ()
+        lines += [_key_line(k) for k in keys]
+        if (more := int(item.get("keys_total") or 0) - len(keys)) > 0:
+            lines.append(f"    {more} more key{'' if more == 1 else 's'}")
+        lines += [_strip_line(strip) for strip in item.get("stripped") or ()]
+        lines += [_block_line(block) for block in item.get("blocks") or ()]
+        if item.get("refetch"):
+            lines.append("    refetch: a changed strip rule left text only a fetch restores")
+    if preview.get("truncated"):
+        lines.append("  more items, links, facets, keys, strips or blocks than listed")
+    backfill = preview.get("backfill")
+    n = backfill.get("items") if isinstance(backfill, dict) else None
+    # 0 when no class changes, and where the source's sync counts are not shown
+    if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+        lines.append(f"backfill: {n:,} item{'' if n == 1 else 's'}")
+    return lines
+
+
+class _ProfileShown:
+    """A profile update's `show`: the answer as JSON with `as_json`, else in words (the
+    preview, or the applied version, digest and whether it changed), then, for a
+    preview, `PROFILE_APPLY_HINT` on stderr. A profile or `dry_run` the answer's
+    `ignored_args` names prints the not-applied line instead of the words and the hint."""
+
+    def __init__(self, body: dict[str, Any], *, as_json: bool) -> None:
+        self.body = body
+        self.as_json = as_json
+        self.missed: list[str] = []
+
+    def __call__(self, out: dict[str, Any]) -> None:
+        self.missed = unapplied(out, [k for k in _PROFILE_KEYS if k in self.body])
+        if self.as_json:
+            print(json.dumps(out, indent=2, sort_keys=True), flush=True)
+        if self.missed:
+            print(not_applied_line(self.missed, THEN_RETRY), file=sys.stderr)
+            return
+        if not self.as_json:
+            if (preview := out.get("preview")) is not None:
+                print("\n".join(_preview_lines(preview)), flush=True)
+            elif (applied := out.get("profile")) is not None:
+                changed = "true" if applied.get("changed") else "false"
+                print(
+                    f"profile: version {applied.get('profile_version')}, digest "
+                    f"{applied.get('digest')}, changed {changed}",
+                    flush=True,
+                )
+                if isinstance(derivation := out.get("derivation"), dict):
+                    version = derivation.get("profile_version")
+                    print(f"backfill: started for profile version {version}", flush=True)
+        if self.body.get("dry_run"):
+            print(PROFILE_APPLY_HINT, file=sys.stderr)
 
 
 def _page_body(args: argparse.Namespace) -> dict[str, Any] | None:

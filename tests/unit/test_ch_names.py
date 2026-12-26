@@ -259,10 +259,14 @@ _CLIENT_MODULES = {
     "server/core/schema/migrate.py",
     "server/core/schema/preflight.py",
     "server/observability/otel_exporters.py",
+    # A deployment move's source and target, each naming its own database for the alias,
+    # and an absorb's: `remote_ch.blocking_client` builds them, following no redirect.
+    "server/cli/move_ch.py",
 }
 # Clients that name no Loom table, or name one with its database: the reader-login probe,
 # the login of a SQL user of the surface (its login check, and the probe user that reads the
-# surface's views), an external source.
+# surface's views), an external source, and the blocking client of a URL's ClickHouse,
+# which `move_ch.py` wraps.
 _UNWRAPPED = {
     "server/cli/ch_setup.py",
     "server/core/remote_ch.py",
@@ -273,14 +277,22 @@ _WRAPPED_BY_CALLERS = {"server/core/chdb.py"}
 
 
 def test_every_client_on_loom_clickhouse_is_wrapped() -> None:
+    # A builder calls a factory of the driver, the driver's client class by its name, or
+    # the blocking constructor of a URL's ClickHouse.
+    builds = re.compile(
+        r"clickhouse_connect\.get_(?:async_)?client\(|(?<![.\w])AsyncClient\("
+        r"|remote_ch\.blocking_client\("
+    )
     builders = {
         str(path.relative_to(ROOT))
         for path in (ROOT / "server").rglob("*.py")
-        if re.search(r"clickhouse_connect\.get_(?:async_)?client\(", path.read_text("utf-8"))
+        if builds.search(path.read_text("utf-8"))
     }
     assert builders == _CLIENT_MODULES | _UNWRAPPED | _WRAPPED_BY_CALLERS
     for module in _CLIENT_MODULES:
-        assert "NamedClient(" in (ROOT / module).read_text("utf-8"), module
+        # A module wraps its clients in `NamedClient`, or in a subclass of it it defines.
+        text = (ROOT / module).read_text("utf-8")
+        assert re.search(r"NamedClient\(|class \w+\(NamedClient\)", text), module
     # Each module that opens the embedded engine wraps what it opens.
     for path in (ROOT / "server").rglob("*.py"):
         text = path.read_text("utf-8")

@@ -74,7 +74,8 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "knowledge_transcribe": (
             "unlabelled",
             "stores a recording's transcript as the document knowledge.ingest names, which "
-            "computes no label yet",
+            "computes no label yet; a source worker's recording carries the label its put "
+            "computed",
         ),
         "namespace_gc": ("no_content", _SWEEP),
         "projection_repair": (
@@ -100,8 +101,10 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "namespace_reminder": ("no_content", "writes reminder tasks"),
         "copy_rule_runs": (
             "union",
-            "copies a rule's source rows, read in the source namespace, each labelled from "
-            "the row it copies: its namespace, its label and the removals it carries",
+            "copies a rule's source rows, read in the source namespace, each labelled as its "
+            "owner's write citing the row (labels.label_for_copy): its label, the removals it "
+            "carries and its namespace's default label, with the namespace itself unless the "
+            "owner's reach stands in for it",
         ),
         "label_upkeep": (
             "no_content",
@@ -132,10 +135,16 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "carries",
             "rewrites a memory's sensitivity in a new version that keeps its label columns",
         ),
+        "conversation_embed_repair": (
+            "unlabelled",
+            "embeds the stored turns conversation.append left without a vector and stores each "
+            "vector row as that op stores it, with no label yet",
+        ),
         "conversation_titler": (
             "union",
-            "titles a thread from its turns, read in the thread's namespace and never in its "
-            "derived shadow; the title carries the removals of the turns it read",
+            "titles a thread from its plain turns, of a namespace that records conversations, "
+            "which no derived shadow does (no op names one); the title carries the removals "
+            "of the turns it read",
         ),
         "query_history": (
             "skips_shadow",
@@ -144,13 +153,13 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "knowledge_gaps": ("no_content", "groups unanswered queries into gap rows"),
         "profile_consolidation": (
             "skips_shadow",
-            "folds a user's memories into a profile section, read in the namespace and "
-            "never in its derived shadow",
+            "folds a user's plain memories into a profile section, of a namespace that turns "
+            "consolidation on, which no derived shadow does (no op names one)",
         ),
         "structured_profile": (
             "skips_shadow",
-            "fills a user's structured profile from memories read in the namespace and never "
-            "in its derived shadow",
+            "fills a user's structured profile from plain memories of a namespace that "
+            "registered a profile schema, which no derived shadow does (no op names one)",
         ),
         "reflection_distill": (
             "skips_shadow",
@@ -225,14 +234,27 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "columns",
         ),
         "knowledge_vector_index": ("no_content", _INDEX),
+        "chunk_vector_clear": (
+            "carries",
+            "empties the vectors chunk rows still hold, in place, keeping every other column, "
+            "label columns included",
+        ),
         "knowledge_chunk_terms": ("no_content", _INDEX),
         "memory_vector_index": ("no_content", _INDEX),
+        "code_vector_index": ("no_content", _INDEX),
+        "conversations_vector_index": ("no_content", _INDEX),
+        "entities_vector_index": ("no_content", _INDEX),
+        "tracker_vector_index": ("no_content", _INDEX),
+        "other_vector_index": ("no_content", _INDEX),
         "knowledge_source_push": ("no_content", "renews upstream change channels"),
         "code_embed_recovery": ("no_content", _CODE),
         "entity_communities": (
             "no_content",
-            "writes communities of the entity graph, which no labelled row feeds, with no "
-            "label or removal",
+            "writes communities of the entity graph with no label or removal, for the "
+            "registered namespaces (the consolidation opt-ins and those whose graph was read "
+            "lately), which no derived shadow is (no op names one): no row with a label or "
+            "removals feeds the graph at this build, and a reader for whom a removal of the "
+            "namespace lapsed is served no community (`graph_support.withheld`)",
         ),
         "code_graph_stats": ("no_content", _CODE),
         "tracker_test_daily": ("no_content", "writes tracker rollups"),
@@ -249,5 +271,35 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "code_coverage_notify": ("no_content", _CODE),
         "code_coverage_import": ("no_content", _CODE),
         "live_registration_check": ("no_content", "checks live registrations"),
+        "governance_journal_drainer": (
+            "no_content",
+            "appends the governance outbox to its journal, no labelled table",
+        ),
+        "credential_upkeep": ("no_content", "counts stored credentials by age; writes no row"),
+        "security_canary": (
+            "no_content",
+            "sends the requests the deployment must refuse and stores each check's status",
+        ),
+        "patch_fold": ("no_content", "folds tables' patch parts into their parts; adds no row"),
+        "content_key_retire": ("no_content", "retires content key wraps, no labelled table"),
+        "key_tables_rewrite": ("no_content", "rewrites the content key tables, no labelled table"),
+        "entity_resolution": ("no_content", _GRAPH),
+        "entity_catalog": (
+            "no_content",
+            "stores a live catalogue's rows as entity records of its declared identity columns, "
+            "and their aliases, none of them a labelled row",
+        ),
+        "memory_clean_up": (
+            "carries",
+            "expires machine-captured memories in versions that keep their label columns",
+        ),
+        "code_paths_apply": ("no_content", _CODE),
+        "knowledge_item_derive": (
+            "carries",
+            "writes a source's items again from their stored rows, each keeping its row's "
+            "label columns",
+        ),
+        "link_target_check": ("no_content", _GRAPH),
+        "knowledge_source_probes": ("no_content", "probes failed sources and stores their state"),
     }
 )

@@ -13,7 +13,7 @@ remote. A path that exists here is read from the checkout's root. `--changed` ch
 tracked file the branch changes against <base> (default: the trunk, `origin/HEAD`),
 committed, staged or modified, a new file once added: run it before opening a pull
 request; with --json it prints each file's path beside its answer. `--in` reads these
-namespaces or collections too.
+namespaces or collections too, as does a comma-separated `--namespace` after its first name.
 
 Exit 0 when it printed the sections, none included, and 2 when it could not run: a usage
 error, a repository this server does not know or you cannot read, a refusal of the

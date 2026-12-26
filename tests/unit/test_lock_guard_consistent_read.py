@@ -30,7 +30,7 @@ from server.memory.app import stack as _stack_mod
 from server.memory.app import update as update_mod
 from server.memory.app import write as write_mod
 from server.memory.app.lock import handle_memory_lock
-from tests.unit.memory_store import one_holder
+from tests.unit.memory_store import one_holder, pair_read_from
 from tests.unit.test_memory_lock import _CH, _ID, _row
 
 
@@ -58,6 +58,8 @@ def _lagging_replica(monkeypatch: pytest.MonkeyPatch) -> tuple[_CH, list[dict[st
         return locked if kw.get("strong") else stale
 
     monkeypatch.setattr("server.memory.store.get_by_key", _read)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _read)
+    pair_read_from(monkeypatch, _read)
     monkeypatch.setattr("server.memory.store.get_by_id", _read)
     monkeypatch.setattr("server.memory.store.namespaces_of_id", one_holder)
 
@@ -145,11 +147,13 @@ async def test_a_relock_builds_on_the_latest_head(monkeypatch: pytest.MonkeyPatc
 
 def test_every_write_feeding_head_read_is_strong() -> None:
     """Structural: the head reads of the guarded write paths all pass
-    strong=True (a new write path that forgets it fails here)."""
+    strong=True, and their pair reads (`labels.key_pair`, strong unless told otherwise)
+    never pass strong=False (a new write path that forgets it fails here)."""
     import inspect
     import re
 
     from server.memory.app import apply as memory_apply
+    from server.memory.app import consolidate as memory_consolidate
     from server.memory.app import curation as _memory_curation
     from server.memory.app import dedup as memory_dedup
     from server.memory.app import handlers as memory
@@ -160,31 +164,40 @@ def test_every_write_feeding_head_read_is_strong() -> None:
 
     def calls(fn: Any) -> list[str]:
         src = inspect.getsource(fn)
-        return re.findall(r"get_by_(?:key|id)\((?:[^()]|\([^()]*\))*\)", src, flags=re.S)
+        return re.findall(
+            r"(?:get_(?:many_)?by_(?:keys?|id)(?:_for_write)?|key_pair|live_heads_of_key)"
+            r"\((?:[^()]|\([^()]*\))*\)",
+            src,
+            flags=re.S,
+        )
+
+    def weak(call: str) -> bool:
+        if call.startswith("key_pair"):
+            return "strong=False" in call
+        return "strong=True" not in call and "strong=strong" not in call
 
     guarded = [
         _mw._set_fetch_existing,
-        _mw._set_check_if_match,
         set_commit._set_merge,
         memory.handle_memory_delete,
         memory._delete_version_locked,
-        memory.handle_memory_touch,
+        memory._touch,
         update_mod.handle_memory_update,
         update_mod.handle_memory_update_by_id,
         restore_mod._read_restorable,
         restore_mod._standing,
         _memory_lock._head,
-        _memory_curation.redact_version,
+        _memory_curation.live_head,
         memory_apply.resolve,
         memory_move._load_source,
         memory_move._destination_id,
         memory_dedup.handle_memory_dedup_resolve,
+        memory_consolidate._summary_target,
     ]
     for fn in guarded:
         found = calls(fn)
         assert found, fn.__name__
-        weak = [c for c in found if "strong=True" not in c and "strong=strong" not in c]
-        assert not weak, (fn.__name__, weak)
+        assert not [c for c in found if weak(c)], fn.__name__
 
 
 @pytest.mark.asyncio
@@ -214,6 +227,7 @@ async def test_a_write_right_after_unlock_sees_the_unlock(monkeypatch: pytest.Mo
         return unlocked if kw.get("strong") else locked
 
     monkeypatch.setattr("server.memory.store.get_by_key", _read)
+    pair_read_from(monkeypatch, _read)
     monkeypatch.setattr("server.memory.store.get_by_id", _read)
     monkeypatch.setattr("server.memory.store.namespaces_of_id", one_holder)
     out = await mem_handlers.handle_memory_delete(

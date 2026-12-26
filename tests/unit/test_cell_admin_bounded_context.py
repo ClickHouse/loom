@@ -276,7 +276,7 @@ async def test_the_cell_action_answers_the_warning_without_source_names(
     )
     assert out["setting"]["value"] == 3600
     (answered,) = out["warnings"]
-    assert answered == {**warning, "sources": [], "more": 5}
+    assert answered == {**warning, "text": "", "sources": [], "more": 5}
     assert "acme" not in str(out) and "fleet-scout" not in str(out)
 
 

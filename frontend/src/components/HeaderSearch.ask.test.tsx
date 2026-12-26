@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axeViolations } from "../test/axe";
 import { useStore } from "../lib/state";
 import { useDock } from "../lib/assistantDock";
-import type { ChatHandlers, ChatMessage } from "../api/assistantChat";
-import { ask, newConversation, resetChat, useChat } from "../views/assistant/chatStore";
+import type { ChatHandlers, ChatMessage, SetRead } from "../api/assistantChat";
+import { adoptOwner, ask, newConversation, ownerOf, resetChat, setChosen, useChat } from "../views/assistant/chatStore";
 import { ApiError } from "../lib/errors";
 import { AssistantLauncher } from "../layout/AssistantLauncher";
 import { searchMemory } from "../api";
@@ -40,6 +40,7 @@ const chats = vi.hoisted(
       namespace: string;
       messages: ChatMessage[];
       on: ChatHandlers;
+      namespaces: string[] | undefined;
       end: () => void;
       fail: (e: unknown) => void;
     }>,
@@ -49,8 +50,16 @@ vi.mock("../api/assistantChat", async (importOriginal) => {
   return {
     ...actual,
     streamAssistantChat: vi.fn(
-      (namespace: string, messages: ChatMessage[], on: ChatHandlers) =>
-        new Promise<void>((end, fail) => chats.push({ namespace, messages, on, end, fail })),
+      (
+        namespace: string,
+        messages: ChatMessage[],
+        on: ChatHandlers,
+        _signal: AbortSignal,
+        opts: { namespaces?: string[] } = {},
+      ) =>
+        new Promise<void>((end, fail) =>
+          chats.push({ namespace, messages, on, namespaces: opts.namespaces, end, fail }),
+        ),
     ),
   };
 });
@@ -63,8 +72,16 @@ const panelViolations = async () =>
     (v) => !v.startsWith("region "),
   );
 
-/** The chat request answered: `text`, a supported label for one found source, the end. */
-async function answer(text: string) {
+/** The scope of an answer that made no search. */
+const NO_SCOPE = { searched: [], coverage: [], wrappedUp: false, notChecked: [] };
+
+/** What a current server says it read of a search question's set, which sends none, on a
+ *  namespace with no default set: the namespace alone. */
+const readHome = (namespace: string): SetRead => ({ read: [namespace], unread: 0 });
+
+/** The chat request answered: `text`, a supported label for one found source, what it read
+ *  of its namespace set (`set`; the namespace alone by default), the end. */
+async function answer(text: string, set?: SetRead) {
   await waitFor(() => expect(chats).toHaveLength(1));
   const c = chats[0];
   await act(async () => {
@@ -76,7 +93,23 @@ async function answer(text: string) {
       [{ kind: "memory", text: "[memory:billing/invoices@v1]", verified: true, reason: "", ref: "billing/invoices" }],
       "supported",
       [],
-      { steps: [{ op: "memory.search", text: "Searched memories", ok: true }], cut: false, listed: true },
+      {
+        steps: [
+          {
+            op: "memory.search",
+            ok: true,
+            origin: "host_context",
+            durationMs: 3,
+            phase: "searching",
+            label: "Searching memories",
+          },
+        ],
+        cut: false,
+        listed: true,
+      },
+      NO_SCOPE,
+      null,
+      set ?? readHome(c.namespace),
     );
     c.end();
   });
@@ -214,6 +247,25 @@ describe("the search's answer card", () => {
     expect(useDock.getState().unread).toBe(false);
     expect(useDock.getState().working).toBe(false);
     expect(chats).toHaveLength(1);
+    expect(await panelViolations()).toEqual([]);
+  });
+
+  it("reads the namespace's default set, whatever the panel's picker chose, and says what it left unread", async () => {
+    // The panel's picker chose a set for the header's namespace; the card shows no Reads chip.
+    act(() => {
+      adoptOwner(ownerOf(useStore.getState().whoami));
+      setChosen("team", ["team-public"]);
+    });
+    const user = userEvent.setup();
+    render(<HeaderSearch />);
+    await user.type(field(), "how often are invoices sent?");
+    await screen.findByRole("option", { name: 'Ask AI about "how often are invoices sent?"' });
+    await user.keyboard("{Enter}");
+    await answer("Weekly.", { read: ["team"], unread: 1 });
+    expect(chats[0].namespaces).toBeUndefined();
+    expect(screen.getByTestId("search-answer")).toHaveTextContent(
+      "Some namespaces in this answer's set were not read: you cannot read them, or they do not exist.",
+    );
     expect(await panelViolations()).toEqual([]);
   });
 
@@ -759,6 +811,9 @@ describe("the search's answer card", () => {
         "supported",
         [],
         { steps: [], cut: false, listed: true },
+        NO_SCOPE,
+        null,
+        readHome(c.namespace),
       );
       c.end();
     });
@@ -785,6 +840,9 @@ describe("the search's answer card", () => {
         "supported",
         [],
         { steps: [], cut: false, listed: true },
+        NO_SCOPE,
+        null,
+        readHome(c.namespace),
       );
       c.end();
     });
@@ -811,6 +869,9 @@ describe("the search's answer card", () => {
         "supported",
         [],
         { steps: [], cut: false, listed: true },
+        NO_SCOPE,
+        null,
+        readHome(c.namespace),
       );
     });
     // The check holds the answer's slot until its stream ends: no rows, so no link yet.
@@ -839,6 +900,10 @@ describe("the search's answer card", () => {
         "supported",
         [],
         { steps: [], cut: false, listed: true },
+        NO_SCOPE,
+        null,
+        // Nor does it say what it read of a set.
+        { read: null, unread: 0 },
       );
     });
     const text = screen.getByTestId("search-answer-text");

@@ -1,7 +1,8 @@
 """One sync turn of a `linear` source: a project tracker's documents, read over its
 GraphQL API (`server.clients.linear`). The pass, its bounds, the waits and the
 state it records are `server.knowledge.app.source_sync`'s; this module lists,
-fetches and retires the documents of one source.
+fetches and retires the documents of one source of project items. A source of team
+or workspace items has its own turn (`source_sync_linear_teams`).
 
 A project's document list is small, so every turn reads each project's whole list
 (ids, titles, stamps and links, every page), with no incremental listing. A
@@ -35,10 +36,18 @@ from server.clients._checked_access import Credential
 from server.core.ch import sequential_reads
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.knowledge.app import source_sync as sync
+from server.knowledge.app import source_sync_linear_teams
 from server.knowledge.app import sources as source_ops
-from server.knowledge.domain import access_list
-from server.knowledge.domain.sources import KnowledgeSource, home, item_ids, json_object
-from server.knowledge.store import documents
+from server.knowledge.domain import access_list, failures
+from server.knowledge.domain.source_passes import LISTED_ITEMS
+from server.knowledge.domain.sources import (
+    KnowledgeSource,
+    home,
+    item_ids,
+    item_key,
+    json_object,
+    reads_issues,
+)
 from server.knowledge.store import sources as store
 from server.settings import settings
 
@@ -63,6 +72,16 @@ def _as_file(node: dict[str, Any]) -> dict[str, Any]:
 
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
+    """The turn of a source of team or workspace items (`source_sync_linear_teams`), else
+    `_project_turn`."""
+    if reads_issues(src):
+        return await source_sync_linear_teams.turn(src, state, run)
+    return await _project_turn(src, state, run)
+
+
+async def _project_turn(
+    src: KnowledgeSource, state: dict[str, str], run: sync.Pass
+) -> sync.TurnResult:
     """List every project's documents, write the changed ones, and retire those a
     complete list no longer has."""
     detail = json_object(state.get("detail", ""))
@@ -86,15 +105,12 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     projects = item_ids(src.items, "project")
     listed_at = datetime.now(UTC)
     files: dict[str, dict[str, Any]] = {}
+    # The projects whose documents the turn listed: its listing's progress.
+    read: list[str] = []
+    result.kind_state[LISTED_ITEMS] = read
     for project_id in projects:
         try:
-            permissions = access_list.UNREAD
-            if src.credential_mode == "connected":
-                permissions = access_list.AccessList(
-                    owner=src.owner_subject,
-                    emails=await linear.project_member_emails(key, project_id),
-                )
-            nodes = await linear.project_documents(key, project_id)
+            permissions, nodes = await _project(src, key, project_id)
         except linear.RateLimited:
             result.fail("rate_limited", "rate_limited")
             return result
@@ -106,6 +122,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
             # and the other projects' documents are still written.
             result.fail("failed", sync.client_error(e))
             continue
+        read.append(item_key({"type": "project", "id": project_id}))
         for node in nodes:
             f = _as_file(node)
             if src.credential_mode == "connected":
@@ -121,7 +138,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     if trusted:
         result.waits = {k: v for k, v in result.waits.items() if k in files}
     stored = await _stored_copies(src, files, result, whole=trusted)
-    for f in files.values():
+    for f in sync.newest_first(files.values()):
         fetch_and_write = functools.partial(_fetch_and_write, src, key, f, result)
         prior = stored.get(f["id"])
         if not await sync.sync_item(src, f, f["uri"], prior, run, result, fetch_and_write):
@@ -133,6 +150,20 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         gone = functools.partial(_document_gone, key, projects=set(projects), result=result)
         await sync.retire_absent(src, listed, gone, run, result)
     return result
+
+
+async def _project(
+    src: KnowledgeSource, key: Credential, project_id: str
+) -> tuple[access_list.AccessList, list[dict[str, Any]]]:
+    """A project's documents, with the access its copies take: of a connected source the
+    project's members, else unread."""
+    permissions = access_list.UNREAD
+    if src.credential_mode == "connected":
+        permissions = access_list.AccessList(
+            owner=src.owner_subject,
+            emails=await linear.project_member_emails(key, project_id),
+        )
+    return permissions, await linear.project_documents(key, project_id)
 
 
 async def _fetch_and_write(
@@ -157,7 +188,7 @@ async def _fetch_and_write(
         if e.refused:
             return sync.give_up(f, result, e.reason)
         # A 5xx, a timeout, an answer without the document: it may fetch next time.
-        return sync.wait(f, result, e.reason, sync.client_error(e))
+        return sync.wait(f, result, _wait_reason(e), sync.client_error(e))
     await sync.require_current(src)
     content = str(doc.get("content") or "")
     try:
@@ -177,18 +208,31 @@ async def _fetch_and_write(
         return sync.give_up(f, result, f"write_refused:{code}")
     except Exception as e:  # noqa: BLE001 — one document's write must not stop the others
         log.warning("knowledge_source_sync: writing %s failed: %s", f["id"], e)
-        return sync.wait(f, result, f"write_failed:{type(e).__name__}", type(e).__name__)
+        return sync.wait(f, result, failures.failed_reason("write_failed", e), type(e).__name__)
     return sync.counted(result, written)
+
+
+def _wait_reason(e: linear.LinearError) -> str:
+    """The wait reason of a fetch failure that may pass: `http_<status>`, or `unreachable`
+    with none, when the tracker did not answer (`failure_dependency`), which
+    `failures.dependency_of_reason` reads as the upstream's, as `sync.vendor_reason`
+    records a store's; else the failure's own reason (`graphql_<type>` of an answer that
+    is not a refusal, `no_document`), the item's."""
+    if failures.dependency_of(e) == "upstream":
+        return f"http_{e.status}" if e.status else "unreachable"
+    return e.reason
 
 
 async def _stored_copies(
     src: KnowledgeSource, files: dict[str, dict[str, Any]], result: sync.TurnResult, *, whole: bool
 ) -> dict[str, dict[str, str]]:
-    """The searchable stored copies by file id, and the turn's room, from one read of every
-    copy: the turn lists every document, and a connected source's permission refresh
-    compares every copy's list with the listing (`whole`: it lists every document)."""
+    """The searchable stored copies by file id, each one only a fetch makes whole marked
+    for it (`sync.mark_refetch`), and the turn's room, from one read of every copy: the
+    turn lists every document, and a connected source's permission refresh compares
+    every copy's list with the listing (`whole`: it lists every document)."""
     with sequential_reads():  # a replica behind the last turn would show an older list
         copies = await store.every_copy(src.org, *home(src))
+    await sync.mark_refetch(src, copies)
     stored = sync.index_with_room(result, copies)
     if src.credential_mode == "connected":
         await _refresh_permissions(src, copies, files, whole=whole)
@@ -206,23 +250,20 @@ async def _refresh_permissions(
     `copies` is the turn's read of every copy, with its permission list."""
     from server.knowledge.app import source_sync_mirror
 
-    held = {copy["source_uri"]: copy["access_json"] for copy in copies}
-    with sequential_reads():
-        held.update(await documents.committed_lists(src.org, src.mirror, list(held)))
     listed = {f["uri"]: f for f in files.values()}
-    changed = {}
-    for copy in copies:
-        uri = copy["source_uri"]
-        f = listed.get(uri)
-        if f is None and not whole:
-            continue
-        previous = access_list.from_json(held[uri])
-        current = f["access"] if f is not None else access_list.UNREAD
-        if f is not None and copy["source_revision"] != f["modifiedTime"]:
-            current = access_list.common(previous, current)
-        if current != previous:
-            changed[uri] = current
-    if unwritten := await source_sync_mirror._write_lists(src, changed):
+
+    def list_of(copy: dict[str, str]) -> access_list.AccessList | None:
+        f = listed.get(copy["source_uri"])
+        if f is None:
+            return access_list.UNREAD if whole else None
+        access: access_list.AccessList = f["access"]
+        return access
+
+    def behind(copy: dict[str, str]) -> bool:
+        f = listed.get(copy["source_uri"])
+        return f is not None and copy["source_revision"] != f["modifiedTime"]
+
+    if unwritten := await source_sync_mirror.refresh_lists(src, copies, list_of, behind):
         raise ValidationError(source_sync_mirror.unwritten_note(unwritten))
 
 

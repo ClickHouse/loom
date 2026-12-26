@@ -394,6 +394,8 @@ describe("ConfirmationLabel", () => {
       "Marked wrong by cy@acme.com",
     ],
     ["chat", confirmation({ needs_evidence: true }), "Unconfirmed · from Slack · A steward asked for evidence"],
+    ["email", NOBODY, "Unconfirmed · from an email thread"],
+    ["issue", confirmation({ state: "confirmed", by: [ANA] }), "Confirmed by ana@acme.com (participant)"],
   ])("labels a %s decision", (origin, c, words) => {
     render(<ConfirmationLabel origin={origin} confirmation={c} status="active" />);
     expect(screen.getByText(words)).toBeInTheDocument();
@@ -411,6 +413,12 @@ describe("ConfirmationLabel", () => {
       expect(container).toBeEmptyDOMElement();
       cleanup();
     }
+  });
+
+  it.each<DecisionOrigin>(["email", "issue"])("links an unconfirmed %s decision to the Review queue", (origin) => {
+    const queue = { namespace: "eng", memoryKey: "decision:k" };
+    render(<ConfirmationLabel origin={origin} confirmation={NOBODY} status="active" queue={queue} />);
+    expect(screen.getByRole("link", { name: "Unconfirmed: review it in the Review queue" })).toBeInTheDocument();
   });
 
   it.each(["review_records_unread (TimeoutError)", "review_records_over_cap"])(

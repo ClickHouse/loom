@@ -10,7 +10,14 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { appendRecalledStash, readRunState, recalledStashPath, sessionRunId, writeRunBegun } from "../lib/run-hook.mjs";
+import {
+  appendRecalledStash,
+  keepRunBegin,
+  readRunState,
+  recalledStashPath,
+  sessionRunId,
+  writeRunBegun,
+} from "../lib/run-hook.mjs";
 import { appendChecks } from "../lib/run-checks.mjs";
 import { STALE_STATE_MS, sessionStatePath, sweepStaleStateFiles, writeJsonFile } from "../lib/tmp-state.mjs";
 import { recallBody } from "../lib/prompt-recall.mjs";
@@ -24,10 +31,10 @@ function freshTmp() {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-runid-")));
 }
 
-function runHook(event, payload, { tmp, url }) {
+function runHook(event, payload, { tmp, url, args = [], env = {} }) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [HOOK, event], {
-      env: hostEnv({ PATH: process.env.PATH, HOME: tmp, TMPDIR: tmp, LOOM_BASE_URL: url, LOOM_API_KEY: "t" }),
+    const child = spawn(process.execPath, [HOOK, event, ...args], {
+      env: hostEnv({ PATH: process.env.PATH, HOME: tmp, TMPDIR: tmp, LOOM_BASE_URL: url, LOOM_API_KEY: "t", ...env }),
       stdio: ["pipe", "ignore", "ignore"],
     });
     child.on("close", resolve);
@@ -35,8 +42,8 @@ function runHook(event, payload, { tmp, url }) {
   });
 }
 
-// A fake server: run.begin answers `beginRunId` after `delayMs`, calling
-// `onBegin` when it arrives; every request is recorded.
+// A fake server: run.begin calls `onBegin` when it arrives, awaits what it
+// returns, and answers `beginRunId` after `delayMs`; every request is recorded.
 async function withServer(
   { beginRunId, delayMs = 0, beginStatus = 200, firstBeginDelayMs = 0, completeDelayMs = 0, onBegin },
   fn,
@@ -48,15 +55,15 @@ async function withServer(
     req.on("data", (c) => {
       raw += c;
     });
-    req.on("end", () => {
+    req.on("end", async () => {
       const entry = { url: req.url, body: raw ? JSON.parse(raw) : {}, at: Date.now() };
       seen.push(entry);
       res.on("close", () => {
         entry.closedAt = Date.now();
       });
-      if (onBegin && req.url.endsWith("/run.begin")) onBegin();
       const answer = req.url.endsWith("/run.begin") ? { run_id: beginRunId } : {};
       const first = req.url.endsWith("/run.begin") && begins++ === 0;
+      if (req.url.endsWith("/run.begin")) await onBegin?.();
       setTimeout(
         () => {
           if (req.url.endsWith("/run.begin")) res.statusCode = beginStatus;
@@ -162,21 +169,34 @@ test("a begin answered after SessionEnd closed the run does not mark it begun ag
 test("a begin answered after a SessionEnd that got no answer does not mark the run begun", async () => {
   const tmp = freshTmp();
   const payload = { session_id: "s4c", cwd: tmp, prompt: "p" };
+  // As under Claude Code: the hook kept the begin, and a detached copy on a job file asks it,
+  // with a bound the session's end is well inside.
+  keepRunBegin(payload, () => scope, { tmp });
+  const detached = { args: ["-", "job.json"], env: { LOOM_HOOK_TIMEOUT_MS: "60000" } };
   let asked;
+  let ended;
   const firstBegin = new Promise((resolve) => (asked = resolve));
-  // The prompt's begin is answered at 1,300 ms, inside its own bound. The session ends
-  // meanwhile: its begin, capped at 400 ms, has given up by then, so it closes nothing.
-  await withServer({ beginRunId: "0a1b2c3d", delayMs: 1300, onBegin: () => asked() }, async (url, seen) => {
-    const prompt = runHook("UserPromptSubmit", payload, { tmp, url });
+  const sessionEnd = new Promise((resolve) => (ended = resolve));
+  // No begin is answered before the session has ended: SessionEnd's own, capped at 400 ms,
+  // has given up by then, so it closes nothing.
+  const onBegin = () => {
+    asked();
+    return sessionEnd;
+  };
+  await withServer({ beginRunId: "0a1b2c3d", onBegin }, async (url, seen) => {
+    const prompt = runHook("UserPromptSubmit", payload, { tmp, url, ...detached });
     await firstBegin;
     await runHook("SessionEnd", { ...payload, reason: "exit" }, { tmp, url });
+    ended();
     await prompt;
     assert.equal(seen.filter((r) => r.url.endsWith("/run.complete")).length, 0, "nothing was closed");
   });
-  // Not begun with no close to come: a resumed session's next prompt asks again.
+  // Not begun with no close to come: a resumed session's next prompt asks again. Marked
+  // ended, so a session that keeps the connection cites no run of it.
   withTmpdir(tmp, () => {
     assert.equal(readRunState("s4c").begun, undefined);
     assert.equal(readRunState("s4c").attempted, true);
+    assert.equal(readRunState("s4c").ended, true);
   });
 });
 

@@ -11,12 +11,18 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
-from server.memory.domain.decision_schema import BASES, MAKER_TAG, OWNER_TAG
+from server.memory.domain.decision_schema import (
+    BASES,
+    MAKER_TAG,
+    OWNER_TAG,
+    PEOPLE_FAMILY,
+    SCHEMA_NAME,
+)
 from server.memory.domain.decision_schema import Basis as Basis  # re-exported: a people type
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 
@@ -24,6 +30,8 @@ from server.memory.domain.lineage import EXTRACTOR_AGENT
 PEOPLE_FIELDS: Final = ("decision_maker", "owner", "due")
 # The decision extractor: a decision maker it stored is no person, and reads as none.
 MINING_PROCESS: Final = EXTRACTOR_AGENT
+# The record keys beside a decision maker's name, which an emptied maker holds no value of.
+_MAKER_EXTRAS: Final = ("decision_maker_basis", "decision_maker_ref")
 # not a setting: the longest name a ref keeps, as quoted or sent
 NAME_CHARS: Final = 200
 
@@ -46,6 +54,23 @@ class People:
     due: date | None = None
     due_basis: Basis | None = None
     due_text: str = ""
+
+
+class PeopleAddresses(NamedTuple):
+    """The person address one reader resolves for each person of a decision, None for a
+    person with no keys or none the reader's reach resolves."""
+
+    decision_maker: str | None = None
+    owner: str | None = None
+
+
+def unlinked(people: People) -> list[str]:
+    """The person fields of `people` stored as a name alone: no person keys and no group."""
+    return [
+        name
+        for name, ref in (("decision_maker", people.decision_maker), ("owner", people.owner))
+        if ref is not None and not ref.keys and not ref.group
+    ]
 
 
 def _text(record: Mapping[str, Any], name: str) -> str:
@@ -109,6 +134,30 @@ def read_people(record: Mapping[str, Any], *, writer_agent: str) -> People:
     )
 
 
+def without_extractor(record: Mapping[str, Any]) -> dict[str, Any] | None:
+    """`record` with an empty decision maker and no maker basis or ref, when its maker is
+    the extractor as `read_people` reads it (the ref's name, else the stored name); None
+    when it is not. The record's other keys stay as stored."""
+    maker = _ref(record, "decision_maker")
+    if maker is None or maker.name != MINING_PROCESS:
+        return None
+    return {**record, "decision_maker": ""} | {k: None for k in _MAKER_EXTRAS if k in record}
+
+
+def served_record(
+    schema_name: str, record: dict[str, Any], states: Mapping[str, str]
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """A stored record and its field states as a record read serves them. A decision whose
+    maker is the extractor serves `without_extractor`'s record, each of those fields that
+    held a value `absent`: what `read_people` serves, and what the maker backfill stores.
+    Any other record is served as stored."""
+    cleared = without_extractor(record) if schema_name == SCHEMA_NAME else None
+    if cleared is None:
+        return record, dict(states)
+    fields = ("decision_maker", *_MAKER_EXTRAS)
+    return cleared, dict(states) | {f: "absent" for f in fields if states.get(f) == "value"}
+
+
 def _ref_json(ref: PersonRef) -> str:
     return json.dumps(
         {"group": ref.group, "keys": list(ref.keys), "name": ref.name[:NAME_CHARS]},
@@ -135,14 +184,18 @@ def to_record(people: People) -> dict[str, Any]:
     return out
 
 
+def key_tags(person_keys: Sequence[str], prefixes: Sequence[str] = PEOPLE_FAMILY) -> list[str]:
+    """The people tags that name `person_keys` in the fields of `prefixes` (`OWNER_TAG`,
+    `MAKER_TAG`): prefix by prefix, the keys in their order, each tag once."""
+    return list(dict.fromkeys(f"{prefix}{k}" for prefix in prefixes for k in person_keys))
+
+
 def people_tags(people: People) -> list[str]:
     """The people tags of a decision's memory row: `decision:owner:<key>` per person key of
     its owner, then `decision:maker:<key>` per person key of its decision maker, each once."""
-    tags = [f"{OWNER_TAG}{k}" for k in (people.owner.keys if people.owner else ())]
-    tags += [
-        f"{MAKER_TAG}{k}" for k in (people.decision_maker.keys if people.decision_maker else ())
-    ]
-    return list(dict.fromkeys(tags))
+    owner = people.owner.keys if people.owner else ()
+    maker = people.decision_maker.keys if people.decision_maker else ()
+    return key_tags(owner, (OWNER_TAG,)) + key_tags(maker, (MAKER_TAG,))
 
 
 def record_basis(
@@ -162,19 +215,9 @@ def record_basis(
     return "stated" if supported else "asserted"
 
 
-def unconfirmed(people: People) -> tuple[str, ...]:
-    """The people fields a person has yet to confirm: those read from a source's own field
-    or sent with no support. A `self` or `reviewed` field is never one."""
-    bases = (
-        ("decision_maker", people.decision_maker_basis),
-        ("owner", people.owner_basis),
-        ("due", people.due_basis),
-    )
-    return tuple(name for name, basis in bases if basis in ("field", "asserted"))
-
-
 _WORD: Final = re.compile(r"[^\W_]+")
-_MONTHS: Final = (
+# The months' names in calendar order, lower case.
+MONTHS: Final = (
     "january",
     "february",
     "march",
@@ -206,7 +249,7 @@ def names_person(text: str, value: str) -> bool:
 def _month(word: str) -> int:
     """The month `word` names in full or by its first three letters (`sept` too); 0 for
     none."""
-    for i, name in enumerate(_MONTHS, start=1):
+    for i, name in enumerate(MONTHS, start=1):
         if word in (name, name[:3]) or (word == "sept" and i == 9):
             return i
     return 0
@@ -215,6 +258,22 @@ def _month(word: str) -> int:
 def _day(word: str) -> int:
     m = _DAY.fullmatch(word)
     return int(m.group(1)) if m else 0
+
+
+def says_more(text: str, value: str | date, labels: Collection[str] = ()) -> bool:
+    """Whether `text` holds a word beyond those that name `value` (a name's words, or a
+    date's month, day, year and the "the" and "of" around them) and the speaker `labels`:
+    a quote of the bare name or date, with its speaker's label or without, says nothing
+    of it."""
+    known = {w for label in labels for w in _words(label)}
+    if isinstance(value, date):
+        known |= {"the", "of"}
+        return any(
+            w not in known and not (_month(w) or _day(w) or _YEAR.fullmatch(w))
+            for w in _words(text)
+        )
+    known |= set(_words(value))
+    return any(w not in known for w in _words(text))
 
 
 def states_date(text: str, due: date) -> bool:

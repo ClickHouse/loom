@@ -30,7 +30,7 @@ from server.memory.app import stewardship as app
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.principals import acting_as, principal
-from tests.unit.test_stewardship_assign import ANA, NS, ORG, _World
+from tests.unit.test_stewardship_assign import ANA, NS, ORG, STAMP, _World
 from tests.unit.test_stewardship_assign import world as world  # the table and the grants
 
 URI = "handbook/refunds.md"
@@ -45,10 +45,16 @@ class _Library:
 
     def __init__(self) -> None:
         self.rows: dict[str, documents_repo.DocumentInsertRow] = {}
+        # The sources each head read asked for (`heads`, or the store's `document_heads`
+        # under `documents_from_the_store`), and those each served-copy check there asked
+        # about.
         self.read: list[list[str]] = []
+        self.served_asked: list[list[str]] = []
         # The agents' drafts waiting on the documents, and the reads of them.
         self.drafts: list[OpenRow] = []
         self.drafts_asked: list[list[tuple[str, str]]] = []
+        # The sources whose newest row, a deleted one too, the label condition leaves out.
+        self.hidden: set[str] = set()
 
     def write(
         self, uri: str = URI, *, title: str = TITLE, content: str = TEXT, **fields: Any
@@ -78,24 +84,37 @@ class _Library:
         """The row as a build that stored no hash left it."""
         self.rows[uri]["content_sha256"] = ""
 
+    def delete(self, uri: str = URI) -> None:
+        """Store the document's deletion: its row, superseded."""
+        self.rows[uri]["superseded_at"] = "2026-01-02 00:00:00"
+
     async def heads(
-        self, org: str, namespace: str, uris: list[str]
-    ) -> dict[str, documents_repo.DocumentHead]:
+        self, org: str, namespace: str, uris: list[str], *, noted: bool = False
+    ) -> tuple[dict[str, documents_repo.DocumentHead], set[str]]:
+        """The live heads of `uris` the label condition keeps, and apart from them those
+        of `uris`, deleted or not, that it leaves out. The rows carry no label, so an
+        assign's or a review's note (`noted`) notes none."""
         self.read.append(list(uris))
         assert (org, namespace) == (ORG, NS)
-        return {
+        live = {
             uri: documents_repo.DocumentHead(
                 row["version"], row["content_sha256"], row["user_id"], row["revision"]
             )
             for uri, row in self.rows.items()
-            if uri in uris and row["superseded_at"] is None
+            if uri in uris and row["superseded_at"] is None and uri not in self.hidden
         }
+        return live, self.hidden & set(uris)
+
+    async def note(self, org: str, namespace: str, uris: list[str]) -> None:
+        """The note of an assign that reads no head: the rows carry no label."""
+        assert (org, namespace) == (ORG, NS)
 
 
 @pytest.fixture
 def library(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Library:
     held = _Library()
-    monkeypatch.setattr(document_reads, "document_heads", held.heads)
+    monkeypatch.setattr(document_reads, "document_heads_split", held.heads)
+    monkeypatch.setattr(document_reads, "note_documents", held.note)
     monkeypatch.setattr(app.drafts, "open_rows_for", held.open_rows_for)
     held.write()
     return held
@@ -142,6 +161,40 @@ async def _get(uri: str = URI) -> StewardshipGetOutput:
 async def _listed() -> list[StewardshipItem]:
     out = await app.handle_stewardship_list(StewardshipListInput(org=ORG, namespace=NS))
     return out.items
+
+
+async def test_a_dry_run_of_a_document_answers_as_the_write_and_appends_no_row(
+    world: _World, library: _Library
+) -> None:
+    """Fails when a dry run of a document's assignment appends a row, passes a document
+    the write refuses, or answers another item than the write answers and the get then
+    reads back."""
+    library.write("notes/mine.md", user_id="u-7")
+    for uri in ("notes/mine.md", "notes/absent.md"):
+        with pytest.raises(NotFoundError) as refused:
+            await _assign(uri, dry_run=True)
+        assert refused.value.message == f"no live document {uri} in team"
+    judged = await _assign(dry_run=True)
+    assert world.rows == [] and not (await _get()).found
+    assert judged.changed and judged.dry_run and judged.item is not None
+    assert (judged.item.target_kind, judged.item.target_key, judged.item.agent) == (
+        "document",
+        URI,
+        "-",
+    )
+    assert (judged.item.steward, judged.item.review_every_days) == (ANA, 90)
+    assert judged.item.state == "never_reviewed"
+
+    written = await _assign()
+    assert written.item is not None and not written.dry_run and len(world.rows) == 1
+    assert judged.item.model_dump(exclude=STAMP) == written.item.model_dump(exclude=STAMP)
+    assert (await _get()).item == written.item
+
+    # The end of its stewardship is judged, and the stored assignment stays.
+    ended = await _assign(steward=None, review_every_days=0, dry_run=True)
+    assert ended.changed and ended.item is not None
+    assert (ended.item.review_every_days, ended.item.state) == (0, None)
+    assert (await _get()).item == written.item and len(world.rows) == 1
 
 
 @pytest.mark.usefixtures("as_ana")

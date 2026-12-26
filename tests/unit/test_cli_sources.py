@@ -310,6 +310,11 @@ def test_cancel_pending_prints_what_it_restored(
         ("--cancel-pending", "pc_31", "--retention-days", "30"),
         ("--cancel-pending", "pc_31", "--dry-run"),
         ("--retention-days", "0"),
+        ("--cancel-pending", "pc_31", "--backfill-days", "5"),
+        ("--cancel-pending", "pc_31", "--backfill-all"),
+        ("--check-store", "--backfill-all"),
+        ("--backfill-days", "-1"),
+        ("--backfill-days", "36501"),
     ],
 )
 def test_flags_that_do_not_go_together_exit_2_with_no_request(
@@ -318,6 +323,77 @@ def test_flags_that_do_not_go_together_exit_2_with_no_request(
     server = wired(ScriptedServer())
     code, _, err = _run(capsys, "retention", *flags)
     assert code == 2 and err and not server.bodies
+
+
+def _window_sent(server: ScriptedServer) -> list[dict[str, Any]]:
+    keep = {"name", "retention_days", "dry_run", "backfill_days", "backfill_all"}
+    return [{k: v for k, v in b.items() if k in keep} for b in server.sent(SET)]
+
+
+def test_a_window_is_sent_and_said_as_the_first_run_reads(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--backfill-days` or `--backfill-all` is not sent as its field, or the
+    answer does not say how far back the first run reads."""
+    server = wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[
+                _answer(changed=True, backfill_days=730),
+                _answer(changed=True, backfill_days=None),
+            ],
+            knowledge_source_inspect=[_inspect(kind="mcp"), _inspect(kind="mcp")],
+        )
+    )
+    code, out, _ = _run(capsys, "retention", "--backfill-days", "730")
+    assert code == 0 and "First run reads back 730 days." in out
+    code, out, _ = _run(capsys, "retention", "--backfill-all")
+    assert code == 0 and "First run reads every item." in out
+    assert _window_sent(server) == [
+        {"name": NAME, "backfill_days": 730},
+        {"name": NAME, "backfill_all": True},
+    ]
+
+
+def test_a_dry_runs_window_is_previewed_and_its_apply_command_reads_back(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[_answer(would_delete=_would(), backfill_days=None)],
+            knowledge_source_inspect=[_inspect(kind="mcp")],
+        )
+    )
+    args = ("--retention-days", "30", "--backfill-days", "0", "--dry-run")
+    code, out, _ = _run(capsys, "retention", *args)
+    assert code == 0
+    assert "First run reads only items from after the source was added (now: every item)." in out
+    (apply,) = [line.strip() for line in out.splitlines() if line.strip().startswith("loom ")]
+    assert _retention_body(apply) == {
+        "name": NAME,
+        "retention_days": 30,
+        "backfill_days": 0,
+        "confirm": NAME,
+        "preview_sha256": HASH,
+    }
+
+
+def test_both_window_flags_are_refused_by_the_parser(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(ScriptedServer())
+    with pytest.raises(SystemExit) as e:
+        _run(capsys, "retention", "--backfill-days", "30", "--backfill-all")
+    assert e.value.code == 2 and not server.bodies
+
+
+def test_the_retention_help_names_the_window() -> None:
+    """Fails when the help says nothing of what the window reads or that it deletes
+    nothing."""
+    retention = parsed("loom sources retention --namespace eng --name tickets --backfill-all")
+    assert retention.backfill_all is True and retention.backfill_days is None
+    text = " ".join(cli_sources._RETENTION_HELP.split())
+    assert "--backfill-days and --backfill-all set how far back its first run reads" in text
+    assert "the window deletes nothing stored" in text
 
 
 def test_retention_days_with_no_retention_is_refused_by_the_parser(
@@ -403,7 +479,12 @@ def test_a_server_without_the_op_changes_nothing(
 
 
 @pytest.mark.parametrize(
-    ("flag", "field"), [("--follow-store", "follow_store"), ("--check-store", "start_store_check")]
+    ("flag", "field"),
+    [
+        ("--follow-store", "follow_store"),
+        ("--check-store", "start_store_check"),
+        ("--backfill-all", "backfill_all"),
+    ],
 )
 def test_a_retention_field_the_server_did_not_apply_ends_with_1(
     wired: Wire, capsys: pytest.CaptureFixture[str], flag: str, field: str
@@ -524,6 +605,29 @@ def test_show_prints_the_follow_lines_after_retention_and_links_after_pending(
     assert lines[7] == "Recording links: on."
 
 
+# Fails when the deletions Zoom made that Loom holds go unsaid, or the commands out of
+# the hold are missing; a source that does not follow prints none.
+def test_show_prints_the_held_store_deletions_and_the_way_out(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    view = _admin_view() | {"follow_store": True, "sync": {"store_deleted_held": 4}}
+    wired(ScriptedServer(knowledge_source_inspect=[view]))
+    code, out, _ = _run(capsys, "show")
+    lines = out.splitlines()
+    at = lines.index("Delete transcripts Zoom has deleted: on.")
+    assert code == 0
+    assert lines[at + 1] == (
+        "  Loom holds 4 copies of meetings Zoom deleted or trashed, more than it removes on its "
+        "own: none was removed."
+    )
+    assert "--name board-calls --no-follow-store" in lines[at + 2]
+    assert "--name board-calls --check-store" in lines[at + 3]
+    assert "--name board-calls --follow-store --dry-run" in lines[at + 4]
+    wired(ScriptedServer(knowledge_source_inspect=[view | {"follow_store": False}]))
+    _, out, _ = _run(capsys, "show")
+    assert "Loom holds" not in out
+
+
 @pytest.mark.parametrize(
     ("kind", "scope", "clause"),
     [
@@ -535,6 +639,7 @@ def test_show_prints_the_follow_lines_after_retention_and_links_after_pending(
         ),
         ("gdrive", "all", "30 days after each document's last change"),
         ("notion", "all", "30 days after each document's last change"),
+        ("github", "all", "30 days after the issue's last change"),
     ],
 )
 def test_the_retention_clause_counts_from_the_kinds_item_time(
@@ -591,6 +696,35 @@ def test_show_with_no_retention_or_an_unreadable_one(
 
 
 @pytest.mark.parametrize(
+    ("window", "line"),
+    [
+        (730, "First run reads back 730 days."),
+        (0, "First run reads only items from after the source was added."),
+        (None, "First run reads every item."),
+    ],
+)
+def test_show_prints_an_assigned_sources_first_run_window(
+    wired: Wire, capsys: pytest.CaptureFixture[str], window: int | None, line: str
+) -> None:
+    """Fails when `show` leaves out an assigned source's window, or prints one where its
+    retention could not be read or the source takes none."""
+    view = {"kind": "mcp", "retention_days": 0, "retention_scope": "all", "backfill_days": window}
+    wired(
+        ScriptedServer(
+            knowledge_source_inspect=[
+                _inspect(**view),
+                _inspect(**view, retention_unreadable=True),
+                _inspect(kind="mcp", backfill_days=window),
+            ]
+        )
+    )
+    out = _run(capsys, "show")[1]
+    assert line in out and "No retention: kept until its worker reports them gone." in out
+    assert "First run" not in _run(capsys, "show")[1]
+    assert "First run" not in _run(capsys, "show")[1]
+
+
+@pytest.mark.parametrize(
     ("kind", "label"),
     [
         ("recording", "No retention: kept until someone deletes them in Loom"),
@@ -598,7 +732,9 @@ def test_show_with_no_retention_or_an_unreadable_one(
         ("slack", "No retention: kept while Slack has them"),
         ("notion", "No retention: kept while Notion has them"),
         ("linear", "No retention: kept while Linear has them"),
-        ("mcp", "No retention"),
+        ("github", "No retention: kept while GitHub has them"),
+        ("mcp", "No retention: kept until its worker reports them gone"),
+        ("wiki", "No retention"),
     ],
 )
 def test_the_no_retention_label_says_what_keeps_the_documents(kind: str, label: str) -> None:
@@ -1259,6 +1395,14 @@ def test_rules_remove_at_a_terminal_asks_and_a_mismatch_sends_nothing(
 def test_what_a_removal_brings_back_agrees_with_its_count(n: int, exact: bool, line: str) -> None:
     answer = {"returns_now": n, "returns_now_exact": exact}
     assert cli_source_rules.returns_line(answer, "gdrive") == line
+
+
+def test_a_recording_removal_names_the_days_its_source_lists_back() -> None:
+    answer = {"returns_now": 2, "returns_now_exact": True}
+    assert "that Zoom still lists (last 90 days)" in cli_source_rules.returns_line(
+        answer, "recording", backfill_days=90
+    )
+    assert "(last 30 days)" in cli_source_rules.returns_line(answer, "recording")
 
 
 def test_rules_cancel_sends_cancel_pending_alone(

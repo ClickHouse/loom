@@ -9,6 +9,8 @@ compiler-tier upload parts kept beside them.
 - Namespace erasure deletes every object of the scope and its census counts
   none left; user erasure deletes the objects of the user's own originals and
   keeps another writer's.
+- The walk of a held namespace's catalog answers, of a page, the rows neither
+  store holds bytes of, from one range listing of the namespace's prefix.
 - `loom knowledge migrate-originals` moves the originals held in ClickHouse that
   the namespace still needs to checked objects and switches their rows, refuses
   bytes that do not hash to their sha or fill their size, and keeps a row replaced
@@ -36,6 +38,7 @@ from server.code.store.index import scip_objects
 from server.core import object_store
 from server.erasure.store import census as erasure_census
 from server.erasure.store import steps_memory
+from server.erasure.store.steps_pg import CatalogRow
 from server.knowledge.app import originals
 from server.knowledge.app.originals import migrate_originals
 from server.knowledge.store import blobs
@@ -178,6 +181,61 @@ async def test_namespace_erasure_leaves_no_object_and_the_census_proves_it(
 
 
 @pytest.mark.asyncio
+async def test_a_page_of_a_held_namespaces_catalog_answers_the_rows_neither_store_holds_bytes_of(
+    s3: Any, ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page of five originals written to the bucket, in hash order. The first and the
+    last keep their objects, so the range the walk lists starts and ends on an original
+    that stands. Of the three between them one's object is deleted, one's is deleted
+    after a second write of the same bytes stored another, and one's is deleted while
+    ClickHouse holds its bytes. A row with no location, no bytes row and no object sits
+    among them, and a namespace whose name starts with this one's holds an object of the
+    deleted original's hash. The walk answers the row whose object is deleted and the
+    row with nothing, and reads the bucket in one listing."""
+    client, bucket = s3
+    org, ns = unique_org("objstore-walk"), "held"
+    data = {hashlib.sha256(raw).hexdigest(): raw for raw in (b"o%d" % i for i in range(5))}
+    for raw in data.values():
+        await blobs.put(org, ns, raw, ch=ch)
+    first, gone, twice, in_clickhouse, last = sorted(data)
+    nothing = gone[:-1] + ("0" if gone[-1] != "0" else "1")  # sorts beside `gone`
+    assert first < nothing < last
+
+    async def location(sha: str) -> str:
+        stored = await blobs.locate(org, ns, sha, ch=ch)
+        assert stored is not None and stored.location
+        return stored.location
+
+    read = {sha: await location(sha) for sha in data}
+    await blobs.put(org, ns, data[twice], ch=ch)
+    for sha in (gone, twice, in_clickhouse):
+        client.delete_object(Bucket=bucket, Key=object_store.Location.parse(read[sha]).key)
+    bytes_row = {"org": org, "namespace": ns, "sha256": in_clickhouse, "location": ""}
+    await ch.insert(
+        "loom.document_blobs",
+        [{**bytes_row, "data": data[in_clickhouse], "size": len(data[in_clickhouse])}],
+        settings={"async_insert": 0},
+    )
+    await blobs.put(org, f"{ns}2", data[gone], ch=ch)
+
+    listings: list[str] = []
+    list_page = object_store.list_page
+
+    async def counted(bucket: str, prefix: str, **kw: Any) -> Any:
+        listings.append(prefix)
+        return await list_page(bucket, prefix, **kw)
+
+    monkeypatch.setattr(object_store, "list_page", counted)
+    written = datetime.now(UTC)
+    page = [
+        CatalogRow(sha, read.get(sha, ""), sha in read, written) for sha in sorted([*data, nothing])
+    ]
+    answered = await steps_memory._without_bytes(org, ns, page, bucket, ch)
+    assert [row.sha for row in answered] == sorted([gone, nothing])
+    assert listings == [object_store.namespace_prefix(org, ns)]
+
+
+@pytest.mark.asyncio
 async def test_a_compiler_tier_part_is_a_checked_object_of_its_jobs_prefix(
     s3: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -187,7 +245,7 @@ async def test_a_compiler_tier_part_is_a_checked_object_of_its_jobs_prefix(
     namespace's, go whole."""
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     org, ns = unique_org("objstore-scip"), "code"
-    parts_at = scip_objects.new_placement(org, ns)
+    parts_at = scip_objects.new_placement(org, ns, settings.code_scip_max_parts)
     payload = '{"part": 0}'
     digest = hashlib.sha256(payload.encode()).hexdigest()
     puts = [
@@ -207,7 +265,7 @@ async def test_a_compiler_tier_part_is_a_checked_object_of_its_jobs_prefix(
         assert not await object_store.put_by(late, payload.encode(), digest, lease, landed_by)
     assert len(_keys(s3, prefix)) == 2
 
-    other = scip_objects.new_placement(org, ns)
+    other = scip_objects.new_placement(org, ns, settings.code_scip_max_parts)
     await scip_objects.put(other, 0, payload, digest, ends_at=time.monotonic() + 60)
     await scip_objects.delete_job_parts([parts_at])
     assert _keys(s3, prefix) == []

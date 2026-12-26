@@ -1,6 +1,8 @@
-"""The fixed words of a person (speaker) erasure: the same bytes on every preview and
-receipt, on the dashboard, the CLI and `loom call`, whatever the person holds or whoever
-reads them. Pure.
+"""The fixed words a person erasure's receipt carries: what the erasure covered, for the
+kind of view its requester confirmed it from, what it leaves inside a unit another author
+is credited with, and how it judges derived records, which its preview carries too. Every
+receipt of a kind of view carries the same bytes, whatever the person holds and whether
+the person is a Loom user, so the words tell nobody what the person holds. Pure: no I/O.
 """
 
 from __future__ import annotations
@@ -10,13 +12,27 @@ from typing import Final, Literal
 # The requester's kind of view, which decides what the erasure covers.
 View = Literal["namespace_admin", "org_admin", "platform_admin"]
 
-# The receipts and ledger rows no person erasure erases, which every view's words end with.
+# What every view's words end with: the receipts and ledger rows no person erasure
+# erases, how rows found by the identifier search join an erasure, and what one added from
+# a namespace the preview did not search takes there.
 SCOPE_TAIL: Final = (
     " Read receipts and ledger rows naming a Loom user id, in every namespace, are erased by"
     " a user erasure, not by this erasure; where none runs, and for those naming anyone else"
     " in namespaces the preview did not search, the receipts leave when the receipt"
     " retention expires and the ledger rows with the ledger's retention, never while it is"
     " 0, as it is by default."
+    " Rows the identifier search finds join only when the requester reviews the search's"
+    " file, made with the identifiers and names this preview lists, and adds the person's"
+    " rows to a preview, which later previews from it keep; a synced document so added is"
+    " kept out of later syncs by this erasure's keep-out entry while it holds the person's"
+    " identifiers or names, and a repository's document keeps only its current text while"
+    " that text holds them."
+    " A row added from a namespace the preview did not search is erased there with the"
+    " derived records quoting the person, while the person's other items there, and the"
+    " read receipts and ledger rows naming them by an identifier that is not a Loom user"
+    " id, are erased, and their later turns kept out, only by a confirmation whose preview"
+    " searched it; an added row outside the namespaces where this request erases added rows"
+    " is left to that namespace's admins."
 )
 
 SCOPE_SENTENCES: Final[dict[View, str]] = {
@@ -40,6 +56,15 @@ SCOPE_SENTENCES: Final[dict[View, str]] = {
     ),
 }
 
+# A unit is what the source credits to one author: a message, a comment, a wiki block. The
+# code host and the tracker keep no editor of a comment, so another author's comment the
+# person edited is not found.
+UNATTRIBUTED_CLAUSE: Final = (
+    "The person's words inside a message, comment or block that the source attributes to"
+    " another author are not erased; for code-host and tracker items, edits by others not"
+    " checked."
+)
+
 # On every preview and every receipt: how the erasure decides a derived document, memory
 # or shadow row, and what it does to a kept one's earlier versions.
 DERIVED_LINE: Final = (
@@ -57,10 +82,11 @@ HELD_SENTENCE: Final = (
 # erasure's reach: who erases them later. A namespace admin's confirmation leaves the
 # copies in other namespaces and records them, so a later preview finds them.
 OUTSIDE_LINE: Final = (
-    "An org-wide admin's confirmation erases these; otherwise they stay until a later "
-    "preview by an admin of their namespace or an org-wide admin."
+    "An org-wide admin's confirmation erases these; otherwise they stay until an admin of "
+    "their namespace or an org-wide admin previews the person again and confirms. Those an "
+    "erasure by upstream ids alone leaves are listed only by a preview that matches one of "
+    "those ids in a namespace it searches."
 )
-
 # On every person receipt, beside the namespaces an erasure reached only to erase rows its
 # requester added from the identifier search: what it did not do there.
 ADDED_NAMESPACES_LABEL: Final = (
@@ -74,15 +100,26 @@ ADDED_NAMESPACES_LABEL: Final = (
     "the ledger's retention, never while it is 0, as it is by default"
 )
 
+
+def requester_view(decisions_reach: str, recorded: object) -> View:
+    """The kind of view an erasure was confirmed from: a namespace admin's when the
+    decisions it purges reach its namespaces alone, else the org-wide view its ledger
+    detail recorded at the confirmation (`recorded`). A detail that records none (a row
+    rebuilt without it) reads as an org admin's, whose words leave out the most."""
+    if decisions_reach != "org":
+        return "namespace_admin"
+    return "platform_admin" if recorded == "platform_admin" else "org_admin"
+
+
 # On every person receipt and export, in the same bytes whatever the person holds and
 # whether or not the person is a Loom user: what only a user erasure erases.
 USER_ERASURE_SENTENCE: Final = (
-    "A user erasure (an org-wide admin's `erasure.request` with the `user_id` scope) erases"
-    " everything Loom files under the user's id, the memories, documents and agent"
-    " conversations they wrote in every namespace, their personal collection, the requests"
-    " they filed and the read receipts and ledger rows naming them included, and revokes"
-    " their grants and group memberships, removing the access those gave (a person the"
-    " identity provider still provisions, or a grant to everyone, is admitted again)."
+    "A user erasure (an org-wide admin's erasure of one user id) erases everything Loom"
+    " files under the user's id, the memories, documents and agent conversations they wrote"
+    " in every namespace, their personal collection, the requests they filed and the read"
+    " receipts and ledger rows naming them included, and revokes their grants and group"
+    " memberships, removing the access those gave (a person the identity provider still"
+    " provisions, or a grant to everyone, is admitted again)."
 )
 # On every person export, after its view's words, whether or not such copies exist: the
 # copies of the person's words the requester's view leaves out.
@@ -101,6 +138,8 @@ __all__ = [
     "OUTSIDE_LINE",
     "SCOPE_SENTENCES",
     "SCOPE_TAIL",
+    "UNATTRIBUTED_CLAUSE",
     "USER_ERASURE_SENTENCE",
     "View",
+    "requester_view",
 ]

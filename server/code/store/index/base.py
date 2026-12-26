@@ -27,6 +27,8 @@ from server.core.ch import checked_attempts, own_write_reads
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now as _now
 from server.core.repo_base import _CHClient, _default_client
+from server.core.vectors.index import class_index
+from server.core.vectors.index.classes import bases_of
 from server.core.versions import next_version
 from server.knowledge.domain.sources import STATE_KEY_PREFIX
 
@@ -41,6 +43,11 @@ def _frozen_sync_rows() -> str:
 def _frozen_sync_params() -> dict[str, str]:
     return {"sync": STATE_KEY_PREFIX} if pg.enabled() else {}
 
+
+# The base tables the code graph indexes, by table name: a batch for one of them sends
+# its index rows first (`class_index.write_rows`). A label's own chunk table stays on
+# its scan, and so do the prefix twins and the answer cache (`classes.UNINDEXED`).
+_INDEXED = {f"loom.{spec.table}": spec.table for spec in bases_of("code")}
 
 # The check every write below makes first while a pass holds an entry's lease
 # (`entry_lock.fenced`): once the lease is lost, the pass writes no more rows or state.
@@ -69,6 +76,8 @@ class CodeRepoBase:
 
     async def _fenced_insert(self, table: str, rows: list[dict[str, Any]]) -> None:
         with _fenced():
+            if (base := _INDEXED.get(table)) is not None:
+                await class_index.write_rows(base, rows, ch=self._ch)
             await self._ch.insert(table, rows)
 
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
@@ -131,12 +140,15 @@ class CodeRepoBase:
         `loom code reconcile --heal`), the dependents drain (`dependents_pending`), and
         the compiler tier's watermarks. So the value moves when the name table does,
         also at a fixed indexed commit. Routine rows written on every ingest pass
-        (`clone_head`) move it too: name answers live about one ingest interval. A point
-        read on the namespace's few rows."""
+        (`clone_head`) move it too: name answers live about one ingest interval. Rows
+        whose key starts with `entity_` are left out: entity resolution and catalogue
+        progress share the table but are not code index state, so their writes do not
+        move what code readers cache on. A point read on the namespace's few rows."""
         row = await self._ch.query_one(
             """
             SELECT sum(toUInt128(version)) AS generation FROM loom.code_index_state FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
+              AND NOT startsWith(state_key, 'entity_')
             """,
             {"org": org, "ns": ns},
         )
@@ -236,6 +248,43 @@ class CodeRepoBase:
                 StateEntry(value=r["state_value"], detail=r["detail"], updated_at=r["updated_at"])
             )
         return out
+
+    async def state_with_clock(
+        self, org: str, namespaces: list[str]
+    ) -> tuple[dict[str, IndexState], int]:
+        """`all_state_many` for namespaces of one org, each entry with its row's
+        `version`, and ClickHouse's clock in ns as the statement read it (0 when no
+        namespace has a row): what the shipment rule compares a shipment's applied
+        version with. One statement."""
+        if not namespaces:
+            return {}, 0
+        rows = await self._ch.query_all(
+            f"""
+            SELECT namespace, state_key, state_value, detail, updated_at, version,
+                   toUnixTimestamp64Nano(now64(9)) AS now_ns
+            FROM loom.code_index_state FINAL
+            WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
+              AND NOT startsWith(state_key, {{stale:String}}){_frozen_sync_rows()}
+            ORDER BY namespace, state_key
+            """,
+            {
+                "org": org,
+                "nss": list(namespaces),
+                "stale": SCIP_STALE_PREFIX,
+                **_frozen_sync_params(),
+            },
+        )
+        out: dict[str, IndexState] = {ns: {} for ns in namespaces}
+        now_ns = 0
+        for r in rows:
+            now_ns = int(r["now_ns"])
+            out.setdefault(str(r["namespace"]), {})[str(r["state_key"])] = StateEntry(
+                value=r["state_value"],
+                detail=r["detail"],
+                updated_at=r["updated_at"],
+                version=int(r["version"]),
+            )
+        return out, now_ns
 
     async def state_entries(
         self, pairs: list[tuple[str, str]], key: str
@@ -429,7 +478,8 @@ class CodeRepoBase:
 
     async def delete_state_keys(self, org: str, ns: str, keys: list[str]) -> None:
         """Every version of those state rows: a cursor that named an address leaves no
-        older version behind."""
+        older version behind. It enters no removal path: a worker's cursors go through
+        `memory_links.delete_worker_cursors`, and any other caller runs inside its own."""
         for part in chunks(sorted(keys)):
             with _fenced():
                 await self._ch.execute(

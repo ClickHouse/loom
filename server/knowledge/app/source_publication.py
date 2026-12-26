@@ -23,6 +23,9 @@ class PublicationProof(Protocol):
 
 
 def retain(proof: PublicationProof | None) -> None:
+    """Keep `proof` for the check before the answer is sent. A call that retains one
+    keeps no stored answer, so its resend runs the handler: a handler that also writes
+    must be safe to run again under its key (`link_audits._sample`)."""
     if proof is not None and proof.mirrored:
         request_tail.retain_publication(proof, proof.check, proof.fresh)
 

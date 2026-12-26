@@ -15,6 +15,8 @@ from pydantic import BaseModel, Field, StringConstraints, model_validator
 from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_HIDDEN
 
 # A suite's name: lower-case letters, digits, `_`, `.` and `-`, at most 64 characters.
 _SuiteName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_.-]{0,63}$")]
@@ -121,8 +123,9 @@ class KnowledgeSuitesAddDraftInput(BaseModel):
     namespace: str
     # The memory key the case is about. The suite that covers it takes the draft.
     memory_key: _MemoryKey
-    # The case, without an id.
-    case: SuiteCaseDraft
+    # The case, without an id. The audit row keeps its text only as a keyed hash, and the
+    # ledger row nothing of it: an erasure keeps that row's digest after the case is gone.
+    case: Annotated[SuiteCaseDraft, LEDGER_HIDDEN]
 
 
 class KnowledgeSuitesAddDraftOutput(BaseModel):
@@ -188,8 +191,10 @@ class KnowledgeSuitesPublishInput(BaseModel):
     source_uri_prefixes: list[_SourceUriPrefix] | None = Field(default=None, max_length=50)
     # The whole set of cases of the new revision, at most 200. A case under the id of a
     # pending draft of the suite adds that draft, with the origin its drafter stored;
-    # no other new case may take an id that starts with `draft-`.
-    cases: list[SuiteCase] = Field(max_length=200)
+    # no other new case may take an id that starts with `draft-`. The audit row keeps
+    # their text only as a keyed hash, and the ledger row nothing of them: an erasure keeps
+    # that row's digest after the suite is gone.
+    cases: Annotated[list[SuiteCase], LEDGER_HIDDEN] = Field(max_length=200)
     # Whether accepting a proposal on a covered key needs satisfied checks for its exact
     # content at this revision; omitted keeps the suite's value, and a new suite is not
     # required. A change writes a revision, so results recorded before it read
@@ -211,7 +216,7 @@ class KnowledgeSuitesPublishOutput(BaseModel):
     required: bool = False
 
 
-class KnowledgeSuitesGetInput(AudienceInput):
+class KnowledgeSuitesGetInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     # The suite to read, by name.
@@ -328,9 +333,10 @@ class KnowledgeSuitesSubmitResultsInput(BaseModel):
     # One entry for every case of the revision, each case once.
     outcomes: list[SuiteCaseOutcome] = Field(min_length=1, max_length=200)
     # What produced the outcomes, at most 16 pairs: a key of 1 to 32 lower-case letters,
-    # digits and `_`, a value of at most 128 characters. `model` is required; `grader`,
-    # `trials` and `candidate_read` are the other documented keys. The audit log records
-    # the keys, never a value.
+    # digits and `_`, a value of at most 128 characters. `model` is required. `grader`,
+    # `trials`, `candidate_read`, `tier` (`ci` or `release`) and `judge` (the judge
+    # fingerprint, required when `tier` is `release`) are the other documented keys. The
+    # audit log records the keys, never a value.
     config: dict[str, str] = Field(max_length=16, fail_fast=True)
 
     @model_validator(mode="after")

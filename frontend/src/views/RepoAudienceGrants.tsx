@@ -5,7 +5,8 @@
  * removes groups, each change one call that sends the whole list (`code.repo.set_access`
  * with `audience_grants` alone). On a restricted repository only an org admin with a direct
  * admin grant on the trunk adds a group, and none is public. Adding `public` is a dry run on
- * the list stored now, then its confirm with the dry run's hash, offered by
+ * the list stored now, which counts what opens and names each place whose rows stay withheld
+ * from readers outside the org, then its confirm with the dry run's hash, offered by
  * `publicGrantAllowed`. A save or a confirm that another change had moved the list under
  * names what it put back or took away. A list the deployment's repository configuration sets
  * is read-only.
@@ -17,13 +18,18 @@ import { useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { type CodeRepoSummary, type RepoAudienceCounts, setCodeRepoAudienceGrants } from "../api";
+import {
+  type CodeRepoSummary,
+  type RepoAudienceCounts,
+  type RepoAudiencePreview,
+  setCodeRepoAudienceGrants,
+} from "../api";
 import { toast } from "../components/Toast";
 import { Alert, Unavailable } from "../components/ui";
 import { DryRunConfirm } from "../flows/namespaceSettings/DryRunConfirm";
 import { humanizeError } from "../lib/errorWords";
 import { andList, fmtCount, fmtInt } from "../lib/format";
-import { subjectLabel } from "../lib/grantSubject";
+import { subjectLabel } from "../lib/subjectLabel";
 import { canCallOn } from "../lib/namespaceUpdate";
 import { NotAppliedError, refusedField, requireApplied, unknownToServer } from "../lib/notApplied";
 import {
@@ -34,8 +40,9 @@ import {
   PUBLIC_SUBJECT,
   PUBLIC_TYPED,
 } from "../lib/publicGrantWords";
-import { orgWideAdmin, PUBLIC_REPO_REASON, publicGrantAllowed } from "../lib/role";
+import { orgWideAdmin, PUBLIC_REPO_REASON, publicGrantAllowed } from "../lib/publicGrantGate";
 import { useStore } from "../lib/state";
+import { MORE_WITHHELD_LINE, placeTitles, staysWithheldLine } from "../lib/withheldPlaces";
 
 const OP = "code.repo.set_access";
 // A server without `dry_run` or `preview_sha256` refuses the key (422 `UNKNOWN_ARGUMENT`) and
@@ -60,17 +67,18 @@ export const PUBLIC_ALREADY_LINE = "Another change already made it readable outs
  *  for the classification and join policy its access call takes, or does not know a dry
  *  run's key. */
 const releaseBehind = (e: unknown): boolean =>
-  refusedField(e, ["classification", "join_policy"]) !== null ||
-  unknownToServer(e, "dry_run") ||
-  unknownToServer(e, "preview_sha256");
+  refusedField(e, ["classification", "join_policy"]) !== null || unknownToServer(e, "dry_run", "preview_sha256");
 
-/** What a public addition's dry run counts, in words, its namespaces by name. */
-function countLines(counts: RepoAudienceCounts): string[] {
+/** What a public addition's dry run counts, in words, its namespaces by name, then each
+ *  place whose rows stay withheld from readers outside the org, by its `title`. */
+function previewLines(p: RepoAudiencePreview, title: (ns: string) => string): string[] {
   return [
-    `Code chunks: ${fmtInt(counts.chunks)}`,
-    `Files: ${fmtInt(counts.files)}`,
-    `Rows written for no one user: ${fmtInt(counts.rows)}`,
-    `Namespaces: ${andList(counts.namespaces)}`,
+    `Code chunks: ${fmtInt(p.chunks)}`,
+    `Files: ${fmtInt(p.files)}`,
+    `Rows written for no one user: ${fmtInt(p.rows)}`,
+    `Namespaces: ${andList(p.namespaces)}`,
+    ...(p.withheld ?? []).map((w) => staysWithheldLine(w, title)),
+    ...(p.withheld_truncated ? [MORE_WITHHELD_LINE] : []),
   ];
 }
 
@@ -98,8 +106,8 @@ export function movedLine(read: readonly string[], before: readonly string[], af
   return did.length ? `Another change had moved the list since it was read: this save ${did.join(", and ")}.` : null;
 }
 
-/** A dry run of adding `public` to `from`, the list stored when it ran. */
-type Asked = { from: readonly string[]; counts: RepoAudienceCounts; hash: string };
+/** A dry run of adding `public` to `from`, the list stored when it ran, with its lines. */
+type Asked = { from: readonly string[]; counts: RepoAudienceCounts; hash: string; lines: string[] };
 
 /** One entry as a person reads it: a group by name with its spelling in code beside it. */
 function EntryName({ entry }: { entry: string }) {
@@ -210,26 +218,36 @@ export function RepoAudienceGrants({
   /** The dry run of adding `public` to `from`, the list shown. Its answer names the list
    *  stored now: when another change moved it since `from` was read, the card shows that
    *  list and the dry run runs again on it, so the confirm adds `public` to what is stored
-   *  and never restores an entry that change removed or drops one it added. */
+   *  and never restores an entry that change removed or drops one it added. A list that
+   *  moves under both runs closes any open step, so the card alone asks for the dry run
+   *  again, and reads the repositories as after a refusal. */
   const dryRun = async (from: readonly string[]) => {
     let base = from;
     for (let tries = 0; tries < 2; tries++) {
       const next = [...base, PUBLIC_SUBJECT];
       const answer = await send(next, { dryRun: true });
       const now = answer.audience_grants;
-      const p = answer.audience_preview;
       if (sameGrants(now, base)) {
-        if (!p?.preview_sha256) throw new Error("This server answered no dry run; nothing was changed.");
-        return setPreview({ from: base, counts: p, hash: p.preview_sha256 });
+        // The server answers every dry run of an audience grants change with its preview.
+        const p = answer.audience_preview!;
+        const title = await placeTitles(
+          trunk.org,
+          (p.withheld ?? []).map((w) => w.namespace),
+        );
+        setPreview({ from: base, counts: p, hash: p.preview_sha256, lines: previewLines(p, title) });
+        return;
       }
       show(now);
       if (now.includes(PUBLIC_SUBJECT)) {
         setPreview(null);
-        return setMoved(PUBLIC_ALREADY_LINE);
+        setMoved(PUBLIC_ALREADY_LINE);
+        return;
       }
       base = now;
     }
-    throw new Error(PUBLIC_CHANGED_LINE);
+    setPreview(null);
+    setError(PUBLIC_CHANGED_LINE);
+    reread();
   };
 
   /** Confirms the dry run of adding `public` to `from`. The server checks the hash only
@@ -319,7 +337,7 @@ export function RepoAudienceGrants({
             changedLine={PUBLIC_CHANGED_LINE}
             body={
               <ul className="m-0 list-none space-y-0.5 p-0 text-sm">
-                {countLines(preview.counts).map((line) => (
+                {preview.lines.map((line) => (
                   <li key={line}>{line}</li>
                 ))}
               </ul>

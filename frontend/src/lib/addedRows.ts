@@ -20,14 +20,17 @@ export interface AddedRowsPage {
   memories?: string[];
 }
 
+/** What JSON allows between values, as the SDK's parser skips it. */
+const JSON_SPACE = /[ \t\n\r]/;
+
 /** Where the JSON value starting at `at` ends, or -1 when the text ends first: an object
  *  or a list closes at its own bracket, strings read whole; anything else runs to the
- *  next space. */
+ *  next JSON whitespace. */
 function valueEnd(text: string, at: number): number {
   const open = text[at];
   if (open !== "{" && open !== "[") {
     let i = at;
-    while (i < text.length && !/\s/.test(text[i] ?? "")) i += 1;
+    while (i < text.length && !JSON_SPACE.test(text[i] ?? "")) i += 1;
     return i;
   }
   let depth = 0;
@@ -51,11 +54,21 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+/** A namespace, address or memory id of item `n`: "" for null or a missing one, which is
+ *  skipped; throws for any value that is no string, which no answer writes. */
+function keyOf(value: unknown, n: number): string {
+  if (value === undefined || value === null) return "";
+  if (typeof value !== "string") throw new Error(notAnAnswer(n));
+  return value;
+}
+
 /** The `added_rows` pages of the search's file: each `knowledge.grep` answer's lines give
  *  documents by (namespace, source_uri), each `memory.list` answer's entries memory ids;
- *  every other field is ignored and a key seen twice kept once. Documents come first, by
- *  namespace in the order found, then memory ids, ADDED_PAGE_KEYS a page. Throws with the
- *  words shown for a file with no answer, or a value that is neither answer. */
+ *  every other field, a line or entry that is no object, and a null or missing key are
+ *  ignored, and a key seen twice kept once. Documents come first, by namespace in the
+ *  order found, then memory ids, ADDED_PAGE_KEYS a page. Throws with the words shown for a
+ *  file with no answer, or a value that is neither answer: one JSON refuses (`NaN`), or a
+ *  key that is no string, too. */
 export function parseAddedFile(text: string): AddedRowsPage[] {
   const documents = new Map<string, string[]>();
   const memories: string[] = [];
@@ -63,7 +76,7 @@ export function parseAddedFile(text: string): AddedRowsPage[] {
   let at = 0;
   let n = 0;
   for (;;) {
-    while (at < text.length && /\s/.test(text[at] ?? "")) at += 1;
+    while (at < text.length && JSON_SPACE.test(text[at] ?? "")) at += 1;
     if (at === text.length) break;
     n += 1;
     const end = valueEnd(text, at);
@@ -78,8 +91,8 @@ export function parseAddedFile(text: string): AddedRowsPage[] {
     if (isRecord(value) && Array.isArray(value["lines"])) {
       for (const line of value["lines"] as unknown[]) {
         if (!isRecord(line)) continue;
-        const ns = String(line["namespace"] ?? "");
-        const uri = String(line["source_uri"] ?? "");
+        const ns = keyOf(line["namespace"], n);
+        const uri = keyOf(line["source_uri"], n);
         const key = JSON.stringify([ns, uri]);
         if (ns && uri && !seen.has(key)) {
           seen.add(key);
@@ -88,7 +101,7 @@ export function parseAddedFile(text: string): AddedRowsPage[] {
       }
     } else if (isRecord(value) && Array.isArray(value["entries"])) {
       for (const entry of value["entries"] as unknown[]) {
-        const id = isRecord(entry) ? String(entry["memory_id"] ?? "") : "";
+        const id = isRecord(entry) ? keyOf(entry["memory_id"], n) : "";
         const key = JSON.stringify(["", id]);
         if (id && !seen.has(key)) {
           seen.add(key);
@@ -147,13 +160,17 @@ set -euf
 IFS='
 '
 out=rows.json
+err=$(mktemp)
+trap 'rm -f "$err"' EXIT
 namespaces=''
 cursor=null
 while :; do
   if [ "$cursor" != null ]; then
     page=$(loom call namespace.list limit:=2000 cursor:="$cursor")
-  elif ! page=$(loom call namespace.list limit:=2000); then
-    # Listing the org takes an org admin: search the namespaces you hold a role in.
+  elif ! page=$(loom call namespace.list limit:=2000 2>"$err"); then
+    # Listing the org takes an org admin: refused for that, search the namespaces
+    # you hold a role in; any other failure stops the search with its error.
+    grep -qF '[AUTH_INSUFFICIENT]' "$err" || { cat "$err" >&2; exit 1; }
     echo 'Searching the namespaces you hold a role in.' >&2
     page=$(loom call namespace.list_mine)
     namespaces=$(printf '%s' "$page" | jq -c '.rows[] | select(.status == "active") | .namespace')
@@ -199,13 +216,14 @@ search() {
 const UNPRINTABLE = /[\p{Cc}\p{Cf}]/u;
 
 /** The identifier search as a POSIX shell script for a preview's `search_forms`: per form
- *  and per namespace the caller lists (`namespace.list`, or for a caller that may not list
- *  the org the namespaces it holds a role in), every page of `knowledge.grep` (any case,
- *  1,000 lines a call, following `next_cursor`) and of `memory.list` over every agent, user
- *  and session (`offset` advanced by `rows_read` until `truncated` is false), each answer
- *  appended to rows.json. A form, a namespace and a cursor are sent as JSON, and the
- *  namespaces are split on lines alone with no file name expansion; a form that holds a
- *  control or format character is left out. */
+ *  and per namespace the caller lists (`namespace.list`, or for a caller it refuses
+ *  `AUTH_INSUFFICIENT` the namespaces it holds a role in; any other failure stops the
+ *  script), every page of `knowledge.grep` (any case, 1,000 lines a call, following
+ *  `next_cursor`) and of `memory.list` over every agent, user and session (`offset`
+ *  advanced by `rows_read` until `truncated` is false), each answer appended to rows.json.
+ *  A form, a namespace and a cursor are sent as JSON, and the namespaces are split on lines
+ *  alone with no file name expansion; a form that holds a control or format character is
+ *  left out. */
 export function searchCommands(forms: string[]): string {
   return (
     SEARCH_SCRIPT +

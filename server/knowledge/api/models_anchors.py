@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
@@ -145,6 +145,10 @@ class DraftOut(BaseModel):
     namespace: str
     source_uri: str
     title: str
+    # The source class the draft's write declared, which its publish stores: `imported` or
+    # `external` for text copied from outside Loom, whose title, note and text an MCP reply
+    # fences; '' when it declared none.
+    source_class: str = ""
     # Who wrote the draft: `process:...` an agent, `human:...` a person.
     author: str
     author_kind: Literal["person", "agent"]
@@ -153,6 +157,8 @@ class DraftOut(BaseModel):
     # document (`creates`).
     base_revision: int
     # Send as approved_sha256 to publish it, or as expected_draft_sha256 to build on it.
+    # Empty when its item holds a value of a field class the caller does not read: such a
+    # draft cannot be sent back.
     content_sha256: str
     change_note: Annotated[str, CONTENT] = ""
     # open: waiting for review; outdated: a newer revision was published (or the document
@@ -295,6 +301,8 @@ class ReplacesOut(BaseModel):
     title: str = ""
     # Whether the replaced document is still live (false after a rename deleted it).
     live: bool = False
+    # The replaced document's (namespace, source_uri), readable or not. Not served.
+    _target: tuple[str, str] = PrivateAttr(default=("", ""))
 
 
 class LinkWarningOut(BaseModel):
@@ -687,6 +695,11 @@ class DraftReviewOut(BaseModel):
     published_author: str = ""
     published_author_kind: Literal["person", "agent", "worker", ""] = ""
     published_at: datetime | None = None
+
+
+# `DraftOut` names `DraftReviewOut`, defined below it. Built here, a reader of its
+# fields finds their types and tags before the first call validates one.
+DraftOut.model_rebuild()
 
 
 class ConfirmResultOut(BaseModel):

@@ -1,6 +1,6 @@
 """Canonical SHA-256 helpers for memory value hashes.
 
-- `sha256_value`: the hash of a Python value.
+- `sha256_value`: the hash of a Python value, over its `canonical_json` text.
 - `sha256_value_json`: the hash of an already-serialized JSON string.
 - `StringRuns`: `sha256_value` of runs of one list of strings, for the refusal check.
 - `served_content_sha256`: the hash memory.get serves for a decoded value, which every
@@ -14,11 +14,12 @@ The text forms those hashes and comparisons read live here too: `canonical_docum
 for documents and chunks, `query_text` and `valid_unicode` for a query, which the
 knowledge-gap grouping and the term leg read alike, `as_valid_unicode` for text a
 store or a printed line must be able to encode, and `index_email` for the address the
-router's email-to-org index keys.
+router's email-to-org index keys. `sha256_b64url` is the form the auth protocols carry.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import unicodedata
@@ -31,11 +32,21 @@ def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def sha256_b64url(data: bytes) -> str:
+    """Unpadded base64url SHA-256 of `data`: a PKCE S256 challenge, a DPoP `ath`, an RFC
+    7638 key thumbprint."""
+    return base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
+
+
+def canonical_json(value: Any) -> str:
+    """`json.dumps(value, sort_keys=True, compact)`: the text `sha256_value` hashes, for a
+    caller that also needs its length or compares it."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
 def sha256_value(value: Any) -> str:
-    """Hash of `json.dumps(value, sort_keys=True, compact)`."""
-    return hashlib.sha256(
-        json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8"),
-    ).hexdigest()
+    """Hash of `canonical_json(value)`."""
+    return sha256_text(canonical_json(value))
 
 
 class StringRuns:
@@ -224,7 +235,9 @@ def valid_unicode(text: str) -> bool:
 
 def as_valid_unicode(text: str) -> str:
     """`text` with each lone surrogate (JSON can hold one; UTF-8 cannot) as `?`, so
-    `valid_unicode` holds of it."""
+    `valid_unicode` holds of it: the same object when it holds none."""
+    if text.isascii() or valid_unicode(text):
+        return text
     return text.encode("utf-8", "replace").decode("utf-8")
 
 
@@ -243,10 +256,13 @@ def hash_text(value: object) -> str:
     A hash column is FixedString(64) in some ClickHouse tables and String in others
     (`schemas/schema.sql` names each); Postgres holds it as text. The ClickHouse client
     returns a FixedString as `bytes` padded with NULs to its width, and a String or a
-    Postgres text as `str`. `str(b"…")` is the repr `"b'…'"`, which never equals the hex
-    the write path computed, so every read that compares a stored hash goes through here."""
+    Postgres text as `str`; a JSON read, as the unit tests' clickhouse-local client makes,
+    returns a FixedString as `str`, still padded. `str(b"…")` is the repr `"b'…'"`, which
+    never equals the hex the write path computed, so a read that compares a stored hash
+    goes through here. No hash ends in a NUL, so the padding is stripped from either
+    form."""
     if value is None:
         return ""
     if isinstance(value, (bytes, bytearray)):
         return bytes(value).decode("utf-8", "replace").rstrip("\x00")
-    return str(value)
+    return str(value).rstrip("\x00")

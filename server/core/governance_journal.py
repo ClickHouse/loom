@@ -38,7 +38,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from itertools import chain
 from typing import Any, Final, Literal
 
@@ -63,6 +63,7 @@ from server.core.governance_fields import (
 from server.core.logging_config import request_id_var
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.store import governance_outbox as outbox
+from server.core.vectors.index.classes import CLASS_INDEXES
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -83,11 +84,86 @@ BODY_PAGE_IDS: Final = 200
 # its SHA-256 and length (`text_field`).
 # not a setting: as BODY_MAX_BYTES, which it keeps a body under
 TEXT_RECORD_MAX: Final = 4096
+# The kinds whose body may pass BODY_MAX_BYTES, in bytes: an erasure's request keeps its
+# scope whole up to this bound less BODY_MAX_BYTES (`text_field`), since a replay after a
+# restore runs the erasure again from it. A speaker scope selecting one label in a
+# document takes the document's address and 76 bytes, so 5,000 such documents fit while
+# their addresses average up to 130 characters.
+# not a setting: as BODY_MAX_BYTES
+BODY_BOUNDS: Final[Mapping[str, int]] = {"erasure.request": 1_048_576}
 # Keys that would carry memory or document text, refused at any depth of a body.
 CONTENT_KEYS: Final = frozenset({"content", "text", "title", "summary", "query", "prompt"})
-# The namespace of the deterministic record ids: a widening change's, and a removal's that
-# may be recorded again (`stable_record_id`).
+# Keys whose values name a person, sealed at any depth of a record under the month key of
+# its append once the journal takes it (`governance_journal_store`): ids, the governance
+# tables' columns that name who made, holds or owns a row, a requester (an erasure's, a
+# source rule's) and the digest a long one is named by (`text_field`), an erasure's scope,
+# a blacklist pattern, and the person columns of a keep-out entry's row record. A person
+# hash is salted by the org alone, so a guessed email would reverse it; sealed, it reads
+# only while its month key exists.
+SEALED_KEYS: Final = frozenset(
+    {
+        "actor",
+        "requester",
+        "requester_sha256",
+        "user_id",
+        "subject",
+        "subjects",
+        "email",
+        "emails",
+        "contact_email",
+        "user_name",
+        "principal",
+        "person_id",
+        "members",
+        "owner",
+        "owner_email",
+        "owner_subject",
+        "created_by",
+        "accepted_by",
+        "granted_by",
+        "linked_by",
+        "placed_by",
+        "released_by",
+        "removed_by",
+        "revoked_by",
+        "updated_by",
+        "registrant_subject",
+        "worker_subject",
+        "sa_subject",
+        "scope_value",
+        "pattern",
+        "email_sha256",
+        "slack_id_sha256",
+        "name_sha256",
+        "title_token_sha256",
+        "uid_sha256",
+        "form_sha256",
+        "selected",
+    }
+)
+# A keep-out entry's columns that hold document and item address hashes, not a person's:
+# kept plain in the journal. A person-hash column of `loom.speaker_suppressions` is in one
+# of the two sets (tests/unit/test_governance_journal_notes.py reads the schema).
+PLAIN_ADDRESS_KEYS: Final = frozenset(
+    {"retitled_sha256", "kept_titles", "added_sha256", "unit_sha256"}
+)
+# The namespace of the deterministic record ids: a removal's that may be recorded again
+# and an evidence record's (`stable_record_id`), and the genesis, coverage and rotation
+# records' (`governance_journal_store.genesis_id`, `coverage_id`, `rotation_id`).
 OUTBOX_NS: Final = uuid.UUID("5f0c2e3a-6d4b-5e7f-9a1b-2c3d4e5f6a7b")
+# The body key of a governed write's records that names the write: one id each
+# `governed_write` call draws, which its restrictive and widening records share. The
+# request id cannot tell two writes apart: a caller may send one `X-Request-Id` on every
+# call.
+WRITE_ID: Final = "write_id"
+# The records that change nothing and are kept as evidence: a sealed audit checkpoint, an
+# evidence pack's manifest, an erasure's completion and an applied `loom reconcile`.
+# `evidence_change` builds each one `restrictive`, since it widens nothing, under a
+# `stable_record_id` that every attempt at it shares. A restore never applies one: it is
+# read when the journal is checked against what the stores hold.
+EVIDENCE_KINDS: Final = frozenset(
+    {"audit.checkpoint", "compliance.export", "erasure.receipt", "restore.reconciled"}
+)
 
 
 @dataclass(frozen=True)
@@ -103,10 +179,11 @@ class Change:
     body: Mapping[str, Any]
     change_id: str = ""  # '' -> the request id, else a fresh id
     actor: str = ""
+    config_generation: str = ""  # the configuration generation it applied ('' for none)
     agent: str = "-"
     user_id: str = "-"
     session_id: str = "-"
-    record_id: str = ""  # '' -> a fresh uuid4 (restrictive) or a uuid5 of the change (widening)
+    record_id: str = field(default_factory=lambda: str(uuid.uuid4()))
 
 
 @dataclass(frozen=True)
@@ -119,7 +196,7 @@ class PathRule:
 
     cls: DeleteClass
     tables: frozenset[str]  # census names ("loom.memory", "pg:loom.memory_current") or {ALL}
-    via: Via  # what runs it, named in the reference page's table
+    via: Via | tuple[Via, ...]  # what runs it, named in the reference page's table
     kind: str = ""
     through: str = ""
     reason: str = ""
@@ -144,6 +221,7 @@ _DOCUMENTS = frozenset(
         "loom.chunks",
         "loom.chunk_vectors",
         "loom.chunk_terms",
+        "loom.chunk_ivf",
         "pg:loom.knowledge_heads",
     }
 )
@@ -172,6 +250,11 @@ _DATASETS = frozenset({"loom.datasets", "loom.dataset_rows", "pg:loom.knowledge_
 _DOCUMENT_REMOVAL = _DOCUMENTS | _DATASETS
 _SOURCES = _DOCUMENT_REMOVAL | {"loom.knowledge_sources", "loom.knowledge_source_listings"}
 _EVERY = frozenset({ALL})
+# Each vector class's graph index table and its staging table, and its state table.
+_CLASS_GRAPHS = frozenset(
+    table for spec in CLASS_INDEXES.values() for table in (spec.index_table, spec.staging_table)
+)
+_CLASS_STATES = frozenset(spec.state_table for spec in CLASS_INDEXES.values())
 # The Postgres tables an authority migration's pre-copy holds a scope's content in
 # (`authority_copy.SCOPE_TABLES`); its journal floor (`SUMMARY_TABLES`) holds none.
 _AUTHORITY_COPY = frozenset(
@@ -182,21 +265,33 @@ _AUTHORITY_COPY = frozenset(
     }
 )
 
-# Every row and original of a document's versions: what a purge of them deletes.
+# What a purge below a floor deletes: every row and original of a document's versions
+# below it, their extractor audit samples and the decision sample rows pinned to them, and
+# the link, alias and facet keys the owner no longer asserts, with the target checks of
+# those links. A version's rows in an index build's staging table leave with the build's
+# drop, as its index rows do.
 _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
+    "loom.chunk_vectors_staging",
     "loom.document_blobs",
     "loom.blob_uploads",
+    "loom.decision_strata",
     "loom.discussion_turns",
     "loom.document_anchors",
     "loom.document_parses",
-    "loom.document_links",
-    "loom.document_link_targets",
-    "loom.document_open_marks",
     "loom.knowledge_held_items",
+    "loom.item_links",
+    "loom.item_link_ends",
+    "loom.link_target_checks",
+    "loom.address_aliases",
+    "loom.address_alias_owners",
+    "loom.document_facets",
+    "loom.document_facet_items",
+    "loom.link_audit_labels",
     "pg:loom.document_catalog",
     "pg:loom.document_uploaders",
     "pg:loom.knowledge_deliveries",
     "pg:loom.knowledge_jobs",
+    "pg:loom.knowledge_published",
 }
 
 
@@ -215,7 +310,7 @@ _PATHS: dict[str, PathRule] = {
     "memory.demote": _removal(_SHARED),
     # The version's text and every row derived from it: search documents, excerpts, kind
     # records and the decision proposals built on them, cached answers and precedents that
-    # quote the key, and link suggestions.
+    # quote the key, link suggestions, and what agents asked to change on the memory.
     "memory.redact": _removal(
         frozenset(
             {
@@ -228,6 +323,7 @@ _PATHS: dict[str, PathRule] = {
                 "loom.memory_record_conflicts",
                 "loom.decision_proposals",
                 "loom.memory_suggestions",
+                "loom.memory_change_requests",
                 "loom.code_answers",
                 "loom.llm_response_cache",
                 "loom.memory_ask_precedents",
@@ -252,6 +348,14 @@ _PATHS: dict[str, PathRule] = {
     # rewrite that masks it, and the older versions of the value's row, which hold it
     # sealed; recorded by the document's address hash and the item id.
     "knowledge.source.held": _removal(_DOCUMENT_PURGE),
+    # The read receipts of the copies of a rolling source whose credential was revoked,
+    # by the copies' addresses or the source's id, in both receipt stores of each
+    # namespace that files them; recorded by the source and the addresses' hashes. Run by
+    # the source governance worker's revocation leg, and by its release leg for a copy a
+    # hold kept.
+    "knowledge.revocation_receipts": _removal(
+        frozenset({"loom.read_receipts", "loom.read_receipts_private"}), "worker"
+    ),
     "conversation.unsave": _removal(
         frozenset(
             {"loom.conversations", "loom.conversation_embeddings", "pg:loom.conversation_states"}
@@ -266,6 +370,22 @@ _PATHS: dict[str, PathRule] = {
     "skill.delete": _removal(frozenset({"loom.skills"})),
     "connected_account.remove": _removal(
         frozenset({"loom.connected_accounts", "loom.knowledge_sources"})
+    ),
+    # The source worker accounts, enrollment challenges, reader links and worker source
+    # rows a revoked owner held before the revocation's cutoff, deleted when the directory
+    # deletes the owner and again by `loom reconcile` after a Postgres restore; recorded
+    # by the owner and the cutoff. Not `connected_account.remove`, whose record names one
+    # account's connection.
+    "source_worker.owner_delete": _removal(
+        frozenset(
+            {
+                "loom.knowledge_sources",
+                "pg:loom.mcp_worker_accounts",
+                "pg:loom.mcp_worker_enrollment_challenges",
+                "pg:loom.mcp_worker_source_readers",
+            }
+        ),
+        "route",
     ),
     "blacklist.sweep": _removal(frozenset({"loom.memory", "pg:loom.memory_current"})),
     "facts.expire_by_adapter": _removal(
@@ -310,6 +430,15 @@ _PATHS: dict[str, PathRule] = {
             "restore, as the recovery point left it"
         ),
     ),
+    "memory.move_to_team": PathRule(
+        "replace",
+        _MEMORY_RETIRE,
+        "op",
+        reason=(
+            "the team's memory is the row a restore lacks; the private note stays live in a "
+            "restore, as the recovery point left it"
+        ),
+    ),
     "memory.consolidate": PathRule(
         "replace",
         _MEMORY,
@@ -325,6 +454,7 @@ _PATHS: dict[str, PathRule] = {
             "loom.knowledge_held_items",
             "pg:loom.document_catalog",
             "pg:loom.knowledge_deliveries",
+            "pg:loom.knowledge_published",
         },
         "op",
         reason=(
@@ -332,20 +462,28 @@ _PATHS: dict[str, PathRule] = {
             "a restore keeps the version the recovery point held"
         ),
     ),
+    # The versions below a chat document's rewrite: run by the source governance worker's
+    # thread leg, which cuts the messages past the source's retention, and by the chat
+    # sync once a write dropped messages the stored version held.
+    "knowledge.rewrite_purge": PathRule(
+        "replace",
+        _DOCUMENT_PURGE,
+        "worker",
+        reason=(
+            "the rewrite serves in place of the versions below it; a restore keeps the "
+            "versions the recovery point held, and the purges owed there run again"
+        ),
+    ),
+    # Under the Postgres authority the write-back is a head and the delivery that
+    # publishes it.
     "knowledge.restore_undo": PathRule(
         "replace",
-        frozenset({"loom.documents", "pg:loom.knowledge_heads"}),
+        frozenset({"loom.documents", "pg:loom.knowledge_heads", "pg:loom.knowledge_deliveries"}),
         "op",
         reason=(
             "takes back a document restore's own write-back; the delete that first retired "
             "the document recorded it"
         ),
-    ),
-    "code.reindex": PathRule(
-        "replace",
-        frozenset({"loom.code_index_state", "loom.code_files", "loom.code_chunks"}),
-        "worker",
-        reason="re-derived from the repository at its indexed commit; a restore re-indexes",
     ),
     "conversation.state_reconcile": PathRule(
         "replace",
@@ -370,6 +508,17 @@ _PATHS: dict[str, PathRule] = {
         reason=(
             "deletes the offload heads whose bytes a restore left in no store; no reader is "
             "served them, run by `loom reconcile` once the erasures ran again"
+        ),
+    ),
+    "knowledge.reconcile": PathRule(
+        "housekeeping",
+        frozenset({"pg:loom.knowledge_heads", "pg:loom.knowledge_published"}),
+        "cli",
+        reason=(
+            "deletes the head of a live document whose text a restore left in no store, past "
+            "the restore horizon with no row of its source in ClickHouse, and its source's "
+            "published copies; no reader is served it, run by `loom reconcile` once the "
+            "erasures ran again, which names its writer"
         ),
     ),
     # A record rewritten in place by an erasure (`records.restamp_records` with `scrub`)
@@ -420,6 +569,48 @@ _PATHS: dict[str, PathRule] = {
             "publishing each one's closed version in its place; the new decision serves"
         ),
     ),
+    "provider.index_reset": PathRule(
+        "replace",
+        frozenset(
+            {
+                "loom.chunk_vectors",
+                "loom.memory_vectors",
+                "loom.chunk_vectors_staging",
+                "loom.memory_vectors_staging",
+                "loom.knowledge_catalog_index",
+            }
+        )
+        | _CLASS_GRAPHS,
+        "worker",
+        reason=(
+            "clears the old model's indexes at publication. The new indexes are built from "
+            "the published vectors and catalogue cards"
+        ),
+    ),
+    "reembed.delete_old": PathRule(
+        "housekeeping",
+        frozenset(
+            {"loom.memory_embeddings", "loom.entity_vectors", "loom.conversation_embeddings"}
+        ),
+        "cli",
+        reason=(
+            "deletes the vectors of another embedding model, which no search reads, after "
+            "`loom reembed --delete-old` wrote the configured model's for each row it "
+            "embeds; an org whose rows wait for theirs keeps its old ones"
+        ),
+    ),
+    # Under Postgres a working-memory block has one row across its namespace and the
+    # namespace's derived shadow.
+    "working_memory.write": PathRule(
+        "replace",
+        frozenset({"pg:loom.working_memory"}),
+        "op",
+        reason=(
+            "a working-memory write stores the block under the name its label selects and "
+            "deletes the block's row under the other name, which the new row serves in "
+            "place of"
+        ),
+    ),
     "store.derived": PathRule(
         "replace",
         frozenset(
@@ -434,12 +625,15 @@ _PATHS: dict[str, PathRule] = {
                 "loom.memory_spelling_freq",
                 "loom.chunk_term_freq",
                 "loom.session_term_freq",
+                # A decision's lineage links its rebuilt set does not keep.
+                "loom.item_links",
+                "loom.item_link_ends",
             }
         ),
         "worker",
         reason=(
             "derived rows and term statistics rebuilt from the memories and documents they "
-            "come from"
+            "come from, and a decision's lineage links rebuilt from the decision"
         ),
     ),
     "authority.move": PathRule(
@@ -458,6 +652,16 @@ _PATHS: dict[str, PathRule] = {
         reason=(
             "lands another instance's rows, deleted versions included, as its export held "
             "them; the import's receipt is their record"
+        ),
+    ),
+    "backup.restore": PathRule(
+        "housekeeping",
+        _EVERY,
+        "cli",
+        reason=(
+            "empties the tables of a fresh database of what its own migration wrote, then "
+            "restores a backup into them before any server starts; `loom reconcile` runs "
+            "the removals after the backup's point again"
         ),
     ),
     "pg.boot_copy": PathRule(
@@ -504,20 +708,154 @@ _PATHS: dict[str, PathRule] = {
             "command makes the removal that reaches the copy"
         ),
     ),
+    "authority.abort": PathRule(
+        "housekeeping",
+        _AUTHORITY_COPY | {"pg:loom.idempotency"},
+        "cli",
+        reason=(
+            "empties an authority migration's pre-copy, which serves no reader, when an "
+            "operator undoes it with `loom authority migrate --abort`"
+        ),
+    ),
+    # Every leg of the `knowledge_retired_purge` pass. Its old tombstones and drafts are
+    # not the document purge's: a closed mark, an ended link and an expired draft are no
+    # recorded removal.
     "knowledge.retired_purge": PathRule(
         "housekeeping",
-        frozenset({"loom.chunks", "loom.chunk_vectors", "loom.chunk_terms"}),
+        frozenset(
+            {
+                "loom.chunks",
+                "loom.chunk_vectors",
+                "loom.chunk_terms",
+                "loom.chunk_ivf",
+                "loom.discussion_turns",
+                "loom.document_parses",
+                "loom.document_anchors",
+                "loom.document_open_marks",
+                "loom.document_links",
+                "loom.document_link_targets",
+                "loom.document_drafts",
+            }
+        ),
         "worker",
-        reason="removes chunk versions no reader is served",
+        reason=(
+            "removes what no reader is served: chunk versions a replace retired, or a "
+            "delete once its restore window has passed, the turn maps of revisions their "
+            "documents no longer serve and document side-table keys whose newest row is an "
+            "old tombstone; and drafts past their keep window, which a restore brings back "
+            "past it again"
+        ),
+    ),
+    # The upkeep of a clustered document copy (`vector_ivf_maintenance`), and the
+    # generations an erasure's re-centre leaves unserved.
+    "knowledge.vector_upkeep": PathRule(
+        "housekeeping",
+        frozenset({"loom.chunk_ivf", "loom.vector_centroids"}),
+        "worker",
+        reason=(
+            "moves coded-copy rows into another cluster, each deleted row's key held under "
+            "the cluster it moved to; drops a moved row whose source a purge took meanwhile, "
+            "the copies a stopped split made of rows still in place, and the centroid "
+            "generations no read routes by"
+        ),
     ),
     "knowledge.document_purge": PathRule(
         "housekeeping",
-        # A whole purge also takes the decision proposals that quote the document and the
-        # per-item labels' references to it.
+        # A whole purge also takes the rest of `document_purge.WHOLE_ONLY`: the address's
+        # ingestions, drafts, marks, links, derivation records, per-item labels' references
+        # and item reads, and the decision proposals that quote it.
         _DOCUMENT_PURGE
-        | {"loom.decision_proposals", "loom.label_item_sets", "pg:loom.label_item_sets"},
-        "worker",
+        | {
+            "loom.knowledge_ingestions",
+            "loom.document_drafts",
+            "loom.document_open_marks",
+            "loom.document_marks",
+            "loom.document_mark_events",
+            "loom.document_links",
+            "loom.document_link_targets",
+            "loom.item_derivations",
+            "loom.label_item_sets",
+            "pg:loom.label_item_sets",
+            "loom.run_reads",
+            "pg:loom.run_read_items",
+            "loom.decision_proposals",
+        },
+        # The purge workers, and `loom reconcile` after a Postgres restore, which deletes
+        # the head of a document whose removal is purged.
+        ("worker", "cli"),
         reason="purges rows and originals a recorded removal already took out of service",
+    ),
+    # The `document_blob_gc` sweep, apart from the purge: most of what it deletes no
+    # recorded removal took out of service (what a re-upload or a retention expiry left,
+    # an upload never ingested, a write whose row never landed).
+    "knowledge.blob_gc": PathRule(
+        "housekeeping",
+        frozenset(
+            {
+                "loom.document_blobs",
+                "loom.blob_uploads",
+                "pg:loom.document_catalog",
+                "pg:loom.document_uploaders",
+            }
+        ),
+        "worker",
+        reason=(
+            "sweeps originals that no live document names and no pending write still needs, "
+            "with their upload records, and bytes rows no catalog row holds; no reader is "
+            "served them, and the next pass sweeps a restored one again"
+        ),
+    ),
+    # The `knowledge_chunk_terms` pass: its orphan step and its answer to a reset.
+    "knowledge.chunk_terms": PathRule(
+        "housekeeping",
+        frozenset({"loom.chunk_terms"}),
+        "worker",
+        reason=(
+            "removes postings no reader is served: those of versions whose chunks are gone, "
+            "and a namespace's own before the worker writes them again after a reset"
+        ),
+    ),
+    # Every partition drop of a vector index build, of an index table or its staging
+    # table, and its sweep's delete of a build row, the document index's, the memory
+    # index's and each vector class's alike (`server/core/vectors/index/build.py`).
+    "vector_index.build": PathRule(
+        "housekeeping",
+        frozenset(
+            {
+                "loom.chunk_vectors",
+                "loom.memory_vectors",
+                "loom.chunk_vectors_staging",
+                "loom.memory_vectors_staging",
+                "loom.chunk_vector_state",
+                "loom.memory_vector_state",
+            }
+        )
+        | _CLASS_GRAPHS
+        | _CLASS_STATES,
+        "worker",
+        reason=(
+            "drops index and staging partitions no search reads, before the build copies "
+            "them again, once its staging rows are moved in or no longer needed, once the "
+            "index is turned off and for a namespace with no method row: their rows are "
+            "copies of vectors their source tables hold, or of rows already deleted from "
+            "those tables on a path of their own; and deletes the build row "
+            "of a namespace with no method row, which a build wrote behind an erasure "
+            "that deleted the namespace's index state"
+        ),
+    ),
+    # The deletes of a document namespace's `ivf` build
+    # (`server/knowledge/app/vector_ivf_build.py`), its rewrite's and its prune's.
+    "vector_index.ivf_build": PathRule(
+        "housekeeping",
+        frozenset({"loom.chunk_ivf", "loom.vector_centroids"}),
+        "worker",
+        reason=(
+            "deletes the coded copy rows an `ivf` build's rewrite inserted again under their "
+            "cluster, which serve in their place; the centroid generations below the one "
+            "the namespace serves, once no read routes by them; both are copies or means of "
+            "chunk vectors, and a removal of chunk rows deletes their copy rows on its own "
+            "path"
+        ),
     ),
     "conflict.unallow": PathRule(
         "housekeeping",
@@ -537,19 +875,53 @@ _PATHS: dict[str, PathRule] = {
             "keeps the check as the recovery point held it"
         ),
     ),
+    "code.twin_purge": PathRule(
+        "housekeeping",
+        frozenset({"loom.code_chunks_prefix"}),
+        "worker",
+        reason=(
+            "deletes a namespace's prefix-twin rows up to a cutoff once a copy past it of "
+            "each key the twin and its base table both serve has landed: what goes is older "
+            "versions, tombstones and keys the index dropped, which no answer serves, and "
+            "rows a twin fill landed around the copy, copies of rows the base table "
+            "serves, which a rerun of the fill writes again"
+        ),
+    ),
+    # The check after a store cannot tell an erasure from a redact, nor from a mark it
+    # could not read, so its deletes are the cache's own and on neither removal's path.
     "code.answer_cache": PathRule(
         "housekeeping",
         frozenset({"loom.code_answers"}),
         "op",
         reason=(
-            "invalidates a cached answer whose cited code changed; a restored stale entry "
-            "fails the same hash check on its next read"
+            "invalidates a cached answer whose cited code changed, which once restored fails "
+            "the same hash check on its next read; and deletes an answer stored while an "
+            "erasure or a redact may have passed it, with the answers quoting its memory "
+            "keys: the erasure or the redact that passed it recorded their removal, and "
+            "where neither is known what goes is a cached answer, which the next ask "
+            "stores again; and deletes an answer a negative outcome marked wrong, which "
+            "the next ask answers again"
+        ),
+    ),
+    # A writer can store a procedure under a mined decision's key: `memory.set` keeps the
+    # key's memory id and takes the caller's type, and the cascade reads heads by identity.
+    "decision.cascade": PathRule(
+        "housekeeping",
+        frozenset({"loom.procedure_runs"}),
+        "worker",
+        reason=(
+            "deletes the run ledger of a procedure stored under a mined decision's key, once "
+            "the cascade tombstoned that row because the documents its lineage names were "
+            "removed; a restore brings the row and its ledger back, and the cascade "
+            "tombstones the row again when it reads those documents gone"
         ),
     ),
     "decision.purge": PathRule(
         "housekeeping",
         _MEMORY
         | {
+            # A memory index build's staging copies leave with its index's at the rebuild.
+            "loom.memory_vectors_staging",
             "loom.memory_versions",
             "loom.memory_chunks",
             "loom.memory_records",
@@ -574,23 +946,47 @@ _PATHS: dict[str, PathRule] = {
             "loom.entity_edge_memories",
             "loom.entity_triple_rows",
             "loom.entity_triple_memories",
+            "loom.entity_edges",
+            "loom.entity_triples",
+            # The names only the purged rows projected (`entity_names.prune_names`).
+            "loom.entity_canonical_map",
+            "loom.entity_name_keys",
+            "loom.entity_degree",
+            "loom.entity_decisions",
+            # A row derived from a decision a provider's terms purge, and its copies.
+            "loom.shared",
+            "loom.shared_versions",
+            "loom.memory_chunk_sources",
+            "loom.memory_user_corrections",
+            "loom.memory_suggestions",
+            "loom.memory_suggestion_rejections",
+            "loom.memory_change_requests",
+            "loom.procedure_runs",
+            "loom.learnings_queue",
             "pg:loom.records",
             "pg:loom.memory_journal",
             "pg:loom.memory_redactions",
             "pg:loom.memory_vector_stage",
             "pg:loom.memory_unconfirmed",
+            "pg:loom.shared_current",
         },
         "worker",
         reason=(
             "removes the decisions mined from a document a recorded removal or erasure took "
-            "out, as that removal's cascade"
+            "out, and for a provider's terms the rows derived from them, as that removal's "
+            "cascade"
         ),
     ),
     "erasure.fence": PathRule(
         "housekeeping",
         _EVERY,
         "op",
-        reason="deletes a row a running or recent erasure raced or left; the erasure recorded it",
+        reason=(
+            "deletes a row a running or recent erasure raced or left, which the erasure "
+            "recorded; where an erasure is only presumed (its ledger or directory could not "
+            "be read), the row the same call just wrote; and the index copies of a "
+            "namespace with no index, which no search reads"
+        ),
         governance=GOVERNANCE_TABLES,
     ),
     "pg.delivery": PathRule(
@@ -618,20 +1014,47 @@ _PATHS: dict[str, PathRule] = {
                 "pg:loom.memory_vector_stage",
                 "pg:loom.knowledge_deliveries",
                 "pg:loom.knowledge_jobs",
+                "pg:loom.knowledge_published",
                 "pg:loom.knowledge_uploads",
                 "pg:loom.conversation_threads",
                 "pg:loom.conversation_states",
                 "pg:loom.context_offloads",
                 "pg:loom.jobs",
                 "pg:loom.tasks",
+                "pg:loom.run_reads",
+                "pg:loom.run_read_items",
             }
         ),
         "worker",
         reason=(
             "drops Postgres rows past their keep window: copies ClickHouse holds, settled "
-            "deliveries, finished jobs, expired replay keys, uploads and offload heads, and "
-            "conversation heads and ended tasks past their retention, which a restore brings "
-            "back past it again"
+            "deliveries, published texts past the restore horizon, finished jobs, expired "
+            "replay keys, uploads and offload heads, run-read records and their item entries "
+            "past their expiry (a reply writing a record's run key drops its expired records "
+            "too), and conversation heads and ended tasks past their retention, which a "
+            "restore brings back past it again"
+        ),
+    ),
+    "entity.record_expiry": PathRule(
+        "housekeeping",
+        frozenset({"loom.entity_records"}),
+        "worker",
+        reason=(
+            "deletes each entity catalogue record retired before the history window, every "
+            "version up to the retired one, which no read serves; a version written after the "
+            "retirement stays. A restored retired version keeps its past retirement time, so "
+            "reads skip it, and a live one restored from before the retirement serves until "
+            "the catalogue's next run or removal retires it again"
+        ),
+    ),
+    "entity.suggestion_expiry": PathRule(
+        "housekeeping",
+        frozenset({"loom.entity_pairs"}),
+        "worker",
+        reason=(
+            "drops expired suggestions up to the dropped version of each pair, leaving "
+            "decisions and newer suggestions intact. Restored dropped suggestions remain "
+            "eligible for expiry"
         ),
     ),
     "store.settled": PathRule(
@@ -642,9 +1065,11 @@ _PATHS: dict[str, PathRule] = {
                 "loom.memory_extraction_queue",
                 "loom.memory_projection_failures",
                 "loom.code_coverage_watches",
+                "loom.code_index_state",
                 "loom.knowledge_uploads",
                 "loom.learnings_queue",
                 "loom.instance_transfer_parts",
+                "loom.code_paths_parts",
                 "loom.agent_run_claims",
                 "loom.idempotency",
                 "loom.instance_transfers",
@@ -664,8 +1089,23 @@ _PATHS: dict[str, PathRule] = {
         "worker",
         reason=(
             "drops queue, outbox, delivery, staging, claim and challenge rows once their work "
-            "is done, and an account link nothing activated, or a row the authority holds a "
-            "copy of; no reader is served them"
+            "is done, a worker's cursors and owed items, and an account link nothing "
+            "activated, or a row the authority holds a copy of; no reader is served them"
+        ),
+    ),
+    "knowledge.catalog_index_purge": PathRule(
+        "housekeeping",
+        frozenset({"loom.knowledge_catalog_index"}),
+        "worker",
+        reason=(
+            "purges catalogue index tombstones past their keep, with the line versions under "
+            "them, and the refresh marker of a namespace whose index holds no other row, at "
+            "each index refresh: a tombstone hides its card from every reader, a marker holds "
+            "a time and whether its refresh finished, and a line a restore brings back for a "
+            "card that is gone gets a new tombstone at the next refresh; also run beside "
+            "`knowledge.source.add`, `knowledge.source.remove` and a `knowledge.source.update` "
+            "that changes a card's `description`, `item_descriptions`, `modes`, `lag_bounds` "
+            "or `terms`, in the index refresh each starts"
         ),
     ),
     "knowledge.gaps_off": PathRule(
@@ -732,21 +1172,23 @@ def outbox_store() -> Literal["clickhouse", "postgres"] | None:
 _LONE_SURROGATE: Final = re.compile("[\ud800-\udfff]")
 
 
-def _dumps(value: Any) -> str:
+def dumps(value: Any) -> str:
     """`value` as JSON text: sorted keys, no spaces, UTF-8. A lone surrogate is written as
     its JSON escape, as a control character is, and reads back as itself."""
     text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return _LONE_SURROGATE.sub(lambda m: f"\\u{ord(m[0]):04x}", text)
 
 
-def canonical(body: Mapping[str, Any]) -> str:
+def canonical(body: Mapping[str, Any], kind: str = "") -> str:
     """The body as stored: sorted keys, no spaces, UTF-8. Refuses a content key at any
-    depth, a list of more than BODY_MAX_IDS items and more than BODY_MAX_BYTES: a
-    ValueError, a caller's bug, since bodies are built from ids."""
+    depth, a list of more than BODY_MAX_IDS items and more bytes than the kind's bound
+    (`BODY_BOUNDS`, else BODY_MAX_BYTES): a ValueError, a caller's bug, since bodies are
+    built from ids."""
+    max_bytes = BODY_BOUNDS.get(kind, BODY_MAX_BYTES)
     _check_body(body)
-    text = _dumps(body)
-    if len(text.encode()) > BODY_MAX_BYTES:
-        raise ValueError(f"a governance record body is over {BODY_MAX_BYTES} bytes")
+    text = dumps(body)
+    if len(text.encode()) > max_bytes:
+        raise ValueError(f"a governance record body is over {max_bytes} bytes")
     return text
 
 
@@ -774,11 +1216,11 @@ def paged(key: str, ids: Sequence[Any], **rest: Any) -> list[dict[str, Any]]:
 def _pages(items: Sequence[Any], shell: Any) -> list[list[Any]]:
     """`items` in pages of at most BODY_PAGE_IDS, each fitting BODY_MAX_BYTES with the
     bytes of `shell`, the body around its empty page."""
-    room = BODY_MAX_BYTES - len(_dumps(shell).encode())
+    room = BODY_MAX_BYTES - len(dumps(shell).encode())
     pages: list[list[Any]] = [[]]
     used = 0
     for item in items:
-        size = len(_dumps(item).encode()) + 1  # with its comma
+        size = len(dumps(item).encode()) + 1  # with its comma
         if pages[-1] and (len(pages[-1]) == BODY_PAGE_IDS or used + size > room):
             pages.append([])
             used = 0
@@ -787,11 +1229,14 @@ def _pages(items: Sequence[Any], shell: Any) -> list[list[Any]]:
     return pages
 
 
-def text_field(key: str, value: str) -> dict[str, Any]:
+def text_field(key: str, value: str, kind: str = "") -> dict[str, Any]:
     """A free-text value of a body (an erasure's scope, a blacklist pattern): `{key: value}`,
-    or for one over TEXT_RECORD_MAX bytes as JSON, its SHA-256 and length in characters
-    under `<key>_sha256` and `<key>_length`. JSON, since a control character takes six."""
-    if len(_dumps(value).encode()) <= TEXT_RECORD_MAX:
+    or for one over its bound as JSON, its SHA-256 and length in characters under
+    `<key>_sha256` and `<key>_length`. JSON, since a control character takes six. The bound
+    is TEXT_RECORD_MAX, and for a record of a `BODY_BOUNDS` kind its body's bound less
+    BODY_MAX_BYTES, which the rest of its body stays under."""
+    limit = BODY_BOUNDS[kind] - BODY_MAX_BYTES if kind in BODY_BOUNDS else TEXT_RECORD_MAX
+    if len(dumps(value).encode()) <= limit:
         return {key: value}
     digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
     return {f"{key}_sha256": digest, f"{key}_length": len(value)}
@@ -799,9 +1244,16 @@ def text_field(key: str, value: str) -> dict[str, Any]:
 
 def stable_record_id(kind: str, key: str) -> str:
     """The record id of a removal that may be recorded again, an erasure's saga run or an
-    org deletion's job pass: the same for every attempt at the removal `key` names, so the
-    outbox keeps one record of it."""
+    org deletion's job pass, and of an evidence record (`EVIDENCE_KINDS`): the same for
+    every attempt at the removal or evidence `key` names, so the outbox keeps one record
+    of it."""
     return str(uuid.uuid5(OUTBOX_NS, f"{kind}:{key}"))
+
+
+def erasure_record_id(erasure_id: str) -> str:
+    """The record id the saga of erasure `erasure_id` writes its record under, and
+    `loom reconcile` finds that record by."""
+    return stable_record_id("erasure", erasure_id)
 
 
 # -- writing ------------------------------------------------------------------------------
@@ -811,17 +1263,56 @@ def stable_record_id(kind: str, key: str) -> str:
 FAILED: Counter[str] = Counter()
 # kind -> when its last refusal was logged (`time.monotonic()`).
 _WARNED: dict[str, float] = {}
+# The record id of the journalled change a reconcile is making again (`replaying`).
+_replaying: ContextVar[str] = ContextVar("governance_replaying", default="")
+# Whether a restore drill is running (`drilling`).
+_drilling: ContextVar[bool] = ContextVar("governance_drilling", default=False)
+# The (actor, generation) of the deployment configuration a block applies (`configuration`).
+_configured: ContextVar[tuple[str, str] | None] = ContextVar("governance_configured", default=None)
 
 
-def _row(change: Change, n: int) -> dict[str, Any]:
+@contextmanager
+def replaying(record_id: str) -> Iterator[None]:
+    """Inside the block `loom reconcile` makes the journalled change `record_id` again:
+    `record` writes no outbox row and answers that id, since the replay is that change and
+    the journal holds it already."""
+    token = _replaying.set(record_id)
+    try:
+        yield
+    finally:
+        _replaying.reset(token)
+
+
+@contextmanager
+def drilling() -> Iterator[None]:
+    """Inside the block a restore drill (`loom reconcile --journal-read-only`) runs over
+    restored copies of the stores: `record` writes no outbox row and answers the ids it
+    would have written, so nothing the drill changes reaches, through a drainer of its
+    outbox, the journal it reads."""
+    token = _drilling.set(True)
+    try:
+        yield
+    finally:
+        _drilling.reset(token)
+
+
+@contextmanager
+def configuration(actor: str, generation: int) -> Iterator[None]:
+    """Inside the block the governed writes apply the deployment's configuration at
+    `generation`: their records name `actor` and carry the generation. The configuration
+    writes such a change again at the next start, so a restore that lacks it reports it as
+    re-applied from configuration and lists nothing to make again."""
+    token = _configured.set((actor, str(generation)))
+    try:
+        yield
+    finally:
+        _configured.reset(token)
+
+
+def _row(change: Change) -> dict[str, Any]:
     change_id = change.change_id or request_id_var.get() or uuid.uuid4().hex
-    record_id = change.record_id or (
-        str(uuid.uuid5(OUTBOX_NS, f"{change_id}:{change.kind}:{n}"))
-        if change.effect == "widening"
-        else str(uuid.uuid4())
-    )
     return {
-        "record_id": record_id,
+        "record_id": change.record_id,
         "org": change.org,
         "namespace": change.namespace,
         "kind": change.kind,
@@ -829,7 +1320,8 @@ def _row(change: Change, n: int) -> dict[str, Any]:
         "filed_on": change.filed_on,
         "change_id": change_id,
         "actor": change.actor,
-        "body": canonical(change.body),
+        "config_generation": change.config_generation,
+        "body": canonical(change.body, change.kind),
         "agent": change.agent,
         "user_id": change.user_id,
         "session_id": change.session_id,
@@ -845,9 +1337,11 @@ async def record(changes: Change | Sequence[Change], *, pg_conn: Any = None) -> 
     if where is None:
         return []
     batch = [changes] if isinstance(changes, Change) else list(changes)
-    rows = [_row(c, n) for n, c in enumerate(batch)]
-    if not rows:
-        return []
+    if replayed := _replaying.get():
+        return [replayed] * len(batch)
+    rows = [_row(c) for c in batch]
+    if not rows or _drilling.get():
+        return [r["record_id"] for r in rows]
     try:
         if where == "postgres":
             await outbox.insert_pg(rows, conn=pg_conn)
@@ -879,8 +1373,9 @@ def removal_change(
     filed_on: FiledOn = "namespace",
     record_id: str = "",
 ) -> Change:
-    """The restrictive record of a removal on `path`."""
-    return Change(
+    """The restrictive record of a removal on `path`, under `record_id` when the removal may
+    be recorded again (`stable_record_id`)."""
+    change = Change(
         _rule(path, recording=True).kind,
         "restrictive",
         org,
@@ -891,7 +1386,33 @@ def removal_change(
         agent=agent,
         user_id=user_id,
         session_id=session_id,
-        record_id=record_id or str(uuid.uuid4()),
+    )
+    return replace(change, record_id=record_id) if record_id else change
+
+
+def evidence_change(
+    kind: str,
+    key: str,
+    *,
+    body: Mapping[str, Any],
+    actor: str,
+    filed_on: FiledOn,
+    org: str = "",
+    namespace: str = "",
+) -> Change:
+    """The record of an evidence kind (`EVIDENCE_KINDS`) that `key` names: restrictive,
+    under the `stable_record_id` every attempt at it shares."""
+    if kind not in EVIDENCE_KINDS:
+        raise ValueError(f"not an evidence kind: {kind}")
+    return Change(
+        kind,
+        "restrictive",
+        org,
+        namespace,
+        filed_on,
+        body,
+        actor=actor,
+        record_id=stable_record_id(kind, key),
     )
 
 
@@ -1083,13 +1604,29 @@ def _kind(table: str) -> str:
     return table.removeprefix("loom.")
 
 
-async def _stored(
-    table: str, rows: Sequence[Mapping[str, Any]], pg_conn: Any
+def refuse_keyed_apart(table: str) -> None:
+    """Under the Postgres authority, refuse the table's own stored-row read of a table whose
+    head keys its rows apart from the ClickHouse table (in `PG_GOVERNANCE_TABLES`, not
+    `in_postgres`): its caller passes the head's rows (`governed_write`'s `stored`). Its
+    ClickHouse rows are not the head: a narrowing compared with them could be read as no
+    change, and its restrictive record never written. The unit suite's stand-in for the
+    read refuses by this too (`tests/unit/conftest.py`)."""
+    if pg.enabled() and table in PG_GOVERNANCE_TABLES and not TABLE_KEYS[table].in_postgres:
+        raise RuntimeError(
+            f"{table}'s Postgres head keys its rows apart from its ClickHouse table: "
+            "pass the head's rows as the governed write's stored rows"
+        )
+
+
+async def stored_rows(
+    table: str, rows: Sequence[Mapping[str, Any]], pg_conn: Any = None, *, client: Any = None
 ) -> Sequence[Mapping[str, Any]]:
     """The stored rows of the keys `rows` name, read from the table's store at sequential
     consistency, never a cache: a Postgres head on the caller's connection when there is
-    one, else ClickHouse's newest version."""
+    one, else ClickHouse's newest version, through `client` when given. Refused under the
+    Postgres authority for a head keyed apart (`refuse_keyed_apart`)."""
     spec = TABLE_KEYS[table]
+    refuse_keyed_apart(table)
     keys = list(rows_by_key(table, rows))
     if not keys:
         return []
@@ -1110,7 +1647,7 @@ async def _stored(
         where = f"({', '.join(names)}) IN {{keys:Array(Tuple({', '.join(types)}))}}"
         param = [tuple(k) for k in keys]
     with ch.sequential_reads():
-        return await ch.get_client().query_all(
+        return await (client or ch.get_client()).query_all(
             f"SELECT * FROM {table} FINAL WHERE {where}", params={"keys": param}
         )
 
@@ -1130,7 +1667,7 @@ def _fitted(fragment: Mapping[str, Any]) -> dict[str, Any]:
         if part in _BOUNDED_PARTS:
             out[part] = value
             continue
-        text = _dumps(value)
+        text = dumps(value)
         if len(text.encode()) <= TEXT_RECORD_MAX and _storable(value):
             out[part] = value
         else:
@@ -1147,10 +1684,13 @@ def _storable(value: Any) -> bool:
     return True
 
 
-def _entries(key: Mapping[str, Any], fields: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _entries(
+    key: Mapping[str, Any], fields: Mapping[str, Any], rest: Mapping[str, Any]
+) -> list[dict[str, Any]]:
     """One row's change as the entries of its records: whole when it fits one body, else
     each set difference's member list (the only list a field's fragment holds) in pages
-    of entries of their own, each naming the key, after an entry of its other fields."""
+    of entries of their own, each naming the key, after an entry of its other fields. A
+    body holds `rest` beside its entries."""
     fields = {name: _fitted(fragment) for name, fragment in fields.items()}
     whole = {"key": key, "fields": fields}
     lists = [
@@ -1160,14 +1700,14 @@ def _entries(key: Mapping[str, Any], fields: Mapping[str, Any]) -> list[dict[str
         for side, members in fragment.items()
         if side in ("added", "removed")
     ]
-    fits = len(_dumps({"rows": [whole]}).encode()) <= BODY_MAX_BYTES
+    fits = len(dumps({**rest, "rows": [whole]}).encode()) <= BODY_MAX_BYTES
     if fits and all(len(members) <= BODY_PAGE_IDS for *_, members in lists):
         return [whole]
     paged_names = {name for name, *_ in lists}
-    rest = {name: f for name, f in fields.items() if name not in paged_names}
-    out = [{"key": key, "fields": rest}] if rest else []
+    unpaged = {name: f for name, f in fields.items() if name not in paged_names}
+    out = [{"key": key, "fields": unpaged}] if unpaged else []
     for name, side, members in lists:
-        shell = {"rows": [{"key": key, "fields": {name: {side: []}}}]}
+        shell = {**rest, "rows": [{"key": key, "fields": {name: {side: []}}}]}
         out += [{"key": key, "fields": {name: {side: page}}} for page in _pages(members, shell)]
     return out
 
@@ -1181,7 +1721,8 @@ def _changes(
 ) -> tuple[list[Change], list[Change]]:
     """The restrictive and the widening records of a write: one per effect and filing
     place, each naming the keys it changed and every changed field of each, paged to fit
-    a record body."""
+    a record body, and the write's id (`WRITE_ID`)."""
+    write = {WRITE_ID: str(uuid.uuid4())}
     by: dict[tuple[Effect, FiledOn, str, str], list[dict[str, Any]]] = {}
     for old, new in pairs:
         found = classify(table, old, new, default=default)
@@ -1194,13 +1735,12 @@ def _changes(
             if fields:
                 filed = found.filed_on[effect]  # type: ignore[index]
                 place = (effect, filed, *record_place(table, row, filed))
-                by.setdefault(place, []).extend(_entries(record_key(table, row), fields))  # type: ignore[arg-type]
+                by.setdefault(place, []).extend(_entries(record_key(table, row), fields, write))  # type: ignore[arg-type]
     out: dict[Effect, list[Change]] = {"restrictive": [], "widening": []}
     change_id = request_id_var.get() or uuid.uuid4().hex
+    recorded_actor, generation = _configured.get() or (actor, "")
     for (effect, filed, org, namespace), entries in by.items():
-        for body in paged("rows", entries):
-            digest = hashlib.sha256(_dumps(body).encode()).hexdigest()
-            widening_id = f"{change_id}:{_kind(table)}:widening:{digest}"
+        for body in paged("rows", entries, **write):
             out[effect].append(
                 Change(
                     _kind(table),
@@ -1210,10 +1750,8 @@ def _changes(
                     filed,
                     body,
                     change_id=change_id,
-                    actor=actor,
-                    record_id=str(uuid.uuid5(OUTBOX_NS, widening_id))
-                    if effect == "widening"
-                    else "",
+                    actor=recorded_actor,
+                    config_generation=generation,
                 )
             )
     return out["restrictive"], out["widening"]
@@ -1230,7 +1768,7 @@ async def _held(
     """The stored rows a governed write compares: the caller's, its reader's, else the
     table's own read."""
     if stored is None:
-        return await _stored(table, keyed, pg_conn)
+        return await stored_rows(table, keyed, pg_conn)
     return await stored() if callable(stored) else stored
 
 
@@ -1260,6 +1798,7 @@ async def governed_write[T](
     fields: Sequence[str] = (),
     default: Any = UNREAD,
     below_stored: bool = False,
+    wrote: Callable[[T], bool] | None = None,
     pg_conn: Any = None,
 ) -> T:
     """The one way to write a governance table. `rows` are the rows the write commits,
@@ -1267,16 +1806,18 @@ async def governed_write[T](
     columns of a write that names no key (a statement over many rows), each of which must
     be ordinary; `default` what a runtime override reads as with no row or a cleared one;
     `below_stored` that a row lands only where its key has no stored row (an
-    autoregistration's, versioned below any other), so only those rows are compared.
+    autoregistration's, versioned below any other), so only those rows are compared;
+    `wrote` whether the write's answer says it changed a row, for a write that may find
+    none to change: one that did not records no widening.
     Each key's stored row is compared with its committed one (`governance_fields.classify`):
     `stored` when the caller holds the rows a sequential read just returned, or the reader
-    `stored` names for a table whose Postgres head keys its rows otherwise, else read from
-    the table's store; and only when a journal store is configured, since nothing else
-    reads them. A restrictive record is written before the write, as quorum writes (a
-    refused one is GovernanceOutboxUnavailable, and nothing changed); a widening one after
-    it returns, or inside `pg_conn`'s transaction under a savepoint. A failed widening
-    record leaves the change in place: the record it misses is a restore's audit event of
-    a widening. The records name the writing principal (`install`).
+    `stored` names for a table whose Postgres head keys its rows apart from its ClickHouse
+    table, else read from the table's store; and only when a journal store is configured,
+    since nothing else reads them. A restrictive record is written before the write, as
+    quorum writes (a refused one is GovernanceOutboxUnavailable, and nothing changed); a
+    widening one after it returns, or inside `pg_conn`'s transaction under a savepoint. A
+    failed widening record leaves the change in place: the record it misses is a restore's
+    audit event of a widening. The records name the writing principal (`install`).
 
     A field the inventory does not classify, or a value its `per_value` rule does not list
     (which records nothing), is counted with the guard's bypasses; under STRICT it raises
@@ -1304,7 +1845,7 @@ async def governed_write[T](
                 result = await write()
         else:
             result = await write()
-    if widening:
+    if widening and (wrote is None or wrote(result)):
         try:
             if pg_conn is None:
                 await record(widening)

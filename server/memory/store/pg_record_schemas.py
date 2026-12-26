@@ -12,7 +12,8 @@ win. An added field is appended under the row's lock, so two concurrent addition
 both. Times are the Postgres clock's; a copied row keeps its ClickHouse times.
 
 `description`, `created_by` and `fields` hold JSON text (json.dumps), so any string the
-ClickHouse authority stores round-trips byte for byte. A key (org, namespace, name) holding
+ClickHouse authority stores round-trips byte for byte; `link_json` holds the declared link's
+JSON text as ClickHouse does, '' for none. A key (org, namespace, name) holding
 text Postgres cannot store is refused 422 before a write, and a read binding one answers
 as for no row, since no row holds it.
 """
@@ -39,30 +40,41 @@ FIELD_COLUMNS = (
 )
 # What a write binds, in order; a register and a proposal leave `created_at` and
 # `tombstoned_at` to their defaults (now, NULL), and the copy binds both.
-_WRITTEN = (*KEY, "schema_id", "description", "status", "version", "created_by", "fields")
-_COPIED = (*_WRITTEN, "created_at", "tombstoned_at")
+_WRITTEN = (
+    *KEY,
+    "schema_id",
+    "description",
+    "status",
+    "version",
+    "created_by",
+    "fields",
+    "link_json",
+)
+# Every column of a row, as the copy binds them; loom.memory_schemas holds the same, but
+# `fields` (tests/unit/test_pg_column_parity.py).
+COLUMNS = (*_WRITTEN, "created_at", "tombstoned_at")
 _PLACES = ", ".join(f"${i}" for i in range(1, len(_WRITTEN) + 1))
 # A register's update writes every column but the key, `created_at` and `tombstoned_at`
 # from their defaults.
 _REGISTER = (
     f"INSERT INTO loom.record_schemas AS s ({', '.join(_WRITTEN)}) VALUES ({_PLACES}) "
     "ON CONFLICT (org, namespace, name) DO UPDATE SET "
-    + ", ".join(f"{c} = EXCLUDED.{c}" for c in _COPIED if c not in KEY)
+    + ", ".join(f"{c} = EXCLUDED.{c}" for c in COLUMNS if c not in KEY)
 )
 # A proposal never replaces a live active schema: an upsert whose update matches nothing
 # returns no row.
 _PROPOSE = _REGISTER + " WHERE s.status <> 'active' OR s.tombstoned_at IS NOT NULL RETURNING 1"
 _COPY = (
-    f"INSERT INTO loom.record_schemas ({', '.join(_COPIED)}) SELECT * FROM unnest("
+    f"INSERT INTO loom.record_schemas ({', '.join(COLUMNS)}) SELECT * FROM unnest("
     "$1::text[], $2::text[], $3::text[], $4::uuid[], $5::text[], $6::text[], $7::bigint[], "
-    "$8::text[], $9::text[], $10::timestamptz[], $11::timestamptz[]) "
+    "$8::text[], $9::text[], $10::text[], $11::timestamptz[], $12::timestamptz[]) "
     "ON CONFLICT (org, namespace, name) DO NOTHING RETURNING 1"
 )
 _APPROVE = (
     "UPDATE loom.record_schemas SET status = $4, version = $5, created_at = now(), created_by = $6 "
     "WHERE org = $1 AND namespace = $2 AND name = $3 AND tombstoned_at IS NULL RETURNING 1"
 )
-_SCHEMA = "schema_id::text AS schema_id, name, description, status, fields"
+_SCHEMA = "schema_id::text AS schema_id, name, description, status, link_json, fields"
 _BY_NAME = (
     f"SELECT {_SCHEMA} FROM loom.record_schemas "
     "WHERE org = $1 AND namespace = $2 AND name = $3 AND tombstoned_at IS NULL"
@@ -106,7 +118,7 @@ def _values(
     """What `columns` bind for `schema`, a loom.memory_schemas row, and `fields`, the
     loom.memory_schema_fields rows of its schema id."""
     out: dict[str, Any] = {
-        **{c: schema[c] for c in (*KEY, "schema_id", "status", "version")},
+        **{c: schema[c] for c in (*KEY, "schema_id", "status", "version", "link_json")},
         "description": json.dumps(schema["description"]),
         "created_by": json.dumps(schema["created_by"]),
         "fields": _fields_text(fields),
@@ -124,13 +136,14 @@ def _schema(row: Any) -> dict[str, Any]:
         "name": row["name"],
         "description": json.loads(row["description"]),
         "status": row["status"],
+        "link_json": row["link_json"],
         "fields": list(json.loads(row["fields"])),
     }
 
 
 async def by_name(org: str, namespace: str, name: str) -> dict[str, Any] | None:
-    """The name's schema unless tombstoned: its id, name, description, status and
-    `fields`, in field-name order, from one row."""
+    """The name's schema unless tombstoned: its id, name, description, status, declared
+    link and `fields`, in field-name order, from one row."""
     if pg.unstorable([org, namespace, name]):
         return None
     row = await pg.fetchrow(_BY_NAME, org, namespace, name)
@@ -140,13 +153,14 @@ async def by_name(org: str, namespace: str, name: str) -> dict[str, Any] | None:
 async def register(schema: Mapping[str, Any], fields: Sequence[Mapping[str, Any]]) -> None:
     """Make `schema` with `fields` the schema of its name."""
     _refuse_unstorable(schema)
-    await pg.execute(_REGISTER, *_values(schema, fields, _WRITTEN))
+    await pg.execute_in_transaction(_REGISTER, *_values(schema, fields, _WRITTEN))
 
 
 async def propose(schema: Mapping[str, Any], fields: Sequence[Mapping[str, Any]]) -> bool:
     """`register`, unless an active schema holds the name: whether it wrote."""
     _refuse_unstorable(schema)
-    return await pg.fetchval(_PROPOSE, *_values(schema, fields, _WRITTEN)) is not None
+    wrote = await pg.fetchval_in_transaction(_PROPOSE, *_values(schema, fields, _WRITTEN))
+    return wrote is not None
 
 
 async def approve(
@@ -154,7 +168,7 @@ async def approve(
 ) -> bool:
     """Set the name's schema to `status`, stamped by `created_by`: whether it has one."""
     _refuse_unstorable({"org": org, "namespace": namespace, "name": name})
-    found = await pg.fetchval(
+    found = await pg.fetchval_in_transaction(
         _APPROVE, org, namespace, name, status, version, json.dumps(created_by)
     )
     return found is not None
@@ -197,5 +211,5 @@ async def copy(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
     `fields`, a name Postgres already holds left as it is. The rows inserted."""
     if not rows:
         return 0
-    columns = [list(c) for c in zip(*(_values(r, r["fields"], _COPIED) for r in rows), strict=True)]
+    columns = [list(c) for c in zip(*(_values(r, r["fields"], COLUMNS) for r in rows), strict=True)]
     return len(await conn.fetch(_COPY, *columns))

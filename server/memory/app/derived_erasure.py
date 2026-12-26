@@ -30,7 +30,7 @@ from server.memory.app import curation, handlers, webhooks
 from server.memory.domain.lineage import MemoryKey
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import pg_memory, version_over
-from server.memory.store.rows import Identity, stored_value_text
+from server.memory.store.rows import Identity, MemoryRow, stored_value_text
 
 log = logging.getLogger(__name__)
 
@@ -92,14 +92,9 @@ def _identity(org: str, key: MemoryKey) -> Identity:
     return Identity(org=org, namespace=ns, agent=agent, user_id=user_id, session_id=session_id)
 
 
-async def tombstone(org: str, key: MemoryKey, *, at: int | None, trace: str) -> int | None:
-    """The head at `key` ended while it is version `at` (None: whichever version is the
-    head): tombstoned exactly over the head read, with what was derived from it retired
-    and the `memory.tombstoned` event, or left as it is when already deleted. Answers the
-    version that ends it (the tombstone's, or `at`), None when the head read is not
-    version `at`: a later write or tombstone, or no row; with `at` None, also when the
-    head was already deleted."""
-    head = await memory_repo.get_by_key(
+async def _head(org: str, key: MemoryKey) -> MemoryRow | None:
+    """The head at `key`, a deleted one too, read current from the memory authority."""
+    return await memory_repo.get_by_key(
         _identity(org, key),
         key[4],
         fresh=True,
@@ -107,10 +102,11 @@ async def tombstone(org: str, key: MemoryKey, *, at: int | None, trace: str) -> 
         include_tombstoned=True,
         scope=WHOLE_NAMESPACE,
     )
-    if head is None or (at is not None and head.version != at):
-        return None
-    if head.tombstoned_at is not None:
-        return at
+
+
+async def _end(head: MemoryRow, trace: str) -> int:
+    """`head` tombstoned exactly over itself, with what was derived from it retired and
+    the `memory.tombstoned` event; answers the tombstone's version."""
     version = version_over(head)
     await handlers._write_tombstone_row(
         head, version=version, trace=trace, refuse_value=False, exact=True
@@ -120,6 +116,29 @@ async def tombstone(org: str, key: MemoryKey, *, at: int | None, trace: str) -> 
     finally:
         await webhooks.announce([("memory.tombstoned", memory_change(head, version))])
     return version
+
+
+async def tombstone(org: str, key: MemoryKey, *, at: int, trace: str) -> int | None:
+    """The head at `key` ended while it is version `at` (`_end`), or left as it is when
+    already deleted. Answers the version that ends it (the tombstone's, or `at`), None
+    when the head read is not version `at`: a later write or tombstone, or no row."""
+    head = await _head(org, key)
+    if head is None or head.version != at:
+        return None
+    if head.tombstoned_at is not None:
+        return at
+    return await _end(head, trace)
+
+
+async def tombstone_id(org: str, key: MemoryKey, *, memory_id: str, trace: str) -> bool:
+    """The live head at `key` ended while it carries `memory_id` (`_end`); False when no
+    live head is left, or when the head carries another id: the key was deleted and
+    written again since, and holds another memory."""
+    head = await _head(org, key)
+    if head is None or head.tombstoned_at is not None or head.memory_id != memory_id:
+        return False
+    await _end(head, trace)
+    return True
 
 
 async def redact(
@@ -149,4 +168,11 @@ async def redact(
     return done
 
 
-__all__ = ["HeadNow", "authority_heads", "authority_left", "redact", "tombstone"]
+__all__ = [
+    "HeadNow",
+    "authority_heads",
+    "authority_left",
+    "redact",
+    "tombstone",
+    "tombstone_id",
+]

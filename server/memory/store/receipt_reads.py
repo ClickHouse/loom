@@ -11,7 +11,8 @@ sessions; `broad_readers` counts the readers of every memory key of a namespace.
 names the readers of some memory keys at one content each for a copy rule's `served_to`
 condition, which counts every reader, whichever client made the read. `runs_behind_keys`
 counts the runs some memory keys were served to and the grades of the newest of them,
-from the run rows of the keys' own namespace.
+from the run rows of the keys' own namespace. `session_servings` lists the memories one
+coding session was served, and `served_counts` counts them for a page of sessions.
 """
 
 from __future__ import annotations
@@ -22,8 +23,11 @@ from typing import Any
 
 from server.core.ch import caller_shaped, statement_ceilings, statement_timeout
 from server.core.ch_params import chunks_multi, rendered_width
+from server.core.datetimes import as_aware_utc
+from server.core.hashing import hash_text
 from server.core.naming import ANONYMOUS_IDS, SENTINEL
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.core.session_sql import BY_RUN, BY_SESSION, WINDOW, SessionRows, labelled, own, seen
 from server.memory.domain.copy_rules import MAX_SERVED_READERS
 from server.memory.domain.read_receipts import (
     MEMORY,
@@ -33,6 +37,7 @@ from server.memory.domain.read_receipts import (
     RunTally,
     ServedPair,
 )
+from server.memory.domain.session_memory import Serving
 from server.observability.consumer import INSPECTOR_CONSUMERS
 from server.tasks.domain.revision_comparison import COST_NARROW, TASK_SET_FIELDS
 from server.tasks.domain.revision_outcomes import RUNS_NARROW
@@ -745,3 +750,119 @@ async def runs_behind_keys(
             "keys",
         )
     return {str(r["memory_key"]): r for r in rows}
+
+
+# The memories one session's receipt lists; past it the read says it is cut.
+SERVINGS_MAX = 5_000  # not a setting: the timeline's step bound
+# The namespaces one session is looked for in; past it the read says it is cut.
+NAMESPACES_MAX = 512  # not a setting: what one parameter of names carries
+# The answer a receipt belongs to: its request, or its second for a read that had none.
+_ANSWER = "if(request_id = '', concat('@', toString(toUnixTimestamp(ts))), request_id)"
+
+
+async def receipt_namespaces(
+    org: str,
+    session_id: str,
+    runs: Sequence[str],
+    *,
+    since: datetime,
+    until: datetime,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The namespaces a memory was served from in the session, at most NAMESPACES_MAX + 1.
+    In every namespace of the org, since where a session read is the question: the caller
+    checks each."""
+    head = (
+        "SELECT DISTINCT namespace AS ns FROM loom.read_receipts"
+        f" WHERE org = {{org:String}} AND {WINDOW} AND kind = 'memory'"
+    )
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT DISTINCT ns FROM ({head} AND {BY_SESSION} UNION ALL {head} AND {BY_RUN})"
+        f" LIMIT {NAMESPACES_MAX + 1}",
+        params={
+            "org": org,
+            "sid": session_id,
+            "runs": list(runs),
+            "since": since,
+            "until": until,
+        },
+    )
+    return [str(r["ns"]) for r in rows]
+
+
+async def session_servings(
+    rows: SessionRows, *, ch: _CHClient | None = None
+) -> tuple[list[Serving], bool]:
+    """The memories the session was served that the caller may see, one for each answer a
+    memory was in, in time order, and whether there are more than SERVINGS_MAX. An answer
+    that holds several versions of a memory (`memory.history`) served its newest."""
+    inner = labelled(
+        "namespace AS ns, item_key AS mem_key, request_id AS rid,"
+        f" {_ANSWER} AS answer, ts AS at, operation AS op, version AS ver,"
+        f" content_sha256 AS sha, run_id AS run, {own('actor')} AS mine",
+        "loom.read_receipts",
+        f"kind = 'memory' AND {seen('actor')}",
+    )
+    found = await (ch or _default_client()).query_all(
+        f"""
+        SELECT ns, mem_key, answer, any(rid) AS request, min(at) AS served_at,
+               any(op) AS operation_v, argMax(ver, (at, ver)) AS version_v,
+               argMax(sha, (at, ver)) AS sha_v,
+               groupUniqArray(4)(run) AS runs_v, max(mine) AS own_v
+        FROM ({inner})
+        GROUP BY ns, mem_key, answer
+        ORDER BY served_at, answer, ns, mem_key
+        LIMIT {SERVINGS_MAX + 1}
+        """,
+        params=rows.params(),
+    )
+    servings = [
+        Serving(
+            namespace=str(r["ns"]),
+            memory_key=str(r["mem_key"]),
+            answer=str(r["answer"]),
+            request_id=str(r["request"]),
+            served_at=as_aware_utc(r["served_at"]),
+            operation=str(r["operation_v"]),
+            version=int(r["version_v"]),
+            content_sha256=hash_text(r["sha_v"]),
+            runs=tuple(str(run) for run in r["runs_v"]),
+            own=bool(r["own_v"]),
+        )
+        for r in found[:SERVINGS_MAX]
+    ]
+    return servings, len(found) > SERVINGS_MAX
+
+
+async def served_counts(
+    org: str,
+    session_ids: Sequence[str],
+    *,
+    own_subjects: Sequence[str],
+    since: datetime,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str, int, int]]:
+    """(session, namespace, memories served to everyone, to `own_subjects`) of each of
+    `session_ids` since `since`, a memory counted once for each answer it was in. A read
+    that named only a run is in no count. In every namespace of the org, since where a
+    session read is part of the question: the caller checks each and takes one count."""
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"""
+        SELECT session_id AS sid, namespace AS ns, uniqExact({_ANSWER}, item_key) AS served,
+               uniqExactIf({_ANSWER}, item_key, {own("actor")}) AS own_served
+        FROM loom.read_receipts
+        WHERE org = {{org:String}} AND session_id IN {{sids:Array(String)}}
+          AND kind = 'memory' AND ts >= {{since:DateTime}}
+        GROUP BY sid, ns
+        LIMIT 10000
+        """,
+        {
+            "org": org,
+            "sids": list(session_ids),
+            "own_subjects": list(own_subjects),
+            "since": since,
+        },
+        "sids",
+    )
+    return [(str(r["sid"]), str(r["ns"]), int(r["served"]), int(r["own_served"])) for r in rows]

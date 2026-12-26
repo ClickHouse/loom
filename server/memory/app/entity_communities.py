@@ -23,7 +23,6 @@ diversifying graph expansion and naming a namespace's topics. A hierarchy
 from __future__ import annotations
 
 import asyncio
-import bisect
 import json
 import logging
 import time
@@ -33,7 +32,7 @@ from typing import Any, Protocol
 
 from server.core import governance_journal, label_scope, org_registry, pg_registry
 from server.core.datetimes import naive_utc_now
-from server.memory.app import graph_support, identity, labels
+from server.memory.app import graph_support, identity
 from server.memory.store import graph_reads
 from server.observability.store.event_reads import MASKED_EVENTS
 from server.workers import pass_context
@@ -41,7 +40,6 @@ from server.workers import pass_context
 log = logging.getLogger(__name__)
 
 TABLE = "loom.entity_communities"
-WORKER = "entity_communities"
 
 
 class _CHClient(Protocol):
@@ -417,26 +415,14 @@ def rows_for_namespace(
             "size": by_id[cid].size,
             "degree": int(degree.get(n, 0)),
             "computed_at": computed_at,
-            # The graph a pass reads holds no labelled row's entity (the extractor
-            # derives from plain rows only), so a community carries no removal.
+            # A community is clustered over the namespace's whole graph and carries no
+            # removal of its own: its readers withhold it instead (`served_condition`).
             "label_set_id": 0,
             "reach_removed": [],
         }
         for n, cid in sorted(assignment.items())
     ]
     return rows, comms
-
-
-def _walk_from(
-    pairs: list[tuple[str, str]], after: tuple[str, str] | None
-) -> list[tuple[str, str]]:
-    """Sorted `pairs` past `after` to the end, or all of them when none is past it: a new
-    walk. A namespace no longer selected still places the start: the next one in order."""
-    if after is not None:
-        rest = pairs[bisect.bisect_right(pairs, after) :]
-        if rest:
-            return rest
-    return pairs
 
 
 async def run_entity_communities(
@@ -459,7 +445,7 @@ async def run_entity_communities(
     if refused is None:  # a shut cell gate: nothing may be taken
         return result
     pairs = sorted(await _namespaces_with_edges(ch, cfg))
-    walk = _walk_from(pairs, pass_context.resume_pair())
+    walk = pass_context.walk_from(pairs, pass_context.resume_pair())
     for i, (org, ns) in enumerate(walk):
         pass_context.check_stop()
         if stop_at is not None and time.monotonic() >= stop_at:
@@ -473,8 +459,8 @@ async def run_entity_communities(
             # namespace too: the cursor is past it.
             pass_context.mark_behind(despite_failures=True)
             return result
-        # Only an org active on this cell is computed, and no shadow namespace.
-        if org_registry.takes_work(org, refused) and not labels.skips_namespace(WORKER, ns):
+        # Only an org active on this cell is computed.
+        if org_registry.takes_work(org, refused):
             await _compute_namespace(ch, org, ns, cfg, result, now)
         # The cursor passes a failed namespace too: it waits for the next walk.
         pass_context.set_cursor(json.dumps([org, ns]))
@@ -625,14 +611,12 @@ async def served_condition(
     params: dict[str, Any], *, org: str, namespaces: list[str]
 ) -> str | None:
     """The namespace condition of a read of communities for the current request, its values
-    bound in `params`; None when the request's label scope hides rows of one of
-    `namespaces` (a removal lapsed, or the removals could not be read). A community is
-    clustered over every row of its namespace, so it may name an entity only hidden rows
-    back: such a request reads none (docs/architecture/labels.md, "Derived rows")."""
-    scope = await label_scope.scope(org, namespaces)
-    if scope.summary_unread or any(scope.unheld.get(ns) for ns in namespaces):
+    bound in `params`; None when the request reads the graph of one of `namespaces` not at
+    all (`graph_support.withheld`), since a community names entities of the namespace's
+    whole graph."""
+    if await graph_support.withheld(org, namespaces):
         return None
-    return label_scope.namespaces_sql(scope, params)
+    return await label_scope.where(params, org=org, targets=namespaces)
 
 
 async def fetch_communities(
@@ -640,7 +624,7 @@ async def fetch_communities(
 ) -> list[dict[str, Any]]:
     """Largest communities of the latest pass with their top members
     (degree-descending). Empty when the worker has never run, or when the request's label
-    scope hides rows of the namespace (`served_condition`).
+    scope leaves out rows of the namespace (`served_condition`).
 
     Two statements, no FINAL. A pass writes one row per entity at one `computed_at`, so
     `computed_at = latest` is already one row per entity — FINAL would only merge every
@@ -671,10 +655,8 @@ async def fetch_communities(
         return []
     latest = ids[0].get("computed_at")
     order = [int(r["community_id"]) for r in ids]
-    params = {"org": org, "mp": int(members_per), "latest": latest, "ids": order}
-    names = await served_condition(params, org=org, namespaces=[namespace])
-    if names is None:
-        return []
+    # The same condition, over the parameters it bound.
+    params.update(mp=int(members_per), latest=latest, ids=order)
     members = await ch.query_all(
         f"""
         SELECT community_id, any(label) AS label, any(size) AS size,
@@ -711,7 +693,7 @@ async def outline_communities(
 ) -> list[dict[str, Any]]:
     """The largest `limit` communities of the namespace's latest pass, each with its label,
     size and pass time (`last_computed`), for `memory.outline`; none when the request's
-    label scope hides rows of the namespace (`served_condition`)."""
+    label scope leaves out rows of the namespace (`served_condition`)."""
     params: dict[str, Any] = {"o": org, "lim": limit}
     names = await served_condition(params, org=org, namespaces=[namespace])
     if names is None:
@@ -732,7 +714,7 @@ async def community_assignment(
 ) -> dict[str, int | None]:
     """entity -> community id (latest pass, first namespace that knows the
     entity). Entities the graph has not clustered map to None, as does every entity when
-    the request's label scope hides rows of a namespace (`served_condition`)."""
+    the request's label scope leaves out rows of a namespace (`served_condition`)."""
     if not entities:
         return {}
     out: dict[str, int | None] = {e: None for e in entities}

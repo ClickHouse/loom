@@ -486,18 +486,25 @@ def _checks_of_the_rows_namespace(op: Operation) -> list[ast.Call]:
 
 def test_every_op_by_id_that_stores_an_answer_notes_the_rows_namespace() -> None:
     """Fails when the ops addressed by a row's id that keep a stored answer are not these
-    six; when the handler of one finds the row's namespace by no lookup of the id and no
+    seven; when the handler of one finds the row's namespace by no lookup of the id and no
     check that passes `files_row=True`, or by one that asks another role than the op's
     own, which is the role a repeat is checked at; or when one is served to a token
-    narrowed below the namespace. `memory.instructions_sync` admits its caller on each
-    namespace it lists and notes none, so it keeps no stored answer. Whoever adds an op
-    addressed by a row's id that stores an answer decides what its repeat is checked on."""
+    narrowed below the namespace. `memory.instructions_sync`, `credentials.list` and
+    `delegation.revoke` admit their caller by their handler's own checks, on several
+    namespaces or on none, and note no single namespace a repeat could be checked on, so
+    they keep no stored answer. `assistant.feedback.submit` notes the answer's home
+    namespace for a caller who reads it, but admits the answer's asker and audience on
+    none, so it keeps none either. `assistant.feedback.close` notes the answer's home
+    namespace at admin, its own role; the reach its label's note asks is recorded with
+    the answer and asked again before a repeat is served. Whoever adds an op addressed by
+    a row's id that stores an answer decides what its repeat is checked on."""
     keeps = [
         op
         for op in ALL_OPERATIONS
         if op.row_scoped and op.idempotent and not op.read_only and op.replays
     ]
     assert sorted(op.name for op in keeps) == [
+        "assistant.feedback.close",
         "blacklist.remove",
         "decision.review",
         "memory.apply_everywhere",
@@ -518,8 +525,14 @@ def test_every_op_by_id_that_stores_an_answer_notes_the_rows_namespace() -> None
             }
             assert roles == {op.required_role.name}, (op.name, ast.unparse(call))
         assert not honours_read_scope(op.name), op.name
-    sync = OPERATIONS_BY_NAME["memory.instructions_sync"]
-    assert (sync.row_scoped, sync.idempotent, sync.replays) == (True, True, False)
+    for name in (
+        "memory.instructions_sync",
+        "credentials.list",
+        "delegation.revoke",
+        "assistant.feedback.submit",
+    ):
+        unkept = OPERATIONS_BY_NAME[name]
+        assert (unkept.row_scoped, unkept.idempotent, unkept.replays) == (True, True, False), name
 
 
 def _stored_with(op: Any, monkeypatch: pytest.MonkeyPatch, note: Any) -> list[str]:

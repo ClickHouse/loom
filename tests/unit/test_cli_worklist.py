@@ -44,6 +44,7 @@ from server.identity.api.models_worklist import (
     WorklistKind,
     WorklistNotListed,
 )
+from server.memory.api.models_replaced import NamesReplaced
 from server.memory.api.models_upstream import (
     KeepCall,
     KeepCallArguments,
@@ -92,6 +93,15 @@ READS = {
         " `--kind link_suggestion`, with the content_sha256 `memory.suggestion_decide`"
         " takes as approved_sha256 to accept it",
     ),
+    "change_request": (
+        "call memory.change_requests limit:=100 --namespace team",
+        "it lists each memory with its current text, what is asked and the fingerprint"
+        " `memory.change_request_decide` takes",
+    ),
+    "misleading_memory": (
+        "memory prune --group misleading --namespace team",
+        "it lists each memory with how often agents reported and used it; `--apply` expires them",
+    ),
     "learning": (
         "learnings show REF --source-kind SEEDER --namespace team",
         "; SEEDER: its producer, the cell after REF",
@@ -103,11 +113,31 @@ READS = {
     "skill_draft": ("skill show team/REF --revision N", "; N: its revision"),
     "suite_draft": ("suites show REF --namespace team", ""),
     "correction": ("corrections show REF --namespace team", ""),
+    # An entity kind's pairs, each with its evidence, before `entity.decide`.
+    "entity_suggestion": ("call entity.suggestions kind=REF --namespace team", ""),
     # `loom ontology confirm` is named in the line, so no `loom call` line follows.
     "stale_term": (
         "ontology show REF --namespace team",
         "; it prints what changed and the `loom ontology confirm` command with the commit to"
         " pass as --seen; `loom ontology stale` with the same --namespace lists them all",
+    ),
+    # The settling op's own read, `status`: a person labels in the dashboard.
+    "extractor_audit_due": (
+        "call knowledge.links.audit action=status source=SOURCE extractor=ID version=V"
+        " --namespace team",
+        "SOURCE/ID@V: a row's first cell, listed with `--kind extractor_audit_due`; label its"
+        " samples on Review queue → Link audits in the dashboard",
+    ),
+    "names_replaced": (
+        "call memory.get_by_id memory_id=REF",
+        "; its names_replaced says what was replaced",
+    ),
+    # The close takes the run and the labeler; the list reads the run's labels and notes.
+    "answer_report": (
+        "call assistant.feedback.list run_id=RUN include_notes:=true --namespace team",
+        "RUN: a row's target key, listed with `--kind answer_report`; it lists the run's"
+        " labels with their notes, and `assistant.feedback.close` takes the run and the"
+        " labeler, the row's first cell",
     ),
 }
 # The kinds whose header names the server CLI's command that settles one row, in place of
@@ -121,7 +151,17 @@ SETTLES = {
         " server package or image); without it, confirm in the dashboard: Document sources"
         " → the source → Channels waiting for their notice. Not to be read? Remove the app"
         " from the channel (it leaves this list after two syncs, nothing read), or add an"
-        " exclude pattern",
+        " exclude pattern; a channel waiting for the mining notice also leaves it when the"
+        " source's mining is turned off",
+    ),
+    "channel_proposed": (
+        "knowledge source update --namespace team --name SOURCE --confirm-channel REF",
+        "; SOURCE: its target key, the Slack source. It prints the notice to post in the"
+        " channel and the command that confirms it; after confirming, add the app to the"
+        " channel: Loom never joins. It is the server CLI's command (the server package or"
+        " image); without it, confirm in the dashboard: Document sources → the source →"
+        " Channels waiting for their notice. Not to be read? Add an exclude pattern to the"
+        " propose item",
     ),
 }
 # Two kinds `KINDS` lacks, as a later server could list them.
@@ -241,11 +281,12 @@ class _Server:
                     settle_role=k.settle_role,
                     listing_role=k.listing_role,
                     capped=k.kind == self.capped,
-                    groups_total=len({e.upstream.key for e in self.entries if e.upstream})
-                    if k.kind == "upstream_changed"
-                    else None,
+                    groups_total=self._groups(k.kind),
                     open_conflicts=CONFLICTS if k.kind == "conflict" else None,
                     paused_reason=self.paused if k.kind == "link_suggestion" else None,
+                    open_total=sum(e.open_count or 0 for e in self.entries if e.kind == k.kind)
+                    if k.kind == "entity_suggestion"
+                    else None,
                 )
                 for k in kinds
             ],
@@ -262,6 +303,14 @@ class _Server:
             for name in self.dropped:
                 row.pop(name, None)
         return httpx.Response(200, json=served)
+
+    def _groups(self, kind: str) -> int | None:
+        """What the entries of a kind that is listed in groups are listed under."""
+        if kind == "upstream_changed":
+            return len({e.upstream.key for e in self.entries if e.upstream})
+        if kind == "names_replaced":
+            return len({e.replaced.memory_id for e in self.entries if e.replaced})
+        return None
 
     def _requests(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
@@ -729,18 +778,26 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         "  read one with `python -m loom suites show REF --namespace team --org acme`"
         " (REF: a row's first cell, listed with `--kind suite_draft`)"
     )
-    # Thirteen kinds have a command that reads one row, each a kind the server declares.
-    assert len(READS) == 13
+    # An extractor's audit is read, not settled: `status` labels nothing, and the line
+    # names the version as the row's reference spells it, never the bare settle call.
+    assert headers["extractor_audit_due"][2] == (
+        "  read one with `python -m loom call knowledge.links.audit action=status"
+        " source=SOURCE extractor=ID version=V --namespace team --org acme` (SOURCE/ID@V: a"
+        " row's first cell, listed with `--kind extractor_audit_due`; label its samples on"
+        " Review queue → Link audits in the dashboard)"
+    )
+    # Nineteen kinds have a command that reads one row, each a kind the server declares.
+    assert len(READS) == 19
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
     # A settle command is the server CLI's, for a kind no command reads.
     assert set(cli_worklist.SETTLE_COMMANDS) == set(SETTLES) <= set(BY_NAME) - set(READS)
     # A read command still reads: not the server CLI's command, not an update, and no
-    # `loom call` of an op that settles a kind.
+    # `loom call` of an op that settles a kind but with the op's read action.
     settle_ops = {k.settle_op for k in KINDS if k.settle_op}
     for words, _ in cli_worklist.READ_COMMANDS.values():
         first, *rest = words.split()
         assert first != "knowledge" and "update" not in rest, words
-        assert first != "call" or rest[0] not in settle_ops, words
+        assert first != "call" or rest[0] not in settle_ops or "action=status" in rest, words
     # The drafts are read among the curator's, not among every producer's candidates.
     drafts = cli_worklist.READ_COMMANDS[CURATOR_DRAFT_KIND][0].split()
     assert drafts[drafts.index("--source-kind") + 1] == CURATOR_DRAFT_KIND
@@ -763,6 +820,34 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         "loom reports show REF --namespace 'my team'"
         " --org acme --server http://example.invalid --profile 'my profile'"
     )
+
+
+# The kinds no dedicated command reads or settles: the header names `loom call` on the op
+# that settles one of their rows.
+SETTLED_BY_CALL = frozenset(
+    {
+        "conflict",
+        "user_contradicted",
+        "evidence_changed",
+        "upstream_changed",
+        "stale_section",
+        "stale_verification",
+        "document_draft",
+        "question",
+        "labelled_output",
+    }
+)
+
+
+def test_every_server_kind_has_a_reader_or_settles_by_call() -> None:
+    """Fails when the server declares a kind that no command reads or settles and that is
+    not listed as settled by `loom call`, when a kind is listed both ways, or when a kind
+    listed as settled by a call has no op to call."""
+    readers = set(cli_worklist.READ_COMMANDS) | set(cli_worklist.SETTLE_COMMANDS)
+    assert set(BY_NAME) <= readers | SETTLED_BY_CALL
+    assert not SETTLED_BY_CALL & readers
+    assert SETTLED_BY_CALL <= set(BY_NAME)
+    assert all(BY_NAME[kind].settle_op for kind in SETTLED_BY_CALL)
 
 
 def test_link_suggestion_names_the_read_with_its_hash(
@@ -845,6 +930,7 @@ def test_the_commands_it_prints_parse(
         parsed[kind] = (args.cmd, getattr(args, "action", None))
     named = {
         "definition_dispute": ("definitions", "disputes"),
+        "misleading_memory": ("memory", None),
         "report": ("reports", "show"),
         "review": ("stewardship", "show"),
         "discussion_decision": ("review", "show"),
@@ -856,6 +942,7 @@ def test_the_commands_it_prints_parse(
         "correction": ("corrections", "show"),
         "stale_term": ("ontology", "show"),
         "channel_pending_notice": ("knowledge", "source", "update"),
+        "channel_proposed": ("knowledge", "source", "update"),
     }
     assert parsed == {k.kind: named.get(k.kind, ("call", None)) for k in KINDS}
 
@@ -1329,6 +1416,87 @@ def test_upstream_changes_print_under_their_upstream_with_the_commands_that_sett
     ]
 
 
+def test_a_memory_that_names_a_replaced_decision_prints_its_key_and_the_mark(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a row leaves out the note's reference, its writer or what it names, or the
+    header counts the memories a decision is behind as decisions."""
+    said = "names `REDIS_URL`; a decision about Redis was replaced on 12 January (team/store)"
+    entries = [
+        WorklistEntry(
+            kind="names_replaced",
+            target_kind="memory",
+            target_key=key,
+            agent="sre-agent",
+            ref=MEMORY_ID,
+            revision=None,
+            state="replaced",
+            label=key,
+            waiting_since=AT,
+            user_id="ada",
+            session_id="-",
+            replaced=NamesReplaced(
+                name="REDIS_URL",
+                about="Redis",
+                change="replaced",
+                changed_at=AT,
+                namespace="team",
+                memory_key="store",
+                memory_id="up-1",
+                agent="docs",
+                user_id="-",
+                session_id="-",
+                text=said,
+            ),
+        )
+        for key in ("setup/tests", "setup/ci")
+    ]
+    _wired(monkeypatch, tmp_path, _Server(entries=entries, kinds=KINDS))
+    code, out, err = _run(capsys, "--kind", "names_replaced")
+    assert (code, err) == (0, "")
+    rows = [line for line in out.split("\n") if MEMORY_ID in line]
+    assert rows == [
+        f"  {MEMORY_ID}  {key} [sre-agent, user ada]  {said}" for key in ("setup/tests", "setup/ci")
+    ]
+    assert "names_replaced: 2 waiting on 1 decision" in out
+
+
+def test_a_keep_call_prints_each_value_as_the_token_that_sends_it() -> None:
+    """Fails when a number or `false` of a keep call prints as `name=text`, which sends
+    the text, or a text that starts with `@` does, which `loom call` reads as a file: the
+    settle command, run as printed, would send other arguments than the call holds."""
+    keep = {
+        "namespace": "team",
+        "from_key": "@inbox/triage",
+        "to_key": "runbooks/deploy",
+        "relation": "depends_on",
+        "reaffirm": True,
+        # Fields of `memory.link` a keep call may hold, which the server leaves out of one.
+        "weight": 2,
+        "tombstone": False,
+    }
+    entry = {
+        "target_key": "@inbox/triage",
+        "agent": "sre-agent",
+        "upstream": {
+            "key": "runbooks/deploy",
+            "relation": "depends_on",
+            "change": "revised",
+            "keep_call": {"arguments": keep},
+        },
+    }
+    session = ["--org", "acme"]
+    [_, settle] = cli_worklist._member_lines(entry, ["loom"], "team", session)
+    printed = settle.removeprefix("      settle: ")
+    assert "'from_key:=\"@inbox/triage\"'" in printed
+    assert " weight:=2 " in printed and printed.endswith(" tombstone:=false")
+    parser = cli.build_parser("loom")
+    args, extra = parser.parse_known_args(shlex.split(printed)[1:])
+    cli._take_tokens(parser, args, extra)
+    assert (args.target, args.namespace, args.org) == ("memory.link", "team", "acme")
+    assert args.body == {k: v for k, v in keep.items() if k != "namespace"}
+
+
 def test_session_copies_at_one_key_print_as_different_lines(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1446,3 +1614,30 @@ def test_an_upstream_key_lists_its_kind_alone(
         "  (+1 rows of other writers at this key)",
         "",
     ]
+
+
+def test_entity_suggestions_print_their_open_count_in_how_many_kinds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entries = [
+        WorklistEntry(
+            kind="entity_suggestion",
+            target_kind="entity_kind",
+            target_key=kind,
+            agent="-",
+            ref="",
+            revision=None,
+            state="open",
+            label=kind,
+            waiting_since=AT,
+            open_count=n,
+        )
+        for kind, n in (("person", 4), ("service", 1))
+    ]
+    _wired(monkeypatch, tmp_path, _Server(entries=entries))
+    code, out, err = _run(capsys, "--kind", "entity_suggestion")
+    assert (code, err) == (0, "")
+    lines = out.split("\n")
+    assert "entity_suggestion: 5 open in 2 kinds, settled by admin (entity.decide)" in lines
+    assert "  person  4 open  entity_kind person  waiting 3d" in lines
+    assert "  service  1 open  entity_kind service  waiting 3d" in lines

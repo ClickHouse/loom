@@ -31,7 +31,6 @@ from typing import (
 import annotated_types
 import pytest
 from fastapi import FastAPI
-from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, Field, ValidationError
 from pydantic.fields import FieldInfo
@@ -49,7 +48,11 @@ from server.identity.app import admin_account_routes as account_routes
 from server.insights.api import models_cell_admin
 from server.insights.app import admin_models
 from server.insights.app.admin_routes import admin_router, org_admin_router
-from server.knowledge.api.models_sources import KnowledgeSourceCrawlSubject
+from server.knowledge.api.models_sources import (
+    MAILBOXES_MAX,
+    KnowledgeSourceCrawlSubject,
+    KnowledgeSourceMailboxAttestation,
+)
 from server.memory.api.models_apply import ApplyRowRef
 from server.memory.api.models_bulk import _BulkSetEntry
 from server.memory.api.models_crud import MemorySetInput
@@ -57,7 +60,7 @@ from server.operations.base import GRANT_ROLES
 from server.operations.registry import ALL_OPERATIONS
 from server.settings import settings
 from tests.unit.nesting_transports import IDENT, Transports, probe, wire
-from tests.unit.test_admission import _routes
+from tests.unit.served_routes import route_bodies
 
 _REAL = {op.name: op for op in ALL_OPERATIONS}
 _SETS = (set, frozenset)
@@ -226,39 +229,12 @@ def _errors(
     return 1
 
 
-def _route_bodies() -> dict[str, FieldInfo]:
-    """The declared body of every route of the server that is not an op route, by
-    `"<METHODS> <path>"`. A router a setting attaches is read from its router, since the
-    app holds it only where that setting is on."""
-    from server.auth import device, oauth, platform_signin, scim_routes
-    from server.identity.app import agent_claim, password_link
-    from server.main import app
-
-    op_paths = {op.http_path for op in ALL_OPERATIONS}
-    attached_by_a_setting = (
-        oauth.router,
-        oauth.connect_router,
-        platform_signin.router,
-        device.router,
-        agent_claim.router,
-        password_link.router,
-        scim_routes.router,
-    )
-    by_setting = [route for router in attached_by_a_setting for route in router.routes]
-    served = _routes([*app.routes, *by_setting])
-    return {
-        f"{','.join(sorted(route.methods))} {route.path}": route.body_field.field_info
-        for route in served
-        if isinstance(route, APIRoute) and route.path not in op_paths and route.body_field
-    }
-
-
 def _walked() -> tuple[dict[str, float], _Walk]:
     """The estimate of every op's input, by the op's name, and of every other route's
     declared body, by its route, and what the walk of all of them found."""
     walk = _Walk()
     estimates = {op.name: _model_errors(op.input_model, (), walk) for op in ALL_OPERATIONS}
-    for route, info in _route_bodies().items():
+    for route, info in route_bodies().items():
         estimates[route] = _errors(info.annotation, tuple(info.metadata), (), route, walk)
     return estimates, walk
 
@@ -429,6 +405,18 @@ _REFUSED = [
         collection="subjects",
         items={0},
         built=len(_UNKNOWN) + _required(KnowledgeSourceCrawlSubject),
+    ),
+    _Refused(
+        "knowledge.source.update",
+        {
+            "org": "o",
+            "namespace": "n",
+            "name": "s",
+            "mailbox_attestations": [_UNKNOWN] * MAILBOXES_MAX,
+        },
+        collection="mailbox_attestations",
+        items={0},
+        built=len(_UNKNOWN) + _required(KnowledgeSourceMailboxAttestation),
     ),
     _Refused(
         "knowledge.source.set_rules",

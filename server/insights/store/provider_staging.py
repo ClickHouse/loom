@@ -14,7 +14,11 @@ from uuid import UUID
 
 from server.core.ch_names import PROVIDER_COPY_PREFIX, qualify, unqualify
 from server.core.repo_base import _CHClient, _default_client
-from server.insights.domain.provider_rebuild import EMBEDDING_SURFACES, REBUILD_TABLES
+from server.insights.domain.provider_rebuild import (
+    EMBEDDING_SURFACES,
+    EMPTY_TWIN_TABLES,
+    REBUILD_TABLES,
+)
 from server.insights.domain.provider_source_policy import MODEL_KEYED_SOURCES, SOURCE_POLICY_VERSION
 
 _ORDINAL = "_loom_rebuild_ordinal"
@@ -146,7 +150,8 @@ async def create_snapshot(
     ch: _CHClient | None = None,
     replicated: bool = False,
 ) -> UUID:
-    """Create a full-row source copy with a stable, one-based paging ordinal.
+    """Create a full-row source copy with a stable, one-based paging ordinal; an empty one
+    for a table whose twin carries no live row (`EMPTY_TWIN_TABLES`).
 
     The coordinator journals the returned UUID only after this returns. If the
     query fails, the owned partial copy must be explicitly discarded and rebuilt.
@@ -172,12 +177,14 @@ async def create_snapshot(
     selected = _source_selection(names, schema)
     projection = f"SELECT row_number() OVER () AS {_ORDINAL}, {columns} FROM ({selected})"
     # Replicated databases require separate creation and population of replicated tables.
-    populate = "EMPTY AS" if replicated else "AS"
+    # A table whose twin carries no live row copies none.
+    filled = names.table not in EMPTY_TWIN_TABLES
+    populate = "AS" if filled and not replicated else "EMPTY AS"
     await client.execute(
         f"CREATE TABLE loom.{names.snapshot} ENGINE = {engine} ORDER BY {_ORDINAL} "
         f"COMMENT '{marker}' {populate} {projection}",
     )
-    if replicated:
+    if filled and replicated:
         await client.execute(f"INSERT INTO loom.{names.snapshot} {projection}")
     created = await _owned_snapshot(names, schema.table_uuid, client)
     return UUID(str(created["uuid"]))

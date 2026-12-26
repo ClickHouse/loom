@@ -7,21 +7,35 @@ than duplicating.
 
 from __future__ import annotations
 
+import operator
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, Field
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, PrivateAttr
 
 from server.core.content_tag import CONTENT
 from server.core.datetimes import fits_datetime_column
 from server.core.naming import SENTINEL, named
+from server.memory.domain.conflicts import pinned_peer_text
+from server.memory.domain.excerpt import readable_json
+from server.memory.domain.fact_scope import private_to
 from server.memory.domain.files import MAX_FILE_CHARS, MAX_FILES
 from server.memory.domain.past_time import StartBasis, Verdict
+from server.memory.domain.sensitivity import holds_high_text
+from server.operations.base import LedgerWithheld
 
 # Open string at the wire so operators can register custom taxonomies via
 # tag_registry. Core four (semantic/procedural/preference = searchable+embedded,
 # episodic = session-scoped) remain a runtime convention the handlers key off.
 MemoryType = str
+
+
+# Text a write keeps out of its listings or refuses when it reads as high (`reads_high`):
+# a conversation turn, a transcript, a correction's reason. A text written into a memory
+# value is `LEDGER_WITHHELD` instead: a held row's tier carries over to a write that
+# restates it, and a refused write restates it too.
+HIGH_TEXT = LedgerWithheld(holds_high_text)
 
 
 def version_number(v: int | str) -> int:
@@ -34,6 +48,12 @@ def version_number(v: int | str) -> int:
     if not 0 <= v < 2**64:
         raise ValueError("`version` is a version number")
     return v
+
+
+# A decision on a precise revision must not round a JSON number or coerce a boolean.
+ReviewedVersion = Annotated[
+    Annotated[int, Field(strict=True)] | str, AfterValidator(version_number)
+]
 
 
 # The repo files a row is about, as memory.set and decision.record take them.
@@ -131,6 +151,24 @@ class MemorySetPeer(BaseModel):
     excerpt: str = ""
     valid_at: datetime | None = None
     similarity: float = 0.0
+    # The row's class when it was copied from outside Loom (`imported` or `external`), so
+    # over MCP its excerpt is fenced as data; '' otherwise.
+    source_class: str = ""
+
+
+class OlderNote(BaseModel):
+    """An earlier note near a new one, which the new one may have made untrue."""
+
+    # The handle for memory.get and memory.update.
+    memory_key: str
+    # The start of its text on one line, at most 160 characters.
+    excerpt: str
+    # The day it is dated (YYYY-MM-DD): its `valid_at`, else its last write.
+    stated: str
+    # Who wrote it, when that is not the caller; left out otherwise.
+    by: str = Field(default="", exclude_if=operator.not_)
+    # As `MemorySetPeer.source_class`; left out when empty.
+    source_class: str = Field(default="", exclude_if=operator.not_)
 
 
 # Chars of a peer's value that ride the write response. Long enough to tell
@@ -141,9 +179,10 @@ SET_PEERS_MAX = 5
 
 
 def set_peer_excerpt(value: str, limit: int = SET_PEER_EXCERPT_CHARS) -> str:
-    """The stored value as one line, clipped. A JSON string loses its quotes
-    so the agent reads the fact, not its encoding."""
-    text = (value or "").strip()
+    """The stored value as one line, clipped, its non-ASCII characters as themselves
+    (`readable_json`). A JSON string loses its quotes so the agent reads the fact, not its
+    encoding."""
+    text = readable_json((value or "").strip())
     if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
         text = text[1:-1]
     text = " ".join(text.split())
@@ -152,14 +191,23 @@ def set_peer_excerpt(value: str, limit: int = SET_PEER_EXCERPT_CHARS) -> str:
     return text
 
 
+# Why a merge linked none of the write's `relations` (`set_next_hint`).
+UNLINKED_NOT_YOURS = "this merged into a row that is not yours"
+UNLINKED_APART = (
+    "this write is derived from namespaces the readers of the row it merged into may not read"
+)
+
+
 def set_next_hint(
     verdict: str,
     peers: list[MemorySetPeer],
     *,
+    blocker_key: str = "",
     repeated_merge: bool = False,
-    relations_unlinked: bool = False,
+    relations_unlinked: str = "",
     merged_into_key: str = "",
     merged_into_user: str = "",
+    restore: Sequence[str] = (),
 ) -> str:
     """The `next` nudge on a write response: the same shape as
     `run_next_hint` — the exact op and field the agent should reach for, or
@@ -167,35 +215,43 @@ def set_next_hint(
 
     `conflict` names the peer the store now disagrees with and the update verb
     keyed by that peer's key; a third copy of the fact would not settle it.
+    `rejected` names the pinned memory that refused the write (`blocker_key`), "" for one
+    the answer leaves unnamed.
     A `merge` the store has seen before (the row was already reinforced) names
     `memory.set` with `pinned=true`: the fact keeps arriving, so the agent may want
-    later writes not to replace it. A merge into another writer's row says the write's `relations`
-    were not linked (`relations_unlinked`). A merge into another key names that key
-    (`merged_into_key`), with the user that holds it when that is another than the
-    caller's (`merged_into_user`): the key the call named holds no row, so a read of it
-    misses. A first merge into a row the caller may not read, a duplicate, a clear write:
-    empty.
+    later writes not to replace it. A merge whose write's `relations` were not linked says
+    why (`relations_unlinked`: `UNLINKED_NOT_YOURS`, `UNLINKED_APART`). A merge into
+    another key names that key (`merged_into_key`), with the user that holds it when that
+    is another than the caller's (`merged_into_user`): the key the call named holds no
+    row, so a read of it misses. A write that replaced memories of other keys names the call
+    that brings each back (`restore`): the writer may have meant both. That is a `refines`,
+    or a `conflict` with the peers of higher standing it left live, named or outside the
+    caller's read scope. A first merge into a row the caller may not read, a duplicate, a
+    clear write: empty.
     """
+    undo = (
+        "this write replaces what another key held. If both are true, bring it back: "
+        f"{'; '.join(restore)}."
+        if restore
+        else ""
+    )
     if verdict == "conflict" and peers:
         p = peers[0]
         return (
             f"verdict=conflict: this write disagrees with {p.memory_key!r} "
             f"(similarity {p.similarity:.2f}). If the fact changed, revise that row: "
             f"memory.update(memory_key={p.memory_key!r}, value=...). "
-            "Writing a third copy will not settle it."
+            "Writing a third copy will not settle it." + (f" Also, {undo}" if undo else "")
         )
-    if verdict == "rejected" and peers:
-        p = peers[0]
-        return (
-            f"verdict=rejected: {p.memory_key!r} is pinned and close to this value. "
-            f"Revise it explicitly with memory.update(memory_key={p.memory_key!r}, value=...) "
-            "or unpin it first; a plain memory.set will answer 409."
-        )
+    if verdict == "rejected":
+        return f"verdict=rejected: {pinned_peer_text(blocker_key)}"
+    if verdict in ("refines", "conflict") and undo:
+        return f"verdict={verdict}: {undo}"
     if verdict != "merge":
         return ""
     hints = []
     if relations_unlinked:
-        hints.append("relations not linked: this merged into a row that is not yours.")
+        hints.append(f"relations not linked: {relations_unlinked}.")
     if merged_into_key:
         user = f", user_id={merged_into_user!r}" if merged_into_user else ""
         hints.append(
@@ -218,6 +274,15 @@ def set_next_hint(
             "keeps it."
         )
     return "verdict=merge: " + " ".join(hints) if hints else ""
+
+
+def retired_next_hint(successor_key: str, restore: str) -> str:
+    """The `next` of a batch entry that a later entry of the same call retired. `restore`:
+    the memory.restore call that brings it back."""
+    return (
+        f"status=superseded: {successor_key!r}, later in this call, replaces this entry. If "
+        f"both are true, bring it back: {restore}."
+    )
 
 
 def proposal_next_hint(namespace: str) -> str:
@@ -290,6 +355,30 @@ def without_unscoped_fields(data: dict[str, Any]) -> dict[str, Any]:
         if data.get(name, default) == default:
             data.pop(name, None)
     return data
+
+
+class PrivateNoteOptional(BaseModel):
+    """What a served row says of itself when it is a person's private note; both fields are
+    left out of the answer for any other row."""
+
+    # True on a person's private note: that person, the agents that use their token and
+    # their organisation's admins can read it, and the team it is about cannot.
+    private: bool = Field(default=False, exclude_if=operator.not_)
+    # The team's namespace the private note is about.
+    private_to: str = Field(default="", exclude_if=operator.not_)
+
+    def mark_private(self, tags: Iterable[str]) -> None:
+        """Set both from the row's stored `tags`."""
+        self.private_to = private_to(tags)
+        self.private = bool(self.private_to)
+
+
+class HoldsPrivateNotes(BaseModel):
+    """An answer that can carry the caller's private notes beside the team's rows."""
+
+    # The answer as the team's rows alone make it, set when it carries more: what a ledger
+    # row filed in the team counts (`private_notes.team_part`). Never on the wire.
+    _team_part: Any = PrivateAttr(default=None)
 
 
 def without_past_time_fields(data: dict[str, Any], *extra: str) -> dict[str, Any]:

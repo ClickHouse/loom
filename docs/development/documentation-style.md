@@ -75,6 +75,7 @@ Use these spellings everywhere; the [glossary](../glossary.md) defines them.
 - Markdown, formatted by Prettier (`make format`; CI runs `make format-check`). Python code blocks are formatted by `ruff format`, which CI also checks.
 - Sentence-case headings. One `#` title per page.
 - Code, op names, settings, paths and table names in backticks. Write settings as their environment variable (`LOOM_CONFLICT_THRESHOLD`); architecture pages may use the field name (`settings.conflict_threshold`).
+- A placeholder in angle brackets goes in a code span (`--org <org>`), and a literal `<` that no space follows is written `&lt;`. Outside code, the site shows nothing for `<org>`, or fails its build on a page it compiles as MDX (`tests/unit/test_doc_links.py`).
 - Source references are `path/to/file.py` plus the symbol: `server/workers/registry.py` (`_WORKERS`). No line numbers.
 - Diagrams are Mermaid, only where a flow is clearer drawn than written, under ~20 nodes.
 - Tables for options and comparisons; prose for reasoning.
@@ -96,6 +97,7 @@ These pages are generated from the code or documentation source. Edit the source
 | [reference/errors.md](../reference/errors.md)               | `server/core/errors.py`                                                                | `python scripts/codegen/docs_reference.py`     |
 | [reference/status.md](../reference/status.md)               | op `maturity` and the boolean settings of `server/settings/catalog.py` that load false | `python scripts/codegen/docs_reference.py`     |
 | [reference/schema.md](../reference/schema.md)               | `schemas/schema.sql`                                                                   | `python scripts/codegen/docs_reference.py`     |
+| [reference/mcp.md](../reference/mcp.md) (footprint tables)  | the listings `server/transport/mcp_tools.py` builds                                    | `python scripts/codegen/docs_reference.py`     |
 
 On the documentation site, Blume serves each page's Markdown copy beside the page and
 publishes `llms-full.txt` from the page bodies. `docs/public/llms.txt` is the short file

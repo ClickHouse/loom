@@ -5,6 +5,7 @@ import {
   type MemoryDetail,
   pinMemory,
   rowIdentity,
+  setMemory,
   unpinMemory,
   verifyMemory,
 } from "./api";
@@ -125,7 +126,12 @@ describe("pinMemory", () => {
 
   // memory.pin answers 422 for a trace the server writes itself.
   it("leaves out a source_trace the server reserves", async () => {
-    for (const trace of ["correction:cor-0123456789abcdef0123-01:price", "copy_rule:r1@3", "memory.delete_version:7"]) {
+    for (const trace of [
+      "correction:cor-0123456789abcdef0123-01:price",
+      "copy_rule:r1@3",
+      "memory.delete_version:7",
+      "memory.withdraw_version:7",
+    ]) {
       expect(await pinBody({ ...row, source_trace: trace })).not.toHaveProperty("source_trace");
     }
     expect((await pinBody({ ...row, source_trace: "corrections:t1" })).source_trace).toBe("corrections:t1");
@@ -372,6 +378,28 @@ describe("the change list's read", () => {
       ["/v1/memory.changes", bare],
       ["/v1/memory.changes", { ...bare, until, agent: "support-bot", kinds: ["deleted"], cursor: "c-2" }],
     ]);
+  });
+});
+
+describe("setMemory", () => {
+  it("protects the key of a proposed memory and never proposes a private note", async () => {
+    const request = vi.fn(
+      async (..._args: Parameters<typeof fetch>) => new Response(JSON.stringify({ version: 1 }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", request);
+    const team = { org: "dev", namespace: "billing", agent: "loom-ui" };
+    const key = "billing/howto/retry-invoices";
+    await setMemory(team, key, "Check payments", { proposed: true });
+    await setMemory(team, key, "Check payments", { proposed: true, private: true });
+    await setMemory(team, key, "Check payments");
+    const [proposal, note, direct] = request.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    expect(proposal).toMatchObject({ proposed: true, if_match_sha256: "absent", memory_key: key });
+    expect(note.private).toBe(true);
+    for (const write of [note, direct]) {
+      expect(write.wait_for_verdict).toBe(true);
+      expect(write).not.toHaveProperty("proposed");
+      expect(write).not.toHaveProperty("if_match_sha256");
+    }
   });
 });
 

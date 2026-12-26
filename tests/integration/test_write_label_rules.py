@@ -2,7 +2,8 @@
 
 In this process, `label_for_write` (`server.memory.app.labels`) over the run records and
 label state the store holds: a bot's token read that its run leaves out, a person's run
-read where the target labels people's writes and refused while it lost reads, a write for
+read where the target, a namespace or a collection, labels people's writes, refused while
+it lost reads and not read once the setting is off, a write for
 one person carrying that person's entry, a working namespace read in place of itself, and
 a user erasure that leaves no label set or run read naming the person, in either form of
 the entry, with no residue the census counts.
@@ -11,14 +12,22 @@ Through the ops, over HTTP and MCP in this process on a server that requires a t
 bot's `memory.set` from a run that read for one person is stored in the target's derived
 shadow as that person's row, and served to the person and to that bot reading for the
 person alone, under the id bound and past it, where the label sets are read in a subquery;
+such rows of a person whose login handle has capitals are stored under the handle as the
+directory spells it, and a user erasure under it deletes them with no residue;
 `namespace.register` turns `label_person_writes` on over HTTP and is refused over MCP, and
-a person's write there then carries what their run read, until the run lost reads. The ops
-cases read the stored rows from ClickHouse, so they skip under the Postgres authority,
-whose erasure of both entry forms `test_label_sets_pg.py` runs.
+a person's write there then carries what their run read, until the run lost reads,
+whether the read whose record failed was served in the same run or the marker was found,
+and a personal agent's write there that declares nothing is refused naming the setting;
+a bot's write audits what its token run read beyond its run (`token_run_excluded`) and
+what a declared-complete label leaves out (`excluded_reads`). The ops cases read the
+stored rows from ClickHouse, so they skip under the Postgres authority, whose erasure of
+both entry forms `test_label_sets_pg.py` runs.
 """
 
 from __future__ import annotations
 
+import asyncio
+import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
@@ -32,11 +41,12 @@ import pytest_asyncio
 
 from server.auth import machines, namespace_labels
 from server.auth.namespace_labels import NamespaceLabelFacts
-from server.core import ch, label_scope, pg
+from server.core import ch, instances, label_scope, pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import DerivationPendingError
 from server.erasure.store import census, steps_labels, steps_ledgers
 from server.erasure.store import mutations as erasure_mutations
+from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.memory.app import labels, run_reads
 from server.memory.domain.labels import Claims, principal_of
 from server.memory.domain.run_reads import ServedEntry
@@ -45,13 +55,16 @@ from server.observability import run_context
 from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._resources import grant_rows, register_rows, unique_org
+from tests.integration.label_world import labelled_reads as labelled_reads
 
 pytestmark = pytest.mark.asyncio
 
 X = principal_of(Claims("sa:x", token_id="jti-x", is_service_account=True))
 PERSON = principal_of(Claims("p1@example.com", token_id="jti-p", person="p1@example.com"))
 P1 = principal_of(Claims("p1", token_id="jti-p1", person="p1"))
-EXPERIMENTAL = SimpleNamespace(name="knowledge.upsert", maturity="experimental", ingest=False)
+EXPERIMENTAL = SimpleNamespace(
+    name="knowledge.upsert", maturity="experimental", input_model=KnowledgeUpsertInput
+)
 
 
 async def _no_machine(name: str, **_: Any) -> None:
@@ -87,8 +100,12 @@ async def _read(org: str, key: str, p: Any, *names: str, audience: str = "") -> 
     )
 
 
-async def _label(org: str, p: Any, *, audience: str = "") -> Any:
-    ctx = labels.WriteContext(org, "c", EXPERIMENTAL, None, p, audience)
+def _recording(org: str, p: Any, key: str) -> run_reads.Recording:
+    return run_reads.Recording(org, p, run_reads.Ident(actor=p.subject), "", (key,))
+
+
+async def _label(org: str, p: Any, *, audience: str = "", target: str = "c") -> Any:
+    ctx = labels.WriteContext(org, target, EXPERIMENTAL, None, p, audience)
     return await labels.label_for_write(ctx, labels.Declared())
 
 
@@ -104,20 +121,26 @@ async def test_a_token_read_the_run_leaves_out_is_named_apart(
     assert (got.entries, got.token_run_excluded) == ((), ("r1",))
 
 
+@pytest.mark.parametrize("target", ["c", "col-plans"])
 async def test_a_persons_run_labels_their_write_where_the_target_asks(
-    client: Any, monkeypatch: pytest.MonkeyPatch
+    client: Any, monkeypatch: pytest.MonkeyPatch, target: str
 ) -> None:
+    """A namespace and a collection alike: `collection.settings_set` stores the setting by
+    the collection's name, which a write into the collection names as its target."""
     org = unique_org("labels")
     monkeypatch.setattr(run_context, "claimed_run", lambda: "p0")
     await run_reads.begin(org, "p0", PERSON)
     await _read(org, "run:p0", PERSON, "r1")
-    assert (await _label(org, PERSON)).entries == ()
+    assert (await _label(org, PERSON, target=target)).entries == ()
     person_writes = NamespaceLabelFacts(label_person_writes=True)
-    await namespace_labels.put_settings(org, "c", person_writes, set_by="admin")
-    assert (await _label(org, PERSON)).entries == ("r1#0",)
-    await run_reads._mark_incomplete(org, PERSON, ["run:p0"], run_reads.Ident())
+    await namespace_labels.put_settings(org, target, person_writes, set_by="admin")
+    assert (await _label(org, PERSON, target=target)).entries == ("r1#0",)
+    await run_reads._mark_incomplete(_recording(org, PERSON, "run:p0"))
     with pytest.raises(DerivationPendingError):
-        await _label(org, PERSON)
+        await _label(org, PERSON, target=target)
+    # Turned off, the run is not read: neither its reads nor what it lost.
+    await namespace_labels.put_settings(org, target, NamespaceLabelFacts(), set_by="admin")
+    assert (await _label(org, PERSON, target=target)).entries == ()
 
 
 async def test_a_bots_write_for_one_person_carries_that_persons_entry(client: Any) -> None:
@@ -131,8 +154,8 @@ async def test_a_working_namespace_passes_on_its_default_label(client: Any) -> N
     org = unique_org("labels")
     working = NamespaceLabelFacts(default_label=("k",), working_for=("x",))
     await namespace_labels.put_settings(org, "w", working)
-    assert await run_reads.entries_of(org, {"w"}, bot="x") == [ServedEntry("k", 0)]
-    assert await run_reads.entries_of(org, {"w"}, bot="y") == [
+    assert await run_reads._entries(org, {"w"}, bot="x") == [ServedEntry("k", 0)]
+    assert await run_reads._entries(org, {"w"}, bot="y") == [
         ServedEntry("k", 0),
         ServedEntry("w", 0),
     ]
@@ -140,23 +163,37 @@ async def test_a_working_namespace_passes_on_its_default_label(client: Any) -> N
 
 async def test_a_user_erasure_finds_each_form_of_the_persons_entry(client: Any) -> None:
     org = unique_org("labels")
+    # The spellings the directory ties to P1, lower-cased (`saga_steps.folded_spellings`).
+    spellings = ["p1", "p1@example.com"]
+    # P1 has no account here, so no verified email keys an entity record of theirs
+    # (`saga_steps.census_contact_keys`).
+    contact_keys: list[str] = []
     for set_id, entries in (
         (1, ["user:p1"]),
         (2, ["r1#0", "user:p1/sa:x"]),
         (3, ["user:p10/sa:x"]),
         (4, ["r1#0"]),
+        # Declared under P1's address.
+        (5, ["user:p1@example.com/sa:x"]),
+        # Written by an older build from a run this build recorded, which appends `#0`.
+        (6, ["user:p1#0"]),
+        (7, ["r1#0", "user:p1/sa:x#0"]),
     ):
-        await label_sets.insert_set(org, "c~derived", set_id, entries, actor="sa:x")
+        await label_sets.insert_set(org, "c~derived", set_id, entries, actor="sa:x", held=None)
     # A bot's read of a row labelled for P1 names P1 among its subjects.
     await _read(org, "run:x0", X, "user:p1/sa:x", audience="user:p1")
     await _read(org, "run:x1", X, "r1")
     # The erasure is recorded after the reads: its census counts the reads up to then.
     with erasure_mutations.recorded_scope(datetime.now(UTC) + timedelta(seconds=1)):
-        held = await census.table_residue(org, "user_id", "P1", ch=client, spellings=["p1"])
-        assert (held["loom.label_sets"], held["loom.run_reads"]) == (2, 1)
-        assert await steps_labels.delete_label_sets_by_user(org, "P1") == 2
-        await steps_ledgers.delete_run_reads_by_user(org, ["P1"])
-        left = await census.table_residue(org, "user_id", "P1", ch=client, spellings=["p1"])
+        held = await census.table_residue(
+            org, "user_id", "P1", ch=client, spellings=spellings, contact_keys=contact_keys
+        )
+        assert (held["loom.label_sets"], held["loom.run_reads"]) == (5, 1)
+        assert await steps_labels.delete_label_sets_by_user(org, spellings) == 5
+        await steps_ledgers.delete_run_reads_by_user(org, spellings)
+        left = await census.table_residue(
+            org, "user_id", "P1", ch=client, spellings=spellings, contact_keys=contact_keys
+        )
     assert (left["loom.label_sets"], left["loom.run_reads"]) == (0, 0)
     rows = await client.query_all(
         "SELECT label_set_id FROM loom.label_sets FINAL WHERE org = {org:String}"
@@ -173,39 +210,45 @@ async def test_a_user_erasure_finds_each_form_of_the_persons_entry(client: Any) 
 # --- Through the ops --------------------------------------------------------------------
 
 NS, KEY, DOC = "notes", "meeting_hours", "people/p1.md"
+# A `namespace.register` body with no owner (""): an owner it names must be a person of the org.
+REGISTER = {"namespace": NS, "owner_email": ""}
 GATEWAY = "gateway"  # the trusted caller of this process (`trusted_callers`)
+HANDLE = "Pat"  # a person whose login handle has capitals
 
 
 @pytest_asyncio.fixture
-async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
+async def served(
+    monkeypatch: pytest.MonkeyPatch, labelled_reads: None
+) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
     """The real operations, gates, handlers and label scope over HTTP and MCP, on a server
     that requires a token and trusts `gateway`, in this process, beside this process's
     ClickHouse client; every replica runs this build."""
     if pg.enabled():
         pytest.skip("the cases read the stored rows from ClickHouse")
-    from fastapi import FastAPI
-
     from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.transport import http as http_transport
     from server.transport import mcp as mcp_transport
+    from server.transport.request_scope import HTTPApplication
 
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
+    # Open, as for a current fleet, without storing the real gate's deployment-wide key, which
+    # later refuses a bot 503 `fleet_unread` in a process with no heartbeat.
+    async def gate() -> str:
+        return "open"
+
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "trusted_callers", GATEWAY)
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
-    # The loader boot installs, with the memory plane's writer rules; put back after.
-    monkeypatch.setattr(label_scope, "_loader", None)
-    monkeypatch.setattr(namespace_labels, "_bot_of", namespace_labels._bot_of)
-    namespace_labels.install(bot_of=run_reads.bot_family)
-    machines._fleet.clear()
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
+    monkeypatch.setattr(run_reads, "gate", gate)
+    instances._fleet.clear()
     run_reads._families.clear()
     async with _in_process.stores() as store:
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         http_transport.attach(app)
         mcp_transport.attach(app)
         transport = httpx.ASGITransport(app=app)
@@ -213,7 +256,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
             transport=transport, base_url="http://test", timeout=60.0
         ) as http:
             yield store, http
-    machines._fleet.clear()
+    instances._fleet.clear()
     run_reads._families.clear()
     set_current_auth(None)
 
@@ -221,8 +264,9 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
 @dataclass(frozen=True)
 class World:
     """An org whose namespace `notes` bot x writes and bot y reads; p1, a person who holds
-    writer there and reads `r1`; p2, a person who reads `notes`; the trusted caller
-    `gateway`, strict, which may act for p1; and an admin of `notes`."""
+    writer there and reads `r1`; p2, a person who reads `notes`; Pat, a person whose
+    handle has capitals; the trusted caller `gateway`, strict, which may act for p1; and an
+    admin of `notes`."""
 
     store: Any
     http: httpx.AsyncClient
@@ -254,6 +298,20 @@ class World:
             )
         )
 
+    async def audited(self, key: str) -> dict[str, Any]:
+        """The subject of the `memory.set` audit row of `key`, once it landed."""
+        sql = (
+            "SELECT subject FROM loom.audit_log WHERE org = {org:String}"
+            " AND event_type = 'memory.set' AND JSONExtractString(subject, 'memory_key') = {k:String}"
+            " SETTINGS select_sequential_consistency = 1"
+        )
+        for _ in range(50):
+            row = await self.store.query_one(sql, {"org": self.org, "k": key})
+            if row:
+                return dict(json.loads(row["subject"]))
+            await asyncio.sleep(0.2)
+        raise AssertionError(f"no memory.set audit row of {key}")
+
     async def label_person_writes(self) -> int:
         row = await self.store.query_one(
             "SELECT label_person_writes FROM loom.namespace_label_settings FINAL"
@@ -277,11 +335,11 @@ async def world(served: tuple[Any, httpx.AsyncClient], mint_test_token: Any) -> 
         [
             {
                 **account,
-                "namespace": f"home-{p}",
+                "namespace": f"home-{p.lower()}",
                 "owner_email": p,
-                "contact_email": f"{p}@example.com",
+                "contact_email": f"{p.lower()}@example.com",
             }
-            for p in ("p1", "p2")
+            for p in ("p1", "p2", HANDLE)
         ],
     )
     granted = {"status": "active", "granted_at": now, "granted_by": "ops", "revoked_at": None}
@@ -366,6 +424,8 @@ async def test_a_bots_memory_for_one_person_is_that_persons_row(
         assert await _memory(w, w.gateway, body={"audience": "user:p1"}, **for_p1), bound
         assert not await _memory(w, w.x), bound
         assert not await _memory(w, w.y), bound
+        # A person entry is held by whom the request reads as, never by a role.
+        assert not await _memory(w, w.admin), bound
         everyone = {"namespace": NS, "agent": "a", "user_id": "*"}
         listed = await w.ok(w.y, "memory.list", everyone)
         assert KEY not in {e["memory_key"] for e in listed["entries"]}, bound
@@ -391,6 +451,39 @@ async def test_a_bots_document_for_one_person_is_read_by_that_bot_for_the_person
         assert not await _document(w, w.x, audience="user:p2"), bound
         assert not await _document(w, w.y), bound
         assert not await _document(w, w.y, audience="user:p1"), bound
+        assert not await _document(w, w.admin), bound
+
+
+async def test_a_persons_rows_go_with_a_user_erasure_under_their_handle(world: World) -> None:
+    from server.auth.context import set_current_auth
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app import handlers
+
+    w = world
+    await run_reads.begin(w.org, "z2", X)
+    # A read for the audience `user:pat` is recorded under the handle it resolved to.
+    await _read(w.org, "run:z2", X, NS, audience=f"user:{HANDLE}")
+    run = {"X-Loom-Run-Id": "z2"}
+    key, doc = "pat_hours", "people/pat.md"
+    fact = {"namespace": NS, "agent": "a", "memory_key": key, "value": "Pat meets after lunch."}
+    page = {"namespace": NS, "source_uri": doc, "content": "# Pat\n\nMeets after lunch.\n"}
+    for op, body in (("memory.set", fact), ("knowledge.upsert", page)):
+        wrote = await w.ok(w.x, op, body, **run)
+        assert wrote["input_namespaces"] == ["user:pat/sa:x"], op
+    stored = [
+        *await w.rows("loom.memory", "memory_key", key),
+        *await w.rows("loom.documents", "source_uri", doc),
+    ]
+    assert [r["user_id"] for r in stored] == [HANDLE, HANDLE]
+    set_current_auth(None)  # the operator's own call, outside any request of the cases above
+    out = await handlers.handle_erasure_request(
+        ErasureRequestInput(org=w.org, scope_type="user_id", scope_value=HANDLE, requester="ops")
+    )
+    assert out.status == "completed", out
+    tables = ("loom.memory", "loom.documents", "loom.label_sets")
+    assert {t: out.residue.get(t, 0) for t in tables} == dict.fromkeys(tables, 0), out.residue
+    assert await w.rows("loom.memory", "memory_key", key) == []
+    assert await w.rows("loom.documents", "source_uri", doc) == []
 
 
 async def test_label_person_writes_is_set_over_http_alone_and_labels_a_persons_write(
@@ -405,10 +498,9 @@ async def test_label_person_writes_is_set_over_http_alone_and_labels_a_persons_w
     before = await w.ok(w.p1, "memory.set", rota, **run)
     assert (before["label_checked"], before["input_namespaces"]) == (True, [])
 
-    register = {"namespace": NS, "owner_email": "owner@example.com"}
-    turned = await w.ok(w.admin, "namespace.register", {**register, "label_person_writes": True})
+    turned = await w.ok(w.admin, "namespace.register", {**REGISTER, "label_person_writes": True})
     assert turned["label_person_writes"] is True and await w.label_person_writes() == 1
-    call = {"op": "namespace.register", "arguments": {**register, "label_person_writes": False}}
+    call = {"op": "namespace.register", "arguments": {**REGISTER, "label_person_writes": False}}
     rpc = {
         "jsonrpc": "2.0",
         "id": 1,
@@ -432,7 +524,7 @@ async def test_label_person_writes_is_set_over_http_alone_and_labels_a_persons_w
     assert after["input_namespaces"] == ["r1"]
     stored = await w.rows("loom.memory", "memory_key", "rota_next")
     assert [r["namespace"] for r in stored] == [f"{NS}~derived"]
-    await run_reads._mark_incomplete(w.org, P1, ["run:p0"], run_reads.Ident())
+    await run_reads._mark_incomplete(_recording(w.org, P1, "run:p0"))
     rota_last = {**note, "memory_key": "rota_last", "value": "Leave goes on the shared sheet."}
     pending = await w.op(w.p1, "memory.set", rota_last, **run)
     assert pending.status_code == 503, pending.text[:400]
@@ -442,3 +534,96 @@ async def test_label_person_writes_is_set_over_http_alone_and_labels_a_persons_w
         labels.RUN_INCOMPLETE_TEXT,
     )
     assert await w.rows("loom.memory", "memory_key", "rota_last") == []
+
+
+async def test_person_read_during_outage_refuses_later_write(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = world
+    register = {**REGISTER, "label_person_writes": True}
+    await w.ok(w.admin, "namespace.register", register)
+    await run_reads.begin(w.org, "p9", P1)
+    run = {"X-Loom-Run-Id": "p9"}
+
+    async def unavailable(rows: Any) -> None:
+        # What the store raises for any failure of its insert.
+        raise run_reads.RunReadsUnavailable("ConnectionError")
+
+    read = {"namespace": "r1", "agent": "a", "user_id": "p1", "memory_key": KEY}
+    with monkeypatch.context() as m:
+        m.setattr(run_reads.store, "insert", unavailable)
+        served = await w.op(w.p1, "memory.get", read, **run)
+    # A person's read is served though its record was not stored: the run is marked instead.
+    assert served.status_code == 200, served.text[:400]
+    note = {"namespace": NS, "agent": "a", "memory_key": "after_outage", "value": "Noted."}
+    refused = await w.op(w.p1, "memory.set", note, **run)
+    assert refused.status_code == 503, refused.text[:400]
+    detail = refused.json()["detail"]
+    assert (detail["reason"], detail["message"], detail["retryable"]) == (
+        "derivation_pending",
+        labels.RUN_INCOMPLETE_TEXT,
+        False,
+    )
+    assert await w.rows("loom.memory", "memory_key", "after_outage") == []
+
+
+async def test_a_personal_agent_that_declares_nothing_is_refused_where_people_are_labelled(
+    world: World,
+) -> None:
+    from server.auth.jwt import mint_token
+
+    w = world
+    agent = mint_token(
+        "sa:p1-helper", w.org, [NS], ["writer"], ttl_seconds=600, credential_kind="personal_agent"
+    )
+    body = {"namespace": NS, "agent": "a", "memory_key": "standup", "value": "Standup at nine."}
+    # Off by default: a personal agent's write needs no declaration.
+    assert (await w.ok(agent, "memory.set", body))["label_checked"] is True
+    register = {**REGISTER, "label_person_writes": True}
+    await w.ok(w.admin, "namespace.register", register)
+    late = {**body, "memory_key": "standup_moved", "value": "Standup moves to ten."}
+    refused = await w.op(agent, "memory.set", late)
+    assert refused.status_code == 422, refused.text[:400]
+    detail = refused.json()["detail"]
+    assert (detail["reason"], detail["setting"], detail["namespaces"], detail["message"]) == (
+        "derivation_required",
+        "label_person_writes",
+        [],
+        labels.PERSONAL_AGENT_TEXT.format(fields="derived_from, derived_from_run"),
+    )
+    assert await w.rows("loom.memory", "memory_key", "standup_moved") == []
+    # A declaration says what it read: stored, labelled from it.
+    wrote = await w.ok(agent, "memory.set", {**late, "labels": []})
+    assert (wrote["label_checked"], wrote["input_namespaces"]) == (True, [])
+
+
+async def test_a_bots_write_audits_the_reads_its_label_leaves_out(world: World) -> None:
+    from server.auth.jwt import mint_token
+
+    w = world
+    # A token run that read r1, then a run that read the target alone: the run counts.
+    token = mint_token("sa:x", w.org, [NS], ["writer"], ttl_seconds=600, jti=X.token_id)
+    await _read(w.org, f"tok:{X.token_id}::", X, "r1")
+    await run_reads.begin(w.org, "y1", X)
+    await _read(w.org, "run:y1", X, NS)
+    body = {"namespace": NS, "agent": "a", "memory_key": "rota", "value": "Rota on Mondays."}
+    wrote = await w.ok(token, "memory.set", body, **{"X-Loom-Run-Id": "y1"})
+    assert (wrote["label_checked"], wrote["input_namespaces"]) == (True, [])
+    audited = await w.audited("rota")
+    assert (audited["writer_rule"], audited["token_run_excluded"]) == ("bot", ["r1"])
+    assert "excluded_reads" not in audited
+
+    # A bot registered to declare builds its label from its declarations alone.
+    declares = mint_token(
+        "sa:x", w.org, [NS], ["writer"], ttl_seconds=600, bot_flags={"declares_derivation": True}
+    )
+    await run_reads.begin(w.org, "y2", X)
+    await _read(w.org, "run:y2", X, "r1")
+    # A text of its own: one that restates `rota` is merged into it, stores nothing and
+    # writes no receipt.
+    note = {"memory_key": "rota_note", "value": "Leave requests go on the shared sheet."}
+    complete = {**body, **note, "labels": [], "derived_from_complete": True}
+    wrote = await w.ok(declares, "memory.set", complete, **{"X-Loom-Run-Id": "y2"})
+    assert (wrote["label_checked"], wrote["input_namespaces"], wrote["noop"]) == (True, [], False)
+    audited = await w.audited("rota_note")
+    assert (audited["declaration"], audited["excluded_reads"]) == ("complete", ["r1"])

@@ -5,6 +5,7 @@ sentence an answer's `next` carries."""
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ import pytest
 
 from server.knowledge.app import resting_documents as rd
 from server.memory.api.models_decision import RestingDocumentOut
+from tests.unit import receipt_fakes
 
 _D = "decision:0123456789abcdef"
 _E = "decision:fedcba9876543210"
@@ -31,6 +33,7 @@ async def test_lists_twenty_readable_and_counts_readable_only(
     removed = ("docs", "page-07.md")
     untitled = ("docs", "page-03.md")  # deleted after its head was read
     asked: dict[str, Any] = {}
+    classes = {"page-01.md": "external", "page-02.md": "asserted"}
 
     async def resting_pages(org, namespace, keys, *, limit, ch=None):
         asked["pages"] = (org, namespace, list(keys), limit)
@@ -50,6 +53,10 @@ async def test_lists_twenty_readable_and_counts_readable_only(
                 "namespace": ns,
                 "source_uri": uri,
                 "title": "" if uri == "page-00.md" else uri.upper(),
+                "revision": 1,
+                # a synced page, one written in Loom, and the rest written before
+                # documents stored a class
+                "source_class": classes.get(uri, ""),
             }
             for ns, uri in addresses
             if (ns, uri) != untitled
@@ -73,6 +80,58 @@ async def test_lists_twenty_readable_and_counts_readable_only(
         namespace="docs", source_uri="page-00.md", title="page-00.md"
     )
     assert out.listed[1].title == "PAGE-01.MD" and out.listed[3].title == "page-03.md"
+    # A title names its document's copied class, so the fence reaches a synced page's
+    # title, and one of no stored class reads as copied; a source_uri names none.
+    assert [d.source_class for d in out.listed[:5]] == ["", "external", "", "", "imported"]
+
+
+@pytest.fixture
+def written(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]]]:
+    yield from receipt_fakes.captured_inserts(monkeypatch)
+
+
+async def test_a_listed_document_is_receipted_at_the_revision_its_title_was_read_from(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
+) -> None:
+    """decision.record's receipts of the documents it lists: each at the revision of the
+    row its title was read from, and one the titles read missed at 0, not recorded, so
+    every listed document has one."""
+    from server.knowledge.app import link_targets
+    from server.knowledge.store import document_links, documents
+    from server.memory.app import after_write
+    from server.memory.app.read_receipts import records_receipts, resting_items
+    from server.memory.domain.read_receipts import DOCUMENT
+
+    pages = [("docs", "a.md"), ("docs", "gone.md")]
+
+    async def resting_pages(org, namespace, keys, *, limit, ch=None):
+        return pages
+
+    async def readable(org, targets, *, verified=False):
+        return set(targets)
+
+    async def document_heads(org, targets, *, deleted=False):
+        return {t: object() for t in targets}
+
+    async def page_documents(org, addresses, **kw):
+        return [{"namespace": "docs", "source_uri": "a.md", "title": "A", "revision": 4}]
+
+    monkeypatch.setattr(document_links, "resting_pages", resting_pages)
+    monkeypatch.setattr(link_targets, "readable", readable)
+    monkeypatch.setattr(link_targets, "document_heads", document_heads)
+    monkeypatch.setattr(documents, "page_documents", page_documents)
+
+    @records_receipts(resting_items)
+    async def record(_input: Any) -> Any:
+        resting = await rd.resting_documents("o", "n", [_D])
+        return SimpleNamespace(resting_documents=resting.listed)
+
+    await record(receipt_fakes.INPUT)
+    await after_write.drain()
+    assert sorted(receipt_fakes.receipts_of(written)) == [
+        receipt_fakes.receipt(DOCUMENT, "docs", "a.md", 4),
+        receipt_fakes.receipt(DOCUMENT, "docs", "gone.md", 0),
+    ]
 
 
 async def test_no_resting_page_reads_nothing_more(monkeypatch: pytest.MonkeyPatch) -> None:

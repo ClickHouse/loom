@@ -1,9 +1,9 @@
 /**
- * Ask to remove… on a meeting transcript, a Slack thread or a decision from one: the
- * participant asks the namespace's admins to keep the item out of Loom or to remove their
- * words from it (`knowledge.reports.request_removal`, a viewer's op). The request reaches
- * the admins with the person's name and email, and the person follows it under Reports you
- * filed.
+ * Ask to remove… on a meeting transcript, a thread, a page that names who wrote its blocks
+ * or a decision from a meeting or thread: the participant asks the namespace's admins to
+ * keep the item out of Loom or to remove their words from it
+ * (`knowledge.reports.request_removal`, a viewer's op). The request reaches the admins
+ * with the person's name and email, and the person follows it under Reports you filed.
  */
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -32,12 +32,15 @@ import { useStore } from "../lib/state";
 /** What the server answers for an item the caller cannot read, as for a missing one. */
 const NOT_FOUND = "This item can't be read any more, so nothing was sent.";
 
+/** What Ask to remove names its item: a chat, issue, change request or email thread is a thread. */
+export type RemovalNoun = "meeting" | "thread" | "page";
+
 export interface AskToRemoveProps {
   /** The namespace that holds the item: the request goes to its admins. */
   place: Pick<Identity, "org" | "namespace">;
   target: RemovalTarget;
-  /** "meeting" or "thread": what the keep-out choice names. */
-  noun: "meeting" | "thread";
+  /** What the keep-out choice names the item. */
+  noun: RemovalNoun;
   onClose: () => void;
 }
 

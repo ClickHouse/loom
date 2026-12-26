@@ -206,6 +206,28 @@ async def test_the_memo_is_a_copy_and_expires(monkeypatch: pytest.MonkeyPatch) -
     assert ns.scans == 2  # expired → recomputed
 
 
+async def test_a_reader_the_label_condition_narrows_neither_reads_nor_keeps_the_memo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a reader for whom a removal of the namespace lapsed is served the answer
+    another reader computed (its counts and communities read rows and a graph withheld from
+    it), or when its own answer is kept or published for another reader."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    ns = _Namespace().install(monkeypatch)
+    await _taxonomy()
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"n": ("m#0:r",)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    await _taxonomy()
+    await _taxonomy()
+    assert ns.scans == 3 and len(ns.published) == 1
+    assert len(ns.ch.statements("max(version) FROM loom.memory")) == 1
+
+
 async def test_a_client_without_a_version_is_never_remembered(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

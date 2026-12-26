@@ -218,7 +218,7 @@ def _run(args: argparse.Namespace, base_url: str | None, body: dict[str, Any]) -
     try:
         asyncio.run(_export(args, base_url, body, walk))
     except NotAppliedError as e:
-        cli_output.report("erasure export", e)
+        cli_output.report("erasure export", e, args)
         print(f"loom erasure: {walk.at()}: nothing was written", file=sys.stderr)
         return 1
     except LoomError as e:

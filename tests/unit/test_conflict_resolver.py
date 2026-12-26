@@ -17,10 +17,12 @@ from typing import Any
 import pytest
 
 from server.core.errors import PreconditionFailedError
+from server.core.hashing import sha256_value
 from server.memory.app import conflict_resolver as resolver
 from server.memory.app import intent_marks
 from server.memory.domain import conflict_resolution as cr
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
+from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import conflict_resolver as queue
 from server.settings import Settings, settings
 from tests.unit import clickhouse_local
@@ -564,6 +566,43 @@ def test_a_judged_conflicted_event_is_read_again_once_and_a_judged_claim_is_not(
         {"capped": []},
     )
     assert sorted(r["memory_key"] for r in rows) == ["event:1", "older"]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_neither_queue_arm_reads_a_row_of_a_derived_shadow() -> None:
+    # A shadow holds rows of several label sets: a row a labelled write left owed, or
+    # flagged with no judgement, is read by neither arm, while its target's twin is.
+    values = ", ".join(
+        f"('o', '{ns}', '{k}', 2, {mark}, '{status}')"
+        for ns in ("ns", "ns~derived")
+        for k, mark, status in (
+            ("owed", "toDateTime(1, 'UTC')", "active"),
+            ("flagged", "NULL", "conflicted"),
+        )
+    )
+    table = (
+        "CREATE TABLE loom.memory_embeddings (org String, namespace String, memory_key String,"
+        " embedding_dim UInt16, conflict_checked_at Nullable(DateTime('UTC')), status String,"
+        " tags Array(String) DEFAULT [], source_class String DEFAULT '',"
+        " tombstoned_at Nullable(DateTime), scope String DEFAULT 'private',"
+        " created_at DateTime DEFAULT now()) ENGINE = Memory"
+    )
+    insert = (
+        "INSERT INTO loom.memory_embeddings (org, namespace, memory_key, embedding_dim,"
+        f" conflict_checked_at, status) VALUES {values}"
+    )
+    setup = [
+        "CREATE DATABASE IF NOT EXISTS loom",
+        table,
+        clickhouse_local.ddl("namespaces"),
+        clickhouse_local.ddl("erasure_requests"),
+        insert,
+    ]
+    params = {"capped": [], "max_age": 30}
+    for arm, key in ((queue._OWED, "owed"), (queue._UNJUDGED, "flagged")):
+        sql = f"SELECT namespace, memory_key FROM loom.memory_embeddings WHERE {arm}"
+        rows = clickhouse_local.run(setup, sql, params)
+        assert [(r["namespace"], r["memory_key"]) for r in rows] == [("ns", key)]
 
 
 # --- one row --------------------------------------------------------------------------------
@@ -1778,6 +1817,47 @@ async def test_unlinking_a_pair_leaves_other_flags_and_reactivates_a_row_left_wi
     assert await resolver._clear("o", stored["m1"], stored["m2"]) is False and written == []
 
 
+@pytest.mark.parametrize(
+    ("change", "cleared"),
+    [
+        ({"content_sha256": sha256_value({"limit": 5})}, True),
+        ({"value_text": REDACTED_VALUE, "value_json": "{}"}, True),
+        (
+            {
+                "value_text": '{"limit": 6}',
+                "value_json": '{"limit": 6}',
+                "content_sha256": sha256_value({"limit": 6}),
+            },
+            False,
+        ),
+    ],
+    ids=["verified", "redacted", "revised"],
+)
+async def test_a_clear_lands_on_the_row_it_read_verified_or_redacted_since(
+    monkeypatch, change: dict[str, Any], cleared: bool
+) -> None:
+    """A clear reads no text, so a redacted row's flag goes too; the flags of a revision
+    are its own write's."""
+    import server.memory.store as memory_repo
+
+    flagged = {"status": "conflicted", "conflict_with": ["m2"], "version": 4}
+    value = {"value_text": '{"limit": 5.0}', "value_json": '{"limit": 5}'}
+    read = _mem("m1", content_sha256=sha256_value({"limit": 5.0}), **flagged, **value)
+    head = NS(**(vars(read) | {"version": 5} | change))
+
+    async def write(_org, _ids, update, *, skip, on_written, **_kw):
+        rows = [] if skip(head) else [{"status": head.status, **update(head)}]
+        on_written(rows)
+        return len(rows)
+
+    async def mirror(*_a, **_kw):
+        return 0
+
+    monkeypatch.setattr(memory_repo, "write_versions_by_ids", write)
+    monkeypatch.setattr(memory_repo, "mirror_status_to_embeddings", mirror)
+    assert await resolver._unlink("o", read, "m2") is cleared
+
+
 @pytest.fixture
 def retire_env(monkeypatch: pytest.MonkeyPatch) -> NS:
     from server.memory.app import auto_resolution, conflicts, intent_marks, projection_failures
@@ -1987,6 +2067,8 @@ def pass_env(monkeypatch: pytest.MonkeyPatch) -> NS:
     e.missing = None
     monkeypatch.setattr(worker, "_state", worker._State())
     monkeypatch.setattr(resolver, "model_missing", lambda: e.missing)
+    # Each pass reads the switch, which the unit suite's fake LLM resolves off.
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
 
     def _ns(r: dict[str, Any]) -> tuple[str, str]:
         return (r["org"], r["namespace"])
@@ -2406,6 +2488,40 @@ async def test_an_unknown_model_warns_once_and_stops_the_pass(
     assert sum("unavailable" in r.message for r in caplog.records) == 1
 
 
+async def test_none_taking_effect_mid_pass_leaves_the_rows_owed_with_no_error_or_pause(
+    pass_env: NS, monkeypatch
+) -> None:
+    """A configuration that sets LOOM_LLM_PROVIDER=none applied during the first row's
+    judgement refuses its client: that row and the rows after it stay owed, with no error,
+    attempt, stamp or pause, and no further row is taken."""
+    from server.llm import client as llm_client
+    from server.memory.workers import conflict_resolver as worker
+
+    monkeypatch.setattr(settings, "memory_conflict_resolver_concurrency", 1)
+    monkeypatch.setattr(settings, "llm_provider", "openai")
+    monkeypatch.setattr(settings, "llm_model", "gpt-6-luna")
+    pass_env.owed = [_q(memory_key="k1"), _q(memory_key="k2"), _q(memory_key="k3")]
+    resolve = resolver.resolve_row
+    taken: list[str] = []
+
+    async def none_during_the_first(q, **kw):
+        taken.append(q["memory_key"])
+        if q["memory_key"] == "k1":
+            monkeypatch.setattr(settings, "llm_provider", "none")
+            monkeypatch.setattr(settings, "llm_model", "")
+            llm_client.reset()
+            # the row's judgement, as resolve_row makes it: its refusal must reach the
+            # pass as LLMDisabledError, not as a model failure that pauses the worker
+            await resolver.judge(cr.Note("m1", q["memory_key"], "v"), [])
+        return await resolve(q, **kw)
+
+    monkeypatch.setattr(resolver, "resolve_row", none_during_the_first)
+    out = await pass_env.run()
+    assert taken == ["k1"] and pass_env.resolved == [] and pass_env.stamped == []
+    assert out["errored"] == 0
+    assert worker._state.attempts == {} and worker._state.paused_until == 0.0
+
+
 async def test_with_no_key_a_pass_reads_nothing_and_warns_once(pass_env: NS, caplog) -> None:
     pass_env.owed = [_q(memory_key="k1")]
     pass_env.missing = "no key for gpt-6.1-sol"
@@ -2639,15 +2755,25 @@ def test_a_resolver_without_its_key_warns_once_at_boot(monkeypatch, caplog) -> N
     import server.llm.client as llm_client
     import server.settings as settings_mod
 
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.setattr(settings_mod, "settings", Settings(_env_file=None, llm_provider="openai"))
-    with caplog.at_level("WARNING"):
-        llm_client.log_conflict_resolver_resolution()
-    assert [r.message for r in caplog.records if "judged once the key is set" in r.message]
-    caplog.clear()
-    monkeypatch.setenv("OPENAI_API_KEY", "k")
-    with caplog.at_level("WARNING"):
-        llm_client.log_conflict_resolver_resolution()
+    def warnings(provider: str, *keys: str) -> list[str]:
+        for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+            monkeypatch.delenv(key, raising=False)
+        for key in keys:
+            monkeypatch.setenv(key, "k")
+        loaded = Settings(_env_file=None, llm_provider=provider)
+        monkeypatch.setattr(settings_mod, "settings", loaded)
+        caplog.clear()
+        with caplog.at_level("INFO"):
+            llm_client.log_job_problems()
+        return [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+
+    [line] = warnings("anthropic", "ANTHROPIC_API_KEY")
+    assert "LOOM_CONFLICT_RESOLVER_MODEL" in line
+    # The rankings that only order results are said below a warning.
+    assert {r.levelname for r in caplog.records} == {"WARNING", "INFO"}
+    assert warnings("anthropic", "ANTHROPIC_API_KEY", "OPENAI_API_KEY") == []
+    # Without the main model's key that comes first (`llm_key_missing`).
+    assert warnings("openai") == []
     assert caplog.records == []
 
 

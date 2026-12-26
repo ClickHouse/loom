@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from server.memory.api.models_instructions import (
@@ -13,13 +14,15 @@ from server.memory.api.models_instructions import (
 from server.memory.app.instructions import handle_instructions_sync, normalise_repo
 from server.memory.app.instructions_plan import handle_instructions_plan
 from server.operations.base import Operation, Role
+from server.operations.reply_shape import ReplyShape
 
 
 def _sync_audit_subject(
-    input: InstructionsSyncInput, out: InstructionsSyncOutput
+    input: InstructionsSyncInput, response: Mapping[str, Any]
 ) -> dict[str, Any]:
     """Counts only: `loom.audit_log` outlives erasures, so it never holds the markers or
-    the remote URL (which may carry a credential)."""
+    the remote URL (which may carry a credential). `response` is the answer as the
+    transport dumped it, not the handler's model."""
     return {
         "repo": normalise_repo(input.repo),
         "commit": input.commit,
@@ -27,8 +30,8 @@ def _sync_audit_subject(
         "declined": len(input.declined),
         "kept": len(input.kept),
         "undeclined": len(input.undeclined),
-        "applied": out.applied,
-        "rows": out.present + out.declined + out.kept + out.undeclined,
+        "applied": response["applied"],
+        "rows": sum(response[k] for k in ("present", "declined", "kept", "undeclined")),
     }
 
 
@@ -72,4 +75,8 @@ memory_instructions_plan = Operation(
     session_content=True,
     skip_namespace_authz=True,
     row_scoped=True,  # The handler authorizes each namespace it names
+    # Cut where the reply is largest, with no continuation: a `next` repeats the call's
+    # arguments, and this call's are the repository's instruction files, up to 8 of
+    # 256 KiB, whose lines a replay would embed again.
+    reply_shape=ReplyShape(kind="items", narrow=("count_only", "limit")),
 )

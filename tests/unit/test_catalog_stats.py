@@ -1,6 +1,6 @@
 """`catalog_stats.refresh`: one generation of a source's catalogue rows, its items and
 their states, its copies counted per item and access list, and its four clocks, with the
-stores faked and the time passed in."""
+stores and the time faked."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ def _group(
 
 
 def _refresh(src: KnowledgeSource, **kw: Any) -> int:
-    return asyncio.run(catalog_stats.refresh(src, **{"now": NOW, **kw}))
+    return asyncio.run(catalog_stats.refresh(src, **kw))
 
 
 def _raises_incident(body: dict[str, Any], at: datetime = NOW) -> bool:
@@ -115,6 +115,30 @@ def test_a_mirrored_source_keeps_every_row_in_its_mirror_per_access_list(
     # The mirror's own state row, under the source id.
     assert stores.state_reads == [(MIRROR, {"src-chat": "src-chat"})]
     assert stores.count_reads[0]["tags"] == ["source-id:src-chat"]
+
+
+def test_a_refresh_stamps_its_rows_once_it_has_counted_the_copies(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rows carry the time the refresh's own count of the copies ended, not the time
+    it began: a row stamped before a long count lands after a catalogue's first page read
+    the stats, yet a later page of that chain, which reads the rows stamped by its first
+    page's time, would read it. The count is still judged due, and read, as of the
+    refresh's start."""
+    count_rows = catalog_stats.catalog_store.count_rows  # the fake `stores` installed
+
+    async def slow_count(org: str, namespace: str, **kw: Any) -> Any:
+        stores.now = NOW + timedelta(seconds=20)  # a count statement that ran 20 s
+        return await count_rows(org, namespace, **kw)
+
+    monkeypatch.setattr(catalog_stats.catalog_store, "count_rows", slow_count)
+    stores.groups = [_group("channel:C1", 3)]
+    asyncio.run(catalog_stats.refresh(source()))
+    counted = NOW + timedelta(seconds=20)
+    assert {r["computed_at"] for r in stores.written} == {counted}
+    clocks = stores.clocks()
+    assert clocks["items"]["at"] == clocks["counts"]["at"] == counted.isoformat()
+    assert clocks["counts"]["read_at"] == NOW.isoformat()
 
 
 def test_an_unchanged_generation_writes_only_its_clocks_row(stores: Stores) -> None:
@@ -199,8 +223,8 @@ def test_a_source_with_too_many_groups_gets_no_count_rows(
     _refresh(source())
     assert len(stores.count_reads) == 1
     stores.refreshed(NOW)
-    later = NOW + timedelta(seconds=catalog_stats.STATS_REWRITE_S)
-    _refresh(source(), now=later)
+    later = stores.now = NOW + timedelta(seconds=catalog_stats.STATS_REWRITE_S)
+    _refresh(source())
     assert stores.clocks()["counts"] == {"read_at": later.isoformat(), "mark": "8:80", "at": None}
     assert len(stores.count_reads) == 2
 
@@ -242,17 +266,19 @@ def test_a_count_kept_through_failed_reads_stops_standing_a_day_before_the_ttl(
     stores.groups = [_group("channel:C1", 3)]
     _refresh(source())
     stores.refreshed(NOW)
-    almost = NOW + timedelta(seconds=catalog_stats.STANDS_MAX_S - 1)
-    _refresh(source(), now=almost, read_counts=False)
+    stores.now = NOW + timedelta(seconds=catalog_stats.STANDS_MAX_S - 1)
+    _refresh(source(), read_counts=False)
     assert stores.clocks()["counts"]["at"] == NOW.isoformat()
     cadence = timedelta(seconds=catalog_stats.REFRESH_AFTER_S)
     expired = NOW + timedelta(seconds=catalog_stats.STANDS_MAX_S)
     stores.refreshed(expired - cadence)
-    _refresh(source(), now=expired, read_counts=False)
+    stores.now = expired
+    _refresh(source(), read_counts=False)
     assert stores.clocks()["counts"] is None
     assert catalog_stats.STANDS_MAX_S < catalog_stats.STATS_TTL_S
     stores.refreshed(expired)
-    _refresh(source(), now=expired + cadence)
+    stores.now = expired + cadence
+    _refresh(source())
     counts = stores.clocks()["counts"]
     assert counts["read_at"] == (expired + cadence).isoformat() and counts["at"] is not None
 
@@ -380,12 +406,12 @@ def test_the_clocks_round_trip_and_each_lag_is_observed(stores: Stores) -> None:
     }
     _refresh(source())
     [row] = stores.rows("clocks")
-    clocks = catalog_stats.clocks_from_body(row["body"])
+    clocks = modes.clocks_from_body(row["body"])
     assert clocks is not None
     assert clocks.content.state == "current" and clocks.deletion.state == "current"
     assert dict(stores.lags) == {"content": 30.0, "deletion": 90.0}
-    assert catalog_stats.clocks_from_body("{}") is None
-    assert catalog_stats.clocks_from_body('{"clocks": {"content": {}}}') is None
+    assert modes.clocks_from_body("{}") is None
+    assert modes.clocks_from_body('{"clocks": {"content": {}}}') is None
 
 
 def test_the_listing_state_follows_the_permissions_clock() -> None:
@@ -409,7 +435,7 @@ def test_nothing_is_written_until_the_fleet_runs_the_migration(
         asked.append(migration)
         return state[0]
 
-    monkeypatch.setattr(catalog_stats.machines, "fleet_state", fleet_state)
+    monkeypatch.setattr(catalog_stats.instances, "fleet_state", fleet_state)
     monkeypatch.setattr(catalog_stats.ch, "get_client", lambda: object())
     assert asyncio.run(catalog_stats.require_stats_fleet()) is False
     assert asked == [catalog_stats.catalog_store.STATS_MIGRATION]
@@ -445,3 +471,199 @@ def test_the_row_builder_holds_every_column_of_the_table() -> None:
         stat_row(
             ORG, NS, "src", home_namespace=NS, source_name="s", kind="item", computed_at=NOW, size=1
         )
+
+
+def test_a_follow_items_channels_are_items_and_the_waiting_ones_say_since_when(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A followed channel read or past the follow limit is an item; one waiting for its
+    notice is an item waiting since it began, until a confirmation of the current notice
+    given since; one the patterns no longer match is none; a channel item of its own is
+    listed once."""
+    notices: list[str] = []
+
+    async def follow_notice_sha256(src: KnowledgeSource, detail: Any) -> str:
+        notices.append(src.name)
+        return "n" * 64
+
+    monkeypatch.setattr(catalog_stats.slack_sources, "follow_notice_sha256", follow_notice_sha256)
+    since = "2026-03-01T10:00:00Z"
+    stores.detail = {
+        "slack_channels": {
+            "CA": {"name": "alpha", "follow": "reading", "since": _ts(NOW - timedelta(hours=1))},
+            "CB": {"name": "beta", "follow": "follow_capped"},
+            "CW": {"name": "welcome", "follow": "pending_notice", "pending_since": since},
+            "CO": {"name": "old", "follow": "pending_notice", "pending_since": since},
+            "CN": {"name": "renewed", "follow": "pending_notice", "pending_since": since},
+            "CX": {"name": "gone-x", "follow": "pending_notice", "pending_since": since},
+            "CS": {"name": "stopped", "follow": "stopped"},
+            "CI": {"name": "own", "follow": "reading"},
+        },
+        "follow_confirmed": {
+            "CO": {"at": "2026-03-01T11:00:00Z", "notice_sha256": "o" * 64},  # another notice
+            "CN": {"at": "2026-03-01T11:00:00Z", "notice_sha256": "n" * 64},
+        },
+    }
+    src = source(
+        kind="slack",
+        items=[
+            {"type": "follow", "include": ["*"], "exclude": ["gone-*"]},
+            {"type": "channel", "id": "CI", "name": "own"},
+        ],
+    )
+    _refresh(src)
+    items = {r["item_key"]: r for r in stores.rows("item")}
+    assert sorted(items) == [
+        "channel:CA",
+        "channel:CB",
+        "channel:CI",
+        "channel:CN",
+        "channel:CO",
+        "channel:CW",
+    ]
+    waiting = {k for k, r in items.items() if r["confirmation"] == "pending_notice"}
+    assert waiting == {"channel:CO", "channel:CW"}
+    assert items["channel:CW"]["pending_since"] == datetime.fromisoformat(since)
+    assert items["channel:CW"]["follow_state"] == "pending_notice"
+    assert (items["channel:CN"]["confirmation"], items["channel:CN"]["pending_since"]) == (
+        "confirmed",
+        None,
+    )
+    assert items["channel:CB"]["follow_state"] == "follow_capped"
+    assert items["channel:CA"]["content_at"].replace(microsecond=0) == NOW - timedelta(hours=1)
+    assert notices == ["chat"]
+
+
+@pytest.mark.parametrize("access", ["namespace", "members"])
+def test_a_channel_a_source_of_private_channels_does_not_read_is_private(
+    stores: Stores, access: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No viewer of the namespace learns of a channel a source that reads private
+    channels does not read: one waiting for its notice, or one the follow limit left out
+    before it was read. Its row is private, so only admins see it, whoever reads the
+    source's copies. A channel it reads, read before the limit left it out, or confirmed
+    for the current notice keeps the source's own rule."""
+
+    async def follow_notice_sha256(src: KnowledgeSource, detail: Any) -> str:
+        return "n" * 64
+
+    monkeypatch.setattr(catalog_stats.slack_sources, "follow_notice_sha256", follow_notice_sha256)
+    confirmed, since = "2026-02-01T11:00:00+00:00", "2026-02-01T10:00:00+00:00"
+    stores.detail = {
+        "slack_channels": {
+            "CA": {"name": "alpha", "follow": "reading", "confirmed_at": confirmed},
+            "CK": {"name": "kept", "follow": "follow_capped", "confirmed_at": confirmed},
+            "CN": {"name": "notified", "follow": "pending_notice", "pending_since": since},
+            "CU": {"name": "unread", "follow": "follow_capped"},
+            "CW": {"name": "welcome", "follow": "pending_notice", "pending_since": NOW.isoformat()},
+        },
+        "follow_confirmed": {"CN": {"at": confirmed, "notice_sha256": "n" * 64}},
+    }
+    options = {"private_channels": {"access": access}, "audience_attested": True}
+    mirrored = access == "members"
+    over: dict[str, Any] = {"access": MIRRORED_ACCESS, "mirror": MIRROR} if mirrored else {}
+    src = source(
+        kind="slack",
+        kind_options=options,
+        items=[{"type": "follow", "include": ["*"], "exclude": []}],
+        **over,
+    )
+    _refresh(src)
+    items = {r["item_key"]: r["item_private"] for r in stores.rows("item")}
+    assert items == {
+        "channel:CA": mirrored,
+        "channel:CK": mirrored,
+        "channel:CN": mirrored,
+        "channel:CU": True,
+        "channel:CW": True,
+    }
+
+
+def test_a_follow_item_with_no_confirmed_waiting_channel_builds_no_notice(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A confirmation that settles no waiting channel (one now read, one given before its
+    channel began to wait again) leaves the notice unbuilt: no read of it can fail the
+    refresh, and the waiting channel still waits."""
+    notices: list[str] = []
+
+    async def follow_notice_sha256(src: KnowledgeSource, detail: Any) -> str:
+        notices.append(src.name)
+        return "n" * 64
+
+    monkeypatch.setattr(catalog_stats.slack_sources, "follow_notice_sha256", follow_notice_sha256)
+    stores.detail = {
+        "slack_channels": {
+            "CA": {"name": "alpha", "follow": "reading"},
+            "CW": {
+                "name": "welcome",
+                "follow": "pending_notice",
+                "pending_since": "2026-03-01T10:00:00Z",
+            },
+        },
+        "follow_confirmed": {
+            "CA": {"at": "2026-02-01T11:00:00Z", "notice_sha256": "n" * 64},
+            "CW": {"at": "2026-02-01T11:00:00Z", "notice_sha256": "n" * 64},
+        },
+    }
+    _refresh(source(kind="slack", items=[{"type": "follow", "include": ["*"], "exclude": []}]))
+    items = {r["item_key"]: r["confirmation"] for r in stores.rows("item")}
+    assert items == {"channel:CA": "confirmed", "channel:CW": "pending_notice"}
+    assert notices == []
+
+
+TEAM_ITEMS = [
+    {"type": "team", "id": "T1"},
+    {"type": "team", "id": "T2"},
+    {"type": "team", "id": "T3"},
+    {"type": "team", "id": "T4"},
+]
+TEAM_STATE = {
+    "linear_teams": {
+        "T1": {"name": "Engineering", "status": "ok", "private": ""},
+        "T2": {"name": "Security", "status": "private_withheld", "private": "1"},
+        # A private team the key's account no longer sees keeps `private` and its name.
+        "T3": {"name": "Legal", "status": "not_visible", "private": "1"},
+        "T4": {"name": "Support", "status": "not_visible", "private": ""},
+    }
+}
+
+
+def test_a_tracker_source_counts_its_issues_per_team_and_its_other_copies_by_source(
+    stores: Stores,
+) -> None:
+    stores.detail = TEAM_STATE
+    stores.groups = [_group("team:T1", 3), _group("", 2)]
+    _refresh(source(kind="linear", name="tracker", items=TEAM_ITEMS))
+    counts = {r["item_key"]: r["documents"] for r in stores.rows("count")}
+    assert counts == {"team:T1": 3, "": 2}
+    items = {r["item_key"]: r for r in stores.rows("item")}
+    assert items["team:T1"]["item_name"] == "Engineering"
+    # A private team withheld or no longer seen is no reader's: only admins see its item.
+    assert {k: r["item_private"] for k, r in items.items()} == {
+        "team:T1": False,
+        "team:T2": True,
+        "team:T3": True,
+        "team:T4": False,
+    }
+
+
+def test_a_tracker_source_in_the_mirror_keeps_every_team_item_private(stores: Stores) -> None:
+    stores.detail = {
+        "linear_teams": {"T1": {"name": "Engineering", "status": "ok", "private": "1"}}
+    }
+    stores.groups = [_group("team:T1", 2, MEMBER_LIST)]
+    options = {"private_teams": {"access": "members"}}
+    src = source(
+        kind="linear",
+        name="tracker",
+        items=TEAM_ITEMS[:1],
+        access=MIRRORED_ACCESS,
+        mirror=MIRROR,
+        kind_options=options,
+    )
+    _refresh(src)
+    [item] = stores.rows("item")
+    assert item["item_private"] and item["item_key"] == "team:T1"
+    [count] = stores.rows("count")
+    assert (count["item_key"], count["access_json"]) == ("team:T1", MEMBER_LIST)

@@ -45,7 +45,7 @@ def run(
     published: bool,
     fail: frozenset[str] = frozenset(),
     prerelease: bool = False,
-    engine: str = "true",
+    pillow: str = "true",
 ) -> set[str]:
     """The jobs that run, every one that runs succeeding unless named in `fail`. A push
     passes `dry_run=None`, where GitHub's inputs read as null."""
@@ -53,8 +53,8 @@ def run(
     outputs = {
         ("preflight", "outputs.images_published"): "true" if published and not dry_run else "",
         ("version", "outputs.prerelease"): "true" if prerelease else "false",
-        # lite.yml's: whether the chdb-core release Lite pins is on PyPI.
-        ("lite", "outputs.engine_published"): engine,
+        # lite.yml's: whether the Pillow release Lite pins is on PyPI.
+        ("lite", "outputs.pillow_published"): pillow,
     }
     plain = {"inputs.dry_run": dry_run, "github.event_name": event}
 
@@ -172,8 +172,8 @@ def test_a_failed_lite_holds_a_finals_sdk_that_runs_it(failed: str) -> None:
     assert not ran & held and PUBLISH - held - {failed} <= ran
 
 
-def test_before_lites_engine_is_published_a_final_publishes_no_lite_and_holds_nothing() -> None:
-    ran = run(event="push", dry_run=None, published=False, engine="false")
+def test_before_lites_pillow_is_published_a_final_publishes_no_lite_and_holds_nothing() -> None:
+    ran = run(event="push", dry_run=None, published=False, pillow="false")
     assert "pypi-lite" not in ran
     assert ran == BUILD | {"docker", "docker-tag", "sign", "docker-smoke"} | PUBLISH - {
         "pypi-lite",
@@ -181,20 +181,20 @@ def test_before_lites_engine_is_published_a_final_publishes_no_lite_and_holds_no
     }
 
 
-def test_a_failed_lite_before_its_engine_is_published_holds_only_lite() -> None:
-    # lite's engine job answered false, so the SDK does not wait on a Lite that no
+def test_a_failed_lite_before_its_pillow_is_published_holds_only_lite() -> None:
+    # lite's Pillow check answered false, so the SDK does not wait on a Lite that no
     # final publishes yet, whichever later lite.yml job failed.
-    ran = run(event="push", dry_run=None, published=False, engine="false", fail=frozenset({"lite"}))
+    ran = run(event="push", dry_run=None, published=False, pillow="false", fail=frozenset({"lite"}))
     assert ran == BUILD | {"docker", "docker-tag", "sign", "docker-smoke"} | PUBLISH - {
         "pypi-lite",
         "npm-lite",
     }
 
 
-def test_when_pypi_did_not_say_whether_lites_engine_is_out_a_final_holds_its_sdk() -> None:
+def test_when_pypi_did_not_say_whether_lites_pillow_is_out_a_final_holds_its_sdk() -> None:
     # A final's SDK pins its own Lite: shipping it while that Lite went unpublished
     # would hand out an SDK whose Lite does not install.
-    ran = run(event="push", dry_run=None, published=False, engine="unknown")
+    ran = run(event="push", dry_run=None, published=False, pillow="unknown")
     assert not ran & {"pypi-lite", "npm-lite", "pypi", "sdk-check"}
 
 

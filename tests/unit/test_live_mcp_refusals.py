@@ -1,6 +1,7 @@
 """A live source's registration changes and a spec's approval are refused over MCP and
-sent to the API, an SDK or the CLI's `loom call`, which reads a credential from standard
-input; the list and setting a spec are served through `loom_op`."""
+sent to the dashboard's Live tab or the `loom live source` command that makes them, which
+reads a credential from a file, standard input or a variable; the list and setting a spec
+are served through `loom_op`."""
 
 from __future__ import annotations
 
@@ -34,7 +35,8 @@ def test_a_registration_change_is_refused_over_mcp(op: str) -> None:
     body = resp["result"]["structuredContent"]
     assert resp["result"]["isError"] is True and body["code"] == "OP_NOT_ON_MCP"
     instead = body["instead"]
-    assert "the CLI's `loom call` with this operation" in instead
+    verb = op.rpartition(".")[2]
+    assert f"`loom live source {verb} --namespace <namespace> --name <name>" in instead
     assert instead.endswith(mcp_op._NO_WORKAROUND)
     assert "needs a namespace admin" not in instead
     assert not [w for w in re.findall(r"[a-z_]+(?:\.[a-z_]+)+", instead) if w in OPERATIONS_BY_NAME]
@@ -45,16 +47,19 @@ def test_a_registration_change_is_refused_over_mcp(op: str) -> None:
 def test_a_credential_change_opens_with_the_credential_rule(op: str) -> None:
     assert op in CREDENTIAL_INPUT_OPS
     assert mcp_op._INSTEAD[op].startswith(f"{mcp_op._CREDENTIAL_INPUT}; ")
-    # The credential travels in the body read from standard input, never as an argument.
-    assert "`--data -`, which reads the body from standard input" in mcp_op._INSTEAD[op]
+    # The command reads the credential from a file, standard input or a variable.
+    assert (
+        "--credential-file (a path, or - for standard input) or --credential-env"
+        in (mcp_op._INSTEAD[op])
+    )
 
 
 def test_a_remove_is_a_persons_decision() -> None:
     assert "live.source.remove" not in CREDENTIAL_INPUT_OPS
     assert mcp_op._INSTEAD["live.source.remove"] == person_decision(
-        "over HTTP or an SDK, where a namespace admin removes a live source and its stored "
-        "credential",
-        "the CLI's `loom call` with this operation",
+        "the dashboard's Live tab under Library → Sources, where a namespace admin removes a "
+        "live source and its stored credential",
+        "`loom live source remove --namespace <namespace> --name <name> --confirm <name>`",
     )
     assert mcp_op._INSTEAD["live.source.remove"].startswith(f"{PERSON_DECISION}: ")
 

@@ -27,12 +27,14 @@ ORG, NS = "acme", "team"
 DOC_A = "11111111-1111-1111-1111-111111111111"
 DOC_B = "22222222-2222-2222-2222-222222222222"
 ACTOR = "worker:knowledge-retention"
-RETENTION, RULE = Decided("retention"), Decided("rule")
+RETENTION, RULE, LOOKUP = Decided("retention"), Decided("rule"), Decided("lookup")
 
 
-def _head(doc_id: str = DOC_A, *, deleted: bool = False, tags: Sequence[str] = ()) -> HeadFacts:
+def _head(
+    doc_id: str = DOC_A, *, deleted: bool = False, tags: Sequence[str] = (), version: int = 1
+) -> HeadFacts:
     return HeadFacts(
-        version=1,
+        version=version,
         deleted=deleted,
         superseded_at=None,
         user_id="-",
@@ -110,11 +112,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return {k: dict(w.rows[k]) for k in keys if k in w.rows}
 
     async def removals_where(org: str, ns: str, *, state: str, limit: int, **kw: Any):
+        after = kw.get("after", ("", ""))
         rows = sorted(
-            (r for r in w.rows.values() if r["state"] == state),
+            (
+                r
+                for r in w.rows.values()
+                if r["state"] == state
+                and (r["address_sha256"], r["removal_id"]) > after
+                and all(not kw.get(k) or r[k] == kw[k] for k in ("cause", "change_id"))
+            ),
             key=lambda r: (r["address_sha256"], r["removal_id"]),
         )
-        rows = [r for r in rows if not kw.get("change_id") or r["change_id"] == kw["change_id"]]
         return [store.removal(r) for r in rows[:limit]]
 
     async def bulk_delete(input: Any, *, review_route: str) -> None:
@@ -146,7 +154,7 @@ async def _remove(uris: Sequence[str], *, held: Any = None, pass_id: str = "p1",
         NS,
         uris,
         cause=kw.pop("cause", "retention"),
-        source=None,
+        source=kw.pop("source", None),
         pass_id=pass_id,
         actor=ACTOR,
         held=held or NoHolds(),
@@ -224,6 +232,50 @@ async def test_a_retry_writes_over_its_record(world: _World) -> None:
     assert [r["removal_id"] for r in world.records("doc://a")] == [first["removal_id"]]
 
 
+async def test_a_removed_record_holds_the_version_of_the_head_its_removal_read(
+    world: _World,
+) -> None:
+    """A record written `removed` holds the version of the head the removal read at its
+    address, a retry the version it reads then, and every other record 0. Fails when a
+    record left `deferred`, or written `removed` with no row left at the address, holds
+    a version, or when a retry keeps the version of an earlier read."""
+    world.heads = {"doc://a": _head(version=7), "doc://held": _head(DOC_B, version=7)}
+    await _remove(["doc://a", "doc://held"], held=_Holds({"doc://held": (7,)}))
+    (removed,) = world.records("doc://a")
+    (deferred,) = world.records("doc://held")
+    assert (removed["state"], removed["removed_version"]) == ("removed", 7)
+    assert (deferred["state"], deferred["removed_version"]) == ("deferred", 0)
+    # The retry reads the tombstone of the same document; the hold is released and the
+    # removal reads the held document's head again.
+    world.heads = {
+        "doc://a": _head(version=9, deleted=True),
+        "doc://held": _head(DOC_B, version=8),
+    }
+    await _remove(["doc://a", "doc://held"], pass_id="p2")
+    (removed,) = world.records("doc://a")
+    (released,) = world.records("doc://held")
+    assert (removed["state"], removed["removed_version"]) == ("removed", 9)
+    assert (released["state"], released["removed_version"]) == ("removed", 8)
+    # An open record whose address has no row left by the time of the removal.
+    world.heads = {"doc://open": _head(version=7)}
+    await app.record_candidates(
+        ORG,
+        NS,
+        ["doc://open"],
+        cause="rule",
+        source=None,
+        change_id="c1",
+        deletes_at=None,
+        decided=RULE,
+    )
+    (candidate,) = world.records("doc://open")
+    assert (candidate["state"], candidate["removed_version"]) == ("candidate", 0)
+    world.heads = {}
+    await _remove(["doc://open"], cause="rule", change_id="c1")
+    (gone,) = world.records("doc://open")
+    assert (gone["state"], gone["removed_version"]) == ("removed", 0)
+
+
 async def test_a_removed_record_of_an_earlier_document_is_left(world: _World) -> None:
     world.heads = {"doc://a": _head(DOC_A)}
     await _remove(["doc://a"])
@@ -231,6 +283,30 @@ async def test_a_removed_record_of_an_earlier_document_is_left(world: _World) ->
     await _remove(["doc://a"], pass_id="p2")
     records = world.newest_first(world.records("doc://a"))
     assert [(r["doc_id"], r["pass_id"]) for r in records] == [(DOC_B, "p2"), (DOC_A, "p1")]
+
+
+# Fails when a removal told which document its caller read at each head takes the head
+# it finds: a document written at the address since would be recorded and tombstoned in
+# place of the one the caller decided to remove.
+async def test_a_removal_leaves_an_address_whose_head_is_not_the_document_expected(
+    world: _World,
+) -> None:
+    world.heads = {"doc://a": _head(DOC_B), "doc://gone": _head(DOC_A, deleted=True)}
+    expected = dict.fromkeys(["doc://a", "doc://gone", "doc://never"], DOC_A)
+    result = await _remove(list(expected), expected=expected)
+    assert result.moved == ["doc://a"] and result.removed == ["doc://gone"]
+    assert world.records("doc://a") == [] and world.tombstoned == []
+    (rec,) = world.records("doc://gone")
+    assert (rec["state"], rec["doc_id"]) == ("removed", DOC_A)
+    # Every address moved: nothing is read or written past the heads.
+    again = await _remove(["doc://a"], expected={"doc://a": DOC_A}, pass_id="p2")
+    assert (again.moved, again.removed) == (["doc://a"], []) and world.records("doc://a") == []
+    # An address `expected` leaves out is no document the caller read, whatever its head:
+    # a legacy head's zero id must not pass for one.
+    world.heads = {"doc://legacy": _head(NIL_DOC_ID, deleted=True)}
+    unnamed = await _remove(["doc://legacy"], expected={}, pass_id="p3")
+    assert (unnamed.moved, unnamed.removed) == (["doc://legacy"], [])
+    assert world.records("doc://legacy") == []
 
 
 async def test_a_pending_publication_is_committed(world: _World) -> None:
@@ -302,6 +378,39 @@ async def test_candidates_are_counted_once_and_cancelled_with_their_change(
         "doc://b": "removed",
     }
     assert await app.removal_of(ORG, NS, "doc://a") is None
+
+
+async def test_candidates_at_addresses_are_cancelled_for_their_change_alone(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The change's open candidates are read a page at a time, and only those at an asked
+    address are cancelled."""
+    monkeypatch.setattr(store, "WHERE_MAX", 1)
+    world.heads = {u: _head() for u in ("doc://a", "doc://b", "doc://c", "doc://d")}
+    for uris, change_id in (
+        (["doc://a", "doc://b", "doc://d"], "follow"),
+        (["doc://c"], "check"),
+    ):
+        await app.record_candidates(
+            ORG,
+            NS,
+            uris,
+            cause="store_deleted",
+            source=None,
+            change_id=change_id,
+            deletes_at=None,
+            decided=LOOKUP,
+        )
+    await _remove(["doc://b"], cause="store_deleted", change_id="follow", decided=LOOKUP)
+    asked = {"doc://a", "doc://b", "doc://c", "doc://never"}
+    n = await app.cancel_candidates_at(ORG, NS, asked, cause="store_deleted", change_id="follow")
+    assert n == 1
+    assert {r["source_uri"]: r["state"] for r in world.rows.values()} == {
+        "doc://a": "cancelled",
+        "doc://b": "removed",
+        "doc://c": "candidate",
+        "doc://d": "candidate",
+    }
 
 
 async def test_a_held_rule_match_is_deferred_under_its_rule_and_removed_at_release(
@@ -508,3 +617,33 @@ async def test_removed_records_are_keyed_by_address(world: _World) -> None:
     found = await app.removed_records_of(ORG, NS, ["doc://a", "doc://b", "doc://c"])
     assert sorted(found) == ["doc://a", "doc://b"]
     assert found["doc://b"][0].doc_id == ""  # the zero id reads ''
+
+
+async def test_a_recording_transcript_s_removal_takes_its_live_summary(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transcript = "https://api.zoom.us/v2/meetings/rec1/recordings"
+    summary = "https://api.zoom.us/v2/meetings/rec1/meeting_summary"
+    world.heads = {transcript: _head(), summary: _head(DOC_B)}
+    asked: list[tuple[str, list[str]]] = []
+
+    async def copies_at(org: str, ns: str, tag: str, uris: list[str], **_: Any) -> Any:
+        asked.append((tag, list(uris)))
+        return {u: False for u in uris if u in world.heads}
+
+    monkeypatch.setattr(app.source_store, "copies_at", copies_at)
+    calls = KnowledgeSource(
+        org=ORG,
+        namespace=NS,
+        name="calls",
+        kind="recording",
+        source_id="id-calls",
+        config={"provider": "zoom", "ids": ["85746065432"]},
+    )
+    result = await _remove([transcript], source=calls, cause="rule", decided=RULE)
+    assert sorted(result.removed) == [summary, transcript]
+    assert asked == [("source:calls", [summary])]
+    # A summary named already asks for nothing more.
+    asked.clear()
+    await _remove([transcript, summary], source=calls, pass_id="p2", cause="rule", decided=RULE)
+    assert asked == []

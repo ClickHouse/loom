@@ -349,6 +349,7 @@ async def test_an_insert_through_the_client_into_a_mirror_raises_outside_publish
         "EXPLAIN SELECT * FROM loom.test_grants",
         "CHECK TABLE loom.test_grants",
         "/* tag */ SYSTEM SYNC REPLICA loom.test_grants LIGHTWEIGHT",
+        "BACKUP TABLE loom.test_grants TO Disk('backups', 'governance/1/') ASYNC",
         "INSERT INTO loom.test_grants_staging SELECT * FROM loom.memory",
     ],
 )
@@ -816,21 +817,23 @@ async def test_the_backlog_counts_owed_and_parked_rows_of_one_table(table: _Deli
 # -- ClickHouse-only mode and the client's guard list ------------------------------------
 
 
-async def test_clickhouse_only_registers_no_statement_guard(
+async def test_wire_registers_the_statement_guard_and_mirrors_only_in_postgres_mode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server import wiring
 
     monkeypatch.setattr(ch, "_STATEMENT_GUARDS", [])
+    monkeypatch.setattr(pg_mirrors, "_mirrors", {})
     monkeypatch.setattr(pg, "enabled", lambda: False)
     wiring.wire()
-    assert ch._STATEMENT_GUARDS == []
+    assert ch._STATEMENT_GUARDS == [] and pg_mirrors.tables() == []
     sql = "SELECT * FROM loom.namespaces"
     assert await ch._guard_statement(sql, None, {"a": 1}) == {"a": 1}
     monkeypatch.setattr(pg, "enabled", lambda: True)
     wiring.wire()
     wiring.wire()
     assert ch._STATEMENT_GUARDS == [pg_mirrors.guard]
+    assert pg_mirrors.tables() == ["loom.code_repos", "loom.namespaces"]
 
 
 async def test_a_registered_mirror_is_not_one_without_postgres(

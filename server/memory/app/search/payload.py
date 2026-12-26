@@ -7,15 +7,28 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core import label_scope, pg
 from server.core.ch import CHClient, get_client
-from server.core.naming import SENTINEL
+from server.core.escaped_text import escaped_len
+from server.core.hashing import hash_text
+from server.core.naming import SENTINEL, target_of
+from server.core.read_envelope import current_budget
 from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import scope_and
 from server.memory.api.models_search import SEARCH_BODY_BUDGET_MAX
 from server.memory.app.read_receipts import note_memory, note_row
+from server.memory.app.search.named_memories import (
+    MemoryTerm,
+    links_of,
+    memories_sql,
+    memory_name,
+    memory_terms,
+    names_memory,
+)
 from server.memory.app.search.request import apply_explain_default
 from server.memory.app.search.tiers import _reader_user_id
 from server.memory.app.search_tag_filter import RowTags, stamp_row_tags, tags_of_hit
@@ -215,11 +228,11 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
                 namespace=ns,
                 memory_keys=[k for n, k in rows_by_key if n == ns],
             )
-            for (_agent, uid, key), (count, _last) in folded.items():
+            for (_agent, uid, key), hit in folded.items():
                 if "uid" in scope_params and str(uid) != scope_params["uid"]:
                     continue  # another user's reinforcement of the key
                 prev = folded_by_key.get((ns, key), 0)
-                folded_by_key[(ns, key)] = max(prev, int(count))
+                folded_by_key[(ns, key)] = max(prev, hit.score)
     except Exception as e:  # noqa: BLE001 — counters are additive, never a failure
         degradations.partial("memory.search", "usage_unread", e)
         log.warning("memory.search: include_usage read failed: %s", e)
@@ -328,8 +341,8 @@ async def _fill_hit_tags(
 def _get_call(h: Any, input: Any) -> str:
     """The `memory.get` call that reads `h`'s row, or "" for a shared row, whose copy no
     client read reaches by key. memory.get reads the addressed namespace as the caller's
-    agent, user '-' and session '-' unless the call names others, and its first read is of
-    that identity (`handlers._point_lookup`); its fallback reads the newest row of the key,
+    agent, user '-' and session '-' unless the call names others, and the row of that
+    identity wins (`handlers._point_lookup`); its fallback reads the newest row of the key,
     which one key's other writers and sessions can hold. So the call names the row's
     namespace, its agent, and its user and session where they are not '-'. The namespace is
     named even when it is the addressed one: the client that follows the call (an MCP tool,
@@ -552,13 +565,47 @@ async def _copy_reads_high(h: Any, text: str) -> bool:
     return reads_high(text) or value_reads_high(text)
 
 
+# What a reply holds besides the body a larger budget serves: the hit's other fields, the
+# answer's sections and coverage and, over MCP, the reading rule (about 4,300 characters)
+# and the summary's own lines.
+REPLY_REST_CHARS = 8_000
+
+
+def _larger_reach(bodied: _Bodied, budget: int) -> set[int]:
+    """The id() of each row the fill places at the largest body budget a larger-budget call
+    can be served, or none where that is not above `budget`. With no reply budget it is
+    `SEARCH_BODY_BUDGET_MAX`. Under one it is, where lower, what the reply budget leaves
+    past `REPLY_REST_CHARS`, in tokens, and each body is costed as MCP measures it, its JSON
+    with non-ASCII text escaped (`units.reply_chars`; HTTP's measure is never longer), / 4,
+    since a body the reply cannot hold is cut again by the transport. An estimate: the rest
+    of the reply is not measured, and where it takes more the transport still cuts the
+    body."""
+    chars = current_budget().chars
+    if chars is None:
+        return _fills(bodied, SEARCH_BODY_BUDGET_MAX) if SEARCH_BODY_BUDGET_MAX > budget else set()
+    largest = min(SEARCH_BODY_BUDGET_MAX, max(chars - REPLY_REST_CHARS, 0) // 4)
+    if largest <= budget:
+        return set()
+    # The escaped cost, quotes included, is never below the body's own, so a body whose own
+    # cost passes `largest` cannot be placed and is not measured.
+    measured: _Bodied = [
+        (h, text, cost if text is None or cost > largest else _escaped_cost(text, cost), read)
+        for h, text, cost, read in bodied
+    ]
+    return _fills(measured, largest)
+
+
+def _escaped_cost(text: str, cost: int) -> int:
+    """`text`'s JSON, non-ASCII escaped and quoted, in tokens, at least its own `cost`."""
+    return max(cost, (escaped_len(text) + 2) // 4)
+
+
 async def _spend_bodies(bodied: _Bodied, budget: int, input: Any) -> tuple[int, int, int]:
     """Serve each body `_fills` places at `budget`, and mark each row it cuts and each row
     no read returned whose clip is as long as the write-time clip. A row cut here names
-    the memory.get that reads it, and a shared row cut here names `LARGER_BUDGET_NEXT` when
-    the same fill at `SEARCH_BODY_BUDGET_MAX` serves it whole: places it, and its copy does
-    not read as high. Its `next` is "" otherwise, and on an input marked `_no_larger_budget`
-    (search.query, which takes no `body_budget_tokens`), where no copy is scanned for it.
+    the memory.get that reads it, and a shared row cut here names the input's
+    `_larger_budget_next` when the same fill at the largest budget (`_larger_reach`) serves
+    it whole: places it, and its copy does not read as high. Its `next` is "" otherwise.
     Returns (returned, elided, tokens)."""
     returned = elided = tokens = 0
     served = _fills(bodied, budget)
@@ -593,23 +640,25 @@ async def _spend_bodies(bodied: _Bodied, budget: int, input: Any) -> tuple[int, 
         else:
             h.next = _get_call(h, input)
     if pending:
-        no_budget = getattr(input, "_no_larger_budget", False)
-        reach = set() if no_budget else _fills(bodied, SEARCH_BODY_BUDGET_MAX)
+        reach = _larger_reach(bodied, budget)
+        call = getattr(input, "_larger_budget_next", LARGER_BUDGET_NEXT)
         for h, text in pending:
             whole = id(h) in reach and not await _copy_reads_high(h, text)
-            h.next = LARGER_BUDGET_NEXT if whole else ""
+            h.next = call if whole else ""
     return (returned, elided, tokens)
 
 
 def _note_served(h: Any, read: Any) -> None:
     """The answer now carries the text of the row `read`, read after the legs: the hit's
-    receipt names that row's revision, not the search document's. A governed hit has no
-    read here: the term leg noted the copy its text came from."""
+    receipt names that row's revision, not the search document's, and a later page serves
+    the hit only while its head holds that row's content. A governed hit has no read here:
+    the term leg noted the copy its text came from."""
     if isinstance(read, _Copy):
-        h._row_version = read.version
+        h._row_version, h._guidance_content_sha256 = read.version, read.sha256
         note_memory(read.namespace, str(h.memory_key), version=read.version, sha256=read.sha256)
     elif read is not None:
         h._row_version = int(getattr(read, "version", 0) or 0)
+        h._guidance_content_sha256 = hash_text(getattr(read, "content_sha256", ""))
         note_row(read)
 
 
@@ -632,12 +681,109 @@ def _value_text(v: Any) -> str:
     return v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str)
 
 
+class _Passage(NamedTuple):
+    evidence_id: str
+    text: str
+    span: tuple[int, int]  # of the fact in the text, (0, 0) when its link carries none
+
+
+def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
+    """The live links of the memories `terms` read, oldest first, each with the `name` a hit
+    has for its memory: the condition selects them by the primary key, which a join does not
+    use, and the join names them, since a link holds its memory's id and no identity."""
+    return f"""
+        SELECT named.name AS name, toString(link.evidence_id) AS evidence_id,
+               link.char_start AS char_start, link.char_end AS char_end
+        FROM (
+            SELECT namespace, memory_key, memory_id, evidence_id,
+                   min(created_at) AS first_at,
+                   argMin(char_start, created_at) AS char_start,
+                   argMin(char_end, created_at) AS char_end,
+                   argMax(tombstoned_at, created_at) AS tomb_latest
+            FROM loom.memory_belief_sources
+            WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
+              AND {links_of(terms, in_scope)}
+            GROUP BY namespace, memory_key, memory_id, evidence_id
+            HAVING tomb_latest IS NULL
+        ) AS link
+        INNER JOIN ({memories_sql(terms, in_scope, named=True)}
+        ) AS named
+          ON named.name[1] = link.namespace AND named.memory_key = link.memory_key
+         AND named.mid = link.memory_id
+        ORDER BY link.first_at, link.evidence_id
+    """
+
+
+async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...], _Passage]:
+    """The passage of each memory `hits` name, by that name (`memory_name`): the text of its
+    oldest link whose evidence row the request's scope admits. Two keyed reads. A labelled
+    row is named by the shadow it is stored in, and read under its target's scope, which
+    admits only the label sets the request holds there."""
+    ch = get_client()
+    namespaces = sorted({memory_name(h, input.namespace)[0] for h in hits})
+    params: dict[str, Any] = {"org": input.org, "nss": namespaces}
+    in_scope = scope_and(request_scope(), params)
+    by_key, by_id, _ = memory_terms(hits, input, params)
+    held = await label_scope.scope(input.org, sorted({target_of(ns) for ns in namespaces}))
+    # No FINAL on either read. A link is written once per (memory_key, evidence_id) and an
+    # evidence row's id is minted per insert, so there is nothing for FINAL to collapse except
+    # a tombstone re-insert; FINAL still merges every selected granule across parts and reads
+    # the extra key columns (ClickHouse, SELECT … FINAL). Measured over the same 8 granules:
+    # 20.28 MiB → 2.71 MiB for the evidence read, 161 KiB → 69 KiB for the links. GROUP BY
+    # does the collapse; the latest version (created_at) decides the tombstone.
+    links_sql = _source_links_sql([*by_key, *by_id], in_scope)
+    links = await ch.query_all(label_scope.fill(links_sql, held, params), params)
+    if not links:
+        return {}
+    scope_sql = ""
+    params = {
+        "org": input.org,
+        "nss": namespaces,
+        "ids": sorted({str(r["evidence_id"]) for r in links}),
+    }
+    if run_id := str(getattr(input, "run_id", "") or ""):
+        scope_sql += " AND run_id = {run_id:String}"
+        params["run_id"] = run_id
+    # The read scope the hits were served under binds their passages too.
+    if getattr(input, "user_id", None) is not None:
+        scope_sql += " AND user_id = {uid:String}"
+        params["uid"] = str(input.user_id)
+    if getattr(input, "session_id", None) is not None:
+        scope_sql += " AND session_id = {sid:String}"
+        params["sid"] = str(input.session_id)
+    rows = await ch.query_all(
+        f"""
+        SELECT toString(evidence_id) AS eid,
+               argMax(content, created_at) AS body,
+               argMax(tombstoned_at, created_at) AS tomb_latest
+        FROM loom.memory_evidence
+        WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
+          AND evidence_id IN {{ids:Array(UUID)}}{scope_sql}
+        GROUP BY evidence_id
+        HAVING tomb_latest IS NULL
+        """,
+        params,
+    )
+    # A passage has no sensitivity of its own; one that reads as `high` is not served.
+    bodies = {
+        str(r["eid"]): str(r["body"] or "") for r in rows if not reads_high(str(r["body"] or ""))
+    }
+    passages: dict[tuple[str, ...], _Passage] = {}
+    for r in links:
+        eid = str(r["evidence_id"])
+        if text := bodies.get(eid):
+            span = (int(r.get("char_start") or 0), int(r.get("char_end") or 0))
+            passages.setdefault(tuple(r["name"]), _Passage(eid, text, span))
+    return passages
+
+
 async def _expand_source_bodies(
     hits: list[Any], input: Any, prefer_entities: list[str] | None = None
 ) -> tuple[int, int]:
-    """bodies="source": a fact hit that links to a source
+    """bodies="source": a fact hit whose own memory links to a source
     evidence row is served that passage — the trace, the transcript turn, the
-    tool output the fact was extracted from — instead of the fact. One passage
+    tool output the fact was extracted from — instead of the fact. A shared row
+    names a copy, which has no links, and keeps its text. One passage
     per evidence id (the first hit served that links to it; later hits keep
     their fact text), spent against `body_budget_tokens` (len/4) in the order
     served, cited entities' hits first as `_expand_unit_bodies` does. The
@@ -655,86 +801,13 @@ async def _expand_source_bodies(
         for h in hits
         if str(getattr(h, "source", "fact") or "fact") in ("fact", "memory", "record")
         and not getattr(h, "governed", None)  # it carries the admin's text
+        and not is_shared_row(h)
+        and names_memory(h)
     ]
     if not fact_hits:
         return (0, 0)
-    namespaces = sorted({str(getattr(h, "namespace", "") or input.namespace) for h in fact_hits})
-    keys = sorted({str(h.memory_key) for h in fact_hits})
-    run_id = str(getattr(input, "run_id", "") or "")
     try:
-        ch = get_client()
-        # No FINAL on either read. A link is written once per (memory_key, evidence_id) and an
-        # evidence row's id is minted per insert, so there is nothing for FINAL to collapse except
-        # a tombstone re-insert; FINAL still merges every selected granule across parts and reads
-        # the extra key columns (ClickHouse, SELECT … FINAL). Measured over the same 8 granules:
-        # 20.28 MiB → 2.71 MiB for the evidence read, 161 KiB → 69 KiB for the links. GROUP BY
-        # does the collapse; the latest version (created_at) decides the tombstone.
-        # Every live link of each key, oldest first: a key's oldest passage may be another
-        # user's or session's (the link table has no identity columns), so the read below is
-        # scoped to the request's user / session and the next link stands in.
-        links = await ch.query_all(
-            """
-            SELECT namespace, memory_key, toString(evidence_id) AS evidence_id,
-                   min(created_at) AS first_at,
-                   argMin(char_start, created_at) AS char_start,
-                   argMin(char_end, created_at) AS char_end
-            FROM loom.memory_belief_sources
-            WHERE org = {org:String} AND namespace IN {nss:Array(String)}
-              AND memory_key IN {keys:Array(String)} AND tombstoned_at IS NULL
-            GROUP BY namespace, memory_key, evidence_id
-            ORDER BY first_at, evidence_id
-            """,
-            {"org": input.org, "nss": namespaces, "keys": keys},
-        )
-        linked: dict[tuple[str, str], list[tuple[str, tuple[int, int]]]] = {}
-        for r in links:
-            k = (str(r["namespace"]), str(r["memory_key"]))
-            span = (int(r.get("char_start") or 0), int(r.get("char_end") or 0))
-            linked.setdefault(k, []).append((str(r["evidence_id"]), span))
-        if not linked:
-            return (0, 0)
-        scope_sql = ""
-        params: dict[str, Any] = {
-            "org": input.org,
-            "nss": namespaces,
-            "ids": sorted({eid for ls in linked.values() for eid, _ in ls}),
-        }
-        if run_id:
-            scope_sql += " AND run_id = {run_id:String}"
-            params["run_id"] = run_id
-        # The read scope the hits were served under binds their passages too.
-        if getattr(input, "user_id", None) is not None:
-            scope_sql += " AND user_id = {uid:String}"
-            params["uid"] = str(input.user_id)
-        if getattr(input, "session_id", None) is not None:
-            scope_sql += " AND session_id = {sid:String}"
-            params["sid"] = str(input.session_id)
-        rows = await ch.query_all(
-            f"""
-            SELECT toString(evidence_id) AS eid,
-                   argMax(content, created_at) AS body,
-                   argMax(tombstoned_at, created_at) AS tomb_latest
-            FROM loom.memory_evidence
-            WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
-              AND evidence_id IN {{ids:Array(UUID)}}{scope_sql}
-            GROUP BY evidence_id
-            HAVING tomb_latest IS NULL
-            """,
-            params,
-        )
-        # A passage has no sensitivity of its own; one that reads as `high` is not served.
-        passages = {
-            str(r["eid"]): str(r["body"] or "")
-            for r in rows
-            if not reads_high(str(r["body"] or ""))
-        }
-        by_key: dict[tuple[str, str], str] = {}
-        spans: dict[tuple[str, str], tuple[int, int]] = {}
-        for k, ls in linked.items():
-            for linked_eid, span in ls:
-                if passages.get(linked_eid):
-                    by_key[k], spans[k] = linked_eid, span
-                    break
+        passages = await _source_passages(fact_hits, input)
     except Exception as e:  # noqa: BLE001 — a body read never fails a search
         degradations.partial("memory.search", "source_bodies_unread", e)
         log.debug("source bodies read failed: %s", e)
@@ -756,16 +829,13 @@ async def _expand_source_bodies(
     spent = n_served = n_over = 0
     span_chars = int(getattr(input, "source_span_chars", 0) or 0)
     for h in order:
-        ns = str(getattr(h, "namespace", "") or input.namespace)
-        eid = by_key.get((ns, str(h.memory_key)))
-        if not eid or eid in served:
+        passage = passages.get(memory_name(h, input.namespace))
+        if passage is None or passage.evidence_id in served:
             continue
-        text = passages.get(eid, "")
-        if not text:
-            continue
+        text = passage.text
         # A capsule around the span the fact came from, when the caller asked for one and the
         # link carries a span.
-        cs, ce = spans.get((ns, str(h.memory_key)), (0, 0))
+        cs, ce = passage.span
         if span_chars > 0 and ce > cs and len(text) > span_chars:
             mid = (cs + ce) // 2
             lo = max(0, min(mid - span_chars // 2, len(text) - span_chars))
@@ -780,7 +850,7 @@ async def _expand_source_bodies(
         h.score_components = {**(getattr(h, "score_components", {}) or {}), "source_body": 1.0}
         if getattr(h, "use_guidance", None) is not None:
             h.use_guidance = None
-        served.add(eid)
+        served.add(passage.evidence_id)
         spent += cost
         n_served += 1
     return (n_served, n_over)

@@ -30,7 +30,7 @@ from server.knowledge.app import restore_reconcile
 from server.knowledge.domain.sources import SYNC_STATE_COPY
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.settings import settings
-from tests.integration import _vector_index
+from tests.integration import _copy_vectors, _vector_index
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
 
@@ -50,7 +50,7 @@ _CHUNKS = (
 
 @pytest.fixture
 async def dsn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
-    async with own_database() as target:
+    async with own_database(steps_passed=True) as target:
         monkeypatch.setattr(settings, "pg_dsn", target)
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(pg_cursors, "_done", set())
@@ -85,6 +85,8 @@ async def _indexed(ch: Any, org: str, ns: str) -> None:
     width = await index_state.declared_width(DOCUMENT_INDEX)
     assert width, "the index table declares no vector index"
     await ch.execute(_CHUNKS, {"org": org, "ns": ns, "model": MODEL, "dim": width, "n": 300})
+    # Their copy rows, which the index fill takes each vector from.
+    await _copy_vectors.copy_written(org, ns)
     await _vector_index.set_method(org, ns)
     state = await _vector_index.build_until_ready(org, ns, model=MODEL)
     old = _vector_index.stamp(await _vector_index.store_now_ms() - 2 * 3600 * 1000)

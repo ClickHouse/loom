@@ -8,9 +8,10 @@ versions match, the named version and the profile versions are scrubbed in one
 statement per version table, and the cached answers and precedents whose window
 held a scrubbed profile key are deleted. A retry after a failure reaches the
 same profile keys. The answers whose window held a shared copy's key are deleted
-too, and the namespace's write mark moves. A version that does not exist scrubs
-nothing. The memory and each profile key it scrubbed are announced as
-`memory.redacted`.
+too, and the namespace's write mark moves. The requests agents made on the
+memory's key or a scrubbed profile key, and the decisions on them, are deleted. A
+version that does not exist scrubs nothing. The memory and each profile key it
+scrubbed are announced as `memory.redacted`.
 """
 
 from __future__ import annotations
@@ -168,6 +169,17 @@ async def test_redact_scrubs_every_profile_version_built_from_the_memory(monkeyp
     # A retried redaction reaches the same profile key.
     keys = await memory_repo.profile_keys_built_from("o", "n", "u1", _SECRET)
     assert [(r["memory_key"], int(r["newest"])) for r in keys] == [("structured_profile", 3)]
+    # A request on the memory's key or its profile key may quote the text: it goes with
+    # the decisions on it, by key whatever its memory id; another key and another
+    # namespace stay.
+    requests = await ch.query_all(
+        "SELECT namespace, memory_key FROM loom.memory_change_requests "
+        "ORDER BY namespace, memory_key"
+    )
+    assert [(r["namespace"], r["memory_key"]) for r in requests] == [
+        ("n", "user_name"),
+        ("other", "user_timezone"),
+    ]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -198,7 +210,7 @@ async def test_redact_scrubs_more_profile_versions_than_one_parameter_holds(monk
     async def head(*_a: Any, **_k: Any) -> _NewestHead:
         return _NewestHead()
 
-    monkeypatch.setattr("server.memory.store.get_by_key", head)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", head)
 
     out = await curation.handle_memory_redact(
         MemoryRedactInput(org="o", memory_id=_SECRET, version=1, reason="pii")
@@ -236,7 +248,7 @@ async def test_a_locked_profile_refuses_the_redact_before_any_scrub(monkeypatch,
         raise AssertionError("nothing is scrubbed under a lock")
 
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", versions)
-    monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(memory_repo, "redact_versions", no_scrub)
     with pytest.raises(HTTPException) as e:
         await curation._profiles_built_from("o", HistoryTarget(**_TARGET_KW), _SECRET)
@@ -252,14 +264,45 @@ _SECRET_VERSION = (
 )
 
 
+# The requests agents made to change the secret memory's key: under its id, under an
+# earlier id of the key and in another namespace; a request on its profile key; and a
+# request on another key.
+_CHANGE_REQUESTS = (
+    "INSERT INTO loom.memory_change_requests (org, namespace, memory_id, fingerprint, "
+    "requester, memory_key, agent, user_id, session_id, action, suggested_value, asked_at, "
+    "version) VALUES "
+    f"('o', 'n', '{_SECRET}', '{'f' * 64}', 'r', 'user_timezone', 'a', 'u1', '-', 'text', "
+    "'\"secret place\"', now64(3), 1), "
+    f"('o', 'n', '{_OTHER}', '{'f' * 64}', 'r', 'user_timezone', 'a', 'u1', '-', 'text', "
+    "'\"secret place\"', now64(3), 1), "
+    f"('o', 'other', '{_SECRET}', '{'f' * 64}', 'r', 'user_timezone', 'a', 'u1', '-', "
+    "'text', '\"secret place\"', now64(3), 1), "
+    f"('o', 'n', '{_PROFILE}', '{'f' * 64}', 'r', 'structured_profile', '-', 'u1', '-', "
+    "'text', '{\"timezone\":\"secret place\"}', now64(3), 1), "
+    f"('o', 'n', '{_OTHER}', '{'e' * 64}', 'r', 'user_name', 'a', 'u1', '-', 'delete', '', "
+    "now64(3), 1)"
+)
+
+# A person's decision on the profile key's request, as `change_requests.decision_row`
+# writes it: requester '', no text, a decided state, its decider and its time.
+_CHANGE_DECISION = (
+    "INSERT INTO loom.memory_change_requests (org, namespace, memory_id, fingerprint, "
+    "requester, memory_key, agent, user_id, session_id, action, suggested_value, reason, "
+    "asked_at, state, decided_by, decided_at, version) VALUES "
+    f"('o', 'n', '{_PROFILE}', '{'f' * 64}', '', 'structured_profile', '-', 'u1', '-', "
+    "'text', '', '', now64(3), 'rejected', 'p', now64(3), 2)"
+)
+
+
 def _redact_setup(monkeypatch: pytest.MonkeyPatch) -> _StatefulLocalCH:
     """The secret memory, the profile versions built from it, one cached answer, one
-    cached code.ask answer and one precedent whose window held the profile key;
+    cached code.ask answer, one precedent whose window held the profile key, and the
+    change requests and decision of `_CHANGE_REQUESTS` and `_CHANGE_DECISION`;
     memory.redact's lookups other than the version reads are stubbed."""
     import server.auth.authz as authz
     import server.memory.store as memory_repo
     from server.memory.app import curation
-    from server.memory.store import history, link_suggestions, redaction
+    from server.memory.store import change_requests, history, link_suggestions, redaction
 
     ch = _StatefulLocalCH(
         *_PROFILE_TABLES,
@@ -267,7 +310,10 @@ def _redact_setup(monkeypatch: pytest.MonkeyPatch) -> _StatefulLocalCH:
         ddl("llm_response_cache"),
         ddl("memory_ask_precedents"),
         ddl("code_answers"),
+        ddl("memory_change_requests"),
         _SECRET_VERSION,
+        _CHANGE_REQUESTS,
+        _CHANGE_DECISION,
         *_profile_rows('{"timezone":"secret place"}', '{"timezone":null}'),
         "INSERT INTO loom.llm_response_cache (model, key, org, text, window_keys) VALUES "
         "('m', 'k1', 'o', 'secret place', ['structured_profile']), "
@@ -285,6 +331,7 @@ def _redact_setup(monkeypatch: pytest.MonkeyPatch) -> _StatefulLocalCH:
     monkeypatch.setattr(redaction, "_default_client", lambda: ch)
     monkeypatch.setattr(history, "_default_client", lambda: ch)
     monkeypatch.setattr(link_suggestions, "_default_client", lambda: ch)
+    monkeypatch.setattr(change_requests, "_default_client", lambda: ch)
 
     async def in_scope(*_a: Any, **_k: Any) -> bool:
         return True
@@ -296,7 +343,7 @@ def _redact_setup(monkeypatch: pytest.MonkeyPatch) -> _StatefulLocalCH:
         return ""
 
     monkeypatch.setattr(authz, "row_in_scope", in_scope)
-    monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(curation, "_live_link_inputs", no_links)
     return ch
 
@@ -413,7 +460,7 @@ async def test_redact_announces_the_memory_and_each_profile_key_it_scrubbed(monk
     _redact_setup(monkeypatch)
     outbox = RecordingCH()
     monkeypatch.setattr(webhook_store, "_default_client", lambda: outbox)
-    hooks = {("o", "n"): (("wh1", frozenset({"memory.redacted"})),)}
+    hooks = {("o", "n"): (webhooks.Subscription("wh1", frozenset({"memory.redacted"})),)}
     webhooks._registry._reset_for_tests(hooks, read_age_s=0.0, due_in_s=float("inf"))
     try:
         await curation.handle_memory_redact(
@@ -499,7 +546,7 @@ async def test_a_redacted_profile_head_leaves_render_and_profile_search(
     from server.memory.api.models_profile import ProfileRenderInput
     from server.memory.app import curation
     from server.memory.app.profile import handle_profile_render
-    from server.memory.app.profile_search import PROFILE_FETCH_SQL
+    from server.memory.app.profile_search import profile_fetch_sql
     from server.memory.store import redaction
     from server.memory.store.history import HistoryTarget
 
@@ -525,15 +572,17 @@ async def test_a_redacted_profile_head_leaves_render_and_profile_search(
         return ""
 
     monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(curation, "_live_link_inputs", no_links)
 
     render_input = ProfileRenderInput(
         org="o", namespace="n", agent="a", user_id="u1", read_scope="own_user"
     )
     search_params = {"org": "o", "keys": [("n", "-", "u1", "-", "structured_profile")]}
+    fetch_sql = profile_fetch_sql()
     # Before the redact, both reads serve the section.
     assert (await handle_profile_render(render_input)).labels == ["structured_profile"]
-    assert len(await ch.query_all(PROFILE_FETCH_SQL, search_params)) == 1
+    assert len(await ch.query_all(fetch_sql, search_params)) == 1
 
     target = HistoryTarget(**_TARGET_KW)
     profiles = await curation._profiles_built_from("o", target, _SECRET)
@@ -551,7 +600,7 @@ async def test_a_redacted_profile_head_leaves_render_and_profile_search(
     rendered = await handle_profile_render(render_input)
     assert rendered.labels == [] and rendered.section_count == 0
     assert "REDACTED" not in rendered.rendered
-    assert await ch.query_all(PROFILE_FETCH_SQL, search_params) == []
+    assert await ch.query_all(fetch_sql, search_params) == []
 
 
 def _version(

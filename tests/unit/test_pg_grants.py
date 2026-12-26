@@ -15,6 +15,7 @@ import pytest
 
 from server.core import pg, pg_grants
 from server.core.errors import ValidationError
+from server.core.principals import PUBLIC
 
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / "schemas" / "pg_migrations" / "115_namespace_grants.sql"
@@ -36,7 +37,13 @@ def _postgres_columns() -> list[str]:
     body = MIGRATION.read_text().split("CREATE TABLE IF NOT EXISTS loom.namespace_grants (", 1)
     lines = body[1].split("\n)", 1)[0].splitlines()
     names = [re.match(r" {4}(\w+) ", line) for line in lines]
-    return [m.group(1) for m in names if m and m.group(1) != "PRIMARY"]
+    added = [
+        m.group(1)
+        for path in sorted(MIGRATION.parent.glob("*.sql"))
+        if "ALTER TABLE loom.namespace_grants\n" in (text := path.read_text())
+        for m in re.finditer(r"ADD COLUMN IF NOT EXISTS (\w+) ", text)
+    ]
+    return [m.group(1) for m in names if m and m.group(1) != "PRIMARY"] + added
 
 
 def test_the_head_has_the_clickhouse_columns_in_its_order() -> None:
@@ -52,7 +59,14 @@ def test_the_head_is_keyed_and_indexed_as_its_readers_read_it() -> None:
 
 
 def _row(**over: Any) -> dict[str, Any]:
-    return {"org": "acme", "namespace": "ns", "subject": "a@x.io", **over}
+    return {
+        "org": "acme",
+        "namespace": "ns",
+        "subject": "a@x.io",
+        "expires_at": None,
+        "reason": "",
+        **over,
+    }
 
 
 def test_a_writer_row_takes_the_clickhouse_defaults_in_whole_seconds() -> None:
@@ -70,10 +84,23 @@ def test_a_writer_row_refuses_what_postgres_cannot_hold() -> None:
         _row(subject="a\x00@x.io"),
         _row(granted_by="\ud800"),
         _row(no_such_column=1),
-        {"org": "acme", "namespace": "ns"},
+        {"org": "acme", "namespace": "ns", "expires_at": None, "reason": ""},
     ):
         with pytest.raises(ValidationError):
             pg_grants.head_values(row)
+
+
+def test_a_writer_row_names_its_expiry_and_reason() -> None:
+    # A rewrite that drops them would make a grant that ends last forever.
+    for left_out in ("expires_at", "reason"):
+        row = _row()
+        del row[left_out]
+        with pytest.raises(ValueError, match=left_out):
+            pg_grants.head_values(row)
+    at = datetime(2030, 1, 2, 3, 4, 5, 678_901)
+    values = pg_grants.head_values(_row(expires_at=at, reason=None))
+    assert values["expires_at"] == datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
+    assert values["reason"] == ""
 
 
 def test_a_write_replaces_the_row_whole_and_postgres_sets_its_version() -> None:
@@ -163,9 +190,10 @@ async def test_the_store_sends_an_erasures_rewrite_to_the_head_with_its_date_kep
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(grant_cache, "writing", writing)
-    await grants.insert_row(_row(role="viewer", granted_by=""), keep_date=True)
-    await grants.insert_row(_row(role="viewer"))
-    await grants.insert_rows([_row(role="viewer")])
+    # Each row names its field classes, so none reads the classes it would carry.
+    await grants.insert_row(_row(role="viewer", granted_by="", field_classes=[]), keep_date=True)
+    await grants.insert_row(_row(role="viewer", field_classes=[]))
+    await grants.insert_rows([_row(role="viewer", field_classes=[])])
     assert [sql for sql, _ in w.sent] == [
         pg_grants._UPSERT_KEPT_DATE,
         pg_grants._UPSERT,
@@ -301,8 +329,9 @@ async def test_clickhouse_only_writes_and_reads_grants_in_clickhouse(
     monkeypatch.setattr(pg_grants, "write", refused)
     monkeypatch.setattr(grant_cache, "changed", changed)
     ch = _Recorder()
-    await grants.insert_rows([_row(role="viewer")], ch=ch)  # type: ignore[arg-type]
-    assert ch.inserts == [("loom.namespace_grants", [_row(role="viewer")])]
+    row = _row(role="viewer", field_classes=[])
+    await grants.insert_rows([row], ch=ch)  # type: ignore[arg-type]
+    assert ch.inserts == [("loom.namespace_grants", [row])]
     pg_answered = ledger_reads.pg_answered_tables()
     await namespace_census.in_use("acme", "ns", [], ch=ch, pg_answered=pg_answered)  # type: ignore[arg-type]
     assert "loom.namespace_grants FINAL" in ch.reads[0]
@@ -402,12 +431,23 @@ async def test_a_one_spelling_subject_reads_its_grant_map_from_postgres_alone(
     monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(ch, "get_client", no_clickhouse)
     for subject in ("agent:bot", "sa:ci", "group:eng", "*"):
-        fetch.rows = [{"held": [subject], "capping": [], "namespaces": ["ns"], "ranks": [2]}]
+        fetch.rows = [
+            {
+                "held": [subject],
+                "capping": [],
+                "namespaces": ["ns"],
+                "ranks": [2],
+                "classes": [""],
+                "expires_at": None,
+            }
+        ]
         found = await grant_cache._read("acme", subject)
         assert found.ranks == {"ns": 2} and found.held == (subject,)
         assert found.spellings == frozenset([subject])
-        # One statement, whose registry part does not run (`human` false).
-        assert fetch.sent[-1][1] == ("acme", subject, False)
+        # One statement, whose registry part does not run (`human` false), nor its aliases'
+        # part; `$4` is the public principal, whose tied row ranks 0 for any other subject,
+        # and `$5` the aliases one read takes.
+        assert fetch.sent[-1][1] == ("acme", subject, False, PUBLIC, 8 * 50)
     assert len(fetch.sent) == 4
 
 
@@ -434,9 +474,10 @@ async def test_the_people_map_reads_the_registry_and_links_heads_in_one_statemen
         return accounts
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    found, persons = await grants._persons("acme", ["ns"])
+    found, (persons, stranded) = await grants._persons("acme", ["ns"], {})
     assert found == subjects
     assert persons == ["ann", "ann", "bob", "agent:bot", "carol@x.io"]
+    assert stranded == [False] * 5
     (_, people), (sql, args) = sent
     assert people == ("acme", ["ns"])
     assert "loom.sso_links" in sql and "loom.namespaces" in sql

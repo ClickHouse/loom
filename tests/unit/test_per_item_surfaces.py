@@ -45,7 +45,7 @@ async def test_only_the_changes_outside_a_shadow_are_announced(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def hooks() -> Any:
-        return {("acme", "eng"): (("wh1", ("memory.written",)),)}
+        return {("acme", "eng"): (app.Subscription("wh1", frozenset({"memory.written"})),)}
 
     monkeypatch.setattr(app, "_fresh_hooks", hooks)
     monkeypatch.setattr(app.pg, "enabled", lambda: False)

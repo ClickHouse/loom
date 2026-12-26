@@ -30,7 +30,7 @@ from server.auth import pg_sso_links, revocation
 from server.auth.jit import JIT_TAG
 from server.auth.login import resolve_identity_for_email
 from server.cli.instance_bundle import ORIGINALS, Bundle
-from server.core import pg
+from server.core import pg, pg_namespace_types
 from server.core.ch import get_client
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.store.entity_identity import decision_rows, insert_decision_rows
@@ -117,6 +117,17 @@ async def _account(
                 "updated_at": now,
             }
         ],
+    )
+
+
+async def _carried(ch: Any, table: str, org: str) -> list[dict[str, Any]]:
+    """The org's rows of a `CARRIED` table, read where the server keeps them: under the
+    Postgres authority `namespace_types` is a Postgres table, and no statement reads its
+    ClickHouse copy once the boot copied it."""
+    if table == "namespace_types" and pg.enabled():
+        return await pg_namespace_types.in_orgs([org])
+    return await ch.query_all(
+        f"SELECT * FROM loom.{table} WHERE org = {{org:String}}" + SEQ, params={"org": org}
     )
 
 
@@ -407,9 +418,7 @@ async def _state(ch: Any, dst: _Api) -> dict[str, Any]:
             "SELECT namespace, pattern, scope, toString(pattern_id) FROM loom.blacklist FINAL "
             "WHERE org = {org:String}"
         ),
-        "carried": [
-            await rows(f"SELECT count() FROM loom.{t} WHERE org = {{org:String}}") for t in CARRIED
-        ],
+        "carried": [len(await _carried(ch, t, dst.org)) for t in CARRIED],
         "deletion_refusals": await refusals(),  # a duplicate row would show
     }
 
@@ -615,11 +624,11 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
     }
     for table in CARRIED:
         both = [
-            await ch.query_all(
-                f"SELECT * EXCEPT (org, namespace) FROM loom.{table} "
-                "WHERE org = {org:String} AND namespace = {ns:String}" + SEQ,
-                params={"org": org, "ns": ns},
-            )
+            [
+                {k: v for k, v in r.items() if k not in ("org", "namespace")}
+                for r in await _carried(ch, table, org)
+                if r["namespace"] == ns
+            ]
             for org, ns in ((src_org, "team"), (dst_org, "team-legacy"))
         ]
         if table == "entity_decisions":  # its maker under the account the map claims

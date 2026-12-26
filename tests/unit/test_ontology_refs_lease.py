@@ -196,17 +196,32 @@ async def test_owed_items_settle_each_entry_once_and_only_their_own(
     table: RefsTable, entries: Entries, cursors: Cursors, repos: list[str]
 ) -> None:
     entries.put([A])
-    for cns in (CNS, CNS, f"{CNS}-2"):
+    for cns in (CNS, CNS, f"{CNS}/x"):
         await refs.defer_entry(ORG, NS, "entity_type", "customer", [cns], actor="a@x")
     assert await refs.settle_owed_entries(ORG, CNS) == 1
     assert repos == [A]  # once, for two items
-    # an item of a code namespace whose name extends this one's is that one's
-    assert [i["code_namespace"] for i in cursors.items()] == [f"{CNS}-2"]
-    assert await refs.owed_code_namespaces() == {(ORG, f"{CNS}-2")}
+    # an item of a code namespace whose name continues this one's with a `/` shares its
+    # key prefix and is that one's
+    assert [i["code_namespace"] for i in cursors.items()] == [f"{CNS}/x"]
+    assert await refs.owed_code_namespaces() == {(ORG, f"{CNS}/x")}
     # past `until`, nothing is taken and the items stay
     await refs.defer_entry(ORG, NS, "entity_type", "customer", [CNS], actor="a@x")
     assert await refs.settle_owed_entries(ORG, CNS, until=0) == 0
     assert len(cursors.items()) == 2
+
+
+async def test_an_item_of_an_org_whose_name_continues_this_ones_with_a_slash_is_that_orgs(
+    table: RefsTable, entries: Entries, cursors: Cursors, repos: list[str]
+) -> None:
+    """A key is `owed/{org}/{cns}/{id}`, so the items of an org named `{ORG}/{CNS}` share
+    the prefix ORG's items of CNS have: settling and forgetting read the item's own org."""
+    entries.put([A])
+    other = f"{ORG}/{CNS}"
+    await refs.defer_entry(other, NS, "entity_type", "customer", [CNS], actor="a@x")
+    assert await refs.settle_owed_entries(ORG, CNS) == 0
+    assert repos == []
+    assert await refs.forget_owed(ORG, [CNS]) == 0
+    assert await refs.owed_code_namespaces() == {(other, CNS)}
 
 
 async def test_racing_registers_leave_the_rows_of_the_stored_refs(

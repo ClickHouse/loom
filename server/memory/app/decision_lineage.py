@@ -9,8 +9,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final, Literal
 
@@ -25,6 +25,7 @@ from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.api.models_crud import MemoryRestoreInput, MemoryRestoreOutput
 from server.memory.app import decision_causes
+from server.memory.app.decisions import has_outcome
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
 from server.memory.domain.lineage import (
     CASCADE_ACTOR,
@@ -32,6 +33,7 @@ from server.memory.domain.lineage import (
     ERASURE_CAUSE,
     EXTRACTOR_AGENT,
     FLAGS_MAX,
+    MARKABLE_STATES,
     MEMORY_RESTORE_WINDOW,
     QUOTES_MAX,
     CheckFlag,
@@ -50,7 +52,7 @@ from server.memory.domain.lineage import (
     quote_sha256,
     source_name_of,
 )
-from server.memory.domain.trust import row_content_sha256
+from server.memory.domain.trust import attests, row_content_sha256
 from server.memory.store import MemoryRow, memory_rows_by_identity_keys, records
 from server.memory.store import decision_sources as store
 from server.observability import audit, degradations
@@ -123,33 +125,48 @@ def fresh_edge(
     )
 
 
-def differs(stored: LineageEdge, fresh: LineageEdge) -> bool:
+def differs(stored: LineageEdge, fresh: LineageEdge, *, placed: bool = False) -> bool:
     """A live edge of the row says other than what the extractor just mined; its check
-    flags too, so a re-mine gives an edge written before flags were found its flags."""
-    return (
+    flags too, so a re-mine gives an edge written before flags were found its flags. With
+    `placed` (a placement's edge), the versions it supports and its stance too."""
+    said = (
         stored.section,
         stored.doc_revision,
         stored.quotes,
         stored.source_name,
         stored.check_flags,
     ) != (fresh.section, fresh.doc_revision, fresh.quotes, fresh.source_name, fresh.check_flags)
+    return said or (
+        placed and (stored.record_ids, stored.stance) != (fresh.record_ids, fresh.stance)
+    )
 
 
-def edge_wanted(stored: LineageEdge | None, row: MemoryRow, fresh: LineageEdge) -> bool:
+def edge_wanted(
+    stored: LineageEdge | None, row: MemoryRow, fresh: LineageEdge, *, placed: bool = False
+) -> bool:
     """Whether the row's edge at this address is to be written as `fresh`: none is stored
     (None), or the stored one may be replaced and names another row (an earlier
     incarnation's), is retired while the row is served, or is live and says other than
-    what was just mined. A refused or erasure-marked edge stays, and so does the row's own
-    kept edge."""
+    what was just mined (`differs`, with `placed` for a placement's edge). A refused or
+    erasure-marked edge stays, and so does the row's own kept edge (`left_as_stored`)."""
     if stored is None:
         return True
-    if not replaceable(stored):
+    if left_as_stored(stored, row):
         return False
-    if stored.memory_id != row.memory_id:
+    if stored.memory_id != row.memory_id or stored.state == "retired":
         return True
-    if stored.state == "retired":
-        return served(row)
-    return stored.state == "live" and differs(stored, fresh)
+    return stored.state == "live" and differs(stored, fresh, placed=placed)
+
+
+def left_as_stored(stored: LineageEdge, row: MemoryRow) -> bool:
+    """Whether a fresh edge of `row` leaves the stored edge at its address as it is: a
+    refused or erasure-marked edge (`replaceable`), the row's own kept edge, and its
+    retired edge while the row is not served."""
+    if not replaceable(stored):
+        return True
+    if stored.memory_id != row.memory_id:
+        return False
+    return stored.state == "kept" or (stored.state == "retired" and not served(row))
 
 
 def stored_at(edges: Sequence[LineageEdge], ref: DocRef) -> LineageEdge | None:
@@ -164,15 +181,24 @@ def replaceable(stored: LineageEdge) -> bool:
 
 
 async def record_mined(
-    org: str, mined: Sequence[tuple[MemoryRow, LineageEdge]]
+    org: str,
+    mined: Sequence[tuple[MemoryRow, LineageEdge]],
+    *,
+    form: store.RewriteForm = "plain",
 ) -> list[LineageEdge]:
     """Write the `live` edge of each row the extractor just wrote from a document, paired
     with its `fresh_edge`: one read of the rows' edges, one insert of the edges where none
     is stored at the address, and one rewrite, read back, per slice of the stored edges
-    `edge_wanted` replaces, each over the version read. An edge at another address is
-    never touched. Answers the fresh edges whose rewrite did not land: the stored edge
-    moved since the read (an erasure stamp, which stays, or another writer's rewrite).
-    Raises what a read or a write raises."""
+    `edge_wanted` replaces, each over the version read. The `lineage` form (the fresh
+    edges carry their said time and speaker, once every live server keeps one record per
+    mined decision) rewrites a stored edge's lineage columns too, which it keeps
+    otherwise. The `placed` form (a placement's edges, which name the version they
+    support) rewrites those and a stored edge's versions and stance, so a document that
+    now states a decision otherwise supports its change alone. An edge at another address
+    is never touched. Answers the fresh edges whose rewrite did not land: the stored edge
+    moved since the read (an erasure stamp, which stays, or another writer's rewrite); a
+    stored edge `edge_wanted` keeps is neither written nor answered. Raises what a read or
+    a write raises."""
     if not mined:
         return []
     stored = await store.edges_of_decisions(org, [fresh.key for _row, fresh in mined])
@@ -182,10 +208,10 @@ async def record_mined(
         at = stored_at(stored.get(fresh.key, ()), fresh.address)
         if at is None:
             new.append(fresh)
-        elif edge_wanted(at, row, fresh):
+        elif edge_wanted(at, row, fresh, placed=form == "placed"):
             rewrites.append((fresh, at.version))
     await store.write_edges(new)
-    return await store.rewrite_edges(rewrites)
+    return await store.rewrite_edges(rewrites, form=form)
 
 
 def frozen_by(
@@ -211,6 +237,31 @@ def frozen_by(
         content_author=content_author,
         edge_kept_by=kept_by,
     )
+
+
+def decision_frozen_reason(
+    row: MemoryRow,
+    record: dict[str, Any],
+    edge: LineageEdge | None,
+    *,
+    content_author: str | None,
+) -> str:
+    """Why a person or a process stands behind the extractor's decision `row` at its
+    current version, or '': pinned or attested first; `outcome` when its record `record`
+    holds one, read from the record rather than the row's tag, since recording the outcome
+    rewrote the row's text and the lineage rule would read its writer as an edit;
+    `unknown` when the author of its current content was not read, which leaves the
+    decision as it is; else the lineage frozen rule over the row and `edge` (edited,
+    restored)."""
+    if row.pinned:
+        return "pinned"
+    if attests(row.verified_by, row.verified_sha256, row_content_sha256(row)):
+        return "attested"
+    if has_outcome(record):
+        return "outcome"
+    if content_author is None:
+        return "unknown"
+    return frozen_by(row, edge, content_author=content_author, outcome_tag=False)
 
 
 async def cited_heads(
@@ -413,6 +464,87 @@ async def source_decisions(org: str, namespace: str, source_name: str) -> Source
     return SourceTally(unfrozen=unfrozen, frozen=frozen)
 
 
+MARK_PAGE: Final = 10_000  # not a setting: the edges one read of a source's edges answers
+
+
+@dataclass(slots=True)
+class Marked:
+    """What `mark_source` did: the edges it stamped, the addresses a hold left unstamped
+    (sorted), whether it stamped every edge (False when an edge was rewritten since its
+    read or `stop` ended the pages early), and the keyset position its pages reached: past
+    the last page whose every edge was written, where the next call resumes, so it reads
+    no page stamped whole again."""
+
+    marked: int = 0
+    held: list[str] = field(default_factory=list)
+    complete: bool = True
+    after: tuple[str, str] = ("", "")
+
+
+async def mark_source(
+    org: str,
+    namespace: str,
+    source_name: str,
+    *,
+    cause: str,
+    pass_id: str,
+    held: Callable[[str], bool],
+    uris: Sequence[str] | None = None,
+    after: tuple[str, str] = ("", ""),
+    stop: Callable[[], bool] | None = None,
+) -> Marked:
+    """Stamp `cause`, a privacy cause, on the markable edges (`MARKABLE_STATES`) of the
+    extractor's decisions in `namespace` citing `source_name`'s documents of the namespace
+    that carry no privacy cause yet and whose address `held` does not cover: every such
+    edge past the keyset position `after`, a page of `MARK_PAGE` at a time until a page
+    is written short or `stop` answers true between two pages, or with `uris` those of
+    these addresses alone.
+    The stamp is the decision cascade's own phase-1 mark: state, `kept_by`, `changed_at`
+    and the judged version stay, and the cascade then decides each decision by its rules,
+    purging an unfrozen one and keeping one a person stood behind. ValueError for a cause
+    that is no privacy cause."""
+    if cause not in PRIVACY_CAUSES:
+        raise ValueError(f"not a privacy cause: {cause!r}")
+    out = Marked()
+    kept: set[str] = set()
+
+    async def stamp(edges: Sequence[LineageEdge]) -> None:
+        groups: dict[tuple[str, str], list[LineageEdge]] = defaultdict(list)
+        for e in edges:
+            if e.state not in MARKABLE_STATES or e.cause in PRIVACY_CAUSES:
+                continue
+            if held(e.source_uri):
+                kept.add(e.source_uri)
+            else:
+                groups[(e.state, e.kept_by)].append(e)
+        for (state, kept_by), group in sorted(groups.items()):
+            written = await store.set_edge_state(
+                group, state=state, cause=cause, kept_by=kept_by, pass_id=pass_id
+            )
+            out.marked += written
+            out.complete = out.complete and written == len(group)
+
+    if uris is not None:
+        found = await store.edges_of_documents(org, namespace, uris, namespace=namespace)
+        await stamp([e for e in found if e.source_name == source_name])
+    else:
+        out.after = after
+        while page := await store.edges_of_source(
+            org, namespace, source_name, after=out.after, limit=MARK_PAGE
+        ):
+            await stamp(page)
+            if not out.complete:
+                break  # an edge rewritten since its read: the next call reads this page again
+            out.after = (page[-1].key[4], page[-1].source_uri)
+            if len(page) < MARK_PAGE:
+                break
+            if stop is not None and stop():
+                out.complete = False
+                break
+    out.held = sorted(kept)
+    return out
+
+
 async def _readable(org: str, namespaces: Collection[str]) -> set[str]:
     """The namespaces the caller may read: a count never names a decision it may not."""
     return {
@@ -533,7 +665,7 @@ async def _restore_one(org: str, e: LineageEdge, versions: dict[MemoryKey, int])
         return "replaced"
     out = await restore_row(org, ns, key)
     if out is None:
-        return "replaced"  # a person deleted or blacklisted its text
+        return "replaced"  # its text was deleted or blacklisted, or its key is pinned
     if out.expired:
         return "expired"
     # Restored here, or found live under the same row (another restore got there first).
@@ -555,8 +687,9 @@ async def other_writer(org: str, namespace: str, memory_key: str) -> bool:
 
 
 async def restore_row(org: str, namespace: str, memory_key: str) -> MemoryRestoreOutput | None:
-    """memory.restore of the extractor's row of the key; None when its text is refused: a
-    deletion's content refusal or a blacklist pattern, each a 422."""
+    """memory.restore of the extractor's row of the key; None when it is refused: its text
+    by a deletion's content refusal or a blacklist pattern, each a 422, or the row beside
+    the pinned one that holds its key (409 PINNED_CONFLICT)."""
     from server.memory.app.restore import handle_memory_restore
 
     try:
@@ -573,7 +706,8 @@ async def restore_row(org: str, namespace: str, memory_key: str) -> MemoryRestor
     except ValidationError:
         return None
     except HTTPException as e:
-        if e.status_code != 422:
+        pinned = isinstance(e.detail, dict) and e.detail.get("code") == "PINNED_CONFLICT"
+        if e.status_code != 422 and not pinned:
             raise
         return None
 

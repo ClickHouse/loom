@@ -4,6 +4,7 @@ and Sharing views do.
 
 t = await agent.account.create_token()  # reads everything you belong to
 ci = await agent.account.create_token(["support", "docs"], name="ci", role="viewer")
+me = await agent.account.create_token(["app"], toolset="coding+context", personal=True)
 # t["token"] is shown once, with t["clients"] (each MCP client's setup);
 # agent.account.revoke_token("ci") ends it
 """
@@ -11,6 +12,8 @@ ci = await agent.account.create_token(["support", "docs"], name="ci", role="view
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal
+
+from loom._not_applied import not_applied_error
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -40,10 +43,14 @@ class AccountClient:
         role: str | None = None,
         ttl_days: int | None = 90,
         saves_to: str | None = None,
+        toolset: str | None = None,
+        personal: bool = False,
+        live_accounts: bool | None = None,
     ) -> dict[str, Any]:
         """A token for your tools, agents, scripts or CI, never wider than your
         own grants. `namespaces`: "*" reads every namespace you belong to, now
-        and later, at your role in each (name one before "*", as in
+        and later, at your sign-in's role ("writer" unless you are an org or
+        platform admin), capped by your grant in each (name one before "*", as in
         `["notes", "*"]`, to save there when it may, and restricted ones beside
         it to read them too). A list without "*" reads exactly those, in read
         order; an entry `{"namespace", "role"}` sets its own role and `role` the
@@ -53,7 +60,19 @@ class AccountClient:
         a 422 with "*"). `name`: None names it
         `token-<day>-<hex>`. `ttl_days`: None for 90 days, 0 for never. The token
         is in the answer once and never again, with `saves_to` (where calls that
-        name no namespace save) and `clients` (each MCP client's setup)."""
+        name no namespace save) and `clients` (each MCP client's setup).
+        `toolset`: the MCP listing those setups mount, such as "context",
+        "core+context" or "coding+context" (None: the coding toolset for a coding
+        agent, the server's default for any other client); a setup, never a grant.
+        An answer that does not echo it raises `NotAppliedError` whose `answer` holds
+        the token. `personal`: a "My coding agent" token that acts as you, made from
+        the sign-in `loom.login()` stores (a token from elsewhere is refused).
+        `live_accounts`: whether that token searches your connected accounts live as
+        you (None: on); only a `personal` token takes it, and `ValueError` refuses it on
+        any other before anything is sent. A personal token's answer that does not echo
+        it on when it was on raises `NotAppliedError` as for `toolset`."""
+        if live_accounts is not None and not personal:
+            raise ValueError("live_accounts applies to a personal token only")
         body: dict[str, Any] = {"namespaces": namespaces, "ttl_days": ttl_days}
         if name is not None:
             body["name"] = name
@@ -61,7 +80,23 @@ class AccountClient:
             body["role"] = role
         if saves_to is not None:
             body["saves_to"] = saves_to
-        return await self._post("/v1/me/service_accounts.create", body)
+        if toolset is not None:
+            body["toolset"] = toolset
+        if personal:
+            # Sent either way, so an answer that drops it says the token reads none.
+            body["live_accounts"] = live_accounts is not False
+        route = "/v1/me/personal_tokens.create" if personal else "/v1/me/service_accounts.create"
+        answer = await self._post(route, body)
+        # A server a release behind mints the token and leaves `toolset` and
+        # `live_accounts` out: the token stands, and the error hands it back.
+        missing = []
+        if toolset is not None and answer.get("toolset") is None:
+            missing.append("toolset")
+        if body.get("live_accounts") and answer.get("live_accounts") is not True:
+            missing.append("live_accounts")
+        if missing:
+            raise not_applied_error("token create", tuple(missing), stored=True, answer=answer)
+        return answer
 
     async def revoke_token(self, name: str) -> dict[str, Any]:
         """End the token `name` now, and the grants it was given."""

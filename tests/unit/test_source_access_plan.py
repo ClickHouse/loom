@@ -10,15 +10,17 @@ import pytest
 
 from server.auth.jwt import AuthInfo
 from server.auth.reader_identity import ReaderIdentity
-from server.core import request_work
+from server.core import per_item_scope, request_work
 from server.knowledge.app import coverage_tally
 from server.knowledge.app import source_access as app
 from server.knowledge.domain.access_list import AccessList, to_json
+from server.knowledge.domain.group_cap import CAP_GROUP
 from server.knowledge.domain.serving import Serving
 from server.knowledge.domain.source_bindings import WORKER_HISTORY
 from server.knowledge.store.source_access import active_sources
 from server.observability import degradations
 from server.operations.base import Role
+from tests.unit._group_read import answered
 
 SID = "11111111-1111-4111-8111-111111111111"
 MIRROR = "acl-" + "1" * 24
@@ -78,7 +80,12 @@ def world(monkeypatch):
     monkeypatch.setattr(app.mirrors_repo, "mirrors_of", mocks["mirrors"])
     monkeypatch.setattr(app.store, "listings", mocks["listings"])
     monkeypatch.setattr(app.store, "metadata", mocks["metadata"])
-    monkeypatch.setattr(app.store, "group_members", mocks["groups"])
+    groups = mocks["groups"]
+
+    async def group_members(org, asked, emails):
+        return answered(await groups(org, asked, emails), emails)
+
+    monkeypatch.setattr(app.store, "group_members", group_members)
     monkeypatch.setattr(app.store, "heads", mocks["heads"])
     yield mocks
     request_work._current.reset(token)
@@ -763,3 +770,233 @@ async def test_a_copy_search_would_not_show_is_never_counted_stale(world, access
         assert plan.stale_sources == {(MIRROR, SID): "docs"}
         await plan.count_stale([candidate()], chunks=True)
     assert tally.counts() == counted
+
+
+def _scope(items: per_item_scope.Items, *, counts: bool) -> per_item_scope.PerItemScope:
+    return per_item_scope.PerItemScope(items, per_item_scope.Rows.NONE, counts=counts)
+
+
+@pytest.mark.parametrize(
+    ("counts", "counts_left_out"),
+    [(False, True), (True, False)],
+    ids=["scope-counts-nothing", "read-counts-nothing"],
+)
+async def test_a_scope_that_serves_no_item_reads_nothing_unless_the_read_counts(
+    world, counts, counts_left_out
+):
+    """Fails when a document read that answers no count pays for the left-out plan."""
+    with per_item_scope.bound(_scope(per_item_scope.Items.NONE, counts=counts)):
+        plan = await app.prepare("acme", ["docs"], counts_left_out=counts_left_out)
+    assert (plan.sources, plan.left_out_sources, plan.marked) == ({}, {}, False)
+    world["sources"].assert_not_awaited()
+    world["gate"].assert_not_awaited()
+
+
+async def test_a_counting_scope_binds_what_it_would_serve_and_serves_none_of_it(world):
+    with per_item_scope.bound(_scope(per_item_scope.Items.NONE, counts=True)):
+        plan = await app.prepare("acme", ["docs"], keeps_stale=True, counts_left_out=True)
+        assert plan.sources == {} and plan.discovery_sources == {}
+        assert plan.left_out_sources == {(MIRROR, SID): "docs"}
+        assert not plan.marked and not world["bag"].mirror_marked and not plan.keeps_stale
+        assert await plan.check([candidate()], chunks=True) == []
+        admitted = await plan.check_left_out(
+            [candidate(chunk_idx=0), candidate(chunk_idx=1)], chunks=True
+        )
+    # Two chunks of one copy the reader's list admits, each checked for the count.
+    assert [(item.namespace, item.candidate["chunk_idx"]) for item in admitted] == [
+        ("docs", 0),
+        ("docs", 1),
+    ]
+    assert not world["bag"].mirror_marked
+
+
+async def test_a_left_out_copy_the_reader_cannot_read_is_not_counted(world):
+    world["doc"]["access_json"] = to_json(AccessList(emails=("other@example.com",)))
+    with per_item_scope.bound(_scope(per_item_scope.Items.NONE, counts=True)):
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
+        assert await plan.check_left_out([candidate()], chunks=True) == []
+    assert not plan.failed
+
+
+async def test_a_failed_left_out_check_fails_the_plan_and_leaves_no_mirror_unread(world):
+    """The count it fed names no number (`source_search.count_left_out`)."""
+    with per_item_scope.bound(_scope(per_item_scope.Items.NONE, counts=True)):
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
+        assert len(await plan.check_left_out([candidate(chunk_idx=0)], chunks=True)) == 1
+        world["metadata"].side_effect = RuntimeError("private row")
+        assert await plan.check_left_out([candidate(chunk_idx=1)], chunks=True) == []
+    assert plan.failed and not plan.unread and not world["bag"].mirror_marked
+
+
+async def test_a_failed_prepare_under_no_item_binds_nothing_and_names_no_count(world):
+    """Nothing was to be served, so no mirror reads as unread, as a catalog would say."""
+    world["mirrors"].side_effect = RuntimeError("private row")
+    with per_item_scope.bound(_scope(per_item_scope.Items.NONE, counts=True)):
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
+        with plan.counting():
+            pass
+        entry = per_item_scope.applied_entry()
+    assert (plan.sources, plan.left_out_sources) == ({}, {})
+    assert not (plan.failed or plan.unread or plan.marked or world["bag"].mirror_marked)
+    assert entry is not None and entry.left_out is None
+
+
+async def test_only_a_plan_prepared_to_count_marks_the_request_counted(world):
+    """Fails when a read whose plan bound none of what the scope left out answers 0."""
+    scope = _scope(per_item_scope.Items.NONE, counts=True)
+    with per_item_scope.bound(scope):
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
+        with plan.counting():
+            pass
+        entry = per_item_scope.applied_entry()
+    assert entry is not None and entry.left_out == 0
+    with per_item_scope.bound(scope):
+        plan = await app.prepare("acme", ["docs"])
+        with plan.counting():
+            pass
+        assert per_item_scope.applied_entry() is None
+        per_item_scope.note_left_out()  # another read of the request counts
+        entry = per_item_scope.applied_entry()
+    assert entry is not None and entry.left_out is None
+    # A plan that serves the items leaves none out: it neither counts nor spoils a count.
+    with per_item_scope.bound(_scope(per_item_scope.Items.ADMITTED, counts=True)):
+        plan = await app.prepare("acme", ["docs"])
+        per_item_scope.note_left_out()
+        with plan.counting():
+            pass
+        entry = per_item_scope.applied_entry()
+    assert entry is not None and entry.left_out == 0
+
+
+async def test_a_plan_marks_the_count_when_its_read_starts(world):
+    """Fails when building the read's context marks the request before the read runs."""
+    with per_item_scope.bound(_scope(per_item_scope.Items.NONE, counts=True)):
+        plan = await app.prepare("acme", ["docs"])
+        per_item_scope.note_left_out()  # another read of the request counts
+        reading = plan.counting()
+        before = per_item_scope.applied_entry()
+        with reading:
+            pass
+        entry = per_item_scope.applied_entry()
+    assert before is not None and before.left_out == 0
+    assert entry is not None and entry.left_out is None
+
+
+async def test_a_scope_that_admits_items_serves_the_copy(world):
+    with per_item_scope.bound(_scope(per_item_scope.Items.ADMITTED, counts=False)):
+        plan = await app.prepare("acme", ["docs"])
+    assert plan.left_out_sources == {} and plan.marked
+    assert len(await plan.check([candidate()], chunks=True)) == 1
+
+
+def _member_row(group: str, **changes):
+    return {
+        "namespace": MIRROR,
+        "source_id": SID,
+        "group": group,
+        "members": [] if group == "" else ["lee@example.com"],
+        "read_at": NOW,
+        "deleted": False,
+        **changes,
+    }
+
+
+async def test_one_statement_reads_the_listed_groups_with_the_sources_over_cap_row(world):
+    world["doc"]["access_json"] = to_json(AccessList(groups=("team@example.com",)))
+    world["groups"].return_value = [_member_row("team@example.com")]
+    plan = await app.prepare("acme", ["docs"])
+    assert len(await plan.check([candidate()], chunks=True)) == 1
+    (call,) = world["groups"].await_args_list
+    org, asked, emails = call.args
+    assert (org, emails) == ("acme", frozenset({"lee@example.com"}))
+    assert asked == [(MIRROR, SID, ""), (MIRROR, SID, "team@example.com")]
+
+
+@pytest.mark.parametrize(
+    "cap",
+    [
+        {"holds": True},
+        {"everyone": True},
+        # A stale over-cap row leaves every group of its source stale.
+        {"holds": False, "read_at": NOW - timedelta(seconds=3601)},
+    ],
+)
+async def test_an_over_cap_row_drops_group_admission_and_keeps_named_entries(world, cap):
+    world["doc"]["access_json"] = to_json(AccessList(groups=("team@example.com",)))
+    world["groups"].return_value = [_member_row("team@example.com"), _member_row("", **cap)]
+    plan = await app.prepare("acme", ["docs"])
+    assert await plan.check([candidate()], chunks=True) == []
+    world["doc"]["access_json"] = to_json(
+        AccessList(groups=("team@example.com",), emails=("lee@example.com",))
+    )
+    assert len(await plan.check([candidate()], chunks=True)) == 1
+
+
+@pytest.mark.parametrize(("capped", "counted"), [(False, {"acl_stale": 1}), (True, {})])
+async def test_a_stale_over_cap_row_counts_a_members_copy_stale_unless_it_names_them(
+    world, capped, counted
+):
+    """Fails when an over-cap row past the bound that names nobody keeps a group-listed
+    copy out of its member's `acl_stale` count, or serves it, or when one that names the
+    member counts the copy stale rather than holding it for the cap."""
+    world["doc"]["access_json"] = to_json(AccessList(groups=("team@example.com",)))
+    stale = NOW - timedelta(seconds=3601)
+    world["groups"].return_value = [
+        _member_row("team@example.com"),
+        _member_row("", holds=capped, read_at=stale),
+    ]
+    with coverage_tally.collect() as tally:
+        plan = await app.prepare("acme", ["docs"], keeps_stale=True)
+        assert await plan.check([candidate()], chunks=True) == []
+    assert tally.counts() == counted and not plan.failed
+
+
+@pytest.mark.parametrize(
+    "cap",
+    [None, {"holds": False}, {"holds": True, "deleted": True}, {"everyone": True, "deleted": True}],
+)
+async def test_no_live_over_cap_row_naming_the_reader_caps_nothing(world, cap):
+    world["doc"]["access_json"] = to_json(AccessList(groups=("team@example.com",)))
+    rows = [_member_row("team@example.com")]
+    if cap is not None:
+        rows.append(_member_row("", **cap))
+    world["groups"].return_value = rows
+    plan = await app.prepare("acme", ["docs"])
+    assert len(await plan.check([candidate()], chunks=True)) == 1
+
+
+async def test_the_membership_statement_answers_whether_a_row_names_the_reader_and_no_member():
+    """Fails when the group read moves a row's members out of ClickHouse, compares them
+    with the reader's emails other than trimmed and lower-cased, or does not say whether
+    an over-cap row names every reader."""
+    from server.knowledge.store import source_access as store
+
+    sent = []
+    row = {
+        "namespace": MIRROR,
+        "source_id": SID,
+        "group": "",
+        "read_at": NOW,
+        "deleted": False,
+        "holds": 1,
+        "everyone": 0,
+    }
+
+    class _Ch:
+        async def query_all(self, sql, params=None, **_k):
+            sent.append((sql, params))
+            return [row]
+
+    rows = await store.group_members(
+        "acme", [(MIRROR, SID, "")], frozenset({"lee@example.com"}), ch=_Ch()
+    )
+    ((sql, params),) = sent
+    # The selected columns: the members are read only inside the two tests.
+    assert sql.startswith(
+        "SELECT namespace, source_id, `group`, read_at, deleted, "
+        "arrayExists(m -> lowerUTF8(trimBoth(m)) IN {emails:Array(String)}, members) AS holds, "
+        "`group` = {cap_group:String} AND has(members, {all:String}) AS everyone FROM "
+    )
+    assert params["emails"] == ["lee@example.com"] and params["all"] == "*"
+    assert params["cap_group"] == CAP_GROUP
+    assert rows == [row]

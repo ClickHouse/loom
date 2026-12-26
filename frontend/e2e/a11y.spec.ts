@@ -1,17 +1,28 @@
 import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
 import {
+  ARCHIVE_SOURCE,
   boxOf,
+  catalogPages,
+  CODE_REPO,
   codeReposFixture,
+  COMPOSITE_FILE,
+  DERIVED_LINKS,
   HEALTH_WARNING,
   installApi,
+  installComposites,
   knowledgeSourcesFixture,
+  liveSourceRow,
   MIN_TARGET_PX,
   NAMESPACE,
+  pickOption,
   queuePage,
   queueRow,
   repoGroupsFixture,
+  routeArchiveImports,
+  routeDocumentLinks,
   ROUTES,
+  settled,
 } from "./fixtures";
 
 // axe-core on the rendered dashboard (e2e/axe.ts): every route at desktop and phone width,
@@ -113,6 +124,7 @@ for (const width of [1400, 375]) {
             clusters: [
               {
                 canonical_id: "mem-canonical",
+                bulk_revision: "before",
                 canonical_key: "profile/home_city",
                 canonical_agent: "claude-code",
                 dup_count: 1,
@@ -149,6 +161,108 @@ for (const width of [1400, 375]) {
       for (const name of ["Keep both: profile/user_city", "Actions for profile/user_city"])
         await expect(page.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
       await page.waitForTimeout(300); // the rows' entry animation
+      expect(await violations(page)).toEqual([]);
+      expect(
+        await page.evaluate(() => {
+          const main = document.getElementById("main");
+          return Math.max(
+            document.documentElement.scrollWidth - window.innerWidth,
+            main ? main.scrollWidth - main.clientWidth : 0,
+          );
+        }),
+      ).toBeLessThanOrEqual(0);
+      await page.getByRole("button", { name: "Review all duplicate memories" }).click();
+      const dialog = page.getByRole("dialog", { name: "Review duplicate memories" });
+      await expect(dialog.getByText("Keep profile/home_city")).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Delete 1 copy" })).toBeVisible();
+      // Measure the dialog's text contrast once it has faded in.
+      await dialog.evaluate(async (el) => {
+        await Promise.all(el.getAnimations().map((animation) => animation.finished));
+      });
+      expect(await violations(page)).toEqual([]);
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+    });
+  });
+}
+
+// A sample of an extractor's links to label: the matched text marked in its context, the
+// item, the relation and both ends, and the card's Correct, Incorrect and Skip wrap inside
+// the window rather than past its edge.
+for (const width of [1400, 375]) {
+  test.describe(`${width} px`, () => {
+    test.use({ viewport: { width, height: 900 }, hasTouch: width === 375, isMobile: width === 375 });
+    test(`the review queue's Link audits tab with a sample to label at ${width} px`, async ({ page }) => {
+      const owner = { address: "https://tracker.example.com/acme/41", title: "Deploy fails on boot", state: "live" };
+      await installApi(page, {
+        knowledgeSources: [
+          {
+            ...knowledgeSourcesFixture()[0],
+            extractors: [
+              {
+                id: "error_codes",
+                version: 2,
+                origin: "deployment",
+                matched: 4,
+                linked: 4,
+                dropped: {},
+                serving: "lead",
+                labels: 12,
+                lower_bound: 0.7575,
+                labels_to_promote: 61,
+              },
+            ],
+          },
+        ],
+      });
+      await page.route("**/v1/knowledge.links.audit", (r) =>
+        r.fulfill({
+          json: {
+            source: "design-docs",
+            extractor: "error_codes",
+            version: 2,
+            origin: "deployment",
+            serving: "lead",
+            verdict: "undecided",
+            labels: 12,
+            correct: 12,
+            incorrect: 0,
+            unlabelled: 1,
+            lower_bound: 0.7575,
+            upper_bound: 1,
+            floor: 0.95,
+            min_labels: 50,
+            labels_to_promote: 61,
+            samples: [
+              {
+                sample_id: "00000000000000a1",
+                owner,
+                owner_revision: 3,
+                relation: "mentions",
+                from: owner,
+                to: { address: "entity:error_code/E1042", title: null, state: "unresolved" },
+                span: {
+                  start: 45,
+                  end: 56,
+                  text: "error E1042",
+                  before: "Deploy fails on boot\n\nThe service exits with ",
+                  after: " once the config loads.",
+                },
+                stale: false,
+                label: "unlabelled",
+              },
+            ],
+          },
+        }),
+      );
+      await page.goto("/admin/review_queue?tab=link_audits");
+      const card = page.getByRole("region", { name: "Sample from Deploy fails on boot" });
+      await expect(card.locator("mark").filter({ hasText: "error E1042" })).toBeVisible();
+      await expect(page.getByText("61 more correct labels to promote", { exact: false })).toBeVisible();
+      const buttons = ["Correct", "Incorrect", "Skip"].map((name) => card.getByRole("button", { name, exact: true }));
+      // Let the counts settle before bringing the three actions above the bottom navigation.
+      await page.waitForLoadState("networkidle");
+      await buttons[2].evaluate((el) => el.scrollIntoView({ block: "center" }));
+      for (const button of buttons) await expect(button).toBeInViewport({ ratio: 1 });
       expect(await violations(page)).toEqual([]);
       expect(
         await page.evaluate(() => {
@@ -707,6 +821,59 @@ test.describe("open overlays", () => {
     });
   }
 
+  for (const width of [1400, 375]) {
+    test(`the document view's Links section at two steps with leads at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await installApi(page, { knowledgeRows: 4 });
+      const { links: sent } = await routeDocumentLinks(page);
+      await page.goto("/documents");
+      await page.getByRole("button", { name: "Preview Runbook 0: lane 0 recovery", exact: true }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: /^Links/ }).click();
+      await expect(dialog.getByRole("region", { name: "Directly linked" })).toBeVisible();
+      await dialog.getByRole("radio", { name: "2 steps" }).click();
+      await expect(dialog.getByRole("region", { name: "Two steps away" })).toBeVisible();
+      await dialog.getByRole("checkbox", { name: "Show leads" }).click();
+      await expect(dialog.getByText("Lead", { exact: true })).toBeVisible();
+      expect(sent.at(-1)).toEqual({ depth: 2, authority: "all" });
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test(`the document view's Links section with derived links at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await installApi(page, { knowledgeRows: 4 });
+      const { links: sent } = await routeDocumentLinks(page, { derivedLinks: DERIVED_LINKS });
+      await page.goto("/documents");
+      await page.getByRole("button", { name: "Preview Runbook 0: lane 0 recovery", exact: true }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: /^Links/ }).click();
+      await expect(dialog.getByRole("region", { name: "Directly linked" })).toBeVisible();
+      await dialog.getByRole("checkbox", { name: "Include derived" }).click();
+      await expect(dialog.getByRole("region", { name: "Derived", exact: true }).getByRole("listitem")).toHaveCount(2);
+      expect(sent.at(-1)).toEqual({ derived: true });
+      expect(await violations(page)).toEqual([]);
+    });
+  }
+
+  for (const width of [1400, 375]) {
+    test(`the document view's Links section with an agent finding and its Confirm at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await installApi(page, { knowledgeRows: 4 });
+      await routeDocumentLinks(page, { linksConfirm: "ok" });
+      await page.goto("/documents");
+      await page.getByRole("button", { name: "Preview Runbook 0: lane 0 recovery", exact: true }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: /^Links/ }).click();
+      await dialog.getByRole("checkbox", { name: "Show leads" }).click();
+      const row = dialog.getByRole("listitem").filter({ hasText: "Agent finding" });
+      await expect(row).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+      await row.getByRole("button", { name: "Confirm", exact: true }).click();
+      await expect(page.getByRole("dialog", { name: "Confirm this finding?" })).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+    });
+  }
+
   test("the Library's collections, a collection's menu, Share and the New collection dialog", async ({ page }) => {
     // Under 1280 px, where the select lists the places (the tree's own scan is in
     // library-tree.spec.ts).
@@ -760,6 +927,38 @@ test.describe("open overlays", () => {
     await expect(page.getByRole("tab", { name: "Agent use" })).toHaveAttribute("aria-selected", "true");
     await expect(page.getByRole("table", { name: "By client" })).toBeVisible();
     await expect(page.getByText("Reads and searches checked", { exact: true }).first()).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+  });
+
+  test("the source form with the tier alert and the override reason field open", async ({ page }) => {
+    // The caller administers the trunk's docs namespace, so it records an override itself.
+    const repos = codeReposFixture().map((r) => ({
+      ...r,
+      my_status: "member" as const,
+      my_role: "admin" as const,
+      docs_namespace: "code-clickhouse",
+    }));
+    await installApi(page, { codeRepos: repos, knowledgeSources: knowledgeSourcesFixture() });
+    const refused = { reason: "tier_mismatch", tier: "staging", deployment_tier: "production" };
+    await page.route("**/v1/knowledge.source.add", (route) =>
+      route.fulfill({ status: 422, json: { detail: { code: "VALIDATION_FAILED", message: "refused", ...refused } } }),
+    );
+    await page.goto("/repositories");
+    const card = page.getByRole("region", { name: CODE_REPO, exact: true });
+    await card.getByRole("button", { name: CODE_REPO, exact: true }).click();
+    await card.getByRole("group", { name: "Sources" }).getByRole("button", { name: "Add a source" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("radio", { name: "Shared credential", exact: true }).click();
+    await dialog.getByLabel(/^Name/).fill("design-notes");
+    await dialog.getByRole("radio", { name: "Enter IDs", exact: true }).click();
+    await dialog.getByLabel(/^Folders/).fill("1AbCdEfGhIjKlMnOp");
+    await dialog.getByLabel(/^Service account key/).fill('{"type": "service_account", "private_key": "k"}');
+    await pickOption(dialog, "Environment tier", "staging");
+    await dialog.getByRole("button", { name: "Check", exact: true }).click();
+    await expect(
+      dialog.getByText(/^This source's tier is staging and this deployment's tier is production\./),
+    ).toBeVisible();
+    await expect(dialog.getByLabel(/^Override reason/)).toBeVisible();
     expect(await violations(page)).toEqual([]);
   });
 
@@ -991,13 +1190,103 @@ for (const width of [1400, 375]) {
 
     for (const query of ["sources=open", "sources=open&sources_tab=catalogue", "sources=open&sources_tab=live"]) {
       test(`/library?${query} has no WCAG A/AA violations`, async ({ page }) => {
-        await installApi(page, { memoryRows: 8, knowledgeRows: 4, knowledgeSources: sources });
+        // The Catalogue shows a namespace admin's cards: spend, rate and lint.
+        const catalog = [catalogPages().admin];
+        await installApi(page, { memoryRows: 8, knowledgeRows: 4, knowledgeSources: sources, catalog });
         await page.goto(`/library?${query}`);
         await expect(page.getByRole("tablist", { name: "Document sources" })).toBeVisible();
         await page.waitForLoadState("networkidle");
         expect(await violations(page)).toEqual([]);
       });
     }
+
+    test("the live sources with a source opened, and each of their dialogs", async ({ page }) => {
+      const pending = liveSourceRow({ name: "orders", source_id: "src-orders" });
+      await installApi(page, { knowledgeRows: 4, liveSources: [liveSourceRow({ serving: "ready" }), pending] });
+      await page.goto("/library?sources=open&sources_tab=live");
+      const table = page.getByRole("table", { name: "Live sources" });
+      // At phone width the list keeps Name and State; the details show the rest.
+      const headers = table.getByRole("columnheader");
+      if (width < 640) {
+        await expect(headers.filter({ visible: true })).toHaveText(["Name", "State"]);
+      }
+      await table.getByRole("button", { name: "orders", exact: true }).click();
+      await expect(page.getByRole("list", { name: "Checklist" })).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+      for (const [action, title] of [
+        ["Edit", "Edit live source"],
+        ["Set spec", "Set the spec of orders"],
+        ["Remove", "Remove live source"],
+      ]) {
+        await page.getByRole("button", { name: action, exact: true }).click();
+        const dialog = page.getByRole("dialog", { name: title });
+        await expect(dialog).toBeVisible();
+        if (action === "Remove") await expect(dialog.getByLabel("Type orders to confirm")).toBeVisible();
+        expect(await violations(page), title).toEqual([]);
+        await page.keyboard.press("Escape");
+        await expect(dialog).toBeHidden();
+      }
+    });
+
+    test("the live source form with the tier alert and the override reason field open", async ({ page }) => {
+      const held = liveSourceRow({
+        serving: "ready",
+        tier: "production",
+        tier_check: { state: "mismatch", tier: "production", deployment_tier: "staging" },
+      });
+      await installApi(page, { knowledgeRows: 4, liveSources: [held] });
+      const refused = { reason: "tier_mismatch", tier: "development", deployment_tier: "staging" };
+      await page.route("**/v1/live.source.add", (route) =>
+        route.fulfill({ status: 422, json: { detail: { code: "VALIDATION_FAILED", message: "refused", ...refused } } }),
+      );
+      await page.goto("/library?sources=open&sources_tab=live");
+      const table = page.getByRole("table", { name: "Live sources" });
+      await expect(table.getByText(/^Not serving: tier production does not match/)).toBeVisible();
+      await table.getByRole("button", { name: "events", exact: true }).click();
+      await page.getByRole("button", { name: "Edit", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Edit live source" });
+      await expect(dialog.getByLabel(/^Override reason/)).toBeVisible();
+      await pickOption(dialog, "Environment tier", "development");
+      await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(
+        dialog.getByText(/^This source's tier is development and this deployment's tier is staging\./),
+      ).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("a Catalogue card's mode advice with its confirm step open", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, catalog: [catalogPages().admin] });
+      await page.goto("/library?sources=open&sources_tab=catalogue");
+      const advice = page.getByRole("region", { name: "runbooks" }).getByRole("region", { name: "Mode advice" });
+      await advice.getByRole("button", { name: "Apply" }).click();
+      await expect(advice.getByRole("group", { name: /^Change documents from/ })).toBeFocused();
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("the Composite reads' Add from file and Approve dialogs", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources });
+      await installComposites(page, catalogPages().admin);
+      await page.goto("/library?sources=open&sources_tab=catalogue");
+      const section = page.getByRole("region", { name: "Composite reads" });
+      await section.getByRole("button", { name: "Add from file" }).click();
+      const add = page.getByRole("dialog", { name: "Add a composite read from a file" });
+      await add.getByLabel("Choose a file").setInputFiles({
+        name: "blocker_fixes.json",
+        mimeType: "application/json",
+        buffer: Buffer.from(JSON.stringify(COMPOSITE_FILE)),
+      });
+      await add.getByRole("button", { name: "Check" }).click();
+      await expect(add.getByRole("list", { name: "Checked parts" })).toBeVisible();
+      expect(await violations(page), "Add from file").toEqual([]);
+      await add.getByRole("button", { name: "Save" }).click();
+      await section
+        .getByRole("region", { name: /Pending approval/ })
+        .getByRole("button", { name: "Approve" })
+        .click();
+      const approve = page.getByRole("dialog", { name: "Approve blocker_fixes" });
+      await expect(approve.getByRole("checkbox")).toBeVisible();
+      expect(await violations(page), "Approve").toEqual([]);
+    });
 
     test("a source's details", async ({ page }) => {
       await installApi(page, { knowledgeRows: 4, knowledgeSources: sources });
@@ -1008,6 +1297,84 @@ for (const width of [1400, 375]) {
       await page.getByRole("button", { name: "design-docs", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: "design-docs" });
       await expect(dialog.getByRole("heading", { name: "Jobs", exact: true })).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("a source's Edit card dialog", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, catalog: [catalogPages().admin] });
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({ json: { ...sources[0], documents: [], card: { description: "Design notes.", tags: [] } } }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      await page.getByRole("dialog", { name: "design-docs" }).getByRole("button", { name: "Edit card…" }).click();
+      const card = page.getByRole("dialog", { name: "Edit card: design-docs" });
+      await expect(card.getByLabel("Description", { exact: true })).toHaveValue("Design notes.");
+      expect(await violations(page)).toEqual([]);
+    });
+
+    // A chat source's history import in its details' Jobs section, named for the source.
+    async function historyImport(page: Page, cases: string[]) {
+      await installApi(page, { knowledgeRows: 4 });
+      await routeArchiveImports(page, cases);
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: ARCHIVE_SOURCE, exact: true }).click();
+      const job = page
+        .getByRole("dialog", { name: ARCHIVE_SOURCE })
+        .getByRole("group", { name: `History import of ${ARCHIVE_SOURCE}` });
+      await expect(job).toBeVisible();
+      return job;
+    }
+
+    test("a source's running history import and its stop step", async ({ page }) => {
+      const job = await historyImport(page, ["running", "undone"]);
+      await expect(job.getByText("40 of 120 documents written", { exact: false })).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+      await job.getByRole("button", { name: "Stop import", exact: true }).click();
+      await settled(page.getByRole("dialog", { name: "Stop the import?" }));
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("a source's previewed history import and its confirm command", async ({ page }) => {
+      const job = await historyImport(page, ["previewed"]);
+      await expect(job.getByRole("button", { name: "Copy the confirm command" })).toBeVisible();
+      // The command wraps inside its block: neither the page nor the job's group is wider.
+      for (const el of [page.locator("html"), job])
+        expect(await el.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("a source's ended history import and its undo step", async ({ page }) => {
+      const job = await historyImport(page, ["done_undo_previewed"]);
+      await job.getByRole("button", { name: "Undo import", exact: true }).click();
+      const step = page.getByRole("dialog", { name: `Undo the import into ${ARCHIVE_SOURCE}?` });
+      await settled(step);
+      await expect(step.getByLabel(/to confirm$/)).toBeFocused();
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("a source's Unfurl links dialog", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, catalog: [catalogPages().admin] });
+      const limits = { per_item: 3, timeout_s: 10, max_chars: 10000 };
+      const stored = { hosts: ["docs.example.com"], per_item: 2, timeout_s: null, max_chars: null, key_patterns: [] };
+      const unfurl = { ...stored, per_item: 2, timeout_s: 10, max_chars: 10000, key_pattern_count: 0 };
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({
+          json: {
+            ...sources[0],
+            documents: [],
+            unfurl: { ...unfurl, limits, readable: true, active: true, stored },
+          },
+        }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      await page
+        .getByRole("dialog", { name: "design-docs" })
+        .getByRole("button", { name: "Edit unfurl links" })
+        .click();
+      const dialog = page.getByRole("dialog", { name: "Unfurl links · design-docs" });
+      await expect(dialog.getByLabel("Unfurl hosts, one per line")).toHaveValue("docs.example.com");
       expect(await violations(page)).toEqual([]);
     });
 
@@ -1028,6 +1395,95 @@ for (const width of [1400, 375]) {
       await explain.getByRole("button", { name: "Explain", exact: true }).click();
       await expect(page.getByRole("list", { name: "Reasons" }).getByRole("listitem")).toHaveCount(2);
       expect(await violations(page)).toEqual([]);
+    });
+
+    // An indexed match, a document a person erasure keeps out, and an entry that names nothing.
+    const locate = {
+      entries: [
+        {
+          entry: "https://docs.google.com/document/d/abc123/edit",
+          matches: [
+            {
+              source: "design-docs",
+              kind: "gdrive",
+              state: "indexed",
+              address: "https://docs.google.com/document/d/abc123/edit",
+              reason: "",
+              rule_id: "",
+              holders: [],
+              listing_state: "",
+              seen_at: "",
+            },
+          ],
+          more: false,
+          unrecognised: null,
+        },
+        {
+          entry: "gdrive:file:1",
+          matches: [
+            {
+              source: "design-docs",
+              kind: "gdrive",
+              state: "excluded",
+              address: "gdrive:file:1",
+              reason: "person",
+              rule_id: "",
+              holders: [{ entry_id: "sx_1", created_at: "2026-03-04T00:00:00+00:00", whole: true }],
+              listing_state: "",
+              seen_at: "",
+            },
+          ],
+          more: false,
+          unrecognised: null,
+        },
+        {
+          entry: "https://acme.example.com/page",
+          matches: [],
+          more: false,
+          unrecognised: {
+            state: "unrecognised",
+            message: "link not recognised: no link form or link pattern here reads it",
+            kinds_not_reading: [],
+            sources_without_pattern: ["pages"],
+          },
+        },
+      ],
+    };
+    const openDetail = async (page: Page) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, locate });
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({ json: { ...sources[0], documents: [] } }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      return page.getByRole("dialog", { name: "design-docs" });
+    };
+
+    test("a source's Check a link dialog with an answer", async ({ page }) => {
+      const detail = await openDetail(page);
+      await detail.getByRole("button", { name: "Check a link" }).click();
+      const check = page.getByRole("dialog", { name: "Check a link" });
+      await check.getByLabel("Links or addresses, one a line").fill(locate.entries.map((e) => e.entry).join("\n"));
+      await check.getByRole("button", { name: "Check", exact: true }).click();
+      await expect(check.getByRole("list", { name: "Answers" }).getByRole("listitem")).not.toHaveCount(0);
+      await expect(check.getByText("link not recognised: no link form or link pattern here reads it")).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("Check a link opens and closes from the keyboard", async ({ page }) => {
+      const detail = await openDetail(page);
+      const button = detail.getByRole("button", { name: "Check a link" });
+      await expect(button).toBeVisible();
+      const focused = () => button.evaluate((el) => el === document.activeElement);
+      for (let i = 0; i < 80 && !(await focused()); i++) await page.keyboard.press("Tab");
+      await expect(button).toBeFocused();
+      await page.keyboard.press("Enter");
+      const check = page.getByRole("dialog", { name: "Check a link" });
+      await expect(check).toBeVisible();
+      await expect.poll(() => check.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+      await page.keyboard.press("Escape");
+      await expect(check).toBeHidden();
+      await expect(button).toBeFocused();
     });
 
     test("a namespace's settings on each tab", async ({ page }) => {
@@ -1090,6 +1546,28 @@ for (const width of [1400, 375]) {
       .getByLabel("Choose a file to upload")
       .setInputFiles({ name: "standup.m4a", mimeType: "audio/mp4", buffer: Buffer.from("audio") });
     await expect(dialog.getByRole("group", { name: "Transcription" })).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+  });
+}
+
+// Settings → Structure's Add derived rule dialog, open, at desktop and phone width.
+for (const width of [1400, 375]) {
+  test(`the Add derived rule dialog at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    await page.route("**/v1/memory_schema.list", (route) => route.fulfill({ json: { schemas: [] } }));
+    await page.route("**/v1/profile_schema.get", (route) =>
+      route.fulfill({ json: { found: false, json_schema: {}, updated_by: "", updated_at: null } }),
+    );
+    await page.route("**/v1/namespace.list_ontology", (route) =>
+      route.fulfill({ json: { entries: [], derived_max_path: 3 } }),
+    );
+    await page.route("**/v1/namespace.list_categories", (route) => route.fulfill({ json: { categories: [] } }));
+    await page.goto("/settings?tab=structure");
+    await page.getByRole("button", { name: "Add rule" }).click();
+    const dialog = page.getByRole("dialog", { name: "Add derived rule" });
+    await expect(dialog.getByRole("button", { name: "Add step" })).toBeVisible();
+    await page.waitForLoadState("networkidle");
     expect(await violations(page)).toEqual([]);
   });
 }

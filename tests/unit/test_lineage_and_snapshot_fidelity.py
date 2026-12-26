@@ -61,6 +61,7 @@ def test_snapshot_query_and_restore_row_agree_with_the_model() -> None:
     capture = {
         "capture_origin",
         "capture_sha256",
+        "capture_demote_days",
         "client_op_id",
         "label_set_id",
         "derived_from_run",
@@ -102,6 +103,7 @@ def test_snapshot_query_and_restore_row_agree_with_the_model() -> None:
     assert set(out) == set(MEMORY_PERSISTED_COLS)
     for col in ("verified_by", "verified_sha256", "grounding", "evidence", "valid_at"):
         assert out[col] == getattr(row, col), col
+    assert out["capture_demote_days"] is None
     assert out["content_sha256"] == "ab" * 32 and out["tags"] == ["t"] and out["version"] == 7
 
 

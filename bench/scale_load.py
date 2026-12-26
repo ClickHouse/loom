@@ -88,7 +88,9 @@ MONTH_S = 30 * 86400
 _MEMORY_TABLES = ("memory", "memory_embeddings", "memory_versions")
 
 
-def _env(path: str) -> dict[str, str]:
+def harness_env(path: str) -> dict[str, str]:
+    """The settings a harness connects with: the dotenv at `path` when it exists, each
+    `LOOM_` variable of the process over it."""
     from dotenv import dotenv_values
 
     out = (
@@ -150,9 +152,11 @@ def _key_cte(
     versions: int = 0,
     org_name: str = "",
     created_at: str = "",
+    namespace: str = "",
 ) -> str:
     """The keys' columns as a CTE. `created_at` is SQL for every key's creation time, in
-    place of the spread over `months` months."""
+    place of the spread over `months` months. `namespace` names the keys' namespace in place
+    of the shape's, and their memory ids then differ by namespace too."""
     org, ns = tenant_sql(shape, tenants, orgs)
     created = created_at or f"toDateTime({BASE_TS} - (n * 7919) % ({months} * {MONTH_S}))"
     id_of = "toString(n)"
@@ -160,6 +164,9 @@ def _key_cte(
         org = f"'{org_name}'"
         # no org holds a '/', so ids differ by org
         id_of = f"concat({org}, '/', toString(n))"
+    if namespace:
+        ns = f"'{namespace}'"
+        id_of = f"concat({org}, '/', {ns}, '/', toString(n))"
     user = f"concat('u', toString(cityHash64(n, 'user') % {users}))" if users else "'-'"
     words = _words_literal()
     nw = len(WORDS)
@@ -209,11 +216,35 @@ async def own_pg_stores(pg: Any) -> None:
         )
 
 
-def _insert_keys(ch: Any, keys: str, *, vectors: bool = True) -> None:
+# A random unit-variance vector of each key, every element drawn on its own. `randNormal`'s
+# last argument is ignored, but what it names decides how often ClickHouse draws: naming
+# nothing draws one value a row, repeated in every element; naming the element alone draws
+# one vector for a whole block, as `range` is a constant array; naming the key's number `n`
+# and the element draws each element of each key. The key's number, not its name: the lambda
+# copies what it names once per element. Two columns drawn by the same expression are drawn
+# once, so a second random vector of the key names a salt of its own.
+def random_vector(salt: str = "") -> str:
+    """The SQL of a random vector of each key, drawn apart for each `salt`."""
+    named = f"n, j, '{salt}'" if salt else "n, j"
+    return f"arrayMap(j -> toBFloat16(randNormal(0, 1, ({named}))), range({EMBED_DIM}))"
+
+
+RANDOM_VECTOR = random_vector()
+# Rows per block of the vectors' insert: each block's vectors are drawn whole in memory.
+# With 8,192 rows, the insert of a 20,000-key batch with two random vectors a key (the
+# default of `search_speed.py load`) peaks under 1 GiB.
+_VECTOR_BLOCK_ROWS = 8192
+CONSTANT_KEY_VECTOR = f"arrayWithConstant({EMBED_DIM}, toBFloat16(0.01))"
+
+
+def _insert_keys(
+    ch: Any, keys: str, *, vectors: bool = True, key_vector: str = CONSTANT_KEY_VECTOR
+) -> None:
     """Insert the keys of `keys` (`_key_cte`): every version into `loom.memory`, which its
     views `memory_versions_mv` and `memory_code_link_queue_mv` copy (the table's own part
     keeps each key's head alone), and, with `vectors`, the head's vectors into
-    `loom.memory_embeddings`."""
+    `loom.memory_embeddings`: a random content vector and `key_vector`, the SQL of the key
+    vector, such as `random_vector` of a salt (see there)."""
     ch.command(
         f"""
         INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,
@@ -239,16 +270,16 @@ def _insert_keys(ch: Any, keys: str, *, vectors: bool = True) -> None:
             memory_key_embedding_dim, last_reinforced_at, source_class, content_sha256)
         SELECT org, namespace, agent, user_id, session_id, memory_key, 'semantic', 'private',
             concat('"', text, '" (#', memory_key, ')'), '{EMBED_MODEL}', {EMBED_DIM},
-            arrayMap(j -> toBFloat16(randNormal(0, 1)), range({EMBED_DIM})),
+            {RANDOM_VECTOR},
             created_at + nversions * 60,
             toUInt64(toUnixTimestamp(created_at)) * 1000000000 + nversions * 1000,
             'active',
-            arrayWithConstant({EMBED_DIM}, toBFloat16(0.01)), {EMBED_DIM},
+            {key_vector}, {EMBED_DIM},
             created_at + nversions * 60, 'asserted',
             lower(hex(SHA256(concat('"', text, '"'))))
         FROM ({keys})
         """,
-        settings={"max_insert_threads": 8, "max_threads": 16},
+        settings={"max_insert_threads": 8, "max_threads": 16, "max_block_size": _VECTOR_BLOCK_ROWS},
     )
 
 
@@ -256,7 +287,7 @@ def load_ch(args: argparse.Namespace, ch: Any = None, *, vectors: bool = True) -
     """Load `args.rows` keys. `ch`: the client of a ClickHouse the caller started, in
     place of the one the env file names. `vectors=False` loads the versions alone, for a
     run that reads no memory vector."""
-    ch = ch or ch_client(_env(args.env))
+    ch = ch or ch_client(harness_env(args.env))
     own_stores(ch)
     batch = args.batch
     t0 = time.monotonic()
@@ -319,7 +350,7 @@ async def _load_pg(args: argparse.Namespace, ch: Any = None, dsn: str = "") -> N
 
     from server.memory.store.pg_memory import encode_row, slim_row
 
-    env = {} if ch is not None and dsn else _env(args.env)
+    env = {} if ch is not None and dsn else harness_env(args.env)
     ch = ch or ch_client(env)
     own_stores(ch)
     scopes = ch.query(
@@ -816,7 +847,7 @@ def pg_dump_org_s(env: dict[str, str], org: str) -> dict[str, float]:
 
 
 def measure(args: argparse.Namespace) -> None:
-    env = _env(args.env)
+    env = harness_env(args.env)
     ch = ch_client(env)
     rng = random.Random()  # fresh values each run: a repeated value is a duplicate, not a write
     health = httpx.get(f"{args.base_url}/v1/health", timeout=10).json()
@@ -1276,7 +1307,7 @@ def publish_parts(args: argparse.Namespace) -> None:
     (docs/benchmarks/results.md#memory-at-scale has the edge cases); no `audit_log` insert
     is sent.
     """
-    env = _env(args.env)
+    env = harness_env(args.env)
     ch = ch_client(env)
     own_stores(ch)
     _new_org(ch, args.org, env)
@@ -1376,7 +1407,7 @@ def fleet(args: argparse.Namespace) -> None:
     writes = args.rate * args.seconds + 1e-9
     if not 1 <= writes < math.inf:
         raise SystemExit("--rate and --seconds send no write, or no finite count: change either")
-    env = _env(args.env)
+    env = harness_env(args.env)
     ch = ch_client(env)
     # Spread over orgs, not namespaces or users: every row takes its org's fence stripe.
     orgs = [args.org] if args.orgs == 1 else [f"{args.org}-{i}" for i in range(args.orgs)]
@@ -1474,7 +1505,7 @@ def fleet(args: argparse.Namespace) -> None:
 
 def optimize(args: argparse.Namespace) -> None:
     """Vector reads against part count: before, then after OPTIMIZE FINAL of the table."""
-    env = _env(args.env)
+    env = harness_env(args.env)
     ch = ch_client(env)
     own_stores(ch)
     rng = random.Random(11)
@@ -1501,7 +1532,7 @@ def optimize(args: argparse.Namespace) -> None:
 
 def erase(args: argparse.Namespace) -> None:
     """Time a user erasure and an org erasure through the server's own ops."""
-    env = _env(args.env)
+    env = harness_env(args.env)
     ch = ch_client(env)
     own_stores(ch)
     out: dict[str, Any] = {}
@@ -1592,7 +1623,7 @@ def pg_dead_rows(env: dict[str, str], fraction: float) -> dict[str, dict[str, in
 
 
 def pg_ops(args: argparse.Namespace) -> None:
-    env = _env(args.env)
+    env = harness_env(args.env)
     out: dict[str, Any] = {"sizes": pg_sizes(env)}
     if args.dead_fraction:
         out["dead_rows"] = pg_dead_rows(env, args.dead_fraction)
@@ -1609,7 +1640,7 @@ def set_authority(args: argparse.Namespace) -> None:
     Postgres under one deployment id, so a server of either authority boots on the rows
     loaded. Only for a ClickHouse and a Postgres of the harness's own: a deployment's
     authority is recorded once and never switched this way."""
-    env = _env(args.env)
+    env = harness_env(args.env)
     ch = ch_client(env)
     own_stores(ch)
     rows = ch.query("SELECT deployment_id FROM loom.storage_authority FINAL").result_rows

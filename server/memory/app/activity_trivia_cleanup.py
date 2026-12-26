@@ -27,13 +27,14 @@ from server.memory.api.models_apply import (
     MemoryApplyInput,
 )
 from server.memory.domain.activity_facts import is_activity_narration
+from server.memory.domain.memory_stage import is_coding_row
 from server.observability.store.event_reads import MASKED_EVENTS
 
 LABEL = "activity_narration"
 _READ_BY_NAME_OPS = ("memory.get", "memory.update", "memory.history", "memory.get_by_id")
 
 CANDIDATES_SQL = """
-SELECT memory_key, value, agent, user_id, session_id
+SELECT memory_key, value, agent, user_id, session_id, tags
 FROM loom.memory FINAL
 WHERE org = {org:String} AND namespace = {ns:String}
   AND memory_type = 'semantic' AND source_class = 'extracted'
@@ -61,7 +62,11 @@ async def find(
     rows = await ch.query_all(
         CANDIDATES_SQL, params={"org": org, "ns": namespace, "label": LABEL, "lim": int(limit)}
     )
-    hits = [r for r in rows or [] if is_activity_narration(r.get("value"))]
+    hits = [
+        r
+        for r in rows or []
+        if is_activity_narration(r.get("value"), coding=is_coding_row(r.get("tags") or ()))
+    ]
     read = await _read_by_name(ch, org, namespace, hits, days)
     return {
         "scanned": len(rows or []),

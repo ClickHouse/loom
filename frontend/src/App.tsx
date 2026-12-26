@@ -1,9 +1,9 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { flushView, installVitals, startView } from "./lib/vitals";
 import { ReloadBar } from "./components/ReloadBar";
 import { sharedMine, sharedHealth } from "./lib/sharedReads";
 import { SkeletonCard } from "./components/Skeleton";
-import { Loading, LoadingSkeleton } from "./components/ui";
+import { Loading, LoadingSkeleton } from "./components/ui/Loading";
 import {
   getSavedNamespace,
   authOffWhoami,
@@ -108,9 +108,7 @@ const VIEWS = Object.fromEntries(
 // The shell's own optional surfaces load when first needed, not with every page. The
 // memory inspector (47 kB of source) opens on a card click; the token gate shows only
 // when signed out; the profile dialog opens on a click.
-const MemoryInspector = lazy(() =>
-  import("./components/MemoryInspector").then((m) => ({ default: m.MemoryInspector })),
-);
+const SelectedMemory = lazy(() => import("./components/MemoryInspector").then((m) => ({ default: m.SelectedMemory })));
 const ProfileSectionDialog = lazy(() =>
   import("./flows/ProfileSectionDialog").then((m) => ({ default: m.ProfileSectionDialog })),
 );
@@ -215,30 +213,11 @@ export default function App() {
   }, [view, authed, identity?.org, identity?.namespace]);
 
   const inspectedKey = useStore((s) => s.inspectedMemoryKey);
-  const inspectedAgent = useStore((s) => s.inspectedAgent);
-  const inspectedOwner = useStore((s) => s.inspectedOwner);
-  const inspectedScope = useStore((s) => s.inspectedScope);
-  // Override agent with the writer's identity (captured when the list-view
-  // card was clicked) so strict-tuple memory.get doesn't 404 on cross-agent
-  // rows. Memoised: a fresh object every render would replay the inspector's seven reads
-  // on any App re-render.
-  const inspectorIdentity = useMemo(
-    () =>
-      identity
-        ? {
-            ...identity,
-            namespace: inspectedScope?.namespace ?? identity.namespace,
-            ...(inspectedAgent ? { agent: inspectedAgent } : {}),
-            // A row filed under a user or session is read under them, or memory.get misses it.
-            ...(inspectedOwner ?? {}),
-          }
-        : null,
-    [identity, inspectedAgent, inspectedOwner, inspectedScope],
-  );
+  const inspectedNamespace = useStore((s) => s.inspectedScope?.namespace);
   const inspect = useStore((s) => s.inspect);
   // A memory is read in a namespace: with none picked and none named by how it was opened,
   // there is none to read it in (memory.get requires one), and the drawer stays closed.
-  const inspecting = !!inspectedKey && !!inspectorIdentity?.namespace && !denied;
+  const inspecting = !!inspectedKey && !!identity && !!(inspectedNamespace ?? identity.namespace) && !denied;
   const setAuthed = useStore((s) => s.setAuthed);
   const gateReason = useStore((s) => s.gateReason);
   const sessionExpired = useStore((s) => s.sessionExpired);
@@ -366,6 +345,10 @@ export default function App() {
         const initial = collectionLinkView(pathnameView());
         // An address no page answers says so, over the landing page, and stays as it came.
         useStore.setState({ pageMissing: missingPage(initial) });
+        // The chunk for the view the address names (Memories' when it names none) starts
+        // beside the first reads; any other landing, or the sign-in gate, leaves it fetched
+        // for nothing.
+        preloadView(initial ?? "memories");
 
         // Auth-disabled mode (LOOM_AUTH_REQUIRED=false): no TokenGate, and no whoami (it
         // answers unauthenticated without a token). The page acts as the server's single
@@ -405,11 +388,9 @@ export default function App() {
           return;
         }
 
-        // Everything that does not depend on whoami starts now — the membership read
-        // keyed by the token's own org claim, and the chunk for the view the URL names.
-        // whoami still decides the gate below; on a token the server rejects the early
-        // read fails quietly and one chunk was fetched for nothing.
-        preloadView(initial ?? "memories");
+        // The membership read, keyed by the token's own org claim, starts before whoami
+        // answers; whoami still decides the gate below, and on a token the server rejects
+        // that read fails quietly.
         const early = claimsFromToken(storedToken());
         // The waiting list as the membership read starts: its answer may predate a join,
         // withdraw or leave made meanwhile, in this tab or another.
@@ -739,15 +720,9 @@ export default function App() {
           panel and its chunk, so it is live from the first paint and never inert. */}
       <p id="loom-assistant-status" role="status" aria-live="polite" aria-atomic="true" className="sr-only" />
 
-      {inspecting && inspectedKey && inspectorIdentity && (
+      {inspecting && (
         <Suspense fallback={null}>
-          <MemoryInspector
-            identity={inspectorIdentity}
-            verifyWriter={inspectedScope?.exact}
-            memoryKey={inspectedKey}
-            onClose={() => inspect(null)}
-            onChanged={() => useStore.getState().bumpMemoriesVersion()}
-          />
+          <SelectedMemory identity={identity} memoryKey={inspectedKey} />
         </Suspense>
       )}
 

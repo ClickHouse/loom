@@ -1,6 +1,7 @@
 """Absolute links that published files carry (registry listing, plugin manifests, package
 metadata and READMEs, the citation, the chart, the issue templates) resolve to files, folders
-and site headings in this repository; the doc-link check follows only relative links. The
+and site headings in this repository, and a repository link's anchor to a heading of the
+Markdown file it names; the doc-link check follows only relative links. The
 Claude Code plugin's README, which a plugin directory serves alone, is also held to the
 size a listing's preview renders and to tables whose rows have their header's cells."""
 
@@ -11,7 +12,7 @@ import re
 from pathlib import Path
 
 from tests.unit._docs_tables import cells
-from tests.unit.markdown_links import FENCE, HEADING, site_ids
+from tests.unit.markdown_links import FENCE, HEADING, anchors, site_ids
 
 ROOT = Path(__file__).resolve().parents[2]
 CLAUDE = ROOT / "integrations" / "claude-code-plugin"
@@ -48,10 +49,11 @@ def test_both_plugins_link_the_data_handling_section() -> None:
 
 
 def test_published_links_resolve() -> None:
-    """The registry listing, the plugin manifests, both pyproject files, the SDK packages
-    and their READMEs, the Claude Code plugin's README, the citation, the chart and the
-    issue templates publish absolute repository and site links, which the doc-link check
-    does not follow; a renamed file, folder or heading breaks them."""
+    """The registry listing, the plugin manifests, the pyproject files, the SDK and Lite
+    packages and their READMEs, the plugins' READMEs, the citation, the chart and the issue
+    templates publish absolute repository and site links, which the doc-link check does not
+    follow; a renamed file, folder or heading breaks them. A repository link's anchor is a
+    heading of the Markdown file it names, as GitHub spells its id."""
     text = "\n".join(
         (ROOT / f).read_text()
         for f in (
@@ -64,6 +66,7 @@ def test_published_links_resolve() -> None:
             "pyproject.toml",
             "sdk/python/pyproject.toml",
             "sdk/typescript/package.json",
+            "lite/pyproject.toml",
             "CITATION.cff",
             "deploy/helm/loom/Chart.yaml",
             ".github/ISSUE_TEMPLATE/config.yml",
@@ -71,20 +74,26 @@ def test_published_links_resolve() -> None:
             ".github/ISSUE_TEMPLATE/80_documentation-issue.yaml",
             "sdk/python/README.md",
             "sdk/typescript/README.md",
+            # PyPI and npm render these without the rest of the repository.
+            "lite/README.md",
+            "lite/npm/README.md",
             # A plugin directory serves this README without the rest of the repository.
             "integrations/claude-code-plugin/README.md",
             "integrations/codex-plugin/README.md",
         )
     )
     links = re.findall(
-        r"https://(?:github\.com/ClickHouse/loom/blob/main|raw\.githubusercontent\.com/ClickHouse/loom/main)/([^\"#\s)]+)",
+        r"https://(?:github\.com/ClickHouse/loom/blob/main|raw\.githubusercontent\.com/ClickHouse/loom/main)/([^\"#\s)]+)(?:#([^\"\s)]*))?",
         text,
     )
     folders = re.findall(r"https://github\.com/ClickHouse/loom/tree/main/([^\"#\s)]+)", text)
     site_links = re.findall(re.escape(SITE) + r"[^\"\s)]*", text)
     assert links and site_links
-    for path in links:
+    for path, anchor in links:
         assert (ROOT / path).is_file(), path
+        assert not anchor or (path.endswith(".md") and anchor in anchors(ROOT / path)), (
+            f"{path}#{anchor}"
+        )
     for path in folders:
         assert (ROOT / path).is_dir(), path
     for url in site_links:

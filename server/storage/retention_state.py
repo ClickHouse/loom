@@ -5,19 +5,24 @@ once its backfill has set every row's stamps from the directory: `loom.retention
 holds a finished row per (table, stamp). A namespace or org whose retention was
 lengthened is held in that clause at its new value until the restamp of its rows on the
 table has finished (`loom.retention_restamps.done_changed_at`). `loom.retention_tables`
-holds, per table, the default its installed TTL carries, when its restamp runs started
-and the patch fold in flight. Only the supervisor-lease holder writes the last two.
+holds, per table, the default its installed TTL carries and when its restamp runs started.
+Only the supervisor-lease holder writes the run times. A restore of the native backups
+resets each entry written after the point of the group it took the entry's table from
+(`reset_after_restore`).
 """
 
 from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
 from server.core import pg_org_retention, pg_registry
+from server.core.backup_groups import GROUPS, Group, Restore
+from server.core.replicas import REPLICA_SKEW_S
 from server.core.retention_stamps import EPOCH, FOREVER_DAYS, read_time
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
@@ -41,14 +46,7 @@ EARLY_HOLD_S = 3_600  # not a setting: the floor of retention_hold_restamp_inter
 
 # Tables a restamp rewrites (an ALTER UPDATE) even with lightweight updates on: a patch
 # part there turns off the codes-first vector read.
-REWRITE_TABLES = frozenset({"loom.memory_embeddings", "loom.chunks"})
-
-# Two replicas' clocks can differ by this much: it widens the eligibility delay and the
-# bounds a worker matches a mutation's create_time against.
-CLOCK_MARGIN_S = 5  # not a setting: a bound on clock skew between replicas, not a policy
-
-# A submitted mutation can take this long to show in system.mutations.
-FIRST_SEEN_S = 15  # not a setting: how late ClickHouse lists a new mutation
+REWRITE_TABLES = frozenset({"loom.memory_embeddings", "loom.chunks", "loom.chunk_ivf"})
 
 
 def stamped_clauses() -> bool:
@@ -65,7 +63,7 @@ def eligibility_delay_s() -> int:
     """Seconds after a change before its restamp may start."""
     from server.core.retention_stamps import cache_cap_s
 
-    return cache_cap_s() + int(settings.ch_timeout_write_s) + CLOCK_MARGIN_S
+    return cache_cap_s() + int(settings.ch_timeout_write_s) + REPLICA_SKEW_S
 
 
 _BACKFILLED: TtlCache[str, frozenset[tuple[str, str]]] = TtlCache(
@@ -127,10 +125,10 @@ async def walks_trusted_after(ch: Any) -> datetime | None:
     from server.core.datetimes import naive_utc_now
 
     age_ms, live = await instances.read_below(ch, RESTAMP_MIGRATION)
-    if live or age_ms < CLOCK_MARGIN_S * 1000:
+    if live or age_ms < REPLICA_SKEW_S * 1000:
         return None
     last_beat = naive_utc_now() - timedelta(milliseconds=age_ms)
-    return last_beat + timedelta(seconds=CLOCK_MARGIN_S)
+    return last_beat + timedelta(seconds=REPLICA_SKEW_S)
 
 
 @dataclass(frozen=True)
@@ -263,7 +261,6 @@ class TableState:
     recalc_issued_at: datetime = EPOCH
     daily_at: datetime = EPOCH
     hold_at: datetime = EPOCH
-    fold_at: datetime = EPOCH
 
     @property
     def default_due(self) -> bool:
@@ -282,7 +279,6 @@ _STATE_COLUMNS = (
     "recalc_issued_at",
     "daily_at",
     "hold_at",
-    "fold_at",
 )
 
 
@@ -336,6 +332,56 @@ async def note_defaults(ch: Any, defaults: dict[str, int]) -> None:
         )
 
 
+# The cut of an entry: the time after which it may record a write that the restored rows
+# of its table lack, by the group the restore took the table from
+# (`server/core/backup_groups.py`, `Restore`).
+_CUT = (
+    "multiIf(has({governance_tables:Array(String)}, table_name), {cut_governance:DateTime64(3)},"
+    " has({memory_tables:Array(String)}, table_name), {cut_memory:DateTime64(3)},"
+    " {cut_content:DateTime64(3)})"
+)
+
+
+def _reset_sql(table: str, kept: str) -> str:
+    """The statement that writes each entry of `table` written after its cut again with
+    only the `kept` columns: every other one reads its default, as in an entry never run.
+    Its version is later than the one it replaces whatever clock stamped that one."""
+    return (
+        f"INSERT INTO {table} ({kept}, updated_at)"
+        f" SELECT {kept}, greatest(now64(3), updated_at + toIntervalMillisecond(1))"
+        f" FROM {table} FINAL WHERE updated_at > {_CUT}"
+        " SETTINGS select_sequential_consistency = 1"
+    )
+
+
+# A native backup takes these ledgers with the content group and the rows they describe
+# with every group, each at its own point, so an entry written after the point of its
+# table's group may record a restamp, a backfill walk or a TTL recalculation that the
+# restored rows lack. An entry of a content table is as new as the table's own rows. A row
+# records when it last changed, not when its recalculation finished, so a recalculation
+# that ran across its group's point is reset with the rest of the row. A table keeps the
+# default its TTL carries, so a lowered one is recalculated again.
+RESTORE_RESETS = (
+    _reset_sql("loom.retention_restamps", "org, namespace, table_name"),
+    _reset_sql("loom.retention_backfills", "table_name, stamp"),
+    _reset_sql("loom.retention_tables", "table_name, default_days, default_lowered_at"),
+)
+
+
+async def reset_after_restore(ch: Any, cuts: Mapping[Group, datetime], restore: Restore) -> None:
+    """After `loom backup restore`, before any worker runs: every ledger entry written
+    after the cut of the group `restore` took its table from (`cuts`) reads as never run, so
+    the workers write its stamps, markers and TTL recalculations again over the restored
+    rows. Each of those writes is idempotent."""
+    params: dict[str, Any] = {
+        "governance_tables": restore.listed("governance"),
+        "memory_tables": restore.listed("memory"),
+        **{f"cut_{group}": cuts[group] for group in GROUPS},
+    }
+    for sql in RESTORE_RESETS:
+        await ch.execute(sql, params=params)
+
+
 async def lightweight_tables(ch: Any) -> frozenset[str]:
     """The tables a lightweight UPDATE can patch: none where the server runs none
     (`enable_lightweight_update`), else those that carry the block-number columns a
@@ -353,43 +399,78 @@ async def lightweight_tables(ch: Any) -> frozenset[str]:
     return frozenset(f"{SCHEMA}.{r['name']}" for r in rows)
 
 
+# From this release ClickHouse refuses a lightweight UPDATE of a column a TTL expression
+# reads (CANNOT_UPDATE_COLUMN): a patch part does not recalculate TTL. A restamp writes
+# the stamps its table's TTL reads.
+PATCH_REFUSED_FROM = (26, 12)
+
+
+async def restamp_patches(ch: Any) -> frozenset[str]:
+    """The tables a restamp may write a patch part to: `lightweight_tables`, and none once
+    this server or a replica that answers runs a release that refuses a lightweight UPDATE
+    of a stamp (`PATCH_REFUSED_FROM`). Any of them may run the statement."""
+    from server.core.schema import preflight
+
+    newest = preflight.version_key(await preflight.newest_replica_version(ch))
+    if newest[:2] >= PATCH_REFUSED_FROM:
+        return frozenset()
+    return await lightweight_tables(ch)
+
+
 def rewrite_path(table: str, lightweight: frozenset[str]) -> bool:
     """Whether a restamp of `table` rewrites its parts instead of writing a patch;
-    `lightweight` is what `lightweight_tables` answered."""
+    `lightweight` is what `restamp_patches` answered."""
     return table not in lightweight or table in REWRITE_TABLES
 
 
-# Readings of the retention workers, for the state gauges: {name: {table: value}},
-# with when the worker last published them (monotonic). A process that stops running
-# the workers, or loses the lease, stops reporting after three passes.
+def restamp_interval(rewrite: bool) -> timedelta:
+    """The time between two runs that take every change of a table: its one run where a
+    restamp rewrites its parts (`rewrite_path`), else its daily run."""
+    if rewrite:
+        return timedelta(seconds=settings.retention_restamp_rewrite_interval_s)
+    return timedelta(seconds=settings.retention_restamp_interval_s)
+
+
+# Readings of the retention and patch fold workers, for the state gauges:
+# {name: {table: value}}, and the time (monotonic) until which each worker's readings are
+# current: three of its own passes. A process that stops running the workers, or loses the
+# lease, stops reporting after three passes.
 _readings: dict[str, dict[tuple[tuple[str, str], ...], float]] = {}
-_published_at: dict[str, float] = {}
+_current_until: dict[str, float] = {}
 
 
-def publish(worker: str, name: str, values: dict[tuple[tuple[str, str], ...], float]) -> None:
-    """Replace one gauge's readings; each key is its attribute pairs."""
+def publish(
+    worker: str,
+    name: str,
+    values: dict[tuple[tuple[str, str], ...], float],
+    *,
+    period_s: float | None = None,
+) -> None:
+    """Replace one gauge's readings; each key is its attribute pairs. `period_s` is the
+    seconds between the worker's passes: `retention_reconcile_interval_seconds`, the
+    retention workers' own, unless the worker runs on another."""
+    period = settings.retention_reconcile_interval_seconds if period_s is None else period_s
     _readings[f"{worker}:{name}"] = dict(values)
-    _published_at[worker] = time.monotonic()
+    _current_until[worker] = time.monotonic() + 3 * max(1, period)
 
 
 def readings(name: str) -> dict[tuple[tuple[str, str], ...], float]:
     """The current readings of gauge `name`, from every worker that publishes it."""
-    stale = 3 * max(1, settings.retention_reconcile_interval_seconds)
+    now = time.monotonic()
     out: dict[tuple[tuple[str, str], ...], float] = {}
     for key, values in _readings.items():
         worker, _, gauge = key.partition(":")
-        if gauge == name and time.monotonic() - _published_at.get(worker, 0.0) < stale:
+        if gauge == name and now < _current_until.get(worker, 0.0):
             out.update(values)
     return out
 
 
 __all__ = [
-    "CLOCK_MARGIN_S",
     "EARLY_HOLD_S",
-    "FIRST_SEEN_S",
     "HOLD_ORGS_CAP",
     "HOLD_PAIRS_CAP",
     "RESTAMP_MIGRATION",
+    "RESTORE_RESETS",
     "RETENTION",
     "WARM",
     "Hold",
@@ -405,6 +486,9 @@ __all__ = [
     "publish",
     "readings",
     "reads_stamps",
+    "reset_after_restore",
+    "restamp_interval",
+    "restamp_patches",
     "rewrite_path",
     "stamped_clauses",
     "table_states",

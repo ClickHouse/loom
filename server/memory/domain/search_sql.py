@@ -12,7 +12,9 @@ from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.core.listed_names import quoted_name
 from server.core.tag_sql import TagFilter, exact_tag_filter, tag_where
-from server.memory.domain.search_types import SearchQuery
+from server.memory.domain.fact_scope import same_repository_sql
+from server.memory.domain.record_kinds import private_where
+from server.memory.domain.search_types import SearchQuery, TypeNames
 from server.memory.domain.temporal_sql import served_status_sql
 
 
@@ -43,12 +45,32 @@ def hard_tag_filter(q: Any) -> TagFilter | None:
 
 
 def hard_tag_where(q: Any, params: dict[str, Any], alias: str = "e") -> list[str]:
-    """The predicate of `q`'s hard tag filter over a leg's rows, [] with none; `params`
-    gains the tags it binds. `alias=""` renders the bare column."""
-    tag_filter = hard_tag_filter(q)
-    if tag_filter is None:
+    """The predicates on the tags of a leg's rows, [] with none: `q`'s hard tag filter, the
+    repositories an automatic surface serves (`repo_tags` of a SearchQuery, `_repo_tags`
+    of a search request), and the private notes it reads (`private_tag`, `_private_tag`).
+    `params` gains the tags they bind. `alias=""` renders the bare column."""
+    dot = f"{alias}." if alias else ""
+    where = []
+    if (tag_filter := hard_tag_filter(q)) is not None:
+        where.append(tag_where(tag_filter, params, f"{dot}tags"))
+    if repo_tags := getattr(q, "repo_tags", ()) or getattr(q, "_repo_tags", ()):
+        where.append(same_repository_sql(dot))
+        params["repo_tags"] = list(repo_tags)
+    private_tag = getattr(q, "private_tag", getattr(q, "_private_tag", None))
+    return where + private_where(private_tag, params, f"{dot}tags")
+
+
+def entity_type_where(
+    names: TypeNames | None, params: dict[str, Any], alias: str = "e"
+) -> list[str]:
+    """The predicate that keeps a leg's rows naming one of a typed search's entity names
+    (`SearchQuery.entity_names`), [] without a type. `params` gains the names it binds.
+    `alias=""` renders the bare column."""
+    if names is None:
         return []
-    return [tag_where(tag_filter, params, f"{alias}.tags" if alias else "tags")]
+    term, bound = names.term(f"{alias}.entities" if alias else "entities")
+    params |= bound
+    return [term]
 
 
 def agent_filter(agent: Any) -> str:
@@ -88,44 +110,50 @@ def reads_whole_namespace(q: Any) -> bool:
     sort-key predicates (agent, user_id, session_id, session_ids) applies. `q` is a
     memory.search or memory.search_trace input after `pin_read_filters`, which drops a `-`
     or empty user or session. A blank agent counts as whole, as memory.search reads every
-    agent for it. A new sort-key predicate in `_build_where` or `read_bounds` is added here too."""
+    agent for it. A new sort-key predicate goes in `identity_bounds`, which the fact leg's
+    head set takes too, and is added here."""
     if q.scope != "private" or agent_filter(q.agent):
         return False
     return q.user_id is None and q.session_id is None and not q.session_ids
 
 
 def label_of(q: SearchQuery) -> LabelScope:
-    """What `q` may read of its namespace: the label scope its search loaded
-    (`retrieval.label.labelled`). One never loaded is refused while a loader is installed,
-    so a read cannot take the plain filter by omission; without one (unit tests, the CLI)
-    it is the namespace's plain filter."""
+    """What `q` may read of its namespace: the request's label scope, which
+    `retrieval.label.labelled` loads where a search starts. While a loader is installed, a
+    query that skipped the load is refused, so no leg reads past the request's lapsed
+    removals. Without one (unit tests, the CLI) it reads the namespace's plain filter, as
+    `label_scope.scope` answers there. A scope loaded for another namespace is refused
+    either way: its condition would read that namespace's rows."""
     if q.label is not None:
+        if q.label.targets != (q.namespace,):
+            raise RuntimeError("a memory search leg read a label scope of another namespace")
         return q.label
     if label_scope.installed():
-        raise RuntimeError("a memory search read whose label scope was never loaded")
-    return label_scope.plain([q.namespace])
+        raise RuntimeError("a memory search leg read a query whose label scope was not loaded")
+    return label_scope.every_row(q.namespace)
 
 
 def names_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> str:
     """`q`'s namespace condition over a table of memory rows (`alias.` on each column; ""
     for none), its values bound in `params` (`label_scope.namespaces_sql`). It decides which
-    rows a read serves, so it goes where versions are resolved: a FINAL read's WHERE, never
-    its PREWHERE."""
+    rows a read serves, so it goes where versions are resolved: a FINAL read's WHERE, or the
+    WHERE beside the fact leg's head test; never a PREWHERE, which the head set also takes."""
     return label_scope.namespaces_sql(label_of(q), params, alias=alias)
 
 
 def names_key_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> str:
     """`q`'s namespace names alone (`label_scope.key_sql`), the same for every version of a
     row: the pruning term of a PREWHERE, and the term of a read that serves no row of its
-    own (a key set, a date), which leaves the rows to `names_sql`."""
+    own, which leaves the rows to `names_sql`: a key set (the parent keys a date join reads,
+    key match's pre-check) or an idf count."""
     return label_scope.key_sql(label_of(q), params, alias=alias)
 
 
-def read_bounds(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> list[str]:
-    """The read's user, session and run bounds over a table of memory rows (`alias.` on
-    each column; "" for none), binding `user_id`, `session_id`, `session_ids` and
-    `run_id`. The fact leg and the chunk leg, its chunks and the parent rows that decide
-    them, bound a read with these, so a row outside the read decides nothing."""
+def identity_bounds(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> list[str]:
+    """The read's user and session bounds over a table of memory rows (`alias.` on each
+    column; "" for none), binding `user_id`, `session_id` and `session_ids`. They test
+    columns of a row's identity, the same for every version of it, so the fact leg's head
+    set takes them too (`fact_sql.head_test_sql`)."""
     col = f"{alias}." if alias else ""
     bounds: list[str] = []
     if q.user_id is not None:
@@ -141,10 +169,33 @@ def read_bounds(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> lis
         # The caller's session set; same sort-key prune.
         bounds.append(f"{col}session_id IN {{session_ids:Array(String)}}")
         params["session_ids"] = [str(s) for s in q.session_ids]
+    return bounds
+
+
+def read_bounds(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> list[str]:
+    """The read's user, session and run bounds over a table of memory rows (`alias.` on
+    each column; "" for none), binding `user_id`, `session_id`, `session_ids` and
+    `run_id`. The fact leg and the chunk leg, its chunks and the parent rows that decide
+    them, bound a read with these, so a row outside the read decides nothing."""
+    bounds = identity_bounds(q, params, alias)
     if q.run_id is not None:
+        col = f"{alias}." if alias else ""
         bounds.append(f"{col}run_id = {{run_id:String}}")
         params["run_id"] = q.run_id
     return bounds
+
+
+# The fact leg's tests of a row's agent and vector model, columns of its identity
+# (`identity_tests`).
+_AGENT_TEST = "e.agent = {agent:String}"
+_MODEL_TEST = "e.embedding_model = {model:String}"
+
+
+def identity_tests(q: SearchQuery) -> set[str]:
+    """The agent, model, user and session terms `_build_where` may emit, each a test of a
+    row's identity, the same for every version of it: those the fact leg's head set takes
+    beside the org, namespace and scope terms (`fact_sql.head_test_sql`)."""
+    return {_AGENT_TEST, _MODEL_TEST, *identity_bounds(q, {})}
 
 
 def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dict[str, Any]]:
@@ -152,7 +203,7 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     False leaves out what only ranking a vector needs (its model and dimension, the query
     vector): the rows the leg would serve, whatever their vectors. With `q.as_of_set` the
     WHERE is the identity, the vector's model and the semi-join on that set."""
-    vector = ("e.embedding_model = {model:String}", "e.embedding_dim > 0") if ranked else ()
+    vector = (_MODEL_TEST, "e.embedding_dim > 0") if ranked else ()
     # `ns` stays bound for the tables the legs read beside the rows (categories, digests).
     params: dict[str, Any] = {"org": q.org, "ns": q.namespace, "scope": q.scope}
     identity = ["e.org = {org:String}", names_sql(q, params), "e.scope = {scope:String}"]
@@ -198,14 +249,14 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     if q.until is not None:
         where.append("(e.valid_at IS NULL OR e.valid_at <= {until:DateTime})")
         params["until"] = q.until
-    # Private is per-agent; shared rows carry sentinel agent='_shared', so the
+    # Scope `private` is per-agent; shared rows carry sentinel agent='_shared', so the
     # scope filter alone is right for shared reads. Wildcard `*` AND the `-`
     # identity sentinel (the default when no agent is set) both drop the
     # per-agent filter for cross-agent search — `-` is never a stored agent
     # value, so filtering on it returns zero real rows (same convention as
     # memory.list).
     if q.scope == "private" and q.agent not in ("*", "-"):
-        where.append("e.agent = {agent:String}")
+        where.append(_AGENT_TEST)
         params["agent"] = q.agent
     if q.memory_type:
         where.append("e.memory_type = {type:String}")
@@ -228,6 +279,7 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     # always a hard gate, tags_soft or not.
     where += hard_tag_where(q, params)
     where += read_bounds(q, params)
+    where += entity_type_where(q.entity_names, params)
     if q.category and not q.category_soft:
         # Hard-filter to memory_keys linked to a category with this name;
         # subquery resolves name → id then joins through memory_categories.

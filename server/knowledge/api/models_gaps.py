@@ -9,9 +9,10 @@ from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.operations.arguments import PerItemInput
 
 
-class KnowledgeGapsListInput(AudienceInput):
+class KnowledgeGapsListInput(PerItemInput, AudienceInput):
     """The questions people keep asking in a namespace that nothing answers.
 
     No memory or document answered them; the daily knowledge_gaps worker groups them.

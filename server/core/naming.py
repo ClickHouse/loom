@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 import secrets
+from collections.abc import Iterable
 from typing import Any, Literal
 
 NAMESPACE_MAX_LEN = 128
@@ -89,14 +90,15 @@ def reserved_for_sso(namespace: str) -> bool:
 # A namespace's mirror: where its mirrored sources' documents live, each shown only to
 # a reader its store's permission list admits (docs/architecture/document-sources.md).
 # No token is admitted to a name of this form, and no org-wide scope reaches one.
-_MIRROR_FORM = "acl-[0-9a-f]{24}"
+MIRROR_PREFIX = "acl-"
+_MIRROR_FORM = MIRROR_PREFIX + "[0-9a-f]{24}"
 _MIRROR_NAME = re.compile(_MIRROR_FORM)
 MIRROR_REFUSED = "names of the form acl-<24 hex> are reserved for mirrors"
 
 
 def new_mirror_name() -> str:
     """A fresh mirror name, of the form `is_mirror_name` reads."""
-    return "acl-" + secrets.token_hex(12)
+    return MIRROR_PREFIX + secrets.token_hex(12)
 
 
 def is_mirror_name(namespace: str) -> bool:
@@ -119,15 +121,18 @@ _STORE_FORM = "crs-[0-9a-f]{24}"
 _STORE_NAME = re.compile(_STORE_FORM)
 # A namespace's derived shadow, `<namespace>~derived`, holds the rows written from reads of
 # other namespaces, each served only to a reader of all of them (docs/architecture/labels.md).
-# It is internal as a mirror is; no namespace name holds `~`, so no name is taken from anyone.
+# It is internal as a mirror is. A new name never holds `~`, but an older one may, so every
+# name `shadow_of` returns is of the form, whatever its target holds. `.` matches a line
+# break in ClickHouse's `match` and in Postgres, and with DOTALL here.
 SHADOW_SUFFIX = "~derived"
-_SHADOW_FORM = "[^~]+~derived"
-_SHADOW_NAME = re.compile(_SHADOW_FORM)
+_SHADOW_FORM = ".+~derived"
+_SHADOW_NAME = re.compile(_SHADOW_FORM, re.DOTALL)
 _RESERVED_FORM = f"((acl|crs)-[0-9a-f]{{24}}|{_SHADOW_FORM})"
-_RESERVED_NAME = re.compile(_RESERVED_FORM)
+_RESERVED_NAME = re.compile(_RESERVED_FORM, re.DOTALL)
 # `is_reserved_name` as one pattern over the whole name, for a statement that binds it.
 RESERVED_NAME_PATTERN = f"^{_RESERVED_FORM}$"
 STORE_REFUSED = "names of the form crs-<24 hex> are reserved for code stores"
+SHADOW_REFUSED = "names of the form <namespace>~derived are reserved for derived rows"
 RESERVED_REFUSED = (
     "names of the form acl-<24 hex>, crs-<24 hex> and <namespace>~derived are reserved "
     "for mirrors, code stores and derived rows"
@@ -164,6 +169,23 @@ def target_of(namespace: str) -> str:
     return namespace[: -len(SHADOW_SUFFIX)] if is_shadow(namespace) else namespace
 
 
+def shadow_name_sql(column: str = "namespace") -> str:
+    """`is_shadow` over `column`, as a ClickHouse term."""
+    return f"match({column}, '^{_SHADOW_FORM}$')"
+
+
+def key_names(namespace: str) -> list[str]:
+    """The names one key, record key, memory id or document address is held under:
+    `namespace`'s target, then the target's derived shadow."""
+    target = target_of(namespace)
+    return [target, shadow_of(target)]
+
+
+def shadow_targets(names: Iterable[str]) -> dict[str, str]:
+    """The target of each derived shadow among `names`, by its name."""
+    return {ns: target_of(ns) for ns in names if is_shadow(ns)}
+
+
 def is_reserved_name(namespace: str) -> bool:
     """Whether `namespace` has a mirror's, a code store's or a derived shadow's name: a name
     the gate admits no token to, and no org-wide read or export shows."""
@@ -176,7 +198,8 @@ def reserved_name_sql(column: str = "namespace") -> str:
 
 
 def not_reserved_sql(column: str = "namespace") -> str:
-    """A WHERE term that leaves mirrors and code stores out of a read over `column`."""
+    """A WHERE term that leaves mirrors, code stores and derived shadows out of a read over
+    `column`."""
     return f"NOT {reserved_name_sql(column)}"
 
 

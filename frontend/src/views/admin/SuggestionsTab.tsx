@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import {
@@ -12,7 +12,7 @@ import {
 } from "../../api/suggestions";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { TableSkeleton } from "../../components/Skeleton";
-import { Unavailable } from "../../components/ui";
+import { SectionHeading, Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { errorLine } from "../../lib/errorWords";
 import { useAbortableEffect } from "../../lib/hooks";
@@ -20,10 +20,15 @@ import { REASON_WORDS } from "../../lib/kinds";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { reviewDecided, useIdentity } from "../../lib/state";
 import { useOpReason } from "../../lib/useOpReason";
+import { ChangeRequests } from "./ChangeRequests";
 
 export const LOADING = "Loading suggestions";
 export const THINGS = "suggestions";
+export const HEADING = "Kinds and links Loom suggested";
+/** The tab holds nothing. */
 export const EMPTY = "No suggestions wait for review.";
+/** This half holds nothing, while a change an agent asks for may wait above it. */
+export const NONE = "None wait for review.";
 export const NOT_READ = "The suggestions could not be read.";
 export const UNKNOWN = "Suggestions become available when every server runs this release.";
 export const INTRO =
@@ -180,12 +185,36 @@ const loadedOf = (page: SuggestionsPage, before?: Loaded): Loaded => ({
  *  list goes on (Retry, shown in its place, when that read failed), else the empty line. */
 type FocusAt = { row: string; index: number; item: number };
 
+const HEADING_ID = "suggestions-loom";
+
 /**
- * The Review queue's Suggestions tab: the kinds and links Loom suggested from coding
- * sessions, by workstream, then by the memory each was suggested for. A viewer lists them;
- * a writer accepts or rejects each, or every one of a memory, bound to the text read.
+ * The Review queue's Suggestions tab: the changes agents ask a person to make, while any
+ * waits, then the kinds and links Loom suggested. Each half reads and fails on its own.
  */
-export function SuggestionsPanel() {
+export function SuggestionsPanel({ linkReason = null }: { linkReason?: string | null }) {
+  const [noChanges, setNoChanges] = useState(false);
+  const loom = useRef<HTMLElement>(null);
+  const toLoom = useCallback(() => {
+    const empty = loom.current?.querySelector<HTMLElement>('[data-focus-target="empty"]');
+    (empty ?? document.getElementById(HEADING_ID))?.focus();
+  }, []);
+  return (
+    <div className="space-y-8">
+      <ChangeRequests onEmpty={setNoChanges} onLast={toLoom} />
+      <section ref={loom} aria-labelledby={HEADING_ID}>
+        <SectionHeading label={HEADING} level={2} id={HEADING_ID} focusable />
+        <LoomSuggestions empty={noChanges ? EMPTY : NONE} linkReason={linkReason} />
+      </section>
+    </div>
+  );
+}
+
+/**
+ * The kinds and links Loom suggested from coding sessions, by workstream, then by the
+ * memory each was suggested for. A viewer lists them; a writer accepts or rejects each, or
+ * every one of a memory, bound to the text read. `empty` is the line for none.
+ */
+function LoomSuggestions({ empty, linkReason }: { empty: string; linkReason: string | null }) {
   const { org, namespace } = useIdentity();
   const decideReason = useOpReason("memory.suggestion_decide", namespace);
   const [mine, setMine] = useState(false);
@@ -294,6 +323,8 @@ export function SuggestionsPanel() {
    *  and moves focus to `at`. A rejection holds with no time limit, so it asks first. */
   const decide = async (decision: "accept" | "reject", sent: Suggestion[], row: Row, at: FocusAt) => {
     if (running || reading || decideReason) return;
+    // A link can carry a kind that would still be saved when the link is refused.
+    if (decision === "accept" && linkReason && sent.some((s) => s.type === "link")) return;
     if (
       decision === "reject" &&
       !(await confirmAction({
@@ -345,8 +376,14 @@ export function SuggestionsPanel() {
 
   /** One decision's button, gated on the writer role and quiet while a decision or a read
    *  runs: a decision's read of the list would race a Load more. */
-  const decisionButton = (text: string, name: string, onClick: () => void, focusTarget?: string) => (
-    <Unavailable reason={decideReason}>
+  const decisionButton = (
+    text: string,
+    name: string,
+    onClick: () => void,
+    reason: string | null = null,
+    focusTarget?: string,
+  ) => (
+    <Unavailable reason={decideReason ?? reason}>
       <Button
         type="secondary"
         htmlType="button"
@@ -370,14 +407,14 @@ export function SuggestionsPanel() {
         aria-busy={running === row.id || undefined}
         className="space-y-2 rounded-md border border-border p-3"
       >
-        <h3
+        <h4
           id={headingId}
           tabIndex={-1}
           data-focus-target={`row:${row.id}`}
           className="m-0 text-sm font-normal [overflow-wrap:anywhere]"
         >
           <span className="font-mono">{row.key}</span> {row.excerpt || "(text withheld)"}
-        </h3>
+        </h4>
         <ol className="m-0 list-decimal space-y-2 pl-6">
           {row.items.map((s, i) => {
             const n = i + 1;
@@ -397,6 +434,7 @@ export function SuggestionsPanel() {
                     "Accept",
                     acceptName,
                     () => void decide("accept", [s, ...(needs ?? [])], row, at),
+                    s.type === "link" ? linkReason : null,
                     `accept:${s.id}`,
                   )}
                   {decisionButton(
@@ -417,6 +455,7 @@ export function SuggestionsPanel() {
               "Accept all",
               `Accept all ${row.items.length} for ${row.key}`,
               () => void decide("accept", withNeeds(row.items), row, { row: row.id, index, item: 0 }),
+              row.items.some((s) => s.type === "link") ? linkReason : null,
             )}
             {decisionButton(
               "Reject all",
@@ -459,14 +498,14 @@ export function SuggestionsPanel() {
           {/* A page may show none of the suggestions it read and still have more after it. */}
           {groups.length === 0 && !loaded.next && (
             <p tabIndex={-1} data-focus-target="empty" className="m-0 text-sm text-text-muted">
-              {EMPTY}
+              {empty}
             </p>
           )}
           {groups.map((g, gi) => (
             <section key={g.workstream} aria-labelledby={`suggestions-work-${gi}`} className="space-y-3">
-              <h2 id={`suggestions-work-${gi}`} className="m-0 text-sm font-medium [overflow-wrap:anywhere]">
+              <h3 id={`suggestions-work-${gi}`} className="m-0 text-sm font-medium [overflow-wrap:anywhere]">
                 {g.workstream || NO_WORKSTREAM}
-              </h2>
+              </h3>
               {g.rows.map(rowSection)}
             </section>
           ))}

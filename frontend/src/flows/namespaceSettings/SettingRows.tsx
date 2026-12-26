@@ -8,13 +8,15 @@ import { RefusalLine } from "./DryRunConfirm";
 import { FieldControl } from "./FieldControl";
 import {
   type Hold,
-  isTextRow,
+  isDraftRow,
   rereadFailedLine,
   saveFields,
   SETTING_FIELDS,
   type SettingValues,
   sentValue,
   storedText,
+  UNREAD,
+  valueUnread,
 } from "./fields";
 import { NotServed } from "./NotServed";
 import { fieldServed, type SettingsSubject, type SettingsTab } from "./tabs";
@@ -22,12 +24,13 @@ import { fieldServed, type SettingsSubject, type SettingsTab } from "./tabs";
 const unheld: Hold = (run) => run();
 
 /**
- * The `SETTING_FIELDS` rows of one tab, for a namespace or a collection. A date or list row
- * is edited in place, and Save changes sends every changed one in one call; a row that is a dry run
- * first saves through its own control. A row whose field the server did not return renders
- * disabled and says why. After a save the subject is read again, a field the server did not
- * apply keeps its draft, and the others show what is stored. When that read fails, every
- * draft stays, since the rows would show the settings read before the save, and a line says so.
+ * The `SETTING_FIELDS` rows of one tab, for a namespace or a collection. A date, list or
+ * choice row is edited in place, and Save changes sends every changed one in one call; a
+ * row that is a dry run first saves through its own control. A row whose field the server
+ * did not return, or answered as unread, renders disabled and says why. After a save the subject is read again, a
+ * field the server did not apply keeps its draft, and the others show what is stored. When
+ * that read fails, every draft stays, since the rows would show the settings read before
+ * the save, and a line says so.
  * A save the server refused outright stored nothing: its drafts stay, and nothing is read.
  */
 export function SettingRows({
@@ -43,7 +46,7 @@ export function SettingRows({
   subject: SettingsSubject;
   info: NamespaceInfo;
   /** The caller administers the subject; false for the owner completing a namespace's
-   *  registration, to whom a row only an admin reads says so, locked. */
+   *  registration, to whom a row only an admin reads or changes says so, locked. */
   admin: boolean;
   /** Every control is locked: the caller cannot change the settings, or a save is out. */
   locked: boolean;
@@ -60,7 +63,7 @@ export function SettingRows({
   const [error, setError] = useState<unknown>(null);
   const [unread, setUnread] = useState<string | null>(null);
   const changed = rows.filter(
-    (f) => isTextRow(f) && drafts[f.name] !== undefined && drafts[f.name] !== storedText(f, info),
+    (f) => isDraftRow(f) && drafts[f.name] !== undefined && drafts[f.name] !== storedText(f, info),
   );
 
   const saveChanged = async () => {
@@ -102,13 +105,14 @@ export function SettingRows({
             subject={subject}
             info={info}
             admin={admin}
-            disabled={locked || busy || !fieldServed(info, f.name)}
+            disabled={locked || busy || !fieldServed(info, f.name) || valueUnread(f, info)}
             text={drafts[f.name] ?? storedText(f, info)}
             edit={(text) => setDrafts((held) => ({ ...held, [f.name]: text }))}
             reread={reread}
             hold={hold}
           />
           <NotServed info={info} field={f.name} />
+          {valueUnread(f, info) && <p className="m-0 mt-1 text-xs text-text-muted">{UNREAD}</p>}
         </div>
       ))}
       {changed.length > 0 && (

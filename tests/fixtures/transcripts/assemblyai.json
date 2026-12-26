@@ -1,0 +1,31 @@
+{
+  "utterances": [
+    {
+      "speaker": "A",
+      "text": "The pilot starts in March.",
+      "start": 250,
+      "end": 1890,
+      "confidence": 0.93,
+      "words": [
+        { "text": "The", "start": 250, "end": 410, "confidence": 0.99 },
+        { "text": "pilot", "start": 410, "end": 820, "confidence": 0.98 },
+        { "text": "starts", "start": 820, "end": 1210, "confidence": 0.97 },
+        { "text": "in", "start": 1210, "end": 1330, "confidence": 0.99 },
+        { "text": "March.", "start": 1330, "end": 1890, "confidence": 0.72 }
+      ]
+    },
+    {
+      "speaker": "B",
+      "text": "Then Oslo hears first.",
+      "start": 2240,
+      "end": 3720,
+      "confidence": 0.8,
+      "words": [
+        { "text": "Then", "start": 2240, "end": 2480, "confidence": 0.98 },
+        { "text": "Oslo", "start": 2480, "end": 2900, "confidence": 0.41 },
+        { "text": "hears", "start": 2900, "end": 3260, "confidence": 0.86 },
+        { "text": "first.", "start": 3260, "end": 3720, "confidence": 0.95 }
+      ]
+    }
+  ]
+}

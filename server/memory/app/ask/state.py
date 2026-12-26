@@ -56,8 +56,8 @@ def _synth_telemetry() -> dict[str, Any]:
 
 
 def _premise_verdict_of_last_call() -> str:
-    """The Premise line of the synthesis call that produced the answer,
-    "" when the line was off or did not parse."""
+    """The premise verdict the most recent synthesis call wrote, "" when the
+    line was off or did not parse."""
     from server.memory.domain.premise_line import LAST_PREMISE
 
     return str(LAST_PREMISE.get() or "")

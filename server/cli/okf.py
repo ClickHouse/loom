@@ -17,21 +17,27 @@ planned files are written under `--out`. A complete export also removes the
 files an earlier export wrote there that this one no longer writes, so a directory
 exported into again (a git checkout) stays the namespace; files without Loom's
 frontmatter are left alone. Commit the result to a repo the team already
-reviews — memory changes, deletes included, become a diff.
+reviews — memory changes, deletes included, become a diff. With `--own` the bundle is
+planned from the rows no import wrote, after the whole namespace was read: what this
+Loom wrote itself, for machines that exchange memory through a folder each.
 
 Typed edges travel: export pages the namespace's live
 `operator_edges` through `memory.export_evidence kind=edges` and writes them
 as `relates_to` frontmatter; import re-creates them with `memory.link`
 (`--no-links` skips either side). Provenance travels: the
 `loom:` block carries `source_class`, `sensitivity`, `superseded_by` and
-`valid_to`; `sensitivity: high` rows stay home unless `--include-high`.
+`valid_to`; `sensitivity: high` rows stay home unless `--include-high`. Pins and files
+travel: an import adds a pin the bundle marks and never takes one away.
 
 Import is `memory.set` per concept (under the writer each file records, or `--agent`), subject
-to conflict detection. A concept whose live row already holds everything the
-set would write is skipped, as is an edge that is already live: re-sending
+to conflict detection. A concept whose live row or pending proposal already holds
+everything the set would write is skipped, as is an edge that is already live: re-sending
 them would count as reinforcement and write version and audit rows, so a
-scheduled sync stays a no-op until the source changes. `--prune` deletes the
-rows an earlier import wrote whose key has left the bundle. With
+scheduled sync stays a no-op until the source changes. A concept whose copy was rejected
+at the target is not sent again until its text changes. `--prune` deletes the
+rows an earlier import wrote whose key has left the bundle, and retracts the caller's own
+row of each link an earlier import wrote that has left it, when the export marked its
+typed links complete. With
 `--verify`, concepts whose frontmatter carries a `human:` verification are
 re-attested through `memory.verify` AS THE IMPORTING CALLER — the server
 decides the actor from the token (without one, the single user of a server only this
@@ -47,7 +53,8 @@ import json
 import math
 import sys
 from collections import Counter
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -59,28 +66,42 @@ from server.cli._client import (
     connect,
     count_notes,
     error_line,
+    json_headers,
     jwt_claims,
     not_signed_in,
     printed_command,
+    refusal_code,
     refused_for_agent,
     renewed,
     run_notes,
     sdk_words,
     shed_wait_s,
+    undeclared_hint,
 )
 from server.cli._proposed import stored_as_proposal, waiting_lines
 from server.core.datetimes import naive_utc_now as _now
 from server.core.datetimes import to_naive_utc
 from server.core.hashing import sha256_value
 from server.core.http_redirects import drop_location
-from server.core.naming import SENTINEL, fits_rule
+from server.core.naming import SENTINEL, fits_rule, named
 from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
+from server.memory.domain.conflicts import canonical
+from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.edge_relations import canonical_edge
+from server.memory.domain.files import detect_value_files, normalize_files
 from server.memory.domain.graph_quality import canonical_entities
-from server.memory.domain.provenance import class_from_trace
+from server.memory.domain.procedural_contract import retype_for
+from server.memory.domain.provenance import (
+    OKF_IMPORT_SOURCE,
+    OKF_TRACE_PREFIX,
+    class_from_trace,
+    is_okf_trace,
+)
+from server.memory.domain.record_kinds import is_reserved
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX, is_high
+from server.memory.domain.set_chunk_session import SESSION_PREFIX
 from server.memory.domain.trust import actor_for
 
 _PAGE = 1000
@@ -88,9 +109,6 @@ _BULK = 500
 _DIGESTS = 2000  # not a setting: the most digests memory.export_evidence serves in one call
 # Listings of a namespace that keeps changing before the export gives up calling it complete.
 _LIST_ATTEMPTS = 3  # not a setting: a CLI's consistency retry while a namespace changes
-# Every concept row the import writes carries this source_trace prefix; --prune deletes
-# nothing else.
-_TRACE_PREFIX = "okf:"
 # The agent of a concept that names none, imported without --agent.
 _NO_AGENT = "okf-import"
 # A target row: (agent, user_id, session_id, memory_key).
@@ -114,10 +132,18 @@ _LIVE_FIELDS = [
     "version",
     # a row no import wrote that changed after the export is not written over
     "updated_at",
+    # a pending proposal is named among the keys that wait for a review, and a changed
+    # concept is written to it as a proposal (`_set_body`)
+    "status",
+    "pinned",
 ]
 # What memory.list does not return, or blanks for a high row (its hash and entities are
 # served by key only); read with memory.bulk_get.
-_BULK_FIELDS = ["valid_to", "source_class", "content_sha256", "entities"]
+_BULK_FIELDS = ["valid_to", "source_class", "content_sha256", "entities", "source_resource_id"]
+# What memory.bulk_get is asked of a concept no listing returned, to find the row the target
+# rejected: the status that tells a rejected row, the hash `_holds_text` compares, and the
+# trace and time `_moved_on` reads. A rejected copy is compared by the hash alone.
+_REJECTED_FIELDS = ["status", "content_sha256", "source_trace", "updated_at"]
 
 
 def _resolve_token(args: argparse.Namespace) -> str:
@@ -180,13 +206,11 @@ class _Client:
         self._base, self._token = args.server_url.rstrip("/"), token
         # What a 401 to a call sent without a token adds to its line.
         self._signed_out = "" if token else not_signed_in(args)
-        headers = {"Content-Type": "application/json"}
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
+        self._hinted = False
         self._c = httpx.AsyncClient(
             base_url=self._base,
             timeout=60.0,
-            headers=headers,
+            headers=json_headers(token),
             event_hooks={"response": [drop_location]},
         )
 
@@ -198,7 +222,8 @@ class _Client:
         a `loom login` session's token is answered by one refresh and one resend, and a
         call the server's request pool refused before it ran (`shed_wait_s`) by one
         resend after the wait it names: `memory.import_evidence` is a batch op, which
-        the pool refuses before it is full."""
+        the pool refuses before it is full. The client's first refusal for a missing
+        session protection says how a call declares it."""
         import httpx
 
         try:
@@ -219,6 +244,9 @@ class _Client:
             line = f"{op} → {error_line(r.status_code, r.reason_phrase, r.content)}"
             if r.status_code == 401 and self._signed_out:
                 line += f"; {self._signed_out}"
+            if not self._hinted and (hint := undeclared_hint(refusal_code(r.content))):
+                self._hinted = True
+                line += f"; {hint}"
             raise _OpRefused(line, r.content)
         try:
             data = r.json()
@@ -502,6 +530,7 @@ async def _fetch_evidence(
                     line_end=int(c.get("line_end") or 0),
                     created_at=str(c.get("created_at") or ""),
                     source_url=str(c.get("source_url") or ""),
+                    source_class=okf_ev.class_named(c),
                 )
             )
         cursor = str(resp.get("next_cursor") or "")
@@ -528,34 +557,44 @@ async def _fetch_evidence(
             derived_from=[str(k) for k in (d.get("derived_from") or [])],
             valid_at=str(d.get("valid_at") or ""),
             created_at=str(d.get("created_at") or ""),
+            source_class=okf_ev.class_named(d),
         )
         for d in (resp.get("digests") or [])
     ]
     return chunks, digests, held, not resp.get("has_more")
 
 
+class _OwnNotListed(RuntimeError):
+    """An answer to a read of the caller's own links that does not say it lists them."""
+
+
 async def _fetch_edges(
-    client: _Client, org: str, namespace: str, *, page: int = 2000
-) -> list[dict[str, Any]]:
+    client: _Client, org: str, namespace: str, *, own: bool = False, page: int = 2000
+) -> tuple[list[dict[str, Any]], str]:
     """Every live typed edge of the namespace, paged by edge
-    `(from_key, to_key, relation)` through memory.export_evidence kind=edges."""
+    `(from_key, to_key, relation)` through memory.export_evidence kind=edges, and why the
+    edges are not known to be every one ('' when they are): a page the server answered in
+    part, or a listing that ended before its last page. With `own`, the edges the caller
+    holds a live row of, each with that row's explanation. A server that does not know
+    `own` lists every author's edges and names the field in `ignored_args`; only an answer
+    that says `own` is taken as the caller's, and any other raises `_OwnNotListed`."""
     edges: list[dict[str, Any]] = []
-    cursor = ""
+    cursor, why = "", ""
+    body = {"org": org, "namespace": namespace, "kind": "edges", "limit": page}
+    if own:
+        body["own"] = True
     while True:
-        resp = await client.post(
-            "memory.export_evidence",
-            {
-                "org": org,
-                "namespace": namespace,
-                "kind": "edges",
-                "limit": page,
-                "cursor": cursor,
-            },
-        )
+        resp = await client.post("memory.export_evidence", {**body, "cursor": cursor})
+        if own and resp.get("own") is not True:
+            raise _OwnNotListed("memory.export_evidence → the answer does not say `own`")
+        if resp.get("degraded"):
+            why = why or "the server answered a page of typed links in part"
         edges.extend(dict(e) for e in (resp.get("edges") or []))
         cursor = str(resp.get("next_cursor") or "")
-        if not resp.get("has_more") or not cursor:
-            return edges
+        if not resp.get("has_more"):
+            return edges, why
+        if not cursor:
+            return edges, why or "the listing of typed links ended before its last page"
 
 
 def _server_build(server_url: str) -> str:
@@ -582,6 +621,7 @@ def _plan_export(
     include_high: bool,
     server_url: str = "",
     complete: bool,
+    links_complete: bool,
 ) -> tuple[dict[str, str], list[str], int]:
     """The bundle's files, its orphan concepts, and how many `high` rows stayed
     home. Digests link to the concepts they compressed."""
@@ -594,6 +634,7 @@ def _plan_export(
         edges=edges,
         build_commit=_server_build(server_url),
         complete=complete,
+        links_complete=links_complete,
     )
     orphans = okf.bundle_orphans(files)  # concepts only: evidence files are not concepts
     if chunks or digests:
@@ -714,6 +755,126 @@ def _write_bundle(
     return created, updated
 
 
+def _import_wrote(row: dict[str, Any]) -> bool:
+    """Whether an import wrote the row, which makes it a copy: its `source_trace` is an
+    import's by the server's own test (`provenance.is_okf_trace`), which reads the mark
+    behind a set-aside prefix and before a move marker, so a copy that was set aside or
+    moved is still a copy, whether the read served its trace with them or without.
+    `--prune` withdraws no row without it, `_home` tells a copy from a concept coming
+    home by it, and `loom export --own` leaves the same rows out. Neither the class nor
+    the agent says it: a curated document's row is `imported` too, a copy can declare
+    `derived`, and an import without `--agent` writes under each row's own agent."""
+    return is_okf_trace(row.get("source_trace"))
+
+
+def _source_row(agent: Any, user_id: Any, session_id: Any, memory_key: str) -> Row:
+    """The row a session digest of this agent, user and session was built from at
+    `memory_key`, and a listed row's own identity, in one spelling."""
+    return (
+        str(agent or SENTINEL),
+        str(user_id or SENTINEL),
+        str(session_id or SENTINEL),
+        memory_key,
+    )
+
+
+@dataclass
+class _Planned:
+    """What a bundle is planned from: the rows, the raw chunks, the session digests and
+    the typed links."""
+
+    entries: list[dict[str, Any]]
+    chunks: list[okf_ev.ChunkRecord]
+    digests: list[okf_ev.DigestRecord]
+    edges: list[dict[str, Any]]
+
+
+def _not_imported(read: _Planned) -> tuple[_Planned, Counter[str]]:
+    """What `loom export --own` plans the bundle from, and how many `rows`, `chunks`,
+    `digests` and `links` it left out. A row stays home when an import wrote it. A raw
+    chunk stays home when an import wrote it (its `source_url` carries the mark, or is the
+    `okf-import` source some imported chunks carry, which memory.export_evidence names
+    `imported`) or when memory.set derived it from a row's value (a `memory.set:`
+    session): the target derives those again as it writes the row, for a copy's value as
+    for any other. A session digest repeats the rows it was built from, those under its
+    own agent, user and session at the keys of `derived_from`, so it travels only when
+    each of them is a row this Loom wrote; one that names no row stays home. A typed link
+    stays home when its explanation starts with the mark an import writes.
+    memory.export_evidence serves an edge with the explanation of its newest live row, and
+    an import links only an edge that is not live, so a link that also holds a later row of
+    this Loom's travels."""
+    entries, chunks, digests, edges = read.entries, read.chunks, read.digests, read.edges
+    rows = [e for e in entries if not _import_wrote(e)]
+    wrote = {
+        _source_row(e.get("agent"), e.get("user_id"), e.get("session_id"), e["memory_key"])
+        for e in rows
+    }
+    kept_chunks = [
+        c
+        for c in chunks
+        if not c.source_url.startswith(OKF_TRACE_PREFIX)
+        and c.source_url != OKF_IMPORT_SOURCE
+        and not c.session_id.startswith(SESSION_PREFIX)
+    ]
+    kept_digests = [
+        d
+        for d in digests
+        if d.derived_from
+        and all(_source_row(d.agent, d.user_id, d.session_id, k) in wrote for k in d.derived_from)
+    ]
+    kept_edges = [
+        e for e in edges if not str(e.get("explanation") or "").startswith(okf.IMPORT_LINK_MARK)
+    ]
+    left_out = Counter(
+        rows=len(entries) - len(rows),
+        chunks=len(chunks) - len(kept_chunks),
+        digests=len(digests) - len(kept_digests),
+        links=len(edges) - len(kept_edges),
+    )
+    return _Planned(rows, kept_chunks, kept_digests, kept_edges), left_out
+
+
+def _travelling(
+    args: argparse.Namespace, read: _Planned, unreadable: list[str]
+) -> tuple[_Planned, int, Counter[str]]:
+    """What a bundle is planned from, of what the export read; how many raw chunks and
+    session digests this export held home as high; and what `--own` left out
+    (`_not_imported`)."""
+    held: set[str] = set()
+    if not args.include_high:
+        # The rows this export held home, which the server's rule may not cover (a level
+        # it does not know, or a server that holds nothing back). Every row counts, a copy
+        # too: a key held home holds its evidence home, whoever wrote the row.
+        held = {e["memory_key"] for e in read.entries if not okf.is_exportable(e)}
+        held.update(unreadable)  # left out, so their evidence is too
+    plan, left_out = read, Counter[str]()
+    if args.own:
+        plan, left_out = _not_imported(read)
+    held_here = 0
+    if not args.include_high:
+        chunks, digests, held_here = okf_ev.without_high(plan.chunks, plan.digests, held)
+        plan = _Planned(plan.entries, chunks, digests, plan.edges)
+    return plan, held_here, left_out
+
+
+def _copies_note(args: argparse.Namespace, left_out: Counter[str]) -> str:
+    """What an export's summary line ends with under `--own`, '' without it: how many rows
+    it read and left out as copies, none included, so the line shows that the filter ran."""
+    return f", {left_out['rows']} rows left out as copies (--own)" if args.own else ""
+
+
+def _left_home_note(left_out: Counter[str]) -> str:
+    """The line an export prints for the evidence and the links `--own` left out, '' for
+    none."""
+    parts = (
+        (left_out["chunks"], "raw chunk(s) an import wrote or memory.set derived from a value"),
+        (left_out["digests"], "session digest(s) not built from this Loom's own rows alone"),
+        (left_out["links"], "typed link(s) an import wrote"),
+    )
+    said = [f"{count} {what}" for count, what in parts if count]
+    return f"  --own left out {', '.join(said)}" if said else ""
+
+
 async def _export_namespace(
     args: argparse.Namespace, token: str, org: str, namespace: str, out_dir: Path
 ) -> int:
@@ -721,6 +882,7 @@ async def _export_namespace(
     chunks: list[okf_ev.ChunkRecord] = []
     digests: list[okf_ev.DigestRecord] = []
     edges: list[dict[str, Any]] = []
+    links_why = ""
     held_evidence = 0
     all_digests = True
     async with _Client(args, token) as client:
@@ -737,19 +899,19 @@ async def _export_namespace(
                 client, org, namespace, include_high=bool(args.include_high)
             )
         if not args.no_links:
-            edges = await _fetch_edges(client, org, namespace)
-    if not args.include_high:
-        # The rows this export held home, which the server's rule may not cover (a level
-        # it does not know, or a server that holds nothing back).
-        held = {e["memory_key"] for e in entries if not okf.is_exportable(e)}
-        held.update(unreadable)  # left out, so their evidence is too
-        chunks, digests, held_here = okf_ev.without_high(chunks, digests, held)
-        held_evidence += held_here
+            edges, links_why = await _fetch_edges(client, org, namespace)
+    # The listing and its comparison with memory.keys ran over every row, so `--own`
+    # leaves the completeness of the bundle as it is: only what is planned narrows.
+    plan, held_here, left_out = _travelling(
+        args, _Planned(entries, chunks, digests, edges), unreadable
+    )
+    entries, chunks, digests = plan.entries, plan.chunks, plan.digests
+    held_evidence += held_here
     # A bundle that keeps deleted rows says nothing about which keys left the source.
     complete = not why and not capped and not args.include_tombstoned
     files, orphans, skipped_high = _plan_export(
         entries,
-        edges,
+        plan.edges,
         chunks,
         digests,
         namespace=namespace,
@@ -757,6 +919,8 @@ async def _export_namespace(
         include_high=bool(args.include_high),
         server_url=args.server_url,
         complete=complete,
+        # Only a bundle marked complete carries it: plan_bundle writes it in no other.
+        links_complete=not args.no_links and not links_why,
     )
     stale = _removable(
         out_dir,
@@ -776,7 +940,7 @@ async def _export_namespace(
     if args.dry_run:
         print(
             f"would write {len(files)} files ({n_concepts} concepts{evidence_note}"
-            f"{edge_note}) to {out_dir}"
+            f"{edge_note}) to {out_dir}{_copies_note(args, left_out)}"
         )
         for rel in sorted(files):
             print(f"  {rel}")
@@ -788,7 +952,10 @@ async def _export_namespace(
             f"wrote {n_concepts} concepts{evidence_note}{edge_note} to {out_dir} "
             f"({created} new files, {updated} changed, "
             f"{len(files) - created - updated} unchanged, {len(stale)} removed)"
+            f"{_copies_note(args, left_out)}"
         )
+    if left_home := _left_home_note(left_out):
+        print(left_home)
     if not all_digests:
         print(
             f"  only the first {_DIGESTS} session digests were read: no session digest "
@@ -814,12 +981,9 @@ async def _export_namespace(
             + ", ".join(unreadable[:5])
             + (" …" if len(unreadable) > 5 else "")
         )
-    if args.include_tombstoned:
-        print("  not marked complete: --include-tombstoned keeps deleted rows, so it never prunes")
-    elif capped:
-        print(f"  not marked complete: it stopped at --limit {args.limit}")
-    elif why:
-        print(f"  not marked complete: {why}; an import with --prune writes it and skips the prune")
+    unmarked = _unmarked_note(args, capped=capped, why=why, links_why=links_why)
+    if unmarked:
+        print(unmarked)
     if orphans:
         print(
             f"  {len(orphans)} concept(s) carry no edge and share no entity with any "
@@ -830,6 +994,25 @@ async def _export_namespace(
     if args.namespace and not args.dry_run:  # an export of every namespace prints one
         print("  check with:", printed_command(["loom", "lint", str(out_dir)]))
     return 0
+
+
+def _unmarked_note(args: argparse.Namespace, *, capped: bool, why: str, links_why: str) -> str:
+    """The line an export prints about a marker it left off the root index, '' for none:
+    `loom.complete`, or, on a bundle marked complete, `loom.links_complete` when its typed
+    links were not read whole. `--no-links` leaves that one off without a line: the caller
+    chose it."""
+    if args.include_tombstoned:
+        return "  not marked complete: --include-tombstoned keeps deleted rows, so it never prunes"
+    if capped:
+        return f"  not marked complete: it stopped at --limit {args.limit}"
+    if why:
+        return f"  not marked complete: {why}; an import with --prune writes it and skips the prune"
+    if links_why:
+        return (
+            f"  typed links not marked complete: {links_why}; an import with --prune "
+            "retracts no link"
+        )
+    return ""
 
 
 async def _memory_namespaces(args: argparse.Namespace, token: str, org: str) -> list[str]:
@@ -898,6 +1081,13 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
     if args.title and not args.namespace:
         print(
             "--title needs --namespace: each namespace's index is titled with its name",
+            file=sys.stderr,
+        )
+        return 2
+    if args.own and args.include_tombstoned:
+        print(
+            "--own does not go with --include-tombstoned: a deleted row carries the trace "
+            "of its removal, so nothing says whether an import wrote it",
             file=sys.stderr,
         )
         return 2
@@ -1031,6 +1221,70 @@ def _session_batches(chunks: list[okf_ev.ChunkRecord]) -> list[list[okf_ev.Chunk
     return batches
 
 
+def _stored_under(d: okf_ev.DigestRecord, args: argparse.Namespace) -> tuple[str, str, str]:
+    """The (agent, user_id, session_id) the target stores a digest of this import under,
+    as memory.import_evidence builds it: the agent of the call, the user the import names
+    or else the digest's own, and the digest's session. The agent is `--agent`, or else
+    the one the digest's file names, `-` included, and `_NO_AGENT` for a file that names
+    none: the agent an import with no `--agent` writes a concept under. The target
+    refuses the op to a token pinned to a user (`read_scope.honours_read_scope`), so the
+    pin never sets the user."""
+    agent = args.agent or d.agent or _NO_AGENT
+    return agent, named(args.user_id) or d.user_id or SENTINEL, d.session_id
+
+
+def _split_digests(
+    digests: list[okf_ev.DigestRecord],
+    args: argparse.Namespace,
+    live: dict[Row, dict[str, Any]],
+    keep: set[Row],
+) -> tuple[list[okf_ev.DigestRecord], list[okf_ev.DigestRecord]]:
+    """The digests the import sends, then those it does not. A digest travels with its
+    rows, into a session the target did not write in: it is sent when it names a row,
+    the bundle plans every row it names (`keep`) under the identity the target would
+    store it under (`_stored_under`), and the target holds no live row no import wrote
+    there (`live`). The target stores a digest only beside its rows: one that names
+    none, or whose rows this import does not write there, would be embedded and then
+    skipped, or checked against rows the import does not manage. A session the target
+    wrote in has the target's own digest, built from its own writes, and the bundle's
+    is never newer than that one."""
+    own = {row[:3] for row, held in live.items() if _home(held)}
+    sent: list[okf_ev.DigestRecord] = []
+    not_sent: list[okf_ev.DigestRecord] = []
+    for d in digests:
+        identity = _stored_under(d, args)
+        keys = d.derived_from
+        planned = bool(keys) and all((*identity, key) in keep for key in keys)
+        (sent if planned and identity not in own else not_sent).append(d)
+    return sent, not_sent
+
+
+def _digest_calls(
+    digests: list[okf_ev.DigestRecord], args: argparse.Namespace
+) -> list[tuple[str, list[okf_ev.DigestRecord]]]:
+    """The digests in calls of at most `okf_ev.IMPORT_MAX_ITEMS`, each with the agent it
+    is sent under (`_stored_under`), in the order of the agents' names. The target stores
+    a digest under the agent of its call and looks there for the rows the digest repeats,
+    and an import that names no agent writes each row under its writer's."""
+    by_agent: dict[str, list[okf_ev.DigestRecord]] = {}
+    for d in digests:
+        by_agent.setdefault(_stored_under(d, args)[0], []).append(d)
+    return [
+        (name, by_agent[name][i : i + okf_ev.IMPORT_MAX_ITEMS])
+        for name in sorted(by_agent)
+        for i in range(0, len(by_agent[name]), okf_ev.IMPORT_MAX_ITEMS)
+    ]
+
+
+def _files_by_id(items: Iterable[tuple[str, str]]) -> dict[str, list[str]]:
+    """The bundle files of a call's items, by the id the target names an item with: the
+    id names a session, and for a chunk an index, so two files can hold one."""
+    held: dict[str, list[str]] = {}
+    for item, file in items:
+        held.setdefault(item, []).append(file)
+    return held
+
+
 async def _import_evidence(
     client: _Client,
     org: str,
@@ -1038,13 +1292,20 @@ async def _import_evidence(
     chunks: list[okf_ev.ChunkRecord],
     digests: list[okf_ev.DigestRecord],
 ) -> dict[str, int]:
-    """memory.import_evidence in batches; the server re-embeds."""
+    """memory.import_evidence in batches; the server re-embeds. Raw chunks go under
+    `--agent` or `_NO_AGENT`, session digests under the agent `_digest_calls` gives each.
+    Of the `skipped`, `forgotten` counts the chunks and digests the target left out for a
+    text deleted there: a decision of the target, not a failure. Each is printed with its
+    file, as a concept the target refuses for a deleted text is; where the target left out
+    fewer items than the files of the call that hold their id, the line names those
+    files."""
     totals = {
         "chunks_written": 0,
         "links_written": 0,
         "digests_written": 0,
         "edited": 0,
         "skipped": 0,
+        "forgotten": 0,
         "failed": 0,
     }
 
@@ -1060,14 +1321,15 @@ async def _import_evidence(
             "line_start": c.line_start,
             "line_end": c.line_end,
             "created_at": c.created_at,
-            "source_url": c.source_url,
+            # Not the file's `source_url`: the copy would read as a chunk this Loom wrote.
+            "source_url": f"{OKF_TRACE_PREFIX}{c.file}",
         }
 
     def _digest(d: okf_ev.DigestRecord) -> dict[str, Any]:
         return {
             "session_id": d.session_id,
             "summary_text": d.summary_text,
-            "agent": d.agent,
+            "agent": d.agent or SENTINEL,
             "user_id": d.user_id,
             "key_facts": d.key_facts,
             "derived_from": d.derived_from,
@@ -1080,15 +1342,17 @@ async def _import_evidence(
         "namespace": args.namespace,
         "agent": args.agent or _NO_AGENT,
         "user_id": args.user_id or SENTINEL,
-        "source_trace": "okf-import",
     }
-    batches: list[dict[str, Any]] = []
+    # Each call with the files of its items (`_files_by_id`).
+    calls: list[tuple[dict[str, Any], dict[str, list[str]]]] = []
     for group in _session_batches(chunks):
-        batches.append({**payload_base, "chunks": [_chunk(c) for c in group]})
-    for i in range(0, len(digests), okf_ev.IMPORT_MAX_ITEMS):
-        digest_group = digests[i : i + okf_ev.IMPORT_MAX_ITEMS]
-        batches.append({**payload_base, "digests": [_digest(d) for d in digest_group]})
-    for body in batches:
+        files = _files_by_id((f"{c.session_id}:{c.chunk_index}", c.file) for c in group)
+        calls.append(({**payload_base, "chunks": [_chunk(c) for c in group]}, files))
+    for agent, digest_group in _digest_calls(digests, args):
+        files = _files_by_id((d.session_id, d.file) for d in digest_group)
+        items = [_digest(d) for d in digest_group]
+        calls.append(({**payload_base, "agent": agent, "digests": items}, files))
+    for body, files in calls:
         try:
             res = await client.post("memory.import_evidence", body)
         except RuntimeError as e:
@@ -1098,7 +1362,54 @@ async def _import_evidence(
         for k in ("chunks_written", "links_written", "digests_written", "skipped"):
             totals[k] += int(res.get(k) or 0)
         totals["edited"] += len(res.get("edited") or [])
+        # A call carries chunks or digests, so its answer names ids of one kind.
+        forgotten = [*(res.get("forgotten_chunks") or []), *(res.get("forgotten_digests") or [])]
+        for item, times in Counter(forgotten).items():
+            totals["forgotten"] += times
+            held = files.get(item) or [item]
+            # The answer names an id, not a file: one line a file when every file of the
+            # call that holds the id is left out, else one a left-out item naming them all.
+            names = held if times >= len(held) else [f"one of {', '.join(held)}"] * times
+            for name in names:
+                print(f"  skipped {name}: refused by a previous deletion")
     return totals
+
+
+def _evidence_line(ev: dict[str, int], chunks: int, digests: int, not_sent: int) -> str:
+    """What an import prints for the evidence of a bundle that holds `chunks` raw chunks
+    and `digests` session digests, `not_sent` of which the import did not send
+    (`_split_digests`): those written, then each count that is not zero. The skipped are
+    the items the target skipped, and one it left out for a text deleted there is named
+    apart from them."""
+    counts = (
+        (ev["edited"], "chunk(s) edited since export"),
+        (not_sent, "digest(s) not sent"),
+        (ev["skipped"] - ev["forgotten"], "skipped"),
+        (ev["forgotten"], "refused by a previous deletion"),
+        (ev["failed"], "FAILED"),
+    )
+    return (
+        f"  evidence: {ev['chunks_written']}/{chunks} raw chunks "
+        f"({ev['links_written']} links), {ev['digests_written']}/{digests} "
+        "session digests re-embedded by the server"
+        + "".join(f", {count} {what}" for count, what in counts if count)
+    )
+
+
+async def _send_evidence(
+    client: _Client,
+    org: str,
+    args: argparse.Namespace,
+    chunks: list[okf_ev.ChunkRecord],
+    sent: list[okf_ev.DigestRecord],
+    not_sent: int,
+) -> int:
+    """Import a bundle's raw chunks and the digests the import sends (`_split_digests`),
+    print the evidence line and return how many items failed. The line counts the
+    bundle's digests, the `not_sent` ones included, and names those apart."""
+    ev = await _import_evidence(client, org, args, chunks, sent)
+    print(_evidence_line(ev, len(chunks), len(sent) + not_sent, not_sent))
+    return ev["failed"]
 
 
 def _lint_before_import(root: Path, args: argparse.Namespace) -> int | None:
@@ -1124,6 +1435,12 @@ def _concept_payload(c: okf.Concept, org: str, args: argparse.Namespace) -> dict
     """The memory.set body for one concept, identity included."""
     # A blank org (no token) is the one the server fills: unknown here, not a name.
     payload = okf.concept_to_memory(c, target_org=org or None, target_namespace=args.namespace)
+    # memory.set detects no file beside a list it is sent, so one that only the edited body
+    # names is added here.
+    if payload.get("files") and okf_lint.edited_since_export({"title": c.title}, c.body, c.loom):
+        payload["files"] = normalize_files(
+            [*payload["files"], *detect_value_files(payload["value"])]
+        )
     bundle_actor = okf.human_verified_actor(c)
     if bundle_actor:
         payload["tags"] = [*payload["tags"], f"okf:verified_by:{bundle_actor}"]
@@ -1145,7 +1462,7 @@ def _concept_payload(c: okf.Concept, org: str, args: argparse.Namespace) -> dict
             "session_id": session_id,
             # The path inside the bundle, not where the bundle sits on disk: a run that
             # exports to a new directory must not look like a change to every row.
-            "source_trace": f"{_TRACE_PREFIX}{c.path}",
+            "source_trace": f"{OKF_TRACE_PREFIX}{c.path}",
         }
     )
     return payload
@@ -1157,12 +1474,15 @@ def _row_of(payload: dict[str, Any]) -> Row:
 
 
 async def _live_rows(
-    client: _Client, org: str, args: argparse.Namespace, planned: set[Row]
-) -> dict[Row, dict[str, Any]]:
-    """The live rows the import may write in the target namespace, by (agent, user_id,
-    session_id, memory_key): under `--agent`, that agent's; without it, every writer's.
-    A `planned` row also carries every field memory.set writes that a read returns; the
-    rest only what the listing returns, which is all prune reads."""
+    client: _Client, org: str, args: argparse.Namespace, planned: set[Row], *, with_files: bool
+) -> tuple[dict[Row, dict[str, Any]], dict[Row, dict[str, Any]]]:
+    """The live rows and pending proposals the import may write in the target namespace, by
+    (agent, user_id, session_id, memory_key): under `--agent`, that agent's; without it,
+    every writer's. A `planned` row also carries every field memory.set writes that a read
+    returns, `files` only `with_files`; the rest only what the listing returns, which is all
+    prune reads. With them, the `planned` rows the target holds as rejected, each with
+    `_REJECTED_FIELDS` alone: no listing returns one and the read by key does. They are
+    kept apart, so nothing reads one as a live row."""
     agent = args.agent or "*"
     user_id = (args.user_id or SENTINEL) if args.agent else "*"
     sessions = "*" if args.keep_sessions or not args.agent else (args.session_id or SENTINEL)
@@ -1184,6 +1504,8 @@ async def _live_rows(
                 # memory.set overwrites these rows too, so they count as live.
                 "include_duplicates": True,
                 "include_superseded": True,
+                # A pending proposal is the row a write of its key lands on.
+                "include_proposed": True,
                 "fields": _LIVE_FIELDS,
             },
         )
@@ -1203,28 +1525,44 @@ async def _live_rows(
             break
         offset += len(entries)
 
+    # A server that predates `files` answers 422 for it, so only a bundle that has files asks.
+    fields = [*_BULK_FIELDS, "files"] if with_files else _BULK_FIELDS
+    listed = rows.keys() & planned
+    for row, g in (await _read_by_key(client, org, args.namespace, listed, fields)).items():
+        rows[row].update({f: g.get(f) for f in fields})
+    unlisted = planned - rows.keys()
+    by_key = await _read_by_key(client, org, args.namespace, unlisted, _REJECTED_FIELDS)
+    return rows, {row: g for row, g in by_key.items() if g.get("status") == "rejected"}
+
+
+async def _read_by_key(
+    client: _Client, org: str, namespace: str, rows: Collection[Row], fields: list[str]
+) -> dict[Row, dict[str, Any]]:
+    """`fields` of each of `rows` that memory.bulk_get answers with the row asked for: one
+    call per `_BULK` keys of a writer."""
     by_writer: dict[tuple[str, str, str], list[str]] = {}
-    for a, u, sid, key in sorted(rows.keys() & planned):
+    for a, u, sid, key in sorted(rows):
         by_writer.setdefault((a, u, sid), []).append(key)
+    read: dict[Row, dict[str, Any]] = {}
     for (a, u, sid), keys in by_writer.items():
         for i in range(0, len(keys), _BULK):
             got = await client.post(
                 "memory.bulk_get",
                 {
                     "org": org,
-                    "namespace": args.namespace,
+                    "namespace": namespace,
                     "agent": a,
                     "user_id": u,
                     "session_id": sid,
                     "memory_keys": keys[i : i + _BULK],
-                    "fields": _BULK_FIELDS,
+                    "fields": fields,
                 },
             )
             for key, g in (got.get("results") or {}).items():
                 if g.get("resolved_from"):
-                    continue  # another row answered (the listed one is gone): not its fields
-                rows[(a, u, sid, key)].update({f: g.get(f) for f in _BULK_FIELDS})
-    return rows
+                    continue  # another row answered (the row asked for is gone): not its fields
+                read[(a, u, sid, key)] = g
+    return read
 
 
 def _when(v: Any) -> datetime | str | None:
@@ -1275,38 +1613,48 @@ def _exported_sha256(c: okf.Concept) -> str:
 def _home(row: dict[str, Any]) -> bool:
     """A row no import wrote (its trace is not `okf:`): the concept coming home. A trace the
     read did not return says nothing, so only a read one marks it."""
-    return "source_trace" in row and not str(row["source_trace"] or "").startswith(_TRACE_PREFIX)
+    return "source_trace" in row and not _import_wrote(row)
 
 
 def _moved_on(row: dict[str, Any], c: okf.Concept) -> bool:
     """A row coming home that Loom changed after the file was exported: writing the file
-    would undo that change."""
+    would undo that change. `memory.reject` and a decision's mark are writes that move
+    `updated_at`, so a rejected row counts only when it also holds other content than the
+    export recorded: it was edited, then rejected. A rejected proposal, whose rejection
+    leaves `updated_at` as its last write set it, counts on the same two conditions."""
     exported, live = _when(c.loom.get("updated_at")), _when(row.get("updated_at"))
-    return (
+    later = (
         _home(row)
         and isinstance(exported, datetime)
         and isinstance(live, datetime)
         and live > exported
     )
+    if not later or row.get("status") != "rejected":
+        return later
+    recorded = str(c.loom.get("content_sha256") or "")
+    return bool(recorded) and str(row.get("content_sha256") or "") not in ("", recorded)
 
 
 def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: str) -> bool:
-    """True when the live row already holds everything memory.set would write.
-    `content_sha256` covers the value only, so the metadata is compared too. A row no
-    import wrote (its trace is not `okf:`) is the concept coming home: the import's own
-    marks, its trace, the class that trace implies and the `okf:` tags, are not compared,
-    so an unedited round trip leaves the row as it was."""
-    if payload.get("source_resource_id"):
-        # memory.list does not return source_resource_id, and naming it in bulk_get's
-        # `fields` is a 422 from a server that predates the field.
-        return False
+    """True when the row, live or a pending proposal, holds the content and metadata
+    memory.set would write. `content_sha256` covers the value only, so the metadata is
+    compared too. The row's status is not compared: only `memory.proposal_decide` moves
+    a fact out of its trial, so the import leaves a pending proposal that holds the
+    concept as it is and sends a changed concept to it as a proposal (`_set_body`),
+    whoever runs it. A row no import wrote (its trace is not `okf:`) is the concept coming
+    home: the import's own marks, its trace, the class that trace implies and the `okf:`
+    tags, are not compared, so an unedited round trip leaves the row as it was. A copy's
+    trace is compared as its import stored it (`trace_body`), so a copy that was set aside
+    or moved compares the same on a read that serves its trace with those marks as on one
+    that serves it without."""
     home = _home(row)
-    tags = [t for t in payload["tags"] if not (home and t.startswith(_TRACE_PREFIX))]
-    row_tags = [t for t in row.get("tags") or [] if not (home and t.startswith(_TRACE_PREFIX))]
+    memory_type, sent = _as_stored(payload, row)
+    tags = _without_owned_and_marks(sent, home)
+    row_tags = _without_owned_and_marks(row.get("tags") or [], home)
     return (
-        row.get("content_sha256") in {sha256_value(payload["value"]), exported_sha256} - {""}
-        and row.get("memory_type") == payload["memory_type"]
-        and (home or row.get("source_trace") == payload["source_trace"])
+        _holds_text_and_pin(payload, row, exported_sha256)
+        and row.get("memory_type") == memory_type
+        and (home or trace_body(row.get("source_trace")) == payload["source_trace"])
         and _comparable_tags(row_tags, tags) == set(tags)
         and math.isclose(float(row.get("confidence") or 0), payload["confidence"], abs_tol=1e-6)
         # A bundle without entities leaves them to the target's extractor.
@@ -1317,7 +1665,32 @@ def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: st
         and _when(row.get("valid_at")) == _when(payload.get("valid_at"))
         and _when(row.get("valid_to")) == _when(payload.get("valid_to"))
         and _stored_class_matches(row, payload, home=home)
+        # Without `files` the target keeps its own, detected from the text.
+        and (
+            "files" not in payload or _file_names(row.get("files")) == _file_names(payload["files"])
+        )
+        # memory.set stores the source as sent, and none for a concept that names none.
+        and (row.get("source_resource_id") or "") == (payload.get("source_resource_id") or "")
     )
+
+
+def _holds_text(payload: dict[str, Any], row: dict[str, Any], exported_sha256: str) -> bool:
+    """Whether the row holds the concept's text, as the file reads or as it was exported."""
+    texts = {sha256_value(payload["value"]), exported_sha256} - {""}
+    return row.get("content_sha256") in texts
+
+
+def _holds_text_and_pin(payload: dict[str, Any], row: dict[str, Any], exported_sha256: str) -> bool:
+    """Whether the row holds the concept's text and its pin. An import never takes a pin
+    away: a bundle without the mark says nothing of it."""
+    return _holds_text(payload, row, exported_sha256) and (
+        not payload.get("pinned") or bool(row.get("pinned"))
+    )
+
+
+def _file_names(files: list[str] | None) -> set[str]:
+    """What two lists of files are compared by: neither order nor case is a change."""
+    return {f.lower() for f in normalize_files(files or [])}
 
 
 def _stored_class_matches(row: dict[str, Any], payload: dict[str, Any], *, home: bool) -> bool:
@@ -1331,9 +1704,84 @@ def _stored_class_matches(row: dict[str, Any], payload: dict[str, Any], *, home:
     return not expected or row.get("source_class") == expected
 
 
+def _as_stored(payload: dict[str, Any], row: dict[str, Any]) -> tuple[str, list[str]]:
+    """The type and tags `row` is compared with: the payload's, or, when the row has the
+    type memory.set stores a procedural write of this value under, that type with the tag
+    the write adds. A row of any other type compares as changed."""
+    retype = retype_for(payload["memory_type"], payload["value"])
+    if retype is None or row.get("memory_type") != retype.memory_type:
+        return payload["memory_type"], payload["tags"]
+    return retype.memory_type, [*payload["tags"], *retype.tags]
+
+
+def _without_owned_and_marks(tags: list[str], home: bool) -> list[str]:
+    """`tags` without those that are no difference on either side: a tag the server owns
+    (a write drops the payload's and keeps the row's) and, on a row no import wrote
+    (`home`), the import's own `okf:` tags."""
+    return [t for t in tags if not (is_reserved(t) or (home and t.startswith(OKF_TRACE_PREFIX)))]
+
+
 def _comparable_tags(row_tags: list[str], payload_tags: list[str]) -> set[str]:
     """The row's tags without those memory.set added that the payload does not carry."""
     return {t for t in row_tags if t in payload_tags or not t.startswith(_SERVER_TAGS)}
+
+
+def _in_write_order(
+    planned: list[tuple[okf.Concept, dict[str, Any]]],
+) -> list[tuple[okf.Concept, dict[str, Any]]]:
+    """The concepts that do not pin, then the pins, then those that would take the place of
+    a pinned row if written before it.
+
+    A pinned row refuses a later write of a close text, and one of its key that does not
+    pin, so the bundle's own pins would keep its other rows out. But the target merges a
+    write into a row that holds its text under another key, and a merged write pins nothing:
+    an unpinned concept with the text of a pinned one goes after it, as the source's
+    duplicates do. Not when the pin's write names another user: it is judged against that
+    user's rows alone, and a shared row written after it would merge into the user's.
+
+    Within each group shared rows go before a user's: a shared write merges into any user's
+    row with its text, a user's write only into their own."""
+    pins: dict[str, set[tuple[str, str]]] = {}  # text -> (user_id, memory_key) of each pin
+    for _, p in planned:
+        if "pinned" in p:
+            pins.setdefault(_merge_text(p), set()).add((p["user_id"], p["memory_key"]))
+
+    def rank(item: tuple[okf.Concept, dict[str, Any]]) -> tuple[bool, bool, bool]:
+        c, p = item
+        pinned = "pinned" in p
+        takes_place = not pinned and any(
+            user in (SENTINEL, p["user_id"]) and key != p["memory_key"]
+            for user, key in pins.get(_merge_text(p), ())
+        )
+        return _is_duplicate(c) or takes_place, pinned, p["user_id"] != SENTINEL
+
+    return sorted(planned, key=rank)
+
+
+def _merge_text(payload: dict[str, Any]) -> str:
+    """The form of a value the server merges by: two that are equal are one fact."""
+    return canonical(json.dumps(payload["value"]))
+
+
+# What to do about a row that changed in Loom since the export. No export writes a rejected
+# row or a pending proposal, so the file of either is rewritten only once the row is served.
+_MOVED_ON = "export again and re-apply any edit of this file"
+_MOVED_ON_PROPOSED = (
+    "the row waits for a review there and no export writes it: remove this file, or have a "
+    f"review accept it and then {_MOVED_ON}"
+)
+_MOVED_ON_REJECTED = (
+    "the row is rejected there and no export writes it: remove this file, or have the row "
+    "served again (reopen and accept it, or, for a decision, withdraw its mark) and then "
+    f"{_MOVED_ON}"
+)
+
+
+def _moved_on_remedy(row: dict[str, Any]) -> str:
+    """What ends the failure of a row that changed in Loom since the export, by its status."""
+    if row.get("status") == "rejected":
+        return _MOVED_ON_REJECTED
+    return _MOVED_ON_PROPOSED if row.get("status") == "proposed" else _MOVED_ON
 
 
 async def _import_concepts(
@@ -1342,63 +1790,74 @@ async def _import_concepts(
     args: argparse.Namespace,
     planned: list[tuple[okf.Concept, dict[str, Any]]],
     live: dict[Row, dict[str, Any]],
+    rejected: dict[Row, dict[str, Any]],
     waiting: list[str],
 ) -> Counter[str]:
     """memory.set per changed or new concept (conflict detection, blacklist and audit
     apply); `--verify` re-attests human-verified concepts as the caller. A write the
     server stored as a proposal is counted apart from the written ones and its key joins
-    `waiting`."""
+    `waiting`, as does the key of a pending proposal that already holds the concept. A
+    changed concept whose row is a pending proposal is written as one (`_set_body`). A
+    concept whose `rejected` row holds its text is not sent, whatever else of it changed:
+    the target binds a rejection to the text it judged, and the concept is counted apart.
+    Nor is one whose row, live or rejected, changed in Loom since the export (`_moved_on`)."""
     n: Counter[str] = Counter()
-    for c, payload in planned:
+    for c, payload in _in_write_order(planned):
         bundle_actor = okf.human_verified_actor(c)
-        row = live.get(_row_of(payload))
-        if row is not None and _unchanged(payload, row, _exported_sha256(c)):
-            n["unchanged"] += 1
-            # A skipped row is re-attested when no attestation binds its current content.
-            unattested = row.get("verification") in ("none", "stale")
-            if args.verify and bundle_actor and not args.dry_run and unattested:
-                n[await _verify(client, org, args, payload, c)] += 1
+        exported_sha256 = _exported_sha256(c)
+        row, rejected_row = live.get(_row_of(payload)), rejected.get(_row_of(payload))
+        if row is not None and _unchanged(payload, row, exported_sha256):
+            n.update(await _left_as_is(client, org, args, c, payload, row, waiting))
             continue
-        if row is not None and _moved_on(row, c):
+        if rejected_row is not None and _holds_text(payload, rejected_row, exported_sha256):
+            # The target judged this text: sending it again would undo that.
+            n["rejected"] += 1
+            print(f"  skipped {c.path}: rejected at the target")
+            continue
+        held = row if row is not None else rejected_row
+        if held is not None and _moved_on(held, c):
             n["moved_on"] += 1
             print(
-                f"  ✗ {c.path}: changed in Loom since the export, not written: export "
-                "again and re-apply any edit of this file",
+                f"  ✗ {c.path}: changed in Loom since the export, not written: "
+                f"{_moved_on_remedy(held)}",
                 file=sys.stderr,
             )
             continue
         if args.dry_run:
-            note = (
-                f" verify-as-caller (bundle: {bundle_actor})"
-                if bundle_actor and args.verify
-                else ""
-            )
-            cls = f" source_class={payload['source_class']}" if payload.get("source_class") else ""
-            print(
-                f"  {c.path} → {payload['memory_type']}:{payload['memory_key']} "
-                f"tags={payload['tags']}{cls}{note}"
-            )
+            _plan(c, _set_body(payload, row), waiting, bundle_actor if args.verify else "")
             n["written"] += 1
             continue
         try:
-            res = await client.post("memory.set", payload)
+            body = _set_body(payload, row)
+            res = await _send(client, body, over_rejected=rejected_row is not None)
         except RuntimeError as e:
-            n["failed"] += 1
-            refusal = _suite_refusal(e)
-            if refusal:
-                n["checks_required"] += 1
-                print(f"  ✗ {c.path}: {refusal}", file=sys.stderr)
+            if (
+                row is not None
+                and isinstance(e, _OpRefused)
+                and e.code == "PINNED_CONFLICT"
+                and _holds_text_and_pin(payload, row, exported_sha256)
+            ):
+                # Only metadata differs, and the pin refuses it on every run: a scheduled copy
+                # that has the text must not fail each time.
+                print(
+                    f"  skipped {c.path}: a pinned memory refuses the change to its metadata; "
+                    "its text is already there"
+                )
+                n.update(await _left_as_is(client, org, args, c, payload, row, waiting))
             else:
-                if isinstance(e, _OpRefused) and e.code == "KEY_HOLDS_FACT":
-                    # A failure counted apart; the server's line names the remedy.
-                    n["over_fact"] += 1
-                print(f"  ✗ {c.path}: {e}", file=sys.stderr)
+                n.update(_refusal_counts(e, c))
             continue
         verdict = res.get("conflict_verdict")
         if verdict == "merge":
             # Folded into another key's row, so nothing lands at this key and the next run
             # sends it again.
             n["merged"] += 1
+            if payload.get("pinned"):
+                print(
+                    f"  ! {c.path}: merged into {res.get('merged_into_key') or 'another key'}; "
+                    "its pin was not written",
+                    file=sys.stderr,
+                )
             continue
         if stored_as_proposal(res):
             # Stored, and served to nobody until a review accepts it.
@@ -1406,12 +1865,111 @@ async def _import_concepts(
             waiting.append(payload["memory_key"])
         else:
             n["written"] += 1
+            if verdict == "duplicate":
+                _name_idle_pin(c, payload)
         # The judge runs after the write unless asked to wait: its conflicts arrive as pending.
         if verdict in ("conflict", "pending"):
             n[verdict] += 1
         if args.verify and bundle_actor:
             n[await _verify(client, org, args, payload, c)] += 1
     return n
+
+
+async def _left_as_is(
+    client: _Client,
+    org: str,
+    args: argparse.Namespace,
+    c: okf.Concept,
+    payload: dict[str, Any],
+    row: dict[str, Any],
+    waiting: list[str],
+) -> list[str]:
+    """The summary counts of a concept whose text `row` already holds, and which the run
+    leaves as it is; `--verify` re-attests it when no attestation binds that text."""
+    counts = ["unchanged"]
+    if row.get("status") == "proposed":
+        # Still served to nobody until a review accepts it.
+        waiting.append(payload["memory_key"])
+    if row.get("status") == "duplicate":
+        _name_idle_pin(c, payload)
+    unattested = row.get("verification") in ("none", "stale")
+    if args.verify and not args.dry_run and unattested and okf.human_verified_actor(c):
+        counts.append(await _verify(client, org, args, payload, c))
+    return counts
+
+
+def _name_idle_pin(c: okf.Concept, payload: dict[str, Any]) -> None:
+    """Name a concept that pins and that the target holds as a duplicate of another row: a
+    write is checked against the pins of live rows only."""
+    if payload.get("pinned"):
+        print(
+            f"  ! {c.path}: stored as a duplicate of another memory; its pin guards nothing",
+            file=sys.stderr,
+        )
+
+
+def _is_duplicate(c: okf.Concept) -> bool:
+    """Whether the source held the concept as a duplicate of another row."""
+    return str(c.loom.get("status") or "") == "duplicate"
+
+
+def _refusal_counts(e: RuntimeError, c: okf.Concept) -> list[str]:
+    """The summary counts a refused write adds to; it prints the concept's line."""
+    code, detail = (e.code, e.detail) if isinstance(e, _OpRefused) else ("", {})
+    if code == "VALIDATION_FAILED" and detail.get("reason") == "forgotten":
+        # A previous deletion at the target intentionally refuses this text.
+        print(f"  skipped {c.path}: refused by a previous deletion")
+        return ["forgotten"]
+    if code == "PINNED_CONFLICT" and _is_duplicate(c) and _exported_sha256(c):
+        # In the source's own words it adds nothing to the pinned row it repeats; a refused
+        # edit of it would be lost, so that one is a failure.
+        print(f"  skipped {c.path}: a pinned memory refuses this duplicate")
+        return ["merged"]
+    suite = _suite_refusal(e)
+    print(f"  ✗ {c.path}: {suite or e}", file=sys.stderr)
+    if suite:
+        return ["failed", "checks_required"]
+    # A failure counted apart; the server's line names the remedy.
+    return ["failed", "over_fact"] if code == "KEY_HOLDS_FACT" else ["failed"]
+
+
+def _set_body(payload: dict[str, Any], row: dict[str, Any] | None) -> dict[str, Any]:
+    """The memory.set body of a new or changed concept: the payload, as a proposal when
+    the row it lands on is a pending proposal, which then holds the new content and still
+    waits. Only `memory.proposal_decide` moves a fact out of its trial: the target refuses
+    a plain write over a pending proposal from a caller the review rule does not cover."""
+    if row is not None and row.get("status") == "proposed":
+        return {**payload, "proposed": True}
+    return payload
+
+
+async def _send(client: _Client, body: dict[str, Any], *, over_rejected: bool) -> dict[str, Any]:
+    """memory.set of `body`. Over a rejected row no read says whether a review rejected a
+    proposal there or `memory.reject` marked a fact wrong, and the target does. Over the
+    fact it stores the write as it stores a new concept: served, or as a proposal for a
+    caller its review rule covers. Over the proposal, whose row still requires a review,
+    it stores that caller's write as a proposal too and refuses any other caller's (403).
+    The concept, which changed since the rejection, is then sent as a proposal: a new
+    review of new content. The run counts a merge by its verdict, so it waits for it."""
+    body = {**body, "wait_for_verdict": True}
+    try:
+        return await client.post("memory.set", body)
+    except _OpRefused as e:
+        if not over_rejected or e.code != "AUTH_INSUFFICIENT":
+            raise
+    return await client.post("memory.set", {**body, "proposed": True})
+
+
+def _plan(c: okf.Concept, body: dict[str, Any], waiting: list[str], attested_by: str) -> None:
+    """What a dry run does with the memory.set `body` a run would send for a concept: it
+    prints the concept's line and names its key in `waiting` when the write would be stored
+    as a proposal. `attested_by` is the bundle's human actor when the run would re-attest
+    the row as the caller."""
+    note = f" verify-as-caller (bundle: {attested_by})" if attested_by else ""
+    cls = f" source_class={body['source_class']}" if body.get("source_class") else ""
+    print(f"  {c.path} → {body['memory_type']}:{body['memory_key']} tags={body['tags']}{cls}{note}")
+    if body.get("proposed"):
+        waiting.append(body["memory_key"])
 
 
 async def _verify(
@@ -1477,7 +2035,7 @@ async def _import_links(
                     "from_key": e["from_key"],
                     "to_key": e["to_key"],
                     "relation": e["relation"],
-                    "explanation": f"okf bundle: {e['path']}",
+                    "explanation": f"{okf.IMPORT_LINK_MARK}{e['path']}",
                 },
             )
             n["links"] += 1
@@ -1529,6 +2087,34 @@ _PRUNE_SKIPPED = (
 _PRUNE_FIELDS = ["agent", "actor", "version", "lock_mode"]
 
 
+def _own_actor(token: str) -> str:
+    """The writer the server stamped on this caller's rows; the agent name is the
+    client's. A server without sign-in stamps none on a call sent without a token."""
+    if not token:
+        return ""
+    claims = jwt_claims(token)
+    return actor_for(str(claims.get("sub") or ""), is_service_account=claims.get("sa") is True)
+
+
+def _not_withdrawn(e: RuntimeError) -> str:
+    """The line of a prune refused by a server that has no `withdraw_version`, '' for any
+    other failure. Such a server answers 422 `UNKNOWN_ARGUMENT` in words that read as a
+    misspelling of `version`, which the caller never typed: the line keeps the answer's
+    `<op> → HTTP <status> <code>` and names the cause and the remedy instead. A target in
+    a rolling upgrade answers 503 `rollout_incomplete`, whose own message says so."""
+    if not isinstance(e, _OpRefused) or e.code != "UNKNOWN_ARGUMENT":
+        return ""
+    unread = e.detail.get("ignored_args")
+    if not isinstance(unread, list) or "withdraw_version" not in unread:
+        return ""
+    return (
+        f"{str(e).partition(': ')[0]}: the target is older than this client: its "
+        "memory.delete_version takes no withdraw_version, so it cannot remove a copy "
+        "without refusing its text. Nothing was deleted; upgrade the target, then import "
+        "again"
+    )
+
+
 async def _prune(
     client: _Client,
     org: str,
@@ -1536,19 +2122,22 @@ async def _prune(
     live: dict[Row, dict[str, Any]],
     keep: set[Row],
     actor: str,
-) -> Counter[str]:
+) -> tuple[Counter[str], set[str]]:
     """Delete each row an earlier import wrote whose key has left the bundle. Only rows
     under the import's identity that this token (or a run without one) wrote and nobody
     locked, still at the version the listing saw with the import's source_trace,
     qualify. memory.delete_version removes exactly that version: a row rewritten since is
-    kept, and an older server, which does not know the op, deletes nothing."""
-    gone = sorted(
-        k
-        for k, r in live.items()
-        if k not in keep and str(r.get("source_trace") or "").startswith(_TRACE_PREFIX)
-    )
+    kept. It is sent with `withdraw_version`: the key left the bundle, which decides
+    nothing about the text, so the target records no refusal of it and a concept that
+    returns is written again. A server that cannot withdraw deletes nothing
+    (`_not_withdrawn`). It also returns the keys it deleted a row of (would delete, in a
+    dry run) and left no row of outside the bundle: a key with a copy that stays in
+    another session, whoever wrote it, is not among them."""
+    gone = sorted(k for k, r in live.items() if k not in keep and _import_wrote(r))
     n: Counter[str] = Counter()
-    for agent, user_id, session_id, key in gone:
+    deleted: set[Row] = set()
+    for row in gone:
+        agent, user_id, session_id, key = row
         who = {
             "org": org,
             "namespace": args.namespace,
@@ -1566,7 +2155,7 @@ async def _prune(
             # Gone, or answered by a chunk's parent fact rather than a row under the key.
             if not got or got.get("resolved_from") or got.get("agent") != agent:
                 continue
-            listed = live[(agent, user_id, session_id, key)].get("version")
+            listed = live[row].get("version")
             # Another writer's row, a copy someone locked to keep it, or one rewritten since
             # the listing that saw its import trace.
             if (
@@ -1581,20 +2170,106 @@ async def _prune(
                 where = f" (session {session_id})" if session_id != "-" else ""
                 print(f"  would delete {key}{where}")
                 n["pruned"] += 1
+                deleted.add(row)
                 continue
             res = await client.post(
-                "memory.delete_version", {**who, "memory_key": key, "version": str(listed)}
+                "memory.delete_version",
+                {**who, "memory_key": key, "version": str(listed), "withdraw_version": True},
             )
         except RuntimeError as e:
             n["prune_failed"] += 1
-            print(f"  ✗ prune {key}: {e}", file=sys.stderr)
+            print(f"  ✗ prune {key}: {_not_withdrawn(e) or e}", file=sys.stderr)
             continue
         if res.get("tombstoned"):
             n["pruned"] += 1
+            deleted.add(row)
         else:
             # Rewritten, or gone, since prune's read: nothing of ours was deleted.
             n["prune_kept"] += 1
+    left = {row[3] for row in live if row not in keep and row not in deleted}
+    return n, {row[3] for row in deleted} - left
+
+
+def _links_marked_complete(files: dict[str, str]) -> bool:
+    """Whether the export read every typed link: only then does the bundle say which
+    links have left the source."""
+    return okf_lint.generation_pointer(files).get("links_complete") is True
+
+
+# Why a pruning import retracted no link, by the count `_prune_links` answers it with.
+_NO_LINK_RETRACTED = {
+    "links_unmarked": (
+        "the export does not mark its typed links complete (it ran with --no-links, could "
+        "not read every link, or an older release wrote it)"
+    ),
+    "links_own_unlisted": "the server does not list a caller's own links",
+    "links_unread": "this caller's links could not be read",
+}
+
+
+async def _prune_links(
+    client: _Client,
+    org: str,
+    args: argparse.Namespace,
+    ends: set[str],
+    links: list[dict[str, str]],
+    *,
+    marked: bool,
+) -> Counter[str]:
+    """Retract each link an earlier import wrote that has left the bundle, with
+    memory.link and `tombstone`: the caller's own row of the edge alone, so another
+    author's row of it stays and the edge with it. `okf.links_left_behind` selects them
+    from the caller's own live rows: a link someone made by hand, or one with an end
+    outside `ends` (the keys the bundle holds and those this run pruned), is never among
+    them. Nothing is retracted from a bundle whose export did not mark its typed links
+    complete (`marked`), or when the server does not say the rows it listed are the
+    caller's own."""
+    if not marked:
+        return Counter(links_unmarked=1)
+    try:
+        # A list read in part lists fewer links, each of them the caller's own: a link it
+        # leaves out stays on this run.
+        own, _ = await _fetch_edges(client, org, args.namespace, own=True)
+    except _OwnNotListed:
+        return Counter(links_own_unlisted=1)
+    except RuntimeError as e:
+        print(f"  ✗ cannot list this caller's links: {e}", file=sys.stderr)
+        return Counter(links_unread=1)
+    gone, kept = okf.links_left_behind(own, {_edge_key(e) for e in links}, ends)
+    n: Counter[str] = Counter(links_kept=kept)
+    for from_key, to_key, relation in gone:
+        if args.dry_run:
+            print(f"  would retract {from_key} {relation} {to_key}")
+            n["links_retracted"] += 1
+            continue
+        edge = {"from_key": from_key, "to_key": to_key, "relation": relation}
+        try:
+            await client.post(
+                "memory.link", {"org": org, "namespace": args.namespace, **edge, "tombstone": True}
+            )
+            n["links_retracted"] += 1
+        except RuntimeError as err:
+            n["links_retract_failed"] += 1
+            print(f"  ✗ retract {from_key} {relation} {to_key}: {err}", file=sys.stderr)
     return n
+
+
+def _retracted_part(n: Counter[str], would: str) -> str:
+    """The last line's count of the links a pruning import retracted, with those it kept
+    or failed to retract, or why it retracted none."""
+    for count, why in _NO_LINK_RETRACTED.items():
+        if n[count]:
+            return f"no typed edge{would} retracted: {why}"
+    notes = []
+    if n["links_kept"]:
+        notes.append(
+            f"{n['links_kept']} kept: an end is not in the bundle and was not pruned by this run"
+        )
+    if n["links_retract_failed"]:
+        notes.append(f"{n['links_retract_failed']} failed")
+    return f"{n['links_retracted']} typed edges{would} retracted" + (
+        f" ({', '.join(notes)})" if notes else ""
+    )
 
 
 def _import_destination(args: argparse.Namespace) -> str:
@@ -1616,10 +2291,14 @@ def _print_import_summary(
     destination = _import_destination(args)
     would = " would be" if args.dry_run else ""
     moved = f", {n['moved_on']} changed in Loom since the export" if n["moved_on"] else ""
+    rejected = f", {n['rejected']} rejected at the target" if n["rejected"] else ""
     if args.dry_run:
+        unsent = n["digests_not_sent"]
         head = (
-            f"dry run: {n['written']} of {rows} rows ({n['unchanged']} unchanged{moved}), "
+            f"dry run: {n['written']} of {rows} rows "
+            f"({n['unchanged']} unchanged{rejected}{moved}), "
             f"{chunks} raw chunks and {digests} session digests would be written to {destination}"
+            + (f", {unsent} digest(s) would not be sent" if unsent else "")
         )
     else:
         stored = n["proposed"]
@@ -1636,7 +2315,9 @@ def _print_import_summary(
             head += f" ({', '.join(refused)})"
         if n["merged"]:
             head += f", {n['merged']} merged into another key"
-        head += moved
+        if n["forgotten"]:
+            head += f", {n['forgotten']} refused by a previous deletion"
+        head += rejected + moved
         head += (
             f" ({n['conflict']} flagged conflicted, {n['pending']} awaiting a conflict verdict, "
             f"{n['verified']} re-attested as caller"
@@ -1668,6 +2349,8 @@ def _print_import_summary(
         if n["prune_failed"]:
             notes.append(f"{n['prune_failed']} failed")
         parts.append(f"{n['pruned']}{would} pruned" + (f" ({', '.join(notes)})" if notes else ""))
+        if not args.no_links:
+            parts.append(_retracted_part(n, would))
     # The words of the line are built, from the stored sessions, only when it is printed.
     for line in waiting_lines(waiting, args.namespace, sdk_words(args)) if waiting else ():
         print(line)
@@ -1779,9 +2462,11 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
         async with _Client(args, token) as client:
             live_edges: set[tuple[str, str, str]] = set()
             try:
-                live = await _live_rows(client, org, args, keep)
+                live, rejected = await _live_rows(
+                    client, org, args, keep, with_files=any("files" in p for _, p in planned)
+                )
                 if links and not args.no_links:
-                    edges = await _fetch_edges(client, org, args.namespace)
+                    edges, _ = await _fetch_edges(client, org, args.namespace)
                     live_edges = {_edge_key(e) for e in edges}
             except RuntimeError as e:
                 print(f"cannot read {_import_destination(args)}: {e}", file=sys.stderr)
@@ -1789,37 +2474,30 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
             if prunes:
                 # Before the writes: a key renamed in the source would otherwise merge into
                 # its stale row, which prune then deletes.
-                claims = jwt_claims(token)
-                # The writer the server stamped on our rows; the agent name is the client's.
-                # A server without sign-in stamps none on a call sent without a token.
-                actor = (
-                    actor_for(
-                        str(claims.get("sub") or ""), is_service_account=claims.get("sa") is True
-                    )
-                    if token
-                    else ""
-                )
-                n.update(await _prune(client, org, args, live, keep, actor))
-            n.update(await _import_concepts(client, org, args, planned, live, waiting))
+                actor = _own_actor(token)
+                pruned, pruned_keys = await _prune(client, org, args, live, keep, actor)
+                n.update(pruned)
+                if not args.no_links:
+                    # The keys the bundle holds and those this run pruned: a copy the
+                    # prune left in place keeps its links.
+                    ends = {row[3] for row in keep} | pruned_keys
+                    marked = _links_marked_complete(files)
+                    n.update(await _prune_links(client, org, args, ends, links, marked=marked))
+            n.update(await _import_concepts(client, org, args, planned, live, rejected, waiting))
             if not args.no_links:
                 n.update(await _import_links(client, org, args, links, unresolved, live_edges))
+            sent, not_sent = _split_digests(ev_digests, args, live, keep)
+            n["digests_not_sent"] = len(not_sent)
             if (ev_chunks or ev_digests) and not args.dry_run:
-                ev = await _import_evidence(client, org, args, ev_chunks, ev_digests)
-                print(
-                    f"  evidence: {ev['chunks_written']}/{len(ev_chunks)} raw chunks "
-                    f"({ev['links_written']} links), {ev['digests_written']}/{len(ev_digests)} "
-                    f"session digests re-embedded by the server"
-                    + (f", {ev['edited']} chunk(s) edited since export" if ev["edited"] else "")
-                    + (f", {ev['skipped']} skipped" if ev["skipped"] else "")
-                    + (f", {ev['failed']} FAILED" if ev["failed"] else "")
+                n["evidence_failed"] = await _send_evidence(
+                    client, org, args, ev_chunks, sent, len(not_sent)
                 )
-                n["evidence_failed"] = ev["failed"]
         _print_import_summary(
             n,
             args,
             len(planned),
             len(ev_chunks),
-            len(ev_digests),
+            len(sent),
             prune_skipped=prune_skipped,
             waiting=waiting,
         )
@@ -1827,6 +2505,8 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
             "failed",
             "moved_on",
             "links_failed",
+            "links_retract_failed",
+            "links_unread",
             "prune_failed",
             "evidence_failed",
             "verify_failed",
@@ -1923,10 +2603,22 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
         "(evidence/, digests/) the bundle carries by default.",
     )
     p_exp.add_argument(
+        "--own",
+        action="store_true",
+        help="Write only what this Loom wrote itself: leave out the rows an import wrote "
+        "(an okf: source_trace), the raw chunks an import wrote or memory.set derived from "
+        "a row's value, the session digests not built from this Loom's own rows alone, and "
+        "the typed links an import wrote. "
+        "The whole namespace is still read, and the summary line counts the rows left out. "
+        "For machines that exchange memory through a folder each; not with "
+        "--include-tombstoned.",
+    )
+    p_exp.add_argument(
         "--no-links",
         action="store_true",
         help="Skip the namespace's typed edges (operator_edges → relates_to); "
-        "shared-entity links are still written.",
+        "shared-entity links are still written. An import of such a bundle with --prune "
+        "retracts no link.",
     )
     p_exp.add_argument(
         "--include-high",
@@ -1980,7 +2672,7 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
         "--dry-run",
         action="store_true",
         help="Lint the bundle and read the namespace, then list the rows it would write or "
-        "prune; write nothing",
+        "prune and the links it would retract; write nothing",
     )
     p_imp.add_argument(
         "--no-evidence", action="store_true", help="Skip evidence/ and digests/ (concepts only)."
@@ -1998,7 +2690,8 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
     p_imp.add_argument(
         "--no-links",
         action="store_true",
-        help="Do not re-create the bundle's relates_to edges with memory.link.",
+        help="Do not re-create the bundle's relates_to edges with memory.link, and "
+        "retract none with --prune.",
     )
     p_imp.add_argument(
         "--prune",
@@ -2008,8 +2701,11 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
         "in the bundle. Refuses an empty bundle (but not a namespace's folder imported "
         "through the folder that holds it) or one that does not match its "
         "loom.corpus_digest; a bundle its export did not mark "
-        "complete is written but not pruned. With --dry-run, lists the rows it would "
-        "delete.",
+        "complete is written but not pruned. Also retracts this caller's own row of each "
+        "link an earlier import wrote that is no longer in the bundle, when both its keys "
+        "are in the bundle or pruned by this run and the export marked its typed links "
+        "complete. With --dry-run, lists the rows it would delete and the links it would "
+        "retract.",
     )
     p_imp.set_defaults(func=_cmd_import_okf)
 

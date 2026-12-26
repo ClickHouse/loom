@@ -1,8 +1,9 @@
 /**
  * Privacy and retention…'s store deletions: a Zoom source's switch **Delete transcripts Zoom
  * has deleted**, turned on in two steps (a Zoom check that runs on its own, then a review of
- * what it found, confirmed with the source's name), and for a kind that always removes what
- * its store deleted, the line that says so.
+ * what it found, confirmed with the source's name), with the deletions Loom holds while it
+ * is on and the way out of the hold; and for a kind that always removes what its store
+ * deleted, the line that says so.
  */
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -26,6 +27,7 @@ import {
   startedStoreCheck,
   storeAlwaysLine,
   storeCheckIntro,
+  storeHeldLines,
   storeMissingLine,
   storeUsableLine,
   type WouldDelete,
@@ -134,7 +136,6 @@ export function StoreSection({
         <p className="text-sm">{always}</p>
       </section>
     ) : null;
-
   const refused = (e: unknown) => {
     if (e instanceof ApiError && e.code === "PRECONDITION_FAILED" && e.detail.reason === "change_pending") {
       const change = e.detail.pending_change;
@@ -232,6 +233,9 @@ export function StoreSection({
   };
 
   const state = check?.state ?? "none";
+  // While it is on, the deletions held over the share Loom removes at once; the switch
+  // above is the first of the steps out of the hold.
+  const held = following ? storeHeldLines(detail.sync?.store_deleted_held) : [];
   const actions = (children: ReactNode) => <div className="flex flex-wrap justify-end gap-2">{children}</div>;
   return (
     <section className="space-y-3">
@@ -255,6 +259,11 @@ export function StoreSection({
           {STORE_WORDS.help}
         </p>
       </div>
+      {held.map((line) => (
+        <p key={line} className="text-sm">
+          {line}
+        </p>
+      ))}
       {opened && !following && step.kind === "previewing" && (
         <div id={stepId} tabIndex={-1}>
           <Loading label="Counting what Zoom deleted" />

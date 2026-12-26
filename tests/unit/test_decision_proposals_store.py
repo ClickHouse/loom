@@ -58,3 +58,13 @@ async def test_a_state_change_lands_over_the_version_read_and_is_read_back() -> 
 async def test_a_state_change_another_writer_won_is_not_counted() -> None:
     ch = RecordingCH().on("SELECT state, version", [{"state": "accepted", "version": 8}])
     assert not await store.set_state("o", _proposal(version=7), "superseded", ch=ch)
+
+
+async def test_the_pending_read_keeps_pending_proposals_and_the_stored_read_every_state() -> None:
+    ch = RecordingCH().on("FROM loom.decision_proposals FINAL", [])
+    await store.pending_of("o", "ns", ["decision:k"], ch=ch)
+    await store.stored_of("o", "ns", ["decision:k"], ch=ch)
+    pending, stored = ch.statements()
+    assert "state = 'pending'" in pending.sql
+    assert "state" not in stored.sql.split("WHERE", 1)[1]
+    assert pending.params["keys"] == stored.params["keys"] == ["decision:k"]

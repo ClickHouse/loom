@@ -154,6 +154,52 @@ async def test_a_batch_is_one_statement_each_failure_its_job(
     assert not postgres.calls
 
 
+async def test_a_failed_search_mirror_is_a_job_that_names_its_writer(
+    postgres: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search mirror an `apply.mirror` caller could not copy is queued as one
+    `projection_repair` job for the call, naming the operation and the items to replay."""
+    from server.memory.app import apply
+    from server.memory.app.expiry import FailedMirrors
+    from tests.unit.memory_rows import memory_head
+
+    async def refused(*_: Any, **__: Any) -> int:
+        raise ConnectionError("insert refused")
+
+    monkeypatch.setattr("server.memory.store.reemit_embedding_rows_for_keys", refused)
+    sent = _calls(monkeypatch, jobs, "enqueue_many")
+    failed = FailedMirrors("memory.apply")
+    heads = [
+        memory_head(org="o", namespace="n", agent="a", user_id="u1", memory_key=key)
+        for key in ("k1", "k2")
+    ]
+    for version, head in enumerate(heads, start=500):
+        await apply.mirror(head, version=version, failed=failed, tags=["done"])
+    await failed.record()
+
+    ((name, (batch,), _),) = sent
+    [job] = batch
+    assert (name, job.org, job.kind, job.namespace, job.agent, job.user_id) == (
+        "enqueue_many",
+        "o",
+        "projection_repair",
+        "n",
+        "a",
+        "u1",
+    )
+    assert job.summary == {
+        "projection": pf.EXPIRY_MIRROR,
+        "error_type": "ConnectionError",
+        "source_operation": "memory.apply",
+    }
+    assert job.payload["memory_keys"] == ["k1", "k2"]
+    assert job.payload["users"]["u1"]["items"] == [
+        [["o", "n", "a", "u1", head.session_id, head.memory_key], version, "demote"]
+        for version, head in enumerate(heads, start=500)
+    ]
+    assert not postgres.calls
+
+
 @pytest.mark.parametrize(
     ("projection", "intent", "delay"),
     [

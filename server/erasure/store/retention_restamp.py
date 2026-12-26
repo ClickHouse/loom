@@ -3,10 +3,12 @@ restamp statements and the patch parts they leave.
 
 A restamp writes a namespace's own retention (or an org's default) onto the rows written
 before the change. On a table whose TTL reads the stamps it is a lightweight UPDATE,
-which writes a patch part of the matched rows; on `memory_embeddings`, `chunks`, a
-table without the block-number columns or a server without lightweight updates it is an
-ALTER UPDATE mutation, submitted and looked for by its tag at the next pass. Only the
-supervisor-lease holder writes the ledger.
+which writes a patch part of the matched rows; on `memory_embeddings`, `chunks`,
+`chunk_ivf`, a table without the block-number columns or a server without lightweight
+updates it is an ALTER UPDATE mutation, submitted and looked for by its tag at the next
+pass. It is that mutation on every table once a replica runs ClickHouse 26.12 or later,
+which refuses a lightweight UPDATE of a column a TTL reads
+(`retention_state.restamp_patches`). Only the supervisor-lease holder writes the ledger.
 """
 
 from __future__ import annotations
@@ -238,25 +240,3 @@ async def patch_limit(table: str, *, ch: _CHClient | None = None) -> int:
     """`max_uncompressed_bytes_in_patches` of `table`: its own setting, else the
     server's."""
     return await table_setting(ch or _default_client(), table, "max_uncompressed_bytes_in_patches")
-
-
-async def patched_partitions(
-    table: str, *, older_than_s: int | None = None, ch: _CHClient | None = None
-) -> list[str]:
-    """The partitions of `table` with an active patch part, or with one older than
-    `older_than_s`."""
-    ch = ch or _default_client()
-    db, name = split_table(table)
-    age = ""
-    params: dict[str, Any] = {"db": db, "t": name}
-    if older_than_s is not None:
-        age = " HAVING min(modification_time) < now() - toIntervalSecond({age:UInt32})"
-        params["age"] = older_than_s
-    rows = await ch.query_all(
-        # A patch part's partition id is `patch-<hash>-<partition id>`.
-        "SELECT replaceRegexpOne(partition_id, '^patch-[0-9a-f]+-', '') AS p FROM system.parts"
-        " WHERE database = {db:String} AND table = {t:String} AND active"
-        f" AND startsWith(name, 'patch-') GROUP BY p{age} ORDER BY p",
-        params=params,
-    )
-    return [str(r["p"]) for r in rows]

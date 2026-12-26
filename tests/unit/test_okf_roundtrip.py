@@ -1,8 +1,18 @@
-"""bench/okf_roundtrip.py — drift and overlap arithmetic (network-free)."""
+"""bench/okf_roundtrip.py — drift and overlap arithmetic, and one run over a fake server
+(network-free)."""
 
 from __future__ import annotations
 
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from bench import okf_roundtrip
 from bench.okf_roundtrip import (
+    _typed_edges,
     compare_rows,
     edge_drift,
     evidence_drift,
@@ -10,6 +20,7 @@ from bench.okf_roundtrip import (
     retrieval_overlap,
 )
 from server.memory.domain import okf_evidence as ev
+from tests.unit.test_okf_cli_sync import _Deployment, _FakeLoom
 
 
 def test_compare_rows_ignores_bundle_tags_and_counts_missing() -> None:
@@ -117,3 +128,70 @@ def test_edge_drift_counts_travelled_edges_by_kind_and_leaves_the_chain_home() -
         "supports": {"source": 1, "imported": 1},
     }
     assert edge_drift([], [])["edges_travelled_pct"] == 100.0
+
+
+class _Served(_Deployment):
+    """The sync tests' fake Loom, one per namespace, as the client the bench opens."""
+
+    async def close(self) -> None:
+        pass
+
+
+def test_a_run_carries_the_typed_edges_of_the_source_to_the_copy_and_counts_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the run takes what the CLI's edge read answers, the edges and why they
+    may not be every one, as the edge list on either side: the bundle plan or the drift
+    count then raises before the summary is written."""
+    served = _Served()
+    for key in ("a", "b"):
+        row = {
+            "agent": "writer",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": key,
+            "memory_type": "semantic",
+            "confidence": 1.0,
+            "source_trace": "",
+            "value": f"{key} fails when the part count passes 300.",
+            "tags": [],
+        }
+        asyncio.run(served["src"].post("memory.set", row))
+    served["src"].link("a", "b", "supports", author="writer", why="a is the cause of b")
+    monkeypatch.setattr(okf_roundtrip, "_Client", lambda *_a: served)
+    out = tmp_path / "summary.json"
+    flags = ["--token", "t", "--org", "acme", "--namespace", "src", "--target", "dst"]
+    bundle = ["--no-evidence", "--bundle-dir", str(tmp_path / "bundle"), "--out", str(out)]
+    monkeypatch.setattr(sys, "argv", ["okf_roundtrip", *flags, *bundle])
+
+    assert okf_roundtrip.main() == 0
+
+    assert json.loads(out.read_text())["edges"] == {
+        "source_edges": 1,
+        "source_edges_stay_home": 0,
+        "source_edges_expected": 1,
+        "imported_edges": 1,
+        "edges_travelled": 1,
+        "edges_travelled_pct": 100.0,
+        "by_kind": {"supports": {"source": 1, "imported": 1}},
+        "links_written": 1,
+    }
+    assert served["dst"].edges == [{"from_key": "a", "to_key": "b", "relation": "supports"}]
+    assert capsys.readouterr().err == ""
+
+
+async def test_an_edge_listing_read_in_part_is_named_and_no_links_reads_none(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when the bench counts a listing the server answered in part as every edge
+    without saying so, or reads the edges of a run with --no-links."""
+    fake = _FakeLoom()
+    fake.link("a", "b", "supports", author="writer", why="")
+    fake.edge_page = {"degraded": ["cursor_reset"]}
+    edges = await _typed_edges(fake, "acme", "src", no_links=False)  # type: ignore[arg-type]
+    assert edges == [{"from_key": "a", "to_key": "b", "relation": "supports", "explanation": ""}]
+    said = "  typed edges of src read in part: the server answered a page of typed links in part\n"
+    assert capsys.readouterr().err == said
+    fake.calls.clear()
+    assert await _typed_edges(fake, "acme", "src", no_links=True) == []  # type: ignore[arg-type]
+    assert fake.calls == []

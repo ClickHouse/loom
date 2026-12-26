@@ -15,6 +15,7 @@ write re-reads it under the namespace's sources lease and applies a delta
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
@@ -34,6 +35,7 @@ from server.knowledge.domain.source_controls import (
 )
 from server.knowledge.domain.source_rules import TurnHeader
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object
+from server.memory.domain.lineage import CREATED_DATE_KINDS
 
 STATE_TABLE = "loom.code_index_state"
 # The documents past the cut-off one retention preview reads; past it the preview refuses,
@@ -56,7 +58,17 @@ def _time_sql(key: str) -> str:
     )
 
 
-ITEM_TIME_SQL = _time_sql("source_modified_at")
+# The kinds dated by their creation, quoted into the statement: code constants of one
+# alphabet, so no caller's text is formatted into it.
+if not all(re.fullmatch(r"[a-z_]+", k) for k in CREATED_DATE_KINDS):
+    raise ValueError("a source kind is lower-case letters and underscores")
+_CREATED_KINDS = ", ".join(f"'{k}'" for k in sorted(CREATED_DATE_KINDS))
+# A copy of such a kind is dated by its creation, and every other copy, or one whose
+# creation time does not parse, by its last change.
+ITEM_TIME_SQL = (
+    f"coalesce(if(JSONExtractString(metadata, 'source_kind') IN ({_CREATED_KINDS}), "
+    f"{_time_sql('source_created_at')}, NULL), {_time_sql('source_modified_at')})"
+)
 ITEM_TYPE_SQL = (
     "multiIf(JSONExtractString(metadata, 'source_item_type') IN "
     "('meeting_transcript', 'slack_thread', 'slack_channel_day', "

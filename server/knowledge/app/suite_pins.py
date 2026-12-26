@@ -27,8 +27,8 @@ from server.knowledge.app import document_reads, suite_stores
 from server.knowledge.domain import suite_pins, suites
 from server.knowledge.domain.suite_pins import Current, PinRef
 
-# Items one statement names.
-_BATCH = 200  # not a setting: a statement's bound, as `file_rows_for_paths` cuts paths
+# Items one document or memory read names.
+_BATCH = 200  # not a setting: a statement's bound
 # Items by the name their store knows them by, each with the digest its pins stored at
 # each revision they pinned: empty for a publish's resolution, which stores them.
 Stored = Mapping[str, Mapping[str, str]]
@@ -91,15 +91,17 @@ async def current_of(
     """The current revision and digest of each of `refs` in the suite's namespace; a
     ref that names no item of the namespace's own is absent. Each ref maps to the digest
     its pins stored at each revision (`suite_pins.pinned`), empty for a resolution. One
-    read a kind and batch, one after another, and for a memory key with stored pins one
-    more: a revision's pins hold up to 1,600 items, and the reads run inside a write's
-    gate."""
+    read for the commit pins and one a batch of each other kind, one after another, and for
+    a memory key with stored pins one more: a revision's pins hold up to 1,600 items, and
+    the reads run inside a write's gate."""
     by_kind: dict[str, dict[str, PinRef]] = {}
     for item in refs:
         by_kind.setdefault(item[0], {})[_name(item)] = item
     current: dict[PinRef, Current] = {}
     for kind, items in by_kind.items():
-        for part in batched(sorted(items), _BATCH):
+        # The file rows bind a list of any length in one read (`file_rows_for_paths`).
+        size = len(items) if kind == "commit" else _BATCH
+        for part in batched(sorted(items), size):
             found = await _READS[kind](org, namespace, {name: refs[items[name]] for name in part})
             current.update((items[name], now) for name, now in found.items())
     return current
