@@ -21879,7 +21879,8 @@ in ClickHouse as before.
      A batch stores the rows a put of the same entries stores, in the same tables, so
      either build reads and replaces a copy the other wrote; after a rollback every
      turn goes by put. A worker binary is upgraded before its settings file names
-     `batch_entries` ([upgrades](../operations/upgrades.md#source-worker-settings)).
+     `batch_entries` or sets `documents_per_turn` above 1,000
+     ([upgrades](../operations/upgrades.md#source-worker-settings)).
      `tests/unit/test_source_worker_put_batch.py` checks N's side and compares a batch's
      copy with a put's column by column, `source_worker/tests/test_sync_batches.py`
      checks that a worker sends puts to a server whose claim answer does not list
