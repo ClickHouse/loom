@@ -134,11 +134,13 @@ for (const width of [1400, 375]) {
     expect(reads).toBe(1);
     await expect(page.getByText(/^4 items tracked for review/)).toBeVisible();
     await expect(page.getByText("Backup owner: lead@example.com", { exact: true })).toBeVisible();
-    await expect(table.getByText("No steward", { exact: true })).toBeVisible();
+    const unassigned = table.getByRole("row").filter({ hasText: "No steward" });
+    await expect(unassigned.getByText("falls to lead@example.com", { exact: true })).toBeVisible();
     await expect(table.getByText("Steward has no writer grant", { exact: true })).toBeVisible();
     await expect(table.getByText("Item unavailable", { exact: true })).toBeVisible();
-    await expect(table.getByText("group ops", { exact: true })).toBeVisible();
-    await expect(table.getByText("falls to lead@example.com", { exact: true })).toHaveCount(2);
+    const team = table.getByRole("row").filter({ hasText: "on-call-rota" });
+    await expect(team.getByText("group ops", { exact: true })).toBeVisible();
+    await expect(team.getByText("Only lead@example.com sees this under Mine.", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Mine", exact: true })).toHaveAttribute("aria-pressed", "false");
     await expect(page.locator('main [aria-busy="true"]')).toHaveCount(0);
     expect(await sideways(page)).toBeLessThanOrEqual(0);
@@ -152,6 +154,8 @@ for (const width of [1400, 375]) {
     const picker = dialog.getByRole("combobox", { name: "Review owner" });
     await picker.click();
     await expect(dialog.getByRole("option", { name: /reader@example/ })).toBeDisabled();
+    await expect(dialog.getByRole("option", { name: /group:ops/ })).toBeVisible();
+    expect(reads).toBe(1);
     await dialog.getByRole("option", { name: /writer@example/ }).click();
     await expect(picker).toHaveValue("writer@example.com");
     expect(await sideways(page)).toBeLessThanOrEqual(0);
