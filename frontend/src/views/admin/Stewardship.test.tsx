@@ -225,6 +225,106 @@ describe("the Stewardship tab", () => {
     );
   });
 
+  it("offers active groups used for reviews, even from the item dialog outside the queue", async () => {
+    seed("admin");
+    vi.mocked(listStewardship).mockResolvedValueOnce({
+      ...LIST,
+      items: [
+        ...ITEMS,
+        item("old", { steward: "group:closed", problem: "group_inactive" }),
+        item("invoice", { steward: "group:ops" }),
+      ],
+    });
+    vi.mocked(getStewardship).mockResolvedValue({ found: false });
+    dialog();
+    const picker = await screen.findByRole("combobox", { name: "Review owner" });
+    await userEvent.click(picker);
+    const group = await screen.findByRole("option", { name: /group:ops/i });
+    expect(group).toHaveTextContent("Group");
+    expect(screen.queryByRole("option", { name: /closed/ })).toBeNull();
+    expect(picker).toHaveAccessibleDescription(/identity provider/);
+    await userEvent.type(picker, "ops");
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+    expect(picker).toHaveValue("group:ops");
+    expect(picker).toHaveAccessibleDescription(/Only the backup owner/);
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(assignStewardship).toHaveBeenCalledWith(
+        SCOPE,
+        { kind: "memory", key: "refund-window", agent: "-" },
+        { steward: "group:ops", review_every_days: 90 },
+      ),
+    );
+  });
+
+  it("keeps the selected group when the member names arrive after the first arrow press", async () => {
+    seed("admin");
+    let land!: (value: Awaited<ReturnType<typeof listGrants>>) => void;
+    vi.mocked(listGrants).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          land = resolve;
+        }),
+    );
+    vi.mocked(getStewardship).mockResolvedValue({ found: false });
+    dialog();
+    const picker = await screen.findByRole("combobox", { name: "Review owner" });
+    await userEvent.click(picker);
+    const group = await screen.findByRole("option", { name: /group:ops/ });
+    await userEvent.keyboard("{ArrowDown}");
+    expect(picker).toHaveAttribute("aria-activedescendant", group.id);
+    await act(async () =>
+      land({
+        rows: [{ subject: "alice@example.com", role: "writer", status: "active", granted_at: "", granted_by: "" }],
+      }),
+    );
+    expect(await screen.findByRole("option", { name: /alice@example.com/ })).toBeVisible();
+    expect(group).toHaveAttribute("aria-selected", "true");
+    expect(picker).toHaveAttribute("aria-activedescendant", group.id);
+    await userEvent.keyboard("{Enter}");
+    expect(picker).toHaveValue("group:ops");
+  });
+
+  it("reuses the visible groups in the queue when changing an owner", async () => {
+    seed("admin");
+    vi.mocked(getStewardship).mockResolvedValue({
+      found: true,
+      item: item("refund-window", { assigned_by: "human:ana@example.com" }),
+    });
+    render(<StewardshipPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for refund-window" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Change owner…" }));
+    await userEvent.click(await screen.findByRole("combobox", { name: "Review owner" }));
+    expect(screen.getByText(/by ana@example.com/)).toBeVisible();
+    await userEvent.click(await screen.findByRole("option", { name: /group:ops/ }));
+    expect(listStewardship).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("combobox", { name: "Review owner" })).toHaveValue("group:ops");
+  });
+
+  it("filters assigned owners separately from the person responsible under Mine", async () => {
+    seed("writer");
+    render(<StewardshipPanel />);
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
+    const owners = screen.getByRole("button", { name: "Filter by review owner" });
+    await userEvent.click(owners);
+    await userEvent.click(within(await screen.findByRole("dialog")).getByText("group ops"));
+    expect(within(table).getAllByRole("row")).toHaveLength(2);
+    expect(within(table).getByText("on-call-rota")).toBeVisible();
+    expect(listStewardship).toHaveBeenCalledTimes(1);
+    await userEvent.click(owners);
+    await userEvent.click(within(await screen.findByRole("dialog")).getByText("ana@example.com"));
+    expect(within(table).getAllByRole("row")).toHaveLength(3);
+    expect(within(table).queryByText("on-call-rota")).toBeNull();
+    await userEvent.click(owners);
+    await userEvent.click(within(await screen.findByRole("dialog")).getByText("No owner"));
+    expect(within(table).getByText("sla-hours")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Mine" }));
+    expect(owners).toHaveTextContent("All owners");
+    await waitFor(() =>
+      expect(listStewardship).toHaveBeenLastCalledWith(SCOPE, expect.objectContaining({ mine: true })),
+    );
+  });
+
   it("lists the current person first and lets an admin pick a writer from a later page", async () => {
     seed("admin");
     const owner = {
@@ -257,7 +357,9 @@ describe("the Stewardship tab", () => {
     await userEvent.click(picker);
     const list = await screen.findByRole("listbox", { name: "Review owners" });
     const entries = within(list).getAllByRole("option");
-    expect(entries).toHaveLength(4);
+    expect(entries).toHaveLength(5);
+    expect(entries[4]).toHaveTextContent("group:ops");
+    expect(entries[4]).toHaveTextContent("Group");
     expect(entries[0]).toHaveTextContent("o@example.com (you)");
     expect(entries[0]).toHaveTextContent("Admin");
     expect(entries[1]).toHaveTextContent("alice@example.com");
@@ -500,6 +602,9 @@ describe("the Stewardship tab", () => {
     const steward = await within(box).findByRole("combobox", { name: "Review owner" });
     expect(steward).toHaveValue("lead@example.com");
     expect(steward).not.toHaveAccessibleDescription(/group:<id>/);
+    await userEvent.click(steward);
+    expect(within(box).queryByRole("option", { name: /group:ops/ })).toBeNull();
+    expect(listStewardship).toHaveBeenCalledTimes(1);
     await userEvent.clear(steward);
     await userEvent.type(steward, "group:ops");
     expect(within(box).getByText("Choose a person as the backup owner.")).toBeVisible();

@@ -149,10 +149,12 @@ async function documents(id: Identity, query: string, signal: AbortSignal, { cur
  * and interval, including for an item already on the list. */
 export function ReviewItemPicker({
   identity,
+  groups,
   onClose,
   onSaved,
 }: {
   identity: Identity;
+  groups?: ReadonlyMap<string, boolean>;
   onClose: () => void;
   onSaved: (target: ItemTarget, changed: boolean) => void;
 }) {
@@ -218,6 +220,7 @@ export function ReviewItemPicker({
   if (target)
     return (
       <StewardshipDialog
+        groups={groups}
         org={identity.org}
         namespace={identity.namespace}
         target={target}

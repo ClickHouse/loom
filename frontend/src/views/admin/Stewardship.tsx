@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
+import { Select } from "@clickhouse/click-ui/Select";
 import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
 import {
   assignStewardship,
@@ -38,7 +39,9 @@ import {
   NEEDS_PERSON,
   problemLabel,
   resultLabel,
+  reviewGroups,
   reviewWriter,
+  STEWARDSHIP_LIMIT,
   stateLabel,
   stateTone,
   stewardName,
@@ -58,9 +61,6 @@ const StewardshipDialog = lazy(() =>
 const ReviewItemPicker = lazy(() =>
   import("../../flows/ReviewItemPicker").then((m) => ({ default: m.ReviewItemPicker })),
 );
-
-/** The most items one read lists, which is also the most a namespace holds. */
-const LISTED = 500;
 
 const HEADERS = [
   { label: "Item" },
@@ -187,7 +187,7 @@ function countsLine(list: StewardshipList): string {
  * (`NamespaceReminderInbox`, which makes its own two reads).
  *
  * It reads when the tab opens, for a role that reaches the list, and again when a filter
- * changes (every filter runs on the server) or the memory drawer over it writes. A deployment
+ * changes (except the local owner filter) or the memory drawer over it writes. A deployment
  * that does not serve stewardship says so in one line.
  *
  * An address that names an item (`STEWARDSHIP_ITEM_KEYS`) draws that item first, marked as selected,
@@ -210,6 +210,7 @@ export function StewardshipPanel() {
   );
   const reviewReason = (item: StewardshipItem) =>
     reviewRole ?? (noPerson ? NEEDS_PERSON : isDocument(item) ? null : memoryReviewIssue(item.target_key, item.agent));
+  const [owner, setOwner] = useState<string | null>(null);
   const [mine, setMine] = useState(false);
   const [problemsOnly, setProblemsOnly] = useState(false);
   // The states listed; none lists every state.
@@ -234,7 +235,7 @@ export function StewardshipPanel() {
         setList(null);
         return;
       }
-      listStewardship(scope, { mine, problemsOnly, states, limit: LISTED, signal: queueReadSignal(signal) })
+      listStewardship(scope, { mine, problemsOnly, states, limit: STEWARDSHIP_LIMIT, signal: queueReadSignal(signal) })
         .then((r) => live() && setList(r))
         .catch((e: unknown) => live() && setError(e))
         .finally(() => live() && setAnswered(asked));
@@ -242,7 +243,11 @@ export function StewardshipPanel() {
     [identity.org, identity.namespace, mine, problemsOnly, states.join(), reload, memoriesVersion, listReason],
   );
 
-  const listed = list?.items ?? NONE;
+  const available = list?.items ?? NONE;
+  const listed = useMemo(
+    () => (owner === null ? available : available.filter((item) => (item.steward ?? "") === owner)),
+    [available, owner],
+  );
   const namedKind = useUrlParam(STEWARDSHIP_ITEM_KEYS[0]);
   const namedKey = useUrlParam(STEWARDSHIP_ITEM_KEYS[1]);
   const namedAgent = useUrlParam(STEWARDSHIP_ITEM_KEYS[2]) ?? "-";
@@ -332,7 +337,11 @@ export function StewardshipPanel() {
     if (sure)
       await change(item, { steward: "", review_every_days: 0 }, `Stopped tracking reviews for ${item.target_key}`);
   };
-  const filtered = mine || problemsOnly || states.length > 0;
+  const narrowed = mine || problemsOnly || states.length > 0;
+  const filtered = narrowed || owner !== null;
+  const groups = narrowed || list.truncated || answered !== asked ? undefined : reviewGroups(available);
+  const owners = new Set(available.map((item) => item.steward ?? ""));
+  if (owner !== null) owners.add(owner);
   // A filter or a cut list may hide the item: only the whole list says that it is gone.
   const gone = named && !selected && !filtered && !list.truncated && answered === asked;
   const toggleState = (state: string) =>
@@ -341,6 +350,7 @@ export function StewardshipPanel() {
   const empty = !filtered && items.length === 0;
   const showSavedItem = (target: ItemTarget, changed: boolean) => {
     // A filter or a link to a different item could hide the first review.
+    setOwner(null);
     setMine(false);
     setProblemsOnly(false);
     setStates([]);
@@ -402,7 +412,32 @@ export function StewardshipPanel() {
       </div>
       {!empty && (
         <div className="flex flex-wrap items-center gap-2">
-          <Chip label="Mine" selected={mine} onClick={() => setMine((v) => !v)} />
+          <div className="min-w-0 max-w-full sm:max-w-xs">
+            <Select
+              label="Review owner"
+              value={owner === null ? "all" : `owner:${owner}`}
+              onSelect={(value) => {
+                setOwner(value === "all" ? null : value.slice("owner:".length));
+                setMine(false);
+              }}
+              triggerProps={{ "aria-label": "Filter by review owner" }}
+            >
+              <Select.Item value="all">All owners</Select.Item>
+              {[...owners].sort().map((id) => (
+                <Select.Item key={id} value={`owner:${id}`}>
+                  {id ? stewardName(id) : "No owner"}
+                </Select.Item>
+              ))}
+            </Select>
+          </div>
+          <Chip
+            label="Mine"
+            selected={mine}
+            onClick={() => {
+              setOwner(null);
+              setMine((v) => !v);
+            }}
+          />
           <Chip label="Problems only" selected={problemsOnly} onClick={() => setProblemsOnly((v) => !v)} />
           {/* biome-ignore lint/a11y/useSemanticElements: a fieldset draws a frame the filter row has none of */}
           <span role="group" aria-label="State" className="flex flex-wrap items-center gap-2">
@@ -416,6 +451,12 @@ export function StewardshipPanel() {
             ))}
           </span>
         </div>
+      )}
+      {owner !== null && items.length > 0 && (
+        <p className="m-0 wrap-anywhere text-sm text-text-muted" role="status">
+          Showing {fmtInt(items.length)} {items.length === 1 ? "item" : "items"}{" "}
+          {owner ? `assigned to ${stewardName(owner)}` : "without an owner"}.
+        </p>
       )}
       {mine && (
         <p className="m-0 text-sm text-text-muted">
@@ -433,6 +474,7 @@ export function StewardshipPanel() {
           kind="filtered"
           things="items"
           onClear={() => {
+            setOwner(null);
             setMine(false);
             setProblemsOnly(false);
             setStates([]);
@@ -646,7 +688,9 @@ export function StewardshipPanel() {
               {moreLabel}
             </Button>
           )}
-          {list.truncated && <p className="m-0 text-xs text-text-muted">The first {fmtInt(LISTED)} are listed.</p>}
+          {list.truncated && (
+            <p className="m-0 text-xs text-text-muted">The first {fmtInt(STEWARDSHIP_LIMIT)} are listed.</p>
+          )}
         </>
       )}
       {history && (
@@ -675,6 +719,7 @@ export function StewardshipPanel() {
       {adding && !assignReason && (
         <Suspense fallback={null}>
           <ReviewItemPicker
+            groups={groups}
             key={identity.namespace}
             identity={identity}
             onClose={() => setAdding(false)}
@@ -685,6 +730,7 @@ export function StewardshipPanel() {
       {editing && (
         <Suspense fallback={null}>
           <StewardshipDialog
+            groups={groups}
             key={targetKey(editing)}
             org={identity.org}
             namespace={identity.namespace}
