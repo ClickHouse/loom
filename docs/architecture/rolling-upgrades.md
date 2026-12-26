@@ -2578,10 +2578,11 @@ in ClickHouse as before.
      winner and a pair its revision leaves at the replaced value have no link at the
      current value until the worker's next sweep: a sweep is cut into passes of at
      most 900 seconds a minute apart, and the next sweep starts
-     `graph_relink_interval_s` after one ends (3600 by default). A sweep after the
-     first reads the key links seen since the sweep before it began, and, for the
-     links that take a row's text, the rows whose head was written since then, and
-     every key link and row of an org whose registry row changed since then. The gauge
+     `graph_relink_interval_s` after one ends (3600 by default). The first sweep a
+     build begins reads every key link and row (rule 912); a later one reads the key
+     links seen since the sweep before it began, and, for the links that take a row's
+     text, the rows whose head was written since then, and every key link and row of an
+     org whose registry row changed since then. The gauge
      `loom.integrity.graph_facts_unlinked` is the number of facts the last pass
      found unlinked plus the row links it keyed, and reads 0 once a pass finds
      neither. The worker's place is its
@@ -4162,7 +4163,8 @@ in ClickHouse as before.
      older parts without the columns. N-1 names its columns on each insert and leaves
      the three out, so a link it writes, like a link stored before the migration, reads
      with an empty key. A link with an empty key names no row and supports no pair. The
-     first two legs of the `graph_relink` worker read each link table a slice of 20,000
+     first two legs of the `graph_relink` worker, which the first sweep a build begins
+     runs (rule 912), read each link table a slice of 20,000
      stored links at a time and write each link whose newest copy has no key again with
      its row's key. Both tables are ReplacingMergeTree with no version column and the
      key is outside their sort key, so the keyed copy replaces the stored one at a
@@ -22236,6 +22238,34 @@ in ClickHouse as before.
      N, and a rollback needs no step. `tests/unit/test_replay_by_id_row_namespace.py` and
      `tests/unit/test_idempotency_no_replay_ops.py` check N's side, and the mixed-version
      gate does not check this rule.
+
+912. **A `graph_relink` sweep after a build's first reads what was written since it**
+     (migration `454_memory_updated_at_index.sql`, a minmax index on
+     `loom.memory.updated_at`; the eleventh and twelfth elements of the worker's
+     cursor). The first sweep a build begins reads every key link and row link and
+     runs the two legs that key row links (rule 199). The eleventh element names the
+     build that began it. A later sweep of that build reads the key links seen since
+     the sweep before began and the `loom.memory` rows written since then, less five
+     minutes of clock skew and the insert bound, in `loom.memory`'s order, and runs
+     neither key leg: both builds write a row's key on every link. A full sweep pages
+     the carried and declared legs by the link table's row ids, as N-1 does. A later
+     sweep's place in those legs is a row's sort key, which N stores in the twelfth
+     element, leaving the seventh empty: N-1 reads a place there as a row id, so it
+     reads that leg of the namespace from its start. N-1 resumes from the first ten
+     elements and stores a cursor without the last two. N reads that cursor as a sweep
+     no build of its own began: it runs its first pass at start, resumes the sweep where
+     it stands, and begins its full sweep after the worker's short interval once that
+     sweep ends. Inserts and merges build the index, N-1's too. A part written before
+     the migration has none, and `loom.memory` is partitioned by month, so an old
+     month's parts rarely merge again and may never gain it: both reads of the rows
+     written since (the carried and declared legs) read such a part's whole range of
+     the namespace in every later sweep. The migration sends no `MATERIALIZE INDEX`, a
+     mutation over every part of `loom.memory` that a boot would wait on. A rollback
+     needs no step: the index stays, N-1 ignores the last two elements, and the first
+     sweep N begins once it is back is full. `tests/unit/test_graph_relink_plan.py`
+     checks the cursor's forms and the legs each sweep runs,
+     `tests/integration/test_graph_relink.py` what a later sweep reads; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

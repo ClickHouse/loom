@@ -78,18 +78,21 @@ class _Inserts:
 
 
 class _Reads:
-    """A client that keeps the text of each statement it is asked to read."""
+    """A client that keeps the text and the parameters of each statement it is asked to
+    read."""
 
     def __init__(self, ch: Any) -> None:
         self._ch = ch
         self.statements: list[str] = []
+        self.params: list[dict[str, Any]] = []
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._ch, name)
 
-    async def query_all(self, sql: str, **kw: Any) -> Any:
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
         self.statements.append(sql)
-        return await self._ch.query_all(sql, **kw)
+        self.params.append(dict(params or {}))
+        return await self._ch.query_all(sql, params, **kw)
 
     def naming(self, text: str) -> int:
         return sum(text in sql for sql in self.statements)
@@ -767,6 +770,166 @@ async def test_a_later_sweep_judges_only_the_rows_written_since_the_sweep_before
     )
 
 
+async def _revised_unlinked(org: str, row: dict[str, Any], value: str, monkeypatch: Any) -> None:
+    """`row` revised to `value` by a build that links no carried relation."""
+    from server.memory.app import after_write, triple_projections
+
+    async def no_links(*a: Any, **k: Any) -> None:
+        return None
+
+    with monkeypatch.context() as previous_build:
+        previous_build.setattr(triple_projections, "link_rows", no_links)
+        await _revise("memory.update_by_id", org, row, value)
+        await after_write.drain()
+
+
+def _at_value(links: list[tuple], value: str) -> list[tuple]:
+    """Each of `links` again at the hash of `value`."""
+    return [(*link[:4], sha256_value(value), *link[5:]) for link in links]
+
+
+# A page of the rows a later sweep reads, the sort keys with a version written since, and
+# what tells it from a page of the rows retired behind another.
+_WRITTEN_PAGE, _RETIRED = "LIMIT 1 BY agent, user_id, session_id, memory_key", "superseded"
+
+
+async def test_a_later_sweep_reads_only_what_was_written_since_the_one_before_began(
+    ch, org, monkeypatch
+) -> None:
+    # Fails when a sweep after the first reads every row or row link of the namespace
+    # again, or runs a leg that keys links: its page of rows is the sort keys with a
+    # version written since, read from the granules the index on `updated_at` holds
+    # such a version in. Fails too when it misses the row a build that carries no link
+    # revised since.
+    from server.core.ch import query_tag
+    from server.memory import store as M
+    from server.memory.app import graph_relink
+
+    _sweep_only_ours(monkeypatch, org)
+    old = datetime(2020, 1, 1)
+    await M.insert_memory_versions(
+        [
+            _row(org, f"s{i % 20}", f"Old note {i}", old, memory_key=f"old{i}")
+            | {"created_at": old, "updated_at": old}
+            for i in range(1000)
+        ],
+        ch=ch,
+    )
+    row = await _stated(ch, org, "s1", SAID)
+    first = await graph_relink.relink(ch, Cursor())
+    assert first.swept and first.cursor.since
+    linked = await _triple_links(ch, org)
+    await _revised_unlinked(org, row, SAID_AGAIN, monkeypatch)
+    reads, tag = _Reads(ch), f"test.relink.later.{org}"
+
+    with query_tag(tag):
+        second = await graph_relink.relink(reads, first.cursor)
+
+    assert second.swept and second.found == 1
+    assert await _triple_links(ch, org) == sorted([*linked, *_at_value(linked, SAID_AGAIN)])
+    assert reads.naming("AS slice_end") == 0, "a later sweep keys no link"
+    assert reads.naming("LIMIT 1 BY memory_id") == 0, "a later sweep pages no row link"
+    window = graph_relink._written_since(first.cursor)
+    pages = [
+        params
+        for sql, params in zip(reads.statements, reads.params, strict=True)
+        if _WRITTEN_PAGE in sql and _RETIRED not in sql
+    ]
+    assert len(pages) == 2 and all(p["since"] == window for p in pages)
+    logged = await _written_page_reads(ch, tag, len(pages))
+    # A granule holds 128 rows: the read passes over those of the thousand old rows.
+    assert max(logged) <= 4 * 128, logged
+
+
+async def _written_page_reads(ch: Any, tag: str, expected: int) -> list[int]:
+    """The rows each finished page of rows written since tagged `tag` read, once the
+    query log holds `expected` of them."""
+    from tests.integration._eventually import eventually
+
+    read: list[int] = []
+
+    async def logged() -> bool:
+        nonlocal read
+        await ch.execute("SYSTEM FLUSH LOGS query_log")
+        rows = await ch.query_all(
+            "SELECT read_rows FROM system.query_log"
+            " WHERE type = 'QueryFinish' AND log_comment = {tag:String}"
+            " AND position(query, {page:String}) > 0 AND position(query, {retired:String}) = 0",
+            params={"tag": tag, "page": _WRITTEN_PAGE, "retired": _RETIRED},
+        )
+        read = [int(r["read_rows"]) for r in rows]
+        return len(read) >= expected
+
+    await eventually(logged, description=f"{expected} tagged reads in the query log")
+    return read
+
+
+async def test_a_row_revised_unlinked_before_the_window_is_linked_by_a_new_builds_full_sweep(
+    ch, org, monkeypatch
+) -> None:
+    # A later sweep reads from the time the one before it began, so a row an earlier
+    # build revised without its link before then is read by no later sweep. Fails when
+    # a build that has started no full sweep does not start one first, or when that
+    # sweep leaves the row unlinked.
+    from server.memory.app import graph_relink
+    from server.settings import settings
+
+    _sweep_only_ours(monkeypatch, org)
+    row = await _stated(ch, org, "s1", SAID)
+    await _revised_unlinked(org, row, SAID_AGAIN, monkeypatch)
+    linked = await _triple_links(ch, org)
+    # The sweep before began after the revision.
+    since = (naive_utc_now() + timedelta(hours=1)).replace(microsecond=0).isoformat()
+    swept = Cursor(5, since=since, keyed=2, build=graph_relink.this_build())
+
+    later = await graph_relink.relink(ch, swept)
+
+    assert later.swept and later.found == 0 and await _triple_links(ch, org) == linked
+    monkeypatch.setattr(settings, "build_commit", "0123abcdef9")
+    full = await graph_relink.relink(ch, later.cursor)
+
+    assert full.swept and full.found == 1
+    assert full.cursor.build == graph_relink.this_build() != swept.build
+    assert await _triple_links(ch, org) == sorted([*linked, *_at_value(linked, SAID_AGAIN)])
+
+
+async def test_a_later_sweep_stopped_after_every_page_resumes_at_its_cursor(
+    ch, org, monkeypatch
+) -> None:
+    # Fails when a sweep after the first, stopped after any page of the rows written
+    # since, reads them from the first again and never ends, or skips a page: the links
+    # of passes stopped after every page are those of one that ran through. Each row has
+    # a key of its own, so no key link names a fact of another row.
+    from server.memory.app.graph_relink import relink_namespace
+
+    cities = ("Oslo", "Paris", "Rome")
+    rows = [
+        await _stated(ch, org, "s1", f"My favourite city is {city}", memory_key=f"city{i}")
+        for i, city in enumerate(cities)
+    ]
+    linked = await _triple_links(ch, org)
+    revised = [f"My favourite city is {city}." for city in cities]
+    for row, value in zip(rows, revised, strict=True):
+        await _revised_unlinked(org, row, value, monkeypatch)
+    began_before = (naive_utc_now() - timedelta(hours=1)).isoformat()
+
+    cursor, stops, finished = Cursor(1, org, NS, since=began_before), 0, False
+    while not finished:
+        done = await relink_namespace(ch, cursor, page=1, pages=1)
+        assert done.cursor != cursor or done.finished, "a stopped pass must move its cursor"
+        cursor, finished = Cursor.parse(done.cursor.text()), done.finished
+        stops += not finished
+    assert stops >= len(cities)
+
+    again = [
+        link
+        for row, value in zip(rows, revised, strict=True)
+        for link in _at_value([x for x in linked if x[2] == str(row["memory_id"])], value)
+    ]
+    assert len(again) == len(cities)
+    assert await _triple_links(ch, org) == sorted([*linked, *again])
+
+
 def _sweep_only_ours(monkeypatch: pytest.MonkeyPatch, org: str) -> None:
     """A sweep visits the test's namespace alone."""
     from server.memory.app import graph_relink
@@ -1232,8 +1395,6 @@ async def test_a_candidate_of_an_id_two_keys_hold_names_one_of_its_rows(ch, org)
     assert live["n"] == 2 * len(ids)  # both rows of each id are read
 
     for tables in (store.TRIPLES, store.PAIRS):
-        page = await store.rows_linking_another_value(
-            ch, tables, org=org, namespace=NS, after="", limit=2 * len(ids), since=None
-        )
-        assert sorted(c.memory_id for c in page.candidates) == sorted(ids)
-        assert all(c.key in rows[c.memory_id] for c in page.candidates)
+        found = await store.rows_linking_another_value(ch, tables, org=org, namespace=NS, rows=ids)
+        assert sorted(c.memory_id for c in found) == sorted(ids)
+        assert all(c.key in rows[c.memory_id] for c in found)

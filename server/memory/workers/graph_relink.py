@@ -6,7 +6,10 @@ its deadline and leaves the cursor on its `loom.worker_status` row, so another p
 resumes it. A pass that stopped inside a sweep is followed by the next after the worker's
 short interval; one that finished a sweep, after `graph_relink_interval_s`: a write
 served by a build that links no row at a value's current hash is linked by the next
-sweep. Idempotent: a linked fact is no longer found, and a link written twice is one row.
+sweep, which reads what was written since the one before began. A build that has started
+no full sweep runs its first pass at start, and the next sweep it starts is full: when it
+finishes a sweep another build began, that one follows after the short interval.
+Idempotent: a linked fact is no longer found, and a link written twice is one row.
 """
 
 from __future__ import annotations
@@ -29,7 +32,7 @@ _BUDGET_SHARE = 0.8  # not a setting: derived from the pass deadline
 
 async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
     from server.core.repo_base import _default_client
-    from server.memory.app.graph_relink import relink
+    from server.memory.app.graph_relink import relink, this_build
     from server.workers.registry import pass_deadline_seconds
 
     ch = ch or _default_client()
@@ -51,8 +54,9 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
         rec.outcome = outcome
     # Where the pass stopped, for the next: a budget stop is inside a page run.
     pass_context.set_cursor(progress.cursor.text())
-    if progress.swept:
-        # The sweep is done: the next one waits the long interval.
+    if progress.swept and progress.cursor.build == this_build():
+        # The sweep is done: the next one waits the long interval. After a sweep another
+        # build began, this build's full sweep starts at the short one.
         pass_context.mark_idle()
     if progress.found:
         log.info("graph_relink: %d facts found without a link, and linked", progress.found)
@@ -77,8 +81,11 @@ async def _cursor_to_resume() -> str:
 
 
 async def first_pass_due() -> bool:
-    """The first pass runs at start until a first sweep that keys links has finished:
-    the read rule of a namespace waits for it."""
+    """The first pass runs at start until a first sweep that keys links has finished,
+    which the read rule of a namespace waits for, and while this build has started no
+    full sweep, which covers what an earlier build wrote."""
+    from server.memory.app.graph_relink import this_build
     from server.workers import status_store
 
-    return Cursor.parse(await status_store.resume_cursor(WORKER)).keyed == 0
+    cursor = Cursor.parse(await status_store.resume_cursor(WORKER))
+    return cursor.keyed == 0 or cursor.build != this_build()
