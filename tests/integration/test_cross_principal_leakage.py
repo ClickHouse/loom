@@ -6122,8 +6122,9 @@ def test_a_reviewer_is_told_nothing_of_a_cited_document_they_cannot_read(
         )
         assert added.status_code == 200, added.text
         # Under a fresh token: the add's read of V would label the proposal, and no
-        # labelled write is stored. `labels: []`: a token that read nothing declares its
-        # text from outside Loom.
+        # labelled write is stored. `labels: []`: the case needs an unlabelled proposal
+        # that cites V, since a labelled one goes to the derived shadow, which a reviewer
+        # without V is not served; a token that read nothing may declare it.
         wrote = _past_own_pace(
             control_plane_url,
             erin_token(),
@@ -13241,15 +13242,16 @@ def test_an_indexed_namespace_answers_no_other_principal(
     def through_graph() -> httpx.Response | None:
         found = _post(control_plane_url, owner, "knowledge.search", {**at, **search})
         assert found.status_code == 200, found.text[:300]
+        # The owner's answer is the canary on whichever method serves it.
+        assert [hit["content"] for hit in found.json()["results"]] == [text]
         return found if found.json()["vector_methods"] == ["hnsw"] else None
 
-    found = wait_until(
+    wait_until(
         through_graph,
         max_wait=vi.STATE_CACHE_SECONDS + 15,
         interval=1.0,
         description="a search through the graph",
     )
-    assert [hit["content"] for hit in found.json()["results"]] == [text]
 
     # No role on the namespace: the answer of a namespace that does not exist.
     outsider = mint_test_token(org=org, namespaces=[f"{ns}-b"], roles=["writer"], subject="bob")
@@ -26118,9 +26120,14 @@ def test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_rea
 
 _ASKED = "What changed in the renewal plan this week?"
 _CHAT = "/v1/assistant/chat/completions"
-# What differs between two answers to one question: their ids, how long the answer waited
-# and ran, and how long each host context read, tool call and model turn of it took.
-_PER_ANSWER = ("id", "run_id", "request_id", "duration_ms", "queue_ms")
+# What differs between two answers to one question, by where it sits: the answer's or
+# event's own ids and timings, those its `completion` holds, and how long each host
+# context read, tool call and model turn of a step event took.
+_PER_ANSWER = {
+    "": ("id", "run_id", "request_id", "duration_ms", "queue_ms"),
+    "completion": ("run_id", "request_id", "duration_ms", "queue_ms"),
+    "steps": ("duration_ms",),
+}
 
 
 def _assistant_off(r: httpx.Response) -> bool:
@@ -26178,7 +26185,7 @@ def _comparable(answers: dict[str, httpx.Response]) -> list[Any]:
 
     def bare(value: Any, under: str = "") -> Any:
         if isinstance(value, dict):
-            dropped = _PER_ANSWER if under in ("", "completion", "steps") else ()
+            dropped = _PER_ANSWER.get(under, ())
             return {k: bare(v, k) for k, v in value.items() if k not in dropped}
         return [bare(v, under) for v in value] if isinstance(value, list) else value
 
