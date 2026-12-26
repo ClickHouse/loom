@@ -94,6 +94,7 @@ from tests.integration.test_private_notes import team as team  # the fixture
 from tests.integration.test_private_reads import FILE as PRIVATE_NOTE_FILE
 from tests.integration.test_private_reads import READS as PRIVATE_NOTE_READS
 from tests.integration.test_private_reads import unhurried as unhurried  # the fixture
+from tests.unit.delegation_tokens import delegation_token
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -25023,32 +25024,6 @@ async def test_a_mirrored_copy_is_labelled_item_access_and_names_no_reader(
     assert not set(_LABEL_FIELDS) & missing.keys(), missing
 
 
-def _delegation_token(org: str, person: str, bot: str, ns_roles: dict[str, str]) -> str:
-    """A token that reads as `person` for bot `bot` under a consent, as the token exchange
-    mints it: the person's subject and creator, the bot as `act`, the consent its parent."""
-    from server.auth.jwt import mint_token
-
-    consent_id, now = uuid.uuid4().hex, int(time.time())
-    return mint_token(
-        person,
-        org,
-        list(ns_roles),
-        [],
-        ns_roles=ns_roles,
-        ttl_seconds=300,
-        is_service_account=False,
-        issued_at=now,
-        parents=[consent_id],
-        parent_subjects=[f"sa:{bot}"],
-        parent_iats=[now],
-        creator=person,
-        reads_as_creator=True,
-        ceiling_bound=True,
-        act=f"sa:{bot}",
-        delegation_id=consent_id,
-    )
-
-
 def test_a_delegated_read_labels_an_item_as_its_person_reads_it(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
@@ -25076,10 +25051,13 @@ def test_a_delegated_read_labels_an_item_as_its_person_reads_it(
         control_plane_url, writer, "knowledge.upsert", {**doc, "content": f"{nonce} rota plan"}
     )
     assert wrote.status_code == 200, wrote.text[:300]
-    delegated = _delegation_token(org, person, bot, {ns: "viewer"})
+    bot_subject = f"sa:{bot}"
+    delegated = delegation_token(
+        person, org, ns_roles={ns: "viewer"}, act=bot_subject, parent_subjects=[bot_subject]
+    )
     with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
         who = c.get("/v1/whoami", headers={"Authorization": f"Bearer {delegated}"})
-    if who.json().get("act") != f"sa:{bot}":
+    if who.json().get("act") != bot_subject:
         pytest.skip("the server under test has delegation off")
     labels = []
     for token in (_signed_in(mint_test_token, org, [ns], person), delegated):

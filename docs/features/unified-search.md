@@ -454,10 +454,10 @@ answer holds or their order:
   `number` and `url`, a catalogue card's `type` and `name`, a connected source's result's
   `id` and `url`), its `namespace`, `ref`, `next` and `source_class` where it has them,
   a knowledge hit its label (`audience_label`, `machine_authored`, `_meta`) and, under
-  `expand`, its `linked` and `linked_cut` ([linked items](#linked-items)). A name that no section's hits carry answers 422
-  `VALIDATION_FAILED` with reason `unknown_field`, before any section runs. Profile hits
-  and the live section's `op_results` stay whole, and a field name only they carry is
-  refused.
+  `expand`, its `linked` and `linked_cut` ([linked items](#linked-items)). A name that
+  no section's hits carry answers 422 `VALIDATION_FAILED` with reason `unknown_field`,
+  before any section runs. Profile hits and the live section's `op_results` stay whole,
+  and a field name only they carry is refused.
 - `format: "table"` sends each section's hits as `columns`, `rows` and `constants` in
   place of `results`; a section with no hit keeps `results: []`. Each section's
   coverage, cut and reader block, and the live section's `op_results`, stay as they

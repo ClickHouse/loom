@@ -230,8 +230,10 @@ class RequestWork:
     # The audience label lookup of each (org, namespace) a reply of the request named
     # (`audience_label_lookups`): a namespace keeps its first label in every task of the
     # request, a search's sections included, and a lookup in flight is awaited, not made
-    # again.
-    audience_labels: dict[tuple[str, str], asyncio.Future[Any]] = field(default_factory=dict)
+    # again. Each holds a lookup task and its labels: kept out of the repr.
+    audience_labels: dict[tuple[str, str], asyncio.Future[Any]] = field(
+        default_factory=dict, repr=False
+    )
     # The live legs the request ran, in the order the broker answered them
     # (`note_live_legs`). A leg holds parameters and items: kept out of the repr.
     live_legs: list[Any] = field(default_factory=list, repr=False)

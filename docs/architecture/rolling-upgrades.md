@@ -17917,15 +17917,20 @@ in ClickHouse as before.
      `ignored_args` and then refuses it for want of a filter, so neither build lists an
      unfiltered corpus. A hit of N's listing says `matched_by: ["filter"]`, a value N-1
      never sends. An N-1 replica that serves a page an N listing parked answers its hits
-     with an empty `matched_by`. When `sources` or `kinds` select no source, N reads no
-     declared field and counts each asked field empty, where N-1, left no source that
-     declares a field, refuses each with `unknown_facet`. A later page of a `search.query`
+     with an empty `matched_by`. When that listing's only listing filters are `facets`,
+     `linked_to` or `not_linked`, N-1 refuses its run past the cursor with
+     `ORDER_RECENT_NEEDS_A_WORD`: the page serves its parked hits, its knowledge leg
+     fails, it names no next page and the listing ends there with its coverage
+     incomplete. When `sources` or `kinds` select no source, N reads no declared field
+     and counts each asked field empty, where N-1, left no source that declares a field,
+     refuses each with `unknown_facet`. A later page of a `search.query`
      listing answers its facet counts at the top level on N, as the first page does, and
      on N-1 inside its knowledge section, or not at all when the page reads no document
      past its cursor. Nothing is stored, so a rollback needs no step and brings the
      refusal back. The mixed-version gate checks the listing by a link filter
-     (`listing_filters_across`), and `tests/unit/test_search_order_recent.py` checks N's
-     side of the rest.
+     (`listing_filters_across`). `tests/unit/test_search_order_recent.py` checks N's side
+     of the rest, `tests/unit/test_parked_recent.py` a later page's counts and
+     `tests/unit/test_facet_filters.py` the counts of a listing that selects no source.
 
 757. **A schema declares a pattern within 1 MiB on N** (no migration; no stored form
      differs). N compiles the `pattern` of a field at `memory_schema.register` and

@@ -1500,11 +1500,12 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
 
 async def _search_and_render(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     embedder = get_embedder()
+    docset = request.docset()
     # The counts read the filters alone, so they run while the query is embedded and
     # ranked, in this context's private scope and scan slots.
-    counting = _counting(request, plan)
+    counting = _counting(request, plan, embedder.model_name, docset)
     try:
-        checked_search = await _ranked_search(request, plan, embedder, request.docset())
+        checked_search = await _ranked_search(request, plan, embedder, docset)
     except BaseException:
         await facet_reads.stop_counts(counting)  # a failed search leaves no count running
         raise
@@ -1517,13 +1518,14 @@ async def _search_and_render(request: SearchRequest, plan: ReadPlan) -> CheckedS
 
 
 def _counting(
-    request: SearchRequest, plan: ReadPlan
+    request: SearchRequest, plan: ReadPlan, model: str, docset: DocSetFilter
 ) -> asyncio.Task[facet_reads.CountsRead] | None:
-    """`request`'s facet counts as a task over its filters alone, the source filter's
-    included (`count_query`); None when nothing is counted."""
+    """`request`'s facet counts as a task over its filters alone, its document-set filter
+    `docset` and the source filter's included (`count_query`); None when nothing is
+    counted."""
     if not request.facets.count_fields:
         return None
-    query = count_query(request, get_embedder().model_name, request.docset())
+    query = count_query(request, model, docset)
     return asyncio.create_task(
         facet_reads.counts(query, request.facets, plan), name="knowledge.search.facet_counts"
     )
@@ -1533,7 +1535,8 @@ async def counted_alone(request: SearchRequest, plan: ReadPlan) -> facet_reads.C
     """`request`'s facet counts read with no search, under its source access `plan`:
     those a page of a listing answers when it reads no document past its cursor."""
     with _reading(request, plan):
-        return await facet_reads.joined(_counting(request, plan), plan)
+        counting = _counting(request, plan, get_embedder().model_name, request.docset())
+        return await facet_reads.joined(counting, plan)
 
 
 def _set_counts(
