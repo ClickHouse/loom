@@ -48,6 +48,8 @@
   configuration after store proof, with the claimed generation and exact observed pair;
 - `DELETE /cells/v1/operator/cells/<cell>`: `loom cell remove` removes the row of a cell
   that is `attaching` with no placement;
+- `/cells/v1/operator/moves/...`: `loom cell move` opens, reads, takes over, aborts and
+  releases an org's move between cells (`server/router/move_routes.py`);
 - `GET /livez` and `GET /readyz` (the directory answers, read at most once a second).
 
 Every refusal of a placement writes nothing. A malformed placement body answers 400; the
@@ -100,6 +102,7 @@ from server.router.limits import (
     MAX_KEYS,
     Limiter,
 )
+from server.router.move_routes import MoveRoutes
 from server.router.org_routes import OrgRoutes
 from server.settings import settings
 
@@ -711,6 +714,10 @@ class Router:
         if token.startswith("lco_") and hmac.compare_digest(presented, expected):
             return None
         return _refused(401, "the operator credential is not the router's")
+
+    def operator_refusal(self, request: Request) -> JSONResponse | None:
+        """`_operator`, for the operator routes another module serves."""
+        return self._operator(request)
 
     async def set_limit(self, request: Request) -> JSONResponse:
         """`loom cell limit`: `{"closed": bool}` and/or `{"placements_max": int | null}`."""
@@ -1933,6 +1940,8 @@ async def _not_found(_request: Request) -> JSONResponse:
 def build_app(router: Router | None = None) -> Starlette:
     router = router or Router()
     org_routes = OrgRoutes(router, placement_refusal)
+    move_routes = MoveRoutes(router)
+    moves_at = "/cells/v1/operator/moves"
     identity_routes = IdentityRoutes(org_routes)
     orgs_at = "/cells/v1/cells/{cell}/orgs"
 
@@ -1976,6 +1985,13 @@ def build_app(router: Router | None = None) -> Starlette:
                 methods=["GET"],
             ),
             Route("/cells/v1/operator/cells", router.administration_cells, methods=["GET"]),
+            Route(moves_at, move_routes.open, methods=["POST"]),
+            Route(moves_at, move_routes.list, methods=["GET"]),
+            Route(f"{moves_at}/{{move}}", move_routes.get, methods=["GET"]),
+            Route(f"{moves_at}/{{move}}/owner", move_routes.owner, methods=["POST"]),
+            Route(f"{moves_at}/{{move}}/waited", move_routes.waited, methods=["POST"]),
+            Route(f"{moves_at}/{{move}}/abort", move_routes.abort, methods=["POST"]),
+            Route(f"{moves_at}/{{move}}/release", move_routes.release, methods=["POST"]),
             Route(
                 "/cells/v1/operator/cells/{cell}/administration",
                 router.administration_cells,

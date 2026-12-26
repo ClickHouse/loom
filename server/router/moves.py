@@ -1,0 +1,364 @@
+"""An org's moves between cells, as the router's directory records them
+(docs/architecture/cells.md, "Moving an org"). `loom cell move` opens a move with the
+operator credential and every later step of the move is a compare-and-set on its row's
+state and owner, so two runs that race fail at the step where they meet.
+
+The open takes X's name lock, its directory row's lock and both cells' row locks (in name
+order), refuses unless X is placed on the source and active, neither cell takes part in
+another unfinished move (`move_cells`) and the target has room under its quota, then writes
+the move `open`, both `move_cells` rows and one more org in the target's `placed`, so no
+create can fill the target before the flip, which cannot be refused. An abort before the
+flip writes the move `aborted` and takes that org back; a later call frees `move_cells`.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from server.core.listed_names import quoted_name
+from server.router import directory
+from server.router.directory import ACTIVE
+
+OPEN, FLIPPING, FLIPPED, DONE, ABORTED, REVERSED = (
+    "open",
+    "flipping",
+    "flipped",
+    "done",
+    "aborted",
+    "reversed",
+)
+# A move that has not ended: org.delete refuses its org, and the cells it names take part
+# in no other move.
+UNFINISHED = (OPEN, FLIPPING, FLIPPED)
+# The kinds of owner a move's row records (docs/architecture/cells.md, "Moving an org").
+OWNER_KINDS = ("run", "abort")
+_ID = re.compile(r"^[0-9a-f]{32}$")
+# The longest process identity an owner records.
+PROCESS_MAX = 256  # not a setting: a participant tag is far shorter
+
+_COLUMNS = "move_id, org, from_cell, to_cell, state, owner, owners, unwaited, opened_at, state_at"
+_MOVE = f"SELECT {_COLUMNS} FROM loom_router.moves"
+
+
+class MoveRefused(directory.Refusal):
+    """A move step the directory refuses as it stands: 409 with `reason`, writing nothing."""
+
+
+class NoSuchMove(directory.Refusal):
+    """The directory holds no move with that id."""
+
+
+@dataclass(frozen=True)
+class Move:
+    """A move's row as the operator routes answer it."""
+
+    move_id: str
+    org: str
+    from_cell: str
+    to_cell: str
+    state: str
+    owner: str
+    owners: dict[str, Any] = field(default_factory=dict)
+    unwaited: tuple[str, ...] = ()
+    opened_at: str = ""
+    state_at: str = ""
+
+    def answer(self) -> dict[str, Any]:
+        return {
+            "move_id": self.move_id,
+            "org": self.org,
+            "from_cell": self.from_cell,
+            "to_cell": self.to_cell,
+            "state": self.state,
+            "owner": self.owner,
+            "owners": self.owners,
+            "unwaited": list(self.unwaited),
+            "opened_at": self.opened_at,
+            "state_at": self.state_at,
+        }
+
+
+def _move(row: Any) -> Move:
+    return Move(
+        move_id=str(row["move_id"]),
+        org=str(row["org"]),
+        from_cell=str(row["from_cell"]),
+        to_cell=str(row["to_cell"]),
+        state=str(row["state"]),
+        owner=str(row["owner"]),
+        owners=dict(row["owners"]),
+        unwaited=tuple(row["unwaited"]),
+        opened_at=row["opened_at"].isoformat(),
+        state_at=row["state_at"].isoformat(),
+    )
+
+
+@dataclass(frozen=True)
+class Owner:
+    """A run that claims a move: its id (a random UUID's hex), its kind and the process
+    identity its sessions carry, which a takeover finds them by."""
+
+    owner: str
+    kind: str
+    process: str
+
+    def problem(self) -> str:
+        if not _ID.fullmatch(self.owner):
+            return "owner is 32 lower-case hex digits"
+        if self.kind not in OWNER_KINDS:
+            return f"owner kind is one of {', '.join(OWNER_KINDS)}"
+        if not self.process or len(self.process) > PROCESS_MAX:
+            return f"owner process is 1 to {PROCESS_MAX} characters"
+        return ""
+
+    def record(self) -> dict[str, Any]:
+        return {self.owner: {"kind": self.kind, "process": self.process}}
+
+
+async def _audit(conn: Any, action: str, detail: dict[str, Any]) -> None:
+    await conn.execute(
+        "INSERT INTO loom_router.audit (actor, action, detail) VALUES ('operator', $1, $2)",
+        action,
+        detail,
+    )
+
+
+async def _locked_cells(conn: Any, names: list[str]) -> dict[str, Any]:
+    """Both cells' rows, locked in name order as every holder of two takes them."""
+    rows = await conn.fetch(
+        "SELECT cell, state, closed, placements_max, placed FROM loom_router.cells "
+        "WHERE cell = ANY($1::text[]) ORDER BY cell FOR UPDATE",
+        sorted(names),
+    )
+    return {str(r["cell"]): r for r in rows}
+
+
+def _open_refusal(
+    org: str, from_cell: str, to_cell: str, placed_on: str | None, org_state: str | None
+) -> str:
+    if from_cell == to_cell:
+        return "a move names two different cells"
+    if placed_on is None:
+        return f"org {quoted_name(org)} is placed on no cell"
+    if placed_on != from_cell:
+        return f"org {quoted_name(org)} is placed on cell {placed_on!r}, not {from_cell!r}"
+    if org_state is None:
+        return f"org {quoted_name(org)} has no directory row: it moves once it is registered"
+    if org_state != ACTIVE:
+        return f"org {quoted_name(org)} is {org_state}: only an active org moves"
+    return ""
+
+
+def _cells_refusal(rows: dict[str, Any], from_cell: str, to_cell: str) -> str:
+    for name in (from_cell, to_cell):
+        if name not in rows:
+            return f"the directory has no cell {name!r}"
+        if rows[name]["state"] != "serving":
+            return f"cell {name!r} is {rows[name]['state']}: both cells of a move serve"
+    target = rows[to_cell]
+    if target["closed"]:
+        return f"cell {to_cell!r} is closed to new orgs"
+    if target["placements_max"] is not None and target["placed"] >= target["placements_max"]:
+        return f"cell {to_cell!r} holds its quota of orgs"
+    return ""
+
+
+async def open_move(org: str, from_cell: str, to_cell: str, owner: Owner) -> Move:
+    """Open a move of `org` from `from_cell` to `to_cell` under `owner`, audited, or raise
+    MoveRefused writing nothing. The target's `placed` counts the org from here on."""
+    import secrets
+
+    async with directory.session() as conn, conn.transaction():
+        await directory.lock_names(conn, [org])
+        placed_on = await conn.fetchval(
+            "SELECT cell FROM loom_router.placements WHERE org = $1", org
+        )
+        org_state = await conn.fetchval(
+            "SELECT state FROM loom_router.org_directory WHERE org = $1 FOR UPDATE", org
+        )
+        if reason := _open_refusal(org, from_cell, to_cell, placed_on, org_state):
+            raise MoveRefused(reason)
+        rows = await _locked_cells(conn, [from_cell, to_cell])
+        if reason := _cells_refusal(rows, from_cell, to_cell):
+            raise MoveRefused(reason)
+        busy = await conn.fetch(
+            "SELECT cell, move_id FROM loom_router.move_cells WHERE cell = ANY($1::text[]) "
+            "ORDER BY cell",
+            [from_cell, to_cell],
+        )
+        if busy:
+            taken = ", ".join(f"{r['cell']!r} (move {r['move_id']})" for r in busy)
+            raise MoveRefused(f"a cell takes part in one move at a time: {taken}")
+        move_id = secrets.token_hex(16)
+        row = await conn.fetchrow(
+            "INSERT INTO loom_router.moves (move_id, org, from_cell, to_cell, state, owner, "
+            f"owners) VALUES ($1, $2, $3, $4, 'open', $5, $6::jsonb) RETURNING {_COLUMNS}",
+            move_id,
+            org,
+            from_cell,
+            to_cell,
+            owner.owner,
+            owner.record(),
+        )
+        await conn.execute(
+            "INSERT INTO loom_router.move_cells (cell, move_id) SELECT unnest($1::text[]), $2",
+            [from_cell, to_cell],
+            move_id,
+        )
+        await conn.execute(
+            "UPDATE loom_router.cells SET placed = placed + 1, updated_at = now() WHERE cell = $1",
+            to_cell,
+        )
+        await _audit(
+            conn,
+            "move_open",
+            {
+                "move_id": move_id,
+                "org": org,
+                "from": from_cell,
+                "to": to_cell,
+                "owner": owner.owner,
+                "kind": owner.kind,
+            },
+        )
+        return _move(row)
+
+
+async def read(move_id: str) -> Move:
+    async with directory.session() as conn:
+        row = await conn.fetchrow(f"{_MOVE} WHERE move_id = $1", move_id)
+    if row is None:
+        raise NoSuchMove(f"the directory holds no move {move_id!r}")
+    return _move(row)
+
+
+async def moves_of(org: str | None, *, unfinished: bool = False) -> list[Move]:
+    """`org`'s moves, oldest first (every org's when None), only the unfinished ones when
+    asked: what `loom cell move status` reads."""
+    where: list[str] = []
+    args: list[Any] = []
+    if org is not None:
+        args.append(org)
+        where.append(f"org = ${len(args)}")
+    if unfinished:
+        args.append(list(UNFINISHED))
+        where.append(f"state = ANY(${len(args)}::text[])")
+    clause = f" WHERE {' AND '.join(where)}" if where else ""
+    async with directory.session() as conn:
+        rows = await conn.fetch(f"{_MOVE}{clause} ORDER BY opened_at, move_id LIMIT 1000", *args)
+    return [_move(r) for r in rows]
+
+
+async def _for_change(conn: Any, move_id: str, expected_owner: str) -> Any:
+    """The move's row, locked, once it names `expected_owner`; else MoveRefused."""
+    row = await conn.fetchrow(f"{_MOVE} WHERE move_id = $1 FOR UPDATE", move_id)
+    if row is None:
+        raise NoSuchMove(f"the directory holds no move {move_id!r}")
+    if row["owner"] != expected_owner:
+        raise MoveRefused(
+            f"move {move_id} is owned by {row['owner']}, not {expected_owner}: another run "
+            "took it over; read it again"
+        )
+    return row
+
+
+async def take_over(move_id: str, expected_owner: str, owner: Owner) -> Move:
+    """Replace the move's owner `expected_owner` by `owner`, listing the replaced one as
+    unwaited until the new owner has outlasted its statements (`waited`). An unfinished
+    move alone changes owner, and an abort's owner is never replaced by a run's."""
+    async with directory.session() as conn, conn.transaction():
+        row = await _for_change(conn, move_id, expected_owner)
+        if row["state"] not in (*UNFINISHED, ABORTED):
+            raise MoveRefused(f"move {move_id} is {row['state']}: nothing takes it over")
+        owners = _move(row).owners
+        if row["state"] == ABORTED and owner.kind != "abort":
+            raise MoveRefused(f"move {move_id} is aborted: only an abort finishes it")
+        if owners.get(expected_owner, {}).get("kind") == "abort" and owner.kind != "abort":
+            raise MoveRefused(f"move {move_id} is being aborted: run `loom cell move abort`")
+        if owner.owner == expected_owner:
+            return _move(row)
+        unwaited = [o for o in row["unwaited"] if o != owner.owner]
+        if expected_owner not in unwaited:
+            unwaited.append(expected_owner)
+        changed = await conn.fetchrow(
+            "UPDATE loom_router.moves SET owner = $2, owners = owners || $3::jsonb, "
+            f"unwaited = $4 WHERE move_id = $1 RETURNING {_COLUMNS}",
+            move_id,
+            owner.owner,
+            owner.record(),
+            unwaited,
+        )
+        await _audit(
+            conn,
+            "move_owner",
+            {"move_id": move_id, "from": expected_owner, "to": owner.owner, "kind": owner.kind},
+        )
+        return _move(changed)
+
+
+async def waited(move_id: str, owner: str, handled: list[str]) -> Move:
+    """Take `handled`, the owners whose statements `owner` has outlasted, off the list."""
+    async with directory.session() as conn, conn.transaction():
+        row = await _for_change(conn, move_id, owner)
+        unwaited = [o for o in row["unwaited"] if o not in set(handled)]
+        changed = await conn.fetchrow(
+            f"UPDATE loom_router.moves SET unwaited = $2 WHERE move_id = $1 RETURNING {_COLUMNS}",
+            move_id,
+            unwaited,
+        )
+        return _move(changed)
+
+
+async def abort(move_id: str, owner: str) -> Move:
+    """An `open` move becomes `aborted` under its abort's `owner`, and its target counts
+    the org no more; a move already aborted answers its row. The cells stay taken until
+    `release` frees them, once the abort has emptied the target."""
+    async with directory.session() as conn, conn.transaction():
+        row = await _for_change(conn, move_id, owner)
+        if row["state"] == ABORTED:
+            return _move(row)
+        if row["state"] != OPEN:
+            raise MoveRefused(f"move {move_id} is {row['state']}: an abort ends only an open move")
+        if _move(row).owners.get(owner, {}).get("kind") != "abort":
+            raise MoveRefused(f"move {move_id} is aborted by an abort's owner alone")
+        await _locked_cells(conn, [row["from_cell"], row["to_cell"]])
+        changed = await conn.fetchrow(
+            "UPDATE loom_router.moves SET state = 'aborted', state_at = now() "
+            f"WHERE move_id = $1 RETURNING {_COLUMNS}",
+            move_id,
+        )
+        await conn.execute(
+            "UPDATE loom_router.cells SET placed = placed - 1, updated_at = now() WHERE cell = $1",
+            row["to_cell"],
+        )
+        await _audit(conn, "move_abort", {"move_id": move_id, "org": row["org"], "owner": owner})
+        return _move(changed)
+
+
+async def release(move_id: str, owner: str) -> Move:
+    """Free an aborted move's `move_cells` rows, so either cell can take part in another
+    move. A move already freed answers its row."""
+    async with directory.session() as conn, conn.transaction():
+        row = await _for_change(conn, move_id, owner)
+        if row["state"] != ABORTED:
+            raise MoveRefused(f"move {move_id} is {row['state']}: only an aborted move frees")
+        freed = await conn.execute("DELETE FROM loom_router.move_cells WHERE move_id = $1", move_id)
+        if freed != "DELETE 0":
+            await _audit(conn, "move_release", {"move_id": move_id, "owner": owner})
+        return _move(row)
+
+
+async def unfinished(conn: Any, org: str) -> tuple[str, str] | None:
+    """The id and state of `org`'s unfinished move, or of an aborted one that still holds
+    its cells, read in the caller's transaction; None when there is none."""
+    row = await conn.fetchrow(
+        "SELECT m.move_id, m.state FROM loom_router.moves m WHERE m.org = $1 AND "
+        "(m.state = ANY($2::text[]) OR (m.state = 'aborted' AND EXISTS ("
+        "SELECT 1 FROM loom_router.move_cells c WHERE c.move_id = m.move_id))) "
+        "ORDER BY m.opened_at DESC LIMIT 1",
+        org,
+        list(UNFINISHED),
+    )
+    return (str(row["move_id"]), str(row["state"])) if row is not None else None
