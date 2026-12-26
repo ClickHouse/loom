@@ -21760,7 +21760,7 @@ in ClickHouse as before.
      the rows it writes. `tests/unit/test_ledger_keyed_args.py` checks N's side; the
      mixed-version gate does not check this rule.
 
-893. **A search reads a graph only once every replica has loaded it** (no migration; the
+894. **A search reads a graph only once every replica has loaded it** (no migration; the
      `warm` key of a `build` row's `detail`; the live setting
      `vector_index_read_timeout_ms`, which replaces the fixed one-second graph read
      limit; `SEARCH_HOLD_SECONDS` from 31 s to 35.25 s): N's build pass warms each ready
