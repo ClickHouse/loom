@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 import server.memory.app.handlers as hm
+from server.auth import machines
 from server.core.hashing import sha256_value
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, read_filters_bound
 from server.memory import store as memory_repo
@@ -2620,7 +2621,7 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         state.asked.append(migration)
         return bool(state.ready)
 
-    monkeypatch.setattr(hm.instances, "fleet_at_cached", fleet_at)
+    monkeypatch.setattr(machines.instances, "fleet_at_cached", fleet_at)
     return state
 
 
