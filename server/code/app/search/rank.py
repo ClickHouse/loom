@@ -10,6 +10,7 @@ from server.code.app import fan_in as code_fan_in
 from server.code.app.search.connectivity import rank_connected
 from server.code.app.search.definitions import _held_definitions, _place_definitions
 from server.code.app.search.fusion import _extra_via_labels, leg_provenance
+from server.code.app.search.preview import preview_source_path
 from server.code.app.search.priors import (
     _apply_fusion_signals,
     _apply_kind_prior,
@@ -26,9 +27,8 @@ from server.code.app.search.rerank import _rerank_plan, _rerank_stage
 from server.code.app.search.state import _SearchState
 from server.code.app.search.window import _diversify
 from server.code.app.spans import code_span, span_attrs
-from server.code.domain.index.test_conventions import is_test_unit_path
 from server.code.domain.units import CodeUnit, unit_from_chunk
-from server.code.store.index import CodeRepo, is_noise_path
+from server.code.store.index import CodeRepo
 from server.memory.domain.rerank_names import BUILTIN_PICK
 from server.observability import degradations
 from server.settings import settings
@@ -49,8 +49,7 @@ def _preview_leaders(ranked: list[CodeUnit], top_k: int) -> list[CodeUnit]:
             and 0 < unit.lexical_rank <= top_k
             and 0 < unit.vector_rank <= top_k
             and not _noise_path(unit.path)
-            and not is_noise_path(unit.path)
-            and not is_test_unit_path(unit.path)
+            and preview_source_path(unit.path)
         ):
             leaders.append(unit)
     # A boost to the first result alone cannot improve the order.
