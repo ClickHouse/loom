@@ -618,6 +618,9 @@ def _prose_files(query: str, rows: list[Any], files: dict[str, str]) -> tuple[st
         module = PurePosixPath(path).stem.strip("_")
         member = terms & _parts(leaf)
         scope = terms & _parts(owner)
+        # Repeating that filename in a class or function adds no evidence.
+        if scope | member == {_root(module)} and _incidental_file(query, module):
+            continue
         # Exact case can disambiguate two files that share a common noun.
         if owner in words and owner[:1].isupper():
             if path != rows[0]["path"]:

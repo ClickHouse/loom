@@ -1006,6 +1006,28 @@ async def test_only_the_destination_matches_a_filename(
     assert tool_files(query, "code-lib", preview) == (None, expected)
 
 
+@pytest.mark.parametrize(
+    ("name", "opening", "expected"),
+    [
+        ("Ledger", "class Ledger:", ()),
+        ("get_ledger", "def get_ledger():", ()),
+        ("decode_frame", "def decode_frame(data):", ("pkg/ledger.py",)),
+    ],
+)
+async def test_a_declaration_must_add_evidence_to_an_incidental_module(
+    name: str, opening: str, expected: tuple[str, ...]
+) -> None:
+    preview = _python_preview(
+        ("pkg/ledger.py", f"pkg.ledger::{name}", opening),
+        ("pkg/storage.py", "pkg.storage::flush", "def flush(stream):"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(
+        "Decode a frame and save it in the ledger", namespace="code-lib"
+    )
+    assert result.shortlist == expected
+    assert result.preview is preview
+
+
 async def test_distinct_named_owners_can_settle_two_location_questions() -> None:
     from loom.file_selection import tool_files
 
