@@ -222,6 +222,7 @@ def _shared_evidence(
     rows: dict[tuple[str, str], dict[str, Any]] | None,
     *,
     parked: bool,
+    require_current: bool,
 ) -> tuple[set[int], dict[int, dict[str, Any]]]:
     denied: set[int] = set()
     evidence: dict[int, dict[str, Any]] = {}
@@ -238,7 +239,7 @@ def _shared_evidence(
             row,
             hits[i],
             _served_digest(hits[i], parked),
-            require_current=bool(hits[i].score_components.get("named_match")),
+            require_current=require_current,
         )
         if held is False:
             denied.add(i)
@@ -465,17 +466,11 @@ async def _unconfirmed_names(
     heads: dict[IdentityKey, dict[str, Any]] | None,
     evidence: dict[int, dict[str, Any]],
     *,
-    replacing_name: bool,
+    named: set[int],
+    current_required: bool,
 ) -> set[int]:
     """A match and any row that might take its place must still qualify.
     A change in reviewers can leave the text and its digest intact."""
-    named = {
-        i
-        for i, hit in enumerate(hits)
-        if _fact_row(hit) and not hit.governed and hit.score_components.get("named_match")
-    }
-    # Replacements are checked after the original names have been read.
-    current_required = bool(named) or replacing_name
     denied = named - evidence.keys()
     if rule := hard_tag_filter(input):
         denied.update(
@@ -539,14 +534,23 @@ async def _head_evidence(
                 parked=parked,
             ),
         )
+    named = {
+        i
+        for i, hit in enumerate(hits)
+        if _fact_row(hit) and not hit.governed and hit.score_components.get("named_match")
+    }
+    # Replacements are checked after the original names have been read.
+    current_required = bool(named) or replacing_name
     denied_memory, evidence = _memory_evidence(input, hits, keys, rows, parked=parked)
-    denied_shared, shared_evidence = _shared_evidence(hits, shared_keys, shared, parked=parked)
+    denied_shared, shared_evidence = _shared_evidence(
+        hits, shared_keys, shared, parked=parked, require_current=current_required
+    )
     denied = denied_memory | denied_shared
     if parked:
         denied |= await _label_denied(input, hits, label_keys, rows)
     evidence.update(shared_evidence)
     denied |= await _unconfirmed_names(
-        input, hits, keys, rows, evidence, replacing_name=replacing_name
+        input, hits, keys, rows, evidence, named=named, current_required=current_required
     )
     return denied, evidence, shared
 

@@ -136,7 +136,11 @@ async def rising(
     threshold = effective_abstain_threshold(
         settings.memory_search_abstain_threshold, run.ns_calibration
     )
-    least = max(_noise_floor(input, run.ns_calibration), threshold)
+    least = _noise_floor(input, run.ns_calibration)
+    # A direct read can fill an empty place with a warned result, just as
+    # the original ranking would. Passing another row still takes a strong hit.
+    if not vacancies or input._answer_candidate is not None:
+        least = max(least, threshold)
 
     def eligible(hit: _MemorySearchHit) -> bool:
         named = bool(hit.score_components.get("named_match"))
@@ -262,9 +266,10 @@ def check_names(
     if not ctx.actual_work.get("identifier_pinned"):
         return hits, 0
     named = [h for h in (*window, *rows) if h.score_components.get("named_match")]
-    # The first read may already have removed every named hit.
-    # Discard rejected replacements from the later pages too.
-    if not named and not rows:
+    # Postgres can replace the last name before this check. Test each surviving
+    # substitute against the same floor as a row drawn from the tail.
+    replacements = [h for h in hits if id(h) in ctx.named_replacements]
+    if not named and not rows and not replacements:
         return hits, 0
 
     threshold = effective_abstain_threshold(
@@ -292,7 +297,7 @@ def check_names(
     gone = {id(h) for h in (*named, *rows) if id(h) not in kept}
     gone.update(
         id(h)
-        for h in rows
+        for h in (*rows, *replacements)
         if not tag_demoted(ctx.input, h)
         and not can_promote(
             ctx.input, h, by_name=bool(h.score_components.get("named_match")), abstain=threshold
