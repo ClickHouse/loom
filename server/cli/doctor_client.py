@@ -2116,8 +2116,10 @@ def _spool_waiting(tmp: Path, now_ms: float, max_ms: float) -> tuple[int, float]
                 continue
             # A line the hooks never replay is not waiting (write-spool.mjs parsed). The float
             # bound refuses NaN, Infinity and an integer the hooks read as Infinity.
-            ids = [line.get(k) for k in ("srv", "tid", "op", "key")]
-            if not all(isinstance(v, str) and v for v in ids):
+            ids = [
+                v for k in ("srv", "tid", "op", "key") if isinstance(v := line.get(k), str) and v
+            ]
+            if len(ids) != 4:
                 continue
             if isinstance(ts, bool) or not isinstance(ts, int | float):
                 continue

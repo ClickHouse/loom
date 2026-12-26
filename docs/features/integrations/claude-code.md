@@ -330,8 +330,8 @@ replay reaches.
 A detached process
 posts the file again at a session start, or when a later `observe.record` or
 `cost.record_turns` is answered 2xx, with the first send's `Idempotency-Key`, and
-removes each line once the server took or refused it; a line whose cited run the server
-does not know is posted once more without the citation first. A session off the record writes
+removes each line once the server took or refused it. A line whose cited run the server
+does not know is posted once more, without the citation. A session off the record writes
 none, and a token with no `jti` has no file. `loom-write-spool-<hash>.drops.json` holds
 only counts of the writes dropped, by reason. `loom doctor --client` shows both.
 
