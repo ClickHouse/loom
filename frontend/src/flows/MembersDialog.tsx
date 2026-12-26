@@ -469,7 +469,7 @@ export function MembersDialog({
   // The person under every spelling a grant here or on a parent ties to whoami's.
   const me = mySpellings(whoami?.subject || "", [...(rows ?? []), ...(inherited ?? []).flatMap((p) => p.rows ?? [])]);
   const myRow = rows?.find((r) => namesMe(r, me));
-  const canManage = manage ?? holdsAdminGrant(whoami, myRow, held);
+  const canManage = manage ?? holdsAdminGrant(whoami, myRow, held, namespace);
   // What a change of members does to the documents imported here, read at each open for
   // whoever can make one.
   const copies = useImportedCopies(org, namespace, open && canManage);

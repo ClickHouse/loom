@@ -175,10 +175,11 @@ export type ReviewEntry = "hidden" | "listed" | "counted";
  *  there; a role still being read has none, so the rail never shows an entry it then takes
  *  away. A known role reads the count. A role that settled unknown (the membership read
  *  failed, or it holds no active grant here) keeps the entry, so the page stays reachable,
- *  and reads no count: an unknown role makes no request. */
+ *  and reads no count: an unknown role makes no request. Nor does a token known to hold no
+ *  role here. */
 export function reviewEntry(whoami: WhoAmI | null, read: NamespaceRoleRead, memory: boolean): ReviewEntry {
   if (!whoami || read.loading || (!memory && !whoami.declassifies)) return "hidden";
-  return read.role ? "counted" : "listed";
+  return read.role && read.role !== "none" ? "counted" : "listed";
 }
 
 /** The rail's groups for a caller: `RAIL_GROUPS` with Review queue left out, listed, or

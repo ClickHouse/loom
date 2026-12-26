@@ -1,6 +1,6 @@
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { adminEverywhere, hasAdminClaim } from "./role";
-import type { NamespaceRole } from "./namespaceRole";
+import type { HeldRole } from "./namespaceRole";
 
 /**
  * "The dashboard never issues a request the token cannot make; when the
@@ -92,19 +92,19 @@ export const OP_MIN_ROLE = {
 
 export type GatedOp = keyof typeof OP_MIN_ROLE;
 
-export const RANK: Record<MinRole, number> = { viewer: 1, writer: 2, admin: 3 };
+// `none`: the server answered that the token holds no role there (`HeldRole`), below viewer.
+export const RANK: Record<HeldRole, number> = { none: 0, viewer: 1, writer: 2, admin: 3 };
 
 /**
  * True when the client can show that the current principal is allowed to
- * call `op` on the current namespace. An admin claim that reaches every
- * namespace (`adminEverywhere`; or auth off) is enough for anything; otherwise
- * `role` must be known and reach the op's minimum. `null` — list_mine not loaded, failed, or holding no row for the
- * namespace — is "unknown", and unknown never sends a request.
+ * call `op` on the current namespace: a known `role` that reaches the op's minimum, which
+ * `roleOnNamespace` reads as admin for an admin claim that reaches the namespace. With no
+ * role read (`null`: no namespace, list_mine not loaded, failed, or holding no row for the
+ * namespace), an admin claim that reaches every namespace (`adminEverywhere`; or auth off)
+ * is enough for anything, and any other caller is "unknown", which never sends a request.
  */
-export function canCall(op: GatedOp, role: NamespaceRole | null, whoami: WhoAmI | null): boolean {
-  if (adminEverywhere(whoami)) return true;
-  if (role === null) return false;
-  return RANK[role] >= RANK[OP_MIN_ROLE[op].min];
+export function canCall(op: GatedOp, role: HeldRole | null, whoami: WhoAmI | null): boolean {
+  return role === null ? adminEverywhere(whoami) : RANK[role] >= RANK[OP_MIN_ROLE[op].min];
 }
 
 /**

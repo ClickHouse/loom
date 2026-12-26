@@ -550,3 +550,142 @@ describe("AccessTab's reasons for an unread or a scoped caller", () => {
     expect(approveGrant).not.toHaveBeenCalled();
   });
 });
+
+describe("AccessTab for a caller with no row on the repository", () => {
+  const line = "Needs maintainer on acme/app @ main. A maintainer of it can grant that.";
+  const repo = { org: "dev", namespace: "code-app", repo: "acme/app", branch: "main", source: "registry" } as never;
+  const unavailable = (b: HTMLElement) => {
+    expect(b).toHaveAttribute("aria-disabled", "true");
+    expect(b).toHaveAccessibleDescription(line);
+  };
+  // list_mine read the token's roles and answered no row for the repository.
+  const noRow = () => Object.assign([], { token_roles_read: true });
+
+  afterEach(() => {
+    approveGrant.mockReset();
+    revokeGrant.mockReset();
+    useStore.setState({ myNamespaces: null });
+  });
+
+  // An org or platform admin's own reach covers no repository above viewer
+  // (`authz._reach_covers`): a platform admin reads the readers and manages nothing.
+  it("offers a platform admin none of a maintainer's controls, and sends nothing", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "pat", org: "dev", roles: ["PLATFORM_ADMIN"], reads_org: true },
+      myNamespaces: noRow(),
+    });
+    render(<AccessTab id={{ org: "dev", namespace: "code-app" }} repo={repo} />);
+    const waiting = await screen.findByRole("region", { name: "Waiting for approval" });
+    expect(screen.getByTestId("access-locked")).toHaveTextContent(line);
+    expect(screen.getByLabelText("Join rule")).toHaveAccessibleDescription(line);
+    const controls = [
+      screen.getByRole("button", { name: "Description & more" }),
+      within(waiting).getByRole("button", { name: "Approve all" }),
+      ...within(waiting).getAllByRole("button", { name: /^(Approve as|Decline)/ }),
+      screen.getByRole("button", { name: "Remove alice" }),
+      within(screen.getByRole("form", { name: "Add a reader" })).getByRole("button", { name: "Add" }),
+      screen.getByRole("button", { name: "Retire…" }),
+    ];
+    for (const b of controls) {
+      unavailable(b);
+      fireEvent.click(b);
+    }
+    expect(screen.getByLabelText("Login handle or email of the reader to add")).toBeDisabled();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(approveGrant).not.toHaveBeenCalled();
+    expect(revokeGrant).not.toHaveBeenCalled();
+    expect(removeCodeRepo).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  // The gate admits an org admin's own token to the ops that administer access on every
+  // namespace of its org, a repository included (`authz._administers_access`), and to no
+  // other admin op there: the join rule, the settings and the retirement stay a maintainer's.
+  it("offers an org admin's own token the readers' controls, and no other maintainer control", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "olga", org: "dev", roles: ["ORG_ADMIN"], reads_org: true },
+      myNamespaces: noRow(),
+    });
+    render(<AccessTab id={{ org: "dev", namespace: "code-app" }} repo={repo} />);
+    const waiting = await screen.findByRole("region", { name: "Waiting for approval" });
+    expect(screen.getByTestId("access-locked")).toHaveTextContent(line);
+    expect(screen.getByLabelText("Join rule")).toHaveAccessibleDescription(line);
+    for (const name of ["Description & more", "Retire…"]) {
+      const b = screen.getByRole("button", { name });
+      unavailable(b);
+      fireEvent.click(b);
+    }
+    expect(removeCodeRepo).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // The readers' controls are the org admin's to use.
+    const add = screen.getByRole("form", { name: "Add a reader" });
+    expect(within(add).getByLabelText("Login handle or email of the reader to add")).not.toBeDisabled();
+    expect(within(add).getByRole("button", { name: "Add" })).not.toHaveAccessibleDescription(line);
+    for (const b of [
+      within(waiting).getByRole("button", { name: "Approve all" }),
+      ...within(waiting).getAllByRole("button", { name: /^(Approve as|Decline)/ }),
+      screen.getByRole("button", { name: "Remove alice" }),
+    ])
+      expect(b).not.toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(within(waiting).getAllByRole("button", { name: "Decline" })[0]);
+    await vi.waitFor(() =>
+      expect(approveGrant).toHaveBeenCalledWith({ org: "dev", namespace: "code-app" }, "bob", "reject", undefined),
+    );
+  });
+
+  // The gate's claim step admits a `*` admin claim on a repository its token does not name.
+  it("offers a `*` admin claim every maintainer control", async () => {
+    useStore.setState({
+      whoami: {
+        authenticated: true,
+        subject: "dana",
+        org: "dev",
+        roles: ["ADMIN"],
+        namespaces: ["*"],
+        reads_org: true,
+      },
+      myNamespaces: noRow(),
+    });
+    render(<AccessTab id={{ org: "dev", namespace: "code-app" }} repo={repo} />);
+    const waiting = await screen.findByRole("region", { name: "Waiting for approval" });
+    expect(screen.queryByTestId("access-locked")).toBeNull();
+    for (const b of [
+      ...within(waiting).getAllByRole("button", { name: /^(Approve as|Decline)/ }),
+      screen.getByRole("button", { name: "Description & more" }),
+      screen.getByRole("button", { name: "Retire…" }),
+    ])
+      expect(b).not.toHaveAttribute("aria-disabled", "true");
+  });
+
+  // A `*` admin claim on a token that also names the repository is capped there at the grant
+  // its subject holds (`authz.claim_cap`).
+  it("holds a `*` admin claim to the reader grant on a repository its token also names", async () => {
+    useStore.setState({
+      whoami: {
+        authenticated: true,
+        subject: "dave",
+        org: "dev",
+        roles: ["ADMIN"],
+        namespaces: ["*", "code-app"],
+        reads_org: true,
+      },
+      myNamespaces: Object.assign(
+        [{ namespace: "code-app", role: "viewer", status: "active", kind: "code" }] as never[],
+        { token_roles_read: true },
+      ),
+    });
+    listGrants.mockResolvedValue({
+      rows: [
+        grant("alice", { role: "admin" }),
+        grant("dave"),
+        grant("bob", { status: "pending", pending_since: "2025-03-05 09:00:00" }),
+      ],
+    });
+    render(<AccessTab id={{ org: "dev", namespace: "code-app" }} repo={repo} />);
+    await screen.findByRole("region", { name: "Waiting for approval" });
+    expect(screen.getByTestId("access-locked")).toHaveTextContent(line);
+    unavailable(screen.getAllByRole("button", { name: /^Approve as/ })[0]);
+    unavailable(screen.getByRole("button", { name: "Retire…" }));
+  });
+});

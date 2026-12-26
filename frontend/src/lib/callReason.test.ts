@@ -24,6 +24,15 @@ const token = (roles: string[], namespaces: string[]): WhoAmI => ({
   namespaces,
 });
 const SERVER = "The server decides this token's access to team; it does not show here.";
+// list_mine's rows with what it says beside them: `true` when the gate answered the token's
+// own role on each row it is asked on.
+const listed = (rows: MyNamespaceEntry[], token_roles_read: boolean) => Object.assign(rows, { token_roles_read });
+// The read a page makes of the caller's role on team, from whoami and list_mine's rows.
+const readOf = (who: WhoAmI, rows: MyNamespaceEntry[]) => ({
+  role: roleOnNamespace(who, rows, "team"),
+  loading: false,
+  rows,
+});
 
 describe("roleGap", () => {
   it("says why a role is not known yet", () => {
@@ -145,18 +154,73 @@ describe("callReason", () => {
     );
   });
 
-  it("leaves it to the server when a `*` claim's flat role reaches the op over a lower grant row", () => {
-    const read = { role: "viewer" as const, loading: false, rows: [row("viewer")] };
-    expect(callReason("memory.pin", read, token(["WRITER"], ["*"]), "team")).toBe(SERVER);
+  it("offers a `*` claim what its flat role reaches over a lower grant row, as the gate admits it", () => {
+    // `authz.claim_cap` caps only a namespace the token names: the gate's claim step admits
+    // a `*` writer claim at writer where its subject holds a viewer grant.
+    const rows = listed([row("viewer")], true);
+    const star = token(["WRITER"], ["*"]);
+    expect(callReason("memory.pin", readOf(star, rows), star, "team")).toBeNull();
+    expect(needsLine("memory.pin", readOf(star, rows), star, "team")).toBeNull();
+    expect(callReason("memory.unpin", readOf(star, rows), star, "team")).toBe(
+      "Needs admin on team. An admin of it can grant that.",
+    );
     // A flat role below the op, or a token that names the namespace, keeps "Needs".
-    expect(callReason("memory.pin", read, token(["VIEWER"], ["*"]), "team")).toMatch(/^Needs writer/);
-    expect(callReason("memory.pin", read, token(["WRITER"], ["*", "team"]), "team")).toMatch(/^Needs writer/);
-    expect(callReason("memory.unpin", read, token(["WRITER"], ["*"]), "team")).toMatch(/^Needs admin/);
+    const viewer = token(["VIEWER"], ["*"]);
+    expect(callReason("memory.pin", readOf(viewer, rows), viewer, "team")).toMatch(/^Needs writer/);
+    const named = token(["WRITER"], ["*", "team"]);
+    expect(callReason("memory.pin", readOf(named, rows), named, "team")).toMatch(/^Needs writer/);
     // A `platform_admin` the token does not wield counts as `writer`, which the `*` claim carries.
     const held = { ...token(["PLATFORM_ADMIN"], ["*"]), wielded_roles: ["WRITER"] };
-    expect(callReason("memory.pin", read, held, "team")).toBe(SERVER);
-    expect(needsLine("memory.pin", read, held, "team")).toBeNull();
-    expect(callReason("memory.unpin", read, held, "team")).toMatch(/^Needs admin/);
+    expect(callReason("memory.pin", readOf(held, rows), held, "team")).toBeNull();
+    expect(callReason("memory.unpin", readOf(held, rows), held, "team")).toMatch(/^Needs admin/);
+  });
+
+  it("offers nothing where the server answered that the token holds no role", () => {
+    // A restricted namespace the token names with no direct grant: list_mine answers its
+    // claim-only row with no `token_role`, in a list that read the token's roles.
+    const flat = { ...token(["ADMIN"], ["team"]), reads_org: false };
+    const rows = listed([{ ...row("jwt"), token_role: null }], true);
+    const read = readOf(flat, rows);
+    expect(read.role).toBe("none");
+    expect(roleGap(read, flat, "team")).toBeNull();
+    expect(callReason("memory.list", read, flat, "team")).toBe("Needs viewer on team. An admin of it can grant that.");
+    expect(callReason("memory.set", read, flat, "team")).toBe("Needs writer on team. An admin of it can grant that.");
+    expect(needsLine("memory.unpin", read, flat, "team")).toBe("Needs admin on team. An admin of it can grant that.");
+    expect(manageLine(flat, false, false, "team", read.role)).toBe(
+      "Needs admin on team. An admin of it can grant that.",
+    );
+    // A token whose role is its own on each row is told it holds none there.
+    const scoped: WhoAmI = { ...token([], ["team"]), ns_roles: { team: "writer" } };
+    const none = readOf(scoped, listed([row("admin")], true));
+    expect(none.role).toBe("none");
+    expect(callReason("memory.list", none, scoped, "team")).toBe(
+      `Needs viewer on team. This token holds no role there: ${LIMITS}`,
+    );
+    expect(manageLine(scoped, true, false, "team", none.role)).toBe(
+      `Needs admin on team. This token holds no role there: ${LIMITS}`,
+    );
+    // The same rows in a list that did not read the token's roles: the server decides.
+    const unread = readOf(scoped, listed([row("admin")], false));
+    expect(unread.role).toBeNull();
+    expect(callReason("memory.list", unread, scoped, "team")).toBe(SERVER);
+  });
+
+  it("holds a `*` admin claim to the grant on a namespace its token also names", () => {
+    // `authz.claim_cap`: the token names team, where its subject holds a viewer grant.
+    const starNamed = { ...token(["ADMIN"], ["*", "team"]), reads_org: true };
+    const read = readOf(starNamed, listed([row("viewer")], true));
+    expect(read.role).toBe("viewer");
+    expect(callReason("memory.list", read, starNamed, "team")).toBeNull();
+    expect(callReason("memory.set", read, starNamed, "team")).toBe(
+      "Needs writer on team. An admin of it can grant that.",
+    );
+    expect(needsLine("memory.unpin", read, starNamed, "team")).toBe(
+      "Needs admin on team. An admin of it can grant that.",
+    );
+    // Its role there is unknown while list_mine is unread; elsewhere the claim needs no row.
+    const unread = { role: null, loading: false, rows: null };
+    expect(callReason("memory.set", unread, starNamed, "team")).toBe("Couldn't check your access to team.");
+    expect(callReason("memory.unpin", unread, starNamed, "elsewhere")).toBeNull();
   });
 
   // Fails when the register asks a reader for more than the read needs, or offers a writer
@@ -205,8 +269,9 @@ describe("needsLine", () => {
     expect(needsLine("knowledge.delete", viewer, token(["USER"], []), "team")).toBe(
       "Needs writer on team. An admin of it can grant that.",
     );
-    // A `*` writer claim is never capped by a grant row: the server decides.
-    expect(needsLine("knowledge.delete", viewer, token(["WRITER"], ["*"]), "team")).toBeNull();
+    // A `*` writer claim is never capped by a grant row: its role there is writer.
+    const star = token(["WRITER"], ["*"]);
+    expect(needsLine("knowledge.delete", readOf(star, [row("viewer")]), star, "team")).toBeNull();
     // Not known yet, or allowed: no line.
     expect(
       needsLine("knowledge.delete", { role: null, loading: true, rows: null }, token(["USER"], []), "team"),

@@ -1,14 +1,14 @@
 import { useCallback } from "react";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { OP_MIN_ROLE, RANK, type GatedOp, type MinRole } from "./canCall";
-import { adminEverywhere, rolePerRow, wieldedRoles } from "./role";
+import { adminOn, rolePerRow, starOnly } from "./role";
 import {
   canWrite,
   needsRole,
   roleOnNamespace,
   serverDecides,
   useNamespaceRoleRead,
-  type NamespaceRole,
+  type HeldRole,
   type NamespaceRoleRead,
 } from "./namespaceRole";
 import { useStore } from "./state";
@@ -333,11 +333,10 @@ function minOf(op: GatedNamespaceOp): MinRole {
     : OP_MIN_ROLE[op as GatedOp].min;
 }
 
-/** `canCall` for a control that needs `min`: an admin claim that reaches every namespace, or a
- *  known role reaching it. */
-function allows(min: MinRole, role: NamespaceRole | null, whoami: WhoAmI | null): boolean {
-  if (adminEverywhere(whoami)) return true;
-  return role !== null && RANK[role] >= RANK[min];
+/** `canCall` for a control that needs `min` on `namespace`: a known role reaching it, or,
+ *  with no role read, an admin claim that reaches the namespace (`adminOn`). */
+function allows(min: MinRole, role: HeldRole | null, whoami: WhoAmI | null, namespace: string): boolean {
+  return role === null ? adminOn(whoami, namespace) : RANK[role] >= RANK[min];
 }
 
 /** The loading line, named by `name` where it is not the namespace (a repository's label). */
@@ -373,30 +372,15 @@ export function holdsDirectRow(rows: MyNamespaceEntry[] | null, namespace: strin
   return !!row && row.role !== "jwt" && !row.inherited;
 }
 
-/** The token claims `*` without naming `namespace`. */
-function starOnly(whoami: WhoAmI, namespace: string): boolean {
-  const named = whoami.namespaces ?? [];
-  return named.includes("*") && !named.includes(namespace);
-}
-
-/** The token claims `*` without naming `namespace`, with a flat role reaching `min`.
- *  `claim_cap` caps only a named namespace, so a grant row never lowers this claim;
- *  `ns_write` may, unseen here. Not asked for a delegated token, whose role there list_mine's
- *  `token_role` names (`rolePerRow`). */
-function starReaches(whoami: WhoAmI, namespace: string, min: NamespaceRole): boolean {
-  if (!starOnly(whoami, namespace)) return false;
-  const roles = wieldedRoles(whoami).map((r) => r.toLowerCase());
-  return roles.some((r) => r in RANK && RANK[r as NamespaceRole] >= RANK[min]);
-}
-
 /**
  * Why the caller's role on `namespace` is not known, or null when it is: list_mine is still
  * being read (or whoami is), the caller's request to join waits for an admin, list_mine
  * could not be read, or the server decides: a `*` claim that does not name it (list_mine
  * answers no row for one), a token whose role is its own on each namespace (`rolePerRow`)
- * with no `token_role` there, or a token with no flat roles whose whoami lists no `ns_roles`
- * and that holds no direct grant row there (`scopedUnseen`). A null role with list_mine read,
- * a flat token and none of these is no grant at all. `name` is what the lines call it (a repository's label), and
+ * in a list that did not read its role there, or a token with no flat roles whose whoami
+ * lists no `ns_roles` and that holds no direct grant row there (`scopedUnseen`). A null role
+ * with list_mine read, a flat token and none of these is no grant at all, and `"none"` is
+ * the server's answer, not a gap. `name` is what the lines call it (a repository's label), and
  * `approver` who approves a request to join it (a repository's maintainer).
  */
 export function roleGap(
@@ -426,7 +410,7 @@ export function manageLine(
   direct: boolean,
   isCode: boolean,
   name: string,
-  held: NamespaceRole | null = null,
+  held: HeldRole | null = null,
 ): string {
   if (scopedUnseen(whoami, direct)) return serverDecides(name);
   return needsRole("admin", name, whoami, held, isCode);
@@ -444,8 +428,7 @@ export function needsMaintainer(repository: string, whoami: WhoAmI | null = null
  * allows it: the reason an in-page control shows through `ui/Unavailable` instead of
  * disappearing. A role not known yet says why (`roleGap`); a known role, or none at all once
  * list_mine is read, says the role the op needs (`needsRole`), except where the server
- * decides: a `*` claim whose flat role reaches it over a lower grant row (a grant row never
- * caps a `*` claim), or a token scoped per namespace with no direct grant row there.
+ * decides: a token scoped per namespace with no direct grant row there.
  * `repository`, a repository's label, names it in the lines, whose "Needs" and join approver
  * are then its maintainer. `name` names any other place by its title (a collection's).
  */
@@ -473,7 +456,7 @@ export function roleReason(
   repository?: string,
   name: string = repository ?? namespace,
 ): string | null {
-  if (allows(min, read.role, whoami)) return null;
+  if (allows(min, read.role, whoami, namespace)) return null;
   const gap = roleGap(read, whoami, namespace, name, repository ? "a maintainer" : undefined);
   if (gap) return gap;
   return needsRoleLine(min, read, whoami, namespace, repository, name) ?? serverDecides(name);
@@ -501,8 +484,7 @@ function needsRoleLine(
   repository?: string,
   name: string = repository ?? namespace,
 ): string | null {
-  if (allows(min, read.role, whoami) || roleGap(read, whoami, namespace)) return null;
-  if (whoami && !rolePerRow(whoami) && starReaches(whoami, namespace, min)) return null;
+  if (allows(min, read.role, whoami, namespace) || roleGap(read, whoami, namespace)) return null;
   if (scopedUnseen(whoami, holdsDirectRow(read.rows, namespace))) return null;
   return needsRole(min, name, whoami, read.role, !!repository);
 }
@@ -518,9 +500,9 @@ export function codeMember(read: NamespaceRoleRead, namespace: string): boolean 
 }
 
 /** Why the caller cannot write each namespace, for controls that send a write to documents
- *  of several (a group confirm): `needsRole("writer", …)` for a known viewer, else null, so
- *  an unknown role never locks a control. `name` and `isCode` name a repository's trunk by
- *  its label, in its words. */
+ *  of several (a group confirm): `needsRole("writer", …)` for a role known to be below
+ *  writer, else null, so an unknown role never locks a control. `name` and `isCode` name a
+ *  repository's trunk by its label, in its words. */
 export function useWriterReason(): (namespace: string, name?: string, isCode?: boolean) => string | null {
   const whoami = useStore((s) => s.whoami);
   const { rows } = useNamespaceRoleRead(undefined);

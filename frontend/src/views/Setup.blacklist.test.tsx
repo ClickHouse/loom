@@ -211,14 +211,19 @@ describe("Setup's 'Never save' panel", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("a `*` writer claim over a viewer grant gets Add's server-decides line, not the read-only note", async () => {
+  // The gate admits a `*` claim on a namespace the token does not name, whatever the grant.
+  it("a `*` writer claim over a viewer grant gets the add form, and Remove says it needs admin", async () => {
     const star: WhoAmI = { authenticated: true, subject: "w@x", org: ORG, roles: ["WRITER"], namespaces: ["*"] };
     seed(star, [{ ...codeRow(MEMORY_NS, "code"), kind: "memory", role: "viewer" }], MEMORY_NS);
     render(<Setup />);
     await openMemoryTab();
     const add = await screen.findByRole("button", { name: "Add" }, WAIT);
-    expect(add).toHaveAccessibleDescription(/^The server decides this token's access to /);
+    expect(add).not.toHaveAttribute("aria-disabled");
+    expect(add).toHaveAccessibleDescription("");
+    expect(screen.getByLabelText("Text to block")).toBeEnabled();
     expect(screen.queryByText(PRIVACY_FILTERS_READ_ONLY)).not.toBeInTheDocument();
+    const remove = await screen.findByRole("button", { name: /Remove pattern/ }, WAIT);
+    expect(remove).toHaveAccessibleDescription(/^Needs admin on .+\. An admin of it can grant that\.$/);
   });
 
   it("an admin claim lists once and gets the add form and the remove button", async () => {

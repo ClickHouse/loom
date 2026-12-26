@@ -59,6 +59,21 @@ describe("canCall", () => {
     expect(canCall("blacklist.remove", "admin", user(["ADMIN"]))).toBe(true);
   });
 
+  it("goes by a known role over an admin claim the server admits past its claim", () => {
+    // A `*` admin token that also names the namespace is capped there at the grant its
+    // subject holds (`authz.claim_cap`): the role read from that row decides.
+    const starNamed: WhoAmI = { ...user(["ADMIN"]), namespaces: ["*", "team"], reads_org: true };
+    expect(canCall("conflicts.list", "viewer", starNamed)).toBe(true);
+    expect(canCall("blacklist.add", "viewer", starNamed)).toBe(false);
+    expect(canCall("blacklist.remove", "viewer", starNamed)).toBe(false);
+    expect(canCall("blacklist.remove", "admin", starNamed)).toBe(true);
+  });
+
+  it("sends nothing where the server answered that the token holds no role", () => {
+    expect(canCall("memory.list", "none", user(["ADMIN"]))).toBe(false);
+    expect(canCall("conflicts.list", "none", user(["VIEWER"]))).toBe(false);
+  });
+
   it("revision 3: the blacklist ops gate on the role the registry names", () => {
     // Setup's "Never save" panel — the deploy-delta's ten
     // AUTH_INSUFFICIENT from a viewer token with no memory namespace.

@@ -91,7 +91,7 @@ import { focusViewHeading, keyedTarget } from "../../lib/place";
 import { ApiError } from "../../lib/errors";
 import { fmtInt, formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
-import { useNamespaceRoleRead, type NamespaceRole } from "../../lib/namespaceRole";
+import { useNamespaceRoleRead, type HeldRole } from "../../lib/namespaceRole";
 import { PAGE_OP_MIN_ROLE, callReason, needsLine, type GatedNamespaceOp } from "../../lib/callReason";
 import { useOpReason } from "../../lib/useOpReason";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
@@ -615,7 +615,7 @@ function viewLabel(label: string, count: ReturnType<typeof tabWork>) {
 export function whoDecides(
   work: Work,
   kinds: readonly string[],
-  role: NamespaceRole | null,
+  role: HeldRole | null,
   namespace: string,
   own = false,
 ) {

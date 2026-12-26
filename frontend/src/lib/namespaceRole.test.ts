@@ -31,6 +31,9 @@ const row = (
 });
 
 const user = (roles: string[]): WhoAmI => ({ authenticated: true, subject: "u@example.com", org: "dev", roles });
+// list_mine's rows with what it says beside them: `true` when the gate answered the token's
+// own role on each row it is asked on, `false` when it could not.
+const listed = (rows: MyNamespaceEntry[], token_roles_read: boolean) => Object.assign(rows, { token_roles_read });
 
 describe("roleOnNamespace", () => {
   it("is unknown without whoami or a namespace", () => {
@@ -91,12 +94,86 @@ describe("roleOnNamespace", () => {
     expect(roleOnNamespace(user(["VIEWER"]), mine, "reporter-public")).toBe("viewer");
     expect(roleOnNamespace(user(["WRITER"]), mine, "reporter-public")).toBe("writer");
     expect(roleOnNamespace(user([]), mine, "reporter-public")).toBeNull();
-    // So does a row in a list whose token roles were read: the tab adds one for a namespace
-    // the server admits a `*` claim to past its grants (`readsOrg`, `lib/ownReach.ts`),
-    // which the gate was not asked about and the claim covers.
-    const reached = Object.assign([row("team-x", "jwt")], { token_roles_read: true });
+  });
+
+  it("reads a claim-only row the gate answered with no role as none, below viewer", () => {
+    // A restricted namespace the token names, with no direct grant of its subject: the gate
+    // admits the token at no role there, and list_mine says it read the token's roles.
+    const flat: WhoAmI = { ...user(["ADMIN"]), namespaces: ["sealed"], reads_org: false };
+    const sealed = () => [{ ...row("sealed", "jwt"), token_role: null }];
+    expect(roleOnNamespace(flat, listed(sealed(), true), "sealed")).toBe("none");
+    expect(roleOnNamespace({ ...flat, roles: ["VIEWER"] }, listed(sealed(), true), "sealed")).toBe("none");
+    // A list that could not read the roles, or an older replica's without the flag, did not
+    // say: the flat claim stands, as the claim reaches the namespace.
+    expect(roleOnNamespace(flat, listed(sealed(), false), "sealed")).toBe("admin");
+    expect(roleOnNamespace(flat, sealed(), "sealed")).toBe("admin");
+  });
+
+  it("never reads none from a row the tab added, which list_mine did not answer", () => {
+    // The tab adds a row for a namespace the server admits a `*` claim to past its grants
+    // (`readsOrg`, `lib/ownReach.ts`): the gate was not asked about it and the claim covers it.
+    const reached = listed([{ ...row("team-x", "jwt"), added: true as const }], true);
     const starWriter: WhoAmI = { ...user(["WRITER"]), namespaces: ["*"], reads_org: true };
     expect(roleOnNamespace(starWriter, reached, "team-x")).toBe("writer");
+    expect(canWrite(roleOnNamespace(starWriter, reached, "team-x"))).toBe(true);
+    // A token whose role is its own on each row has none the tab can read there: unknown.
+    const scoped: WhoAmI = { ...user([]), ns_roles: { "team-x": "writer" } };
+    expect(roleOnNamespace(scoped, reached, "team-x")).toBeNull();
+  });
+
+  it("reads a `*` claim over a grant row as the higher of the two, as the gate admits either", () => {
+    // `authz.claim_cap` caps only a namespace the token names: a `*` claim passes the gate's
+    // claim step at its own role, and the grant step at the grant's.
+    const star = (roles: string[], namespaces = ["*"]): WhoAmI => ({ ...user(roles), namespaces, reads_org: true });
+    const mine = listed(
+      [row("team", "viewer"), row("mine", "admin"), { ...row("lent", "viewer"), inherited: true }],
+      true,
+    );
+    expect(roleOnNamespace(star(["WRITER"]), mine, "team")).toBe("writer");
+    expect(roleOnNamespace(star(["WRITER"]), mine, "mine")).toBe("admin");
+    expect(roleOnNamespace(star(["VIEWER"]), mine, "team")).toBe("viewer");
+    expect(roleOnNamespace(star(["VIEWER"]), mine, "mine")).toBe("admin");
+    // A grant read through a creator is a grant step too.
+    expect(roleOnNamespace(star(["WRITER"]), mine, "lent")).toBe("writer");
+    // A token that also names the namespace is capped at the grant held there.
+    expect(roleOnNamespace(star(["WRITER"], ["*", "team"]), mine, "team")).toBe("viewer");
+    // A claim over named namespaces that does not name it: the grant alone.
+    expect(roleOnNamespace(star(["WRITER"], ["mine"]), mine, "team")).toBe("viewer");
+  });
+
+  it("caps a `*` admin claim at the grant held on a namespace the token also names", () => {
+    const starNamed: WhoAmI = { ...user(["ADMIN"]), namespaces: ["*", "team"], reads_org: true };
+    const mine = listed([row("team", "viewer")], true);
+    expect(roleOnNamespace(starNamed, mine, "team")).toBe("viewer");
+    expect(roleOnNamespace(starNamed, mine, "elsewhere")).toBe("admin");
+    // Its role there is the row's: unknown until list_mine is read.
+    expect(roleOnNamespace(starNamed, null, "team")).toBeNull();
+    expect(roleOnNamespace(starNamed, null, "elsewhere")).toBe("admin");
+    // No grant row of its subject there: the gate's answer on the claim-only row.
+    const claimOnly = listed([{ ...row("team", "jwt"), token_role: "admin" as const }], true);
+    expect(roleOnNamespace(starNamed, claimOnly, "team")).toBe("admin");
+    // An org admin's own reach is capped by no grant row.
+    const orgAdmin: WhoAmI = { ...user(["ORG_ADMIN"]), namespaces: ["team"], reads_org: true };
+    expect(roleOnNamespace(orgAdmin, mine, "team")).toBe("admin");
+  });
+
+  it("reads a repository's role from its rows for a caller whose own reach alone names it", () => {
+    // `authz._reach_covers`: an org or platform admin's own reach covers no repository.
+    const orgAdmin: WhoAmI = { ...user(["ORG_ADMIN"]), reads_org: true };
+    const platform = user(["PLATFORM_ADMIN"]);
+    const none = listed([], true);
+    expect(roleOnNamespace(orgAdmin, none, "code-app", true)).toBeNull();
+    expect(roleOnNamespace(platform, none, "code-app", true)).toBeNull();
+    expect(roleOnNamespace(orgAdmin, listed([row("code-app", "viewer")], true), "code-app", true)).toBe("viewer");
+    expect(roleOnNamespace(orgAdmin, listed([row("code-app", "admin")], true), "code-app", true)).toBe("admin");
+    // A row the tab added for a link the reach opened says nothing of a role there.
+    const reached = listed([{ ...row("code-app", "jwt"), added: true as const }], true);
+    expect(roleOnNamespace(platform, reached, "code-app", true)).toBeNull();
+    // A `*` admin claim covers the repository at the gate's claim step.
+    expect(roleOnNamespace({ ...orgAdmin, namespaces: ["*"] }, none, "code-app", true)).toBe("admin");
+    expect(roleOnNamespace({ authenticated: false }, null, "code-app", true)).toBe("admin");
+    // Elsewhere the same reach is admin with no row.
+    expect(roleOnNamespace(orgAdmin, none, "team")).toBe("admin");
   });
 
   it("takes the role the server's gate gives the token there (token_role) over the claim and the grant", () => {
@@ -113,6 +190,12 @@ describe("roleOnNamespace", () => {
     // A grant row without one (from a replica that does not answer it) is the server's to
     // decide: the person's writer grant is the most this token holds there, not what it holds.
     expect(roleOnNamespace(scoped, mine, "notes")).toBeNull();
+    expect(roleOnNamespace(scoped, listed([row("notes", "writer")], false), "notes")).toBeNull();
+    // In a list that read the token's roles, the gate answered: the token holds none there.
+    expect(roleOnNamespace(scoped, listed([row("notes", "writer")], true), "notes")).toBe("none");
+    expect(roleOnNamespace(scoped, listed([{ ...row("lent", "writer"), inherited: true }], true), "lent")).toBe("none");
+    // A pending row is not asked about: unknown either way.
+    expect(roleOnNamespace(scoped, listed([row("notes", "writer", "pending")], true), "notes")).toBeNull();
     // A flat token's claim-only row the gate could not read takes the flat claim.
     expect(roleOnNamespace(user(["WRITER"]), [{ ...row("x", "jwt"), token_role: null }], "x")).toBe("writer");
   });
@@ -144,11 +227,29 @@ describe("needsRole", () => {
     expect(needsRole("writer", "team", null)).toBe("Needs writer on team. An admin of it can grant that.");
     expect(needsRole("admin", "team", null)).toBe("Needs admin on team. An admin of it can grant that.");
   });
+
+  it("tells a token whose role is its own that it holds none there, where the server said so", () => {
+    const scoped: WhoAmI = { ...user([]), ns_roles: { team: "viewer" } };
+    expect(needsRole("writer", "team", scoped, "none")).toBe(
+      `Needs writer on team. This token holds no role there: ${LIMITS}`,
+    );
+    expect(needsRole("admin", "acme/app @ main", scoped, "none", true)).toBe(
+      `Needs maintainer on acme/app @ main. This token holds no role there: ${LIMITS}`,
+    );
+    // Unknown stays the server's to decide, and a flat token is told who grants the role.
+    expect(needsRole("writer", "team", scoped, null)).toBe(
+      "The server decides this token's access to team; it does not show here.",
+    );
+    expect(needsRole("writer", "team", user(["ADMIN"]), "none")).toBe(
+      "Needs writer on team. An admin of it can grant that.",
+    );
+  });
 });
 
 describe("canWrite", () => {
-  it("locks only a known viewer", () => {
+  it("locks a known viewer and a token the server said holds no role, never an unknown role", () => {
     expect(canWrite("viewer")).toBe(false);
+    expect(canWrite("none")).toBe(false);
     expect(canWrite("writer")).toBe(true);
     expect(canWrite("admin")).toBe(true);
     expect(canWrite(null)).toBe(true);
@@ -161,8 +262,9 @@ describe("canEditGuide", () => {
     expect(canEditGuide("admin", "personal-alice")).toBe(true);
   });
 
-  it("keeps a viewer, an unknown role and a personal collection reading", () => {
+  it("keeps a viewer, no role, an unknown role and a personal collection reading", () => {
     expect(canEditGuide("viewer", "team")).toBe(false);
+    expect(canEditGuide("none", "team")).toBe(false);
     expect(canEditGuide(null, "team")).toBe(false);
     expect(canEditGuide("admin", "col-me-alice")).toBe(false);
   });
@@ -211,6 +313,42 @@ describe("useNamespaceRoleRead", () => {
       rows: null,
     });
     expect(listMine).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads list_mine for a `*` admin claim on a namespace its token also names", async () => {
+    // The gate caps the claim there at a grant its subject holds (`authz.claim_cap`).
+    listMine.mockResolvedValue(listed([row("team", "viewer")], true));
+    signIn();
+    useStore.setState({ whoami: { ...user(["ADMIN"]), namespaces: ["*", "team"], reads_org: true } });
+    const { result } = renderHook(() => useNamespaceRoleRead("team"));
+    await act(async () => {});
+    expect(result.current).toMatchObject({ role: "viewer", loading: false });
+    expect(listMine).toHaveBeenCalledTimes(1);
+    // A namespace it does not name needs no row.
+    resetNamespaceRoleCache();
+    listMine.mockClear();
+    expect(renderHook(() => useNamespaceRoleRead("elsewhere")).result.current).toEqual({
+      role: "admin",
+      loading: false,
+      rows: null,
+    });
+    expect(listMine).not.toHaveBeenCalled();
+    // With the rows in the store, a write on the named namespace needs writer.
+    useStore.setState({ myNamespaces: listed([row("team", "viewer")], true) });
+    const reason = renderHook(() => useWriterReason()).result.current;
+    expect(reason("team")).toBe("Needs writer on team. An admin of it can grant that.");
+    expect(reason("elsewhere")).toBeNull();
+  });
+
+  it("tells a token the server said holds no role on a namespace that a write there needs writer", () => {
+    signIn();
+    useStore.setState({
+      whoami: { ...user(["WRITER"]), namespaces: ["sealed"], reads_org: false },
+      myNamespaces: listed([{ ...row("sealed", "jwt"), token_role: null }], true),
+    });
+    expect(renderHook(() => useWriterReason()).result.current("sealed")).toBe(
+      "Needs writer on sealed. An admin of it can grant that.",
+    );
   });
 
   it("tells a flat admin claim under a viewer grant that a write there needs writer", () => {

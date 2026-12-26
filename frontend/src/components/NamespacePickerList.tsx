@@ -190,6 +190,7 @@ export function NamespacePickerList({
       description: "",
       joined_at: null,
       is_new: false,
+      added: true,
     }));
   const allRows = unread && stored === null ? fromClaims : known;
 

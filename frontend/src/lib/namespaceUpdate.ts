@@ -10,10 +10,12 @@ import {
 import { OP_MIN_ROLE, RANK, type GatedOp } from "./canCall";
 import {
   adminEverywhere,
+  adminOn,
   canAdministerOrgs,
   claimIn,
   hasAdminClaim,
   hasOrgAdminClaim,
+  hasOwnReach,
   hasPlatformAdminClaim,
   isNamespaceAdmin,
   rolePerRow,
@@ -22,7 +24,7 @@ import {
   wieldedRoles,
 } from "./role";
 import { loadingLine, roleGap, rolesUnseen, unreadLine } from "./callReason";
-import { serverDecides, type NamespaceRole, type NamespaceRoleRead } from "./namespaceRole";
+import { serverDecides, type HeldRole, type NamespaceRoleRead } from "./namespaceRole";
 import { andList } from "./format";
 import { WILDCARD_NAMESPACE, isPersonalCollection, roleWord } from "./namespace";
 import { isServiceSubject } from "./grantSubject";
@@ -69,7 +71,7 @@ export function canSeeReads(whoami: WhoAmI | null, mine: MyNamespaceEntry[] | nu
   if (hasOrgAdminClaim(whoami) || adminEverywhere(whoami)) return true;
   if (!whoami) return false;
   if (mine === null || tokenRolesUnread(whoami, mine)) return true;
-  return mine.some((row) => rowRole(whoami, row) === "admin");
+  return mine.some((row) => rowRole(whoami, row, mine) === "admin");
 }
 
 const WRITER_CLAIMS = new Set(["writer", "admin", "org_admin", "platform_admin"]);
@@ -80,22 +82,36 @@ export function hasWriterClaim(whoami: WhoAmI | null): boolean {
   return claimIn(whoami, WRITER_CLAIMS);
 }
 
-/** The caller administers a namespace whose own grant list (`grants.list`) the screen read,
- *  rather than `namespace.list_mine`: an admin claim that reaches every namespace, or an
- *  active admin grant row. That list does not carry the role a token holds by its claim,
- *  which the gate checks, so `held`, its role there from list_mine (`roleOnNamespace`),
- *  counts in its place: alone for a scoped or delegated token (`rolePerRow`), and for a flat
- *  admin claim on a namespace the token names where its subject holds no grant row to cap
- *  it (`claimDecides`). */
+/** The caller administers `namespace`, whose own grant list (`grants.list`) the screen read,
+ *  rather than `namespace.list_mine`: an admin claim that reaches the namespace (`adminOn`),
+ *  or an active admin grant row. That list does not carry the role a token holds by its
+ *  claim, which the gate checks, so `held`, its role there from list_mine
+ *  (`roleOnNamespace`), counts in its place: alone for a scoped or delegated token
+ *  (`rolePerRow`), and for a flat admin claim on a namespace the token names where its
+ *  subject holds no grant row to cap it (`claimDecides`). On a `repository` an org or
+ *  platform admin's own reach counts for nothing, as `adminOn` and `roleOnNamespace` take
+ *  it: the rows decide. */
 export function holdsAdminGrant(
   whoami: WhoAmI | null,
   grant: { role: string; status?: "active" | "pending" } | undefined,
-  held: NamespaceRole | null,
+  held: HeldRole | null,
+  namespace: string,
+  repository = false,
 ): boolean {
-  if (adminEverywhere(whoami)) return true;
+  if (adminOn(whoami, namespace, repository)) return true;
   if (whoami && rolePerRow(whoami)) return held === "admin";
   if (grant?.role === "admin" && grant.status !== "pending") return true;
   return claimDecides(whoami, grant) && held === "admin";
+}
+
+/** An org admin's own token of `org` that holds org_admin itself (`authz.holds_org_admin`):
+ *  the gate admits it to the ops that administer access (`grants.*`) on every namespace of
+ *  its org but a personal collection, a repository included (`authz._administers_access`),
+ *  and to no other admin op where its reach does not cover the namespace. A platform admin
+ *  claim ranks above org_admin and is not one. whoami does not tell a `*` claim on a token
+ *  its principal does not use itself from that reach: the server refuses it. */
+export function administersAccess(whoami: WhoAmI | null, org: string): boolean {
+  return hasOwnReach(whoami) && whoami?.org === org && !!whoami.roles?.some((r) => r.toLowerCase() === "org_admin");
 }
 
 /** A flat admin claim with no grant row of its subject in the namespace's list (`grant`:
@@ -131,7 +147,7 @@ export function canChangeOrgAdmins(whoami: WhoAmI | null, org: string): boolean 
 
 /** Whether the caller may write the namespace's guide: a known writer or admin, never a
  *  personal collection; an unknown role reads. */
-export function canEditGuide(role: NamespaceRole | null, namespace: string): boolean {
+export function canEditGuide(role: HeldRole | null, namespace: string): boolean {
   return (role === "writer" || role === "admin") && !isPersonalCollection(namespace);
 }
 
