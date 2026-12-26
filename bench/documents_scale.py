@@ -180,7 +180,6 @@ STRIDE_SHARE = "knowledge_window_stride_share"
 CHARACTER_WINDOW = "knowledge_chunk_size"  # served only by a build of character windows
 # The shares of a namespace's and an org's bucket one caller may draw.
 RATE_SHARES = ("ratelimit_actor_fraction", "ratelimit_subject_fraction")
-QUERY_LOG = "system.query_log"  # where `turn_reads` finds each turn's statements
 
 
 @dataclass(frozen=True)
@@ -1562,17 +1561,19 @@ class WorkerBackfill:
                 if PUT_BATCH_FEATURE not in claim.get("server_features", []):
                     self.not_built = "the server does not offer put_batch"
                     break
-                # The turn's lease is never renewed, and a batch still running when it
-                # lapses is refused whole. So the last batch starts while it can take the
-                # op's whole budget and leave the commit its margin, counted from the
-                # claim's send, which the lease cannot predate.
                 turn_s = claim["turn_ends_in_s"]
-                ends = asked + turn_s - self.budget_s - TURN_MARGIN_S
-                if ends <= time.monotonic():
+                if turn_s <= self.budget_s + TURN_MARGIN_S:
+                    # The turn still commits, with no batch, to give its lease back.
                     self.refused = (
                         f"a turn of {turn_s} s is shorter than a put_batch's {self.budget_s:g} s "
                         f"budget and the commit's {TURN_MARGIN_S:g} s margin"
                     )
+                # The turn's lease is never renewed, and a batch still running when it
+                # lapses is refused whole. So the last batch starts while it can take the
+                # op's whole budget and leave the commit its margin, counted from the
+                # claim's send, which the lease cannot predate. A claim that answered too
+                # late for any batch commits its empty turn, and the loop claims again.
+                ends = asked + turn_s - self.budget_s - TURN_MARGIN_S
                 self.turn(claim["claim"], min(ends, deadline))
         self.elapsed_s = time.monotonic() - self.start
 
@@ -1671,24 +1672,24 @@ def live_copies(ch: Any, namespace: str) -> tuple[int, int, int]:
 
 
 def turn_reads(ch: Any, turns: list[WorkerTurn]) -> list[dict[str, int]]:
-    """Each turn's put_batch statements in `QUERY_LOG`, and the rows they read: one read
-    over the run's span, bounded on the log's `(event_date, event_time)` key, that gives
-    each statement to the turn whose window holds it."""
+    """Each turn's put_batch statements in system.query_log, and the rows they read: one
+    read over the run's span, bounded on the log's `(event_date, event_time)` key, that
+    gives each statement to the turn whose window holds it."""
     if not turns:
         return []
     starts = [int(t.started * 1e6) for t in turns]
     ends = [int(t.ended * 1e6) for t in turns]
     found = ch.query(
-        f"""
+        """
 SELECT arrayFirstIndex(
          (a, b) -> toUnixTimestamp64Micro(event_time_microseconds) BETWEEN a AND b,
-         {{starts:Array(Int64)}}, {{ends:Array(Int64)}}) AS turn,
+         {starts:Array(Int64)}, {ends:Array(Int64)}) AS turn,
        count(), sum(read_rows)
-FROM {QUERY_LOG}
-WHERE event_date >= toDate(toDateTime({{lo:UInt32}}))
-  AND event_date <= toDate(toDateTime({{hi:UInt32}}))
-  AND event_time >= toDateTime({{lo:UInt32}}) AND event_time <= toDateTime({{hi:UInt32}})
-  AND type = 'QueryFinish' AND startsWith(log_comment, {{op:String}}) AND turn > 0
+FROM system.query_log
+WHERE event_date >= toDate(toDateTime({lo:UInt32}))
+  AND event_date <= toDate(toDateTime({hi:UInt32}))
+  AND event_time >= toDateTime({lo:UInt32}) AND event_time <= toDateTime({hi:UInt32})
+  AND type = 'QueryFinish' AND startsWith(log_comment, {op:String}) AND turn > 0
 GROUP BY turn""",
         parameters={
             "op": PUT_BATCH + " ",
@@ -1803,12 +1804,10 @@ def worker_backfill(run: Run, keep: Keep) -> dict[str, Any]:
         # The class's default buckets in this checkout, which a server of another build may
         # not share, and the server's shares of them that one caller draws.
         "limits": {
-            **{
-                tier: {"capacity": limits[WRITE_CLASS].capacity, "rate": limits[WRITE_CLASS].rate}
-                for tier, limits in (("namespace", DEFAULT_LIMITS), ("org", DEFAULT_ORG_LIMITS))
-            },
-            **{name: settings.get(name) for name in RATE_SHARES},
+            tier: {"capacity": limits[WRITE_CLASS].capacity, "rate": limits[WRITE_CLASS].rate}
+            for tier, limits in (("namespace", DEFAULT_LIMITS), ("org", DEFAULT_ORG_LIMITS))
         },
+        "rate_shares": {name: settings.get(name) for name in RATE_SHARES},
         "window_settings": windows,
     }
     # Saved before ClickHouse is read, so a run cut short there keeps its timings.
@@ -1971,16 +1970,10 @@ def host() -> dict[str, Any]:
 
 def worker_main(args: argparse.Namespace, env: dict[str, str], base_url: str) -> int:
     """A run of the legs that load no corpus, which run alone."""
-    from server.knowledge.api.models_source_worker import BATCH_ENTRIES_MAX
-
     if set(args.leg) - STANDALONE:
         raise SystemExit(
             f"{WORKER_LEG} runs alone: it needs a server on the local embedder with sign-in "
             "on; run the other legs in another call"
-        )
-    if args.worker_batch is not None and not 1 <= args.worker_batch <= BATCH_ENTRIES_MAX:
-        raise SystemExit(
-            f"--worker-batch takes 1 to {BATCH_ENTRIES_MAX} entries, the most a put_batch carries"
         )
     shape = SIZES[args.size]
     out = args.out or f"bench/out/documents_scale/{WORKER_LEG}-{shape.name}.json"
@@ -2046,8 +2039,16 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("no server: pass --base-url or set LOOM_BASE_URL")
     if args.corpus and not args.corpus_dir:
         raise SystemExit("--corpus needs --corpus-dir, the directory holding its files")
-    if args.worker_batch is not None and WORKER_LEG not in (args.leg or ()):
-        raise SystemExit(f"--worker-batch sizes the batches of --leg {WORKER_LEG} alone")
+    if args.worker_batch is not None:
+        from server.knowledge.api.models_source_worker import BATCH_ENTRIES_MAX
+
+        if WORKER_LEG not in (args.leg or ()):
+            raise SystemExit(f"--worker-batch sizes the batches of --leg {WORKER_LEG} alone")
+        if not 1 <= args.worker_batch <= BATCH_ENTRIES_MAX:
+            raise SystemExit(
+                f"--worker-batch takes 1 to {BATCH_ENTRIES_MAX} entries, the most a put_batch "
+                "carries"
+            )
     if STANDALONE.intersection(args.leg or ()):
         return worker_main(args, env, base_url)
     legs = args.leg or [leg for leg in LEGS if leg not in STANDALONE]

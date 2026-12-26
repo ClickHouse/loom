@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -770,21 +771,22 @@ class _Server:
     """A server for the worker-backfill leg on `clock`. Each call is decoded with its op's
     input model, and a worker call answered with its output model: a body the model
     refuses, or one that names a field the model does not declare, answers 422
-    VALIDATION_FAILED, and an op it does not serve, or one in `unserved`, 404. A claim
-    takes the turn's lease for `turn_s`, then `claim_s` on the clock to answer, and with
-    `attention` set answers `none` naming it instead. A put_batch or a commit that ends
-    past the lease answers 409 CLAIM_LOST and writes nothing. A put stores a new document
-    while the source holds fewer than its assignment's `max_documents` (`cap` in its place
-    when set), and answers `over_cap` past it, `unchanged` for a document it holds, and
-    for one in `failing` `failed` with that code and `retry_after_s`, every later entry
-    `not_attempted`. `refuse` answers the next put_batch calls before any is decoded; the
-    n-th answered call (from 1) takes `batch_s(n)` on the clock."""
+    VALIDATION_FAILED, and an op it does not serve, or one in `unserved`, 404. The n-th
+    claim (from 1) takes the turn's lease for `turn_s`, then `claim_s(n)` on the clock to
+    answer, and with `attention` set answers `none` naming it instead. A put_batch or a
+    commit that ends past the lease answers 409 CLAIM_LOST and writes nothing. A put
+    stores a new document while the source holds fewer than its assignment's
+    `max_documents` (`cap` in its place when set), and answers `over_cap` past it,
+    `unchanged` for a document it holds, and for one in `failing` `failed` with that code
+    and `retry_after_s`, every later entry `not_attempted`. `refuse` answers the next
+    put_batch calls before any is decoded; the n-th answered call (from 1) takes
+    `batch_s(n)` on the clock."""
 
     def __init__(self, clock: ManualClock) -> None:
         self.clock = clock
         self.batch_s: Callable[[int], float] = lambda _n: 0.0
         self.turn_s = 600
-        self.claim_s = 0.0
+        self.claim_s: Callable[[int], float] = lambda _n: 0.0
         self.leased_at = 0.0
         self.attention: list[KnowledgeSourceWorkerAttention] | None = None
         self.features = ["budget_reservations", "put_batch"]
@@ -853,7 +855,7 @@ class _Server:
                 return _ok(idle)
             self.claims += 1
             self.leased_at = self.clock.monotonic()
-            self.clock.advance(self.claim_s)
+            self.clock.advance(self.claim_s(self.claims))
             claim = KnowledgeSourceWorkerClaimOutput(
                 status="claimed",
                 claim=f"w1.1.secret-{self.claims}",
@@ -930,7 +932,7 @@ class _Copies:
 
     def query(self, sql: str, parameters: dict[str, Any] | None = None) -> _Result:
         held = len(self.server.held)
-        if ds.QUERY_LOG in sql:
+        if "system.query_log" in sql:
             self._refuse("query_log")
             turns = len((parameters or {})["starts"])
             return _Result([(k, 2, 1000) for k in range(1, turns + 1)])
@@ -1005,9 +1007,8 @@ def test_worker_backfill_stores_every_document_in_batches_of_500(server: _Server
     assert row["limits"] == {
         "namespace": {"capacity": 40, "rate": 0.5},
         "org": {"capacity": 200, "rate": 20},
-        "ratelimit_actor_fraction": 1.0,
-        "ratelimit_subject_fraction": 1.0,
     }
+    assert row["rate_shares"] == dict.fromkeys(ds.RATE_SHARES, 1.0)
 
 
 def test_the_leg_assigns_room_for_every_document(server: _Server) -> None:
@@ -1229,13 +1230,20 @@ def test_live_copies_statements_run_on_the_production_tables() -> None:
     assert list(run(setup, windows, bound)[0].values()) == [3]
 
 
+class _KeptLog(KeptClient):
+    """A `KeptClient` that reads system.query_log from loom.query_log, a table a test
+    writes."""
+
+    def query(self, sql: str, parameters: Any = None, settings: Any = None) -> SimpleNamespace:
+        return super().query(
+            sql.replace("system.query_log", "loom.query_log"), parameters, settings
+        )
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_turn_reads_give_each_statement_to_its_turn(
-    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_turn_reads_give_each_statement_to_its_turn(tmp_path: Any) -> None:
     # A table with the columns of system.query_log the statement reads, typed as there.
-    monkeypatch.setattr(ds, "QUERY_LOG", "loom.query_log")
-    ch = KeptClient(tmp_path)
+    ch = _KeptLog(tmp_path)
     ch.command(
         "CREATE TABLE loom.query_log (event_date Date, event_time DateTime, "
         "event_time_microseconds DateTime64(6), type Enum8('QueryStart' = 1, "
@@ -1298,7 +1306,7 @@ def test_the_turn_commits_before_its_end(server: _Server, clock: ManualClock) ->
     # claim answered after 4 s leaves three batches of 2 s, then a claim again.
     server.batch_s = lambda _n: 2.0
     server.turn_s = 100
-    server.claim_s = 4.0
+    server.claim_s = lambda _n: 4.0
     _backfill_row(server, docs=60, batch=10)
     ops = [
         op.rsplit(".", 1)[-1] for op, _b, _h in server.sent if op.startswith(f"{ds.WORKER_OPS}.")
@@ -1337,6 +1345,18 @@ def test_a_turn_too_short_for_a_batch_is_refused(server: _Server) -> None:
     assert row["misses"][0] == (
         "a turn of 80 s is shorter than a put_batch's 60 s budget and the commit's 30 s margin"
     )
+
+
+def test_a_claim_answered_too_late_for_a_batch_commits_and_claims_again(server: _Server) -> None:
+    # A turn of 100 s starts batches for 10 s from the claim's send: a claim answered after
+    # 15 s leaves none, so its turn commits empty and the next claim's turn stores.
+    server.batch_s = lambda _n: 2.0
+    server.turn_s = 100
+    server.claim_s = lambda n: 15.0 if n == 1 else 0.0
+    row = _backfill_row(server, docs=20, batch=10)
+    assert row["misses"] == []
+    assert [t["batches"] for t in row["turns"]] == [0, 2]
+    assert [c["listing"] for c in _commits(server)] == ["partial", "complete"]
 
 
 def test_the_hard_stop_names_why_no_turn_started(server: _Server) -> None:
