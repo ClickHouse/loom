@@ -436,6 +436,12 @@ the version whose quote it states, to name a decision maker or owner only as a
 and never to infer either. The server builds the line once, so a client shows it and
 never composes one.
 
+Over MCP, `source_title`, `speaker`, `decision_maker`, `owner` and `line` are fenced as
+data whatever the decision's class
+([provenance](../features/provenance.md#copied-text-reaching-a-model)): the citation keeps
+no class of the row it read the people from, and the quote is its source document's
+words. Over HTTP they are served as built.
+
 ### Citing a document-set statement
 
 An answer cites a SQL result as a fenced `sql` block. A statement that reads document sets

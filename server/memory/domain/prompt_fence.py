@@ -236,7 +236,11 @@ UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_
 # decision a document's mark names (`DecisionPartOut`, under a mark part's `decision`)
 # or a document rests on (`RestsOnOut`, under `rests_on`), and of its successor, which is
 # read from the decisions' records, whose rows' class the read keeps no trace of, and any
-# of which may be copied; and what a mined decision's quotes show of the meeting, chat or
+# of which may be copied; the decision an assistant's citation names (`CitationDecision`,
+# under a citation's `decision`): its decision maker and owner, read off the decision's
+# row, whose class the citation keeps no trace of, its source's title and its quote's
+# speaker, which the quoted document's upstream wrote whatever the row's class, and the
+# line built from all four; and what a mined decision's quotes show of the meeting, chat or
 # document it was mined from (its words, speaker and title, the turns around it, the
 # item's title and topic: `QuoteOut`, `QueueQuote`, `DecisionQuoteHit`, `QueueItem`),
 # which that document's upstream wrote, while the decision row names its own class (a
@@ -258,7 +262,18 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "check_flags": frozenset({"suggestion", "text"}),
     "edges": frozenset({"attributes", "projected"}),
     "edge": frozenset({"attributes", "projected"}),
-    "decision": frozenset({"scenario", "outcome", "successor_scenario"}),
+    "decision": frozenset(
+        {
+            "scenario",
+            "outcome",
+            "successor_scenario",
+            "decision_maker",
+            "owner",
+            "source_title",
+            "speaker",
+            "line",
+        }
+    ),
     "rests_on": frozenset({"scenario", "successor_scenario"}),
     "quote": frozenset({"text", "speaker", "source_title", "turn_before", "turn_after"}),
     "more_quotes": frozenset({"text", "speaker"}),
