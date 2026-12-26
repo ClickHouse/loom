@@ -591,7 +591,7 @@ def _export(scope_type: str, scope_value: str) -> Awaitable[Any]:
 
 # The request a preview of "team" builds for one person, and the row its record keeps of
 # them.
-_PERSON = json.dumps(
+_PERSON_REQUEST = json.dumps(
     {
         "preview_id": "6f1c0f8e-2b4a-4c1e-9a57-0d3e5b7c9a10",
         "namespaces": ["team"],
@@ -609,10 +609,11 @@ _PERSON_ROW = speaker_added.PersonRecord(
 
 async def _per_user_page(auth: AuthInfo) -> Any:
     """erasure.export's next page of a per-user section of a person's export, asked by
-    `auth` as an admin of the namespace the preview searched, with the cursor an org-wide
-    first page issues its subject."""
+    `auth` as an admin of the namespace the preview searched, with a cursor of that
+    section built here and bound to its subject. The refusal comes before the cursor's
+    position is read, so the position is empty."""
     asked = ErasureExportInput(
-        org=HOME, scope_type="speaker", scope_value=_PERSON, requester="ops@example.com"
+        org=HOME, scope_type="speaker", scope_value=_PERSON_REQUEST, requester="ops@example.com"
     )
     scope = export_pages.cursor_scope(
         auth.subject,
