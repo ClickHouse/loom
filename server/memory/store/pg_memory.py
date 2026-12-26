@@ -155,7 +155,7 @@ DUE_AFTER_S = 0.05
 # sent as a stub: a crash or a failover can lose a commit's stage row, and a memory.set
 # answered before its embed stages none and inserts its own document (`set_after_answer`),
 # which replaces a stub sent before it.
-# not a setting: it bounds how long a barrier read waits for such a write's document
+# not a setting: how long a barrier waits for a document whose stage row a crash lost
 STAGE_MISS_AFTER_S = 2.0
 
 # loom.memory's DateTime and Nullable(DateTime) columns; a stored row keeps them as
@@ -278,16 +278,13 @@ _PAYLOAD_ROW = "(payload->'row')"
 _POINTED = (
     "(j.org, j.namespace, j.seq, j.committed_at) = (d.org, d.namespace, d.seq, d.committed_at)"
 )
-# A delivery, on alias `d`, owing only its search document with no vectors staged: a
-# memory.set that answered before its embed inserts that document itself
-# (`set_after_answer`), or a crash lost the stage and the lanes send a stub. A peer check
-# measures its row out of reach until then, as a check reading ClickHouse alone does, so
-# waiting for it gains no vector.
-_VECTORS_FOLLOW = (
-    f"(d.targets & {SEARCHED} = {SEARCH_DOC} AND NOT EXISTS (SELECT 1 FROM "
-    "loom.memory_journal j JOIN loom.memory_vector_stage s "
-    f"USING (org, namespace, memory_id, version) WHERE {_POINTED}))"
-)
+# A delivery, on alias `d`, owing only its search document, which its commit owed with no
+# vectors staged: a memory.set that answered before its embed inserts that document itself
+# (`set_after_answer`). Until then ClickHouse holds at most a stub of it, which no search
+# ranks, and a peer check measures its row out of reach, so no wait waits for it.
+_VECTORS_FOLLOW = f"(d.vectors_follow AND d.targets & {SEARCHED} = {SEARCH_DOC})"
+# An owed delivery a check reading ClickHouse waits for.
+_OWED_SEARCHABLE = f"{_OWED_DELIVERY} AND NOT {_VECTORS_FOLLOW}"
 
 
 def _floor(org: str, namespace: str) -> str:
@@ -648,7 +645,7 @@ async def capture(org: str, namespace: str) -> tuple[dict[tuple[str, str], int],
         "SELECT g.org, g.scope, g.generation, "
         "(SELECT min(d.seq) - 1 FROM loom.memory_deliveries d "
         " WHERE d.org = g.org AND d.namespace = g.scope "
-        f" AND {_OWED_DELIVERY} AND d.targets & {SEARCHED} <> 0 AND NOT {_VECTORS_FOLLOW}) "
+        f" AND {_OWED_SEARCHABLE} AND d.targets & {SEARCHED} <> 0) "
         "AS published "
         "FROM loom.scope_generations g "
         "WHERE (g.org, g.scope) IN (SELECT * FROM unnest($1::text[], $2::text[]))",
@@ -702,14 +699,12 @@ async def search_backlog(
     *,
     seqs: Sequence[int] | None = None,
     include_parked_history: bool = False,
-    for_peers: bool = False,
 ) -> bool:
     """Whether a revision at or below `through` (of `seqs` alone when given) owes
     ClickHouse one of the `owed` targets: its memory row (MEMORY_ROW), its search document
-    (SEARCH_DOC) or either (SEARCHED), what a check reading ClickHouse would miss. With
-    `include_parked_history`, check parked deliveries that still owe history too. With
-    `for_peers`, for a check that measures peers by their vectors, a document whose vectors
-    follow (`_VECTORS_FOLLOW`) is not owed."""
+    (SEARCH_DOC) or either (SEARCHED), what a check reading ClickHouse would miss; a
+    document whose vectors follow its answer (`_VECTORS_FOLLOW`) is not. With
+    `include_parked_history`, check parked deliveries that still owe history too."""
     if pg.unstorable(org) or pg.unstorable(namespace):
         return False  # Postgres holds no such scope, so nothing of it is owed
     args: list[Any] = [org, namespace, through, owed]
@@ -717,7 +712,7 @@ async def search_backlog(
     if seqs is not None:
         args.append(list(seqs))
         of_seqs = f" AND d.seq = ANY(${len(args)}::bigint[])"
-    due = f"{_OWED_DELIVERY} AND NOT {_VECTORS_FOLLOW}" if for_peers else _OWED_DELIVERY
+    due = _OWED_SEARCHABLE
     if include_parked_history:
         due = f"(({due}) OR ({_PARKED_DELIVERY} AND d.last_error <> '{PAYLOAD_CLEARED}'))"
     return bool(
@@ -876,14 +871,15 @@ async def barrier(
     parked: Parked | None = None,
     marked: bool = False,
 ) -> Barrier:
-    """One statement, so one snapshot: the namespaces (any of the org's when None) holding
-    a revision that owes ClickHouse one of the `owed` targets, each with its current
-    generation (a later commit numbers its revision above it). With `parked`, also whether
-    one of them holds a parked delivery owing one of `owed` (`Parked`), which no watermark
-    covers; with `marked`, the id of the newest unconfirmed marker they hold, which bounds
-    the markers a wait confirms. Whether a parked delivery's revision is still its key's
-    head is read from the journal, every partition of which a statement on it plans: a
-    second statement, sent only once the first found a parked delivery."""
+    """One statement, so one snapshot: the namespaces (any of the org's when None) holding a
+    revision that owes ClickHouse one of the `owed` targets, but a document whose vectors
+    follow (`_VECTORS_FOLLOW`), each with its current generation (a later commit numbers its
+    revision above it). With `parked`, also whether one of them holds a parked delivery
+    owing one of `owed` (`Parked`), which no watermark covers; with `marked`, the id of the
+    newest unconfirmed marker they hold, which bounds the markers a wait confirms. Whether a
+    parked delivery's revision is still its key's head is read from the journal, every
+    partition of which a statement on it plans: a second statement, sent only once the first
+    found a parked delivery."""
     if pg.unstorable(org):
         return Barrier({})  # Postgres holds no such org, so nothing of it is owed
     args: list[Any] = [org, owed]
@@ -892,13 +888,13 @@ async def barrier(
         args.append([n for n in namespaces if not pg.unstorable(n)])
         scoped = " AND g.scope = ANY($3::text[])"
     # The namespace list filters scope_generations, so each listed namespace is one probe
-    # of memory_deliveries_owed that stops at its first row owing one of `owed`.
+    # of memory_deliveries_owed that stops at its first counted row owing one of `owed`.
     sql = (
         "SELECT 'behind' AS kind, g.scope, g.generation FROM loom.scope_generations g "
         f"WHERE g.org = $1{scoped} AND EXISTS ("
         "  SELECT 1 FROM loom.memory_deliveries d "
         "  WHERE d.org = g.org AND d.namespace = g.scope "
-        f"  AND {_OWED_DELIVERY} AND d.targets & $2 <> 0)"
+        f"  AND {_OWED_SEARCHABLE} AND d.targets & $2 <> 0)"
     )
     if parked is not None:
         exists = _parked_exists(
@@ -1249,10 +1245,11 @@ WITH judged AS (
     ON CONFLICT (org, namespace, memory_id, version) DO NOTHING
 ), deliveries AS (
     INSERT INTO loom.memory_deliveries
-        (org, namespace, seq, committed_at, targets, lease_token, lease_until)
-    SELECT org, namespace, seq, now(), targets, $41::bigint, now() + make_interval(secs => $28)
-    FROM unnest($16::text[], $17::text[], $18::bigint[], $27::smallint[])
-      AS d(org, namespace, seq, targets)
+        (org, namespace, seq, committed_at, targets, lease_token, lease_until, vectors_follow)
+    SELECT org, namespace, seq, now(), targets, $41::bigint, now() + make_interval(secs => $28),
+           targets & {SEARCH_DOC} <> 0 AND model IS NULL
+    FROM unnest($16::text[], $17::text[], $18::bigint[], $27::smallint[], $37::text[])
+      AS d(org, namespace, seq, targets, model)
     WHERE (SELECT ok FROM held)
 ), idempotency AS (
     UPDATE loom.idempotency SET state = 'committed', revisions = revisions || $32
@@ -2388,8 +2385,8 @@ class Gap:
 
 def _gap_leg(which: str) -> str:
     """The deliveries of namespace `g` through its generation owing a target of $3, oldest
-    first, at most $4, of one kind (`which`: `_OWED_DELIVERY` or `_PARKED_DELIVERY`), so the
-    planner reads them through that kind's partial index."""
+    first, at most $4, of one kind (`which`: `_OWED_SEARCHABLE` or `_PARKED_DELIVERY`), so
+    the planner reads them through that kind's partial index."""
     return (
         "SELECT d.seq, d.committed_at, d.targets, d.lease_until = 'infinity' AS parked "
         "FROM loom.memory_deliveries d "
@@ -2417,7 +2414,7 @@ FROM unnest($2::text[]) AS n(namespace)
 LEFT JOIN loom.scope_generations g ON g.org = $1 AND g.scope = n.namespace
 LEFT JOIN LATERAL (
     SELECT u.seq, u.committed_at, u.targets, u.parked, bool_or(NOT u.parked) OVER () AS owing
-    FROM (({_gap_leg(_OWED_DELIVERY)}) UNION ALL ({_gap_leg(_PARKED_DELIVERY)})) u
+    FROM (({_gap_leg(_OWED_SEARCHABLE)}) UNION ALL ({_gap_leg(_PARKED_DELIVERY)})) u
     ORDER BY u.seq LIMIT $4
 ) due ON true
 {{markers}}ORDER BY namespace, seq
@@ -2481,11 +2478,12 @@ async def gap(
     """The gap of each of `namespaces`: every revision committed so far that still owes
     ClickHouse its memory row or search document, parked ones included, with what a lane
     would send for it and its key's head; one that points at no journal row
-    (`PAYLOAD_CLEARED`) is left out. A namespace with more than `cap` deliveries is in
-    `over` while one is owed and not parked (the barrier's test), else in `parked`. With
-    `listing` (a replicated ClickHouse), also each namespace's newest markers, and on
-    self-managed replicas the revisions they name, overlaid when they fit the cap with the
-    deliveries. storage-authority.md, "Search".
+    (`PAYLOAD_CLEARED`), or that owes only a document whose vectors follow its answer, which
+    the overlay could not score (`_VECTORS_FOLLOW`), is left out. A namespace with more than
+    `cap` deliveries is in `over` while one is owed and not parked (the barrier's test),
+    else in `parked`. With `listing` (a replicated ClickHouse), also each namespace's newest
+    markers, and on self-managed replicas the revisions they name, overlaid when they fit
+    the cap with the deliveries. storage-authority.md, "Search".
 
     One statement reads the deliveries and the markers, in one snapshot; a second reads the
     journal, only for a namespace with a gap within the cap (`_gap_journal`)."""
@@ -2781,9 +2779,9 @@ async def backlog(cap: int) -> pg_pipeline.Backlog:
         "  WHERE lease_until = 'infinity' AND NOT settled LIMIT $1) k) AS parked, "
         "(SELECT count(*) FROM (SELECT 1 FROM loom.memory_deliveries "
         "  WHERE NOT settled AND lease_until < 'infinity' AND isolate LIMIT $1) i) AS isolated, "
-        "(SELECT greatest(0, extract(epoch FROM clock_timestamp() - min(due))) "
+        "(SELECT max(greatest(0, extract(epoch FROM clock_timestamp() - due))) "
         "  FROM (SELECT committed_at + make_interval(secs => "
-        f"    CASE WHEN targets & {SEARCHED} = {SEARCH_DOC} THEN $2 ELSE 0 END) AS due "
+        f"    CASE WHEN targets & {SEARCHED} = {SEARCH_DOC} THEN $2::float8 ELSE 0 END) AS due "
         "    FROM loom.memory_deliveries "
         f"    WHERE NOT settled AND lease_until < 'infinity' AND targets & {SEARCHED} <> 0 "
         "    ORDER BY lease_until LIMIT $1) d) AS oldest",

@@ -22433,20 +22433,27 @@ in ClickHouse as before.
      `tests/unit/test_sdk_push_session.py` hold the classes.
 
 922. **Under Postgres, a new key's `memory.set` answers at its commit, before its verdict**
-     (no migration; no wire change). N commits the row of a write that `set_after_answer`
-     takes owing its search document, with no vectors staged, and answers `conflict_verdict`
-     `pending`; the step after the answer embeds the row, stores its search document once
-     the lanes published the row, and judges it. N-1 embeds, judges and stores the document
-     before it answers, as it does every write under Postgres. While both serve, a near
-     duplicate or a close write against a pinned row is stored and flagged when it reaches
-     N, and answered or refused when it reaches N-1, and a keyed call has the same request
-     hash on both builds (rule 865). N's peer checks wait for no document a step owes;
-     N-1's, those of a waiting write and of `memory.update_by_id`, wait for it, at most
-     until the stub 2 s after its commit, and can answer 503 `PROJECTION_BEHIND` while N
-     writes new keys to the namespace without pause. A row N committed whose step had not
-     run when N stopped gets the stub either build's lanes send for its document 2 s after
-     its commit, which either build's embedding worker fills, with no verdict of its own,
-     and a rollback needs no step. `tests/unit/test_memory_set_after_answer.py` and
+     (Postgres migration `179_memory_deliveries_vectors_follow.sql` adds a column; no wire
+     change). N commits the row of a write that `set_after_answer` takes owing its search
+     document, with no vectors staged, marks its delivery `vectors_follow`, and answers
+     `conflict_verdict` `pending`; the step after the answer embeds the row, stores its
+     search document once the lanes published the row, and judges it. N-1 embeds and judges
+     the write before its commit, stages its vectors and answers at its commit, and its
+     lanes store the document from those vectors; it ignores the column, which its commits
+     leave false. While both serve, a near duplicate or a close write against a pinned row
+     is stored and flagged when it reaches N, and answered or refused when it reaches N-1,
+     and a keyed call has the same request hash on both builds (rule 865). N's peer checks,
+     search overlay and search barriers wait for no document a step owes. N-1's peer checks,
+     those of a waiting write and of `memory.update_by_id`, and its search barriers wait for
+     it, at most until the stub its lanes send 2 s after its commit, and can answer 503
+     `PROJECTION_BEHIND` while N writes new keys to the namespace without pause; N-1's
+     overlay counts it toward its cap. N-1's lanes look for the step's document only at the
+     version of the row's own revision, so when a copy such as a pin lands within 2 s of the
+     commit they store a stub over the document the step stored at the copy's version, which
+     the embedding worker fills. A row N committed whose step had not run when N stopped
+     gets the stub either build's lanes send for its document 2 s after its commit, which
+     either build's embedding worker fills, with no verdict of its own, and a rollback needs
+     no step. `tests/unit/test_memory_set_after_answer.py` and
      `tests/integration/test_memory_set_after_answer.py`, which runs under Postgres too,
      check N's side; the mixed-version gate does not check this rule.
 

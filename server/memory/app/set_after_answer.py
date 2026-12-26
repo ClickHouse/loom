@@ -242,7 +242,8 @@ async def judge_after_answer(
     try:
         await _set_embed(w, embedder)
         if pg.enabled():
-            # Until its document is in, a commit on this process measures the row by it.
+            # Until its document is in, a commit on this process clears the row by it when
+            # it is far.
             pg_admission.remember(identity_key(w.memory_row), w.version, w.embedding)
         cfg = await cfg_task
         head, marked, owed = await _write_search_document(w, ch, cfg)

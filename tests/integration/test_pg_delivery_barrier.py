@@ -198,32 +198,34 @@ async def test_the_search_backlog_reads_the_owed_deliveries_through_their_index(
     await _read_through_the_index(conn, sent)
 
 
-async def test_a_peer_check_waits_for_no_document_whose_vectors_follow(
+async def test_no_wait_waits_for_a_document_whose_vectors_follow(
     seeded: tuple[Any, dict[tuple[str, str], int]], sent: list[str]
 ) -> None:
-    """ "c" owes only a search document with no vectors staged, as a memory.set that answers
-    before its embed does: the admission's watermark and a peer check's wait pass it, a
-    search's wait does not, and with its vectors staged a peer check waits for it again."""
+    """Namespace "c" owes only a search document with no vectors staged. Committed so, as a
+    memory.set that answers before its embed is (`vectors_follow`), the admission's
+    watermark, the barrier and a wait pass it; with its stage lost after the commit, each
+    waits for it."""
     conn, generations = seeded
     settled, parked, _ = _DELIVERIES[ORG]["c"]
     through = generations[ORG, "c"]
-    assert (await pg_memory.capture(ORG, "c"))[0][ORG, "c"] == through
-    assert not await pg_memory.search_backlog(ORG, "c", through, for_peers=True)
+
+    async def behind() -> dict[str, int]:
+        return (await pg_memory.barrier(ORG, ["c"], pg_memory.SEARCHED)).behind
+
+    assert (await pg_memory.capture(ORG, "c"))[0][ORG, "c"] == settled + parked
+    assert await behind() == {"c": through}
     assert await pg_memory.search_backlog(ORG, "c", through)
-    await conn.execute(
-        "INSERT INTO loom.memory_vector_stage (org, namespace, agent, memory_id, version, "
-        "content_sha256, embedding_model, embedding, key_embedding) "
-        "SELECT org, namespace, agent, memory_id, version, content_sha256, 'm', $3, $3 "
-        "FROM loom.memory_journal WHERE org = $1 AND namespace = 'c' AND seq = $2",
-        ORG,
-        through,
-        b"\x00\x00",
+    mark = (
+        "UPDATE loom.memory_deliveries SET vectors_follow = $3 "
+        "WHERE (org, namespace, seq) = ($1, 'c', $2)"
     )
+    await conn.execute(mark, ORG, through, True)
     try:
-        assert (await pg_memory.capture(ORG, "c"))[0][ORG, "c"] == settled + parked
-        assert await pg_memory.search_backlog(ORG, "c", through, for_peers=True)
+        assert (await pg_memory.capture(ORG, "c"))[0][ORG, "c"] == through
+        assert await behind() == {}
+        assert not await pg_memory.search_backlog(ORG, "c", through)
     finally:
-        await conn.execute("DELETE FROM loom.memory_vector_stage WHERE org = $1", ORG)
+        await conn.execute(mark, ORG, through, False)
     await _read_through_the_index(conn, sent)
 
 
@@ -678,7 +680,9 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
     # misses a revision whose clear left a marker or reads another namespace's, reads the
     # markers other than through their primary key, overlays a namespace that holds a
     # direct write's marker without confirming it, or probes a revision's search-document
-    # marker other than through memory_unconfirmed_documents.
+    # marker other than through memory_unconfirmed_documents. Under any ClickHouse, fails
+    # when it reads an owed delivery whose vectors follow its answer, which the overlay has
+    # no vector to score by.
     import asyncpg
 
     from server.core import hourly_partitions
@@ -784,6 +788,13 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
             await owe(ORG, "n1", 25, row, leased)
             await owe(ORG, "n1", 26, doc, parked)
             await owe(ORG, "n1", 27, doc, leased)
+            # Its vectors follow its answer: the overlay has none to score it by.
+            await owe(ORG, "n1", 29, doc, leased)
+            await conn.execute(
+                "UPDATE loom.memory_deliveries SET vectors_follow = true "
+                "WHERE (org, namespace, seq) = ($1, 'n1', 29)",
+                ORG,
+            )
             await owe(ORG, "n1", 40, doc, leased)  # past the generation
             await owe(ORG, "n2", 21, doc, parked)
             # n4 parked twice, then owed; n5 parked only.

@@ -345,9 +345,7 @@ async def test_a_batch_gap_measures_only_its_possible_peers_on_clickhouses_copy(
         owed: int,
         seqs: list[int],
         deadline: float | None,
-        for_peers: bool,
     ) -> None:
-        assert for_peers
         waited.append((through, owed, seqs, deadline))
 
     async def _vectors(org: str, ns: str, revisions: Any, *, model: str) -> list[Any]:
@@ -1577,8 +1575,8 @@ async def test_a_watermark_far_behind_is_brought_up_to_date_before_the_check(
     async def _capture(org: str, ns: str) -> Any:
         return next(reads)
 
-    async def _wait_searchable(org: str, ns: str, through: int, *, for_peers: bool) -> None:
-        waited.append((org, ns, through, for_peers))
+    async def _wait_searchable(org: str, ns: str, through: int) -> None:
+        waited.append((org, ns, through))
 
     monkeypatch.setattr(settings, "pg_admission_gap_rows", 5)
     monkeypatch.setattr(pg_memory, "capture", _capture)
@@ -1589,7 +1587,7 @@ async def test_a_watermark_far_behind_is_brought_up_to_date_before_the_check(
     # Current 50 is 40 past it: only the namespace's watermark moves; the policy stays
     # the one first captured.
     assert await pg_admission.capture("o", "n") == {("o", "*"): 3, ("o", "n"): 50}
-    assert waited == [("o", "n", 50, True)]
+    assert waited == [("o", "n", 50)]
 
 
 @pytest.mark.asyncio
@@ -1612,8 +1610,7 @@ async def test_a_postgres_batch_catches_up_to_the_generation_after_its_lookups(
     async def capture(org: str, namespace: str) -> Any:
         return {("o", "*"): 4, ("o", "n"): 50}, 9
 
-    async def wait_searchable(org: str, namespace: str, through: int, *, for_peers: bool) -> None:
-        assert for_peers
+    async def wait_searchable(org: str, namespace: str, through: int) -> None:
         waited.append(through)
 
     async def verdicts(*a: Any, **kw: Any) -> dict[int, Any]:
@@ -1790,8 +1787,7 @@ async def test_a_wait_for_one_key_reads_and_helps_only_that_keys_owed_revisions(
         looked_up.append((*args, except_version))
         return [4, 6]
 
-    async def _backlog(*_: object, seqs: list[int] | None, for_peers: bool) -> bool:
-        assert not for_peers  # the key's own revisions, its search documents included
+    async def _backlog(*_: object, seqs: list[int] | None) -> bool:
         checked.append(seqs)
         return next(backlog)
 
@@ -10549,17 +10545,15 @@ def _gap_publication(
         written = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW | pg_memory.SEARCH_DOC
         return (owes or {}).get(seq, written)
 
-    def _owing(s: int, owed: int, for_peers: bool) -> bool:
-        # Nothing is staged, so a peer check waits for no revision owing only its document.
-        follows = for_peers and _targets(s) & pg_memory.SEARCHED == pg_memory.SEARCH_DOC
+    def _owing(s: int, owed: int) -> bool:
+        # Nothing is staged, so a revision owing only its document is one whose vectors
+        # follow its answer, which no wait waits for.
+        follows = _targets(s) & pg_memory.SEARCHED == pg_memory.SEARCH_DOC
         return bool(_targets(s) & owed) and not follows
 
-    async def _backlog(
-        org: str, ns: str, through: int, owed: int, *, seqs: Any = None, for_peers: bool = False
-    ) -> bool:
+    async def _backlog(org: str, ns: str, through: int, owed: int, *, seqs: Any = None) -> bool:
         return any(
-            s <= through and (seqs is None or s in seqs) and _owing(s, owed, for_peers)
-            for s in unpublished
+            s <= through and (seqs is None or s in seqs) and _owing(s, owed) for s in unpublished
         )
 
     async def _deliver(org: str, ns: str, seqs: Any = None, **_: Any) -> int:
