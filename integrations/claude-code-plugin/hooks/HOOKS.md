@@ -565,7 +565,7 @@ hand-wired client) sets the variable.
 
 | Option             | Variable                | Default | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | ------------------ | ----------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `prompt_pack`      | `LOOM_PROMPT_PACK`      | `auto`  | `auto`: `loom-prompt-pack` searches the code index with the prompt and adds up to three pointers where the server the session talks to holds the checkout's own repository, and sends no prompt text where it does not. `on`: it searches whatever index the repository lookup matched to the checkout. `off`: never. Needs the code plane.                                                                                                                                                                                                                        |
+| `prompt_pack`      | `LOOM_PROMPT_PACK`      | `auto`  | `auto`: `loom-prompt-pack` searches the code index with the prompt and adds up to three pointers (one under `LOOM_PROMPT_PLAN=compact`, below) where the server the session talks to holds the checkout's own repository, and sends no prompt text where it does not. `on`: it searches whatever index the repository lookup matched to the checkout. `off`: never. Needs the code plane.                                                                                                                                                                          |
 | `prompt_recall`    | `LOOM_PROMPT_RECALL`    | `first` | `first`: `loom-prompt-recall` asks memory once, on the first qualifying prompt. `topic`: then again at each change of topic (**The topic gate**, below). `on`: on every qualifying prompt. With any of them, `loom-subagent-recall` asks for each subagent's task at its start. `off`: never, and the SessionStart primer of a new session searches memory for the project instead of listing its pinned and newest rows. Needs the memory plane.                                                                                                                  |
 | `error_recall`     | `LOOM_ERROR_RECALL`     | empty   | `on`: `loom-error-recall` looks a shell command up in memory when it failed with an environment error. Empty: off. Any word but `on`, `true`, `yes` and `1` is off. Needs the memory plane. Claude Code only: Codex tells no hook that a command failed.                                                                                                                                                                                                                                                                                                           |
 | `prompt_context`   | `LOOM_PROMPT_CONTEXT`   | on      | Off: none of these lookups runs, whatever the three rows above say, and a bug report gets no test cost, command conventions or command cost line and no team vocabulary. The plugin adds nothing to a prompt, a subagent's start or a failed command and sends their text to no lookup.                                                                                                                                                                                                                                                                            |
@@ -699,10 +699,12 @@ as they do in memory mode and in a checkout no index holds. `prompt_context`
 off removes the lines too, and so does `test_report` off.
 
 `prompt_pack` and `prompt_recall` are free text at install. `true`, `yes`
-and `1` read as `on`, as for every other switch. Any other value that is not
-`auto` (`prompt_pack`), `first` or `topic` (`prompt_recall`) or an off word
-(`off`, `false`, `no`, `0`) turns the lookup off; for the recall the status
-check (`bin/loom-client-status.mjs`, the `prompt recall` line) names it. The same
+and `1` read as `on`, as for every other switch except the four switches of
+the compact pointers, which are on only when the value is exactly `on`
+(**Compact code pointers**, below). Any other value that is not `auto`
+(`prompt_pack`), `first` or `topic` (`prompt_recall`) or an off word (`off`,
+`false`, `no`, `0`) turns the lookup off; for the recall the status check
+(`bin/loom-client-status.mjs`, the `prompt recall` line) names it. The same
 check's `pointers` line says what the code pointers do in the checkout it is
 run in: the mode (`off` when `prompt_context` or the install's mode rules
 them out), the option as set, whether this Loom holds the checkout's own
@@ -752,23 +754,31 @@ in.
   before it reads the payload. The agent has the code tools either way, and
   where prompts get no pointers the instruction block says when to search
   (**loom-session-start, setup line**, below).
-- **Compact code pointers.** Set `LOOM_PROMPT_PLAN=compact` to ask for at
-  most one pointer. The hook drops code context over 480 UTF-8 bytes.
-  Unset, prompts get the pointers described above. The five options below
-  work in this mode alone and are off by default. A switch among them is on
-  only when its value is exactly `on`: `true`, `yes` and `1` leave it off.
-  - `LOOM_PROMPT_FOCUS=on` lets up to eight recently read or edited files
-    break ties in the checkout's own index. Their repository-relative paths
-    go to the server with the lookup.
-  - `LOOM_PROMPT_CONNECTIVITY` set to `support`, `pagerank` or `weighted`
-    ranks results by graph connections on structural questions.
-  - `LOOM_PROMPT_OVERLAP=on` lets a close tie favor the range the session
-    has read less of.
-  - `LOOM_PROMPT_REUSE=on` skips the lookup for a bare edit at a line that a
-    completed turn already read and verified. A request to read or check
-    again still gets the lookup.
-  - `LOOM_PROMPT_RECEIPTS=on` records the route, outcome and pointer size
-    locally, for a disposable session. Receipts omit prompt and source text.
+- **Compact code pointers.** Set `LOOM_PROMPT_PLAN=compact` to ask for at most
+  one pointer. In this mode the hook sends no pointer whose text is over 480
+  UTF-8 bytes or two lines; it is dropped whole. Unset, prompts get the
+  pointers described above. The five options below work in this mode alone and
+  are off by default. A switch among them is on only when its value is exactly
+  `on`: `true`, `yes` and `1` leave it off.
+  - `LOOM_PROMPT_FOCUS=on` lets up to eight recently read or edited files break
+    ties in the checkout's own index. Their repository-relative paths go to the
+    server with the lookup. Under Claude Code the hook also sends no lookup for
+    a bare edit (`Fix src/cart.py:80`) whose line the last inline `Read` result
+    holds, once it has verified that result line for line against the file as
+    the indexed commit holds it.
+  - `LOOM_PROMPT_CONNECTIVITY` set to `support`, `pagerank` or `weighted` ranks
+    results by graph connections on structural questions.
+  - `LOOM_PROMPT_OVERLAP=on` lets a close tie favour the range the session has
+    read less of.
+  - With `LOOM_PROMPT_REUSE=on` the hook sends no lookup for a bare edit whose
+    line a verified read in any completed turn holds, not only the last result,
+    and under Codex too. A request to read or check again still gets the
+    lookup. The user guide gives the expiry and the other checks a read passes
+    ([what a prompt gets](../../../docs/features/integrations/claude-code.md#what-a-prompt-gets)).
+  - `LOOM_PROMPT_RECEIPTS=on` records the client, the route, the outcome,
+    whether the prompt asks for a recheck and the pointer size in
+    `prompt-decisions` in `$TMPDIR`, for a disposable session. Receipts omit
+    prompt and source text.
 - **`prompt_context` off is for a session whose prompt already carries
   Loom's answer**: a pipeline that calls Loom through the SDK, puts the
   pointers or the records into the prompt and then starts the agent. Set
@@ -2142,6 +2152,9 @@ in.
   pick that said `high` are the only other model calls. The hook has only the prompt's text to search with, and no
   rule it can apply tells a list that names the code a task changes from one
   that does not: the pointers are candidates.
+  Under `LOOM_PROMPT_PLAN=compact` the hook sends at most one pointer:
+  `LOOM_PROMPT_PACK_TOP_K` has no effect, no pick is asked for and no test
+  line is sent (**What a prompt gets, compact code pointers**, above).
   Per prompt in an indexed checkout, one code.search for the request (a
   `<question>`-style wrapper's contents, without sentences that only tell the
   agent how to work or answer; top 3, no bodies) and up to 3 unseen pointers,
@@ -4211,7 +4224,9 @@ agent has no credential: never `~/.loom/config.json`, never `~/.loom/token`, nev
 a sign-up, and the scope a person saved there is not used either; SessionStart
 says so once.
 
-Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
+Switches read on/true/1/yes and off/false/0/no; `LOOM_PROMPT_FOCUS`,
+`LOOM_PROMPT_OVERLAP`, `LOOM_PROMPT_REUSE` and `LOOM_PROMPT_RECEIPTS` are on
+only when the value is exactly `on`. Defaults in parentheses.
 
 | Setting                                                                                                                                       | Read by                                                                                                      | Meaning                                                                                                                                                                                                                                                                                                                                                                              |
 | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -4246,6 +4261,8 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_PROMPT_PACK` (auto), `LOOM_PROMPT_PACK_MIN_CONF` (unset: low-risk, or a pick worded `high` or `medium`), `LOOM_PROMPT_PACK_TOP_K` (3)   | prompt-pack, loom-record, session-start, loom-client-status, loom-setup                                      | per-prompt code pointers (`auto`, `on`, `off`); their confidence gate and count                                                                                                                                                                                                                                                                                                      |
 | `LOOM_PROMPT_PACK_TIMEOUT_MS` (2500)                                                                                                          | prompt-pack                                                                                                  | the bound for a prompt that asks for no pick: its repository lookup and its answer, together                                                                                                                                                                                                                                                                                         |
 | `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6000)                                                                                                     | prompt-pack                                                                                                  | a searched bug report's bound, in place of the one above: its search asks for the listwise pick                                                                                                                                                                                                                                                                                      |
+| `LOOM_PROMPT_PLAN` (unset), `LOOM_PROMPT_FOCUS` (off), `LOOM_PROMPT_OVERLAP` (off), `LOOM_PROMPT_REUSE` (off)                                 | prompt-pack, loom-record, capture (under Codex)                                                              | `compact`: at most one pointer per prompt; in that mode the recent files that break a search's ties, the less-read range of a close tie and no lookup for a bare edit whose line a verified read holds, each on only at exactly `on` (**What a prompt gets**)                                                                                                                        |
+| `LOOM_PROMPT_CONNECTIVITY` (unset), `LOOM_PROMPT_RECEIPTS` (off)                                                                              | prompt-pack                                                                                                  | in compact mode: the graph ranking of a structural search (`support`, `pagerank` or `weighted`); the local receipts, on only at exactly `on` (**What a prompt gets**)                                                                                                                                                                                                                |
 | `LOOM_CHECK_COMMANDS` (unset)                                                                                                                 | capture, loom-record                                                                                         | comma-separated command prefixes, each 1 to 80 characters, whose exit status is a check (**loom-run, checks**)                                                                                                                                                                                                                                                                       |
 | `LOOM_RUN_LEDGER` (on), `LOOM_PLUGIN_RUN_RETAIN` (server default)                                                                             | run                                                                                                          | the run ledger; keep, demote or expire the run's rows                                                                                                                                                                                                                                                                                                                                |
 | `LOOM_RUN_PRESENCE` (on; the plugin option `run_presence`)                                                                                    | run, session-start                                                                                           | off: the runs this machine starts show no presence outside their namespace (**loom-run, live state**)                                                                                                                                                                                                                                                                                |
