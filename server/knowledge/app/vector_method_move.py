@@ -10,14 +10,17 @@ turn per namespace and pass, after the graph turns over the same state read
 
 - `exact` reads every vector at full precision: its recall is 1, and the move is
   `ready` at once.
-- `codes_first`: recall@10 of the copy read codes first, as a search of the copy reads
-  it (`copy_repo.candidates`), against the exact neighbours of
-  `vi.RECALL_SAMPLE_VECTORS` stored vectors of the copy.
+- `codes_first`: recall@10 of the copy read a search takes at the default page
+  (`vector_index_read.copy_page`: `vi.RECALL_NEIGHBOURS` and `CANDIDATE_SPARE_KEYS`
+  candidates, codes first at the deployment's multiplier), against the exact neighbours
+  of `vi.RECALL_SAMPLE_VECTORS` stored vectors of the copy.
 - `ivf`: recall@10 of the read the namespace's searches take once `ivf` serves, on the
-  same sample: through the clusters of the generation its `generation` row names, at
-  the probes and the codes multiplier that generation recorded, as the `ivf` build's
-  check reads them (`vector_ivf_build.read_candidates`); with none, the whole copy as
-  one cluster.
+  same sample. Under a `method` row that names `ivf`, through the clusters of the
+  generation its `generation` row names, at the probes and the codes multiplier that
+  generation recorded, as the `ivf` build's check reads them
+  (`vector_ivf_build.read_candidates`); with none, the whole copy as one cluster at the
+  settings' multiplier. Under a cleared override, whose searches route by no cluster
+  (`vector_index_read.plan`), the copy read of the class's scan, as for `codes_first`.
 
 At the floor the row is `ready` with the target serving and the recall, audited as
 `vector_index.method_serving`: searches move to it, and the graph build drops the old
@@ -56,7 +59,7 @@ from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
 from server.embedding import get_embedder
 from server.knowledge.app import ivf_routers, vector_ivf_build, vector_ivf_maintenance
-from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS, DOCUMENT_INDEX
 from server.knowledge.store import vector_copy as copy_repo
 from server.observability import audit
 from server.settings import settings
@@ -69,10 +72,11 @@ QUERY_TAG: Final = "worker.knowledge_vector_index.move"
 # pass's budget.
 _CHECKED: Final = frozenset({vi.QUEUED, vi.VERIFYING})
 # The key of a `build` row's `detail` that holds the reads of a check a pass's budget
-# cut: the read they are of (the `generation` value it routes by, '' for the whole
-# copy), how many sampled vectors it read, and what those found of their exact
-# neighbours (`vi.neighbours_found`).
+# cut: the read they are of (the `generation` value it routes by, '' for the whole copy
+# as one cluster, `COPY_PAGE` for the copy page of the class's scan), how many sampled
+# vectors it read, and what those found of their exact neighbours (`vi.neighbours_found`).
 READS: Final = "move_reads"
+COPY_PAGE: Final = "copy_page"
 
 # A copy read of one query vector: the candidates nearest it.
 Read = Callable[[Sequence[float]], Awaitable[list[dict[str, Any]]]]
@@ -137,7 +141,7 @@ async def turn(state: IndexState, *, model: str, spent: Callable[[], bool]) -> s
     elif spent():
         return "waiting"
     else:
-        recall = await _recall(now, move, held, model, spent)
+        recall = await _recall(now, held, model, spent)
     if recall is None:
         kept = {key: held.get(key) for key in (vector_ivf_build.RECALL_REFERENCE, READS)}
         return vi.VERIFYING if await _write(now, move, vi.VERIFYING, kept) else "waiting"
@@ -154,9 +158,9 @@ async def _now(org: str, namespace: str) -> IndexState:
 
 
 async def _recall(
-    state: IndexState, move: vi.Move, held: dict[str, Any], model: str, spent: Callable[[], bool]
+    state: IndexState, held: dict[str, Any], model: str, spent: Callable[[], bool]
 ) -> float | None:
-    """Recall@10 of the read the namespace's searches take once `move.target` serves
+    """Recall@10 of the read the namespace's searches take once its move's target serves
     (`_read`), on the check's sample against its exact neighbours
     (`vector_ivf_build.recall_reference`), the budget checked between two reads. None
     when the budget ran out first: `held` then keeps the sample and the reads so far
@@ -178,8 +182,7 @@ async def _recall(
         return None
     sample, exact = reference
     # Searches route by a generation only for a `method` row that names `ivf`.
-    routed = state.method == vi.IVF
-    route, read = await _read(org, namespace, move.target, model=model, routed=routed)
+    route, read = await _read(org, namespace, model=model, routed=state.method == vi.IVF)
     done, hits, wanted = _reads_kept(held.get(READS), route)
     for at in range(done, len(sample)):
         if at > done and spent():
@@ -209,55 +212,77 @@ def _reads_kept(kept: object, route: str) -> tuple[int, int, int]:
         return 0, 0, 0
 
 
-async def _read(
-    org: str, namespace: str, target: str, *, model: str, routed: bool
-) -> tuple[str, Read]:
-    """The copy read a search of the namespace takes once `target` serves, and the
-    `generation` value it routes by: `routed`, through the clusters of the generation
-    the `generation` row names now, at that generation's probes and multiplier (the
-    settings' at least), as a search reads them; else '' and codes first over the whole
-    copy, at the settings' multiplier for one cluster."""
-    if target == vi.IVF and routed:
-        rows = await index_state.read_slots(
-            DOCUMENT_INDEX, [methods.GENERATION_SLOT], org=org, namespace=namespace
+async def _read(org: str, namespace: str, *, model: str, routed: bool) -> tuple[str, Read]:
+    """The copy read a search of the namespace takes once its target serves, and the
+    route its reads are kept under (`READS`). `routed` (`ivf` under a `method` row that
+    names it): through the clusters of the generation the `generation` row names now,
+    under its value, at that generation's probes and multiplier (the settings' at
+    least), or with none, under '', the whole copy as one cluster at the settings'
+    multiplier; each at the default page's candidates (`vi.CANDIDATE_COUNT`), as the
+    `ivf` build's check reads. Else, under `COPY_PAGE`, the copy page of the class's
+    scan at the default page (`vector_index_read.copy_page`): codes first at the
+    deployment's multiplier, or at full precision where that scan is `exact`."""
+    if not routed:
+        page = vi.RECALL_NEIGHBOURS + CANDIDATE_SPARE_KEYS
+        exact = methods.class_scan("documents") == vi.EXACT
+        read = _whole(org, namespace, model=model, count=page, multiplier=None, exact=exact)
+        return COPY_PAGE, read
+    rows = await index_state.read_slots(
+        DOCUMENT_INDEX, [methods.GENERATION_SLOT], org=org, namespace=namespace
+    )
+    value = str((rows[0] if rows else {}).get("value") or "")
+    cents = (
+        await ivf_routers.load_generation(org, namespace, model, value)
+        if methods.generation_of(value)
+        else None
+    )
+    if cents is None:
+        one = settings.vector_ivf_codes_multiplier
+        return "", _whole(org, namespace, model=model, count=vi.CANDIDATE_COUNT, multiplier=one)
+    probes = max(settings.vector_ivf_probes, cents.probes)
+    multiplier = max(settings.vector_ivf_codes_multiplier, cents.codes_multiplier)
+
+    async def clustered(vector: Sequence[float]) -> list[dict[str, Any]]:
+        return await vector_ivf_build.read_candidates(
+            org,
+            namespace,
+            cents,
+            model=model,
+            vector=vector,
+            count=vi.CANDIDATE_COUNT,
+            probes=probes,
+            multiplier=multiplier,
         )
-        value = str((rows[0] if rows else {}).get("value") or "")
-        cents = (
-            await ivf_routers.load_generation(org, namespace, model, value)
-            if methods.generation_of(value)
-            else None
-        )
-        if cents is not None:
-            probes = max(settings.vector_ivf_probes, cents.probes)
-            multiplier = max(settings.vector_ivf_codes_multiplier, cents.codes_multiplier)
 
-            async def clustered(vector: Sequence[float]) -> list[dict[str, Any]]:
-                return await vector_ivf_build.read_candidates(
-                    org,
-                    namespace,
-                    cents,
-                    model=model,
-                    vector=vector,
-                    count=vi.CANDIDATE_COUNT,
-                    probes=probes,
-                    multiplier=multiplier,
-                )
+    return value, clustered
 
-            return value, clustered
-    one = settings.vector_ivf_codes_multiplier if target == vi.IVF else None
 
-    async def whole(vector: Sequence[float]) -> list[dict[str, Any]]:
+def _whole(
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    count: int,
+    multiplier: float | None,
+    exact: bool = False,
+) -> Read:
+    """A read of `count` candidates over the namespace's whole copy: codes first with a
+    shortlist of `count` x `multiplier` (the deployment's for None), or at full precision
+    for `exact`."""
+
+    async def read(vector: Sequence[float]) -> list[dict[str, Any]]:
         return await copy_repo.candidates(
             org,
             [namespace],
             model=model,
             vector=vector,
-            count=vi.CANDIDATE_COUNT,
+            count=count,
             seconds=copy_repo.FILL_SECONDS,
-            multiplier=one,
+            multiplier=multiplier,
+            exact=exact,
         )
 
-    return "", whole
+    return read
 
 
 async def _serve(state: IndexState, move: vi.Move, checked: dict[str, Any]) -> str:
@@ -296,7 +321,7 @@ async def _fail(state: IndexState, move: vi.Move, checked: dict[str, Any]) -> st
     if not await _write(state, move, vi.FAILED, {**checked, "reason": vi.RECALL_CHECK_FAILED}):
         return "waiting"
     build.record_failed(vector_ivf_build.COPY_TABLE_NAME, vi.RECALL_CHECK_FAILED)
-    serving = methods.served(move.serving, "documents", methods.class_scan("documents"))
+    serving = methods.served(move.serving, "documents")
     log.warning(
         "vector method move %s/%s to %s failed: recall %s; %s keeps serving",
         log_value(state.org),

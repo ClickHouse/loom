@@ -183,16 +183,17 @@ leaves searches scanning.
 A set to `exact`, `codes_first` or `ivf` moves the namespace to it only once the index
 build has checked its recall on the namespace's own chunks, the same floor as a
 build's: until then the method it moves from serves, the graph included, and the
-status answers `moving`. `exact` passes at the next pass; `codes_first` is read codes
-first over the coded copy, and `ivf` through the clusters searches would read, or as
-one cluster before any are built. Once the check passes, searches stop reading the
+status answers `moving`. `exact` passes at the next pass; `codes_first` is read as a
+search reads the coded copy, codes first, and `ivf` through the clusters searches would
+read, or as one cluster before any are built. Once the check passes, searches stop reading the
 graph within about 30 seconds and the build drops the index's storage about 90 seconds
 later; the documents are untouched. An `ivf` build begins after that. A move that falls
 short is `failed` with `recall_check_failed` and the recall it measured, and its graph
 serves until an hour after the move began, the time between two audits, and the scan
 after that, when its storage is dropped. A set to `default` while the documents
-default is `ivf` is a move to `ivf`, checked as one cluster: the whole coded copy read
-codes first. A set to `default` while the documents default is `hnsw` is checked by
+default is `ivf` is a move to `ivf`. A namespace that follows the class default reads
+no clusters, so the move is checked as its searches read: through the class's scan of
+the coded copy. A set to `default` while the documents default is `hnsw` is checked by
 nothing: searches stop reading the index within about 30 seconds and the build drops its
 storage about 90 seconds later, since no graph is built yet for a namespace that follows
 the class default, and its dry run and its status say so (`default_not_built`).

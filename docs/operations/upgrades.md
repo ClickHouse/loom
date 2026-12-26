@@ -22,12 +22,10 @@ This release upgrades from 1.4: every 1.4 build ends at ClickHouse migration 119
 Postgres migration 014. `loom migrate` and the boot refuse stores whose migration ledger
 stops short of those, with `this deployment is older than Loom 1.4, the release this
 version upgrades from`: upgrade to the newest 1.4 release first and let it migrate, then
-to this one. A new deployment, with no ledger yet, is not an upgrade, nor is one that
-another process is migrating: a run that applies judges a refusal again on the ledger it
-reads under the migration lock. From 1.4, a deployment that holds a code index runs the
-table rebuild of migration 165, `loom.code_chunks`, in step 2 of the
-[upgrade procedure](#upgrade-procedure) before the new build boots: the boot refuses the
-file while the old table holds rows. The deployment-moves
+to this one. A new deployment, with no ledger yet, is not an upgrade. From 1.4, a
+deployment that holds a code index runs the table rebuild of migration 165,
+`loom.code_chunks`, in step 2 of the [upgrade procedure](#upgrade-procedure) before the new
+build boots: the boot refuses the file while the old table holds rows. The deployment-moves
 gate (`scripts/gates/deployment_moves.py`) upgrades a ClickHouse deployment and a
 ClickHouse and Postgres deployment from the last release, with every kind of state, a
 volume of users, memories and documents with their original files, and an indexed
@@ -3454,8 +3452,9 @@ drops its graph. One still listed after the rollback keeps its graph, and an era
 older build runs waits for a drop that never comes: write `brute_force` over its
 `method` row with the second statement
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 735). A namespace whose
-move to `codes_first` failed its recall check keeps its `build` row `failed` and stays
-listed: the second statement is its step too (rule 912). That turns a
+move to `codes_first`, or under `default` to a class default of `codes_first` or `ivf`,
+failed its recall check keeps its `build` row `failed` and stays listed: the second
+statement is its step too (rule 912). That turns a
 cleared override (`method` `default`) into a `brute_force` override, which stays after
 the roll forward: note those namespaces from the first query, and once the newer build
 serves again clear each with

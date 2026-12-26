@@ -353,7 +353,7 @@ def method_from(
         # names `hnsw` with no graph.
         phase, reason = _MOVE_PHASES.get(build, _MOVE_PHASES[vi.QUEUED])
         kept = move.serving != vi.HNSW or build_slot in values.serving_graphs
-        serving = served(move.serving, cls, scan) if kept else scan
+        serving = served(move.serving, cls) if kept else scan
     elif method == "hnsw":
         build_slot = (ns, slot("build", cls, _build_scope(cls, scope)))
         build = values.get(build_slot, "")
@@ -416,13 +416,11 @@ def moves_checked(cls: VectorClass, scope: str) -> bool:
     return cls == "documents" and not scope
 
 
-def served(word: str, cls: VectorClass, scan: Scan) -> Method:
-    """The method a stored word serves for the class whose scan is `scan`: a method this
-    build serves, but `codes_first` where the class's scan is `exact`; any other word,
-    `brute_force` among them, reads as the class's scan."""
-    if not _known(word) or word not in SERVED[cls]:
-        return scan
-    return "exact" if word == "codes_first" and scan == "exact" else word
+def served(word: str, cls: VectorClass) -> Method:
+    """The method a stored word serves for the class: the method it configures
+    (`_configured`), or the class's scan for one this build does not serve."""
+    method = _configured(word, cls)[0]
+    return method if method in SERVED[cls] else class_scan(cls)
 
 
 def generation_value(generation: int, token: str) -> str:

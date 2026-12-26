@@ -17,8 +17,8 @@ a rebuild under the recall floor that stops the graph it was to replace serving 
 leaves no audit row, a build that changes another namespace's index parts, a ready
 index whose graphs no replica is recorded to hold, a move to a scan or to clusters
 that stops the graph serving before its recall check passed, whose searches do not
-read a full page through the graph until then and the target after, drops it before
-then or keeps it after, or leaves no audit row, a set of `hnsw` that serves anything
+read a full page through the graph until then and through the target after, drops it
+before then or keeps it after, or leaves no audit row, a set of `hnsw` that serves anything
 but the scan before its graph is ready, and a statement ClickHouse refuses.
 A build fills a staging table, waits there for the mutation that builds its graphs and
 moves the parts in once their recall holds, so the turns poll while ClickHouse runs it.
@@ -48,6 +48,7 @@ from server.core.vectors.index import budget, methods, warm
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import Method
 from server.knowledge.app import search, vector_index_read, vector_method_move
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain import vector_index as docs
@@ -320,7 +321,7 @@ class _Namespace:
         rows = await get_client().query_all(_AUDITED, {"org": self.org, "event": event})
         return [json.loads(r["subject"]) for r in rows]
 
-    async def switch(self, method: str) -> None:
+    async def switch(self, method: Method) -> None:
         """Set the method as `knowledge.vector_search_set` writes it."""
         change = await methods.plan(
             self.org, self.ns, "documents", "", method, clear=False, spec=DOCUMENT_INDEX
@@ -345,8 +346,10 @@ class _Namespace:
     async def searched(self) -> tuple[str, str | None]:
         """The leg a search of the namespace by a vector it stores takes now, its state
         read afresh (`vector_index_read.plan`): the method it reads by and why that is
-        not the namespace's method. A graph's leg is one only once a page of ten reads
-        in full through it (`vector_index_read.page`)."""
+        not the namespace's method. A leg is one only once a page of ten reads in full
+        through it, as the search reads that leg: through the graph
+        (`vector_index_read.page`), the clusters (`ivf_page`), the copy (`copy_page`) or
+        the scan (`search._scan`)."""
         index_state.forget(DOCUMENT_INDEX, self.org)
         vector_index_read.reset_skips()
         (stored,) = await get_client().query_all(_COPY_VECTOR, self.params)
@@ -360,9 +363,19 @@ class _Namespace:
         ch = get_client()
         plan = await vector_index_read.plan(q, ch)
         (leg,) = plan.legs
+        hits: list[search.ChunkHit] | None
         if leg.method == vi.HNSW:
             page = await vector_index_read.page(q, plan, ch)
-            assert (len(page.hits), page.fell) == (10, {}), page.fell
+            assert page.fell == {}, page.fell
+            hits = page.hits
+        elif leg.method == vi.IVF:
+            hits = (await vector_index_read.ivf_page(q, (self.ns,), ch)).hits
+        elif leg.copy:
+            exact = leg.method == vi.EXACT
+            hits = await vector_index_read.copy_page(q, (self.ns,), ch, exact=exact)
+        else:
+            hits = await search._scan(q, ch, exact=leg.method == vi.EXACT)
+        assert hits is not None and len(hits) == 10, (leg, hits)
         return leg.method, leg.skipped
 
     async def stamp(self) -> Any:

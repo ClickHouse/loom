@@ -106,6 +106,7 @@ COUNTS = {sql: key for key, sql in repo._COUNTS.items()}
 MATERIALIZE = staging.materialize_sql(DOCUMENT_INDEX)
 REPLACE = staging.replace_sql(DOCUMENT_INDEX)
 STAGED = staging.staged_sql(DOCUMENT_INDEX)
+INDEXED = staging.indexed_sql(DOCUMENT_INDEX)
 # The warm-up's statements as they read with no cluster set: each replica's part is a
 # subquery on the connected server.
 WARM = warm.WARM_SQL.replace("{replicas}", f"({repo.WARM_EACH})")
@@ -353,10 +354,9 @@ class _CH:
                 for (o, n), keys in sorted(self.index.items())
                 if keys and not self.rows.get((o, n), {}).get("method")
             ]
-        if sql == STAGED:
-            return [
-                {"org": o, "namespace": n} for (o, n), keys in sorted(self.staging.items()) if keys
-            ]
+        if sql in (STAGED, INDEXED):
+            table = self.staging if sql == STAGED else self.index
+            return [{"org": o, "namespace": n} for (o, n), keys in sorted(table.items()) if keys]
         if sql == staging.STAGING_PARTS:
             assert p["table"] == DOCUMENT_INDEX.staging_name
             out = []
@@ -3580,7 +3580,9 @@ async def test_the_sweep_drops_the_graph_rows_an_earlier_release_left_under_an_i
     """The release before this one took a queued move to `ivf` for its own build and left
     the graph's rows in the index table. The hourly sweep drops them once the `ivf`
     build's row is old enough that no writer or search still reads the graph under the
-    move's; a row written just now, or a move's, keeps them."""
+    move's; a row written just now, or a move's, keeps them. A namespace whose index
+    holds no row costs no partition read: one read of the index table's namespaces
+    finds those that hold rows."""
     ch.add(1, 2)
     ch.ready()
     ch.method(vi.IVF)
@@ -3596,7 +3598,10 @@ async def test_the_sweep_drops_the_graph_rows_an_earlier_release_left_under_an_i
     ch._row(SCOPE).update(build=vi.CLUSTERING, build_detail=json.dumps(clustering))
     assert await engine.sweep(build.DOCUMENTS, [ch.state()]) == 1
     assert ch.index[SCOPE] == []
+    held = len(ch.calls)
     assert await engine.sweep(build.DOCUMENTS, [ch.state()]) == 0
+    assert [sql for _, sql, _, _ in ch.calls[held:] if "_partition_id" in sql] == []
+    assert len(ch.statements(INDEXED)) == 2
 
 
 async def test_an_erased_writes_reset_rebuilds_an_index_turned_on_again_before_its_drop(

@@ -4,8 +4,9 @@ each sampled vector's exact neighbours as a test says.
 
 A defect these fail on: a move called ready below the recall floor, or failed at it; a
 check that reads the copy otherwise than a search of the target will (clusters of a
-generation no search routes by, another multiplier or other probes); a failure that
-is not counted, audited or named with what keeps serving; a check cut by the pass's
+generation no search routes by, another count of candidates, another multiplier, other
+probes, or codes where the scan reads full precision); a failure that is not counted,
+audited or named with what keeps serving; a check cut by the pass's
 budget that samples again in its next pass, or reads again what it read; a write over
 a row a set or another pass wrote while the check read the copy; a row checked that is
 not a move still to check, or one left unchecked whose method row clears its override;
@@ -27,6 +28,7 @@ from server.core.vectors.index import build, methods
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import ivf_routers, vector_ivf_build, vector_method_move
+from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
 from server.knowledge.store import vector_copy as copy_repo
 from server.settings import settings
 
@@ -34,6 +36,8 @@ ORG, NS, MODEL = "acme", "docs", "m"
 STARTED = "2031-03-04 06:00:00.000"
 STAMPED = "2031-03-04 07:00:00.000"
 KEYS = [(f"doc://{i:02d}", 0, 1) for i in range(40)]
+# The candidates a search's copy page asks for at the default page of ten.
+PAGE = vi.RECALL_NEIGHBOURS + CANDIDATE_SPARE_KEYS
 
 
 def _neighbours(i: int, count: int) -> dict[tuple[str, int, int], float]:
@@ -129,10 +133,18 @@ class World:
         return [_row(KEYS[i], 0.0), *(_row(k, d) for k, d in near), *far]
 
     async def candidates(
-        self, org: str, nss: Any, *, vector: Any, count: int, multiplier: Any = None, **kw: Any
+        self,
+        org: str,
+        nss: Any,
+        *,
+        vector: Any,
+        count: int,
+        multiplier: Any = None,
+        exact: bool = False,
+        **kw: Any,
     ) -> list[dict[str, Any]]:
-        assert kw.get("cids") is None and count == vi.CANDIDATE_COUNT
-        self.reads.append(("whole", multiplier))
+        assert kw.get("cids") is None
+        self.reads.append(("whole", count, multiplier, exact))
         return self._found(vector)
 
     async def read_candidates(
@@ -205,8 +217,8 @@ async def test_a_move_to_exact_is_ready_at_once_without_reading_the_copy(world: 
 async def test_a_move_to_codes_first_serves_only_at_the_recall_floor(
     world: World, found: int, passed: bool
 ) -> None:
-    """The codes-first read of the whole copy, at the deployment's multiplier, against
-    the exact neighbours of the sampled vectors: at the floor the target serves; below
+    """The codes-first copy page a search reads, its candidates at the deployment's
+    multiplier, against the exact neighbours of the sampled vectors: at the floor the target serves; below
     it the move fails, counted under the copy, audited with what keeps serving, and the
     method it moves from keeps serving."""
     world.move("codes_first")
@@ -217,7 +229,7 @@ async def test_a_move_to_codes_first_serves_only_at_the_recall_floor(
 
     outcome = await _turn(world)
 
-    assert world.reads and set(world.reads) == {("whole", None)}
+    assert world.reads and set(world.reads) == {("whole", PAGE, None, False)}
     assert world.samples == 1 and world.scans == vi.RECALL_SAMPLE_VECTORS
     value, detail, _stamp = world.written[-1]
     assert vector_ivf_build.RECALL_REFERENCE not in detail
@@ -266,9 +278,11 @@ async def test_a_move_to_clusters_is_read_as_its_searches_will_read_it(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Through the clusters of the generation the `generation` row names, at its recorded
-    probes and multiplier where they pass the settings'; with no generation, or for a
-    cleared override whose class default is `ivf`, which routes by none, the whole copy
-    as one cluster at the settings' multiplier."""
+    probes and multiplier where they pass the settings'; with no generation, the whole
+    copy as one cluster at the settings' multiplier, both at the default page's
+    candidates. A cleared override whose class default is `ivf` routes by no cluster:
+    its searches take the copy page of the class's scan, codes first at the deployment's
+    multiplier, or at full precision where that scan is `exact`."""
     monkeypatch.setattr(settings, "vector_ivf_probes", 4)
     monkeypatch.setattr(settings, "vector_ivf_codes_multiplier", 3)
     world.recorded = SimpleNamespace(probes=9, codes_multiplier=2)
@@ -282,15 +296,17 @@ async def test_a_move_to_clusters_is_read_as_its_searches_will_read_it(
     world.generation = ""
     world.move(vi.IVF, serving="exact")
     assert await _turn(world) == vi.READY
-    assert set(world.reads) == {("whole", 3)}
+    assert set(world.reads) == {("whole", vi.CANDIDATE_COUNT, 3, False)}
 
     monkeypatch.setattr(settings, "vector_method_default_documents", vi.IVF)
-    world.reads.clear()
-    world.generation = methods.generation_value(5, "t")
-    world.move(vi.IVF, serving="exact")
-    world.row["method"] = vi.DEFAULT
-    assert await _turn(world) == vi.READY
-    assert set(world.reads) == {("whole", 3)}
+    for scan, exact in (("codes_first", False), ("exact", True)):
+        monkeypatch.setattr(methods, "class_scan", lambda cls, scan=scan: scan)
+        world.reads.clear()
+        world.generation = methods.generation_value(5, "t")
+        world.move(vi.IVF, serving="exact")
+        world.row["method"] = vi.DEFAULT
+        assert await _turn(world) == vi.READY
+        assert set(world.reads) == {("whole", PAGE, None, exact)}
 
 
 async def test_a_check_cut_by_the_budget_goes_on_with_its_sample(world: World) -> None:
@@ -326,7 +342,12 @@ async def test_a_check_cut_between_two_reads_goes_on_from_the_reads_it_kept(
     assert await _turn(world, cut) == vi.VERIFYING
     value, detail, _stamp = world.written[-1]
     assert value == vi.VERIFYING and len(world.reads) == 5
-    assert detail[vector_method_move.READS] == {"of": "", "done": 5, "hits": 45, "wanted": 50}
+    assert detail[vector_method_move.READS] == {
+        "of": vector_method_move.COPY_PAGE,
+        "done": 5,
+        "hits": 45,
+        "wanted": 50,
+    }
 
     assert await _turn(world) == vi.FAILED
     assert len(world.reads) == vi.RECALL_SAMPLE_VECTORS

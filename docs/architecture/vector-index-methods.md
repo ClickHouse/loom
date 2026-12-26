@@ -232,10 +232,16 @@ The document index worker checks the move each pass, before the `ivf` builds
 (`server/knowledge/app/vector_method_move.py`). The check reads the row again, checks
 nothing while an erasure's drop is to come or once the `method` row configures another
 method, and measures recall@10 against the exact neighbours of a sample of the coded
-copy, as the `ivf` build's check samples them: `exact` is 1; `codes_first` reads the
-whole copy codes first; `ivf` reads the clusters of the generation the `generation` row
-names, at that generation's probes and multiplier, for a `method` row that names `ivf`,
-and the whole copy as one cluster otherwise. At the floor (`RECALL_FLOOR_METHOD`) it
+copy, as the `ivf` build's check samples them, through the read the target's searches
+take: `exact` is 1; `codes_first` reads the copy page a search reads at the default
+page of ten (`vector_index_read.copy_page`: 20 candidates, codes first at the
+deployment's multiplier); `ivf` under a `method` row that names it reads 160 candidates
+through the clusters of the generation the `generation` row names, at that generation's
+probes and multiplier, or with none the whole copy as one cluster, as the `ivf` build's
+check does. A cleared override whose class default is `ivf` routes by no cluster: its
+searches take the class's scan, so its check reads that scan's copy page, as for
+`codes_first`, or at full precision where the scan is `exact`. At the floor
+(`RECALL_FLOOR_METHOD`) it
 writes the row `ready` with the target serving and audits `vector_index.method_serving`;
 below it, `failed` with `recall_check_failed`, counted under the coded copy's table and
 audited `vector_index.build_failed`. The budget is checked between two exact scans and
@@ -258,6 +264,11 @@ stamped `dropped_at`. No `ivf` namespace then holds index rows, and an erasure's
 after a write that raced it drops the namespace's partitions at once
 (`domain.drop_to_come` is false for `ivf` once a move's partitions are dropped).
 
+While a move away from `ivf` keeps the clusters serving, until its check passes or, once
+it failed, until the next set, the writers keep filing rows into them
+(`ivf_routers.serving_value`) and the clusters' upkeep keeps re-centring, counting and
+splitting them (`vector_ivf_maintenance.settled`); no `ivf` build owns the namespace.
+
 A graph turn that read the state before a set may still write its row over the move's,
 up to a pass's budget later, and a set may write the move's row and fail before its
 `method` row. Each pass therefore reads a documents namespace whose `method` row
@@ -269,9 +280,10 @@ may have stopped copying rows into it. A `queued` row younger than the state cac
 and a write's time limit is left to the set whose `method` row may still be coming, and a
 `brute_force` row, which no set writes, is a method turned off. Until the next pass the
 target serves unchecked. The hourly sweep drops the index partitions of every namespace
-whose `build` row is an `ivf` build's own and older than that period (`build.sweep`): a
-build that checks no move takes a queued move to `ivf` for its own build and leaves the
-graph's rows behind ([rolling upgrades](rolling-upgrades.md), rule 912).
+whose `build` row is an `ivf` build's own and older than that period, among those one
+read of the index table's namespaces finds holding rows (`build.sweep`): a build that
+checks no move takes a queued move to `ivf` for its own build and leaves the graph's
+rows behind ([rolling upgrades](rolling-upgrades.md), rule 912).
 
 ## The upgrade
 

@@ -697,14 +697,13 @@ def seed_reasons(table: str, reasons: Sequence[str]) -> None:
             _FAILED.setdefault((table, reason), 0)
 
 
-async def _drop(plane: Plane, org: str, namespace: str) -> object:
+async def _drop(plane: Plane, org: str, namespace: str) -> None:
     """Drop the namespace's partitions, of the index table and its staging table, unless
-    the pass was stopped: another process may be filling them by now. What the plane's
-    step answers: the rows it dropped."""
+    the pass was stopped: another process may be filling them by now."""
     plane.hooks.check_stop()
     # Every drop of the build is housekeeping: no search reads the index by then.
     with governance_journal.not_journalled("vector_index.build"):
-        return await plane.hooks.drop(org, namespace)
+        await plane.hooks.drop(org, namespace)
 
 
 async def _drop_partitions(
@@ -1906,10 +1905,10 @@ async def sweep(plane: Plane, states: Sequence[IndexState], *, disabled: bool = 
     swap or a failure and its drop left. With the index turned off for the deployment,
     drop again the partitions of every namespace the build turned off: a process that
     had not read the setting may have written index rows since. On a plane whose pass
-    checks moves, drop the partitions of every namespace whose `build` row is an `ivf`
-    build's own (`_clustered`): the release before this one took a queued move to `ivf`
-    for its own build and left the graph's rows behind. How many namespaces it
-    cleared."""
+    checks moves, drop the index table's partitions of every namespace whose `build` row
+    is an `ivf` build's own (`_clustered`) and that holds index rows, which one read of
+    the table finds: the release before this one took a queued move to `ivf` for its own
+    build and left the graph's rows behind. How many namespaces it cleared."""
     moves = methods.moves_checked(graph_class(plane.spec.index_table), "")
     swept = 0
     for org, namespace in await plane.store.orphans():
@@ -1929,8 +1928,14 @@ async def sweep(plane: Plane, states: Sequence[IndexState], *, disabled: bool = 
             swept += 1
         elif disabled and state.method == vi.HNSW and state.build == vi.OFF:
             await _drop(plane, state.org, state.namespace)
-        elif moves and _clustered(state) and await _drop(plane, state.org, state.namespace):
-            swept += 1
+    clustered = [(s.org, s.namespace) for s in states if moves and _clustered(s)]
+    if clustered:
+        # Nearly no clustered namespace holds index rows: one read finds those that do.
+        held = await staging.indexed(plane.spec)
+        for org, namespace in clustered:
+            if (org, namespace) in held:
+                await _drop_partitions(plane, org, namespace, plane.spec.index_table)
+                swept += 1
     return swept
 
 

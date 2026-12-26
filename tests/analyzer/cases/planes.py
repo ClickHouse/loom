@@ -1116,6 +1116,7 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
     await index_staging.materialize_state(DOCS, "0a1b", since="2026-01-01 00:00:00.000", ch=ch)
     await index_staging.replace(DOCS, "0a1b", ch=ch)
     await index_staging.staged(DOCS, ch=ch)
+    await index_staging.indexed(DOCS, ch=ch)
     await V.staging_sample(ORG, NS, model="m", vectors=30, ch=ch)
     own = ("doc://a", 0, 1)
     read: dict[str, Any] = {"model": "m", "of": own, "count": 160}

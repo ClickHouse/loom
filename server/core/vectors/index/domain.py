@@ -61,6 +61,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
 from server.core import naming
+from server.core.datetimes import to_naive_utc
 
 
 @dataclass(frozen=True)
@@ -1087,8 +1088,7 @@ def stamp_ms(val: Any) -> int | None:
 def stamp_text(at: datetime) -> str:
     """A time as the state store stamps one in a detail (`YYYY-MM-DD HH:MM:SS.mmm`,
     UTC); a naive time is UTC, as a ClickHouse time reads."""
-    aware = at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
-    return aware.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    return to_naive_utc(at).isoformat(sep=" ", timespec="milliseconds")
 
 
 def stamp_age_ms(detail: Any, key: str, now_ms: int) -> int | None:

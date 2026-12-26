@@ -1655,8 +1655,9 @@ partitions are dropped only from that `ready` row
 checks no move. Once an hour it drops the partitions of every namespace that holds
 index rows and no `method` row, and deletes a `build` row that has no `method` row
 beside it: what a build left that wrote after an erasure deleted the namespace's state.
-It drops too the partitions of every document namespace whose `build` row is an `ivf`
-build's own, 90 s old: no graph a search reads is there.
+It drops too the index partitions of every document namespace whose `build` row is an
+`ivf` build's own, 90 s old, and that one read of the index table's namespaces finds
+holding rows: no graph a search reads is there.
 
 **Turning the index off for the deployment.**
 `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES=0` is the switch, a live setting, and it turns
