@@ -283,20 +283,22 @@ session's user when it names one. The Python Strands store and Haystack compare 
 namespace alone. The store does not read such a row back, so it warns of the save,
 naming how many rows were kept, the namespace and user they were kept under, and the
 ways forward the answer offers. Python issues `loom.LoomKeptWriteWarning`, a
-`UserWarning`, which the default `warnings` filter shows once for each message and call
-site. TypeScript emits a process warning of type `LoomKeptWriteWarning` at each such
-save, or logs one where there is no `process`. The n8n node writes it to the execution's
-memory log and the n8n log. A row kept where the store reads is read back and not warned
-of. A session's transcript turns and the Java conversation window's turns
-(`conversation.append`) are stored in their thread, where `history()` and the window
-read them, so they warn of nothing.
+`UserWarning` that names the first line outside the SDK that led to the save: yours, or
+the framework's where the framework calls the store. The default `warnings` filter shows
+it once for each message and line. TypeScript emits a process warning of type
+`LoomKeptWriteWarning` at each such save, or logs one where there is no `process`. The
+n8n node writes it to the execution's memory log and the n8n log. A row kept where the
+store reads is read back and not warned of. A session's transcript turns and the Java
+conversation window's turns (`conversation.append`) are stored in their thread, where
+`history()` and the window read them, so they warn of nothing.
 
 Once an answer carries `mirrored`, which Loom sets on the answer of a request that read
 a mirror (documents served through their own access lists), a session's later automatic
-writes stop with `AutomaticCaptureSuppressed`
+reads and writes stop with `AutomaticCaptureSuppressed`
 ([session protection](../../reference/python-sdk.md#session-protection)). Reading back
-the token's own kept or labelled rows reads no mirror and never sets it, so the session
-stays free to write. The n8n chat memory has no session protection and keeps saving.
+the token's own kept or labelled rows reads no mirror and never sets it, so the session's
+automatic reads and writes go on. The n8n chat memory has no session protection and keeps
+saving.
 
 ## LangChain
 

@@ -7,7 +7,10 @@ in `ignored_args`), but for Haystack's duplicate check before a write, which sen
 per-item content, so every setting serves it.
 
 The TypeScript stores run the same cases in `sdk/typescript/test/integ/store-per-item.test.ts`,
-the Java chat memories and the n8n chat memory in their own suites."""
+the Java chat memories and the n8n chat memory in their own suites. The OpenAI Agents sessions
+append through `memory.append_batch`, which only the Postgres memory authority serves; their
+reads are checked over the wire in `sdk/python/tests/test_openai_agents.py` and
+`sdk/typescript/src/store-own-scope-reads.test.ts`."""
 
 from __future__ import annotations
 
@@ -171,33 +174,6 @@ async def test_a_session_reads_back_its_transcript_and_resumes(
             (turn["role"], turn["content"])
         ]
     _marked(sent, setting, {"context.pack", "conversation.get"})
-
-
-@pytest.mark.parametrize("setting", SETTINGS)
-async def test_the_openai_agents_session_reads_back_its_items(
-    setting: per_item.AutomaticPerItem, sent: list[_Sent], identity: Identity
-) -> None:
-    # SDK extras, outside the server's environment: install them to run these.
-    pytest.importorskip("agents")
-    from loom.integrations.openai_agents import LoomSession
-
-    # The second item is past the list's preview, so the session reads it whole by key.
-    items = [
-        {"role": "user", "content": "I prefer aisle seats"},
-        {"role": "user", "content": "x" * 5000},
-    ]
-    async with _agent("openai-agents", **identity("stores-openai-agents", setting)) as agent:
-        if not (await agent.capabilities()).has("memory.append_batch"):
-            pytest.skip(
-                "the session appends through memory.append_batch, which this server does not serve"
-            )
-        session = LoomSession(agent, "trip-42", user_id="alice")
-        await session.add_items(items)
-        assert await session.get_items() == items
-        assert await session.pop_item() == items[1]
-        await session.clear_session()
-        assert await session.get_items() == []
-    _marked(sent, setting, {"memory.list", "memory.get"})
 
 
 @pytest.mark.parametrize("setting", SETTINGS)

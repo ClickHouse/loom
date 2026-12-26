@@ -151,13 +151,12 @@ class Session:
             # Failures and cancellation must discard tainted retry and carry-over text too.
             self._discard_if_protected()
 
-    async def _capture_call(
-        self, op: str, body: Mapping[str, Any], *, write: bool = False
-    ) -> dict[str, Any]:
+    async def _capture_call(self, op: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        """`_call` for a capture write, rechecked after its answer: once the session's family
+        is marked, its own answer included, it raises `AutomaticCaptureSuppressed`."""
         with self._capture():
             out = await self._call(op, body)
-            if write:
-                require_automatic_allowed(self.agent.transport.session_protection)
+            require_automatic_allowed(self.agent.transport.session_protection)
             return out
 
     @property
@@ -231,7 +230,7 @@ class Session:
                     }
                     if t.get("name"):
                         body["metadata"] = {"name": t["name"]}
-                    res = await self._capture_call("conversation.append", body, write=True)
+                    res = await self._capture_call("conversation.append", body)
                     if res.get("stored") is False and res.get("reason") == "logging_disabled":
                         self.transcript_stored = False
                         logger.warning(
@@ -264,7 +263,7 @@ class Session:
         if self._last_flushed and self.carry_over:
             body["last_messages"] = self._last_flushed[-self.carry_over :]
         try:
-            out = await self._capture_call("memory.set_from_messages", body, write=True)
+            out = await self._capture_call("memory.set_from_messages", body)
         except (AutomaticCaptureSuppressed, SessionProtectionUnavailable):
             self._pending.clear()
             self._last_flushed.clear()
@@ -361,5 +360,5 @@ class Session:
     async def _ensure_thread(self) -> None:
         if self._thread_created:
             return
-        await self._capture_call("conversation.create", {"thread_id": self.session_id}, write=True)
+        await self._capture_call("conversation.create", {"thread_id": self.session_id})
         self._thread_created = True

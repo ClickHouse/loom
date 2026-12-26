@@ -1032,8 +1032,8 @@ reads](../features/integrations/frameworks.md#per-item-content-in-automatic-read
 The stores and sessions (LangGraph, OpenAI Agents, Strands, Agno, Haystack's document
 store and `Session`) read back their own rows through it too, and warn with
 `loom.LoomKeptWriteWarning` of a save the answer kept in another namespace, or under
-another user, than they read, which the default `warnings` filter shows once for each
-message and call site
+another user, than they read. The warning names the first line outside the SDK that led
+to the save, and the default `warnings` filter shows it once for each message and line
 ([stores, sessions and chat memories](../features/integrations/frameworks.md#stores-sessions-and-chat-memories)).
 A store of your own makes the same check with
 `loom.per_item.kept_elsewhere(answer, namespace, user_id=None)`, the `withheld` of each

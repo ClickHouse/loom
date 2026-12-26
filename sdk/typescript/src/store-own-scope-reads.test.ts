@@ -14,11 +14,20 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Agent } from "./agent.js";
+import { LoomError } from "./errors.js";
+import type { WayForward } from "./generated/ops.js";
 import { LoomStore } from "./integrations/langgraph.js";
 import { LoomMemoryStorage } from "./integrations/mastra-memory.js";
 import { LoomSession } from "./integrations/openai-agents.js";
 import { LoomMemoryStore } from "./integrations/strands.js";
-import { type AutomaticPerItem, KEPT_WRITE_WARNING, keptElsewhere, keptMessage, warnKept } from "./per-item.js";
+import {
+  type AutomaticPerItem,
+  KEPT_WRITE_WARNING,
+  type Kept,
+  keptElsewhere,
+  keptMessage,
+  warnKept,
+} from "./per-item.js";
 import type { TransportOptions } from "./transport.js";
 
 type Sent = { op: string; body: Record<string, unknown>; read: string | null };
@@ -240,7 +249,9 @@ describe("the stores' own reads", () => {
 describe("the kept warning", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  const withheld = (namespace = "personal", more: Record<string, unknown> = {}, userId = "alice") => ({
+  const withheld = (namespace = "personal", more: Partial<Kept> = {}, userId = "alice"): Kept => ({
+    reason: "derived_from_mirror",
+    message: "Kept for you alone.",
     kept_in: { namespace, user_id: userId },
     ...more,
   });
@@ -265,7 +276,7 @@ describe("the kept warning", () => {
   });
 
   it("the message names the rows, where they are kept and the ways forward", () => {
-    const label = { route: "label_person_writes", change: "label the person's writes" };
+    const label: WayForward = { route: "label_person_writes", change: "label the person's writes" };
     const kept = [
       withheld("personal", { ways_forward: [label, { route: "publish_in_dashboard", link: "https://example.com/p" }] }),
       withheld("personal", { ways_forward: [label] }),
@@ -278,10 +289,11 @@ describe("the kept warning", () => {
     expect(keptMessage("LoomStore", [withheld()])).toBe(
       "LoomStore: 1 saved row was kept in namespace 'personal' under user 'alice', a scope it does not read back",
     );
+    expect(() => keptMessage("LoomStore", [])).toThrow(LoomError);
   });
 
   // The stores that warn when each save answers `withheld`, the session scoped to `userId`.
-  async function warners(kept: ReturnType<typeof withheld>, userId?: string): Promise<string[]> {
+  async function warners(kept: Kept, userId?: string): Promise<string[]> {
     const emit = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
     const one = { version: 1, status: "active", withheld: kept };
     const { agent } = harness({

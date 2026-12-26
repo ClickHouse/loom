@@ -5,7 +5,9 @@
  * `include_per_item`, which the server reads (no answer names it in `ignored_args`); no write
  * carries either; and the store reads back what it wrote, which holds no per-item content, so
  * every setting serves it. The Python stores run the same cases in
- * tests/integration/test_framework_stores_per_item.py.
+ * tests/integration/test_framework_stores_per_item.py. The OpenAI Agents session appends
+ * through `memory.append_batch`, which only the Postgres memory authority serves; its reads
+ * are checked over the wire in src/store-own-scope-reads.test.ts.
  *
  * Run with a Loom you started and a token that administers the namespace (a session turns
  * conversation recording on): `LOOM_BASE_URL=... LOOM_API_KEY=... npm run test:integ -- test/integ/store-per-item.test.ts`.
@@ -15,7 +17,6 @@ import { describe, expect, it } from "vitest";
 import { Agent } from "../../src/agent.js";
 import { LoomStore } from "../../src/integrations/langgraph.js";
 import { LoomMemoryStorage } from "../../src/integrations/mastra-memory.js";
-import { LoomSession } from "../../src/integrations/openai-agents.js";
 import { LoomMemoryStore } from "../../src/integrations/strands.js";
 import type { AutomaticPerItem } from "../../src/per-item.js";
 
@@ -119,25 +120,6 @@ describe.skipIf(!baseUrl || !apiKey)("framework stores read back their own rows 
       await storage.dangerouslyClearAll();
     }
     expectMarked(sent, setting, ["memory.get", "memory.list"]);
-  });
-
-  it.for(SETTINGS)("the OpenAI Agents session reads back its items (%s)", async (setting, ctx) => {
-    const { agent, sent } = recorded("store-per-item-openai-agents", setting);
-    if (!(await agent.client.capabilities()).has("memory.append_batch")) {
-      ctx.skip("the session appends through memory.append_batch, which this server does not serve");
-    }
-    // The second item is past the list's preview, so the session reads it whole by key.
-    const items = [
-      { role: "user" as const, content: "I prefer aisle seats" },
-      { role: "user" as const, content: "x".repeat(5000) },
-    ];
-    const session = new LoomSession(agent, `trip-${randomUUID()}`, { userId: "alice" });
-    await session.addItems(items);
-    expect(await session.getItems()).toEqual(items);
-    expect(await session.popItem()).toEqual(items[1]);
-    await session.clearSession();
-    expect(await session.getItems()).toEqual([]);
-    expectMarked(sent, setting, ["memory.list", "memory.get"]);
   });
 
   it.for(SETTINGS)("a session reads back its transcript and resumes (%s)", async (setting) => {

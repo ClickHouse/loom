@@ -17,15 +17,20 @@ A framework store, session or chat memory reads back its own scope, which holds 
 its token kept or labelled. A save that drew on per-item content can be kept in another
 namespace, or under another user, than the store reads, as the write's answer says
 (`withheld.kept_in`); the store does not read such a row back, so it warns of it
-(`warn_kept`, `LoomKeptWriteWarning`, which the default warnings filter shows once per
-message and call site).
+(`warn_kept`, `LoomKeptWriteWarning`). The warning names the first line outside the SDK
+that led to the save, the application's or the framework's that called the store, and the
+default warnings filter shows it once per message and line.
 """
 
 from __future__ import annotations
 
+import asyncio
+import os
+import sys
 import threading
 import warnings
 from collections.abc import Mapping
+from types import FrameType
 from typing import Any, Final, Literal, TypeAlias
 
 #: What a read the client makes on its own asks of per-item content.
@@ -36,6 +41,11 @@ FIELD: Final = "include_per_item"
 #: The request header that marks a read the client made on its own, and its value.
 READ_HEADER: Final = "X-Loom-Read"
 AUTOMATIC: Final = "automatic"
+
+
+# The SDK's files and the event loop's that runs its blocking entry points, which a kept
+# warning skips to name the line that led to the save, at whatever depth the save ran.
+_INSIDE: Final = tuple(os.path.dirname(f) + os.sep for f in (__file__, asyncio.__file__))
 
 
 class LoomPerItemWarning(UserWarning):
@@ -138,7 +148,9 @@ def kept_elsewhere(
 def kept_message(writer: str, kept: list[Mapping[str, Any]]) -> str:
     """What `writer` says of the rows its save kept where it does not read them back
     (`kept_elsewhere`): how many, where they are kept and the ways forward the answer
-    offers."""
+    offers. `kept` holds at least one row; an empty one raises `ValueError`."""
+    if not kept:
+        raise ValueError("kept_message needs a row kept_elsewhere returned")
     where = kept[0]["kept_in"]
     ways = dict.fromkeys(
         f"{way['route']} ({way.get('link') or way.get('change')})"
@@ -161,11 +173,13 @@ def warn_kept(
 ) -> None:
     """Warn when `answer` kept rows of `writer`'s save where it does not read them back:
     outside `namespace` or, for a writer whose reads are scoped to `user_id`, under another
-    user (`kept_message`)."""
+    user (`kept_message`). The warning names the first line outside the SDK that led to the
+    save."""
     kept = kept_elsewhere(answer, namespace, user_id)
-    if kept:
-        warnings.warn(
-            kept_message(type(writer).__name__, kept),
-            LoomKeptWriteWarning,
-            stacklevel=3,
-        )
+    if not kept:
+        return
+    level = 1
+    frame: FrameType | None = sys._getframe()
+    while frame is not None and frame.f_code.co_filename.startswith(_INSIDE):
+        level, frame = level + 1, frame.f_back
+    warnings.warn(kept_message(type(writer).__name__, kept), LoomKeptWriteWarning, stacklevel=level)

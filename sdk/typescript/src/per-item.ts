@@ -23,6 +23,8 @@
  * (`warnKept`, `LoomKeptWriteWarning`).
  */
 
+import { LoomError } from "./errors.js";
+import type { KeptIn, Withheld } from "./generated/ops.js";
 import type { Logger } from "./logging.js";
 import type { CallOptions } from "./transport.js";
 
@@ -102,26 +104,7 @@ function emit(message: string, type: string, log: Logger): void {
   else log.warn(message);
 }
 
-/** Where a write's answer kept a row it withheld from the namespace written to. */
-export interface KeptIn {
-  namespace: string;
-  user_id: string;
-}
-
-/** A way forward a write's answer offers for a row it withheld: a setting to change or a page to open. */
-export interface WayForward {
-  route: string;
-  change?: string | null;
-  link?: string | null;
-}
-
-/** What a write's answer says of a row it withheld: where it is kept (null on a labelled row) and the ways forward. */
-export interface Withheld {
-  kept_in?: KeptIn | null;
-  ways_forward?: WayForward[];
-}
-
-/** A `withheld` that names where its row is kept, as `keptElsewhere` returns it. */
+/** A write's `withheld` that names where its row is kept, as `keptElsewhere` returns it. */
 export type Kept = Withheld & { kept_in: KeptIn };
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -153,8 +136,10 @@ export function keptElsewhere(answer: unknown, namespace: string, userId?: strin
 /**
  * What `writer` says of the rows its save kept where it does not read them back
  * (`keptElsewhere`): how many, where they are kept and the ways forward the answer offers.
+ * `kept` holds at least one row; an empty one throws a `LoomError`.
  */
 export function keptMessage(writer: string, kept: Kept[]): string {
+  if (!kept.length) throw new LoomError("keptMessage needs a row keptElsewhere returned");
   const where = kept[0].kept_in;
   const ways = new Set<string>();
   for (const withheld of kept) {

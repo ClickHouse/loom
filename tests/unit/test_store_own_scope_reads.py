@@ -534,6 +534,8 @@ def test_the_message_names_the_rows_where_they_are_kept_and_the_ways_forward() -
         "LoomStore: 1 saved row was kept in namespace 'personal' under user 'alice', a scope it "
         "does not read back"
     )
+    with pytest.raises(ValueError, match="kept_elsewhere"):
+        per_item.kept_message("LoomStore", [])
 
 
 def _kept_saves(one: dict[str, Any], many: dict[str, Any], user_id: str | None = None) -> list[str]:
@@ -578,6 +580,39 @@ def test_a_save_kept_where_the_store_does_not_read_warns() -> None:
     alice = {"withheld": _withheld("support", "alice")}
     assert _kept_saves(alice, {"written": [alice]}, "alice") == ["LoomStore"]
     assert _kept_saves(person, {"written": [person]}, "-") == ["LoomStore"]
+
+
+def test_a_kept_warning_names_the_first_line_outside_the_sdk() -> None:
+    # Saves that run at different depths below this test, one on the LangGraph store's own
+    # event loop: each warning names this file.
+    kept = {"withheld": _withheld()}
+    answers: dict[str, Answer] = {
+        "memory.set": kept,
+        "memory.set_from_messages": {"written": [kept]},
+    }
+    put = lg.PutOp(("u",), "k", {"seat": "aisle"})
+    turn = {"role": "user", "content": "hi"}
+    agent, _ = _agent("own", answers)
+
+    async def go() -> None:
+        await lg.LoomStore(agent).abatch([put])
+        await LoomMemoryStore(agent).add("Alice prefers aisle seats")
+        await agent.session("thread-1", transcript=False, flush_every=1).append(turn)
+        held = agent.session("thread-2", transcript=False, flush_every=0)
+        await held.append(turn)
+        await held.flush()
+        await held.append(turn)
+        await held.close()
+        await agent.close()
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        asyncio.run(go())
+        store = lg.LoomStore(_agent("own", answers)[0])
+        store.batch([put])
+        store.close()
+    found = [w.filename for w in caught if w.category is LoomKeptWriteWarning]
+    assert found == [__file__] * 6
 
 
 def test_a_kept_warning_raised_as_an_error_resends_no_flush() -> None:

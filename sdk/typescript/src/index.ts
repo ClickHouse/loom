@@ -104,7 +104,7 @@ export { MachineLogin, machineLogin } from "./machine.js";
 export { notApplied } from "./not-applied.js";
 export type { CursorPage } from "./pagination.js";
 export { collect, paginate } from "./pagination.js";
-export type { AutomaticPerItem } from "./per-item.js";
+export type { AutomaticPerItem, Kept } from "./per-item.js";
 export { KEPT_WRITE_WARNING, keptElsewhere, keptMessage, PER_ITEM_WARNING } from "./per-item.js";
 export type { PointerReply, PointerRequest, PointerUnit } from "./pointers.js";
 export { blockFor as pointerBlockFor, searchRequest as pointerRequest } from "./pointers.js";
