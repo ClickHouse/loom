@@ -136,6 +136,7 @@ REASON_WORDS: Final = {
     "audience": "not readable by the audience",
     "not_permitted": "not permitted",
     "deadline": "ran out of time",
+    "not_ready": "not ready yet",
     "timeout": "timed out",
     "hits": "result cap reached",
     "bytes": "size cap reached",
@@ -152,6 +153,7 @@ REASON_WORDS: Final = {
     "lexical_capped": "very common words ranked over a sample",
     "budget": "too many live calls at once",
     "registration_refused": "its checks failed",
+    "tier_mismatch": "its environment tier does not match this deployment",
     "reach_unverified": "access could not be verified",
     "credential": "its stored key could not be read",
     "upstream_error": "the source answered with an error",
@@ -732,6 +734,15 @@ def fanout_leg(
     if unread:
         return LegCoverage(leg=leg, state="partial", reason=reason, hits=hits, namespaces=[*unread])
     return LegCoverage(leg=leg, state="searched", hits=hits)
+
+
+def live_leg_name(namespace: str, source: str, tag: str = "") -> str:
+    """`live:<namespace>/<source><tag>`, the leg name of live source `source` registered
+    in `namespace`: the namespace is cut from the left, then the name from the right
+    before `tag`, to fit `LEG_CHARS`."""
+    room = LEG_CHARS - len("live:/") - len(source) - len(tag)
+    name = f"live:{namespace[-room:] if room > 0 else ''}/{source}"
+    return name[: LEG_CHARS - len(tag)] + tag
 
 
 def fanout_coverage(

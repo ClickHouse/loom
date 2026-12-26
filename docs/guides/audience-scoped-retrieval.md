@@ -30,7 +30,10 @@ no person of the org, so every audience narrows it and is refused. A trusted cal
 acting for a person (`X-Loom-On-Behalf-Of`) by attribution reads under its own token's
 roles, not as that person, so every audience narrows it too, `user:<the person>`
 included. One registered `acting_for: strict` reads only what that person may read, so
-`user:<the person>` narrows nothing, as for a delegation token.
+`user:<the person>` narrows nothing, as for a delegation token. Either also reads the
+bot's working namespace at the bot's role up to writer, though neither the person nor the
+audience holds a grant there, and serves its rows only when both read each namespace of its
+default label ([a bot's runs for people](../architecture/labels.md#a-bots-runs-for-people)).
 
 ## 2. Send every read of the request with the audience
 
@@ -83,6 +86,13 @@ A code search over several repositories (`namespaces`, or `repo_group`) searches
 the audience reads and counts the matches of the rest in `coverage.withheld.audience`,
 without naming them. Each repository's maintainers choose the audiences it is served to
 ([audience grants](../features/code-index/repositories.md#audience-grants)).
+
+A live read (`live.query`, `loom_query` over MCP) runs a call only in a namespace both
+the person and the audience read: a call to an operation in any other, or to one its spec
+keeps to a role or a subject, answers `not_found`, as an operation that does not exist
+does, and runs nothing. A call to a source that reads a person's account answers `skipped`
+with reason `audience`, and its leg keeps the answer incomplete
+([live queries](../features/live-queries.md#read-for-an-audience)).
 
 The answer echoes the audience it was served for (`audience`): the spelling sent,
 lower-cased and stripped, so `group:Support` answers `group:support`. Compare it with
@@ -214,36 +224,55 @@ per person and audience (`token_for(person, audience="group:support")`).
 
 ## What Loom enforces and what the host does
 
-| Check                                                                                       | Enforced by                                                  |
-| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| The token names one person; no header or body field names another                           | Loom ([identity](../architecture/sharing.md#identity))       |
-| A read under an audience serves what both the person and the audience may read, and no more | Loom                                                         |
-| It leaves out the person's own collection, a user's rows, mirrored documents and live reads | Loom                                                         |
-| A revoked grant or a removed group member stops reading within the grant poll               | Loom ([consistency](../architecture/sharing.md#consistency)) |
-| Each answer echoes the audience it was served for                                           | Loom                                                         |
-| Each search hit and document fetch names its audience label                                 | Loom                                                         |
-| Which audience a destination's readers are                                                  | Host                                                         |
-| Every read of a request carries that audience                                               | Host                                                         |
-| The agent's tool arguments cannot name a collection, a user, an audience or a search scope  | Host                                                         |
-| Retrieved text stays in the conversation it was retrieved for                               | Host                                                         |
-| A reply goes to the destination its audience was chosen for                                 | Host                                                         |
-| A reply draws only on items whose audience label fits its destination                       | Host                                                         |
-| A reply is dropped when its destination gained a reader or an answer lacks the echo         | Host                                                         |
+| Check                                                                                               | Enforced by                                                  |
+| --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| The token names one person; no header or body field names another                                   | Loom ([identity](../architecture/sharing.md#identity))       |
+| A read under an audience serves what both the person and the audience may read, and no more         | Loom                                                         |
+| It leaves out the person's own collection, a user's rows, mirrored documents and connected accounts | Loom                                                         |
+| A revoked grant or a removed group member stops reading within the grant poll                       | Loom ([consistency](../architecture/sharing.md#consistency)) |
+| Each answer echoes the audience it was served for                                                   | Loom                                                         |
+| Each search hit and document fetch names its audience label                                         | Loom                                                         |
+| Which audience a destination's readers are                                                          | Host                                                         |
+| Every read of a request carries that audience                                                       | Host                                                         |
+| The agent's tool arguments cannot name a collection, a user, an audience or a search scope          | Host                                                         |
+| Retrieved text stays in the conversation it was retrieved for                                       | Host                                                         |
+| A reply goes to the destination its audience was chosen for                                         | Host                                                         |
+| A reply draws only on items whose audience label fits its destination                               | Host                                                         |
+| A reply is dropped when its destination gained a reader or an answer lacks the echo                 | Host                                                         |
 
 Loom knows the audience a read names, never who is in a conversation. The second half of
 the table is a convention of the host, not a disclosure guarantee of the server: see
 [Limits](#limits).
 
+## The assistant under an audience
+
+`assistant.ask` and the chat route answer under an audience, sent as on any other read:
+the op's `audience` field, the chat route's `loom.audience`, the `X-Loom-Audience`
+header or the token's claim. The answer reads only the namespaces of its set that the
+audience reads too. A namespace the request names outside the audience is left out,
+counted in `namespaces_unread_count` with every other name left out, and never named.
+Under an audience that narrows the read, the answer reads no mirrored document, no
+personal collection and no one user's rows, and offers its model no tool the audience's
+gate refuses. Each answer echoes `audience`, `namespaces_read` and
+`namespaces_unread_count` ([answer sets](../architecture/answer-sets.md#audiences)).
+
+`ops.capabilities.assistant_audience` reads `enforced` on a replica that answers under
+an audience. During an upgrade, a replica of the previous release reads `unsupported`
+and refuses an audience, 403 `assistant_audience_unsupported`, and until every live
+replica reads an audience-bound token this release refuses one 503 `rollout_incomplete`
+(below). Both refuse before the answer starts and write no text: ask again once the
+rollout ends.
+
 ## Refusals and the rollout
 
-| Answer                               | When                                                                                                                                                                                                                                                                                                    | What the host does                                                                        |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| 422 `audience_unresolved`            | The audience names no group of the org with a member or no person of the org, or Loom could not read its members, in the same words                                                                                                                                                                     | Post nothing to that audience; check the spelling                                         |
-| 403 `audience_user_rows`             | The read names a user's rows (`user_id`, `read_scope` `own_session`), or its token is pinned to one user and the audience is not `user:<the person it reads as>`                                                                                                                                        | Send it without them; for an end-user token, [compute the scope](#with-an-end-user-token) |
-| 403 `audience_unsupported`           | An op such as `live.query` under an audience that narrows, a route that verifies a bearer token, other than the op endpoint and the download, called with a bound token or the header, or any MCP request that sends the header                                                                         | Send it without the audience, or through an op or MCP tool call that takes one            |
-| 403 `assistant_audience_unsupported` | `assistant.ask` or the chat route, while `ops.capabilities.assistant_audience` reads `unsupported`, for an audience that narrows, an audience-bound token, and on the chat route any `X-Loom-Audience` header; an audience naming the caller is served, but to a bot registered with `require_audience` | Ask without one, or again once that field reads `enforced`; such a bot cannot ask yet     |
-| 400 `audience_required`              | A bot registered with `require_audience` sent a call that answers content (a write such as `memory.set`, and `assistant.ask`, included) and names no audience; a grants-only bot's call that answers content is refused first, whatever it names                                                        | Send the audience on every call that answers content                                      |
-| 503 `audience_directory_unread`      | Loom could not read the namespace directory, or the repositories' audience grants, that decide which repositories the audience reads, and served nothing                                                                                                                                                | Resend the read after `retry_after_s`; the answer is `retryable`                          |
+| Answer                          | When                                                                                                                                                                                                                                             | What the host does                                                                        |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| 422 `audience_unresolved`       | The audience names no group of the org with a member or no person of the org, or Loom could not read its members, in the same words                                                                                                              | Post nothing to that audience; check the spelling                                         |
+| 403 `audience_user_rows`        | The read names a user's rows (`user_id`, `read_scope` `own_session`), or its token is pinned to one user and the audience is not `user:<the person it reads as>`                                                                                 | Send it without them; for an end-user token, [compute the scope](#with-an-end-user-token) |
+| 403 `audience_unsupported`      | An op such as `memory.record.query` under an audience that narrows, a route that verifies a bearer token, other than the op endpoint and the download, called with a bound token or the header, or any MCP request that sends the header         | Send it without the audience, or through an op or MCP tool call that takes one            |
+| 503 `rollout_incomplete`        | `assistant.ask` or the chat route under an audience, while a live replica does not read an audience-bound token                                                                                                                                  | Ask again after `retry_after_s`, or without the audience                                  |
+| 400 `audience_required`         | A bot registered with `require_audience` sent a call that answers content (a write such as `memory.set`, and `assistant.ask`, included) and names no audience; a grants-only bot's call that answers content is refused first, whatever it names | Send the audience on every call that answers content                                      |
+| 503 `audience_directory_unread` | Loom could not read the namespace directory, or the repositories' audience grants, that decide which repositories the audience reads, and served nothing                                                                                         | Resend the read after `retry_after_s`; the answer is `retryable`                          |
 
 `ops.capabilities.audience` reads `pending` until every live server process narrows a
 read by its audience, then `enforced`. While it reads `pending`, a replica of the
@@ -289,10 +318,9 @@ A bot whose every answer reaches other people is registered with `require_audien
 audience, a write such as `memory.set` included since its answer carries excerpts of
 related memories, is refused 400 `audience_required` before anything is read, and the
 watch stream, which takes no audience, refuses its token 403 `audience_unsupported`; a
-bot that is grants-only too is refused as grants-only first on both. The assistant
-cannot keep its answer to one yet: `assistant.ask` answers 400 `audience_required`
-without an audience and 403 `assistant_audience_unsupported` with one, and the chat
-route answers the 403. MCP's startup instructions, `loom` prompt, primer resource and
+bot that is grants-only too is refused as grants-only first on both. `assistant.ask`
+and the chat route answer 400 `audience_required` without an audience, and with one
+answer for it ([the assistant under an audience](#the-assistant-under-an-audience)). MCP's startup instructions, `loom` prompt, primer resource and
 `loom_activate` serve the bot without its profile. `bots.create` sets the flag once
 every replica refuses such calls; until then it answers 422 naming the migration it
 waits for.

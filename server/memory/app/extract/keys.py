@@ -346,7 +346,7 @@ def attribute_of_value(value: str) -> str:
 
 
 def strip_value_suffix(key: str, value: str) -> str:
-    """`thomas_arne_birthplace_bengaluru` → `thomas_arne_birthplace` when the
+    """`eli_marsh_birthplace_bengaluru` → `eli_marsh_birthplace` when the
     key's last token is a proper noun the VALUE states: the
     extractor minted a new key for an updated value instead of re-using the
     attribute's key, so the old and new rows both stayed live and the store
@@ -376,7 +376,7 @@ def strip_value_suffixes(facts: list[ExtractedFact]) -> list[ExtractedFact]:
 
 
 def strip_variant_suffixes(facts: list[ExtractedFact]) -> list[ExtractedFact]:
-    """`andy_warhol_death_location_alternate` → `andy_warhol_death_location`:
+    """`lise_ambry_death_location_alternate` → `lise_ambry_death_location`:
     the extractor was avoiding the key it had already used
     for the attribute; the store keeps every version under one key. Pure."""
     from server.memory.app.key_supersession import strip_variant_suffix

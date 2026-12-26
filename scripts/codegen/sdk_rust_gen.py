@@ -190,7 +190,7 @@ def factory_defaults() -> dict[tuple[str, str], object]:
     from server.code.api.models_navigation import OUTLINE_DEFAULT_KINDS
     from server.insights.domain.compliance import Section
     from server.knowledge.domain.reference_rules import TextField
-    from server.memory.domain.webhook_events import EVENT_TYPES
+    from server.memory.domain.webhook_events import MEMORY_EVENT_TYPES
     from server.tasks.api.models_task import Disclosure
 
     return {
@@ -201,7 +201,7 @@ def factory_defaults() -> dict[tuple[str, str], object]:
         ("TrackerSimilarInput", "kinds"): ["issue", "pr"],
         ("CodeBisectCandidatesInput", "wideners"): ["patterns", "component", "fix_candidate"],
         ("CodeOutlineInput", "kinds"): list(OUTLINE_DEFAULT_KINDS),
-        ("WebhookRegisterInput", "events"): list(EVENT_TYPES),
+        ("WebhookRegisterInput", "events"): list(MEMORY_EVENT_TYPES),
         ("CostSummaryInput", "group_by"): ["operation"],
         ("InboxRegisterInput", "accept_disclosure"): list(get_args(Disclosure)),
         ("NamespaceTuneInput", "sources"): ["memories"],

@@ -6,7 +6,8 @@ decision on them, are decided by `server.memory.app.entity_address_decide`.
 
 Every check runs on a strict identity read (`identity.resolve_stored(strict=True)`):
 each check passes on the empty view a degraded read leaves, so a failed or slow read
-answers 503 `identity_unavailable` and writes nothing. Then the preview: the clusters
+answers 503 `identity_unavailable` and writes nothing, as does a read of a namespace whose
+graph the caller reads none of (`graph_support.withheld`). Then the preview: the clusters
 before and after, and in the time left the fact counts, the values that stop being
 current, the type conflict and the rows a separation cannot reach; a count the slice
 ends before, whose read fails or passes its cap, answers null and is named in

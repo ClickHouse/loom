@@ -8,6 +8,7 @@ the directory and the account lookup are faked."""
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import itertools
 import time
@@ -19,7 +20,7 @@ import pytest
 from fastapi import HTTPException
 
 from server.auth import authz, context, delegation, fail_closed, revocation, sharing
-from server.auth.delegation import DEFAULT_TTL_DAYS, delegate
+from server.auth.delegation import DEFAULT_TTL_DAYS, NothingToDelegate, delegate
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo, AuthorizationClaims, TokenError, mint_token, verify_token
 from server.core import grant_cache
@@ -127,6 +128,89 @@ async def _child(parent: AuthInfo, requested: dict[str, str | None], **kw: Any) 
         is_service_account=kw.pop("is_service_account", True),
     )
     return verify_token(d.mint(kw.pop("subject", "sa:bot")))
+
+
+@pytest.mark.asyncio
+async def test_skip_refused_leaves_a_refused_name_out_and_refuses_when_none_is_left(
+    world,
+) -> None:
+    """A name the creator holds nothing on is refused by default and left out under
+    `skip_refused`; with nothing left to delegate, the refusal stands, typed so the
+    caller can tell it from a refusal of the parent."""
+    asked: dict[str, str | None] = {"a": "viewer", "c": "viewer", "b": "viewer"}
+    with pytest.raises(HTTPException) as refused:
+        await delegate(
+            _login(),
+            org=ORG,
+            requested=asked,
+            scoped=True,
+            ttl_seconds=60,
+            is_service_account=False,
+        )
+    assert "'c'" in refused.value.detail["message"]
+    kept = await delegate(
+        _login(),
+        org=ORG,
+        requested=asked,
+        scoped=True,
+        ttl_seconds=60,
+        is_service_account=False,
+        skip_refused=True,
+    )
+    assert kept.namespaces == ["a", "b"]
+    assert kept.ns_roles == {"a": "viewer", "b": "viewer"}
+    with pytest.raises(NothingToDelegate) as nothing:
+        await delegate(
+            _login(),
+            org=ORG,
+            requested={"c": "viewer"},
+            scoped=True,
+            ttl_seconds=60,
+            is_service_account=False,
+            skip_refused=True,
+        )
+    assert nothing.value.status_code == 403
+    assert nothing.value.detail == {
+        "code": "AUTH_INSUFFICIENT",
+        "message": "cannot delegate access to any of the requested namespaces",
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_creator_s_grants_are_read_side_by_side_within_their_bound(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A child over many namespaces reads the creator's grant on each side by side, never
+    more than the bound at once, and keeps request order; a read that failed leaves the
+    namespace out and stays noted for the caller, as a read in line does."""
+    names = [f"n{i}" for i in range(3 * delegation._GRANT_READS_AT_ONCE)]
+    running = most = 0
+
+    async def grant_role_for(org: str, ns: str, subject: str) -> Role | None:
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0)
+        running -= 1
+        if ns == "n3":
+            fail_closed.note_unreadable()
+            return None
+        return Role.WRITER
+
+    monkeypatch.setattr(authz, "grant_role_for", grant_role_for)
+    fail_closed.reset()
+    kept = await delegate(
+        _login(),
+        org=ORG,
+        requested=dict.fromkeys(names, "viewer"),
+        scoped=True,
+        ttl_seconds=60,
+        is_service_account=False,
+        skip_refused=True,
+    )
+    assert kept.namespaces == [n for n in names if n != "n3"]
+    assert most == delegation._GRANT_READS_AT_ONCE
+    assert fail_closed.unreadable()
 
 
 @pytest.mark.asyncio
@@ -267,7 +351,7 @@ async def test_an_answer_for_a_delegation_token_reads_as_the_person_and_ends_wit
     ttl = settings.auth_delegation_token_ttl_s
     parent = verify_token(_delegation_token(ttl_seconds=ttl))
     await runtime.authorize(parent, ORG, "a")
-    raw = await runtime.answer_token(parent, ORG, "a")
+    raw, _ = await runtime.answer_token(parent, ORG, ("a",), ["a"])
     answer = verify_token(raw)
     assert (answer.act, answer.delegation_id) == ("sa:helpdesk", CONSENT)
     assert answer.ceiling_bound and answer.reads_as_creator and reader_subject(answer) == "alice"
@@ -967,6 +1051,8 @@ async def test_a_claim_release_disables_the_creator(monkeypatch: pytest.MonkeyPa
                 "granted_by": "alice",
                 "revoked_at": None,
                 "status": "active",
+                "expires_at": None,
+                "reason": "",
             }
         ],
     )

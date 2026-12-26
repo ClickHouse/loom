@@ -36,6 +36,9 @@ _SECTION_TABLES = {
 }
 # Read with a section: the documents' originals, located through their catalogue.
 _READ_WITH = {"loom.document_blobs": "documents"}
+# A section that carries no table's rows: each namespace the carried memories' label
+# entries and removals name, with its incarnation, which places those entries on import.
+_PLACEMENT = frozenset({"labels"})
 # Listed in the manifest for their owners to register again (`_left_behind`).
 _LISTED = frozenset({"loom.code_repos", "loom.knowledge_sources"})
 
@@ -302,8 +305,10 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.knowledge_source_changes",
             "loom.knowledge_source_controls",
             "loom.knowledge_source_kept_items",
+            "loom.knowledge_source_passes",
             "loom.knowledge_source_push",
             "loom.knowledge_source_rules",
+            "loom.knowledge_source_unread",
             "loom.link_audit_labels",
         }
     ),
@@ -311,8 +316,13 @@ _OUTSIDE: dict[str, frozenset[str]] = {
     "deployment's hold key: a carried document keeps its placeholders": frozenset(
         {"loom.knowledge_held_items"}
     ),
-    "labels and their settings: a namespace that holds them refuses the export": frozenset(
-        {"loom.label_removals", "loom.label_sets", "loom.namespace_label_settings"}
+    "label sets and removal entries, which the import stores again from the entries and "
+    "removals of the memories it carries, and the item sets of per-item labels: the export "
+    "leaves every memory whose label carries items behind": frozenset(
+        {"loom.label_item_sets", "loom.label_removals", "loom.label_sets"}
+    ),
+    "a namespace's label settings: a namespace that holds them refuses the export": frozenset(
+        {"loom.namespace_label_settings"}
     ),
     "access the target's admins grant again: tokens and registered clients, groups, "
     "collections, open invitations, consents to bots, a person's other addresses and SQL "
@@ -385,7 +395,8 @@ def _carried() -> set[str]:
 
 
 def test_every_section_names_the_table_it_reads() -> None:
-    assert set(_SECTION_TABLES) == SECTIONS
+    assert set(_SECTION_TABLES) | _PLACEMENT == SECTIONS
+    assert not set(_SECTION_TABLES) & _PLACEMENT
     assert set(_READ_WITH.values()) <= SECTIONS
     # Catches a misspelt or stale entry: the module names each section's table somewhere.
     source = inspect.getsource(exp)

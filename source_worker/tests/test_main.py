@@ -7,7 +7,7 @@ import ssl
 import sys
 from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -20,15 +20,18 @@ from cryptography.hazmat.primitives.serialization import (
     PrivateFormat,
     PublicFormat,
 )
+from loom_source_worker import main as worker_main
 from loom_source_worker.direct_backend import ApprovedProfile, DirectBackend
 from loom_source_worker.main import (
     _CONFIG_BYTES,
     StartupError,
+    _application,
     _parse_settings,
     _read_vault_token,
     _read_verifier,
     _server_config,
     _vault_tls,
+    live_profile_digests,
     main,
     profile_digests,
     profile_fields,
@@ -558,3 +561,102 @@ def test_the_entry_point_disables_logging_and_the_tls_key_log(monkeypatch):
     finally:
         logging.disable(level)
         os.umask(umask)
+
+
+_LIVE_PROFILE = {
+    "organizations": ["tenant"],
+    "origin": "https://status.example.com",
+    "transport": "http",
+    "live_ops": [
+        {
+            "name": "service_status",
+            "description": "The state of the service.",
+            "kind": "status",
+            "credential_mode": "none",
+            "call": {"path": ["v1", "status"]},
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+            "golden": {},
+            "max_result_bytes": 65_536,
+        }
+    ],
+}
+
+
+def test_a_worker_that_runs_live_operations_needs_no_profile_of_its_own(config, tmp_path):
+    config["profiles"] = []
+    with pytest.raises(StartupError, match="^invalid worker configuration$"):
+        _parse_settings(json.dumps(config).encode())
+    config["live_ops"] = True
+    raw = json.dumps(config).encode()
+    assert _parse_settings(raw).profiles == ()
+    (tmp_path / "status.json").write_text(json.dumps(_LIVE_PROFILE))
+    [digest] = live_profile_digests(raw, tmp_path)
+    assert re.fullmatch(r"[0-9a-f]{64}", digest)
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        None,
+        {**_LIVE_PROFILE, "origin": "http://status.example.com"},
+        # A person's operation without an approved account profile.
+        {
+            **_LIVE_PROFILE,
+            "live_ops": [{**_LIVE_PROFILE["live_ops"][0], "credential_mode": "connected"}],
+        },
+        # An operation that admits more than one read of this worker.
+        {
+            **_LIVE_PROFILE,
+            "live_ops": [{**_LIVE_PROFILE["live_ops"][0], "max_result_bytes": 100_001}],
+        },
+    ],
+    ids=["none", "http-origin", "no-account-profile", "past-content-bytes"],
+)
+def test_a_missing_or_invalid_live_profile_refuses_start_up(config, tmp_path, written):
+    config["live_ops"] = True
+    if written is not None:
+        (tmp_path / "status.json").write_text(json.dumps(written))
+    with pytest.raises(StartupError, match="^invalid live profile$"):
+        live_profile_digests(json.dumps(config).encode(), tmp_path)
+
+
+def test_the_live_operation_route_serves_only_with_live_profiles(config, tmp_path, monkeypatch):
+    verifier = tmp_path / "grant-verifier.pem"
+    verifier.write_bytes(
+        Ed25519PrivateKey.generate()
+        .public_key()
+        .public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    )
+    token = tmp_path / "vault-token"
+    token.write_bytes(b"synthetic-vault-token")
+    token.chmod(0o400)
+    live = tmp_path / "live"
+    live.mkdir()
+    (live / "status.json").write_text(json.dumps(_LIVE_PROFILE))
+    monkeypatch.setattr(worker_main, "_VERIFIER", verifier)
+    monkeypatch.setattr(worker_main, "_VAULT_TOKEN", token)
+    monkeypatch.setattr(worker_main, "_LIVE_DIR", live)
+    paths = {
+        route.path for route in _application(_parse_settings(json.dumps(config).encode())).routes
+    }
+    assert "/v1/live-op" not in paths
+    config["live_ops"] = True
+    paths = {
+        route.path for route in _application(_parse_settings(json.dumps(config).encode())).routes
+    }
+    assert "/v1/live-op" in paths
+
+
+def test_the_image_holds_every_module_of_the_package():
+    """Fails when the image's build context leaves out a module of the package, so the
+    worker or the sync worker would stop at an import when its container starts."""
+    root = Path(__file__).resolve().parents[2]
+    ignore = (root / "source_worker" / "Dockerfile.dockerignore").read_text()
+    admitted = [line[1:] for line in ignore.splitlines() if line.startswith("!")]
+    modules = (root / "source_worker" / "loom_source_worker").rglob("*.py")
+    left_out = [
+        name
+        for name in (module.relative_to(root).as_posix() for module in modules)
+        if not any(PurePosixPath(name).match(pattern) for pattern in admitted)
+    ]
+    assert left_out == []

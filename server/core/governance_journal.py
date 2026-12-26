@@ -689,6 +689,15 @@ _PATHS: dict[str, PathRule] = {
             "command makes the removal that reaches the copy"
         ),
     ),
+    "authority.abort": PathRule(
+        "housekeeping",
+        _AUTHORITY_COPY | {"pg:loom.idempotency"},
+        "cli",
+        reason=(
+            "empties an authority migration's pre-copy, which serves no reader, when an "
+            "operator undoes it with `loom authority migrate --abort`"
+        ),
+    ),
     # Every leg of the `knowledge_retired_purge` pass. Its old tombstones and drafts are
     # not the document purge's: a closed mark, an ended link and an expired draft are no
     # recorded removal.
@@ -734,8 +743,8 @@ _PATHS: dict[str, PathRule] = {
     "knowledge.document_purge": PathRule(
         "housekeeping",
         # A whole purge also takes the rest of `document_purge.WHOLE_ONLY`: the address's
-        # ingestions, drafts, marks, links and derivation records, and the decision
-        # proposals that quote it.
+        # ingestions, drafts, marks, links, derivation records, per-item labels' references
+        # and item reads, and the decision proposals that quote it.
         _DOCUMENT_PURGE
         | {
             "loom.knowledge_ingestions",
@@ -746,6 +755,10 @@ _PATHS: dict[str, PathRule] = {
             "loom.document_links",
             "loom.document_link_targets",
             "loom.item_derivations",
+            "loom.label_item_sets",
+            "pg:loom.label_item_sets",
+            "loom.run_reads",
+            "pg:loom.run_read_items",
             "loom.decision_proposals",
         },
         # The purge workers, and `loom reconcile` after a Postgres restore, which deletes
@@ -986,15 +999,29 @@ _PATHS: dict[str, PathRule] = {
                 "pg:loom.jobs",
                 "pg:loom.tasks",
                 "pg:loom.run_reads",
+                "pg:loom.run_read_items",
             }
         ),
         "worker",
         reason=(
             "drops Postgres rows past their keep window: copies ClickHouse holds, settled "
             "deliveries, published texts past the restore horizon, finished jobs, expired "
-            "replay keys, uploads and offload heads, run-read records past their expiry, "
-            "which a reply writing their run key drops too, and conversation heads and "
-            "ended tasks past their retention, which a restore brings back past it again"
+            "replay keys, uploads and offload heads, run-read records and their item entries "
+            "past their expiry (a reply writing a record's run key drops its expired records "
+            "too), and conversation heads and ended tasks past their retention, which a "
+            "restore brings back past it again"
+        ),
+    ),
+    "entity.record_expiry": PathRule(
+        "housekeeping",
+        frozenset({"loom.entity_records"}),
+        "worker",
+        reason=(
+            "deletes each entity catalogue record retired before the history window, every "
+            "version up to the retired one, which no read serves; a version written after the "
+            "retirement stays. A restored retired version keeps its past retirement time, so "
+            "reads skip it, and a live one restored from before the retirement serves until "
+            "the catalogue's next run or removal retires it again"
         ),
     ),
     "entity.suggestion_expiry": PathRule(

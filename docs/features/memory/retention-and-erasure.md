@@ -28,6 +28,21 @@ A row leaves the served set only when:
   `run.complete(retain="expire")`, a reflection's `expires_in_days`;
 - **the owner or operator configured one**: see [configured retention](#configured-retention).
 
+With `LOOM_PLUGIN_RUN_RETAIN=expire`, the coding plugins request
+`demote_after_capture` on each `observe.record`, even after the run closes or without
+a run. The reply's `capture_demote_days` gives the interval from receipt
+(`LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS`, 7 by default). Null means no timer. This
+includes a setting too large to fit in an unsigned 32-bit day count. Wait for every
+server and worker to upgrade before relying on it.
+
+The expiry sweep lowers confidence once and leaves an already lower score alone.
+The observation remains readable. Repeating the same value keeps its timer. Editing
+the text, pinning, verifying or explicitly setting or clearing expiry cancels it.
+Only the original observation has the timer. A copy, a summary and a restored
+snapshot start without one. The timer never sets `expires_at`, so a
+[table deletion window](#configured-retention) keeps its own deadline even if
+an admin changes the window after capture.
+
 `run.complete`'s `retain` removes nothing. `demote` lowers the confidence of the run's
 rows; `expire` gives them an expiry with `on_expire=demote`, so a row is hidden from when
 that expiry passes until the sweep clears it and lowers its confidence
@@ -184,10 +199,10 @@ worker then applies the writer's `on_expire` as a new version:
 | `demote`              | Expiry cleared; confidence × `LOOM_MEMORY_EXPIRY_DEMOTE_FACTOR` (0.5), never below `LOOM_MEMORY_EXPIRY_DEMOTE_FLOOR` (0.05). |
 | `anonymize`           | The value is replaced by a marker and embeddings dropped; the row stays as proof it existed.                                 |
 
-Under the ClickHouse authority the sweep leaves out a namespace with its own
-`retention_days`: that namespace's table TTL deletes its rows at their `expires_at`.
-Under the Postgres authority no TTL deletes memory, and the sweep acts on every expired
-row.
+In a ClickHouse namespace with its own `retention_days`, the table TTL handles
+rows with an `expires_at`. The sweep still processes observation timers there.
+Under the Postgres authority no table TTL deletes memory. The sweep handles both
+expiries and observation timers.
 
 `memory.touch` changes only a row's expiry, for one key or up to 1,000 (`memory_keys`): a
 new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. A cleared expiry takes the
@@ -273,7 +288,7 @@ All off by default (0 = keep forever).
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A memory type in a namespace | `retention_days` on a `tag_registry` entry of `namespace.register`                                         | A row `memory.set` writes with no live expiry, `ttl_seconds` or `clear_expiry` gets `expires_at = now + N days`; a restated `read_only` row gets none.                                                                                                     |
 | Sensitive rows               | `LOOM_MEMORY_SENSITIVE_RETENTION_DAYS`, `LOOM_MEMORY_SENSITIVE_ON_EXPIRE` (default `anonymize`)            | New `medium` / `high` sensitivity rows get an expiry; a shorter caller expiry wins.                                                                                                                                                                        |
-| A run's own writes           | `LOOM_MEMORY_RUN_COMPLETE_RETAIN` (`keep`, `demote`, `expire`), `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` (7) | What `run.complete` does to the run's rows when the call does not say. Pinned, verified, promoted, locked, episodic and reflection rows are always kept.                                                                                                   |
+| A run's own writes           | `LOOM_MEMORY_RUN_COMPLETE_RETAIN` (`keep`, `demote`, `expire`), `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` (7) | What `run.complete` does to the run's rows when the call does not say. It skips pinned, verified, promoted, locked, episodic and reflection rows. An observation can request a separate confidence timer at capture.                                       |
 | A document source            | `knowledge.source.set_retention` (namespace admin)                                                         | Each document past N days after its item's own time (a meeting's start, a file's last change) is removed by the next governance pass and deleted for good within 24 hours, with the decisions mined only from it; no restore ([below](#source-retention)). |
 | A whole namespace            | `retention_days`, `warm_days` on `namespace.register`                                                      | A table TTL (and warm-tier move) for that namespace's rows.                                                                                                                                                                                                |
 | The deployment               | `LOOM_RETENTION_<TABLE>_DAYS`, `LOOM_TIERING_<TABLE>_WARM_DAYS`                                            | A table TTL (and warm-tier move) on `audit_log`, `agent_events`, `memory` with its `memory_versions`, `memory_embeddings`, `conversations`, `chunks` with the coded copy of its vectors in `chunk_ivf` (no warm tier), `documents`.                        |
@@ -1088,6 +1103,12 @@ written by a build that keeps no census. The receipt's fields:
   no org column). A count is every row of the scope, a tombstoned one too ([the census
   rules](../../architecture/memory-architecture.md#erasure-saga)).
   Each `objects.` count is a first listing page, so it reads as "at least".
+- `derived_outside_scope`, on a `namespace` or `namespace_list` erasure: the rows of other
+  namespaces labelled with an erased name, or carrying a removal of one, that the erasure
+  left in place, read by no one: those in a namespace the requester does not administer or
+  under a label it cannot read, each version its table keeps once merged counted. An org
+  admin's later erasure of the name erases them
+  ([labels](../../architecture/labels.md#erasure)).
 - `purge`: true, as every saga deletes its scope's rows; a lightweight delete's bytes stay
   on disk until a merge or the compaction pass removes them (see "Deleted, never tombstoned"
   above). False on a row an older build wrote, whose saga may have tombstoned them.
@@ -1119,6 +1140,16 @@ written by a build that keeps no census. The receipt's fields:
 
   A mirror's receipt names no store (`[]`), as it shows no count.
 
+- `owner_notices`: for a `namespace`, `namespace_list` or `speaker` erasure, one entry for
+  each table or push source whose copies it reached, since the source's owner keeps the raw
+  records in a system of its own (`raw_copy: "owner_managed"`): the source and its
+  namespace, its `documents` reached, the `channel` that told the owner (`webhook`, `mail`
+  or `none`), its `state` (`pending`, `enqueued`, `delivered` or `failed`) and a failure's
+  `reason` ([owner-managed copies](../../architecture/source-governance.md#owner-managed-copies)).
+  A webhook notice reads `enqueued` until a recovery pass settles it by its delivery, and
+  `pending` while not every Loom server sends it yet.
+- `owner_notices_cut`: the sources past the 1000 notices one erasure sends, whose owners
+  were not told; 0 for none.
 - The subject is the status's `org`, `scope_type` and `scope_value`; the times are its
   `completed_at`, `verified_at` and `storage_clear_at`.
 
@@ -1141,12 +1172,16 @@ document store's credential needs `s3:GetBucketVersioning`,
 namespace erasure, which the recovery pass retries. The caches' `gone_by` is
 `completed_at` plus 30 days, the longest an entry of a server cache that expires lives in
 any server process, which is a refresh token's life. A process-wide memo of names or text
-from rows or requests (a speaker's or an entity's name, a file's text) answers from no
-entry older than that either. A cache or memo that never expires holds no content, only
-ids, counts, flags, times, locks, settings or names from the code, or the dashboard's own
-files, with one exception the record does not bound: an indexing process keeps the text
-of up to 2,048 Python modules it read for re-exports, the least recently read leaving
-first, until it restarts.
+from rows or requests (a speaker's or an entity's name, a file's text, a column type a
+live query answers with) answers from no entry older than that either, and the type
+parser keeps no column type the live plane parsed, for a live query or for a
+registration's value columns, whose Enum labels are a table's data. A cache or memo that
+never expires holds no content, only ids, counts, flags, times, locks, settings, names
+from the code, configuration an admin stored (a binding's stored spec, a registered
+pattern or rule), single characters of a text, or the dashboard's own files, with one
+exception the record does not bound: an indexing process keeps the text of up to 2,048
+Python modules it read for re-exports, the least recently read leaving first, until it
+restarts.
 
 The receipt is Loom's count. Keep the answer: `erasure.status` serves the ledger row for 89
 days after the request, and the `erasure.completed` audit row, which carries the census too,
@@ -1376,8 +1411,9 @@ the name rewrite, under the ClickHouse authority the removal from a
 `loom authority migrate` pre-copy unless an earlier attempt ran it, the record of held
 documents, and the census.
 Under the Postgres authority it also runs each Postgres step the erasure's Postgres
-ledger row does not record, and `idempotency.delete` and
-`namespaces.forget_optout_adder`, which mark nothing.
+ledger row does not record, and `idempotency.delete`, a user erasure's
+`namespaces.forget_optout_adder` and a namespace erasure's `label_reached.erase`,
+which mark nothing.
 `--completed-since <ISO timestamp>` re-checks the completed
 sagas verified since then instead of the failed ones: the erasures a previous build ran
 during an upgrade, and any erasure whose census a read receipt landed after. With
@@ -1641,7 +1677,14 @@ answers, per namespace:
   name them, each with its basis and path, 500 of each kind listed. Those the erasure
   reaches that are past the list, in namespaces the caller does not administer or
   behind a label the caller cannot read are counted in `derived_more`, and those outside
-  its reach in `derived_outside_scope`;
+  its reach in `derived_outside_scope`. A row stored in a mirror, a row whose label
+  carries per-item entries, or a row also built from one of the person's copies behind a
+  mirror line (a document's `derived_from` link, or a shadow row whose label carries the
+  copy) is listed only when every item's permission list admits the caller;
+  otherwise it is in none of these figures and counts only on its mirror line's
+  `derived`, which a platform admin alone sees. A row built only from the person's
+  copies behind a mirror line is in none of them: the erasure keeps it
+  ([per-item rows](../../architecture/speaker-erasure.md#per-item-rows));
 - the forms a text may name the person by: emails, ids, `@` handles and names, which the
   identifier search looks for elsewhere
   ([rows found by the identifier search](#rows-found-by-the-identifier-search)).
@@ -1708,9 +1751,9 @@ current text quotes the person's words from those items, or, for one its writer 
 any version it still stores, and removes from the ones it keeps the earlier versions that
 quote them; `include_naming_decisions` extends both to
 the rows that only name the person. A derived row is judged against the person's words in
-the items it records as its sources only, so a row built from other items, or from an
-item the request leaves out, is kept, and a row written again after its judgement is
-judged again on its new text. It also purges the older versions
+the items it records as its sources only, so a row built from other items, from an item
+the request leaves out or only from the person's copies behind a mirror line is kept, and
+a row written again after its judgement is judged again on its new text. It also purges the older versions
 of each other document in those namespaces that names the person by email, Slack member
 id or account in an older version though its current text no longer does, such as one
 edited at its source before the preview, which the preview does not list. Such a
@@ -1760,10 +1803,13 @@ turns removed, titles rewritten and kept, decisions deleted, documents found aft
 preview, name-only documents not erased and deleted documents purged, and, once the
 erasure has judged its derived rows, those erased and scrubbed by kind (`derived_erased`,
 `derived_scrubbed`) and those left outside its reach (`derived_outside_scope`);
-`erasure.list` answers the same three counts. A held derived document is erased at its
-hold's release and counted then, in namespaces you administer, where `held_derived` lists
-those still waiting; one its writer revised during the hold loses only the revisions up
-to the one judged, and is not counted. Its receipt adds the
+`erasure.list` answers the same three counts. A row stored in a mirror or whose label
+carries per-item entries is erased the same way but counted only on its mirror line,
+whose `derived` figure a platform admin alone reads in `mirror_lines`. A held derived
+document is erased at its hold's release and counted then, in namespaces you
+administer, where `held_derived` lists those still waiting; one its writer revised
+during the hold loses only the revisions up to the one judged, and is not counted. Its
+receipt adds the
 documents whose current text no longer held the person while an older version did
 (`copies_purged`, every version purged), listed or found by an older version, the listed
 ones no stored version held any more (`already_removed`) and those the
@@ -1812,9 +1858,11 @@ are not held: those that quote the person go at once, even from a held document.
    documents a hold keeps, the namespaces it reached and the decisions and derived
    records outside the namespaces this erasure could reach, which it records: an org-wide
    admin's confirmation erases them, or a later preview of the person by an admin of their
-   namespace, which lists them. It ends with `user_erasure_sentence`, what a user erasure
-   erases, which no person erasure does. Find it later by email: `loom erasure list
---email ana@acme.com`.
+   namespace, which lists them; those left by an erasure that named the person by
+   upstream ids alone are listed only by a preview that matches one of those ids in a
+   namespace it searches. It ends with `user_erasure_sentence`, what a user erasure
+   erases, which no person erasure does. Find it later by email:
+   `loom erasure list --email ana@acme.com`.
 6. For a request that covers all of a Loom user's personal data, once every erasure of
    the person's words has completed and the person has been answered, an org admin also
    erases the user id (`scope_type` `user_id`): the memories, documents and agent
@@ -2194,8 +2242,15 @@ asserts to the person's entity records with the rest
 it skipped, and `waiting_on_holds`, per hold the documents not erased yet (`hold_id: null`
 once their hold is released and the release leg has not erased them yet);
 `holds_partial: true` says the scope reaches namespaces whose holds the caller may not
-read, and that both count only the others. A hold's `waiting_erasures`, and a document's `waiting_erasure` in `get`, name
-the erasures waiting on it; a release's `would_run.erasures` names those it lets finish.
+read, and that both count only the others. A namespace erasure counts there too a
+document of another namespace, labelled with an erased name or carrying a removal of one,
+that a hold of that namespace covers, and takes it once the hold is released: the versions
+it would have taken, never a version written during the hold. A labelled document is kept
+by every hold of the namespace it is stored under a label for, and counts under that
+namespace ([labels](../../architecture/labels.md#erasure)). A hold's `waiting_erasures`
+names the erasures waiting on it, each by its id and the reference its waiting rows carry,
+and a document's `waiting_erasure` in `get` is that reference, or the erasure's id when
+the rows carry none; a release's `would_run.erasures` names those it lets finish.
 Once no hold keeps a document, the `knowledge_source_governance` worker runs the rest of
 its erasure for it within 15 minutes, and the erasure's `waiting_on_holds` empties. Until
 it has, `knowledge.move` answers `erased` for the document unless a hold refuses the call

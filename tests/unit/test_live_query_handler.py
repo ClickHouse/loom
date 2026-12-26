@@ -1,7 +1,9 @@
 """`live.query` resolves each call without a read upstream, runs the calls in parallel
-through the broker and answers them in request order. An address in a namespace the caller
-cannot read answers exactly as a missing one, close matches come only from namespaces the
-caller reads, and a refused call says why in fixed words that name the parameter at fault."""
+through the broker and answers them in request order. An address in a namespace the caller,
+or the request's audience, cannot read answers exactly as a missing one, close matches come
+only from namespaces the caller reads (under an audience, only from namespaces the audience
+reads, and only operations open to every reader), and a refused call says why in fixed words
+that name the parameter at fault."""
 
 from __future__ import annotations
 
@@ -14,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import reach as auth_reach
 from server.clients import upstream_draw
 from server.code.domain import units
 from server.core import ratelimit, read_envelope
@@ -23,7 +26,9 @@ from server.core.read_envelope import ReplyBudget
 from server.live.api.models import LiveCallEstimate, LiveCallIn, LiveCallResult, LiveQueryInput
 from server.live.app import broker, engines, query, registrations
 from server.live.domain import jsonrows, outcomes
+from server.live.domain.leg_identity import PERSON_MODES
 from server.live.domain.model import (
+    CredentialMode,
     EngineAnswer,
     Estimate,
     Leg,
@@ -40,9 +45,11 @@ from server.live.store import sources
 from server.live.store import specs as spec_store
 from server.live.store.specs import ActiveOp
 from server.settings import settings
-from tests.fixtures.live.audit import audit_rows
+from tests.fixtures.live.audience import ALONE, GROUP, real_reach
+from tests.fixtures.live.audit import audit_rows, drained
 from tests.fixtures.live.clickhouse import ch_operation, clickhouse_registration, source_row
 from tests.fixtures.live.registrations import ScriptedReach, reach
+from tests.unit import clickhouse_local
 
 OP = ch_operation(
     params=(Param("service", "string", required=True), Param("limit", "int", min=1, max=100))
@@ -165,11 +172,17 @@ def store(monkeypatch: pytest.MonkeyPatch, engine: TableEngine) -> Store:
 @dataclass
 class Catalogue:
     """The ready registrations close matches come from, each with `OP` approved, the
-    namespaces whose registrations were read, and how many more there are past them."""
+    namespaces whose registrations were read, how many more there are past them, the
+    credential mode of each registration `modes` names, `service` for every other, the
+    engine of each `engines` names, `clickhouse` for every other, and the mode `OP` names
+    itself in each registration `op_modes` names, none in every other."""
 
     heads: list[tuple[str, str]]
     unsearched: int = 0
     asked: list[list[str]] = field(default_factory=list)
+    modes: dict[tuple[str, str], str] = field(default_factory=dict)
+    engines: dict[tuple[str, str], str] = field(default_factory=dict)
+    op_modes: dict[tuple[str, str], CredentialMode] = field(default_factory=dict)
 
 
 @pytest.fixture
@@ -179,27 +192,39 @@ def catalogue(monkeypatch: pytest.MonkeyPatch, store: Store) -> Catalogue:
     async def ready_namespaces(org: str, *, limit: int, ch: Any = None) -> list[str]:
         return sorted({ns for ns, _ in held.heads})
 
-    async def ready_heads(org: str, namespaces: Any, *, limit: int, ch: Any = None) -> Any:
+    async def ready_heads(
+        org: str,
+        namespaces: Any,
+        *,
+        limit: int,
+        skip_modes: Any = (),
+        keep_engines: Any = (),
+        ch: Any = None,
+    ) -> Any:
         held.asked.append(list(namespaces))
         rows = [
             {"namespace": ns, "source_name": name, "active_spec": "spec-1"}
             for ns, name in held.heads
             if ns in namespaces
+            and (
+                held.modes.get((ns, name), "service") not in skip_modes
+                or held.engines.get((ns, name), "clickhouse") in keep_engines
+            )
         ]
         return rows, len(rows) + held.unsearched
 
     async def active_operations(org: str, keys: Any, *, ch: Any = None) -> Any:
-        return {(ns, name): (ActiveOp(OP, "ok"),) for ns, name, _ in keys}
+        return {
+            (ns, name): (
+                ActiveOp(replace(OP, credential_mode=held.op_modes.get((ns, name))), "ok"),
+            )
+            for ns, name, _ in keys
+        }
 
     monkeypatch.setattr(sources, "ready_namespaces", ready_namespaces)
     monkeypatch.setattr(sources, "ready_heads", ready_heads)
     monkeypatch.setattr(spec_store, "active_operations", active_operations)
     return held
-
-
-async def _drain() -> None:
-    while pending := [t for t in broker._TASKS if not t.done()]:
-        await asyncio.gather(*pending, return_exceptions=True)
 
 
 def _input(*calls: dict[str, Any], **kw: Any) -> LiveQueryInput:
@@ -409,7 +434,7 @@ async def test_a_store_that_fails_under_close_matches_keeps_every_answer(
     engine: TableEngine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def failing(org: str, namespaces: Any, *, limit: int, ch: Any = None) -> Any:
+    async def failing(org: str, namespaces: Any, *, limit: int, **_: Any) -> Any:
         raise ConnectionError("store down")
 
     monkeypatch.setattr(sources, "ready_heads", failing)
@@ -658,6 +683,20 @@ async def test_a_source_whose_checks_are_pending_is_not_serving(
     assert engine.calls == []
 
 
+async def test_a_source_held_for_its_tier_is_not_serving(
+    caller: ScriptedReach, store: Store, engine: TableEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an operation call reaches a source whose tier differs from the
+    deployment's with no override for the pair, or answers without what to do."""
+    monkeypatch.setattr(settings, "environment_tier", "staging")
+    store.held[("team", "events")] = replace(store.held[("team", "events")], tier="production")
+    out = await query.handle_live_query(_input(_call()))
+    [call] = out.calls
+    assert (call.status, call.reason) == ("unavailable", "tier_mismatch")
+    assert call.rewrite == {"text": outcomes.TIER_MISMATCH.format(name="events")}
+    assert engine.calls == []
+
+
 def test_an_unreadable_key_says_how_to_fix_it() -> None:
     """An `obo` source whose sealed key cannot be read is fixed by a re-add, whose new key
     its upstream pins."""
@@ -777,6 +816,198 @@ async def test_coverage_names_one_leg_per_call(caller: ScriptedReach, store: Sto
         "live:team/nowhere/daily": "not_found",
     }
     assert not out.coverage.complete
+
+
+# ---- an audience
+
+ADMINS = replace(OP, id="daily_admins", audience=("role:admin",))
+
+
+@pytest.fixture
+def own_reach(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_reach(monkeypatch)
+
+
+@pytest.mark.usefixtures("own_reach")
+async def test_under_an_audience_a_call_runs_only_where_the_audience_reads(
+    store: Store, engine: TableEngine
+) -> None:
+    """`ops` is the caller's and not the audience's: its call answers exactly as an
+    operation that does not exist, its registration is never read and nothing runs."""
+    with auth_reach.bound(GROUP):
+        out = await query.handle_live_query(
+            _input(_call(id="in"), _call("ops/jobs/daily", id="cut"), _call("ops/nowhere/daily"))
+        )
+    served, cut, missing = out.calls
+    assert (served.status, served.row_count) == ("ok", 1)
+    assert cut.status == missing.status == "not_found"
+    assert cut.model_dump(exclude={"id", "op", "rewrite"}) == missing.model_dump(
+        exclude={"id", "op", "rewrite"}
+    )
+    assert cut.rewrite is not None and missing.rewrite is not None
+    assert cut.rewrite["text"].replace("ops/jobs", "ops/nowhere") == missing.rewrite["text"]
+    assert ("ops", "jobs") not in store.read
+    assert [leg.id for leg in engine.calls] == ["in"]
+    assert out.coverage is not None and "audience" not in out.coverage.withheld
+
+
+@pytest.mark.usefixtures("own_reach")
+async def test_under_an_audience_an_operation_kept_to_a_role_answers_as_missing(
+    store: Store, engine: TableEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The caller is an admin of `team`, but the audience reads it as a viewer and is no
+    subject: an operation kept to admins answers as one that does not exist, and runs only
+    for the caller alone."""
+
+    async def active_spec(reg: Registration) -> Spec:
+        admins_only = replace(OP, audience=("role:admin",))
+        return Spec(reg.active_spec, reg.namespace, reg.source_name, {OP.id: admins_only})
+
+    monkeypatch.setattr(registrations, "active_spec", active_spec)
+    with auth_reach.bound(GROUP):
+        out = await query.handle_live_query(_input(_call()))
+    assert [c.status for c in out.calls] == ["not_found"]
+    assert engine.calls == []
+    with auth_reach.bound(ALONE):
+        out = await query.handle_live_query(_input(_call()))
+    assert [c.status for c in out.calls] == ["ok"]
+
+
+@pytest.mark.usefixtures("own_reach")
+async def test_under_an_audience_close_matches_list_no_operation_kept_to_a_role(
+    store: Store, catalogue: Catalogue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def active_operations(org: str, keys: Any, *, ch: Any = None) -> Any:
+        both = (ActiveOp(OP, "ok"), ActiveOp(ADMINS, "ok"))
+        return {(ns, name): both for ns, name, _ in keys}
+
+    monkeypatch.setattr(spec_store, "active_operations", active_operations)
+
+    async def matches(bound: auth_reach.Reach) -> list[str]:
+        with auth_reach.bound(bound):
+            out = await query.handle_live_query(_input(_call("team/events/dialy")))
+        [call] = out.calls
+        assert call.status == "not_found" and call.rewrite is not None
+        return [m["op"] for m in call.rewrite["operations"]]
+
+    assert await matches(GROUP) == ["team/events/daily"]
+    assert "team/events/daily_admins" in await matches(ALONE)
+
+
+@pytest.mark.parametrize("mode", ["connected", "obo"])
+@pytest.mark.usefixtures("own_reach")
+async def test_under_an_audience_close_matches_list_no_operation_of_a_persons_source(
+    store: Store, catalogue: Catalogue, mode: str
+) -> None:
+    """Fails when the close matches of a call under an audience that narrows the read
+    suggest an operation of a source that reads a person's account, whose every call there
+    answers `skipped: audience`, or when those for the caller alone leave it out."""
+    catalogue.heads.append(("team", "mail"))
+    catalogue.modes[("team", "mail")] = mode
+
+    async def matches(bound: auth_reach.Reach) -> list[str]:
+        with auth_reach.bound(bound):
+            out = await query.handle_live_query(_input(_call("team/mail/dialy")))
+        [call] = out.calls
+        assert call.status == "not_found" and call.rewrite is not None
+        return [m["op"] for m in call.rewrite["operations"]]
+
+    assert "team/mail/daily" not in await matches(GROUP)
+    assert "team/events/daily" in await matches(GROUP)
+    assert (await matches(ALONE))[0] == "team/mail/daily"
+
+
+@pytest.mark.parametrize(
+    ("registration_mode", "op_mode", "listed"),
+    [("service", "connected", False), ("connected", "service", True)],
+)
+@pytest.mark.usefixtures("own_reach")
+async def test_under_an_audience_close_matches_read_a_mapped_operation_by_its_own_mode(
+    store: Store,
+    catalogue: Catalogue,
+    registration_mode: str,
+    op_mode: CredentialMode,
+    listed: bool,
+) -> None:
+    """Fails when the close matches of a call under an audience that narrows the read
+    decide a mapped operation by its registration's credential mode: a `connected`
+    operation of a `service` registration is suggested though every call of it answers
+    `skipped: audience`, or a `service` operation of a `connected` one is left out."""
+    catalogue.heads.append(("team", "mail"))
+    catalogue.modes[("team", "mail")] = registration_mode
+    catalogue.engines[("team", "mail")] = "mapped"
+    catalogue.op_modes[("team", "mail")] = op_mode
+    with auth_reach.bound(GROUP):
+        out = await query.handle_live_query(_input(_call("team/mail/dialy")))
+    [call] = out.calls
+    assert call.status == "not_found" and call.rewrite is not None
+    assert ("team/mail/daily" in [m["op"] for m in call.rewrite["operations"]]) == listed
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_skipped_credential_mode_takes_no_place_under_the_heads_bound() -> None:
+    """The ready heads' statement runs on ClickHouse over `loom.live_sources`. Fails when a
+    registration of a skipped credential mode is read, takes a place under `limit` or is
+    counted in the total, so it would crowd out a source the audience may call and count
+    as one past the bound."""
+    columns = (
+        "org, namespace, source_name, version, source_id, engine, credential_mode, "
+        "check_state, active_spec"
+    )
+    rows = ", ".join(
+        f"('acme', 'team', '{name}', 1, 'id-{name}', '{engine}', '{mode}', 'ready', 'spec-1')"
+        for name, engine, mode in (
+            ("a_mail", "clickhouse", "connected"),
+            ("b_box", "clickhouse", "obo"),
+            ("c_events", "clickhouse", "service"),
+            ("d_tickets", "mapped", "connected"),
+        )
+    )
+    ch = clickhouse_local.LocalCH(
+        clickhouse_local.ddl("live_sources"),
+        f"INSERT INTO loom.live_sources ({columns}) VALUES {rows}",
+    )
+    skip = sorted(PERSON_MODES)
+    heads, total = await sources.ready_heads("acme", ["team"], limit=1, skip_modes=skip, ch=ch)
+    assert ([h["source_name"] for h in heads], total) == (["c_events"], 1)
+    # An engine whose operations name their own mode keeps its registrations of any mode.
+    heads, total = await sources.ready_heads(
+        "acme", ["team"], limit=1, skip_modes=skip, keep_engines=["mapped"], ch=ch
+    )
+    assert ([h["source_name"] for h in heads], total) == (["c_events"], 2)
+    heads, total = await sources.ready_heads("acme", ["team"], limit=1, ch=ch)
+    assert ([h["source_name"] for h in heads], total) == (["a_mail"], 4)
+
+
+@pytest.mark.usefixtures("own_reach")
+async def test_under_an_audience_a_person_s_account_is_skipped_and_counted_in_coverage(
+    store: Store, engine: TableEngine
+) -> None:
+    """A source that reads a person's account runs for that person alone, never for an
+    audience: its call is `skipped` with `audience`, its leg keeps the answer incomplete,
+    and the summary names nothing the audience was cut from."""
+    mail = replace(clickhouse_registration("mail"), credential_mode="connected", owner="ana")
+    store.held[("team", "mail")] = mail
+    with auth_reach.bound(GROUP):
+        out = await query.handle_live_query(_input(_call(), _call("team/mail/daily")))
+    served, skipped = out.calls
+    assert served.status == "ok"
+    assert (skipped.status, skipped.reason, skipped.row_count) == ("skipped", "audience", 0)
+    assert [leg.id for leg in engine.calls] == ["c0"]
+    assert out.coverage is not None
+    legs = {leg.leg: (leg.state, leg.reason) for leg in out.coverage.legs}
+    assert legs["live:team/mail"] == ("skipped", "audience")
+    assert not out.coverage.complete
+    assert "mail" not in out.coverage.summary
+
+
+@pytest.mark.usefixtures("own_reach")
+async def test_for_the_caller_alone_the_same_calls_read_every_namespace_it_reads(
+    store: Store, engine: TableEngine
+) -> None:
+    with auth_reach.bound(ALONE):
+        out = await query.handle_live_query(_input(_call(), _call("ops/jobs/daily")))
+    assert [c.status for c in out.calls] == ["ok", "ok"]
 
 
 async def test_the_answer_names_the_legs_its_calls_served_for_their_receipts(
@@ -934,7 +1165,7 @@ async def test_raising_router_cancels_legs_and_returns_every_reserved_byte(
         await query.handle_live_query(_input(_call(), _call("team/composite/weekly")))
     assert cancelled == ["c0"]
     assert broker._RESULTS.reserved == 0
-    await _drain()
+    await drained()
     [leg] = [r["subject"] for r in rows if r["event"] == "live.leg"]
     assert (leg["state"], leg["reason"]) == ("cut_off", "deadline")
 

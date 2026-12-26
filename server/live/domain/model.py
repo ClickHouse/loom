@@ -27,6 +27,13 @@ if TYPE_CHECKING:
     from server.live.domain.sqltext import Lexed
 
 CredentialMode = Literal["service", "connected", "obo", "none"]
+# Whose credential a call of each mode reads with, as a card or the dashboard words it.
+MODE_WORDS: Final[Mapping[CredentialMode, str]] = {
+    "service": "the source's service credential",
+    "connected": "each person's own account",
+    "obo": "each person's own account, also for an agent acting for them",
+    "none": "no credential",
+}
 CheckState = Literal["pending", "ready", "refused"]
 # Whether a registration answers: its check state, or `stale` for a ready one whose last
 # passing check is past its maximum age.
@@ -60,6 +67,8 @@ OBJECTS_MAX: Final = 256
 VALUE_COLUMN_PATTERN: Final = (
     r"^[A-Za-z_][A-Za-z0-9_]{0,127}\.[A-Za-z_][A-Za-z0-9_]{0,127}\.[A-Za-z_][A-Za-z0-9_]{0,127}$"
 )
+# A SHA-256 digest in lowercase hex, such as a live profile's.
+DIGEST_PATTERN: Final = r"^[0-9a-f]{64}$"
 
 # The actor of what the live plane does outside any caller's token: a leg run for no
 # caller, a re-check's verdict, a notice to a source's owners.
@@ -122,6 +131,10 @@ class Registration:
     state: CheckState = "ready"
     # When every check last passed; None when none has.
     check_ok_at: datetime | None = None
+    # Its environment tier ('' takes the deployment's) and a namespace admin's override
+    # for another tier than the deployment's, as stored (`registration_tiers`).
+    tier: str = ""
+    tier_override: str = ""
 
 
 # The time a store row reads for a moment that never happened (`toDateTime64(0, 3)`).
@@ -190,6 +203,9 @@ class SourceRow:
     source_class: str
     created_at: datetime
     updated_at: datetime
+    # '' takes the deployment's tier; the override is `environment_tier.override_json`'s.
+    tier: str = ""
+    tier_override: str = ""
 
     @classmethod
     def of(cls, row: Mapping[str, Any]) -> SourceRow:
@@ -228,6 +244,8 @@ class SourceRow:
             active_spec=self.active_spec,
             state=cast(CheckState, self.check_state),
             check_ok_at=instant(self.check_ok_at),
+            tier=self.tier,
+            tier_override=self.tier_override,
         )
 
 
@@ -274,8 +292,9 @@ class Operation:
     tags: tuple[str, ...] = ()
     # What runs, in its engine's terms: one of {"sql": ...}, {"view": "<db>.<view>"} or
     # {"endpoint": ...} for ClickHouse, {"promql": ..., "query": "range" | "instant"} for
-    # PromQL.
-    body: Mapping[str, str] = field(default_factory=dict, repr=False)
+    # PromQL, and for a mapped operation `live_op` (its object as the spec writes it) with
+    # what is read of it once per definition (`mapped.body_of`).
+    body: Mapping[str, Any] = field(default_factory=dict, repr=False)
     params: tuple[Param, ...] = ()
     # The (name, type) of each column it answers, in order, as the target reports them.
     columns: tuple[tuple[str, str], ...] = ()
@@ -286,6 +305,21 @@ class Operation:
     # The most rows its estimate may read; None: the registration's bound.
     estimate_max_rows: int | None = None
     cluster_reads: bool = False
+    # Whose credential a call is sent with; None: the registration's mode.
+    credential_mode: CredentialMode | None = None
+
+
+def op_mode(op: Operation | None, reg: Registration | SourceRow) -> CredentialMode:
+    """The credential mode a call of `op` runs under: the operation's own, else its
+    registration's."""
+    if op is not None and op.credential_mode is not None:
+        return op.credential_mode
+    return cast(CredentialMode, reg.credential_mode)
+
+
+def effective_mode(leg: Leg) -> CredentialMode:
+    """The credential mode a leg runs under (`op_mode`)."""
+    return op_mode(leg.operation, leg.registration)
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,7 +330,8 @@ class Spec:
     namespace: str
     source_name: str
     operations: Mapping[str, Operation]
-    # The registration card's text and each allowed table's: {"description", "cards"}.
+    # The registration card's text and each allowed table's, {"description", "cards"}, and
+    # the entity catalogues it declares, "catalogues", only when it declares some.
     header: Mapping[str, Any] = field(default_factory=dict)
 
 
@@ -312,7 +347,8 @@ class LiveItem:
     kind: str
     # At most 200 characters.
     content: str = field(default="", repr=False)
-    # "<namespace>/<source_name>/<id>"
+    # Set by the engine: "<namespace>/<source_name>/<id>", or a mapped operation's
+    # "live:<namespace>/<source_name>/<operation>/<id>".
     locator: str = ""
 
 
@@ -545,8 +581,8 @@ class Leg:
     # Each method class's limit an admin declared for that budget
     # (`source_draw.declared_of`); {} draws at the documented rates.
     declared: Mapping[str, Declared] = field(default_factory=dict, repr=False)
-    # The address of the one item a re-read leg reads, whatever its outcome; '' for any
-    # other leg, whose hits name themselves (`LiveItem.locator`).
+    # The address of the one item a re-read leg or an entity's live read reads, whatever
+    # its outcome; '' for any other leg, whose hits name themselves (`LiveItem.locator`).
     locator: str = ""
     # Answer the call's estimate and read no data; never answered from or kept in the cache.
     estimate_only: bool = False

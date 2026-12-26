@@ -31,7 +31,7 @@ from server.memory.domain import sealed_memory
 from server.memory.domain.sealed_memory import open_row
 from server.memory.store import pg_memory
 from tests.unit.lifespan_calls import lifespan_calls
-from tests.unit.test_memory_verify import _row
+from tests.unit.test_memory_verify import RULE_OFF, _row
 
 ROOT = Path(__file__).resolve().parents[2]
 KEY = os.urandom(32)
@@ -119,7 +119,7 @@ async def test_a_commit_makes_its_keys_after_the_head_locks_and_stores_sealed_ro
     monkeypatch.setattr(pg, "transaction", transaction)
     row = store.build_memory_version_row(_row(), value="the written value")
     await pg_memory.commit_versions(
-        [row], [{}], writer="human:alice", rules={}, protection=frozenset()
+        [row], [{}], writer="human:alice", rules=RULE_OFF, protection=frozenset()
     )
     assert (
         conn.first(pg_memory._JUDGE)
@@ -579,7 +579,7 @@ async def test_a_boot_after_the_seal_reads_the_mark_and_takes_no_lock(
     conn = _BootSession(True)
     _boot_on(monkeypatch, conn)
     assert await content_keys.seal_at_boot(boot.sealed_tables()) == 0
-    assert conn.statements == [content_keys._SEALED_MARK]
+    assert conn.statements == [content_keys.SEALED_MARK]
 
 
 async def test_a_new_deployments_boot_sets_the_mark_without_a_wait_or_a_rewrite(
@@ -591,7 +591,7 @@ async def test_a_new_deployments_boot_sets_the_mark_without_a_wait_or_a_rewrite(
     _boot_on(monkeypatch, conn)
     assert await content_keys.seal_at_boot(boot.sealed_tables()) == 0
     assert conn.statements[2:] == [
-        content_keys._SEALED_MARK,
+        content_keys.SEALED_MARK,
         content_keys._NO_PAGES,
         "INSERT INTO loom.content_seal (done_at) VALUES (now()) ON CONFLICT DO NOTHING",
     ]
@@ -626,6 +626,7 @@ _STORED_ROW = {
     "row_namespace": None,
     "handler_checks": None,
     "served_namespaces": None,
+    "served_items": None,
 }
 
 
@@ -662,7 +663,7 @@ async def test_a_stored_answer_is_sealed_under_its_orgs_key_after_the_claim_lock
     from server.core.seal import unseal_content
 
     body = {"memory_id": "m", "value": "the written value"}
-    await idempotency._pg_store("o", "k", "memory.set", 200, body, {"X-H": "1"}, "", {}, ())
+    await idempotency._pg_store("o", "k", "memory.set", 200, body, {"X-H": "1"}, "", {}, (), ())
     conn = answers["conn"]
     (lock, lock_args), (make, make_args), (read, read_args), (update, args) = conn.sent
     assert "pg_advisory_xact_lock_shared(hashtextextended('loom.idempotency/'" in lock
@@ -687,7 +688,7 @@ async def test_a_claim_with_no_key_stores_nothing(answers: dict[str, Any]) -> No
     from server.core import idempotency
 
     answers["conn"] = conn = _AnswerConn(None)
-    await idempotency._pg_store("o", "k", "memory.set", 200, {"value": "v"}, None, "", {}, ())
+    await idempotency._pg_store("o", "k", "memory.set", 200, {"value": "v"}, None, "", {}, (), ())
     assert [sql for sql, _ in conn.sent][1:] == [
         idempotency._MAKE_ANSWER_KEYS,
         idempotency._READ_ANSWER_KEYS,

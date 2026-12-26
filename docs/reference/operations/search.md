@@ -53,6 +53,7 @@ Search every plane of the caller's Loom content in one call.
 | `live_deadline_ms` | `int \| None` | `None` | Milliseconds the live sources may take, default `knowledge_live_search_timeout_s`, clamped to `knowledge_live_search_timeout_max_s` and named in `applied` when clamped. |
 | `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
 | `include_scoped` | `bool` | `False` | True also returns memories kept for one session, branch or person, each labelled; pass true when the user refers to this task, session or branch; default false leaves them out. |
+| `include_superseded` | `bool` | `False` | Also serve the memory rows a later write replaced, each with `status: superseded` and, in a search with no time field, the key that replaced it (`superseded_by`) and when (`superseded_at`): what was used before, or why it changed. |
 | `page` | `str` | `''` | A page handle from an earlier answer, to read the hits it left out: the `page` of a cut reply's `cut.next`, or of the memory section's `cut.next`, which reads the memory leg's next page, or of the knowledge section's `cut.next`, which… |
 | `include_turns` | `bool` | `False` | List every cited turn of a meeting or chat knowledge hit, up to 20; default false. |
 | `sections` | `list[Literal['memory', 'knowledge', 'profile', 'conversations', 'tracker', 'catalog']] \| None` | `None` | The corpora to search, each named once; unset searches every one. |
@@ -72,10 +73,10 @@ Search every plane of the caller's Loom content in one call.
 | `narrow_spans` | `bool` | `False` | Also return, per knowledge hit, the two-sentence window of the chunk nearest the query as `span`; default false. |
 | `collapse_sections` | `bool` | `True` | Keep one knowledge hit per (document, section), the best-ranked chunk, which counts the others it folded; false returns raw chunks. |
 | `session_ids` | `list[str]` | *(computed)* | Only documents written in one of these sessions; the other sections are skipped (`filtered_out`). |
-| `source_classes` | `list[str]` | *(computed)* | Only document chunks of these classes, e.g. ["asserted"]; the other sections are skipped (`filtered_out`). |
+| `source_classes` | `list[str]` | *(computed)* | Only chunks of documents that store one of these classes, e.g. ["asserted"], and the other sections are skipped (`filtered_out`); a document that stores no class matches none, though its hits name `imported`. |
 | `formats` | `list[str]` | *(computed)* | Only documents in these formats (`sql`, `markdown`, ..., or '' for a document with none); the other sections are skipped (`filtered_out`). |
 | `block_types` | `list[str]` | *(computed)* | Only document chunks of these block types (`heading`, `paragraph`, `code`, ...); the other sections are skipped (`filtered_out`). |
-| `brute_force` | `bool` | `False` | Rank the documents by brute force even where a namespace's index is on: slower, highest recall. |
+| `brute_force` | `bool` | `False` | Rank the documents by the exact scan of every namespace, whatever its vector search method: slower, highest recall; coverage names it `requested`. |
 | `rerank` | `str` | `''` | Reranker for the knowledge section's fused head: "" = the deployment default (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:&lt;model>]", "builtin:cohere[:&lt;model>]", "builtin:local[:&lt;alias>]" or an endpoint name in… |
 | `expand` | `ExpandRequest \| None` | `None` | What to add to each knowledge hit once the answer is ranked, which moves none: `links` adds the links of its document you may read under `linked`. |
 | `facets` | `dict[str, str \| int \| float \| bool \| list[str \| int \| float \| bool] \| FacetRange] \| None` | `None` | Only items whose facet matches: a value, a list of values (any), or {gte, lte}; every field must match. |
@@ -93,6 +94,7 @@ Options this op takes and [`knowledge.search`](knowledge.md#knowledgesearch) doe
 | `body_budget_tokens` | Tokens of whole memory values under bodies unit. |
 | `explain` | Shows why each memory hit ranked and every section a leading answer holds back; knowledge.search has neither. |
 | `include_scoped` | A memory option: rows kept for one session, branch or person. |
+| `include_superseded` | A memory option: rows a later write replaced. |
 | `kinds_first` | A memory option: rows of these kinds first. |
 | `live` | Asks the connected sources; knowledge.search reads stored documents. |
 | `live_deadline_ms` | Bounds the connected sources that live asks. |

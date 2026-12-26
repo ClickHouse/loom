@@ -159,6 +159,33 @@ def test_a_claim_lists_everything_once_the_default_full_interval_passed() -> Non
     assert claimed(asked, NOW + timedelta(seconds=1))
 
 
+def test_a_source_only_its_owner_lists_is_full_only_on_its_owners_request() -> None:
+    """Fails when a push source's turn is made full by age or by a changed registration:
+    the owner's incremental load would be read as its whole set, and every copy it did
+    not name would be retired."""
+    claimed = NOW - timedelta(seconds=30)
+    old = {"last_full_at": _iso(NOW - timedelta(days=3)), "turn_version": VERSION - 1}
+
+    def full(detail: dict[str, Any], periodic: bool) -> bool:
+        return schedule.claimed_full(
+            _state(**detail),
+            version=VERSION,
+            full_interval=FULL,
+            claimed_at=claimed,
+            periodic=periodic,
+        )
+
+    assert full(old, periodic=True)
+    assert not full(old, periodic=False)
+    own = {**old, "requested_at": (claimed - timedelta(seconds=1)).isoformat(), "full": True}
+    assert full(own, periodic=False)
+    # A request made after the claim is the next turn's.
+    later = {**old, "requested_at": (claimed + timedelta(seconds=1)).isoformat(), "full": True}
+    assert not full(later, periodic=False)
+    # A turn that is not full stamps no full listing.
+    assert _ended(old, periodic=False)["last_full_at"] == old["last_full_at"]
+
+
 _TABLE = [
     ("", "complete", "ok", ""),
     ("", "partial", "importing", ""),
@@ -166,6 +193,7 @@ _TABLE = [
     ("tool_not_allowed", "partial", "blocked", "tool_not_allowed"),
     ("server_off", "partial", "blocked", "server_off"),
     ("mapping_changed", "partial", "blocked", "mapping_changed"),
+    ("api_version_changed", "partial", "blocked", "api_version_changed"),
     ("rate_limited", "partial", "failed", "rate_limited"),
     ("upstream_unavailable", "partial", "failed", "upstream_unavailable"),
     ("timeout", "partial", "failed", "timeout"),
@@ -275,20 +303,69 @@ def test_a_count_of_absent_observations_is_read_for_its_own_turn_alone() -> None
     assert schedule.turn_state(counted | {"turn": "7.ws:def"}).absent_seen == 0
 
 
+def test_a_held_cursor_counts_its_passes_until_it_moves() -> None:
+    """Fails when a held turn on the stored cursor adds no pass, when the passes go past
+    the bound, when another cursor keeps them, or when a stored count that does not read
+    answers a claim a value outside the op's bounds."""
+    detail: dict[str, Any] = {}
+    left = []
+    for _ in range(schedule.CURSOR_HOLD_PASSES + 1):
+        detail = schedule.cursor_noted(detail, kept=True, held=True)
+        left.append(schedule.cursor_hold_left(detail))
+    assert left == [2, 1, 0, 0]
+    assert detail["cursor_held"] == schedule.CURSOR_HOLD_PASSES
+    assert schedule.cursor_hold_left(schedule.cursor_noted(detail, kept=True, held=False)) == 0
+    moved = schedule.cursor_noted(detail, kept=False, held=False)
+    assert "cursor_held" not in moved
+    assert schedule.cursor_hold_left(moved) == schedule.CURSOR_HOLD_PASSES
+    assert schedule.cursor_noted(detail, kept=False, held=True)["cursor_held"] == 1
+    for stored in ("2", {"passes": 2}, True, -1, 9):
+        assert 0 <= schedule.cursor_hold_left({"cursor_held": stored}) <= 3
+
+
+def test_a_turn_that_kept_its_cursor_waits_before_the_next() -> None:
+    """Fails when the turn after one that kept its cursor is due at once, so the page is
+    listed again before the upstream could recover, when it waits past the hold's wait,
+    or when a request does not start it at once."""
+    detail = _ended({}, listing="partial", error="", held=True)
+    state = schedule.turn_state(detail)
+    at = schedule.due_at(state, version=VERSION, interval=INTERVAL, now=NOW)
+    assert at == NOW + timedelta(seconds=schedule.CURSOR_HOLD_WAIT_SECONDS)
+    asked = schedule.turn_state(detail | {"requested_at": _iso(NOW)})
+    assert schedule.due_at(asked, version=VERSION, interval=INTERVAL, now=NOW) == NOW
+    partial = schedule.turn_state(_ended({}, listing="partial", error=""))
+    assert schedule.due_at(partial, version=VERSION, interval=INTERVAL, now=NOW) == NOW
+
+
 def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
     """Fails when a reader is shown the checkpoint or the turn's id, the counts, the
-    copies the turn retired, the retirement it holds or the reader's own counts land
-    under another name than the sync block's, or the copies a held count was measured
-    against are shown when nothing is held."""
+    copies the turn retired, the retirement it holds, why documents failed, the reader's
+    own counts, the elements the conversion dropped or the links and facet values its
+    uploads left out land under another name than the sync block's, a refused link's
+    count that does not read is shown, or the copies a held count was measured against
+    are shown when nothing is held."""
     detail = _ended(
         {
             "checkpoint": "cursor-1",
             "turn": "7.ws:abc",
-            "counts": {"listed": 9, "uploaded": 4, "too_large": 1, "over_cap": 2, "failed": 0},
+            "counts": {
+                "listed": 9,
+                "uploaded": 4,
+                "too_large": 1,
+                "over_cap": 2,
+                "failed": 2,
+                "links_invalid": 2,
+                "links_capped": 4,
+                "links_refused": {"relation_unknown": 3, "self_link": "1", "endpoint_type": 0},
+                "facets_invalid": 1,
+                "facets_dropped": 2,
+            },
             "retired": 5,
             "absent_held": 6,
             "copies": 40,
             "reader_stats": {"markdown_fallback": 2, "redirects_followed": 1},
+            "failed_reasons": {"timeout": 1, "denied": 1},
+            "dropped_elements": {"img": 3},
         },
         listing="partial",
         error="rate_limited",
@@ -304,18 +381,29 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
         "verified_gap_seconds": INTERVAL,
         "copies_expired_at": "",
         "last_full_at": "",
+        "first_full_at": "",
         "absent_held": 6,
         "copies": 40,
         "next_due_at": detail["not_before"],
         "documents_seen": 9,
         "changed": 4,
         "removed": 5,
-        "unconverted": 3,
-        "unconverted_reasons": {"too_large": 1, "over_cap": 2},
+        "unconverted": 5,
+        "unconverted_reasons": {"too_large": 1, "over_cap": 2, "failed": 2},
+        "failed_reasons": {"timeout": 1, "denied": 1},
         "reader_stats": {"markdown_fallback": 2, "redirects_followed": 1},
+        "dropped_elements": {"img": 3},
         "profile_changed": False,
         "fields": None,
+        "links_invalid": 2,
+        "links_capped": 4,
+        "links_refused": {"relation_unknown": 3},
+        "facets_dropped": 3,
         "disabled": None,
+        "pending_transcription": None,
+        "objects_audio": 0,
+        "objects_video": 0,
+        "objects_document": 0,
     }
     waiting = _ended({"copies": 40}, listing="partial", error="access_revoked")
     shown = schedule.shown(waiting, version=VERSION, interval=INTERVAL, now=NOW)
@@ -324,23 +412,31 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
     listed = _ended({}, listing="complete")
     shown = schedule.shown(listed, version=VERSION, interval=INTERVAL, now=NOW)
     assert shown["last_full_at"] == listed["last_full_at"] != ""
+    # When the first full listing completed, as the state holds it past later listings.
+    first = _iso(NOW - timedelta(days=30))
+    assert shown["first_full_at"] == listed["first_full_at"] != ""
+    again = _ended({"first_full_at": first}, listing="complete")
+    shown_again = schedule.shown(again, version=VERSION, interval=INTERVAL, now=NOW)
+    assert (shown_again["first_full_at"], shown_again["last_full_at"]) == (first, _iso(NOW))
     # A state no reader reported counts in, or one whose counts do not read, shows none:
     # a count that does not read is left out, never shown as 0.
-    assert shown["reader_stats"] == {}
-    for stored in (
-        "2",
-        ["markdown_fallback"],
-        {"markdown_fallback": "2"},
-        {"markdown_fallback": True},
-        {"markdown_fallback": -1},
-    ):
-        unread = schedule.shown(
-            {"reader_stats": stored}, version=VERSION, interval=INTERVAL, now=NOW
-        )
-        assert unread["reader_stats"] == {}
-    mixed = {"reader_stats": {"markdown_fallback": "2", "redirects_followed": 3}}
-    shown = schedule.shown(mixed, version=VERSION, interval=INTERVAL, now=NOW)
-    assert shown["reader_stats"] == {"redirects_followed": 3}
+    assert shown["reader_stats"] == shown["dropped_elements"] == shown["failed_reasons"] == {}
+    mixed_reasons = {"failed_reasons": {"timeout": "2", "denied": -1, "protocol": 3}}
+    shown_reasons = schedule.shown(mixed_reasons, version=VERSION, interval=INTERVAL, now=NOW)
+    assert shown_reasons["failed_reasons"] == {"protocol": 3}
+    for key in ("reader_stats", "dropped_elements"):
+        for stored in (
+            "2",
+            ["markdown_fallback"],
+            {"markdown_fallback": "2"},
+            {"markdown_fallback": True},
+            {"markdown_fallback": -1},
+        ):
+            unread = schedule.shown({key: stored}, version=VERSION, interval=INTERVAL, now=NOW)
+            assert unread[key] == {}
+        mixed = {key: {"markdown_fallback": "2", "redirects_followed": 3}}
+        shown = schedule.shown(mixed, version=VERSION, interval=INTERVAL, now=NOW)
+        assert shown[key] == {"redirects_followed": 3}
 
 
 @pytest.mark.parametrize(
@@ -693,7 +789,7 @@ def test_a_full_listing_that_left_a_copy_unsent_keeps_the_mark() -> None:
     )
     assert "profile_changed" not in third
 
-    unsent = ("too_large", "failed", "over_cap_moved", "over_budget", "access_missing")
+    unsent = ("too_large", "failed", "over_cap_moved", "over_budget", "access_missing", "acl_stale")
     for name in (*unsent, "withheld_n1"):
         assert noted(marked, {name: 1})["profile_changed"]["unsent"] is True, name
     for quiet in (
@@ -879,3 +975,33 @@ def test_a_turn_keeps_the_first_users_status_that_was_not_ok() -> None:
 def test_a_document_turns_end_keeps_the_identity_state() -> None:
     detail = _identity_end(_claimed({}))
     assert _ended(detail)["identities"] == detail["identities"]
+
+
+def test_the_sync_block_shows_what_a_turn_did_with_originals() -> None:
+    """Fails when the originals a worker handed to transcription are not shown as
+    `pending_transcription`, an original it could not read is left out of
+    `unconverted_reasons`, or the object rows it handled are not counted by media type."""
+    detail = _ended(
+        {
+            "turn": "7.ws:abc",
+            "counts": {
+                "listed": 6,
+                "queued": 2,
+                "no_extractor": 1,
+                "object_mismatch": 1,
+                "extraction_failed": 1,
+                "objects_audio": 2,
+                "objects_video": 1,
+                "objects_document": 3,
+            },
+        }
+    )
+    shown = schedule.shown(detail, version=VERSION, interval=INTERVAL, now=NOW)
+    assert shown["pending_transcription"] == 2
+    assert shown["unconverted_reasons"] == {
+        "no_extractor": 1,
+        "extraction_failed": 1,
+        "object_mismatch": 1,
+    }
+    assert shown["unconverted"] == 3
+    assert (shown["objects_audio"], shown["objects_video"], shown["objects_document"]) == (2, 1, 3)

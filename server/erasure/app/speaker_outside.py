@@ -34,7 +34,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Final, cast, get_args
+from typing import TYPE_CHECKING, Any, Final, cast, get_args
 
 from server.auth import context as auth_context
 from server.core import label_scope
@@ -45,7 +45,7 @@ from server.erasure.api.models_speaker import OutsideKind, SpeakerOutsideRow
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import Needles
 from server.erasure.domain.receipts import note_outside_recorded
-from server.erasure.domain.scopes import identifier_hashes, in_reach
+from server.erasure.domain.scopes import in_reach
 from server.erasure.domain.speaker_match import Basis, HashedPerson
 from server.erasure.store import derived_rows, outside_rows, speaker_items
 from server.erasure.store.outside_rows import Left, OutsideRow
@@ -68,11 +68,14 @@ _KINDS: Final = frozenset(get_args(OutsideKind))
 
 def person_hashes(person: HashedPerson) -> list[str]:
     """What a recorded row keeps of the person, and what a later confirmation finds the
-    rows by: the hashes of their emails and chat member ids, or of their names when the
-    erasure names them by no other one. A row left on names alone is found only by a
-    request that names the person by name alone, never by one for someone else of that
-    name."""
-    return sorted((person.emails | person.slack_ids) or person.names)
+    rows by: the hashes of their emails, chat member ids and upstream ids, and of their
+    names when the erasure names them by no email or chat member id. A preview looks a
+    row up by an upstream id only where one of its blocks matches the id, so a row left by
+    an erasure by names and upstream ids keeps the names too. A name finds a row only for
+    a request that gives no email or chat member id either, so never for a request for
+    someone else of that name that gives one."""
+    named = person.emails | person.slack_ids
+    return sorted(named | person.uids | (frozenset() if named else person.names))
 
 
 def _reach(run: saga.SpeakerRun) -> Sequence[str] | None:
@@ -169,25 +172,33 @@ async def _write(run: saga.SpeakerRun, rows: Iterable[tuple[Left, int]]) -> None
 
 
 def _left_value(r: Left, version: int) -> str:
-    return dumps(
-        {
-            "kind": r.kind,
-            "basis": r.basis,
-            "label_set_id": r.label_set_id,
-            "runs": sorted(r.runs_sha256),
-            "version": version,
-        }
-    )
+    """A left row's item: what `restore` writes again, a per-item row's flag and mirror
+    line included."""
+    value: dict[str, Any] = {
+        "kind": r.kind,
+        "basis": r.basis,
+        "label_set_id": r.label_set_id,
+        "runs": sorted(r.runs_sha256),
+        "version": version,
+    }
+    if r.per_item:
+        value |= {"per_item": True, "mirror_line": r.mirror_line}
+    return dumps(value)
 
 
 async def note_recorded(run: saga.SpeakerRun, step: str, kinds: Collection[str]) -> None:
     """The rows of `kinds` this saga recorded as left (`LEFT` items) counted into its
-    detail under `step`, which the receipt reports (`receipts.outside_left`). Decision
+    detail under `step`, which the receipt reports (`receipts.outside_left`): never a
+    per-item row, which no later preview lists and only its mirror line counts. Decision
     statements: a short read reports fewer copies recorded than a later preview lists."""
     rows = 0
     with decision_reads():
         async for items in run.recorded(LEFT, None, limit=PAGE):
-            rows += sum(1 for *_i, value in items if loads(value).get("kind") in kinds)
+            rows += sum(
+                1
+                for *_i, value in items
+                if (v := loads(value)).get("kind") in kinds and not v.get("per_item")
+            )
     note_outside_recorded(run.detail, step, rows)
 
 
@@ -204,7 +215,8 @@ async def restore(run: saga.SpeakerRun, kinds: Collection[str]) -> None:
                 if v.get("kind") in kinds:
                     runs = frozenset(str(h) for h in v.get("runs") or ())
                     basis, label = str(v.get("basis") or ""), int(v.get("label_set_id") or 0)
-                    left = Left(ns, key, str(v["kind"]), basis, runs, label)
+                    per_item, line = bool(v.get("per_item")), str(v.get("mirror_line") or "")
+                    left = Left(ns, key, str(v["kind"]), basis, runs, label, per_item, line)
                     rows.append((left, int(v["version"])))
             await _write(run, rows)
 
@@ -416,16 +428,8 @@ async def _judge_held(
 
 def preview_hashes(org: str, person: sm.ClearPerson) -> list[str]:
     """The hashes a recorded row keeps of the person a preview names: `person_hashes` of
-    their identifiers hashed as a request stores them. No upstream id is among them, as
-    `person_hashes` takes none."""
-    ids = identifier_hashes(org, person.emails, person.slack_ids, person.names)
-    hashed = HashedPerson(
-        org,
-        frozenset(ids["emails"]),
-        frozenset(ids["slack_user_ids"]),
-        frozenset(ids["speaker_names"]),
-    )
-    return person_hashes(hashed)
+    their identifiers hashed as a stored scope holds them."""
+    return person_hashes(HashedPerson.of_clear(org, person))
 
 
 async def readable_labels(org: str, target: str) -> frozenset[int] | None:

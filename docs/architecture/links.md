@@ -140,13 +140,10 @@ not accepted, for a preview.
 ### Structure scans
 
 `prepare` reads each structure on first use and keeps it for every rule of the item.
-Code and HTML comments are read in one pass, whichever opens first, as
-`server/code/domain/markdown_code.py` reads them: a fence or a backtick inside a comment
-hides nothing, and a `<!--` inside code opens no comment. Fences are read as CommonMark
-reads them, which `markdown_code` does more loosely: it takes a fence at any indent and
-a closing fence with text after it, so in ` ```\nFixes #1\n``` x\nFixes #2 ` it
-hides only `#1`, where reference rules hide both. The CommonMark reading is the one reference
-rules keep.
+Code and HTML comments are read in one pass, whichever opens first: a fence or a
+backtick inside a comment hides nothing, and a `<!--` inside code opens no comment. Fences
+are read as CommonMark reads them, so in ` ```\nFixes #1\n``` x\nFixes #2 ` both
+references are hidden.
 
 - Fenced blocks: a fence of three or more backticks or tildes opens a block, and a line
   of the same character, at least as long, with nothing after it, closes it
@@ -378,7 +375,7 @@ with `origin: namespace`; its `origin` input lists one of the two.
 | `backport_of`  | `backported_as` | item       | item           | alias `backports`                     |
 | `caused_by`    | `causes`        | any        | any            |                                       |
 | `mentions`     | `mentioned_by`  | item       | item or entity | authority `lead`: a mention is a lead |
-| `member_of`    | `has_member`    | any        | any            |                                       |
+| `member_of`    | `has_member`    | any        | any            | attributes `status`, family `field.*` |
 | `moved_to`     | `moved_from`    | item       | item           |                                       |
 | `decided_in`   | `decided_from`  | item       | decision       | reserved; direction item to decision  |
 | `supersedes`   | `superseded_by` | decision   | decision       | reserved                              |
@@ -387,7 +384,15 @@ with `origin: namespace`; its `origin` input lists one of the two.
 
 A decision end is `item:decision`, a decision address
 ([decision addresses](#decision-addresses-and-lineage-links)). Only `decided_in` states a
-direction, and no seed relation states an attribute or a cardinality.
+direction, and no seed relation states a cardinality. `member_of` alone states
+attributes: `status` and the family `field.*`, whose members `field.<id>` a link carries
+any number of, each a `keyword`, up to `knowledge_relation_attributes_max` attributes in
+all (`attributes_max`). A board listing writes them (`github` sources' boards, in
+[knowledge](../features/knowledge.md#boards)). A family is the seed's alone: a namespace
+entry of `member_of` with every relation field at its default inherits the seed's
+attributes, one that declares attributes of its own is served as registered and may list
+`field.*` among them, and any other registration of a name ending `.*` is refused
+`relation_attribute`.
 
 The last four are the decision relations, of authority class `strong`. Only decision
 lineage writes links under them, and a namespace cannot take their names over:
@@ -473,12 +478,13 @@ type tree resolves a spelling, so `entity:sales_order` names a type `Sales Order
 of the listed type itself passes only as listed, whether or not that type has a subtype.
 
 `check_attributes` reads a link's attributes as canonical text by their declared types
-(`attribute_unknown`, `attribute_type`, `attribute_missing`): a number without a
-fractional part as an integer, a datetime as UTC to the millisecond
-(`2026-01-02T03:04:05.000Z`), a boolean as `true` or `false`. `settle_authority` gives a
-link's authority: a lead under a `lead` ceiling or a `lead` relation; strong when the
-source's trust policy matched, or for a declared link of a `strong` relation; a lead
-otherwise.
+(`attribute_unknown`, `attribute_type`, `attribute_missing`, and `attributes_max` for a
+relation that declares a family, past `knowledge_relation_attributes_max` attributes,
+its members counted): a number without a fractional part as an integer, a datetime as
+UTC to the millisecond (`2026-01-02T03:04:05.000Z`), a boolean as `true` or `false`.
+`settle_authority` gives a link's authority: a lead under a `lead` ceiling or a `lead`
+relation; strong when the source's trust policy matched, or for a declared link of a
+`strong` relation; a lead otherwise.
 
 The tracker reads its `edges` rows through the same index. A reader asks for relation
 names and matches each one's name and aliases, a retired relation's included, so its
@@ -539,11 +545,12 @@ the facet rows.
 A link is `(relation, from, to, basis, authority, asserter)`. The asserter names who
 states it: a declared field (`field:<name>`), the item's text (`stated:text`), a source's
 reference extractor (`extractor:<source key>/<id>@<version>`) or machine block
-(`block:<source key>/<id>@<version>`), a board (`board:<id>`), a person
-(`person:<folded principal>`) or an agent (`agent:<actor>`). The source key is the
-source's name for a namespace source and its id for a mirrored one. A writer owns a
-class of asserters: an entry ending in `:`, `/` or `@` owns every asserter it starts, any
-other entry exactly one, so `board:o/7` never owns `board:o/70` (`owns`).
+(`block:<source key>/<id>@<version>`), a source's listing of a board
+(`board:<source>/<owner>/<number>`), a person (`person:<folded principal>`) or an agent
+(`agent:<actor>`). The source key is the source's name for a namespace source and its id
+for a mirrored one. A writer owns a class of asserters: an entry ending in `:`, `/` or
+`@` owns every asserter it starts, any other entry exactly one, so `board:o/7` never
+owns `board:o/70` (`owns`).
 
 A version is nanoseconds and a removal is a tombstone row (`removed = 1`) of the same
 key, so every version of a key shares the key's columns. Each table is a
@@ -638,12 +645,13 @@ counted, never stored. An item holds at most `LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX`
 links over all its asserters: a write gets the room the other classes leave, keeps its
 strong links first, and counts the rest as capped.
 
-| Writer     | Owns                                                                   | Runs                                                                |
-| ---------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| derive     | the source classes its contributors write, and the item's lookup alias | after each wave of document writes, inside the claim the wave holds |
-| unsourced  | every source class (`field:`, `stated:`, `extractor:`, `block:`)       | for a written document no source sync wrote: it loses them all      |
-| retraction | every class and every alias                                            | when a document is deleted or retired                               |
-| a declarer | its own class (`board:`, `person:`, `agent:`)                          | `assert_links`, `assert_exact`, `assert_aliases`; agent findings    |
+| Writer          | Owns                                                                   | Runs                                                                |
+| --------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| derive          | the source classes its contributors write, and the item's lookup alias | after each wave of document writes, inside the claim the wave holds |
+| unsourced       | every source class (`field:`, `stated:`, `extractor:`, `block:`)       | for a written document no source sync wrote: it loses them all      |
+| retraction      | every class and every alias                                            | when a document is deleted or retired                               |
+| a board listing | its own board's rows (`board:<source>/<owner>/<number>`)               | a `github` source's sync turn, with `assert_batch`                  |
+| a declarer      | its own class (`person:`, `agent:`)                                    | `assert_links`, `assert_exact`, `assert_aliases`; agent findings    |
 
 `assert_exact` is the single-key form beside `assert_links`: it writes the assertions it
 is given and tombstones the owned keys it names, touching no other row of the owner, so
@@ -711,40 +719,41 @@ A source's removal retracts what the source's items own before the removal is re
 (`retract_source`), over the items whose derivation record the source wrote and that is
 `pending` or `current`. One `INSERT … SELECT` marks their `current` records `pending`.
 Then, a page of items at a time in address order, four more tombstone each live link of
-the source classes, then each alias, then each facet value, then mark the page's records
-still `pending` `retracted`. Each statement of a page reads only the page's range of
-addresses and its items' rows. A page holds as many items as three million rows of one
-statement allow (`RETRACT_PAGE_ROWS`): a link's tombstone and its two end rows, a facet
-value's tombstone and its item-keyed copy. The first page of an attempt counts each item
-at the per-item cap's upper bound, 20,000 links, since lowering the cap keeps the links
-an unchanged item holds (`first_page`), so it fits the tightest bound a statement of it
-runs under: the per-statement bound of the turn lease or claim it runs in
-(`leases.statement_bound`: 9 s under a 60 s document claim or sources lease, 18 s under
-the two-minute turn lease), or the statement deadline (`LOOM_CH_TIMEOUT_WRITE_S`) on a
-removal's own retraction. Each next page counts each item at the rows per item of the
-page before's largest statement, with at most four times its items and at most 50,000
-(`next_page`), so items with many facet values and few links do not grow a page past
-the bound. A dense run of items after a sparse one can still meet a page too large and
-be cut. A failed statement leaves the records of its page and of the pages after it
-`pending`. The retry starts at that page with a first page again and keeps what the
-failed attempt finished, so retries converge, and a removal that already ran writes no
-row. While the source stays, its syncs derive the items left again
-as they do a failed wave's. A record a wave wrote `current` while a page's statements
-ran stays `current`, since the wave's rows may have landed after the tombstones read, so
-the next pass selects it. The statements go with no deduplication token, and each
-selects again what is left. The link statement also writes again every tombstone at or
-past its item's `pending` record. A cut attempt on the same page wrote such a tombstone,
-or a wave since the record was marked, such as a derive that failed after its link
-statement. Writing it again writes the end rows of one whose view block was lost, and
-only the cut page's tombstones go again. The alias statement reads the view's target,
-where such a tombstone still reads live. These statements and a deletion's reads of the
-rows it tombstones are decision statements: they run with the query condition cache off,
-and each forms its parts at about 100,000 rows rather than the server's million, which
-bounds its memory. When a statement fails in a way a retry may pass (the store down or
-giving no answer, busy or past the deadline, or in a state of ClickHouse's own that
-clears by itself), the removal is refused (`BACKEND_UNAVAILABLE`, 503, retryable) and
-the source stays. Any other error, such as a statement ClickHouse refuses, raises as it
-is.
+the source classes and of the source's own board listings (`board:<source>/`, which a
+source name, holding no `/`, keeps apart from another source's), then each alias, then
+each facet value, then mark the page's records still `pending` `retracted`. Each
+statement of a page reads only the page's range of addresses and its items' rows. A page
+holds as many items as three million rows of one statement allow (`RETRACT_PAGE_ROWS`):
+a link's tombstone and its two end rows, a facet value's tombstone and its item-keyed
+copy. The first page of an attempt counts each item at the per-item cap's upper bound,
+20,000 links, since lowering the cap keeps the links an unchanged item holds
+(`first_page`), so it fits the tightest bound a statement of it runs under: the
+per-statement bound of the turn lease or claim it runs in (`leases.statement_bound`: 9 s
+under a 60 s document claim or sources lease, 18 s under the two-minute turn lease), or
+the statement deadline (`LOOM_CH_TIMEOUT_WRITE_S`) on a removal's own retraction. Each
+next page counts each item at the rows per item of the page before's largest statement,
+with at most four times its items and at most 50,000 (`next_page`), so items with many
+facet values and few links do not grow a page past the bound. A dense run of items after
+a sparse one can still meet a page too large and be cut. A failed statement leaves the
+records of its page and of the pages after it `pending`. The retry starts at that page
+with a first page again and keeps what the failed attempt finished, so retries converge,
+and a removal that already ran writes no row. While the source stays, its syncs derive
+the items left again as they do a failed wave's. A record a wave wrote `current` while a
+page's statements ran stays `current`, since the wave's rows may have landed after the
+tombstones read, so the next pass selects it. The statements go with no deduplication
+token, and each selects again what is left. The link statement also writes again every
+tombstone at or past its item's `pending` record. A cut attempt on the same page wrote
+such a tombstone, or a wave since the record was marked, such as a derive that failed
+after its link statement. Writing it again writes the end rows of one whose view block
+was lost, and only the cut page's tombstones go again. The alias statement reads the
+view's target, where such a tombstone still reads live. These statements and a
+deletion's reads of the rows it tombstones are decision statements: they run with the
+query condition cache off, and each forms its parts at about 100,000 rows rather than
+the server's million, which bounds its memory. When a statement fails in a way a retry
+may pass (the store down or giving no answer, busy or past the deadline, or in a state
+of ClickHouse's own that clears by itself), the removal is refused
+(`BACKEND_UNAVAILABLE`, 503, retryable) and the source stays. Any other error, such as a
+statement ClickHouse refuses, raises as it is.
 
 The retraction runs before the removal takes the namespace's sources lease, whose bound
 on one write a large source's retraction outlasts. A removal refused or failed after it,
@@ -904,8 +913,27 @@ bytes and an email in a query value is most often encoded (`ada%40example.com`).
 contact rule is broad on purpose, so a path that pins a version after an `@`
 (`pkg@1.2.3`) is dropped as one. Neither writes a link end that holds a contact in
 clear, and both read the stored row only. A worker's copy, at an assigned source's copy
-address, derives with `link_edges` off: its source takes no profile, and its items are
-its worker's.
+address, derives with `link_edges` off while its source has no profile stored, since its
+items are its worker's; once a namespace admin applies one, under that profile alone,
+with no kind rule. Its row may declare its own links and facet values, which the put
+keeps in the copy's metadata (`entry_links`, `entry_facets`): the `entry_links`
+contributor states each link as a `declared` one from the copy, asserter `field:links`,
+under the trust origin `entry` with field `links`, holding back a target that holds a
+contact or, while `person_edges` is off, names a person, as for a field rule; the write
+checks the rest against the registry. The facets contributor reads a declared field by
+the facet rule whose id it names, through a `field` rule over the declared values, and
+counts a field no rule's id names `facet:undeclared`, a value at a time. A copy takes a
+profile change when it is next written: no backfill runs over an assigned source. The
+profile takes no strip rule and no extractor with a key output
+(`source_profile.validate_worker_rules`): the put stores the text and chunks it was
+sent, so neither would run. A put binds `item_links_write.counts_into` around its
+write, and its answer counts what the copy's derive did not store (held back, invalid,
+refused and capped links, dropped and undeclared facet values); the worker sums the
+answers into its turn's counts, which the source's sync block shows as a native source's
+turn shows its `LinkTally`, since the derives of one turn run in many requests and no
+process sees them all. The put and each batch also bind `source_profile.pass_profiles`
+to a memo the turn keeps for 30 seconds (`source_worker_turns.turn_profiles`), so the
+derives of a turn's copies read the source's profile once, not once a put.
 
 **Kind rules.** A source kind may ship default rules (`KindSpec.default_profile`), which
 a derive applies under the source's own (`source_profile.with_defaults`, never stored),
@@ -1013,32 +1041,35 @@ and the links its text states. The re-derivation's first lap derives the copies 
 source whose turns compare none.
 
 **Preview.** A dry run (`source_profile.preview`) samples up to 400 of the source's
-stored addresses in a stable order (`cityHash64`), keeps the first 200 the caller reads,
-and runs the writer's plan on each with the candidate profile (`preview_plan`), writing
-nothing. It reads the heads of the sample as a links read does (`head_rows`), keeps an
-item where that read's visibility check admits its head, and reads its text only at the
-version that check read, so an item written again in between is left out; the answer
-retains the proof of each mirrored copy among the drawn items the caller may read, so a
-copy written again, or access to one that ends, before the answer is sent refuses it. It
-answers the rule changes by key, the sums over the sample, and up to 50 items with up to
-20 links of each side: `added` (a key the item does not hold), `changed` (a key it holds
-whose authority, trust entry or attributes the change rewrites, shown as it would be
-stored) and `removed`. With extractors, each listed item also holds its first 10 matches,
-each extractor's in the title, then in the body, in text order, each with its span, its
-text and up to 60 characters either side, the end it asserted and its outcome, and the
-sums gain `matched`, `read_in_part` (the items an extractor read in part) and
-`match_<reason>` for each drop reason. The plan, its matches and keys read each item as a
-write's derive and key step read it (`source_profile._as_served`, the text
-`item_links_write.served_text` gives, counted as a read by `hidden_reads.served`;
-`key_outputs.key_text`), so a passage a read leaves out gives no match, link, key, facet
-value or count in either, and every span is an offset into the text a read serves. A
-match across the place a passage was cut gives the dry run the link or key it gives the
-write. The write reads machine blocks over the stored text, so a block written as an
-HTML comment gives the write links and facet values the dry run does not list. A range
-check reads the highest number among the drawn items the caller may read, never the
-stored highest, which would count the items hidden from the caller. The answer carries
-the titles and match context of the items it lists, so the dry run is receipted as a
-read of each listed item at the revision it read
+stored addresses that the caller's label scope admits, in a stable order (`cityHash64`),
+keeps the first 200 the caller reads, and runs the writer's plan on each with the
+candidate profile (`preview_plan`), writing nothing. It reads the heads of the sample as
+a links read does (`head_rows`), keeps an item where that read's visibility check admits
+its head, a mirrored copy only where search and listing also show it to the caller
+([who discovers a copy](access-lists.md#who-discovers-a-copy)), and reads its text only
+at the version that check read, so an item written again in between is left out; the
+answer retains the proof of each mirrored copy among the drawn items that pass these
+checks, so a copy written again, or access to one that ends, before the answer is sent
+refuses it. It answers the rule changes by key, the sums over the sample, and up to 50
+items with up to 20 links of each side: `added` (a key the item does not hold),
+`changed` (a key it holds whose authority, trust entry or attributes the change
+rewrites, shown as it would be stored) and `removed`. With extractors, each listed item
+also holds its first 10 matches, each extractor's in the title, then in the body, in
+text order, each with its span, its text and up to 60 characters either side, the end it
+asserted and its outcome, and the sums gain `matched`, `read_in_part` (the items an
+extractor read in part) and `match_<reason>` for each drop reason. The plan, its matches
+and keys read each item as a write's derive and key step read it
+(`source_profile._as_served`, the text `item_links_write.served_text` gives, counted as
+a read by `hidden_reads.served`; `key_outputs.key_text`), so a passage a read leaves out
+gives no match, link, key, facet value or count in either, and every span is an offset
+into the text a read serves. A match across the place a passage was cut gives the dry
+run the link or key it gives the write. The write reads machine blocks over the stored
+text, so a block written as an HTML comment gives the write links and facet values the
+dry run does not list. A range check reads the highest number among the drawn items the
+visibility check admits and, for a mirrored copy, search and listing show the caller,
+never the stored highest, which would count the items hidden from the caller. The answer
+carries the titles and match context of the items it lists, so the dry run is receipted
+as a read of each listed item at the revision it read
 ([read receipts](read-receipts.md#what-gets-a-receipt)).
 
 **Moves.** When a sync finds an item at a new address, `record_move` writes, before the
@@ -1452,6 +1483,8 @@ The other end of each row resolves at read, so an item stored after the link tha
 it resolves on the next read, with no job:
 
 - an entity address is a node of state `unresolved`, with the entity's kind;
+- a board address, `github://<owner>/projects/<n>`, is a node of state `unresolved` and
+  kind `board`, since no item is stored at it (`github_boards.board_at`);
 - otherwise one alias read by key over the owner namespaces picks the alias of each key:
   a move before a lookup form before an external key, then the newest, then the first by
   namespace, address and asserting item. An alias counts only when the reader may read
@@ -1889,6 +1922,51 @@ taken for it.
 A machine block's `caused_by` link is strong only when its author is listed and a trust
 entry matches ([machine blocks](#machine-blocks-and-boilerplate)), so a block by any
 other account is a lead, and it never skips the scan.
+
+### Closure in the code plane
+
+The code plane reads which merged changes close an issue from `fixes` links
+(`server/code/app/closing.py`,
+[which changes close an issue](../features/code-index/history-and-prs.md#which-changes-close-an-issue)).
+The `code_pr_history` worker runs the shipped `closing_references` rule over each merged
+change's description (`server/code/domain/pr_links.py`) and states one link from the
+change's address (`github://<owner>/<name>/pull/<n>`) to each issue it names, asserted
+as `extractor:code.closing/closing_references@<version>` with the writer
+`worker:code-pr-closing`. The one trust entry makes a reference into the entry's own
+repository strong and any other a lead. Each change's links and its derivation record
+are owned by `code:closing/<change address>`, an address no document holds: where a
+`github` source stores the change's own document in the same namespace, its derive,
+its record, a retraction and a purge of that document act on the document's address and
+never meet these rows, and the record's source name `code.closing` is no source's key,
+so removing a source retracts none of them. The record holds the ledger row's version as
+its revision and `closing=<rule digest>` as its digest, written after the rows, so a
+failure between them leaves the change behind for the next pass, whose write states
+nothing new. The worker's catch-up derives every change whose record does not hold the
+row's version and the current digest. The one exception is a live change whose stored
+excerpt was cut while its description cannot be read again: derived at its version, it
+keeps its links, since deriving it from the excerpt would retract a link found past the
+cut. A change derived from its cut excerpt alone, on a pass that cannot read its
+description again (no token, a sync the forge refused, a mirror on another host), is
+recorded with `text=excerpt` beside the rule digest, and a pass that can read the
+description derives it again. A forge's 404 for one pull request reads as one it no
+longer holds only after a sync in which the same token read the repository. The
+catch-up first compares the ledger's row count and sum of versions with the count and
+sum of revisions of the records under the entry's owner prefix and the current digests
+(`item_links_read.derivation_totals`), a `text=excerpt` record counting only on a pass
+that cannot read descriptions again: when they agree, every row is recorded at its
+version, and no row or record is read one by one.
+
+The readers take the code plane's own rows through `owned_ends`, at their stored
+authority and of the closing asserter class only, since the extractors' audit governs
+only the extractors of knowledge sources. For a caller they add the strong `fixes` links
+at the same ends through `node_links` with `authority_terms(scope, "strong")` in the
+scope of a links read addressed to the code namespace, the ends kept as stored, so a
+`github` source's links count only where the caller reads the item that asserts them.
+An end counts when it is the entry repository's change or issue, and a change only when
+the namespace's ledger holds it. A source's link that adds an end calls
+`degradations.unkeepable()`: the code plane's own links are the same for every reader of
+the namespace, a source's only for the callers who read it, so no cache keeps a response
+built on one.
 
 ### Re-deriving after a profile change
 
@@ -2864,8 +2942,9 @@ build writes is erased by this one.
   holds a contact in clear.
 - Each pair's owner-keyed table is deleted after its other table, by whole key.
 - A held owner keeps its links, aliases and facet values.
-- A write replaces only the rows its own asserter classes hold; a source's removal never
-  tombstones a declarer's link.
+- A write replaces only the rows its own asserter classes hold; a source's removal
+  tombstones its rules' links and its own board listings' rows, never another source's
+  board rows nor a declarer's link.
 - A link is stored only after the namespace's registry accepts it.
 - A link is read only when the reader reads its owner and both its ends, and nothing
   counts a link the reader cannot read.

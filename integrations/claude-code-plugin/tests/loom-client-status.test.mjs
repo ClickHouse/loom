@@ -87,6 +87,34 @@ test("status distinguishes an expired token, rejected bearer and viewer grant", 
   assert.equal(d.checks.find((x) => x.name === "auth").grade, "WARN");
 });
 
+test("hook writes need the token's role even on a namespace its owner administers", async () => {
+  for (const [role, token_role, claims, token_roles_read, status, expected] of [
+    ["jwt", "viewer", {}, true, "active", "FAIL"],
+    ["jwt", "writer", {}, true, "active", "PASS"],
+    ["jwt", null, {}, false, "active", "FAIL"],
+    ["admin", "viewer", { creator: "owner" }, true, "active", "FAIL"],
+    ["admin", "writer", { creator: "owner" }, true, "active", "PASS"],
+    ["admin", null, { creator: "owner" }, false, "active", "FAIL"],
+    ["admin", null, { ns_roles: { other: "writer" } }, true, "active", "FAIL"],
+    ["admin", "viewer", { ns_roles: { work: "viewer" } }, true, "active", "FAIL"],
+    ["writer", null, {}, true, "pending", "FAIL"],
+    ["admin", null, {}, true, "active", "PASS"],
+  ]) {
+    const bearer = `a.${Buffer.from(JSON.stringify({ sub: "tester", ...claims })).toString("base64url")}.c`;
+    const fetchImpl = async (url) => ({
+      status: 200,
+      json: async () =>
+        url.endsWith("/v1/health")
+          ? { build_commit: "abc123" }
+          : { rows: [{ namespace: "work", role, token_role, status }], token_roles_read },
+    });
+    const result = await clientStatus({ serverUrl, token: bearer, scope, now, fetchImpl });
+    const check = result.checks.find((item) => item.name === "namespace");
+    assert.equal(check.grade, expected, check.detail);
+    if (token_role === "viewer") assert.match(check.detail, /can only read work/);
+  }
+});
+
 test("status reports stranded capture jobs without reading their contents", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-flush-"));
   try {

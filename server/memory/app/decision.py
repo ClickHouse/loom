@@ -27,7 +27,6 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.core.ifc import copied_class
 from server.core.naming import SENTINEL, named
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
@@ -89,7 +88,12 @@ from server.memory.domain.decision_schema import (
     SUCCESS_TAG,
 )
 from server.memory.domain.decision_statement import alternatives, memory_value
-from server.memory.domain.provenance import DeclaredSourceClass, is_declarable
+from server.memory.domain.provenance import (
+    DeclaredSourceClass,
+    copied_of,
+    fenced_class,
+    is_declarable,
+)
 from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.sensitivity import (
     ATTRIBUTE_TAG_PREFIX,
@@ -148,7 +152,8 @@ async def _decision_rows(
     heads: Mapping[str, MemoryRow] | None = None,
 ) -> dict[str, DecisionRow]:
     """The decisions read from `recs` with their writers' live rows' ids, the class of a
-    row copied from outside Loom (`copied_class`), and trust fields: one `trust_fields`
+    row copied from outside Loom (`copied_class`), `imported` for a row that stores no
+    class or one Loom does not know (`fenced_class`), and trust fields: one `trust_fields`
     call for the page, over `heads` (`writer_heads` of `recs`, read here when None). A
     record with no head serves `memory_id` '', and its origin from its edges when the
     extractor wrote it. A record whose writer's row the read or label scope leaves out
@@ -174,7 +179,7 @@ async def _decision_rows(
     for key, rec in recs.items():
         rows[key] = row = _row(key, rec, sims.get(key, 0.0), namespace=namespace)
         if (writer := writers.get(key)) is not None:
-            row.source_class = copied_class(writer.source_class)
+            row.source_class = copied_of(writer.source_class)
         head = heads.get(key)
         if head is None:
             apply_trust(row, unread.get(headless[key]))
@@ -261,9 +266,9 @@ async def decision_versions(
     record id as `refs` spell it: active or superseded, never tombstoned. Each is the
     version one answer wrote, which a later answer to the same question text supersedes
     but leaves readable, and names the class of its writer's live row at the key when that
-    row was copied (`_writer_classes`). A plain read first; the ids it missed are read once
-    more with sequential consistency, for a version written a moment ago on another
-    replica."""
+    row was copied or stores no class Loom knows (`_writer_classes`). A plain read first;
+    the ids it missed are read once more with sequential consistency, for a version
+    written a moment ago on another replica."""
     wanted = {(k, r) for k, r in refs if k and r}
     if not wanted:
         return {}
@@ -289,8 +294,9 @@ async def _writer_classes(
     org: str, namespace: str, found: Sequence[DecisionRecord]
 ) -> dict[str, str]:
     """record id -> the class of its writer's live row at its key, for a row copied from
-    outside Loom (`copied_class`), in one read, whatever the caller's scopes: the class
-    alone, of a version whose text the read serves, as `_decision_rows` takes it."""
+    outside Loom (`copied_class`) or one that stores no class Loom knows (`fenced_class`),
+    in one read, whatever the caller's scopes: the class alone, of a version whose text
+    the read serves, as `_decision_rows` takes it."""
     if not found:
         return {}
     idents = {v.record_id: (org, namespace, *v.identity, v.memory_key) for v in found}
@@ -298,7 +304,7 @@ async def _writer_classes(
     return {
         rid: cls
         for rid, ident in idents.items()
-        if (row := rows.get(ident)) is not None and (cls := copied_class(row.source_class))
+        if (row := rows.get(ident)) is not None and (cls := copied_of(row.source_class))
     }
 
 
@@ -450,6 +456,8 @@ async def _write_decision(
                 session_id=session_id or "-",
                 fields=svc.record_fields(payload),  # type: ignore[arg-type]
                 valid_at=valid_at,
+                # The record stores the class its row does: the same downgrade, if any.
+                source_class=source_class,
             ),
             # Under Postgres the write retires the record when the writer's row was deleted
             # before it, and a failed send is the publish loop's: the edges still follow.
@@ -969,7 +977,12 @@ async def rewrite_decision(
     The row keeps its names but those the rewrite takes out of the record's text
     (`svc.kept_names`). A rewrite leaves the decision's quotes alone, so a name only a
     quote writes, such as a speaker's, stays; with none sent, the new text would store
-    none and the entity extractor would tag it from the statement alone."""
+    none and the entity extractor would tag it from the statement alone.
+
+    The version keeps the class the row is read by when a write may declare it
+    (`fenced_class`): a copied row's, a model's inference, and `imported` for a row that
+    stores no class or one Loom does not know, whose text the rewrite keeps."""
+    read_by = fenced_class(row.source_class)
     before = svc.label_fields(svc.parse_record_json(writer.record_json))
     return await _write_decision(
         org=row.org,
@@ -983,7 +996,7 @@ async def rewrite_decision(
         tags=tags,
         valid_at=row.valid_at,
         files=row.files,
-        source_class=row.source_class if is_declarable(row.source_class) else None,
+        source_class=read_by if is_declarable(read_by) else None,
         source_resource_id=row.source_resource_id,
         if_match_sha256=if_match_sha256,
         carried_pin=await app_provenance.carried_pin(row),

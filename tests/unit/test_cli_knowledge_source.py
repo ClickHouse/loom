@@ -4,6 +4,7 @@ refusals it answers on its own, before any request."""
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import shlex
 from datetime import UTC, datetime, timedelta
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from loom import _person_only
 
 from server.cli import knowledge_source as cli
 from server.core.hashing import sha256_text
@@ -52,8 +54,13 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"exclude_data_source": []}
     base |= {"example_json": [], "clear_examples": False}
     base |= {"declared_rps": None, "burst": None, "class_rps": [], "no_rate_budget": None}
-    base |= {"recheck_after_s": None}
+    base |= {"recheck_after_s": None, "tier": None, "tier_override_reason": None}
     base |= {"profile_file": None, "apply": False, "json": False, "derivation": None}
+    base |= {"mailbox": None, "attest_mailbox": [], "withdraw_attestation": []}
+    base |= {"acknowledge_wide_credential": None}
+    base |= {"unfurl_host": [], "unfurl_per_item": None, "unfurl_timeout_s": None}
+    base |= {"unfurl_max_chars": None, "unfurl_key_pattern": [], "no_unfurl_key_patterns": None}
+    base |= {"no_unfurl": None}
     return SimpleNamespace(**(base | kw))
 
 
@@ -202,7 +209,14 @@ def test_a_failed_call_prints_one_line_and_exits_1(
     monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
     monkeypatch.setattr(cli, "post_op", lambda *a, **kw: (status, answer))
-    args = SimpleNamespace(token=None, org="acme", namespace="docs", server_url="http://x")
+    args = SimpleNamespace(
+        token=None,
+        org="acme",
+        namespace="docs",
+        server_url="http://x",
+        progress=False,
+        unread=False,
+    )
     assert cli._cmd_list(args) == 1
     assert capsys.readouterr().err.strip() == line
 
@@ -221,7 +235,14 @@ def test_list_prints_the_rule_the_server_answered(
     monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
     monkeypatch.setattr(cli, "post_op", lambda *a, **kw: (200, answer))
-    args = SimpleNamespace(token=None, org="acme", namespace="docs", server_url="http://x")
+    args = SimpleNamespace(
+        token=None,
+        org="acme",
+        namespace="docs",
+        server_url="http://x",
+        progress=False,
+        unread=False,
+    )
     assert cli._cmd_list(args) == 0
     # The answer is printed whole, so the rule shows with every code the server sent.
     assert json.loads(capsys.readouterr().out)["sources"][0]["access_rule"] == rule
@@ -260,6 +281,12 @@ def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> 
         permission_lag_bound_s=None,
         identity_stream=None,
         identity_kind=None,
+        owner_webhook=None,
+        derived=None,
+        mailbox=None,
+        attest_mailbox=[],
+        withdraw_attestation=[],
+        acknowledge_wide_credential=None,
         preview_sha256="",
         dry_run=False,
     )
@@ -869,6 +896,100 @@ def test_each_answer_prints_its_sentences(
     assert printed.out.splitlines() == lines and printed.err == ""
 
 
+def test_list_progress_prints_a_row_a_source(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a source's complete listings, its progress, its rate or its newest good
+    pass leaves its row, a listing that ended reads as running, a mirrored source's
+    admitted documents read as the listing's, or an older server's answer is printed as a
+    table of dashes."""
+    progress = {
+        "engine": "table",
+        "scope": "all",
+        "pages_listed": 2,
+        "documents_done": 40,
+        "documents_total_estimate": 120000,
+        "rate_per_hour": 1210,
+        "listing_ended_at": "",
+    }
+    good = [{"ended_at": "2026-03-01T11:00:00+00:00"}, {"ended_at": "2026-03-01T12:00:00+00:00"}]
+    sync = {
+        "first_full_at": "2026-02-01T08:00:00+00:00",
+        "last_full_at": "2026-02-27T08:00:00+00:00",
+    }
+    orders = {"name": "orders", "sync": sync, "progress": progress, "last_good_pass": good}
+    private = {
+        "name": "private",
+        "progress": {"engine": "native", "scope": "admitted", "documents_done": 7},
+    }
+    ended = {"engine": "native", "documents_done": 1204, "listing_ended_at": sync["last_full_at"]}
+    wiki = {"name": "wiki", "sync": sync, "progress": ended}
+    _answers(monkeypatch, 200, {"sources": [orders, private, wiki]})
+    assert _run(["list", "--namespace", "docs", "--org", "acme", "--progress"]) == 0
+    printed = capsys.readouterr()
+    assert printed.out.splitlines() == [
+        "SOURCE   ENGINE  FIRST COMPLETE             LAST COMPLETE              "
+        "PROGRESS                                  WRITTEN/H  LAST GOOD PASS",
+        "orders   table   2026-02-01T08:00:00+00:00  2026-02-27T08:00:00+00:00  "
+        "40 of ~120,000 documents, 2 pages so far  1,210      2026-03-01T12:00:00+00:00",
+        "private  native  —                          —                          "
+        "7 documents you can read                  —          —",
+        "wiki     native  2026-02-01T08:00:00+00:00  2026-02-27T08:00:00+00:00  "
+        "1,204 documents                           —          —",
+    ]
+    _answers(monkeypatch, 200, {"sources": [{"name": "older", "sync": {"status": "ok"}}]})
+    assert _run(["list", "--namespace", "docs", "--org", "acme", "--progress"]) == 0
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    assert printed.err.splitlines() == [cli._NO_PROGRESS]
+
+
+def test_progress_words_take_the_singular_for_one() -> None:
+    """Fails when a count of one reads as plural, which the dashboard's words do not, or a
+    finished listing reads as running once later passes, which list only what changed,
+    wrote."""
+    one = {"items_done": 1, "items_total": 1, "documents_done": 1, "pages_listed": 1}
+    assert cli._progress_words(one) == "1 of 1 item, 1 document, 1 page so far"
+    estimated = {"documents_done": 0, "documents_total_estimate": 1}
+    assert cli._progress_words(estimated) == "0 of ~1 document so far"
+    admitted = {"scope": "admitted", "documents_done": 1}
+    assert cli._progress_words(admitted) == "1 document you can read"
+    finished = {"documents_done": 5000, "listing_ended_at": "2026-03-01T12:30:00+00:00"}
+    assert cli._progress_words(finished | {"rate_per_hour": 12}) == "5,000 documents"
+
+
+def test_list_unread_prints_what_each_source_s_last_full_listing_did_not_read(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a reason's count leaves the row, a count that could not be read is not
+    named unknown, a source the answer gives no summary of reads other than dashes, or one
+    whose record only platform admins are shown reads as nothing missed."""
+    unread = {
+        "listing_id": "pass-1",
+        "at": "2026-12-01T09:30:00+00:00",
+        "counts": {"excluded": 3, "too_large": 1200},
+        "uncounted": ["acl_stale"],
+    }
+    clean = {"listing_id": "pass-2", "at": "2026-12-02T09:30:00+00:00", "counts": {}}
+    private = {"listing_id": "", "at": "", "counts": {}, "private_only": True}
+    sources = [
+        {"name": "design-docs", "unread": unread},
+        {"name": "orders", "unread": None},
+        {"name": "wiki", "unread": clean},
+        {"name": "shares", "unread": private},
+    ]
+    _answers(monkeypatch, 200, {"sources": sources})
+    assert _run(["list", "--namespace", "docs", "--org", "acme", "--unread"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "SOURCE       LISTING                    NOT READ",
+        "design-docs  2026-12-01T09:30:00+00:00  excluded=3, too_large=1200, acl_stale=unknown",
+        "orders       —                          —",
+        "wiki         2026-12-02T09:30:00+00:00  none",
+        "shares       —                          "
+        "platform admins only: every item of the source is private",
+    ]
+
+
 SUITE_LIST = ["list", "--namespace", "docs", "--org", "acme"]
 RECORD_RESULTS = (
     "record passing results for a hash with: loom call knowledge.suites.submit_results "
@@ -1085,6 +1206,89 @@ def test_a_held_line_escapes_the_name_the_server_answered(
     assert _run(["list", "--namespace", "docs", "--org", "acme"]) == 0
     [line] = capsys.readouterr().err.splitlines()
     assert line.startswith("HELD wiki [31m: 5 of 9 documents") and "\x1b" not in line
+
+
+def test_the_tier_flags_send_the_tier_and_its_reason_and_update_sends_inherit_as_empty(
+    tmp_path: Path, calls: list[Any]
+) -> None:
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--credential-file", str(key)]
+    assert _run(add) == 0 and "tier" not in calls[-1][1]
+    assert _run([*add, "--tier", "staging", "--tier-override-reason", "drill"]) == 0
+    assert (calls[-1][1]["tier"], calls[-1][1]["tier_override_reason"]) == ("staging", "drill")
+    update = ["update", "--namespace", "docs", "--name", "decks"]
+    assert _run([*update, "--tier", "inherit"]) == 0
+    assert calls[-1] == ("knowledge.source.update", {"name": "decks", "tier": ""})
+    with pytest.raises(SystemExit):
+        _run([*add, "--tier", "inherit"])  # an add takes no `inherit`: none is the default
+
+
+def test_a_tier_is_given_alone(calls: list[Any], capsys: pytest.CaptureFixture[str]) -> None:
+    update = ["update", "--namespace", "docs", "--name", "decks", "--tier", "staging"]
+    assert _run([*update, "--link", LINK]) == 2 and calls == []
+    assert _run([*update, "--pause"]) == 2 and calls == []
+    assert "--tier and --tier-override-reason are given alone" in capsys.readouterr().err
+
+
+def test_an_add_refused_for_its_tier_says_how_to_add_it_anyway(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    message = "source 'decks' has tier 'staging' and this deployment's tier is 'production'."
+    refusal = {
+        "detail": {
+            "code": "VALIDATION_FAILED",
+            "message": message,
+            "reason": "tier_mismatch",
+            "tier": "staging",
+            "deployment_tier": "production",
+        }
+    }
+    _answers(monkeypatch, 422, refusal)
+    add = ["add", "--namespace", "docs", "--org", "acme", "--name", "decks", "--kind", "gdrive"]
+    add += ["--link", LINK, "--credential-file", str(key), "--tier", "staging"]
+    assert _run(add) == 1
+    err = capsys.readouterr().err.splitlines()
+    assert message in err[0] and err[1] == cli._TIER_OVERRIDE_HINT
+
+
+def _tier_check(state: str) -> dict[str, Any]:
+    return {"state": state, "tier": "staging", "deployment_tier": "production"}
+
+
+def test_a_mismatch_prints_the_commands_that_resolve_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a source whose sync stopped for its tier is listed with no line, or the
+    line names a command that does not act on that namespace's source."""
+    sources = [
+        {"name": "decks", "sync": {"status": "blocked"}, "tier_check": _tier_check("mismatch")},
+        {"name": "wiki", "sync": {"status": "ok"}, "tier_check": _tier_check("override")},
+        {"name": "notes", "sync": {"status": "ok"}},
+    ]
+    _answers(monkeypatch, 200, {"sources": sources})
+    assert _run(["list", "--namespace", "docs", "--org", "acme"]) == 0
+    err = capsys.readouterr().err.splitlines()
+    tier = [line for line in err if line.startswith("TIER ")]
+    assert tier == [
+        "TIER decks: tier staging does not match this production deployment; sync stopped. "
+        "Set the tier: loom knowledge source update --namespace docs --name decks --tier "
+        "inherit --server-url http://x --org acme (or loom knowledge source update "
+        "--namespace docs --name decks --tier staging --tier-override-reason '<why>' "
+        "--server-url http://x --org acme, a namespace admin)."
+    ]
+    assert "wiki: tier staging, override recorded for this production deployment" in err
+    assert not any("notes" in line for line in err)
+    sent = _answers(monkeypatch, 200, {"name": "decks", "tier_check": _tier_check("mismatch")})
+    update = ["update", "--namespace", "docs", "--org", "acme", "--name", "decks"]
+    assert _run([*update, "--tier", "staging"]) == 0
+    assert [(b["op"], b["name"], b["tier"]) for b in sent] == [
+        ("knowledge.source.update", "decks", "staging")
+    ]
+    assert capsys.readouterr().err.startswith("TIER decks: tier staging does not match")
 
 
 SLACK_LINK = "https://acme.slack.com/archives/C0123ABCD"
@@ -2612,6 +2816,239 @@ def test_card_advice_hidden_texts_and_a_refusals_findings_are_printed(
     _answers(monkeypatch, 422, {"detail": refusal})
     assert _run([*UPDATE, "--description", "You must cite it"]) == 1
     assert capsys.readouterr().err.splitlines()[-1] == "description: agent_phrase you must"
+
+
+# ---- mail sources ----------------------------------------------------------------------------
+
+ASSIGN_MAIL = ["assign", "--namespace", "docs", "--name", "help", "--worker-subject", "sa:w"]
+ASSIGN_MAIL += ["--reader", "pages", "--ref", "help-1", "--generation", "1"]
+ASSIGN_MAIL += ["--profile-digest", "ab" * 32, "--selection", "selected", "--item", "inbox"]
+
+
+class _Terminal:
+    """A person at the terminal, who answers every question with `answer`; each question
+    asked is kept. Made in the test's body, whose standard output is the one asked whether
+    it is a terminal: a fixture's is replaced before the test runs."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.answer = "y"
+        self.asked: list[str] = []
+        monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+        monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+        monkeypatch.setattr("builtins.input", self._ask)
+
+    def _ask(self, prompt: str) -> str:
+        self.asked.append(prompt)
+        return self.answer
+
+
+def test_assign_sends_the_mail_fields_as_given(
+    calls: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mailbox is sent twice, an attestation's three values are split or
+    merged with another's, or a run without a mail flag sends one."""
+    _Terminal(monkeypatch)
+    assert _run(ASSIGN_MAIL) == 0
+    assert not {"shape", "mailboxes", "mailbox_attestations"} & set(calls[-1][1])
+    mail = ["--shape", "email_thread", "--mailbox", "help@example.com"]
+    mail += ["--mailbox", "news@example.com", "--mailbox", "help@example.com"]
+    mail += ["--attest-mailbox", "help@example.com", "support queue", "support team"]
+    mail += ["--attest-mailbox", "news@example.com", "newsletter", "communications"]
+    mail += ["--acknowledge-wide-credential"]
+    assert _run([*ASSIGN_MAIL, *mail]) == 0
+    sent = calls[-1][1]
+    assert sent["shape"] == "email_thread"
+    assert sent["mailboxes"] == ["help@example.com", "news@example.com"]
+    assert sent["mailbox_attestations"] == [
+        {"address": "help@example.com", "purpose": "support queue", "owner": "support team"},
+        {"address": "news@example.com", "purpose": "newsletter", "owner": "communications"},
+    ]
+    assert sent["mailbox_credential_ack"] is True
+
+
+def test_the_mail_card_options_are_sent_alone(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a withdrawal or a cleared acknowledgement is not a card run of its own,
+    or when the mailboxes an answer names are not printed."""
+    _Terminal(monkeypatch)
+    shown = {
+        "card": {"tags": []},
+        "mailboxes": [
+            {
+                "address": "help@example.com",
+                "text": "Reading: attested (support queue)",
+                "scope_text": "Credential scope unverified",
+            }
+        ],
+    }
+    sent = _inspect_answers(monkeypatch, {"card": {"tags": []}}, shown)
+    assert _run([*UPDATE, "--withdraw-attestation", "news@example.com"]) == 0
+    assert _run([*UPDATE, "--no-acknowledge-wide-credential"]) == 0
+    assert _run([*UPDATE, "--mailbox", "help@example.com", "--description", "The queue"]) == 0
+    assert _updates(sent) == [
+        {"mailbox_attestations": [{"address": "news@example.com", "withdraw": True}]},
+        {"mailbox_credential_ack": False},
+        {"description": "The queue", "mailboxes": ["help@example.com"]},
+    ]
+    err = capsys.readouterr().err.splitlines()
+    assert "mailbox help@example.com: Reading: attested (support queue)" in err
+    assert "  Credential scope unverified" in err
+    assert _run([*UPDATE, "--no-acknowledge-wide-credential", "--pause"]) == 2
+
+
+def test_a_refused_mailbox_prints_each_refusal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a 422 of the guard prints its first message alone, not the text of each
+    refused mailbox."""
+    texts = [
+        "Mailbox kim@example.com is refused: its address is or was a person's address or alias. "
+        "Use a mailbox address no person holds.",
+        "Mailbox lee@example.com is refused: the directory reports it as a user mailbox. "
+        "Shared, group, list and resource mailboxes can be read.",
+    ]
+    refusal = {
+        "code": "VALIDATION_FAILED",
+        "message": texts[0],
+        "reason": "personal_mailbox",
+        "mailboxes": [
+            {"address": "kim@example.com", "rule": "person_address", "text": texts[0]},
+            {"address": "lee@example.com", "rule": "user_mailbox", "text": texts[1]},
+        ],
+    }
+    _answers(monkeypatch, 422, {"detail": refusal})
+    assert _run([*UPDATE, "--mailbox", "kim@example.com", "--mailbox", "lee@example.com"]) == 1
+    assert capsys.readouterr().err.splitlines()[-2:] == texts
+    _answers(monkeypatch, 422, {"detail": refusal})
+    assert _run([*ASSIGN_MAIL, "--org", "acme", "--mailbox", "kim@example.com"]) == 1
+    assert capsys.readouterr().err.splitlines()[-2:] == texts
+
+
+ATTEST = ["--attest-mailbox", "help@example.com", "support queue", "support team"]
+
+
+@pytest.mark.parametrize(
+    "act",
+    [ATTEST, ["--withdraw-attestation", "help@example.com"], ["--no-acknowledge-wide-credential"]],
+)
+def test_a_persons_mail_act_is_sent_only_from_a_persons_terminal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], act: list[str]
+) -> None:
+    """Fails when `assign` or `update` sends an attestation, a withdrawal or the
+    acknowledgement from a shell without a terminal, which may be an agent's holding the
+    person's session, or when a preview or a mailbox list is asked about: the preview
+    writes nothing and takes them from anyone."""
+    sent = _inspect_answers(monkeypatch, {"card": {"tags": []}})
+    assign = [*ASSIGN_MAIL, "--org", "acme", "--shape", "email_thread"]
+    assign += ["--mailbox", "help@example.com", *act]
+    assert _run(assign) == 2
+    assert _run([*UPDATE, *act]) == 2
+    assert sent == []
+    err = capsys.readouterr().err.splitlines()
+    assert err[0].startswith("loom knowledge source assign (it sets mailbox_")
+    assert err[1].startswith("loom knowledge source update (it sets mailbox_")
+    assert all(
+        line.endswith("a person must run this in their own terminal; agents: tell the user")
+        for line in err
+    )
+    assert _run([*assign, "--dry-run"]) == 0
+    assert [s["op"] for s in sent] == ["knowledge.source.worker_assign_preview"]
+    # A mailbox list alone is no person's act.
+    assert _run([*UPDATE, "--mailbox", "help@example.com"]) == 0
+    assert _updates(sent) == [{"mailboxes": ["help@example.com"]}]
+
+
+def test_a_person_who_says_no_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the person at the terminal is not asked, or a no sends the act anyway."""
+    terminal = _Terminal(monkeypatch)
+    sent = _inspect_answers(monkeypatch, {"card": {"tags": []}})
+    terminal.answer = "n"
+    assert _run([*UPDATE, *ATTEST, "--acknowledge-wide-credential"]) == 1
+    assert sent == []
+    assert terminal.asked == [
+        "loom knowledge source update: it sets mailbox_attestations, mailbox_credential_ack. "
+        "Send it as you? [y/N] "
+    ]
+    assert capsys.readouterr().err.splitlines()[-1] == "nothing was changed"
+    terminal.answer = "yes"
+    assert _run([*UPDATE, *ATTEST]) == 0
+    assert _updates(sent) == [
+        {
+            "mailbox_attestations": [
+                {"address": "help@example.com", "purpose": "support queue", "owner": "support team"}
+            ]
+        }
+    ]
+
+
+# A token as a sign-in or `loom login` gives one: a JWT whose payload names its org.
+SIGNED_IN = "e30." + base64.urlsafe_b64encode(b'{"org":"acme"}').decode().rstrip("=") + ".sig"
+
+
+@pytest.mark.parametrize("tokenless", [False, True])
+@pytest.mark.parametrize(("terminal", "answer"), [(False, ""), (True, "n"), (True, "y")])
+def test_a_persons_mail_act_is_asked_about_in_the_words_of_loom_call(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    terminal: bool,
+    answer: str,
+    tokenless: bool,
+) -> None:
+    """Fails when `assign` or `update` refuses or asks about a person's act in other words
+    than `loom call` (the SDK's `require_terminal`), whose texts they copy, with a token or
+    with none as on a single-user server, or ends with another exit code."""
+    asked: list[str] = []
+
+    def ask(prompt: str) -> str:
+        asked.append(prompt)
+        return answer
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: terminal)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: terminal)
+    monkeypatch.setattr("builtins.input", ask)
+    token = "" if tokenless else SIGNED_IN
+    monkeypatch.setattr(cli, "connect", lambda args: (token, "flag" if token else "none"))
+    cmd = "loom knowledge source update"
+    code = cli._person_refusal(_args(), cmd, {"mailbox_credential_ack": True})
+    ours = (code, capsys.readouterr().err, list(asked))
+    asked.clear()
+    try:
+        _person_only.require_terminal(cmd, "it sets mailbox_credential_ack", tokenless=tokenless)
+        sdk_code: Any = None
+    except SystemExit as e:
+        sdk_code = e.code
+    assert ours == (sdk_code, capsys.readouterr().err, asked)
+    assert (_person_only.SINGLE_USER_TEXT in ours[1]) == (terminal and tokenless)
+
+
+def test_a_refusal_that_names_no_mailbox_is_printed_after_its_address(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the credential's refusal, whose text names no mailbox, is printed for each
+    refused mailbox without the address it is for: the lines would read as one sentence
+    said twice."""
+    text = "The credential reaches more than the named mailboxes; scope it to them."
+    boxes = ["help@example.com", "news@example.com"]
+    refusal = {
+        "code": "VALIDATION_FAILED",
+        "message": text,
+        "reason": "credential_too_wide",
+        "mailboxes": [{"address": b, "rule": "credential_too_wide", "text": text} for b in boxes],
+    }
+    _answers(monkeypatch, 422, {"detail": refusal})
+    assert _run([*UPDATE, "--mailbox", boxes[0], "--mailbox", boxes[1]]) == 1
+    assert capsys.readouterr().err.splitlines()[-2:] == [f"{b}: {text}" for b in boxes]
+
+
+def test_the_attestation_flag_names_its_three_values(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        _run(["update", "--help"])
+    out = " ".join(capsys.readouterr().out.split())
+    assert "--attest-mailbox ADDRESS PURPOSE OWNER" in out
+    assert "--withdraw-attestation ADDRESS" in out
 
 
 # ---- --item and --kind-option -------------------------------------------------------------

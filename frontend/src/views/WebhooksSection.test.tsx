@@ -94,7 +94,7 @@ describe("WebhooksSection", () => {
   it("lists a webhook and says when the server lacks its secret", async () => {
     render(<WebhooksSection />);
     expect(await screen.findByText(HOOK.url)).toBeInTheDocument();
-    expect(screen.getByText("every event", { exact: false })).toBeInTheDocument();
+    expect(screen.getByText("every memory event", { exact: false })).toBeInTheDocument();
     expect(screen.getByText("Secret not set")).toBeInTheDocument();
   });
 
@@ -134,6 +134,57 @@ describe("WebhooksSection", () => {
       ),
     );
     await waitFor(() => expect(api.listWebhooks).toHaveBeenCalledTimes(2));
+  });
+
+  it("adds the erasure notice only when it is checked", async () => {
+    vi.mocked(api.listWebhooks).mockResolvedValueOnce({ webhooks: [] });
+    render(<WebhooksSection />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add webhook" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add webhook" });
+    const notice = within(dialog).getByRole("checkbox", { name: api.ERASURE_NOTICE });
+    expect(notice).not.toBeChecked();
+    await userEvent.type(within(dialog).getByLabelText("URL"), "https://x.example.com/h");
+    await userEvent.type(within(dialog).getByLabelText("Secret variable"), "LOOM_WEBHOOK_SECRET_ACME__X");
+    await userEvent.click(notice);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add webhook" }));
+    await waitFor(() =>
+      expect(api.registerWebhook).toHaveBeenCalledWith(
+        expect.objectContaining(scope),
+        "https://x.example.com/h",
+        "LOOM_WEBHOOK_SECRET_ACME__X",
+        [...api.WEBHOOK_EVENTS, api.ERASURE_NOTICE],
+      ),
+    );
+  });
+
+  it("only submits a filtered webhook with a tag and write events", async () => {
+    vi.mocked(api.listWebhooks)
+      .mockResolvedValueOnce({ webhooks: [] })
+      .mockResolvedValueOnce({ webhooks: [{ ...HOOK, events: ["memory.revised"], require_tag: "team:blue" }] });
+    render(<WebhooksSection />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add webhook" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Add webhook" }));
+    await userEvent.type(dialog.getByLabelText("URL"), HOOK.url);
+    await userEvent.type(dialog.getByLabelText("Secret variable"), HOOK.secret_ref);
+    await userEvent.click(dialog.getByRole("checkbox", { name: /specific tag/ }));
+    expect(dialog.queryByRole("checkbox", { name: "memory.erased" })).toBeNull();
+    expect(dialog.queryByRole("checkbox", { name: "source.erasure_notice" })).toBeNull();
+    const submit = dialog.getByRole("button", { name: "Add webhook" });
+    expect(submit).toBeDisabled();
+    const tag = dialog.getByLabelText("Required tag");
+    await userEvent.type(tag, "two tags");
+    expect(submit).toBeDisabled();
+    await userEvent.clear(tag);
+    await userEvent.type(tag, "team:blue");
+    await userEvent.click(dialog.getByRole("checkbox", { name: "memory.written" }));
+    await userEvent.click(submit);
+    await waitFor(() =>
+      expect(api.registerWebhook).toHaveBeenCalledWith(expect.objectContaining(scope), HOOK.url, HOOK.secret_ref, {
+        types: ["memory.revised"],
+        require_tag: "team:blue",
+      }),
+    );
+    expect(await screen.findByText("team:blue")).toBeInTheDocument();
   });
 
   it("removes a webhook after a confirmation, off the list before the reread answers", async () => {

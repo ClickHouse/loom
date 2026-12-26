@@ -6,6 +6,7 @@ Every refused value writes nothing, and MCP refuses every label field."""
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -68,6 +69,10 @@ class Labels:
     # what each principal reads, by its audience's wire name
     reach: dict[str, set[str]] = field(default_factory=dict)
     removals: list[Removal] = field(default_factory=list)
+    incarnations: dict[str, int] = field(default_factory=dict)
+    # the collections with a grant of their own to everyone in the org, and to the public
+    everyone: set[str] = field(default_factory=set)
+    public: set[str] = field(default_factory=set)
     group_roles: dict[tuple[str, str], Role] = field(default_factory=dict)
     # the reach reads a dry run made: each principal's, and the caller's gate checks
     reach_reads: int = 0
@@ -89,8 +94,17 @@ def labels(monkeypatch: pytest.MonkeyPatch) -> Labels:
         w.puts.append((ns, set_by, new))
         w.stored[ns] = new
 
-    async def removals_now(org: str, target: str) -> tuple[Removal, ...]:
-        return tuple(r for r in w.removals if r.target == target)
+    async def entries_of(org: str, targets: Any) -> tuple[Removal, ...]:
+        return tuple(r for r in w.removals if r.target in set(targets))
+
+    async def primitives(org: str, names: Any) -> label_scope.Primitives:
+        return label_scope.Primitives(
+            incarnations=w.incarnations,
+            everyone_direct=frozenset(w.everyone),
+            public_direct=frozenset(w.public),
+            default_label={n: f.default_label for n, f in w.stored.items()},
+            working_for=frozenset(n for n, f in w.stored.items() if f.working_for),
+        )
 
     real_fleet = machines.fleet_at
 
@@ -111,12 +125,12 @@ def labels(monkeypatch: pytest.MonkeyPatch) -> Labels:
     async def members_by_group(org: str, groups: Any) -> dict[str, list[str]]:
         return {g: w.members.get(g, []) for g in groups if g.startswith("group:")}
 
-    async def lineage_reach(org: str, names: list[str], **_: Any) -> dict[str, int]:
-        ranks: dict[str, int] = {}
-        for ns in names:
-            for subject, role in w.grants.get(ns, {}).items():
-                ranks[subject] = max(grant_rank(role), ranks.get(subject, 0))
-        return ranks
+    async def lineage_grants(org: str, names: list[str], **_: Any) -> list[tuple[str, str, int]]:
+        return [
+            (ns, subject, grant_rank(role))
+            for ns in names
+            for subject, role in w.grants.get(ns, {}).items()
+        ]
 
     async def audience_namespaces(org: str, audience: reach.Audience) -> frozenset[str]:
         w.reach_reads += 1
@@ -133,14 +147,15 @@ def labels(monkeypatch: pytest.MonkeyPatch) -> Labels:
     monkeypatch.setattr(namespace_labels, "stored_settings", stored_settings)
     monkeypatch.setattr(namespace_labels, "settings_of", settings_of)
     monkeypatch.setattr(namespace_labels, "put_settings", put_settings)
-    monkeypatch.setattr(namespace_labels, "removals_now", removals_now)
+    monkeypatch.setattr(namespace_labels, "entries_of", entries_of)
+    monkeypatch.setattr(namespace_labels, "primitives", primitives)
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(machines, "get", get_bot)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: w.org_admin)
     monkeypatch.setattr(sharing, "granted_role", granted_role)
     monkeypatch.setattr(sharing, "members_by_group", members_by_group)
-    monkeypatch.setattr(label_settings.grants_repo, "lineage_reach", lineage_reach)
+    monkeypatch.setattr(label_settings.grants_repo, "lineage_grants", lineage_grants)
     monkeypatch.setattr(reach, "audience_namespaces", audience_namespaces)
     monkeypatch.setattr(namespace_labels, "holds", holds)
     monkeypatch.setattr(label_settings.audit, "emit", emit)
@@ -309,6 +324,10 @@ async def test_the_dry_run_counts_who_loses_reach(labels: Labels) -> None:
         "admins_losing": ["bo@example.com"],
         "admins_losing_total": 1,
         "caller_keeps": True,
+        "working_for_rows": None,
+        "working_for_rows_not_by_named_bots": None,
+        "working_for_delegators_without_grant": None,
+        "working_for_delegators_capped": False,
         "preview_sha256": "v",
     }
 
@@ -404,7 +423,7 @@ async def test_a_caller_who_never_held_the_stored_label_loses_nothing(labels: La
     "fields", [{"working_for": ["x"]}, {"default_label": []}, {"default_label": ["k"]}]
 )
 async def test_a_change_that_adds_no_label_namespace_reads_no_reach(
-    labels: Labels, fields: dict[str, Any]
+    labels: Labels, tallies: Tallies, fields: dict[str, Any]
 ) -> None:
     """Only a namespace added to the label takes reach away, so a change of the bots or a
     namespace taken out counts nobody losing without asking what anyone reads."""
@@ -436,6 +455,7 @@ async def test_a_namespace_registered_by_the_call_counts_its_caller_alone(
 
 async def test_a_namespace_taken_out_counts_the_rows_it_withholds(labels: Labels) -> None:
     labels.stored["t"] = NamespaceLabelFacts(default_label=("k", "m"))
+    labels.incarnations["k"] = 2
     labels.removals = [
         Removal("t", "k", 2, "default_label", est_rows=340),
         Removal("t", "k", 1, "default_label", est_rows=9, cleared=True),
@@ -450,6 +470,22 @@ async def test_a_namespace_taken_out_counts_the_rows_it_withholds(labels: Labels
         labels={"default_label": ["k", "m"], "working_for": []},
         removals=[("k#2", "default_label")],
     )
+
+
+async def test_making_a_namespace_a_working_one_counts_what_the_public_reach_lapses(
+    labels: Labels, tallies: Tallies
+) -> None:
+    """Fails when the dry run of `working_for` reads the default label alone: `t` made a
+    working namespace whose default label the public reaches whole is reached by the
+    public, so its `everyone` entries lapse."""
+    labels.stored["t"] = NamespaceLabelFacts(default_label=("k",))
+    labels.everyone, labels.public = {"e"}, {"k"}
+    labels.removals = [Removal("t", "e", 0, "everyone", est_rows=12)]
+    plan = await _plan(working_for=["x"], dry_run=True)
+    assert plan is not None and plan.counts["rows_withheld"] == 12
+    labels.public = set()
+    plan = await _plan(working_for=["x"], dry_run=True)
+    assert plan is not None and plan.counts["rows_withheld"] == 0
 
 
 async def test_the_hash_ignores_counts_and_follows_grants_and_lapsing_entries(
@@ -472,6 +508,256 @@ async def test_the_hash_ignores_counts_and_follows_grants_and_lapsing_entries(
     assert lapsing != first
     labels.grants["t"]["fay@example.com"] = "viewer"
     assert await value() != lapsing
+
+
+@dataclass
+class Tallies:
+    """What the namespace holds for the working_for counts, and what they were asked."""
+
+    delegators: list[str] = field(default_factory=list)
+    not_by: list[tuple[str, ...]] = field(default_factory=list)
+    limits: list[int] = field(default_factory=list)
+
+
+@pytest.fixture
+def tallies(monkeypatch: pytest.MonkeyPatch, labels: Labels) -> Tallies:
+    """`t` holds 10 memory rows (4 not by the bots), 3 records and 5 current documents (2
+    not by the bots); `delegators` hold a live consent for one of them."""
+    from server.auth import consent
+    from server.knowledge.app import document_reads
+    from server.memory.app import query, records
+
+    t = Tallies()
+
+    async def live_row_counts_by_writer(org: str, ns: str, *, not_by: Any) -> tuple[int, int]:
+        t.not_by.append(tuple(not_by))
+        return 10, 4
+
+    async def record_tally(org: str, ns: str) -> tuple[int, None]:
+        return 3, None
+
+    async def document_counts_by_writer(org: str, ns: str, *, not_by: Any) -> tuple[int, int]:
+        t.not_by.append(tuple(not_by))
+        return 5, 2
+
+    async def delegators(org: str, bots: Any, limit: int) -> list[str]:
+        t.limits.append(limit)
+        return t.delegators[:limit]
+
+    monkeypatch.setattr(query, "live_row_counts_by_writer", live_row_counts_by_writer)
+    monkeypatch.setattr(records, "record_tally", record_tally)
+    monkeypatch.setattr(document_reads, "document_counts_by_writer", document_counts_by_writer)
+    monkeypatch.setattr(consent, "delegators", delegators)
+    labels.stored["t"] = NamespaceLabelFacts(default_label=("k",))
+    return t
+
+
+async def test_a_working_for_change_counts_what_the_bots_read_before_it_is_confirmed(
+    labels: Labels, tallies: Tallies
+) -> None:
+    tallies.delegators = ["Ada@example.com", "bo@example.com", "cy@example.com"]
+    labels.grants["t"] = {"ada@example.com": "viewer"}
+    labels.reach = {"user:cy@example.com": {"t"}}  # never read: no person's reach is
+    plan = await _plan(working_for=["x"], dry_run=True)
+    assert plan is not None
+    assert {k: v for k, v in plan.counts.items() if k.startswith("working_for")} == {
+        "working_for_rows": 18,
+        # Every record counts: a record keeps no writer.
+        "working_for_rows_not_by_named_bots": 9,
+        # bo and cy hold no grant on `t`; ada does, in any case.
+        "working_for_delegators_without_grant": 2,
+        "working_for_delegators_capped": False,
+    }
+    assert tallies.not_by == [("process:sa:x",)] * 2
+    assert tallies.limits == [label_settings.DELEGATORS_READ_MAX + 1]
+
+
+@pytest.mark.parametrize(
+    "grants, without",
+    [
+        ({"group:g": "viewer"}, 1),  # bo's group holds it, cy holds nothing
+        ({"everyone": "viewer"}, 0),
+        ({"public": "viewer"}, 0),
+    ],
+    ids=["a group", "everyone", "the public principal"],
+)
+async def test_a_delegator_holds_a_grant_through_a_group_everyone_or_the_public(
+    labels: Labels, tallies: Tallies, grants: dict[str, str], without: int
+) -> None:
+    tallies.delegators = ["bo@example.com", "cy@example.com"]
+    labels.grants["t"] = grants
+    labels.members = {"group:g": ["bo@example.com"]}
+    plan = await _plan(working_for=["x"], dry_run=True)
+    assert plan is not None
+    assert plan.counts["working_for_delegators_without_grant"] == without
+
+
+async def test_the_delegators_counted_stop_at_the_cap_and_say_so(
+    labels: Labels, tallies: Tallies, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(label_settings, "DELEGATORS_READ_MAX", 3)
+    tallies.delegators = [f"p{i}@example.com" for i in range(5)]
+    plan = await _plan(working_for=["x"], dry_run=True)
+    assert plan is not None
+    assert plan.counts["working_for_delegators_without_grant"] == 3
+    assert plan.counts["working_for_delegators_capped"] is True
+
+
+async def test_the_counts_take_one_round_of_reads_at_any_number_of_delegators(
+    labels: Labels, tallies: Tallies, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over 5,001 consents the four reads are in flight together, which a barrier only they
+    reach proves, and no delegator's reach is read: one round of statements, whatever the
+    number of people."""
+    from server.auth import consent
+    from server.knowledge.app import document_reads
+    from server.memory.app import query, records
+
+    together = asyncio.Barrier(4)
+    reached: list[str] = []
+
+    async def at_once[T](value: T) -> T:
+        async with asyncio.timeout(5):
+            await together.wait()
+        return value
+
+    async def counts(org: str, ns: str, *, not_by: Any) -> tuple[int, int]:
+        return await at_once((1, 1))
+
+    async def record_tally(org: str, ns: str) -> tuple[int, None]:
+        return await at_once((1, None))
+
+    async def delegators(org: str, bots: Any, limit: int) -> list[str]:
+        return await at_once([f"p{i}@example.com" for i in range(limit)])
+
+    async def audience_namespaces(org: str, audience: reach.Audience) -> frozenset[str]:
+        reached.append(audience.wire())
+        return frozenset()
+
+    monkeypatch.setattr(query, "live_row_counts_by_writer", counts)
+    monkeypatch.setattr(records, "record_tally", record_tally)
+    monkeypatch.setattr(document_reads, "document_counts_by_writer", counts)
+    monkeypatch.setattr(consent, "delegators", delegators)
+    monkeypatch.setattr(reach, "audience_namespaces", audience_namespaces)
+    labels.grants["t"] = {"p0@example.com": "viewer"}
+    plan = await _plan(working_for=["x"], dry_run=True)
+    assert plan is not None
+    assert plan.counts["working_for_delegators_without_grant"] == 4_999
+    assert plan.counts["working_for_delegators_capped"] is True
+    # No person's reach is read: the change adds no namespace to the label.
+    assert reached == []
+
+
+async def test_the_counts_share_one_label_scope_built_before_they_start(
+    labels: Labels, tallies: Tallies, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The request keeps a label scope only once it is built, so counts started together
+    would each build it; the dry run builds it first and they read it."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.knowledge.app import document_reads
+    from server.memory.app import query, records
+
+    built: list[tuple[str, ...] | None] = []
+
+    async def build(
+        auth: Any, org: str, targets: tuple[str, ...] | None, removals: Any
+    ) -> label_scope.LabelScope:
+        built.append(targets)
+        await asyncio.sleep(0)  # a build reads the store
+        return label_scope.LabelScope(targets=targets)
+
+    async def no_removals(org: str) -> tuple[Removal, ...]:
+        return ()
+
+    async def no_shadows(org: str, scope: label_scope.LabelScope) -> label_scope.LabelScope:
+        return scope
+
+    def scoped(value: Any) -> Any:
+        async def count(org: str, ns: str, **_: Any) -> Any:
+            await label_scope.where({}, org=org, targets=[ns])
+            return value
+
+        return count
+
+    monkeypatch.setattr(namespace_labels, "_scope", build)
+    monkeypatch.setattr(namespace_labels, "_removals", no_removals)
+    monkeypatch.setattr(namespace_labels, "_with_shadows", no_shadows)
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    monkeypatch.setattr(query, "live_row_counts_by_writer", scoped((10, 4)))
+    monkeypatch.setattr(records, "record_tally", scoped((3, None)))
+    monkeypatch.setattr(document_reads, "document_counts_by_writer", scoped((5, 2)))
+    admin = AuthInfo(
+        subject=ADMIN, org=ORG, namespaces=("t",), roles=(Role.ADMIN,), is_service_account=False
+    )
+    set_current_auth(admin)
+    try:
+        plan = await _plan(working_for=["x"], dry_run=True)
+    finally:
+        set_current_auth(None)
+    assert plan is not None and plan.counts["working_for_rows"] == 18
+    assert built == [("t",)]
+
+
+async def test_a_failed_read_cancels_the_counts_still_running(
+    labels: Labels, tallies: Tallies, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The consent read fails while a count runs: the count is cancelled before the dry run
+    answers, so no statement outlives it."""
+    from server.auth import consent
+    from server.memory.app import query
+
+    started, cancelled = asyncio.Event(), []
+
+    async def running(org: str, ns: str, *, not_by: Any) -> tuple[int, int]:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(ns)
+            raise
+        return 0, 0
+
+    async def unread(org: str, bots: Any, limit: int) -> list[str]:
+        await started.wait()
+        raise consent.ConsentUnavailable("Loom could not read the consent now; retry")
+
+    monkeypatch.setattr(query, "live_row_counts_by_writer", running)
+    monkeypatch.setattr(consent, "delegators", unread)
+    with pytest.raises(consent.ConsentUnavailable):
+        await _plan(working_for=["x"], dry_run=True)
+    assert cancelled == ["t"]
+
+
+async def test_the_hash_ignores_what_the_bots_read(labels: Labels, tallies: Tallies) -> None:
+    async def value() -> str:
+        plan = await _plan(working_for=["x"], dry_run=True)
+        assert plan is not None
+        return plan.labels_hash
+
+    first = await value()
+    tallies.delegators.append("eve@example.com")  # a new consent moves a count
+    assert await value() == first
+
+
+@pytest.mark.parametrize(
+    "stored, fields",
+    [
+        # Only the default label changes.
+        (NamespaceLabelFacts(default_label=("k",)), {"default_label": ["m"]}),
+        # The bots are the stored ones.
+        (NamespaceLabelFacts(default_label=("k",), working_for=("x",)), {"default_label": ["m"]}),
+        # The bots are removed.
+        (NamespaceLabelFacts(default_label=("k",), working_for=("x",)), {"working_for": []}),
+    ],
+)
+async def test_no_count_of_what_bots_read_unless_working_for_changes_to_a_non_empty_list(
+    labels: Labels, tallies: Tallies, stored: NamespaceLabelFacts, fields: dict[str, Any]
+) -> None:
+    labels.stored["t"] = stored
+    plan = await _plan(**fields, dry_run=True)
+    assert plan is not None and "working_for_rows" not in plan.counts
+    assert not tallies.not_by and not tallies.limits
 
 
 # -- the handlers ------------------------------------------------------------------------
@@ -633,6 +919,27 @@ async def test_a_grant_added_since_the_dry_run_refuses_the_confirm(
             _register(default_label=["k"], preview_sha256=dry.label_preview.preview_sha256)
         )
     assert refused.value.extra["reason"] == "preview_changed"
+    assert labels.puts == [] and labels.events == [] and registry.ch.inserts == []
+
+
+async def test_a_consent_read_that_fails_answers_503_and_stores_nothing(
+    labels: Labels, registry: SimpleNamespace, tallies: Tallies, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dry run and its confirm both count the bots' delegators, so neither answers
+    without them."""
+    from server.auth import consent
+
+    dry = await register.handle_namespace_register(_register(working_for=["x"], dry_run=True))
+    assert dry.label_preview is not None
+
+    async def unread(org: str, bots: Any, limit: int) -> list[str]:
+        raise consent.ConsentUnavailable("Loom could not read the consent now; retry")
+
+    monkeypatch.setattr(consent, "delegators", unread)
+    for fields in ({"dry_run": True}, {"preview_sha256": dry.label_preview.preview_sha256}):
+        with pytest.raises(consent.ConsentUnavailable) as failed:
+            await register.handle_namespace_register(_register(working_for=["x"], **fields))
+        assert failed.value.status_code == 503
     assert labels.puts == [] and labels.events == [] and registry.ch.inserts == []
 
 

@@ -11,12 +11,13 @@
 `loom call <op> --help` lists every field.
 
 A path is a document's source_uri, or `knowledge:<namespace>/<source_uri>` when the command
-reads more than one namespace (`--in`); `cat` reads either, and without --namespace a file
-of the current checkout as its repository's document. `cat -n` and `grep` print a line
-as `path:line:text`; `grep` prints a context line as `path-line-text` and `--` between
-groups of lines that do not touch. A path may hold ':' (`https://…`): split a line at the
-first `:<digits>:`. On a terminal, a character that is not printable is shown escaped;
-piped output is the text as stored.
+reads more than one namespace (`--in`, or a comma-separated `--namespace`, which acts in
+its first name); `cat` reads either, and without --namespace a file of the current checkout
+as its repository's document. `cat -n` and `grep` print a line as `path:line:text`; `grep`
+prints a context line as `path-line-text` and `--` between groups of lines that do not
+touch. A path may hold ':' (`https://…`): split a line at the first `:<digits>:`. On a
+terminal, a character that is not printable is shown escaped; piped output is the text as
+stored.
 
 `ls` keeps the documents that carry a tag (`--tag`: any one of them, `--all-tags`: every
 one) and leaves out those that carry a `--no-tag` tag. `--since` and `--until` keep the
@@ -582,11 +583,16 @@ def _fresh_lines(args: argparse.Namespace, doc: Mapping[str, Any], target: str) 
 
 def _fresh_line(target: str, item: Mapping[str, Any]) -> str:
     """What --fresh read of a found document: when, and whether it changed, or the state of
-    one no longer present at its source; or why its source was not read."""
+    one no longer present at its source; of an entity, when, and how many rows its live
+    operation read, which has no copy to compare; or why neither was read."""
     live = item.get("fresh")
     if not live:
         reason = item.get("fresh_unavailable") or "unavailable"
         return line(CLI_TEXT["cli.files.fresh_unavailable"].format(address=target, reason=reason))
+    rows = live.get("rows")
+    if isinstance(rows, list):
+        key = "cli.files.fresh_rows_cut" if live.get("rows_cut") else "cli.files.fresh_rows"
+        return line(CLI_TEXT[key].format(address=target, read_at=live.get("read_at"), n=len(rows)))
     outcome = live.get("state") or ""
     if outcome == "present":
         outcome = "changed" if live.get("changed") else "unchanged"

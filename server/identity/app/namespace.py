@@ -20,7 +20,14 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
-from server.auth import fail_closed, identity_index, machines, namespace_labels, namespace_rows
+from server.auth import (
+    fail_closed,
+    identity_index,
+    machines,
+    namespace_labels,
+    namespace_rows,
+    working,
+)
 from server.auth.aliases import lowered, subject_aliases, verified_owner
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
@@ -46,6 +53,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.governance_fields import WRITER_PROPOSALS_MIGRATION
+from server.core.grant_sql import UNENDED_GRANT
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.naming import (
     RESERVED_REFUSED,
@@ -201,6 +209,8 @@ async def insert_admin_grant(ch: CHClient, org: str, namespace: str, subject: st
                 "granted_at": now,
                 "granted_by": grantee,
                 "revoked_at": None,
+                "expires_at": None,
+                "reason": "",
                 "version": time.time_ns(),
             }
         ],
@@ -1024,14 +1034,27 @@ def _reactivated(existing: dict[str, Any] | None, row: dict[str, Any]) -> dict[s
     return existing if existing.get("contact_email") else None
 
 
+async def reaches_new_name(org: str, namespace: str) -> bool:
+    """Whether the caller may make `namespace` as a new name: a scoped token only where it
+    writes (`scoped_token_reaches`)."""
+    return await scoped_token_reaches(org, namespace, Role.WRITER)
+
+
+async def refuse_unreached_name(org: str, namespace: str, caller: str) -> None:
+    """Refuse a new name the caller does not reach (`reaches_new_name`) with 403
+    `AUTH_INSUFFICIENT`. A path that asks this before its taken-name check gives a free
+    name and a taken one outside the token's reach the same answer."""
+    if not await reaches_new_name(org, namespace):
+        raise await registration.not_admin_error(org, namespace, caller)
+
+
 async def refuse_taken_name(org: str, namespace: str, caller: str, ch: Any) -> None:
     """Refuse a first registration of, or a restore into, a name a scoped token does not
     write, one single sign-on reserves, one in use, or one of another alphabet than the
     rule's that holds no rows (`refuse_new_name`). The scoped token's refusal comes first
     and gives the in-use answer, so it does not tell whether the name is in use, a
     reserved name included."""
-    if not await scoped_token_reaches(org, namespace, Role.WRITER):
-        raise await registration.not_admin_error(org, namespace, caller)
+    await refuse_unreached_name(org, namespace, caller)
     refuse_sso_name(namespace)
     if await registration.refused_as_in_use(org, namespace, ch=ch):
         raise await registration.not_admin_error(org, namespace, caller)
@@ -1349,6 +1372,7 @@ async def handle_namespace_register(
 
     return NamespaceRegisterOutput(
         registered=True,
+        created=existing is None,
         namespace=input.namespace,
         updated_at=now,
         visibility=row["visibility"],
@@ -1368,6 +1392,19 @@ async def handle_namespace_register(
         ),
         label_person_writes=input.label_person_writes,
     )
+
+
+def registration_audit_subject(
+    input: NamespaceRegisterInput, response: dict[str, Any]
+) -> dict[str, Any]:
+    """A registration's audit subject: the shared one (`attribution_settings.audit_subject`)
+    with the answer's `registered` and `created`, which the input's `dry_run` does not
+    tell."""
+    return {
+        **attribution_settings.audit_subject(input, response),
+        "registered": response["registered"],
+        "created": response["created"],
+    }
 
 
 async def _after_registered(
@@ -2210,7 +2247,7 @@ async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str
     if pg.enabled():
         rows = await pg.fetch_rows(
             "SELECT namespace, role, status FROM loom.namespace_grants"
-            " WHERE org = $1 AND lower(subject) = ANY($2) AND revoked_at IS NULL",
+            f" WHERE org = $1 AND lower(subject) = ANY($2) AND {UNENDED_GRANT}",
             org,
             subjects,
         )
@@ -2220,8 +2257,8 @@ async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str
         SELECT namespace, role, ifNull(status, '') AS status
         FROM loom.namespace_grants FINAL
         WHERE org = {org:String} AND lower(subject) IN {subjects:Array(String)}
-          AND revoked_at IS NULL
-        """,
+          AND {unended}
+        """.replace("{unended}", UNENDED_GRANT),
             params={"org": org, "subjects": subjects},
         )
     out: dict[str, tuple[_Standing, str]] = {}
@@ -2250,6 +2287,13 @@ def _delegated_role(
         own=grant_role(own_role),
         restricted=restricted,
     )
+    return "" if role is None else role.name.lower()
+
+
+async def _working_role(auth: Any, org: str, namespace: str) -> str:
+    """The role the working rule admits a bot's run for a person at on `namespace`, its
+    working namespace (`working.listing_role`); "" for none."""
+    role = await working.listing_role(auth, org, namespace)
     return "" if role is None else role.name.lower()
 
 
@@ -2379,7 +2423,7 @@ async def _clickhouse_browse(f: _BrowseFilter) -> list[dict[str, Any]]:
         LEFT JOIN (
             SELECT org, namespace, count(DISTINCT subject) AS member_count
             FROM loom.namespace_grants FINAL
-            WHERE revoked_at IS NULL
+            WHERE {UNENDED_GRANT}
             GROUP BY org, namespace
         ) AS g
         ON g.org = n.org AND g.namespace = n.namespace
@@ -2443,7 +2487,7 @@ async def _pg_browse(f: _BrowseFilter) -> list[dict[str, Any]]:
         LEFT JOIN (
             SELECT namespace, count(DISTINCT subject) AS member_count
             FROM loom.namespace_grants
-            WHERE org = {org} AND revoked_at IS NULL
+            WHERE org = {org} AND {UNENDED_GRANT}
             GROUP BY namespace
         ) AS g ON g.namespace = n.namespace
         WHERE {" AND ".join(where)}
@@ -2473,7 +2517,8 @@ async def handle_namespace_browse(
     missing (`namespace_labels.hidden_names`). Each row carries the resolved join policy and
     the caller's standing on it, so a client can render Join / Request / Pending without a
     second call: for a delegated token, its own grant or request, which its leave or
-    withdraw ends, and the role its gate admits (`authz.delegated_role`), as `code.repos`
+    withdraw ends, and the role its gate admits (`authz.delegated_role`, or on its bot's
+    working namespace the working rule's, `working.listing_role`), as `code.repos`
     reports them; for a delegation token, only on the namespaces its role map names, so no
     closed namespace outside the consent is listed to it. Member counts come from a LEFT
     JOIN against `namespace_grants FINAL`, so an empty namespace shows `0` rather than
@@ -2539,17 +2584,22 @@ async def handle_namespace_browse(
             role = standing[1]
             # With the restrictions unread, the gate refuses every namespace but a repository
             # its config restricts: none is listed with a role, understated, never overstated.
+            # A bot's working namespace takes the higher of the two roles the gate admits at.
             if creator:
                 role = (
                     ""
                     if hidden is None
-                    else _delegated_role(
-                        auth,
-                        input.org,
-                        r["namespace"],
-                        creator_role=standing[1],
-                        own_role=own_role,
-                        restricted=r["namespace"] in hidden,
+                    else max(
+                        _delegated_role(
+                            auth,
+                            input.org,
+                            r["namespace"],
+                            creator_role=standing[1],
+                            own_role=own_role,
+                            restricted=r["namespace"] in hidden,
+                        ),
+                        await _working_role(auth, input.org, r["namespace"]),
+                        key=grant_rank,
                     )
                 )
             is_code = str(r.get("kind") or "memory") == "code"

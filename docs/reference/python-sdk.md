@@ -113,7 +113,11 @@ from loom import Agent
 
 async def main() -> None:
     async with Agent("acme", "support", "assistant", consumer="support-bot") as bot:
-        await bot.memory.set("deploy_window", "Deploys run Tue and Thu only; never Friday.")
+        await bot.memory.set(  # waits until a search finds the new key
+            "deploy_window",
+            "Deploys run Tue and Thu only; never Friday.",
+            wait_for_verdict=True,
+        )
         hits = await bot.memory.search("when can we deploy?", top_k=5)
         for hit in hits:
             print(hit.memory_key, hit.similarity, hit.content_excerpt)
@@ -504,7 +508,15 @@ repeat with the same key while that answer runs, or after it completed, raises
 `AnswerAlreadyStarted` with `.reason` (`running` or `completed`) and the first answer's
 `.run_id`, so a client that may send a question twice uses the first answer
 ([turn keys](../architecture/assistant.md#turn-keys)). A server that predates options
-sends no completion, so with `completion` None they may not have been read. `request_id`
+sends no completion, so with `completion` None they may not have been read.
+`namespaces=[...]` names more namespaces to read and `audience=` the reader the answer is
+written for, sent in the body's `loom` object, the audience in the `X-Loom-Audience`
+header too ([answer sets](../architecture/answer-sets.md)); the answer's
+`namespaces_read`, `namespaces_unread_count` and `audience` say what it read (empty from
+an older server). The audience travels as a header, so it must be printable ASCII: for a
+person whose address is not, send `user:<handle>`. A server that did not apply
+`namespaces` or `audience` raises `NotAppliedError` once the answer ends, in place of the
+`AssistantAnswer`. `request_id`
 is sent as `X-Request-Id`, so the answer's ledger row is found by the caller's own id;
 one the server would not keep is replaced by a generated id, with a warning.
 `on_behalf_of` sends `X-Loom-On-Behalf-Of`, which a trusted caller's token uses to ask
@@ -1038,6 +1050,13 @@ whose body has neither, or one the SDK raised itself:
   `dependency` (`PUBLICATION_PENDING`: the write is committed and its rows follow;
   `RETRY_BUDGET_EXHAUSTED`: the server's retries to a model provider are past their share,
   and a resend adds to that load), not retryable;
+- a push turn that cannot go on (`PushError`, `PushNotDue` or `PushTurnExpired`, from
+  [`PushSession`](../guides/document-worker-as-a-service.md#documents-an-owners-service-pushes)
+  is `dependency` and retryable when it carries a wait (`.retry_after_s` above 0): run the
+  session again after it. With no wait it is not retryable, and has the category the item
+  above gives its code, or `internal` for any other code: the SDK reads its own list, so a
+  code only the server's body classes `configuration`, such as `PROVIDER_REFUSED`, is
+  `internal` here;
 - a 5xx on an op that is not idempotent is not retryable, since the call may have written,
   unless its code proves the handler never ran (`AUTH_UNAVAILABLE`, or `BACKEND_UNAVAILABLE`
   with `reason: "idempotency_unavailable"`, the refusal of a keyed call whose idempotency
@@ -1094,10 +1113,12 @@ or `.rejected_on`, the day a person rejected it. `.next` is `None` and `.rejecte
 `loom` re-exports `LoomError`, `ValidationError`, `AuthInvalid`, `AuthInsufficient`,
 `NotFound`, `PreconditionFailed`, `IdempotentConflict`, `WrongCell`,
 `AnswerAlreadyStarted`, `Locked`, `BackendUnavailable`, `RateLimited`,
-`PastTimeNotAnswered`, `NotAppliedError`, `OlderReplicaError` and `PrivateNotKept`, with
-the two codes `NETWORK_ERROR_CODE` and `INVALID_RESPONSE_CODE`; `Overloaded`, `BackendTimeout`,
-`SchemaPending` and `IdempotentInProgress` import from `loom.errors`. What each server
-code means and what to do about it is in the [errors reference](./errors.md).
+`PastTimeNotAnswered`, `NotAppliedError`, `OlderReplicaError`, `PrivateNotKept`,
+`DelegationRequired`, `SecretRefused`, `PublicationError`, `PushError`, `PushNotDue` and
+`PushTurnExpired`, with the two codes `NETWORK_ERROR_CODE` and `INVALID_RESPONSE_CODE`;
+`Overloaded`, `BackendTimeout`, `SchemaPending` and `IdempotentInProgress` import from
+`loom.errors`. What each server code means and what to do about it is in the
+[errors reference](./errors.md).
 
 ```python
 from loom import PreconditionFailed, RateLimited

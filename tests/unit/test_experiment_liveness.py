@@ -31,6 +31,7 @@ from server.memory.app import kind_status
 from server.memory.domain.record_kinds import STATUS_BY as BY
 from server.memory.store import lifecycle, pg_memory, refusals
 from server.memory.store.rows import identity_key
+from tests.unit.copy_fakes import unlabelled_copies
 from tests.unit.memory_rows import memory_head, projection_row
 from tests.unit.memory_store import pair_read_from
 
@@ -504,6 +505,7 @@ def test_a_copy_is_heard_as_a_new_row(
 
     monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    unlabelled_copies(monkeypatch)
     monkeypatch.setattr(memory_repo, "insert_memory_versions", nothing)
     monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_on_insert", nothing)
     monkeypatch.setattr("server.memory.app.embed_queue.queue_written", nothing)
@@ -797,13 +799,13 @@ def _erasure_step(
 def test_the_erasure_step_recomputes_each_namespace_of_the_user(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from server.erasure.app import saga_steps
+    from server.erasure.domain.scopes import ERASURE_ACTOR
 
     recomputed, changed = _erasure_step(monkeypatch, {"b": RuntimeError("a bug")})
     # A failure no retry clears never stops the others, nor the erasure; the process
     # actor, never a token's.
     assert changed == 3
-    actor = saga_steps._INDEX_RESET_ACTOR
+    actor = ERASURE_ACTOR
     assert recomputed == [
         ("a", ["exp:1", "exp:2"], actor),
         ("b", ["exp:3"], actor),

@@ -235,6 +235,8 @@ def _grant(granted_by: str) -> dict[str, Any]:
         "granted_at": AT,
         "granted_by": granted_by,
         "revoked_at": None,
+        "expires_at": None,
+        "reason": "",
         "version": 5,
     }
 
@@ -254,7 +256,8 @@ async def test_a_revocation(postgres: Log, monkeypatch: pytest.MonkeyPatch) -> N
 async def test_clickhouse_only_writes_the_revocation(clickhouse: RecordingCH) -> None:
     revoked = {**_grant(NUL), "revoked_at": AT}
     await grants.insert_row(revoked, ch=clickhouse)
-    assert clickhouse.inserted("loom.namespace_grants") == [revoked]
+    # A revocation lists no field classes (`grants.with_classes`).
+    assert clickhouse.inserted("loom.namespace_grants") == [{**revoked, "field_classes": []}]
 
 
 async def test_an_owner_grant(postgres: Log, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -405,7 +408,7 @@ async def _save_bot(updated_by: str, ch: Any = None) -> None:
 async def test_a_bot(postgres: Log, monkeypatch: pytest.MonkeyPatch) -> None:
     _stored(monkeypatch, {**_bot("admin"), "active": 1})
     await _refused(postgres, _save_bot(NUL))
-    _head(monkeypatch, postgres, pg_machines, "save")
+    _head(monkeypatch, postgres, pg_machines, "save", True)
     await _save_bot("admin")
     assert postgres == [
         ("journal", "loom.machine_identities"),

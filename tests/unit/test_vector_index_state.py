@@ -80,10 +80,13 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
             "server/knowledge/app/vector_ivf_build.py",
         }
     },
-    # a redaction and a refusal cleanup that deleted search documents, and the purges of
+    # a redaction, a refusal cleanup and the erasure of rows labelled with an erased
+    # namespace that deleted search documents or documents with vectors, and the purges of
     # documents and decisions asked to finish now
     vi.PURGE: {
         "request_purge": {
+            "server/erasure/app/hold_waits.py",
+            "server/erasure/app/label_reach.py",
             "server/memory/store/redaction.py",
             "server/memory/store/refusals.py",
             "server/knowledge/store/document_purge.py",

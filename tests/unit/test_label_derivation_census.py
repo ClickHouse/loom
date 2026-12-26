@@ -193,7 +193,10 @@ NOT_STORING: dict[str, str] = {
     "conflicts.allowlist_remove": "removes a pair from loom.conflict_allowlist",
     "conflicts.resolve": "allows a pair or tombstones the losing side with its row's columns",
     "context.offload": "stores a blob in loom.context_blobs, an unlabelled table",
-    "conversation.create": "opens a thread in loom.conversation_threads, an unlabelled table",
+    "conversation.create": (
+        "opens a thread in loom.conversation_threads, a derived table whose row carries only "
+        "the removals of the turns a title was written from"
+    ),
     "conversation.update": "renames a thread in loom.conversation_threads",
     "cost.record_turns": "records a session's token use in loom.agent_turn_usage",
     "credentials.list": _READS,
@@ -404,6 +407,10 @@ NOT_STORING: dict[str, str] = {
     "tracker.source.set_mapping": _TRACKER,
     "ui.vitals": "counts dashboard timings; stores no row of a labelled table",
     "usage.month": _READS,
+    "webhook.register": (
+        "stores a webhook's URL, secret variable name, event types and tag filter in "
+        "loom.memory_webhooks, no labelled table"
+    ),
 }
 
 # Ops that store content in a labelled table with no label computed from the writer's
@@ -445,7 +452,10 @@ UNLABELLED: dict[str, str] = {
     "memory.set_from_messages": "stores extracted memories in the namespace",
     "memory.update": "revises a memory in the namespace",
     "memory.update_by_id": "revises a memory in the namespace",
-    "namespace.restore": "restores a snapshot's memories in the namespace",
+    "namespace.restore": (
+        "restores a snapshot's memories with the labels they were stored with, a labelled "
+        "row in the namespace's derived shadow; it adds no label of the restorer's reads"
+    ),
     "observe.record": (
         "stores a tool call's input and output as an episodic memory in the namespace"
     ),
@@ -479,13 +489,19 @@ DERIVES: dict[str, str] = {
         "so the shared copy names nothing its row did not"
     ),
     "memory.copy_to": (
-        "unlabelled:copies a memory into another namespace with no label; a source with a default label is refused"
+        "carries:a copy is labelled as its writer's write citing the row "
+        "(labels.label_for_copy): its label, the removals it carries and its namespace's "
+        "default label, with the namespace itself unless a person's reach stands in for it"
     ),
     "memory.copy_rule.run": (
-        "unlabelled:copies a rule's source memories into its namespace with no label; a source with a default label is refused"
+        "carries:each copy is labelled as its owner's write citing the row "
+        "(labels.label_for_copy): its label, the removals it carries and its namespace's "
+        "default label, with the namespace itself unless the owner's reach stands in for it"
     ),
     "memory.cross_promote": (
-        "unlabelled:copies a memory into another namespace with no label; a source with a default label is refused"
+        "carries:a copy is labelled as its writer's write citing the row "
+        "(labels.label_for_copy): its label, the removals it carries and its namespace's "
+        "default label, with the namespace itself unless a person's reach stands in for it"
     ),
     "procedure.fork": (
         "unlabelled:adopts a procedure from another namespace with no label; a source with a default label is refused"

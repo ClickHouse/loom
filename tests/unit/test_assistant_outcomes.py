@@ -109,13 +109,6 @@ _SENTENCES: dict[str, tuple[str, str, bool | None, str | None]] = {
         False,
         "configuration",
     ),
-    "assistant_audience_unsupported": (
-        "misconfigured",
-        "This server does not answer under an audience yet; ask without one, or ask again "
-        "once ops.capabilities reports assistant_audience as enforced.",
-        False,
-        "configuration",
-    ),
     "disabled": ("disabled", "Answers are switched off right now.", False, "configuration"),
     "misconfigured": (
         "misconfigured",
@@ -178,6 +171,9 @@ def test_a_wait_fills_its_sentence_and_nothing_else_does() -> None:
 
     assert step("RATE_LIMITED", "", 7) == "Too many questions right now; try again in 7 s."
     assert step("OVERLOADED", "answer_slots", 0.2) == "The assistant is busy; try again in 1 s."
+    assert step("OVERLOADED", "rollout_incomplete", 30) == (
+        "The assistant is busy; try again in 30 s."
+    )
     assert step("RATE_LIMITED", "daily_cap", 3600) == (
         "Today's answer budget is spent; try again later."
     )
@@ -252,6 +248,9 @@ _UPSTREAM: dict[str, dict[str, Any]] = {
     # A tool no answer is offered, as text a tool returned would ask for.
     "tool_outside_plan": {"turns": [Turn(calls=[("loom_memory_set", {"value": "x"})])]},
     "provider_refused": {"turns": [Turn(raise_=_provider_refusal())]},
+    "namespace_not_in_set": {
+        "turns": [Turn(calls=[("loom_memory_search", {"query": "x", "namespace": "elsewhere"})])]
+    },
 }
 _UPSTREAM_ROW = {
     **dict.fromkeys(ANSWER_BOUNDS, "too_broad"),
@@ -259,6 +258,7 @@ _UPSTREAM_ROW = {
     "tool_failed": "failed",
     "model_failed": "failed",
     "tool_outside_plan": "failed",
+    "namespace_not_in_set": "failed",
     "provider_refused": "misconfigured",
 }
 
@@ -387,7 +387,7 @@ _REFUSALS: dict[str, tuple[Any, list[dict[str, str]], type[LoomServerError], str
         None,
     ),
     "narrowed": (
-        _patched(runtime, "request_read_narrowed", lambda _auth: True),
+        _patched(runtime, "token_read_narrowed", lambda _auth: True),
         QUESTION,
         AuthInsufficientError,
         "narrowed",
@@ -553,7 +553,6 @@ def test_every_raise_names_a_known_reason() -> None:
         "narrowed",
         "org_wide",
         "no_read",
-        "assistant_audience_unsupported",
     }
     for path in assistant:
         for call in _calls_of(ast.parse(path.read_text()), "AuthInsufficientError"):
@@ -751,6 +750,10 @@ def test_the_op_hook_runs_on_both_transports(monkeypatch: pytest.MonkeyPatch, vi
     assert (option["code"], option["reason"]) == ("VALIDATION_FAILED", "option_invalid")
     assert "answer_chars" in json.dumps(option)
     _expect(option, "option")
+    # A list past the wire's bound reads as a request over the namespace limit.
+    over = ask({"namespace": "n", "question": "q", "namespaces": ["docs-public"] * 101})
+    assert (over["code"], over["reason"]) == ("VALIDATION_FAILED", "namespaces_over_limit")
+    _expect(over, "namespaces")
     _refused_rate(monkeypatch)
     rate = ask({"namespace": "n", "question": "q"})
     assert (rate["code"], rate["retry_after_s"]) == ("RATE_LIMITED", 7)

@@ -9,6 +9,7 @@ import logging
 import math
 import re
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 from functools import partial
 from typing import Any, Literal, TypedDict
@@ -1321,6 +1322,15 @@ async def live_row_count(org: str, namespace: str, *, ch: Any | None = None) -> 
     return await memory_repo.live_row_count(org, namespace, ch=ch)
 
 
+async def live_row_counts_by_writer(
+    org: str, namespace: str, *, not_by: Sequence[str]
+) -> tuple[int, int]:
+    """`live_row_count`, and how many of those rows no actor in `not_by` wrote."""
+    import server.memory.store as memory_repo
+
+    return await memory_repo.live_row_counts_by_writer(org, namespace, not_by=not_by)
+
+
 async def shared_memory_count(org: str, namespace: str) -> int:
     """How many live memory rows of the namespace are written for no one user (`user_id`
     '-'): what every reader of the namespace reads, whoever asks."""
@@ -1330,12 +1340,16 @@ async def shared_memory_count(org: str, namespace: str) -> int:
     return (await memory_repo.live_tally(org, namespace, scope=shared))[0]
 
 
-async def memory_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
+async def memory_tally(
+    org: str, namespace: str, *, stored_only: bool = False
+) -> tuple[int, datetime | None]:
     """How many live memory rows the namespace holds inside the request's read scope,
-    and the newest write."""
+    and the newest write; `stored_only`, of its own rows, without its shadow's."""
     import server.memory.store as memory_repo
 
-    return await memory_repo.live_tally(org, namespace, scope=request_scope())
+    return await memory_repo.live_tally(
+        org, namespace, scope=request_scope(), stored_only=stored_only
+    )
 
 
 async def document_decision_tally(

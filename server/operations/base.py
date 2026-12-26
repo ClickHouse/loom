@@ -262,8 +262,10 @@ class Operation:
     audit_namespace: Callable[[Any, Any], str] | None = None
     # The fields of a validated input that only a person may give: MCP refuses a call
     # for which this answers any, with OP_NOT_ON_MCP naming them, and HTTP serves it.
-    # None: the op has no such field.
-    person_fields: Callable[[Any], tuple[str, ...]] | None = None
+    # The answer may be awaitable, for a check that reads stored state: MCP awaits it
+    # after the role gate, and the function answers every person field when its read
+    # fails. None: the op has no such field.
+    person_fields: Callable[[Any], tuple[str, ...] | Awaitable[tuple[str, ...]]] | None = None
     # Whether the handler itself cuts a validated input's namespaces to those the
     # request's audience reads, and counts the rest (a code search over a namespace list
     # or a repository group): the gate then checks the caller alone on its target, and
@@ -306,7 +308,7 @@ class Operation:
     client_timeout_s: int = 0
     # How the transport cuts the reply to its reply budget; None: a read op's reply is cut
     # in its largest top-level list or longest top-level text, found on the reply
-    # (`server.transport.reply_budget.DEFAULT_SHAPE`), and any other op's is not cut.
+    # (`server.operations.reply_shape.DEFAULT_SHAPE`), and any other op's is not cut.
     reply_shape: ReplyShape | None = None
     # How this op's requests are shed when the process is near its request limit
     # (server/core/admission.py): batch past admission_share_batch of the pool,

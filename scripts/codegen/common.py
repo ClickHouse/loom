@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 ROOT = Path(__file__).resolve().parents[2]
 
-_WORD_SPLIT = re.compile(r"[._\-\s]+")
+_WORD_SPLIT = re.compile(r"[._\-+\s]+")
 _NON_IDENT = re.compile(r"[^A-Za-z0-9_]")
 # A Markdown code span: a run of backticks up to the next run of the same length.
 CODE_SPAN = r"(?<!`)(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`)"

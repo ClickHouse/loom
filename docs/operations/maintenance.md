@@ -126,10 +126,34 @@ before ClickHouse applies it; watch `system.mutations`.
   `set_from_messages` transcripts through a running server's current extractor into
   another namespace (`--token` is a writer token for `DST`, else `$LOOM_API_KEY`, else
   `~/.loom/token`). The source is only read, so you can compare the two namespaces before
-  switching readers. `--dry-run` lists the sessions; `--limit-sessions N` replays a
-  sample. After its report it prints, on standard error, one line for each distinct list
-  of fields the server did not apply and one for each part an answer could not read, with
-  the number of calls that carried it:
+  switching readers. A session is the turns one agent and user wrote under one session id.
+  Each turn replays with the class it was stored with
+  ([provenance](../features/provenance.md)): turns stored `derived`, `external` or
+  `imported` replay declaring it, and turns stored `extracted` declare nothing. Turns an
+  older build stored with no class are judged by the request that sent them: the stored
+  turns keep no id of it, but the evidence write stamps all of a request's turns with
+  the second it wrote them. Such a request declares the strictest class of the facts
+  linked to any of its turns in its own session, nothing when those facts are
+  `extracted`, and `imported` when no fact is linked to any of them or the links cannot
+  be read. A second whose turns repeat an index, or hold a turn with no index, may hold
+  two requests, so each of its turns is judged alone. A session replays as parts sent one
+  after another in the order of each part's earliest turn: one part per stored class,
+  and one per run of consecutive requests or turns stored with no class that declare one
+  class. Each part is cut into 400-turn requests that carry the part's earliest day, and
+  none when the session's turns carry only the ingest minute. The server takes a
+  declared class only with `LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS` on, and
+  `imported` only into a namespace that records conversations (`conversation.set_logging`
+  turns recording on); otherwise it refuses that request, the report names it, and the
+  session's other requests are still sent. The report counts the failed calls and the
+  sessions they belong to, the sessions that declare each class, those holding turns
+  stored with no class, and the turns that declare `imported` because no fact was found
+  linked to them; the command exits 1 when every session failed. Its lines name a
+  session by its id, agent and user. `--dry-run` lists each call with its session, its
+  number of messages, its date and the class it stores (`extracted` for a call that
+  declares none); `--limit-sessions N` replays the first N sessions whole. After its
+  report it prints, on standard error, one line for each distinct list of fields the
+  server did not apply and one for each part an answer could not read, with the number
+  of calls that carried it:
   `not applied by the server: <field>, ... (in <n> calls)` or
   `degraded: <entry> (in <n> calls)`.
 - **`loom recalibrate`** re-probes the embedder and recomputes the adaptive similarity
@@ -174,7 +198,8 @@ shows the items (`item` holds a key or field name, never used as a metric label)
 Stages include `extract.parse`, `extract.judge`, `extract.truncate`, `extract.verify`,
 `extract.scope`, `write`, `entity.extract`, `consolidate.merge`, `records.field`,
 `chunk.split`, `restates.mark` (restatements of a replaced value left unflagged after the
-write answered) and `conflict.deferred`.
+write answered), `set.verdict` (a new key's step after its answer that failed,
+`step_failed`, or was cancelled at shutdown, `cancelled`) and `conflict.deferred`.
 
 An extraction that fails outright is not a drop: `set_from_messages` answers 502
 `EXTRACTION_FAILED`, and partial failures come back in the response's
@@ -228,8 +253,9 @@ if the checkpoint lists it as done, and so do a user erasure's rewrite of the us
 on other writers' documents (`document_people.scrub`) and the record of the documents the
 steps skipped under a legal hold (`erasure_hold_waits.record`).
 Under the Postgres authority a run again of an abandoned saga also runs each Postgres
-step the erasure's Postgres ledger row does not record, and `idempotency.delete` and a
-user erasure's `namespaces.forget_optout_adder`, which mark nothing.
+step the erasure's Postgres ledger row does not record, and `idempotency.delete`, a user
+erasure's `namespaces.forget_optout_adder` and a namespace erasure's
+`label_reached.erase`, which mark nothing.
 `--skip-external` (with `--resume`, failed `namespace_list` sagas only; refused with
 `--completed-since` and `--purge`) finishes the Loom tables when an external backend
 keeps failing. `--completed-since <ISO timestamp>` takes the completed sagas whose

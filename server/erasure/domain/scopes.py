@@ -30,6 +30,10 @@ from server.knowledge.domain.session_refs import MAX_SESSION_ID, NO_SESSION
 # of `run.retract_credit` answers that run as not found.
 ERASED = "<erased>"
 
+# The writer an erasure names on the work it asks of other planes: an index rebuild, the
+# kind status written again after a user's experiments go.
+ERASURE_ACTOR = "process:erasure"
+
 # The columns of a document version that name a person other than its writer, each with
 # the column of when it was set: who published the revision from a draft (at its text
 # write), who protected the document, and who chose the hidden passages every reader is
@@ -874,24 +878,13 @@ class IdentifiedHashes:
 _NONE_IDENTIFIED = IdentifiedHashes()
 
 
-def identifier_hashes(
-    org: str, emails: Iterable[str], slack_ids: Iterable[str], names: Iterable[str]
-) -> dict[str, list[str]]:
-    """A person's clear identifiers as a stored scope holds them: each kind's
-    `person_hash` values, sorted and distinct. What a request stores, and what a preview
-    finds the rows earlier erasures of the person recorded by."""
-    return {
-        "emails": sorted({person_hash(org, "email", e) for e in emails}),
-        "slack_user_ids": sorted({person_hash(org, "slack_id", x) for x in slack_ids}),
-        "speaker_names": label_hashes(org, names),
-    }
-
-
 def hashed_identifiers(org: str, scope: SpeakerScope) -> dict[str, list[str]]:
-    """A request's identifiers as its stored form holds them (`identifier_hashes`), its
-    upstream ids too."""
+    """A request's identifiers as its stored form holds them: each kind's `person_hash`
+    values, sorted and distinct, its upstream ids too."""
     return {
-        **identifier_hashes(org, scope.emails, scope.slack_user_ids, scope.speaker_names),
+        "emails": sorted({person_hash(org, "email", e) for e in scope.emails}),
+        "slack_user_ids": sorted({person_hash(org, "slack_id", x) for x in scope.slack_user_ids}),
+        "speaker_names": label_hashes(org, scope.speaker_names),
         _UPSTREAM_IDS: sorted({person_hash(org, "uid", u) for u in scope.upstream_ids}),
     }
 

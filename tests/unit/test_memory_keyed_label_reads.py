@@ -303,7 +303,7 @@ async def test_an_id_in_a_capped_shadow_resolves_for_a_request_holding_its_entri
         "head_status": "active",
         "redacted": False,
         "reach_removed": [],
-        "label_set_id": 5,
+        "label_set_id": label_scope.label_identity([held], 0),
         "input_namespaces": [held],
     }
 
@@ -318,7 +318,23 @@ async def test_an_id_in_a_capped_shadow_resolves_for_a_request_holding_its_entri
     ch = RecordingCH().on("argMax(memory_id", named)
     assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == [NS]
     head["input_namespaces"] = [held, "other#1"]
+    head["label_set_id"] = label_scope.label_identity([held, "other#1"], 0)
     assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == []
+
+
+async def test_successor_keys_are_found_by_names_and_the_removals_tested_on_the_heads(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    """Fails when the successor read tests a removal before the merge, where an older version
+    that lacks it would name a successor the scope leaves out."""
+    ch = RecordingCH(strict=False)
+    row = RowKey(NS, "bot", "-", "-", "k")
+    await dedup.superseded_successors(ORG, [row], scope=WHOLE_NAMESPACE, ch=ch)
+    (statement,) = ch.calls
+    replaced, successors = statement.sql.split("LEFT JOIN", 1)
+    before, after = successors.split("PREWHERE", 1)[1].split("\n            WHERE", 1)
+    assert NAMES in before and "reach_removed" not in before
+    assert TESTS in replaced and TESTS in after
 
 
 async def test_a_pooled_row_is_scoped_by_its_target(

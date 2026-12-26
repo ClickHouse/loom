@@ -1166,6 +1166,8 @@ def test_record_passes_files_source_and_class_to_the_memory_row(env) -> None:
     assert mem.files == files
     assert mem.source_resource_id == source
     assert mem.source_class == "derived"
+    # The decision's typed record stores the class its row does.
+    assert calls["record"][0].source_class == "derived"
     # An outcome rewrites the memory row; it keeps the files, even when the realized
     # outcome names another one, the citation and the declared class.
     asyncio.run(
@@ -1181,11 +1183,67 @@ def test_record_passes_files_source_and_class_to_the_memory_row(env) -> None:
     after = calls["set"][-1]
     assert after.files == files
     assert after.source_resource_id == source and after.source_class == "derived"
+    assert calls["record"][-1].source_class == "derived"
     # The caller's tags stay beside the rebuilt `decision` ones, each once, including a
     # caller tag that happens to start with `decision:`.
     assert {"team:db", "decision:area:db", "decision:outcome-known"} <= set(after.tags)
     assert "decision:category:legacy" in after.tags
     assert after.tags.count("decision") == 1
+
+
+@pytest.mark.parametrize(
+    ("stored", "written"),
+    [
+        ("", "imported"),
+        ("mirrored", "imported"),
+        ("imported", "imported"),
+        ("external", "external"),
+        ("derived", "derived"),
+        ("asserted", None),
+        ("extracted", None),
+        ("observed", None),
+    ],
+    ids=[
+        "unclassed",
+        "unknown",
+        "imported",
+        "external",
+        "derived",
+        "asserted",
+        "extracted",
+        "observed",
+    ],
+)
+def test_a_rewrite_stores_the_class_its_row_is_read_by(
+    monkeypatch: pytest.MonkeyPatch, stored: str, written: str | None
+) -> None:
+    """Fails when a rewrite over a row that stores no class, or one Loom does not know,
+    declares none: the version keeps the row's text, which is read as copied, and would be
+    stored as its writer's own statement. A row written in Loom declares none."""
+    from server.memory.app import decision
+
+    sent: dict[str, Any] = {}
+
+    async def write(**fields: Any) -> str:
+        sent.update(fields)
+        return "written"
+
+    monkeypatch.setattr(decision, "_write_decision", write)
+    row = SimpleNamespace(
+        org="o",
+        namespace="n",
+        memory_key="decision:deploy:x",
+        valid_at=None,
+        files=[],
+        source_class=stored,
+        source_resource_id="",
+        pinned=False,
+        entities=[],
+    )
+    writer = SimpleNamespace(agent="a", user_id="-", session_id="-", record_json="{}")
+    payload = {"scenario": "Roll back or hotfix?", "outcome": "rollback"}
+    asyncio.run(decision.rewrite_decision(row, writer, payload, tags=[], if_match_sha256="h"))
+    assert sent["source_class"] == written
 
 
 def test_record_input_refuses_a_class_the_body_may_not_declare() -> None:

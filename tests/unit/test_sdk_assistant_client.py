@@ -33,6 +33,7 @@ from loom.errors import (
     AuthInsufficient,
     BackendUnavailable,
     LoomError,
+    NotAppliedError,
     PreconditionFailed,
     RateLimited,
 )
@@ -967,3 +968,91 @@ def test_an_older_servers_completion_reads_no_effort_applied() -> None:
     _read({**DONE, "completion": older}, reading)
     completion = reading.answer().completion
     assert completion is not None and completion.effort_applied is False
+
+
+def _over_set(**echo: Any) -> bytes:
+    """An answer whose last event echoes `echo`, what it read."""
+    event = {"object": "loom.citations", "id": "chatcmpl-1", "citations": [], **echo}
+    return _sse(_chunk("Seven."), event)
+
+
+def test_the_named_namespaces_and_audience_ride_the_loom_object_and_come_back() -> None:
+    sent: list[httpx.Request] = []
+    echo = {"namespaces_read": ["handbook", "docs"], "namespaces_unread_count": 1}
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        sent.append(r)
+        return httpx.Response(200, content=_over_set(**echo, audience="group:support"))
+
+    a = _agent(handler)
+    answer = _collect(a, namespaces=["docs", "elsewhere"], audience="group:support")[-1]
+    assert json.loads(sent[0].content)["loom"] == {
+        "namespaces": ["docs", "elsewhere"],
+        "audience": "group:support",
+    }
+    # The audience rides the header too.
+    assert sent[0].headers["X-Loom-Audience"] == "group:support"
+    assert answer.namespaces_read == ("handbook", "docs")
+    assert (answer.namespaces_unread_count, answer.audience) == (1, "group:support")
+    # Nothing named: no `loom` object nor audience header, and the answer still says what
+    # it read.
+    sent.clear()
+    plain = asyncio.run(a.assistant.ask("q"))
+    assert "loom" not in json.loads(sent[0].content)
+    assert "X-Loom-Audience" not in sent[0].headers
+    assert (plain.namespaces_read, plain.audience) == (("handbook", "docs"), "group:support")
+
+
+def test_a_server_that_refuses_the_audience_header_answers_no_text() -> None:
+    """A server a release behind skips the `loom` object but reads the audience header,
+    and refuses it before the answer starts: no text is written for the caller alone."""
+    refusal = {
+        "code": "AUTH_INSUFFICIENT",
+        "message": "this server does not answer the assistant under an audience yet",
+        "reason": "assistant_audience_unsupported",
+    }
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        if r.headers.get("X-Loom-Audience"):
+            return httpx.Response(403, json={"detail": refusal})
+        return httpx.Response(200, content=_over_set())
+
+    with pytest.raises(AuthInsufficient) as refused:
+        _collect(_agent(handler), audience="public")
+    assert refused.value.detail["reason"] == "assistant_audience_unsupported"
+
+
+def test_an_audience_no_header_can_carry_is_refused_unsent() -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        sent.append(r)
+        return httpx.Response(200, content=_over_set(audience="user:zoë@example.com"))
+
+    with pytest.raises(LoomError) as refused:
+        _collect(_agent(handler), audience="user:zoë@example.com")
+    assert "audience must be printable ASCII" in str(refused.value) and sent == []
+
+
+@pytest.mark.parametrize(
+    ("kw", "echo", "unapplied"),
+    [
+        ({"namespaces": ["docs"]}, {}, ("namespaces",)),
+        ({"audience": "public"}, {"namespaces_read": ["handbook"]}, ("audience",)),
+        ({"namespaces": ["docs"], "audience": "public"}, {}, ("namespaces", "audience")),
+    ],
+)
+def test_a_server_that_did_not_apply_what_was_named_raises_in_place_of_the_answer(
+    kw: dict[str, Any], echo: dict[str, Any], unapplied: tuple[str, ...]
+) -> None:
+    seen: list[Any] = []
+
+    async def run() -> None:
+        a = _agent(lambda r: httpx.Response(200, content=_over_set(**echo)))
+        async for event in a.assistant.stream("q", **kw):
+            seen.append(event)
+
+    with pytest.raises(NotAppliedError) as refused:
+        asyncio.run(run())
+    assert refused.value.fields == unapplied and not refused.value.stored
+    assert seen == [AssistantText("Seven.")]

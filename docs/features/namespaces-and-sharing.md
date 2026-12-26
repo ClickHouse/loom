@@ -71,12 +71,13 @@ right. For
 `classification: "restricted"` turns a registered namespace restricted, for good: a read
 or write then needs a token that names it and a live direct grant of the caller's own
 ([restricted namespaces](../guides/tokens-and-grants.md#restrict-a-namespace)). The
-server process that stores it enforces it at once, and the others within 30 s. A process
-that cannot read the classifications refuses, once its last read began more than
-`LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` (600 s) ago, every call on a namespace of the org
-that the restricted check decides (any but a collection), a direct grant's holder
-included. Only a person whose token names the namespace and who holds a direct admin
-grant there sends it, over HTTP or with
+server process that stores it enforces it at once, and the others within 30 s, or, where
+a read of the classifications takes longer than 5 s, once a read begun after the change
+has answered. A process that cannot read the classifications refuses, once its last read
+began more than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` (600 s) ago, every call on a
+namespace of the org that the restricted check decides (any but a collection), a direct
+grant's holder included. Only a person whose token names the namespace and who holds a
+direct admin grant there sends it, over HTTP or with
 `loom namespace set <namespace> classification=restricted --apply`, which shows what
 changes and asks the person to type the namespace's name. MCP refuses the field, and a
 repository's or tracker's namespace is restricted by its own writer. The answer's
@@ -376,12 +377,12 @@ every standard namespace without either ([the gate](../architecture/security.md#
 
 | Operation                                                            | Role               | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | -------------------------------------------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `grants.create`                                                      | admin              | Grant a role. A create below the subject's current role is refused with 409 `GRANT_WOULD_DOWNGRADE` unless `replace=true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `grants.create`                                                      | admin              | Grant a role. A create below the subject's current role is refused with 409 `GRANT_WOULD_DOWNGRADE` unless `replace=true`. A grant of a collection to `public` takes a dry run, then its confirm ([public grants](#public-grants)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `grants.invite`                                                      | admin              | Give a person a role by login handle or email. A handle that owns an active namespace or holds a live grant, or an email verified for an account, is granted at once; any other email gets a single-use invitation link, emailed only to an address an account of the org signs in with, or, under single sign-on only, a grant as typed. Any other handle is refused. A request with no token, which only auth off serves, grants any other handle or email as typed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `grants.list_invites`, `grants.cancel_invite`                        | admin              | The open invitations, and withdraw one.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `grants.accept_invite`                                               | a signed-in person | Accept an invitation link: its role goes to the account the caller signs in as.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `grants.list`                                                        | viewer             | Who has access, at which role, and any `pending_role`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `grants.revoke`                                                      | admin              | Remove a grant.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `grants.revoke`                                                      | admin              | Remove a grant. With `dry_run: true` it changes nothing and, for `everyone` or `public`, lists each place the caller reads whose rows the revoke would withhold, with their estimated count (`withheld`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `grants.approve`                                                     | admin              | Approve or reject a pending request, optionally with a different role.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `grants.pending_for_me`                                              | viewer             | The newest pending requests the caller's token can decide, org-wide: those in the namespaces its subject administers and, for a flat admin or org admin token, those on a namespace with no admin (`has_admin: false`), each only where the gate admits the token as the namespace's admin, as `grants.approve` does.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `namespace.browse`                                                   | viewer             | Public namespaces and repositories in the org, never a collection or a restricted namespace (by its directory row or its repository config), other than a repository (a `code` directory row) whose rule resolves to `approval` (`closed` ones only with `include_closed`, and then only where the caller, or a delegated token's creator, holds a grant or request, or to a flat admin: a delegated token only where its creator holds an admin grant in the org), and never a namespace with a [default label](../architecture/labels.md#default-label) the caller cannot read. Each row carries the caller's standing; a delegated token's is its own grant or request, with the role its gate admits.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -413,6 +414,21 @@ what its writer sent, and a source's probe what its upstream answers; and a sect
 a hidden passage's hash is served as stored ([field
 classes](../architecture/sharing.md#field-classes) lists them). Restrict the namespace for
 a reader who must not see the values at all.
+
+Rows written into another place from what a collection holds carry a removal of the
+collection while it is granted to everyone in the org or to the public, so every reader of
+that place is served them. Revoking that grant hides them, in place, from readers who
+cannot read the collection ([lapsed removals](../architecture/labels.md#lapsed-removals)).
+On the dashboard, **Stop sharing with everyone** on a collection's members first asks the
+server for these rows, and the confirm names each place you read that holds them: "About
+4 rows in Team notes were written from Handbook; after this only people who can still read
+Handbook see them." A document counts as one row with its chunks. A place where some of
+these rows were not counted yet reads "At least 4 rows", or "Some rows" before any count.
+A place you cannot read is not named. When the
+count fails, the confirm says the rows could not be counted, and the revoke can still go
+ahead. A server a release behind has no such count, and the confirm says it cannot count
+them yet. **Remove** on a public grant asks the same, titled "Stop making Handbook
+readable outside the org?", and its **Stop sharing** revokes the grant.
 
 A SQL grant is not a membership: it gives a ClickHouse user the
 [SQL views](../reference/sql-surface.md) over the namespace and no role on it, so
@@ -448,18 +464,115 @@ one and waits in the pending approvals of the org's admins and of a flat admin t
 Minting tokens, service accounts, read scopes and restricted namespaces are covered in
 the [tokens and grants guide](../guides/tokens-and-grants.md).
 
+### Public grants
+
+A collection granted to `public` may reach anyone a reply goes to: every caller reads
+it, and a read for the audience `public` serves it
+([reading for an audience](../architecture/sharing.md#reading-for-an-audience)). The
+grant opens that collection alone, never a collection under it, and only to read.
+
+An admin of the collection who is also an org admin grants it, on a shared collection that
+is not restricted, as `viewer`. An admin of the collection who is not an org admin is
+refused with 403 `reason: "public_grant_admin"`, and anyone who does not administer the
+collection is answered as for a collection that does not exist. A restricted collection is
+refused with 422 `reason: "public_grant_restricted"`, any role but `viewer` with 422
+`reason: "public_grant_role"`, and a grant that lists `field_classes` with 422
+`reason: "public_grant_field_classes"`: the public reads no field class unmasked. Until
+every live replica reads public grants, the call answers 503 `OVERLOADED` with
+`reason: "rollout_incomplete"`.
+
+The grant takes two calls. The first, with `dry_run: true` or without `preview_sha256`,
+grants nothing: it answers `granted: false` and a `preview` of what the grant opens and
+what stays withheld, counted over what the caller reads. A grant to any other subject has
+no dry run: sent with `dry_run` or `preview_sha256`, it is refused with 422
+`reason: "nothing_to_preview"` and grants nothing.
+
+| Field                    | Holds                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `items_readable`         | The collection's own current documents the caller reads, whoever wrote them: a document's end user records who wrote it and narrows no read, while a removal entry the caller does not hold does                                                                                                                                                          |
+| `items_without_removals` | Those of them that carry no removal entry: every reader of the collection reads each, and so does the public once granted                                                                                                                                                                                                                                 |
+| `rows_readable`          | Its own live memory rows inside the caller's read scope, and its active records. A row of its derived shadow is not counted here: `shadow_rows_withheld` counts those that stay withheld                                                                                                                                                                  |
+| `feeding_sources`        | The sources that write into it, each with how its last sync pass ended and when, as `knowledge.source.list` shows them to a reader; at most 200, `feeding_sources_truncated` past them                                                                                                                                                                    |
+| `lapsed_withheld`        | Each place the caller reads, the collection or a working namespace labelled with it, holding rows written from a namespace everyone in the org reads: once the public reaches the place, only readers of that namespace are served them. With their estimated rows by removal rule (`by_rule`); at most 200 places, `lapsed_withheld_truncated` past them |
+| `shadow_rows_withheld`   | Rows of the collection's derived shadow the caller reads that stay withheld from `public`, each written from a namespace the public does not reach or derived from mirrored documents, which a read for an audience never admits; a lower bound for a shadow of more than 50,000 label sets                                                               |
+| `preview_sha256`         | The hash the confirm sends back                                                                                                                                                                                                                                                                                                                           |
+
+The second call sends that `preview_sha256` and grants. The hash covers the collection's
+grants, its label settings and the removal entries the grant lapses, never a count, so a
+document synced between the calls changes nothing, while a new grant on the collection or
+a newly lapsing entry refuses the confirm with 409 `PRECONDITION_FAILED`,
+`reason: "preview_changed"`. The confirm also needs the caller's own dry run of the last 24
+hours, which the dry run records in the audit log: another admin's, or an older one, is
+refused with `reason: "preview_required"`. The answer carries what the dry run counted as
+opened (`previewed`: `items_without_removals` and the feeding sources) and every count
+taken again as it grants (`applied`).
+
+The dry run's record and the confirm's audit row hold `items_without_removals` and the
+feeding sources the dry run and the grant counted, and neither `items_readable`,
+`rows_readable` nor anything of what stays withheld. Every reader of the collection reads
+its audit rows as stored, and every reader of it reads a document that carries no removal
+entry, so `items_without_removals` tells each the same count. `items_readable` counts the
+documents the caller's removal entries let it read, so a reader that holds fewer would
+learn how many documents of the collection it cannot read; `rows_readable` counts memory
+rows inside the caller's read scope, so a reader whose token reads one end user's rows
+would learn how many of other users' the collection holds; and what stays withheld names
+places, and counts label sets, that the caller's reach decides. For the same reason they
+hold the hash only keyed with the deployment's root secret (`preview_hmac`): the hash
+covers the removal entries of places the caller reads, and a reader could test a guessed
+place against it. A rotation of the root secret refuses the confirm of a dry run made
+before it with `preview_required`.
+
+On the dashboard, a collection's **Share** in [Documents](dashboard.md#documents) offers
+**Grant readable outside the org…** to an admin of the collection who is also an org admin,
+and to a platform admin; anyone else sees it disabled, with the reason. While the dialog
+has read only part of a long grants list, it is disabled for everyone, saying so, since a
+grant to the public among the unread ones would be granted again. It runs the dry run and
+shows its counts: the items with no removal entry and the rows that become readable outside
+the org, the other items you read, whose removal entries can withhold them, the sources
+that write into it, and the places whose rows stay withheld, each place's rows split by
+whether they were written from places shared with everyone in the org or from code
+everyone in the org reads. **Confirm** sends the dry run's hash. A confirm refused with
+`preview_changed` reads "Access changed since the dry run. Run it again.", one refused with
+`preview_required` "The dry run expired. Run it again.", and **Dry run** takes it again.
+The dialog reads the members again after each dry run and confirm, answered or refused: a
+dry run answers its counts even when another admin granted the collection to the public
+before it, and that grant then shows in the list in place of the control. A server a
+release behind refuses the dry run and grants nothing, and the dialog says the grant was not
+applied. The members list shows the grant as **Public: readable outside the org**, with no
+role or field classes to change.
+
+An agent does not grant `public`: over MCP a `grants.create` naming it is refused with
+`OP_NOT_ON_MCP`, and the refusal names the dashboard's control and the command line. A
+person runs the pair from a terminal. An agent's shell may hold the person's `loom login`
+session, so `loom call` asks before it sends either call, and from a shell with no terminal
+it sends nothing and exits 2:
+
+```bash
+loom call grants.create org=acme namespace=col-handbook subject=public role=viewer dry_run=true
+loom call grants.create org=acme namespace=col-handbook subject=public role=viewer preview_sha256=<hash>
+```
+
+`grants.revoke` of `public` stays callable everywhere, since it only narrows; its dry run
+lists what the revoke withholds, as for `everyone`. The design is in
+[sharing](../architecture/sharing.md#public-grants).
+
 ## Share across namespaces
 
 A memory stays in the namespace it was written in. These are the ways to put it, or a
 document, in front of more agents:
 
-| To                                       | In the dashboard                                                | Operation                                        | Reviewed                                                                                                                                                                                                                                                                                    |
-| ---------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Share a memory in this namespace         | the memory drawer's **Share with every agent here**             | `memory.promote` (admin)                         | No. A copy goes into the namespace's shared layer, which every agent there can read, and never leaves the namespace.                                                                                                                                                                        |
-| Propose a memory to another namespace    | the memory drawer's **Propose to namespace…**                   | `memory.set` with `proposed` (writer there)      | Yes. An administrator of that namespace accepts or rejects it in the Review queue's **Proposals** ([who decides](memory/writing.md#proposals)); search and recall serve it once it is accepted.                                                                                             |
-| Copy a memory to another namespace       | the memory drawer's **Copy live to namespace…**                 | `memory.copy_to` (writer there)                  | No. The copy is live there at once. A memory written from reads of other namespaces, or one that carries a removal, is not copied (422 `LABELLED_COPY_REFUSED`, [labels](../architecture/labels.md#columns)). From a terminal: `loom memory copy <key> --namespace <source> --to <target>`. |
-| Keep copying the memories a rule selects | the **Copy rules** tab of the destination's Memories page       | `memory.copy_rule.*` ([copy rules](#copy-rules)) | Yes. Each copy a run writes is a proposal, decided as above. A labelled memory is reported `refused` (`labelled`).                                                                                                                                                                          |
-| Share documents                          | a collection's **Share** in [Documents](dashboard.md#documents) | `grants.*` on the collection                     | No. A grant lets the reader read the collection's documents: each is stored once, in its collection, and shared by reference, not copied.                                                                                                                                                   |
+| To                                       | In the dashboard                                                | Operation                                        | Reviewed                                                                                                                                                                                                                                                                                               |
+| ---------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Share a memory in this namespace         | the memory drawer's **Share with every agent here**             | `memory.promote` (admin)                         | No. A copy goes into the namespace's shared layer, which every agent there can read, and never leaves the namespace.                                                                                                                                                                                   |
+| Propose a memory to another namespace    | the memory drawer's **Propose to namespace…**                   | `memory.set` with `proposed` (writer there)      | Yes. An administrator of that namespace accepts or rejects it in the Review queue's **Proposals** ([who decides](memory/writing.md#proposals)); search and recall serve it once it is accepted.                                                                                                        |
+| Copy a memory to another namespace       | the memory drawer's **Copy live to namespace…**                 | `memory.copy_to` (writer there)                  | No. The copy is live there at once. A copy of a memory written from reads of other namespaces, or of a namespace with a default label, carries a label of its own ([labels](../architecture/labels.md#lapsed-removals)). From a terminal: `loom memory copy <key> --namespace <source> --to <target>`. |
+| Keep copying the memories a rule selects | the **Copy rules** tab of the destination's Memories page       | `memory.copy_rule.*` ([copy rules](#copy-rules)) | Yes. Each copy a run writes is a proposal, decided as above, and carries the label its owner's `memory.copy_to` of the memory would.                                                                                                                                                                   |
+| Share documents                          | a collection's **Share** in [Documents](dashboard.md#documents) | `grants.*` on the collection                     | No. A grant lets the reader read the collection's documents: each is stored once, in its collection, and shared by reference, not copied.                                                                                                                                                              |
+
+If the destination requires an admin to review your writing, **Copy live to namespace…**
+offers **Open proposal form**. Check the destination and the original key before sending.
+A private note stays private when a team requires review. To propose part of it, use
+**Add memory** on the team and enter only the text you want the team to see.
 
 **Propose to namespace…** lists the memory namespaces you can write, other than the
 memory's own: a repository and a collection take no proposals. The proposal keeps the key
@@ -486,12 +599,12 @@ Inside a namespace every writer's rows are visible to every reader by default
 (`agent="*"`). Crossing a boundary is always a new row in the other namespace, never a
 shared row ([share across namespaces](#share-across-namespaces) lists the ways):
 
-| Operation              | Role                 | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ---------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.promote`       | admin                | Copy one of the namespace's own rows into its shared layer (`loom.shared`), readable with `memory.search(scope="shared")`. Reversible for `reversible_for_days` (default 7). Refused with 409 `CHECKS_REQUIRED` under a required regression suite, as below.                                                                                                                                                                                                     |
-| `memory.demote`        | admin                | Tombstone the shared copy and its embedding; `was_reversible` says whether it was inside the window. The memory drawer's **Stop sharing** sends it, and is offered only while the namespace holds a live shared copy under the key (`memory.get`'s `shared`).                                                                                                                                                                                                    |
-| `memory.copy_to`       | writer on the target | Self-service copy of a memory you can read into a namespace you can write, by key, unless it was written from reads of other namespaces or carries a removal (422 `LABELLED_COPY_REFUSED`). Non-destructive; the copy is embedded in the call, so a search finds it at once, unless it is a `high` or `episodic` copy, which no search returns; a `profile` copy is not embedded, and the profile leg of `loom_search` finds it as it finds any profile section. |
-| `memory.cross_promote` | admin on both ends   | The operator form, addressed by memory id, with `cross_promoted_from_*` lineage on the target. It refuses a labelled memory as `memory.copy_to` does.                                                                                                                                                                                                                                                                                                            |
+| Operation              | Role                 | Does                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ---------------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.promote`       | admin                | Copy one of the namespace's own rows into its shared layer (`loom.shared`), readable with `memory.search(scope="shared")`. Reversible for `reversible_for_days` (default 7). Refused with 409 `CHECKS_REQUIRED` under a required regression suite, as below.                                                                                                                                          |
+| `memory.demote`        | admin                | Tombstone the shared copy and its embedding; `was_reversible` says whether it was inside the window. The memory drawer's **Stop sharing** sends it, and is offered only while the namespace holds a live shared copy under the key (`memory.get`'s `shared`).                                                                                                                                         |
+| `memory.copy_to`       | writer on the target | Self-service copy of a memory you can read into a namespace you can write, by key, with a label computed from the row it copies. Non-destructive; the copy is embedded in the call, so a search finds it at once, unless it is a `high` or `episodic` copy, which no search returns; a `profile` copy is not embedded, and the profile leg of `loom_search` finds it as it finds any profile section. |
+| `memory.cross_promote` | admin on both ends   | The operator form, addressed by memory id, with `cross_promoted_from_*` lineage on the target. It labels the copy as `memory.copy_to` does.                                                                                                                                                                                                                                                           |
 
 Where a [regression suite is required](regression-suites.md#require-passing-results), `memory.promote` answers 409
 `CHECKS_REQUIRED` while the suite has no passing results for the source's text under the key the shared row would be
@@ -508,10 +621,10 @@ copied from** with the namespace and, while the source is live, its key.
 `memory.copy_to` reads the source row by key and records the caller as the copy's actor, so it needs a caller: with
 sign-in on, a token that reads the source and writes the target; with sign-in off, the one user of a single-user
 server only its own machine reaches ([the one user](../architecture/security.md#the-one-user)). Any other server with
-sign-in off refuses it. With sign-in on, `memory.copy_to` and `memory.cross_promote` refuse a source namespace that has a
-[default label](../architecture/labels.md#default-label) with 422 `VALIDATION_FAILED`, reason `source_labelled`, unless
-the copy stays in it: a copy is a plain row of the target and carries no label. The Python SDK reaches it through
-`agent.client`:
+sign-in off refuses it. With sign-in on, `memory.copy_to` and `memory.cross_promote` label the copy as the caller's
+write into the target that read the source row: it carries the source namespace's [default
+label](../architecture/labels.md#default-label) and every label and removal the row carries
+([labels](../architecture/labels.md#lapsed-removals)). The Python SDK reaches it through `agent.client`:
 
 ```python
 from loom import Agent
@@ -675,7 +788,6 @@ match) and lists each one that is not already copied with a `status` and a `reas
 | `noop`        | `deferred`         | The rule already holds 25 undecided proposals. A run after some are decided proposes it.     |
 | `noop`        | `stopped_matching` | The destination holds a copy the rule proposed, and the rule no longer selects its source.   |
 | `noop`        | `diverged`         | The destination holds a copy, and the source or the copy changed since. The copy is kept.    |
-| `refused`     | `labelled`         | The source memory was written from reads of other namespaces, or carries a removal.          |
 | `refused`     | `collision`        | Another memory in the destination, or an earlier memory of this preview, holds the same key. |
 | `refused`     | `removed`          | Someone deleted the copy from the destination, and the source has not changed since.         |
 | `refused`     | `rejected`         | A reviewer rejected this text in the destination.                                            |
@@ -693,9 +805,12 @@ the number of the rule's proposals nobody has decided yet.
 
 A rule never reads a deleted memory, a memory filed under a user (`user_id` other than
 `-`), a memory outside the caller's read scope, or a labelled memory the caller is not
-served. None of them is counted. A labelled memory the caller is served is listed
-`refused` with `labelled`: its copy would be served to every reader of the destination
-([labels](../architecture/labels.md#columns)).
+served. None of them is counted. Each copy is labelled as the rule owner's `memory.copy_to`
+of the memory would be ([the copy's label](../architecture/copy-rules.md#the-copys-label)).
+A labelled memory, or a memory of a namespace with a default label, is copied with a label
+of its own: the copy is stored in the destination's derived shadow and served only to
+readers of the destination who read every namespace of that label. Where the destination
+labels people's writes, every copy's label names the source namespace too.
 
 ```console
 $ loom copy-rule run runbooks --namespace team-support
@@ -748,11 +863,12 @@ decided some. One run of a rule writes at a time: a run sent while another is wr
 answers 503 `OVERLOADED` and writes nothing, so send it again once the first has answered.
 
 One memory's refusal does not fail the run. A memory whose source changed between the
-evaluation and the write is `refused` with `changed`, one found labelled then is `refused`
-with `labelled_copy_refused`, a text on the destination's blacklist is `refused` with
-`blacklisted`, a locked key is `refused` with `held`, and a write that failed for another
-reason is `failed` with the error code. A later run tries a
-`failed` memory again.
+evaluation and the write is `refused` with `changed`, one whose copy's label names more
+namespaces than `write_label_max_namespaces` or an access mirror is `refused` with
+`label_too_wide` or `derived_from_mirror`, a text on the destination's blacklist is
+`refused` with `blacklisted`, a locked key is `refused` with `held`, and a write that
+failed for another reason is `failed` with the error code. A later run tries a `failed`
+memory again.
 
 #### Schedule a rule
 
@@ -2754,8 +2870,11 @@ The guide reaches agents without being asked for:
   A save shows in answers within a minute
   ([corpus context](../architecture/assistant.md#corpus-context)).
 
-The MCP primer (the `initialize` instructions and `loom_activate`) holds no guide: an MCP
-session reads it in a pack or with `namespace.guide_get`.
+The MCP `initialize` instructions omit the guide. An explicit `loom_activate` call
+can add the guides and pins for the caller’s home and up to three joined namespaces
+when the connection lists `loom_context_pack` and there is room. See
+[how activation works](integrations/mcp-clients.md). To read a guide directly,
+use `namespace.guide_get`.
 
 Reading a guide takes read access to its namespace, since a public row's visibility
 widens no read: `namespace.browse` shows the org each public namespace's summary, and
@@ -2789,8 +2908,9 @@ with authentication off, where no subject is recorded, the reads that carry none
 and no count in `usage` includes them. When they cannot be read, `skipped` names
 `every_agent_reads` and `writes_never_read` is not told. The agent `*` or `-` holds those rows as
 its own.
-`context.pack` renders up to three hints at session start, and a successful response carries at most one (`hint` on
-MCP, `X-Loom-Hint` on HTTP), capped by `LOOM_MENTOR_MAX_HINTS_PER_SESSION`.
+`context.pack` renders up to three hints at session start, from the token's profile. A pack whose other sections finish
+before the profile's read leaves the section out, and the read goes on for the packs after it. A successful response
+carries at most one hint (`hint` on MCP, `X-Loom-Hint` on HTTP), capped by `LOOM_MENTOR_MAX_HINTS_PER_SESSION`.
 A call carries a hint only for a namespace the role gate checked or the namespace its handler admitted the caller
 on: an op that skips the gate's namespace check carries one only once its handler has admitted the caller on a
 namespace (`memory.verify`, `decision.review`, `audit.list`, `extraction_policy.get`, `namespace.register`, `code.why`,
@@ -2844,6 +2964,28 @@ most `LOOM_MENTOR_TTL_SECONDS`, so a grant given or ended, or a repository added
 removed, shows within that time of `code.repos` showing it; when the mentor cannot tell what the
 token reads, or a read its answer rests on failed, `available` is `null` and no code hint is
 told, and when it could not count the `code.*` calls, `code_index_unused` is not told.
+The namespace's rows are counted as the caller's labels let it read them
+([labels](../architecture/labels.md#reading-labelled-rows)): its live and conflicted rows,
+the rows that carry entities, its documents and records (the `available` of `conflicts`,
+`graph`, `documents` and `records`), the rows this agent wrote that are documents or
+checkpoints, its writes marked duplicates after their answer, the credited keys no live row
+answers, and the length of the most read key's value. A reader from whom a teammate's
+private notes are hidden is told the counts of a namespace without them. These counts and
+the repository count are the token's for one audience: its audience claim on every call
+when it holds one, else the audience its request reads for (the `audience` it sends or the
+person a bot reads for), so one token is told each audience's counts apart. When a claim
+does not resolve, neither is counted, and both are named in `skipped`. A server process reads the agent once for each label scope its callers read the
+namespace under, and callers share that read only when their scopes match whole
+(`LabelScope.cache_key`: the rows left out, the label holders let in, the org and the
+audience's admission); every scope that leaves out no row is one. When the caller's scope
+cannot be worked out, or rests on label state or a grant that could not be read, no
+labelled row is counted: those counts are left out and `skipped` names each one
+(`namespace_rows: LabelScopeUnresolved`), the four planes' `available` is `null`, no hint
+that rests on them is told, and the profile is read again within five minutes. In an org
+past `LOOM_LABEL_REMOVALS_MAX`, where every row that carries a removal is hidden from every
+reader, the rows are counted without those rows, and that profile is read again within five
+minutes too. A label or grant change shows in a token's profile within
+`LOOM_MENTOR_TTL_SECONDS`.
 `tracker` is available only in an org that has a tracker source, and a hint names only that
 org's own sources. A tracker source added to or removed from the
 configuration shows in a profile within `LOOM_MENTOR_TTL_SECONDS`.
@@ -2854,7 +2996,8 @@ process runs at most an eighth of `LOOM_CH_POOL_MAXSIZE` of these background rea
 (8 at the default of 64, at least 1, and 8 when the pool is unbounded), so the reads of a
 burst of new namespaces do not queue ahead of requests. A call that finds that many in
 flight starts none; a later call of the same agent starts it, and its profile hints arrive
-later.
+later. A `context.pack` that stops waiting for a profile's read leaves it running outside
+this bound, one read per agent, window, token and host.
 
 A hint from the agent's profile gives counts and names no memory key, on a response, in a
 pack and at the MCP handshake. A hint fired by a call's own arguments can name the key

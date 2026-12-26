@@ -93,7 +93,8 @@ to each served hit: the ranking signals and, after a reranker, its move (`rerank
 (`rank_score_pre_rerank`). A row moved down because its linked code changed carries the
 places it moved (`code_changed_places`). A key's newest row served in the place of a
 better-ranked row of that key carries `newest_of_key` and, in `newest_of_key_lift`, how
-far the place's score is above its own.
+far the place's score is above its own. A replaced fact served directly behind the fact
+that replaced it carries `replaced_lift`, how far that place's score is above its own.
 
 ```python
 out = await agent.call("memory.search", {"query": "refund window", "explain": True})
@@ -132,7 +133,10 @@ namespace's default for it, outranks the noise floor shown.
 (default off). `memory.search_trace_log(since_hours=, agent=, run_id=)` returns one row
 per search: `returned_keys`, `returned_scores`, `abstain`, `retrieval_risk`,
 `latency_ms`, and the `query` when `LOOM_LANGFUSE_CAPTURE_IO_LEVEL` is not `off` (its
-default is `off`, so by default the rows carry keys and scores without the question).
+default is `off`, so by default the rows carry keys and scores without the question). A
+query Loom composed from stored records is logged only when none of them may be a
+rolling source's copy, so the search `memory.ask` runs to follow an entity always logs an
+empty `query` ([rolling sources](../architecture/source-governance.md#rolling-sources)).
 An empty answer names its reason in `empty_reason`: `log_off` when the deployment does
 not record searches, `own_rows_only` when the caller is not an admin of the namespace
 and so sees only its own searches.

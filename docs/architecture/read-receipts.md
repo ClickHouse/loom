@@ -78,7 +78,7 @@ one branch of an op that answers item text: the dry run of a source's profile ch
 | `run.get`                                                                 | each decision recorded under the run                                                                                                                       | none: each carries the version of the live row it was read from, 0 where none was read          |
 | `memory.timeline`, `memory.related`                                       | each event, or each related row                                                                                                                            | the statement, which selects the version and no hash                                            |
 | `memory.inspect`                                                          | the newest rows each view lists                                                                                                                            | none: each row carries its version                                                              |
-| `memory.set`, `memory.pin`, `memory.bulk_set`, `memory.set_from_messages` | the close rows the conflict check served as `peers`, a dry run's included                                                                                  | none: the check reads no version                                                                |
+| `memory.set`, `memory.pin`, `memory.bulk_set`, `memory.set_from_messages` | the close rows the conflict check served as `peers`, a dry run's included, and the earlier memories `memory.set` lists as `older`                          | the read by key, for `older`; none for `peers`: the check reads no version                      |
 | `decision.record`                                                         | each document its answer names as resting on a decision the call changed (`resting_documents`)                                                             | the listing, as it reads each document's title (`resting_documents`)                            |
 
 An answer that names a stored row by key alone (a decision, an event, a related row, a
@@ -87,8 +87,9 @@ noted, and where none did, a receipt at version 0 with no hash: the row was serv
 revision not recorded (`keyed_items`). A decision a brief stored, or a decision record
 read for a block, holds no version of its row. A write's receipts name what its answer
 showed the caller beside the write, not the row it wrote: the close rows its conflict
-check served, or, for `decision.record`, which runs no conflict check, the documents
-resting on the decision it changed.
+check served and the earlier memories it listed, or, for `decision.record`, which runs no
+conflict check, the documents resting on the decision it changed. A caller whose reads must
+store their receipts first (`audit_reads_required`) gets no `older`: a write only queues them.
 
 A served definition that is disputed carries the other definitions of its name in its
 guidance
@@ -1280,9 +1281,18 @@ was served nothing.
 - **One request in place of a run.** A call that names `request_id` and no `run_id`
   reads the receipts of that request in the namespace: the same statement with
   `request_id = {req:String}` for the label, no run row, no window and no other
-  namespace. The bloom filter `request_id_bloom_idx` prunes it. The index is added
-  without a mutation, so a part written before it is read without it until a merge
-  rewrites the part.
+  namespace. A request id is the caller's to choose, so the label also holds the
+  condition of a session's reads (`seen` in `server/core/session_sql.py`),
+  `namespace IN {admin} OR lowerUTF8(actor) IN {own_subjects}`: every reader's receipts
+  of the request where the caller administers the namespace, the caller's own elsewhere.
+  Both lists are those [the op that reads a session](#the-op-that-reads-a-session) binds
+  (`session_reach`, `session_principals`). Every read under the label holds the
+  condition: the one that finds a request whose items the named `keys` leave out, and
+  the read of a document's passages. A request whose receipts are all another reader's
+  answers a caller who does not administer the namespace `found: false`, with the
+  coverage of a request id that left no receipt there. The bloom filter
+  `request_id_bloom_idx` prunes the read. The index is added without a mutation, so a
+  part written before it is read without it until a merge rewrites the part.
 - **`keys` reaches any item.** A call that names up to 200 item keys adds
   `item_key IN {keys:Array(String)}` to the statement, so an item a cut answer left out
   is read by its name.
@@ -2413,6 +2423,12 @@ on an insert only, so the rows already stored stay, and a rollback keeps it.
   `run.reliance` is the one op that serves receipts by it: under the organization and
   the namespaces its caller named and may read, inside the run's window, for a value of
   the session-run form.
+- An op that serves receipts by a request id lists every reader's only to a caller who
+  administers the namespace: a request id is the caller's to choose, so it chooses
+  which receipts, never whose. `audit.reads` serves no other caller. `run.reliance`
+  lists any other caller its own receipts alone, as it lists an administrator in
+  another person's own place, and answers a request that left none of those as it
+  answers a request id that left no receipt in the namespace.
 - An op that serves a run's receipts of a namespace other than the run's checks the
   caller's read of that namespace before it reads anything, and bounds those receipts
   by the run's window: a run label chooses which receipts are listed, never whose.

@@ -2,8 +2,8 @@
 the claim names an access probe and records it, the turn's last commit has the leak probe
 read it and retires it, a turn lost before its last commit has its probe retired at the
 next claim, and a `none` answer names each mirrored source whose per-document permissions
-wait for a person. The registry, the leases and the sync states are in memory; the leak
-probe's own reads are `test_leak_probe.py`'s."""
+wait for a person, but never a push source. The registry, the leases and the sync states
+are in memory; the leak probe's own reads are `test_leak_probe.py`'s."""
 
 from __future__ import annotations
 
@@ -12,28 +12,38 @@ from typing import Any
 
 import pytest
 
-from server.core.errors import LoomServerError
+from server.core.errors import LegalHoldError, LoomServerError
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerClaimInput,
     KnowledgeSourceWorkerCommitInput,
 )
-from server.knowledge.app import conformance
+from server.knowledge.app import conformance, legal_holds
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.domain import source_contract
-from server.knowledge.domain.assigned_source import copy_uri
+from server.knowledge.domain.assigned_source import (
+    PUSH_PROFILE_DIGEST,
+    PUSH_READER,
+    AssignedItem,
+    copy_uri,
+)
+from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.source_contract import WordResult
 from server.knowledge.domain.sources import MIRRORED_ACCESS
 from server.settings import settings
 from server.transport import arg_check
 from tests.unit import test_source_worker_ops as ops
 from tests.unit.source_claims_fake import claims as claims  # the fixture
-from tests.unit.test_source_worker_mirrored import _list, _mirrored
+from tests.unit.test_source_worker_mirrored import MIRROR, _list, _mirrored
 from tests.unit.test_source_worker_mirrored import mirror as mirror  # the fixture
 from tests.unit.test_source_worker_ops import library as library  # the fixture
 from tests.unit.test_source_worker_ops import world as world  # the fixture
+from tests.unit.test_source_worker_put_batch import _batch, _entry, _statuses
+from tests.unit.test_source_worker_put_batch import lane as lane  # the fixture
 from tests.unit.test_sync_now_qualify import _ask
 
 CANARY = ["qualify_canary"]
+# The real retirement, which the `probe` fixture replaces with a record of its calls.
+_RETIRE_URIS = turns._retire_uris
 _PERMISSIONS = source_contract.WORDS.index("document_permissions")
 
 
@@ -210,6 +220,41 @@ def test_the_access_probe_takes_none_of_the_sources_room(
         assert ops._put(answer.claim, upload).status == ("stored" if n <= 2 else "over_cap")
     ops._done(answer.claim, qualification=_passing(), canary_put=True)
     assert probe.probed == [(src.name, put.source_uri, canary.model_dump())]
+    assert _permissions(world) == ("proven", "")
+
+
+@pytest.mark.parametrize("together", [True, False], ids=["one_batch", "probe_first"])
+@pytest.mark.parametrize("held", [2, 1])
+def test_a_batchs_access_probe_takes_none_of_the_sources_room(
+    world: ops._World,
+    lane: ops._Library,
+    mirror: Any,
+    claims: Any,
+    probe: _Probe,
+    held: int,
+    together: bool,
+) -> None:
+    """Fails when a batch answers the access probe of a mirrored source at its cap
+    `over_cap`, so the leak probe finds nothing stored, or counts the probe, sent in the
+    same call or stored by an earlier one, against the room of the turn's documents: each
+    entry answers as its put would."""
+    src = world.assign(access=MIRRORED_ACCESS, permission_lag_bound_s=7200, max_documents=2)
+    for n in range(1, held + 1):
+        lane.seed(src.source_id, f"page-{n}")
+    answer = ops._claim(features=CANARY)
+    canary = answer.source.qualify.canary  # type: ignore[union-attr]
+    listed = _list(emails=[canary.member], groups=[canary.group])
+    sent = _entry(canary.document_id, access=listed)
+    pages = [_entry(f"page-{n}", access=_list()) for n in range(held + 1, 4)]
+    room = ["stored" if n <= 2 else "over_cap" for n in range(held + 1, 4)]
+    if together:
+        assert _statuses(_batch(answer.claim, sent, *pages)) == ["stored", *room]
+    else:
+        assert _statuses(_batch(answer.claim, sent)) == ["stored"]
+        assert _statuses(_batch(answer.claim, *pages)) == room
+    ops._done(answer.claim, qualification=_passing(), canary_put=True)
+    uri = copy_uri(world.rows[src.name], canary.document_id)
+    assert probe.probed == [(src.name, uri, canary.model_dump())]
     assert _permissions(world) == ("proven", "")
 
 
@@ -465,6 +510,70 @@ def test_a_lost_turns_probe_is_retired_at_the_next_claim(
     assert len(probe.retired) == 2
 
 
+@pytest.mark.parametrize("kept", ["holds_unread", "hold_placed_since"])
+def test_a_probe_the_holds_keep_back_stays_named_and_skips_only_its_source(
+    world: ops._World,
+    mirror: Any,
+    library: ops._Library,
+    probe: _Probe,
+    monkeypatch: pytest.MonkeyPatch,
+    kept: str,
+) -> None:
+    """Fails when an access probe whose retirement the holds kept back, because they could
+    not be read or a hold placed since the read refused the delete, is forgotten (a claim
+    that drops the record anyway leaves a copy nothing names again), or when those holds
+    refuse the worker's whole claim: the source waits longest, so every later poll would
+    meet it first and no other source of the worker would start a turn. The last commit
+    stands with the copy named, the claim skips that source alone and names it blocked,
+    and the claim after the holds let the delete through retires the copy."""
+    monkeypatch.setattr(turns, "_retire_uris", _RETIRE_URIS)
+    src = _mirrored(world)
+    mirror.live = MIRROR
+    answer = ops._claim(features=CANARY)
+    canary = answer.source.qualify.canary  # type: ignore[union-attr]
+    uri = copy_uri(world.rows[src.name], canary.document_id)
+    library.docs[uri] = library.docs.pop(library.seed(src.source_id, canary.document_id))
+    held_documents = legal_holds.held_documents
+
+    async def unread(org: str, namespace: str, uris: list[str]) -> dict[str, tuple[int, ...]]:
+        raise HoldsUnreadable("the holds did not answer")
+
+    async def refused(input: Any, **_: Any) -> None:
+        raise LegalHoldError("held", namespace=MIRROR, held=[uri])
+
+    if kept == "holds_unread":
+        monkeypatch.setattr(legal_holds, "held_documents", unread)
+    else:
+        monkeypatch.setattr(ops.kh, "handle_knowledge_bulk_delete", refused)
+    done = ops._done(answer.claim, qualification=_passing(), canary_put=True)
+    assert done.qualification == "stored" and world.leases == {}
+    named = {"canary": canary.model_dump()}
+    assert world.detail()[conformance.TURN_KEY] == named and uri in library.docs
+    # Another source of the worker, whose turn ends after the probe's.
+    world.tick(1)
+    world.assign("guide")
+    other = ops._claim()
+    assert other.source.name == "guide"
+    ops._done(other.claim, name="guide")
+    world.tick(ops.INTERVAL)
+    lease = ops.domain.turn_lease_name(ops.ORG, ops.HOME, src.name)
+    assert ops._claim().source.name == "guide"  # the probe's source, first, was skipped
+    assert world.detail()[conformance.TURN_KEY] == named and uri in library.docs
+    assert lease not in world.leases and library.deletes == []
+    # A claim of that source alone starts no turn and says why.
+    alone = ops._claim(namespace=ops.HOME, name=src.name)
+    assert alone.status == "none"
+    assert [(a.name, a.status, a.reason) for a in alone.attention] == [
+        (src.name, "blocked", "holds_unreadable")
+    ]
+    assert world.detail()[conformance.TURN_KEY] == named and lease not in world.leases
+    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    monkeypatch.setattr(ops.kh, "handle_knowledge_bulk_delete", library.bulk_delete)
+    assert ops._claim(namespace=ops.HOME, name=src.name).status == "claimed"
+    assert uri not in library.docs and library.deletes == [[uri]]
+    assert conformance.TURN_KEY not in world.detail()
+
+
 def test_a_none_answer_names_mirrored_sources_whose_permissions_wait(
     world: ops._World, mirror: Any, probe: _Probe
 ) -> None:
@@ -488,6 +597,32 @@ def test_a_none_answer_names_mirrored_sources_whose_permissions_wait(
     assert [(a.name, a.status) for a in failed.attention] == [
         ("notes", turns.QUALIFICATION_REQUIRED)
     ]
+
+
+def test_a_mirrored_push_source_another_turn_holds_answers_a_wait_and_no_attention(
+    world: ops._World, mirror: Any
+) -> None:
+    """Fails when a named claim of a mirrored push source that another turn holds names
+    the source as waiting for a person, or answers no wait: its owner sends each access
+    list and no probe reads one, so the claim says only when to try again."""
+    world.assign(
+        access=MIRRORED_ACCESS,
+        permission_lag_bound_s=7200,
+        reader=PUSH_READER,
+        profile_digest=PUSH_PROFILE_DIGEST,
+        selection="listed",
+        items=(AssignedItem(id="*"),),
+    )
+    push = {
+        "readers": [PUSH_READER],
+        "profile_digests": [PUSH_PROFILE_DIGEST],
+        "namespace": ops.HOME,
+        "name": "notes",
+    }
+    assert ops._claim(**push).status == "claimed"
+    held = ops._claim(**push)
+    assert (held.status, held.attention) == ("none", [])
+    assert held.retry_after_s > 0
 
 
 def test_a_claim_keeps_every_key_it_does_not_set_and_an_unknown_word_asks_nothing(

@@ -27,6 +27,9 @@ MAX_DATE_CHARS = 40  # not a setting: the wire's bound on an ISO 8601 time with 
 CREATED_KEY = "source_created_at"
 AUTHOR_KEY = "source_author"
 ITEM_TYPE_KEY = "source_item_type"
+# The SHA-256 of the file a source worker's copy was read from (a batch's document type,
+# a put's original): the same bytes put again are not read again.
+BYTES_KEY = "source_bytes_sha256"
 # What a native write may also stamp of an item (`stamped`).
 STATUS_KEY = "source_status"  # `current` or `archived`
 TERMS_KEY = "source_terms"  # the terms a copy was kept under
@@ -37,9 +40,11 @@ IMPORTED_FROM_KEY = "source_imported_from"  # the archive an imported copy came 
 # The host's stable id of the item a copy holds, which a move or rename upstream keeps.
 DOCUMENT_ID_KEY = "source_document_id"
 # What a tracker team's turn records of a copy: the team its issue belongs to, or the data
-# set it came from, and how many comments its issue held when it was written.
+# set it came from, how many comments its issue held when it was written, and the newest
+# change among them, archived ones included ('' for none), which a fresh read compares.
 SOURCE_CONTAINER = "source_container"
 SOURCE_COMMENT_COUNT = "source_comment_count"
+SOURCE_COMMENTED_AT = "source_commented_at"
 # The card's admin and item tags a write stamped on a copy and its writer did not give it
 # itself (`card_tags.stamp`), never a facet tag: a tag that leaves the card is found by it.
 CATALOG_TAGS_KEY = "source_catalog_tags"
@@ -219,6 +224,7 @@ __all__ = [
     "MAX_LINK_CHARS",
     "MCP_COPY_KIND",
     "REPO_FILE_KIND",
+    "SOURCE_COMMENTED_AT",
     "SOURCE_COMMENT_COUNT",
     "SOURCE_CONTAINER",
     "STATUS_KEY",

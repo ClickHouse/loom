@@ -91,7 +91,7 @@ async def _ask(
 ) -> tuple[runtime.Ticket, runtime.Answer]:
     """One whole answer, opened and ended as `runtime.ask` opens and ends it."""
     ticket = await runtime.open_answer(auth or _caller(), org, NS, turn_key=key)
-    answer = runtime.Answer()
+    answer = runtime.Answer(ticket.answer_set)
     try:
         async for _ in runtime.stream(ticket, QUESTION, answer):
             pass
@@ -263,7 +263,7 @@ def test_a_streamed_answer_is_marked_before_its_citations_go_out(
     async def run() -> None:
         with cluster.on(a):
             ticket = await runtime.open_answer(_caller(), ORG, NS, turn_key=KEY)
-            answer = runtime.Answer()
+            answer = runtime.Answer(ticket.answer_set)
             chunks = runtime.stream(ticket, QUESTION, answer, live=True)
             try:
                 async for chunk in chunks:
@@ -457,7 +457,7 @@ def test_a_marker_is_written_past_the_requests_write_deadline(
             ticket = await runtime.open_answer(_caller(), ORG, NS, turn_key=KEY)
             monkeypatch.setattr(write_deadline, "DEADLINE_S", -1.0)
             write_deadline.start()  # drawn at admission, and passed by the answer's end
-            answer = runtime.Answer()
+            answer = runtime.Answer(ticket.answer_set)
             try:
                 async for _ in runtime.stream(ticket, QUESTION, answer, live=True):
                     pass
@@ -501,7 +501,7 @@ def test_a_deadline_while_the_marker_is_written_fails_no_answer(
     async def run() -> list[bytes]:
         with cluster.on(cluster.replica("a")):
             ticket = await runtime.open_answer(_caller(), ORG, NS, turn_key=KEY)
-            answer = runtime.Answer()
+            answer = runtime.Answer(ticket.answer_set)
             try:
                 return [c async for c in runtime.stream(ticket, QUESTION, answer, live=True)]
             finally:
@@ -674,6 +674,7 @@ def test_a_holder_never_reaches_the_client(
         subject="alice",
         operation="assistant.ask",
         pinned_user="",
+        acting_parties={},
         filed_under=ORG,
     )
     cluster.locks[f"assistant-turn:{owner.key}"] = {
@@ -691,6 +692,36 @@ def test_a_holder_never_reaches_the_client(
     refused = asyncio.run(run())
     assert refused.extra == {"reason": "running", "run_id": ""}
     assert "host-1" not in json.dumps(refused.to_detail()) and "host-1" not in caplog.text
+
+
+def test_the_turn_key_of_a_call_through_a_party_holds_the_party_in_its_client_key_alone(
+    cluster: FakeCluster,
+) -> None:
+    """A turn through a party is claimed under the key whose client key names the party
+    and which holds no party beside it: a lock under that key refuses the claim."""
+    owner = idempotency.scope(
+        json.dumps(["sa:ci", KEY]),
+        org=ORG,
+        subject="alice",
+        operation="assistant.ask",
+        pinned_user="",
+        acting_parties={},
+        filed_under=ORG,
+    )
+    cluster.locks[f"assistant-turn:{owner.key}"] = {
+        "holder": "host-1:42:abcd#not-a-run",
+        "renewed": cluster.now(),
+        "ttl": 60,
+    }
+
+    async def run() -> AnswerAlreadyStartedError:
+        through = _caller(impersonated_by="sa:ci")
+        with cluster.on(cluster.replica("a")):
+            with pytest.raises(AnswerAlreadyStartedError) as refused:
+                await turn_keys.claim(through, ORG, turn_key=KEY, run_id=_RUN)
+        return refused.value
+
+    assert asyncio.run(run()).extra == {"reason": "running", "run_id": ""}
 
 
 def test_a_crashed_holder_frees_the_key_at_its_ttl(

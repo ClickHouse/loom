@@ -6,7 +6,8 @@ app module of another plane may not import the erasure store.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any
 
 from server.erasure.domain.speaker_match import HashedPerson, SuppressionEntry
@@ -85,6 +86,27 @@ async def erased_whole_at(
     return tuple(decode(org, r) for r in rows)
 
 
+async def erased_whole_among(
+    org: str, namespace: str, address_sha256s: Sequence[str]
+) -> tuple[SuppressionEntry, ...]:
+    """The namespace's active entries that erased any of the documents at
+    `address_sha256s` whole, in creation order, from one read. ValueError as
+    `active_entries`."""
+    if not address_sha256s:
+        return ()
+    cap = settings.erasure_keep_out_max_entries
+    rows = await store.entries_erased_whole_among(org, namespace, address_sha256s, limit=cap + 1)
+    if len(rows) > cap:
+        raise _past(cap)
+    return tuple(decode(org, r) for r in rows)
+
+
+async def created_at_of(org: str, namespace: str, entry_ids: Sequence[str]) -> dict[str, datetime]:
+    """When each active entry of `entry_ids` of `namespace` was created, by id; an entry
+    removed since is absent."""
+    return await store.created_at_of(org, namespace, entry_ids)
+
+
 async def entry(org: str, namespace: str, entry_id: str) -> SuppressionEntry | None:
     """One entry in any state, every column decoded; None when no row holds it."""
     row = await store.entry(org, namespace, entry_id)
@@ -103,3 +125,9 @@ async def entry_ids(org: str, namespace: str) -> frozenset[str]:
     if len(ids) > cap:
         raise _past(cap)
     return frozenset(ids)
+
+
+async def emails_held(org: str, hashes: Sequence[str]) -> set[str]:
+    """Of the email hashes `hashes`, those a keep-out entry of any namespace of `org` holds,
+    in any state; raises when they cannot be read."""
+    return await store.email_hashes_held(org, hashes)

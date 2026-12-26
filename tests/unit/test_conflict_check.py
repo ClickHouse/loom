@@ -7,6 +7,7 @@ round trip, and the check issues none of them again."""
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as NS
@@ -136,9 +137,9 @@ async def test_a_kind_peer_at_0_95_gives_a_clear_verdict(env: NS, kind: str) -> 
 @pytest.mark.asyncio
 async def test_a_one_word_update_is_a_conflict_not_a_duplicate(env: NS) -> None:
     env.rows[:] = [
-        _row(_P1, "moshe_kahlon_profession", "Moshe Kahlon works in the field of politician", 0.02)
+        _row(_P1, "ivo_lark_profession", "Ivo Lark works in the field of politician", 0.02)
     ]
-    res = await _check("Moshe Kahlon works in the field of soldier", memory_key="kahlon_field")
+    res = await _check("Ivo Lark works in the field of soldier", memory_key="lark_field")
     assert res.verdict == "conflict"
 
 
@@ -170,6 +171,136 @@ async def test_templated_substitution_supersedes_under_newest_wins_only(
     assert (await _check(new, memory_key="user_basketball_origin")).verdict == "conflict"
 
 
+# (old key, old value, new key, new value): each key names its own value.
+_MEMBERS = [
+    (
+        "alice_allergy_peanut",  # another number of the word
+        "Alice is allergic to peanuts",
+        "alice_allergy_shellfish",
+        "Alice is allergic to shellfish",
+    ),
+    (
+        "alice_symptom_headache",  # its plural reads "headach"
+        "Alice suffers from headaches",
+        "alice_symptom_migraine",
+        "Alice suffers from migraines",
+    ),
+    (
+        "deps/billing/postgres",
+        "The billing service depends on Postgres",
+        "deps/billing/redis",
+        "The billing service depends on Redis",
+    ),
+    (
+        "ci-secret:NPM_TOKEN",
+        "The CI pipeline requires the secret NPM_TOKEN",
+        "ci-secret:PYPI_TOKEN",
+        "The CI pipeline requires the secret PYPI_TOKEN",
+    ),
+    (
+        "grant-mailbox-read",
+        '{"tool": "mailbox", "access": "read"}',
+        "grant-mailbox-write",
+        '{"tool": "mailbox", "access": "write"}',
+    ),
+    (
+        "anna_allergie_nüsse",
+        "Anna reagiert allergisch auf Nüsse",
+        "anna_allergie_schalentiere",
+        "Anna reagiert allergisch auf Schalentiere",
+    ),
+    (
+        "anna_adresse_hauptstrasse",  # "ß" and "ss" are one spelling
+        "Die Adresse von Anna ist die Hauptstraße",
+        "anna_adresse_gartenstrasse",
+        "Die Adresse von Anna ist die Gartenstraße",
+    ),
+]
+# The same shape, where the keys do not each name their own value.
+_UPDATES = [
+    ("timeout", "The default timeout is 30s", "default_timeout", "The default timeout is 60s"),
+    # only one key names its value
+    (
+        "italy_capital",
+        "The capital of Italy is Rome",
+        "italy_capital_milan",
+        "The capital of Italy is Milan",
+    ),
+    # the new key names the value it replaces
+    (
+        "queue_redis",
+        "The job queue runs on Redis",
+        "queue_kafka_replaces_redis",
+        "The job queue runs on Kafka",
+    ),
+    # a word both values hold names neither
+    (
+        "ui_mode",
+        "The dashboard opens in dark mode",
+        "ui_light",
+        "The dashboard opens in light mode",
+    ),
+    ("fact-1", "Alice is allergic to peanuts", "fact-2", "Alice is allergic to shellfish"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dist", [0.02, 0.1])  # above the duplicate gate, and below it
+@pytest.mark.parametrize(
+    ("pair", "verdict"),
+    [*((p, "conflict") for p in _MEMBERS), *((p, "refines") for p in _UPDATES)],
+)
+async def test_newest_wins_keeps_a_value_when_each_key_names_its_own(
+    env: NS, pair: tuple[str, str, str, str], verdict: str, dist: float
+) -> None:
+    """A key names the subject and the attribute, so keys that each hold their own value
+    list the members of a set: the pair is a conflict to judge. Both write paths apply it to
+    the stored form of a value, which escapes a letter outside ASCII."""
+    old_key, old, new_key, new = pair
+    old, new = (v if v.startswith("{") else json.dumps(v) for v in (old, new))
+    env.rows[:] = [_row(_P1, old_key, old, dist)]
+    res = await _check(new, memory_key=new_key, resolved_policy="newest_wins")
+    assert res.verdict == verdict and [p.memory_id for p in res.peers] == [_P1]
+    assert res.review is (verdict == "conflict")  # the resolver judges a kept pair
+    batch = conflict_rules.intra_batch_supersessions([old, new], [old_key, new_key])
+    assert batch == ([(0, 1)] if verdict == "refines" else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("later", [False, True])
+@pytest.mark.parametrize(
+    ("beside", "owed"),
+    [
+        (None, False),
+        (_row("p2", "storage_sqlite", "The default storage is SQLite", 0.05), True),
+        # the new value under another key: the same fact, no conflict
+        (_row("p2", "storage_now", "By default the storage is chDB", 0.01), False),
+    ],
+)
+async def test_a_member_left_live_beside_a_replaced_row_is_owed_a_judgement(
+    env: NS, beside: dict[str, Any] | None, owed: bool, later: bool
+) -> None:
+    """One write can replace one row and leave another, whose key names its own value. No
+    flag links that pair, so the resolver is asked to judge it. Where the first row is dated
+    after the write, nothing is replaced and the conflict names both."""
+    note = _row(_P1, "storage_note", "The default storage is Redis", 0.02)
+    env.rows[:] = [note | {"valid_at": datetime(2026, 6, 1)} if later else note]
+    if beside is not None:
+        env.rows.append(beside)
+    res = await _check(
+        "The default storage is chDB",
+        memory_key="storage_chdb",
+        new_valid_at=datetime(2026, 1, 1),
+        resolved_policy="newest_wins",
+    )
+    if later:
+        assert res.verdict == "conflict"
+        assert [p.memory_id for p in res.peers] == ([_P1, "p2"] if owed else [_P1])
+    else:
+        assert res.verdict == "refines" and [p.memory_id for p in res.refined_peers] == [_P1]
+    assert res.review is owed and [p.memory_id for p in res.disputed] == (["p2"] if owed else [])
+
+
 def test_templated_substitution_shape() -> None:
     from server.memory.domain.conflicts import templated_substitution as ts
 
@@ -177,9 +308,7 @@ def test_templated_substitution_shape() -> None:
         "User read that basketball was created in the country of United States of America.",
         "User read that basketball was created in the country of Soviet Union.",
     )
-    assert ts(
-        "The chairperson of Fatah is Mahmoud Abbas", "The chairperson of Fatah is Moshe Kahlon"
-    )
+    assert ts("The chairperson of Fatah is Hugo Banks", "The chairperson of Fatah is Ivo Lark")
     assert not ts("User likes the beach.", "This user enjoys spending time by the seashore.")
     assert not ts("PR 1 has a bug", "PR 1 has a bug: the root cause is a missing null check")
 
@@ -193,8 +322,8 @@ def test_duplicate_step_requires_the_same_content_words() -> None:
     )
     assert not same_content_words("Nolan Pierce is 26 years old", "Nolan Pierce is 27 years old")
     assert not same_content_words(
-        "Moshe Kahlon works in the field of politician",
-        "Moshe Kahlon works in the field of soldier",
+        "Ivo Lark works in the field of politician",
+        "Ivo Lark works in the field of soldier",
     )
     # A new value in new words is an update, not a paraphrase.
     assert not same_content_words("my PB is 27:10", "beat my PB, 26:30")

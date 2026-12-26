@@ -34,7 +34,14 @@ from server.knowledge.domain.addresses import canonical, key
 from server.knowledge.domain.item_links import AliasReason
 from server.knowledge.store import item_links as link_store
 from server.memory.app import entity_read
-from server.memory.domain.entity_kinds import EntityRecord, EntitySpec, TieRule, pair_ends
+from server.memory.domain.entity_kinds import (
+    EntityRecord,
+    EntitySpec,
+    LiveBinding,
+    LiveCall,
+    TieRule,
+    pair_ends,
+)
 from server.memory.domain.entity_suggest import PairEvidence, PairRow
 from server.memory.store import entity_pairs as pairs_store
 from server.memory.store import entity_records as store
@@ -385,10 +392,32 @@ async def test_no_caller_bound_with_sign_in_on_reads_nothing(
     world.alias("eng", "entity:service/pay", "entity:service/billing", AliasReason.EXTERNAL_KEY)
     with acting_as(None):
         got = await entity_read.resolve("acme", ["entity:service/billing", "entity:service/pay"])
-        assert await entity_read.describe("acme", "entity:service/billing") is None
+        assert await entity_read.served_records("acme", ["entity:service/billing"]) == {}
     assert set(got.values()) == {entity_read.UNRESOLVED}
     assert world.alias_reads == [[]]
     assert all(nss == [] for nss, _kind, _keys in world.key_reads)
+
+
+async def test_a_record_carries_its_kinds_live_binding_as_a_call_to_make(world: World) -> None:
+    """Fails when a fetched record loses its kind's live binding, or the binding is the
+    kind of another namespace's."""
+    bound = SERVICE.model_copy(
+        update={"live": LiveBinding(registration="inventory", operation="service", key_param="id")}
+    )
+    world.specs["eng"] = {"service": bound}
+    world.records += [_record("eng", "billing", seen=5), _record("ops", "billing", seen=1)]
+    view = await _described("entity:service/billing")
+    assert view is not None and view.live == LiveCall("inventory", "service", {"id": "billing"})
+    # Once ops's record is the one a read serves, ops binds nothing.
+    world.records.append(_record("ops", "billing", seen=9))
+    other = await _described("entity:service/billing")
+    assert other is not None and (other.namespace, other.live) == ("ops", None)
+
+
+async def _described(address: str) -> entity_read.RecordView | None:
+    """The record a fetch of `address` serves the caller, as the fetch describes it."""
+    served = (await entity_read.served_records("acme", [address])).get(address)
+    return None if served is None else await entity_read.describe_served("acme", served)
 
 
 async def test_a_resolve_past_its_bound_is_refused(world: World) -> None:
@@ -403,13 +432,10 @@ async def test_a_record_describes_itself_with_the_records_its_keys_join(world: W
         _record("eng", "search", match=["ticket:bb"]),
         _record("ops", "billing", seen=1),
     ]
-    view = await entity_read.describe("acme", "entity:service/billing")
+    view = await _described("entity:service/billing")
     assert view is not None
     assert (view.namespace, view.joined) == ("eng", ("entity:service/billing-v2",))
-    pinned = await entity_read.describe("acme", "entity:service/billing", namespace="ops")
-    assert pinned is not None and (pinned.namespace, pinned.joined) == ("ops", ())
-    assert await entity_read.describe("acme", "entity:service/billing", namespace="secret") is None
-    assert await entity_read.describe("acme", "not an address") is None
+    assert await entity_read.served_records("acme", ["not an address"]) == {}
     joined = await entity_read.joined("acme", ["entity:service/billing", "entity:service/x"])
     assert joined == {
         "entity:service/billing": ["entity:service/billing-v2"],
@@ -548,7 +574,7 @@ async def test_a_record_is_served_within_the_history_window_the_setting_names(
     monkeypatch.setattr(settings, "knowledge_entity_catalog_history_days", 45)
     world.records += [_record("eng", "billing")]
     await entity_read.resolve("acme", ["entity:service/billing"])
-    await entity_read.describe("acme", "entity:service/billing")
+    await _described("entity:service/billing")
     assert world.windows == [45, 45]
 
 

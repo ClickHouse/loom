@@ -101,11 +101,11 @@ async def _ask_bridge(ch: RecordingCH, c: dict[str, Any]) -> None:
         org=ORG,
         namespace=NS,
         agent=AGENT,
-        query="Where was Bernard Arnault born?",
+        query="Where was Ambroise Dufresnel born?",
         user_id="alice" if c["user_id"] else None,
         tags=["kind:fact"] if c["tags"] else [],
     )
-    await bridge_rows_by_key(asked, "Bernard Arnault")
+    await bridge_rows_by_key(asked, "Ambroise Dufresnel")
 
 
 async def _search_trace(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -258,6 +258,22 @@ async def _key_match_precheck(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     params: dict[str, Any] = {"org": ORG, "stems": _KEY_PARAMS["stems"]}
     await ch.query_all(key_match_precheck_sql(label_scope.key_sql(label_for([NS]), params)), params)
+
+
+async def _replaced_facts(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """What the found facts replaced, under the fact leg's own conditions."""
+    from server.memory.app.search.sql import replaced_facts_sql
+    from server.memory.domain.search_sql import _build_where, names_key_sql
+
+    q = _q(
+        include_superseded=True,
+        category="storage" if c["category"] else "",
+        user_id="alice" if c["user_id"] else None,
+    )
+    where, params = _build_where(q)
+    names = names_key_sql(q, params, alias="")
+    params |= {"qv": params.pop("q"), "page": [RowKey(NS, AGENT, "-", "-", "engine")]}
+    await ch.query_all(replaced_facts_sql(" AND ".join(where), names), params)
 
 
 async def _graph_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -824,7 +840,8 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, 5, memory_keys=["k1"] if c["vector"] else None, **window, ch=ch
     )
     await M.find_duplicate_clusters(ORG, NS, ch=ch)
-    await M.find_orphan_duplicates(ORG, NS, ch=ch)
+    await M.chained_duplicates(ORG, await label_scope.scope(ORG, [NS]), ch=ch)
+    await M.find_orphan_duplicates(ORG, NS, rings=[], ch=ch)
     # The served-duplicate truth read, the canonical read, the collapse worklist
     # The user_id axis drives both forms: a read bounded to one user and the whole namespace.
     dup_scope = (
@@ -1015,6 +1032,13 @@ async def _proposal_decision_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await pending_heads_by_keys(ORG, NS, ["k1", "k2"], cap=2000, ch=ch)
     head = {"memory_id": "00000000-0000-0000-0000-000000000001", "version": 1}
     await whole_rows(ORG, NS, [head], ch=ch)
+
+
+async def _memory_webhooks(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.store import webhooks
+
+    await webhooks.namespace_webhooks(ORG, NS, ch=ch)
+    await webhooks.live_webhooks(ch=ch)
 
 
 async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1318,11 +1342,11 @@ class _Runner:
         self.ch = ch
 
     def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
-        self.ch.calls.append(("query_all", sql, dict(parameters or {})))
+        self.ch.calls.append(("query_all", sql, dict(parameters or {}), None))
         return SimpleNamespace(result_rows=[(1,)])
 
     def command(self, sql: str, settings: Any = None) -> None:
-        self.ch.calls.append(("command", sql, {}))
+        self.ch.calls.append(("command", sql, {}, None))
 
     def close(self) -> None: ...
 
@@ -1580,6 +1604,12 @@ def cases() -> list[Case]:
             {"component": (False, True), "run_id": (False, True), "tags": (False, True, "every")},
         ),
         Case("key_match_precheck", HS, _key_match_precheck),
+        Case(
+            "replaced_facts",
+            HS,
+            _replaced_facts,
+            {"category": (False, True), "user_id": (False, True)},
+        ),
         # The arms that read loom.memory_embeddings outside the fact leg
         Case(
             "anchor_pool",
@@ -1657,6 +1687,7 @@ def cases() -> list[Case]:
             _memory_finders,
             {"scope": ("private", "shared"), "user_id": (False, True), "vector": (False, True)},
         ),
+        Case("memory_repo.webhooks", MR, _memory_webhooks, {}),
         Case("memory_repo.workers", MR, _memory_workers, {"filters": (False, True)}),
         Case("memory_repo.entity_write", MR, _entity_write, {}, rows=_entity_rows()),
         Case(

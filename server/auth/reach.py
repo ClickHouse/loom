@@ -167,9 +167,10 @@ class Reach:
     name (`agents.bot_of`), as the ledger, the read receipts and its own quota name it;
     `person` the person read as or for (by login handle once a person audience is compared
     with it): the token's own person, a delegation's or the one a trusted bot acts for;
-    `reader` the person mirrored documents are read as; `recorded` whether the ledger
-    records the audience: once every live process runs `AUDIENCE_MIGRATION` (`state`),
-    whose user erasure takes a person audience under any of the person's spellings."""
+    `reader` the person mirrored documents are read as; `recorded` whether every live
+    process runs `AUDIENCE_MIGRATION` (`state`): the ledger then records the audience,
+    whose user erasure takes a person audience under any of the person's spellings, and
+    an assistant answer may be served under it (`answer_set.admit_audience`)."""
 
     org: str
     mode: Mode = "own"
@@ -445,6 +446,18 @@ def note_served() -> None:
         held.served = True
 
 
+@contextmanager
+def rebound(reach: Reach) -> Iterator[None]:
+    """`reach` again for what its request records after its `bound` block ended, such as
+    a streamed answer's ledger row: `current` answers it. Its reads were counted in
+    `loom.read.audience` by that block, so nothing is counted here."""
+    token = _BOUND.set(_Bound(reach))
+    try:
+        yield
+    finally:
+        _BOUND.reset(token)
+
+
 def current() -> Reach | None:
     """The bound request's reach; None outside a bound request."""
     held = _BOUND.get()
@@ -467,6 +480,18 @@ def caller_only(r: Reach | None) -> AbstractContextManager[None]:
     if r is None or not r.narrowed:
         return nullcontext()
     return bound(dataclasses.replace(r, audience=SELF))
+
+
+def token_bound(auth: AuthInfo | None, org: str) -> AbstractContextManager[None]:
+    """The block reads as the token alone (`for_token`) where the request has bound no
+    reach: a step that runs before the transport binds the call's reach (the default
+    namespace of a call that names none, the fan-out an unaddressed search is addressed
+    among) then reads as the call will, and the gate admits a bot's delegated or strict
+    run to its working namespaces only within a bound run (`working`). Nothing changes
+    inside a bound request or with no caller."""
+    if auth is None or current() is not None:
+        return nullcontext()
+    return bound(for_token(auth, org))
 
 
 def narrowed() -> bool:
@@ -724,9 +749,11 @@ __all__ = [
     "note_withheld",
     "parse_audience",
     "person_of",
+    "rebound",
     "resolve",
     "sent_argument",
     "state",
+    "token_bound",
     "withheld_counts",
     "withheld_namespaces",
 ]

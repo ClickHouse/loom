@@ -152,6 +152,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     from server.knowledge.store import blobs
     from server.knowledge.store import chunks as chunks_repo
     from server.knowledge.store import documents as documents_repo
+    from server.knowledge.store import vector_copy as copy_repo
 
     async def insert_ingestion(row: dict[str, Any], **_: Any) -> None:
         w.jobs.append(dict(row))
@@ -392,7 +393,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(blobs, "read", read)
     monkeypatch.setattr(blobs, "put", put)
     monkeypatch.setattr(blobs, "locate", locate)
-    monkeypatch.setattr(chunks_repo, "vectors_by_input", vectors_by_input)
+    monkeypatch.setattr(copy_repo, "vectors_by_input", vectors_by_input)
     monkeypatch.setattr(chunks_repo, "insert_chunks", insert_chunks)
 
     async def count_active_for_doc(org: str, ns: str, uri: str, **_: Any) -> int:
@@ -3350,6 +3351,73 @@ def test_a_projection_that_fails_leaves_the_committed_job_and_warns(
         asyncio.run(pg_jobs.insert(row))
         assert asyncio.run(pg_jobs.save(row, 1)) == "saved"
     assert sum("not projected" in r.getMessage() for r in caplog.records) == 2
+
+
+def _job_row_stand_ins(
+    monkeypatch: pytest.MonkeyPatch, renewal: dict[str, int] | None
+) -> tuple[list[tuple[str, tuple[Any, ...]]], list[Any]]:
+    """`pg_jobs._write` over one job row whose take answers token 7 and whose renewals
+    answer `renewal`, and the thread renewals' `add` as a recorder, so no thread and no
+    ClickHouse client start: the statements sent, and the leases given to a thread."""
+    from server.core import leases
+
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+    on_thread: list[Any] = []
+
+    async def write(sql: str, *args: Any) -> Any:
+        sent.append((sql, args))
+        if sql is pg_jobs._TAKE:
+            return {"lease_token": 7, "row": {}}
+        return renewal if sql is pg_jobs._RENEW else None
+
+    monkeypatch.setattr(pg_jobs, "_write", write)
+    monkeypatch.setattr(leases._thread_renewals, "add", on_thread.append)
+    return sent, on_thread
+
+
+def test_under_postgres_a_run_renews_its_job_s_lease_on_the_row_past_its_ttl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each renewal is the job row's `_RENEW` under the take's token, sent from the event
+    loop: the run keeps its job past the lease's TTL, and the lease is given to no
+    renewal thread."""
+    sent, on_thread = _job_row_stand_ins(monkeypatch, {"?column?": 1})
+    key, ttl_s = ("org-a", "a", str(uuid.uuid4())), 1.2
+
+    async def run() -> None:
+        lease = await pg_jobs.take(*key, ttl_s=ttl_s)
+        assert lease is not None
+        async with lease.renewed():  # LeaseLost here is a lease no renewal reached
+            await asyncio.sleep(ttl_s * 1.25)
+
+    asyncio.run(run())
+    take, *renewals, release = sent
+    assert take == (pg_jobs._TAKE, (*key, ttl_s))
+    assert renewals and set(renewals) == {(pg_jobs._RENEW, (*key, 7, ttl_s))}
+    assert release == (pg_jobs._RELEASE, (*key, 7))
+    assert on_thread == []
+
+
+def test_under_postgres_a_renewal_that_finds_no_row_under_its_token_loses_the_lease(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another run took the job, or its row is gone: the renewal finds nothing, the block
+    is cancelled with LeaseLost and no later renewal is sent."""
+    from server.core import leases
+
+    sent, _ = _job_row_stand_ins(monkeypatch, None)
+    key, ttl_s = ("org-a", "a", str(uuid.uuid4())), 1.2
+
+    async def run() -> None:
+        lease = await pg_jobs.take(*key, ttl_s=ttl_s)
+        assert lease is not None
+        with pytest.raises(leases.LeaseLost):
+            async with lease.renewed():
+                await asyncio.sleep(ttl_s)
+        await asyncio.sleep(ttl_s / 3)  # two renewal periods past the loss
+
+    asyncio.run(run())
+    assert [sql for sql, _ in sent] == [pg_jobs._TAKE, pg_jobs._RENEW, pg_jobs._RELEASE]
 
 
 def test_under_postgres_an_expired_job_is_not_run(world: World, on_pg: None) -> None:

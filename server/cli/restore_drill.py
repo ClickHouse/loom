@@ -443,6 +443,7 @@ async def warm_up(
     part whose graph files did not restore is scanned whole. A scope not reached by
     `deadline` (monotonic) is not loaded, and their count goes to `errors`."""
     from server.core.ch import set_query_tag
+    from server.core.vectors.index import build
     from server.core.vectors.index import domain as vi
     from server.core.vectors.index import state as index_state
 
@@ -469,7 +470,7 @@ async def warm_up(
                             model=model,
                             of=key,
                             count=vi.CANDIDATE_COUNT,
-                            candidate_list=vi.SEARCH_CANDIDATE_LIST,
+                            candidate_list=build.candidate_list(),
                             seconds=vi.VERIFY_READ_SECONDS,
                         )
                     parts = await store.parts(s.org, s.namespace, model=model)
@@ -637,7 +638,7 @@ def _after_restore(journal: JournalRun, out: Measured, *, deadline: float) -> No
     finding of the drill, and `out` keeps what was measured before it."""
     from server.cli import restore
 
-    with restore.bulk_deadline(dry_run=False, restored="clickhouse"):
+    with restore.bulk_deadline(dry_run=False):
         try:
             run_connected(
                 lambda ch: measure(ch, journal, out, deadline=deadline, by_class=planes()),

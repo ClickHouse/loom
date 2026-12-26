@@ -773,6 +773,19 @@ async def test_a_previewed_item_names_the_class_its_stored_row_holds(
     ]
 
 
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+async def test_a_previewed_item_whose_row_names_no_class_is_read_as_copied(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """Fails when an item whose stored row holds no class, or one Loom does not know, names
+    the stored value, so the MCP fence does not wrap what the preview quotes of it."""
+    uri = "https://tracker.example.com/acme/1"
+    row = _ticket(uri, "see fix", parent="40").model_copy(update={"source_class": stored})
+    _sampling(monkeypatch, [row])
+    got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+    assert [(i.source_uri, i.source_class) for i in got.items] == [(uri, "imported")]
+
+
 async def test_preview_leaves_out_an_item_deleted_since_the_sample(
     profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -806,11 +819,13 @@ def _mirror(
     rows: list[DocumentRow],
     admitted: set[str],
     ahead: frozenset[str] = frozenset(),
+    unlisted: frozenset[str] = frozenset(),
 ) -> SimpleNamespace:
     """The sampled `rows` are copies in a mirror, which `eng` stands for: the plan admits
     a copy for as long as its address is in `admitted`, so a proof checked again after an
     address leaves it fails. For a copy in `ahead` the plan checks the access list of a
-    row one version past the head the preview read."""
+    row one version past the head the preview read. A copy in `unlisted` is one search
+    and listing do not show the caller, though its list admits them."""
     by_uri = {r.source_uri: r for r in rows}
 
     def document(uri: str) -> dict[str, Any]:
@@ -830,6 +845,7 @@ def _mirror(
         unread=False,
         current=lambda _item: True,
         current_evidence=lambda _evidence: True,
+        discoverable=lambda item: item.candidate["source_uri"] not in unlisted,
     )
 
     async def scope(org: str, namespace: str, **_: Any) -> LinkScope:
@@ -858,6 +874,26 @@ async def test_preview_retains_one_proof_of_every_mirrored_copy_it_may_read(
     assert [i.source_uri for i in got.items] == copies[: source_profile.PREVIEW_LISTED]
     ((held, items),) = retained
     assert held is plan and [a.candidate["source_uri"] for a in items] == copies
+
+
+async def test_preview_leaves_out_a_copy_search_and_listing_do_not_show_its_caller(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A preview draws copies its caller did not name, as a listing does: a copy the plan
+    admits that search and listing do not show the caller is neither listed nor counted,
+    its text is not read and the retained proof does not hold it."""
+    kept, unlisted = (f"https://tracker.example.com/acme/{n}" for n in (1, 2))
+    rows = [_ticket(u, "no URL", parent="40") for u in (kept, unlisted)]
+    _sampling(monkeypatch, rows, unread=frozenset({unlisted}))
+    plan = _mirror(monkeypatch, rows, {kept, unlisted}, unlisted=frozenset({unlisted}))
+    retained: list[Any] = []
+    monkeypatch.setattr(source_corpus, "Proofs", lambda plan, items: (plan, items))
+    monkeypatch.setattr(source_publication, "retain", retained.append)
+    got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+    assert got.sampled == 1 and [i.source_uri for i in got.items] == [kept]
+    assert unlisted not in got.model_dump_json()
+    ((held, items),) = retained
+    assert held is plan and [a.candidate["source_uri"] for a in items] == [kept]
 
 
 async def test_preview_leaves_out_a_copy_whose_checked_row_is_not_the_one_it_reads(

@@ -791,6 +791,13 @@ def description_of(markdown: str) -> str:
     return ""
 
 
+def description_without_hidden(content: str, marks: hidden_text.HiddenMarks | None) -> str:
+    """`content`'s description without the passages its `marks` hide (an extracted file's
+    white text, a hidden row): a list or a search answer never shows them."""
+    text = hidden_text.without_hidden(content, marks.spans)[0] if marks is not None else content
+    return description_of(text)
+
+
 __all__ = [
     "MEETING_NOTES",
     "MEETING_SECTIONS",
@@ -801,6 +808,7 @@ __all__ = [
     "comments_section",
     "coverage_of",
     "description_of",
+    "description_without_hidden",
     "drop_number_runs",
     "exported_markdown",
     "inner_blocks",

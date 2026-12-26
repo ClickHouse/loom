@@ -52,7 +52,7 @@ def _list_row(link: str, date: str) -> documents_repo.DocumentListRow:
         "namespace": "docs",
         "source_uri": "plan",
         "title": "Plan",
-        "source_class": "",
+        "source_class": "asserted",
         "description": "",
         "tags": [],
         "ingested_at": AT,
@@ -149,16 +149,18 @@ def test_list_fields_accepts_the_two_names() -> None:
     or a date its document has, which a reader cannot name in front of a build without
     them, or when a projected row of a document without one grows a key nobody named."""
     named = _listed(LINK, DATE, ["title", "source_link", "source_modified_at"])
+    # The class comes with a row whatever `fields` names: the MCP fence reads it.
     assert named == {
         "namespace": "docs",
         "source_uri": "plan",
         "title": "Plan",
+        "source_class": "asserted",
         "source_link": LINK,
         "source_modified_at": DATE,
     }
     assert _listed(LINK, DATE, ["title"]) == named
     # Without one, a row carries its key only when `fields` names it.
-    bare = {"namespace": "docs", "source_uri": "plan", "title": "Plan"}
+    bare = {"namespace": "docs", "source_uri": "plan", "title": "Plan", "source_class": "asserted"}
     assert _listed("", "", ["title"]) == bare
     assert _listed("", DATE, ["title"]) == {**bare, "source_modified_at": DATE}
     assert _listed("", "", ["title", "source_link"]) == {**bare, "source_link": None}

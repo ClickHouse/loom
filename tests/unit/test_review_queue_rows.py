@@ -288,6 +288,36 @@ async def test_a_mined_decision_s_quote_and_meeting_are_fenced_whatever_its_clas
         assert fenced["rows"][0][field].startswith(f"<<data {field} {nonce}>>")
 
 
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+async def test_a_decision_whose_row_names_no_class_is_served_as_copied(
+    queue: _Queue, stored: str
+) -> None:
+    """A queued decision whose row stores no class, or one Loom does not know, names
+    `imported`, as every other read of such a row does (`provenance.fenced_class`), so the
+    MCP fence wraps its outcome and scenario. Fails when the row names no class and its
+    text is served as written."""
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    nonce = "0123abcd"
+    row = queue.add(1).model_copy(update={"source_class": stored})
+    queue.heads[str(row.memory_id)] = row
+    queue.decisions.append(
+        DecisionRecord(
+            memory_key=row.memory_key,
+            record_json='{"outcome": "ship Friday", "category": "release", "scenario": "export"}',
+            created_at=NOW,
+            proposed=False,
+            record_id="rec-1",
+            identity=(row.agent, row.user_id, row.session_id),
+        )
+    )
+    (served,) = (await _list()).rows
+    assert served.source_class == "imported"
+    fenced, _ = fence_untrusted({"rows": [served.model_dump(mode="json")]}, nonce)
+    for field in ("outcome", "scenario"):
+        assert fenced["rows"][0][field].startswith(f"<<data {field} {nonce}>>")
+
+
 async def test_a_sensitive_decision_offers_no_review_that_needs_its_hash(queue: _Queue) -> None:
     row = queue.add(1, caller_item=True)
     queue.writer = True

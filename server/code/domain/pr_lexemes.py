@@ -1,4 +1,4 @@
-"""PR-text lexemes and linked issues for `loom.code_pr_history`.
+"""PR-text lexemes for `loom.code_pr_history`.
 
 A merged PR's title and description are the one place the repository says,
 in the vocabulary of a bug report, which files a problem lived in. The
@@ -17,14 +17,9 @@ What is stored per PR:
   hundred tokens and flatten the idf of the words that matter. The Loom
   decisions block (`server.memory.domain.pr_block`) goes too: it restates
   decisions recorded elsewhere.
-* `linked_issues` — the issues the description closes in the PR's own
-  repository: GitHub's closing keyword (close, fix, resolve and their -s
-  and -d forms) before `#123`, `owner/name#123` or the
-  `https://github.com/owner/name/issues/123` URL, the last two only when
-  `owner/name` is the PR's repository. A reference inside a fenced block, a
-  code span or an HTML comment closes nothing. Taken from the FULL body
-  without its Loom decisions block at fetch time (the stored excerpt is
-  capped at BODY_EXCERPT_CHARS).
+
+The issues a description closes come from Loom's closing rule
+(`server.code.domain.pr_links`); their titles join the lexemes.
 
 The row builder over these, `pr_history_row` in the store's row builders, is
 the single place the worker and the backfill CLI assemble a `code_pr_history`
@@ -38,7 +33,6 @@ from collections.abc import Iterable
 from typing import Final
 
 from server.code.domain.extract.tokenize import code_tokens
-from server.code.domain.markdown_code import without_code_or_comments
 from server.core.hashing import as_valid_unicode
 from server.core.html_comments import drop_comments
 from server.memory.domain.decision_statement import collapse_ws
@@ -47,18 +41,6 @@ from server.memory.domain.pr_block import strip_block
 # The stored `body_excerpt`: the start of the description, where the changelog
 # category sits.
 BODY_EXCERPT_CHARS: Final = 2000
-
-# A closing keyword, an optional colon, then `#123`, `owner/name#123` or the issue's URL
-# ("Closes: https://github.com/owner/name/issues/123"); `url` or `slug` holds the
-# repository the last two name, `number` the issue. The space runs are possessive: two
-# greedy runs around an optional colon split a long run every way. A name is at most 100
-# characters, so a run of name characters after each of many keywords is not read to its
-# end each time.
-LINKED_ISSUE_RE = re.compile(
-    r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b\s*+(?::\s*+)?"
-    r"(?:https?://github\.com/(?P<url>[\w.-]{1,100}/[\w.-]{1,100})/issues/"
-    r"|(?P<slug>[\w.-]{1,100}/[\w.-]{1,100})?#)(?P<number>\d+)"
-)
 
 _CI_BLOCK_RE = re.compile(
     r"<!-- CI automatic block start.*?(?:<!-- CI automatic block end[^>]*-->|$)", re.S
@@ -96,29 +78,6 @@ _PROSE_BOILERPLATE = (
     "this pull request is opened automatically",
     "generated with [claude code]",
 )
-
-_MAX_ISSUES = 20
-
-
-def linked_issues(body: str, *, repo: str = "") -> list[int]:
-    """Issue numbers the body closes in `repo` (`owner/name`), first-seen order,
-    de-duplicated, at most 20. A reference that names a repository counts when it names
-    `repo`, ignoring case; with no `repo` only `#123` counts. A reference inside a fenced
-    block that opens a line, a code span on one line or an HTML comment closes nothing,
-    whichever of them opens first; one in an indented code block or a fence inside a
-    blockquote is read."""
-    own = repo.lower()
-    out: list[int] = []
-    for m in LINKED_ISSUE_RE.finditer(without_code_or_comments(body or "")):
-        named = m["url"] or m["slug"]
-        if named is not None and named.lower() != own:
-            continue
-        n = int(m["number"])
-        if n and n not in out:
-            out.append(n)
-        if len(out) >= _MAX_ISSUES:
-            break
-    return out
 
 
 def strip_pr_template(body: str) -> str:

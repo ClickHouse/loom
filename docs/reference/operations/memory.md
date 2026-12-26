@@ -929,7 +929,7 @@ Collapse every duplicate pair of a namespace onto its canonical — no LLM, ever
 | `dry_run` | `bool` | Whether this was a count-only pass, echoed. |
 | `pairs` | `int` | Live `duplicate` rows naming a canonical (bounded by `limit`). |
 | `canonical_live` | `int` | ... whose canonical is a live active row. |
-| `orphans` | `int` | ... whose canonical is gone: memory.resolve_orphan_duplicates re-activates them. |
+| `orphans` | `int` | ... whose canonical is not a live active row: gone, conflicted or itself a duplicate. memory.resolve_orphan_duplicates re-activates those whose canonical is gone and those that name one another in a ring. |
 | `mirror_stale` | `int` | Mirror rows of live pairs still carrying a status other than `duplicate`. |
 | `restamped` | `int` | Mirror rows re-emitted as `duplicate` (0 under dry_run). |
 | `truncated` | `bool` | True when `limit` pairs were read, so more may remain: call again. |
@@ -1487,7 +1487,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `superseded_by` | `str` | For a `status='superseded'` row, the memory_id of the row that replaced it ('' otherwise) — the bundle turns it into a `supersedes` edge on the newer row. |
 | `duplicate_of` | `str` | The row this one duplicates (status='duplicate'), and the verdict the row shows on read, derived from `status` (active → clear, conflicted → conflict, duplicate, superseded). |
 | `conflict_verdict` | `str` | clear \| conflict \| duplicate \| superseded, as described above. |
-| `canonical_key` | `str \| None` | For a `status='duplicate'` row, the memory_key of the canonical that answers for it ("" when that row is no longer active — the orphan case `memory.resolve_orphan_duplicates` repairs). |
+| `canonical_key` | `str \| None` | For a `status='duplicate'` row, the memory_key of the canonical that answers for it ("" when that row is conflicted, itself a duplicate, or gone, the orphan case `memory.resolve_orphan_duplicates` repairs). |
 | `resolved_from` | `str \| None` | On an answer given by another row, the memory_key the caller asked for: a `follow: true` read that served a duplicate's canonical, or a memory.bulk_get chunk id answered by its parent fact. |
 | `tags` | `list[str]` | Surfaced so an in-place tag edit can preserve existing tags/entities rather than clobbering them. |
 | `entities` | `list[str]` | Entity names stored on the row (lowercased), internal sentinels left out. |
@@ -1541,6 +1541,8 @@ Fetch a memory by its UUID (not memory_key).
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `version` | `int \| None` | Nanosecond version. |
+| `version_text` | `str \| None` | The same version as decimal text for a client whose numbers can round it. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `kind_state` | `KindState \| None` | The row's kind and state; left out for a row of no kind and for a decision that is not set aside (its stage is `stage`). |
 | `origin` | `Literal['meeting', 'chat', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, document or recorded; left out for a row that is no decision. |
@@ -1570,7 +1572,6 @@ Fetch a memory by its UUID (not memory_key).
 | `memory_type` | `str \| None` | The row's memory type; None when not found. |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool \| None` | The stored value as written (text, object, list or scalar). |
 | `confidence` | `float \| None` | The writer's confidence in the fact, 0..1. |
-| `version` | `int \| None` | Nanosecond version of the live row. |
 | `created_at` | `datetime \| None` | When the key was first written; kept across later versions. |
 | `expires_at` | `datetime \| None` | When the row expires; None = no expiry. |
 | `valid_at` | `datetime \| None` | Real-world time the fact became true; None when never supplied. |
@@ -1939,7 +1940,7 @@ Assemble the provenance chain for a SHARED memory.
 | `mechanism` | `Literal['auto', 'review', 'import', 'unknown']` | auto = auto-promote worker; review = learnings.review; unknown = unmatched. |
 | `supporters` | `list[_LineageSupporter]` | The identities the shared row was promoted from; empty for a memory-only row. |
 | `candidate` | `_LineageCandidate \| None` | None for mechanism='auto' (bypasses the queue), GC'd queue rows, or a missed timing window. |
-| `audit_chain` | `list[_LineageAuditEvent]` | Up to 100 audit rows carrying the promotion event as request id; empty without one. |
+| `audit_chain` | `list[_LineageAuditEvent]` | The audit rows of the memory's own organization and namespace that carry the promotion event as request id: of the first 100, those the caller's label scope admits; empty without one. |
 
 ## `memory.link`
 
@@ -2306,6 +2307,7 @@ WHAT: Save a standing fact and protect it.
 | `char_limit` | `int \| None` | `None` | Server-enforced char cap on the stringified value (422 on exceed). |
 | `sensitivity` | `Literal['', 'low', 'medium', 'high']` | `''` | Sensitivity tier. 'high' = never embedded, searched or in a recency pack; read by key only, audited. '' = detect from the value: credentials, card numbers, SSNs, PINs high; email, phone, IBAN medium. |
 | `dry_run` | `bool` | `False` | True runs the write's checks and stores nothing: it answers the conflict verdict, peers and `next`, or the refusal the write gives the value (422 for a blacklist pattern or an earlier deletion). |
+| `wait_for_verdict` | `bool` | `False` | Wait for the conflict verdict, `peers` and `older`; default false: an unpinned new key may answer `pending`. |
 | `proposed` | `bool` | `False` | Store as a proposal, searchable once an admin of the namespace accepts it; default false. |
 | `citations` | `list[Citation]` | *(computed)* | With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. |
 | `derived_from` | `list[str] \| None` | `None` | Items this write was derived from, as memory:&lt;namespace>/&lt;key> or knowledge:&lt;namespace>/&lt;source_uri>; each one the writer reads joins the label. |
@@ -2328,9 +2330,10 @@ WHAT: Save a standing fact and protect it.
 | `merged_into_key` | `str` | On a `merge` the store already held this content under ANOTHER key; nothing was written at `memory_key`, so a get/lock/update of it finds no row. |
 | `degraded` | `list[str]` | What this answer fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`, such as `classify: caller_type_kept (ReadTimeout)`; left out of the response when empty. |
 | `retyped_from` | `str` | Set when the declared memory_type did not fit the value and the row was stored under another type (currently: 'procedural' on a value that is not a procedure body → 'semantic', tagged retyped_from:procedural). |
-| `conflict_verdict` | `str` | What the write-time conflict check decided about THIS write — clear \| merge \| duplicate \| conflict \| refines \| rejected (the last only on a dry run; a real write answers 409). |
+| `conflict_verdict` | `str` | What the write-time conflict check decided about THIS write — clear \| merge \| duplicate \| conflict \| refines \| rejected (the last only on a dry run; a real write answers 409). "pending" for a new memory that answered once stored: the check… |
 | `peers` | `list[MemorySetPeer]` | The rows the verdict was reached against (closest first, at most five): the key is the handle for memory.update, the excerpt what the store holds. |
-| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, the key to read on a merge into another key, memory.set with pinned=true on a merge the store has seen before, who decides a row stored as a proposal, who… |
+| `older` | `list[OlderNote]` | Earlier notes near this one that it may have made untrue, nearest first, at most `memory_set_older_max`; most still hold, and `next` says what to do. |
+| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, memory.restore of each other key the write replaced, the key to read on a merge into another key, memory.set with pinned=true on a merge the store has seen… |
 | `noop` | `bool` | True when this call wrote nothing: a `merge` (the store already held the fact; its row was reinforced instead) or a dry run. |
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), `not_searchable: ...` for a type memory.search leaves out (episodic, profile)… |
@@ -2380,7 +2383,8 @@ Accept, reject or reopen pending proposals by key, only with a decision the user
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `memory_keys` | `list[str]` | required | Keys of the proposals to decide, one pending row per key; a key that is not a proposal is left as is and reported. |
 | `decision` | `Literal['accept', 'reject', 'reopen']` | required | `accept` makes each proposal live (`active`, or `conflicted` when contradicted on trial); `reject` sets it `rejected`; `reopen` sets a rejected proposal waiting again. |
-| `approved_sha256` | `dict[str, str]` | *(computed)* | Required to decide a key: its `content_sha256` for the text the reviewer read, as `memory.get_by_id` or `memory.proposals` served it; a key with no hash is left undecided (`hash_required`). |
+| `approved_sha256` | `dict[str, str]` | *(computed)* | Unless using `approved_rows`, send each key's `content_sha256` as `memory.get_by_id` or `memory.proposals` served it; a key with no hash is left undecided (`hash_required`). |
+| `approved_rows` | `dict[str, ReviewedProposal]` | *(computed)* | To hold every decision to the exact version reviewed, send this map instead of approved_sha256. |
 | `reason` | `str` | `''` | Why; stored as the rejection reason on `reject` ("proposal rejected" when empty). |
 
 | Output field | Type | Meaning |
@@ -2620,6 +2624,7 @@ Write one typed record (schema name + fields, optional validity window); a newer
 | `valid_at` | `datetime \| None` | `None` | When the fact became true in the world, between 1970 and 2106; closes the superseded record's `valid_to`. |
 | `valid_to` | `datetime \| None` | `None` | When the fact stops being true, between 1970 and 2106; None = open-ended. |
 | `if_record_version` | `str \| None` | `None` | The `version` memory.record.query served for the key's active record, or "absent" for a key it served none: the write is refused 409 PRECONDITION_FAILED when the active record the caller is served differs. |
+| `source_class` | `Literal['derived', 'external', 'imported'] \| None` | `None` | Declare that this record was derived from other content (`derived`) or came from outside Loom (`external`, `imported`), whose text is then fenced as data where a model reads it. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -2633,6 +2638,7 @@ Write one typed record (schema name + fields, optional validity window); a newer
 | `superseded_record_id` | `str` | The key's previously active record, now `superseded`; empty when there was none. |
 | `conflicts` | `int` | Field disagreements with the superseded record written to the conflicts table. |
 | `finding` | `FindingLink \| None` | The lead link the record asserts when its schema declares `link`; left out otherwise, and when a later write of the key stored its record first, which links the key. |
+| `source_class` | `str` | `imported` or `external` when `fold` can hold text copied from outside Loom: the record written or the one it superseded was copied, or names no class; '' otherwise. |
 
 ## `memory.redact`
 
@@ -2745,7 +2751,7 @@ Scan (org, namespace) for orphaned duplicate rows and re-activate them.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `limit` | `int` | `500` | Max orphan rows to re-activate per call. |
+| `limit` | `int` | `500` | Max orphan rows to re-activate per call; a ring longer than this is taken whole. |
 | `dry_run` | `bool` | `False` | True lists the orphan candidates without re-activating them. |
 
 | Output field | Type | Meaning |
@@ -3113,6 +3119,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `char_limit` | `int \| None` | `None` | Server-enforced char cap on the stringified value (422 on exceed). |
 | `sensitivity` | `Literal['', 'low', 'medium', 'high']` | `''` | Sensitivity tier. 'high' = never embedded, searched or in a recency pack; read by key only, audited. '' = detect from the value: credentials, card numbers, SSNs, PINs high; email, phone, IBAN medium. |
 | `dry_run` | `bool` | `False` | True runs the write's checks and stores nothing: it answers the conflict verdict, peers and `next`, or the refusal the write gives the value (422 for a blacklist pattern or an earlier deletion). |
+| `wait_for_verdict` | `bool` | `False` | Wait for the conflict verdict, `peers` and `older`; default false: an unpinned new key may answer `pending`. |
 | `proposed` | `bool` | `False` | Store as a proposal, searchable once an admin of the namespace accepts it; default false. |
 | `citations` | `list[Citation]` | *(computed)* | With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. |
 | `derived_from` | `list[str] \| None` | `None` | Items this write was derived from, as memory:&lt;namespace>/&lt;key> or knowledge:&lt;namespace>/&lt;source_uri>; each one the writer reads joins the label. |
@@ -3135,9 +3142,10 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `merged_into_key` | `str` | On a `merge` the store already held this content under ANOTHER key; nothing was written at `memory_key`, so a get/lock/update of it finds no row. |
 | `degraded` | `list[str]` | What this answer fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`, such as `classify: caller_type_kept (ReadTimeout)`; left out of the response when empty. |
 | `retyped_from` | `str` | Set when the declared memory_type did not fit the value and the row was stored under another type (currently: 'procedural' on a value that is not a procedure body → 'semantic', tagged retyped_from:procedural). |
-| `conflict_verdict` | `str` | What the write-time conflict check decided about THIS write — clear \| merge \| duplicate \| conflict \| refines \| rejected (the last only on a dry run; a real write answers 409). |
+| `conflict_verdict` | `str` | What the write-time conflict check decided about THIS write — clear \| merge \| duplicate \| conflict \| refines \| rejected (the last only on a dry run; a real write answers 409). "pending" for a new memory that answered once stored: the check… |
 | `peers` | `list[MemorySetPeer]` | The rows the verdict was reached against (closest first, at most five): the key is the handle for memory.update, the excerpt what the store holds. |
-| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, the key to read on a merge into another key, memory.set with pinned=true on a merge the store has seen before, who decides a row stored as a proposal, who… |
+| `older` | `list[OlderNote]` | Earlier notes near this one that it may have made untrue, nearest first, at most `memory_set_older_max`; most still hold, and `next` says what to do. |
+| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, memory.restore of each other key the write replaced, the key to read on a merge into another key, memory.set with pinned=true on a merge the store has seen… |
 | `noop` | `bool` | True when this call wrote nothing: a `merge` (the store already held the fact; its row was reinforced instead) or a dry run. |
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), `not_searchable: ...` for a type memory.search leaves out (episodic, profile)… |
@@ -3403,19 +3411,19 @@ Run one expiry-sweep pass now — the same pass the `memory_expiry_sweep` worker
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace swept; required, so the gate checks the caller's admin role there (the worker sweeps every namespace). |
-| `limit` | `int` | `500` | At most this many expired rows handled in the pass. |
+| `limit` | `int` | `500` | Maximum rows due for expiry or a scheduled confidence change in this pass. |
 | `dry_run` | `bool` | `False` | True counts and samples what the pass would do, writing nothing. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `scanned` | `int` | Expired live rows the pass read. |
+| `scanned` | `int` | Candidates read for expiry or a scheduled confidence change. |
 | `tombstoned` | `int` | Rows tombstoned (or that would be, under `dry_run`). |
-| `demoted` | `int` | Rows demoted: expiry cleared, confidence scaled down (or would be, under `dry_run`). |
+| `demoted` | `int` | Rows processed for demotion, including observation timers. |
 | `anonymized` | `int` | Rows anonymized: value replaced by a marker, embeddings tombstoned, the shell row kept (or would be, under `dry_run`). |
-| `locked_skipped` | `int` | Rows left as they are because a lock refuses their post-action; reads still hide them. |
+| `locked_skipped` | `int` | Rows skipped when the pass encounters a lock. |
 | `moved_skipped` | `int` | Candidates skipped after renewal, deletion or source-head contention, including unchanged candidates left in a batch refused again. |
 | `dry_run` | `bool` | Echo of the request's `dry_run`. |
-| `sample` | `list[dict[str, Any]]` | Up to 20 handled rows: memory_key, namespace, agent, action, expired_at. |
+| `sample` | `list[dict[str, Any]]` | Up to 20 handled rows. |
 | `failures` | `list[str]` | Errors of the pass (`scan:`, `insert:`, `mirror:`); empty on a clean run. |
 
 ## `memory.timeline`
@@ -3455,7 +3463,7 @@ Return memories about an entity (or matching a tag filter) in strict temporal or
 
 ## `memory.touch`
 
-Change only a memory's expiry: set a new TTL (`ttl_seconds`) or clear it (`clear_expiry`), for one key or up to 1,000 (`memory_keys`), without rewriting its value, entities, conflict state or…
+Change only a memory's expiry: set a new TTL (`ttl_seconds`) or clear it (`clear_expiry`), for one key or up to 1,000 (`memory_keys`).
 
 `POST /v1/memory.touch` · not served over MCP · role `writer` · write · experimental
 
@@ -3469,15 +3477,17 @@ Change only a memory's expiry: set a new TTL (`ttl_seconds`) or clear it (`clear
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | `''` | One key to touch; send it or `memory_keys`, not both. |
 | `memory_keys` | `list[str]` | *(computed)* | Many keys of the same identity in one call — one read, one loom.memory insert, one batched embedding re-emit. |
-| `ttl_seconds` | `int \| None` | `None` | New expiry this many seconds from now; send it or `clear_expiry: true`, not both. |
+| `ttl_seconds` | `int \| None` | `None` | Send one of ttl_seconds, clear_expiry or clear_expiry_at_version. |
 | `clear_expiry` | `bool` | `False` | "never expire" — expires_at becomes NULL, and the row's `on_expire` and `expire_reason` go with it. |
+| `clear_expiry_at_version` | `int \| str \| None` | `None` | Clear only the named version of one memory_key. |
 | `on_expire` | `Literal['', 'tombstone', 'demote', 'anonymize']` | `''` | Optionally re-declare the post-action alongside the new expiry. |
 | `expire_reason` | `str` | `''` | Why the new expiry is set (at most 512 chars, not starting with `blacklist.sweep:`); '' keeps the row's reason, unless `clear_expiry` drops it. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `version` | `int \| None` | Nanosecond version. |
+| `version_text` | `str \| None` | The same version as decimal text for a client whose numbers can round it. |
 | `touched` | `bool` | single key: False when it doesn't exist; many: any touched |
-| `version` | `int \| None` | Single key: the new version (None when not touched). |
 | `expires_at` | `datetime \| None` | The new expiry of the touched rows; None when cleared or none touched. |
 | `results` | `list[MemoryTouchResult]` | With `memory_keys`, one row per asked key. |
 | `touched_count` | `int` | With `memory_keys`, how many keys were touched; 0 for one key. |

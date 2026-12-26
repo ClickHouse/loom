@@ -2,8 +2,8 @@
 the spec. A server that lists `link_patterns` is sent the pattern on every done commit
 and, with a report, the harness's check of it, never among the report's `checks`; an
 older server is sent neither. A turn whose `qualify` names `revision` qualifies the
-revision it binds, puts only the access probe, lists nothing, and sends the revision's
-contract as `revision_contract`, never as `contract`."""
+revision it binds, puts only the access probe, lists nothing, keeps no time for a batch,
+and sends the revision's contract as `revision_contract`, never as `contract`."""
 
 from __future__ import annotations
 
@@ -135,6 +135,21 @@ class _Proven:
         return {"outcome": "passed", "reason": "", "fixture": ""}
 
 
+class _Declares(Pages):
+    """A pages reader that reports the table contract it reads under, as a table
+    reader does."""
+
+    def contract_summary(self) -> dict[str, Any]:
+        return {
+            "contract": 1,
+            "kind": "table",
+            "access": "per_document",
+            "deletion_mode": "snapshot",
+            "permission_lag_s": 3600,
+            "kit": None,
+        }
+
+
 async def test_a_revision_turn_qualifies_the_revision_and_lists_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -154,7 +169,7 @@ async def test_a_revision_turn_qualifies_the_revision_and_lists_nothing(
     loom.features = [*_LINKS, "access_lists"]
     loom.qualify = {"stage": "live", "reason": "request", "revision": True, "canary": _CANARY}
     loom.held = ["gone"]  # a copy an ordinary turn's absence check would report
-    backend = ServiceBackend([assigned, revision], readers={"pages": Pages})
+    backend = ServiceBackend([assigned, revision], readers={"pages": _Declares})
     report = await _turn(loom, backend, sorted([assigned.digest, revision.digest]))
     assert report.outcome == "done"
     assert qualified == [revision.digest]
@@ -166,7 +181,7 @@ async def test_a_revision_turn_qualifies_the_revision_and_lists_nothing(
     assert last["revision_contract"] == _REVISED and "contract" not in last
     assert last["link_pattern"] == _PATTERN
     assert last["link_pattern_check"]["outcome"] == "passed"
-    for absent in ("reader_options", "reader_stats", "fields_digest"):
+    for absent in ("reader_options", "reader_stats", "fields_digest", "table_contract"):
         assert absent not in last
     _COMMIT.validate({**last, "org": "acme"})
 
@@ -194,3 +209,44 @@ async def test_a_revision_with_no_conformance_block_reports_that_it_claims_no_wo
     assert "revision_contract" not in last and "contract" not in last
     assert "link_pattern_check" not in last and last["link_pattern"] == ""
     _COMMIT.validate({**last, "org": "acme"})
+
+
+@pytest.mark.parametrize(
+    ("revision", "qualify_s"),
+    [(True, 150.0), (False, 75.0)],
+    ids=["revision turn", "qualification turn"],
+)
+async def test_only_a_turn_that_lists_keeps_time_for_its_last_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, revision: bool, qualify_s: float
+) -> None:
+    """Fails when a revision turn of a server that serves put_batch, which lists nothing
+    and sends no batch, qualifies in less than the 150 s of reading the shortest claim
+    leaves, or when a qualification before a listing runs into the time the turn keeps
+    for its last batch."""
+    profile = _profile(tmp_path, contract=_REVISED)
+    deadlines: list[float] = []
+
+    async def qualify(subject: Any, *, deadline: float, **_: Any) -> _Proven:
+        deadlines.append(deadline)
+        return _Proven(subject.spec_digest)
+
+    monkeypatch.setattr(sync.harness, "qualify", qualify)
+    loom = Loom(digest=profile.digest)
+    loom.features = [*_LINKS, sync.PUT_BATCH]
+    loom.turn_ends_in_s = 180
+    loom.qualify = {"stage": "live", "reason": "request", "revision": revision}
+    backend = ServiceBackend([profile], readers={"pages": Pages})
+    try:
+        report = await run_turn(
+            loom,
+            backend,
+            readers=[loom.reader],
+            digests=[profile.digest],
+            limits=SyncLimits(),
+            now=lambda: 0.0,
+        )
+    finally:
+        await backend.aclose()
+    assert report.outcome == "done"
+    assert deadlines == [qualify_s]
+    assert bool(loom.sent("put_batch")) is not revision

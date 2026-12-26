@@ -1528,33 +1528,46 @@ _HEAD_DOC = f"COALESCE(NULLIF(h.row->>'doc_id', ''), '{NIL_DOC_ID}')"
 
 
 async def purged_heads(
-    org: str, namespace: str, purged: Sequence[tuple[str, str, datetime]]
-) -> dict[str, tuple[int, bool]]:
+    org: str, namespace: str, purged: Sequence[tuple[str, str, int, datetime]]
+) -> dict[str, tuple[int, bool, bool]]:
     """The heads, live or deleted, each one a purged record matches, for the records
-    `purged` (address, document id, when the privacy removal record entered state `purged`),
-    as source to (version, named): `named` for a head that carries the document id a
-    record names at its address, which is the purged document's. A head committed before
-    the record entered the state is answered too, since each text write of the removed
-    document stored another id: it is the purged document's unless ClickHouse holds a row
-    of the address at or above its version, one the purge kept or a later write. A head
-    written since the purge carries another id and was committed later, and is not
-    answered. Postgres reads a head only at an address `purged` names."""
+    `purged` (address, document id, the version of the head the removal read or 0 for a
+    record that holds none, when the privacy removal record entered state `purged`), as
+    source to (version, named, timed). A head is answered when it carries the document
+    id a record names at its address, or was committed before a record of its address
+    entered the state: each text write of the removed document stored another id.
+    `named` for a head that is the purged document's whatever ClickHouse holds: it
+    carries the id a record names, or it was committed before a record entered the state
+    and stands at or below the version that record holds, so, while the address kept a
+    head, it is the head the removal read or an earlier text. `timed` for a head
+    committed before a record that holds no version entered the state: it is the purged
+    document's unless ClickHouse holds a row of the address at or above its version, one
+    the purge kept or a later write. An answered head that is neither was written above
+    the version its record holds, after the removal's read, and is kept. A head written
+    since the purge carries another id and was committed later, and is not answered,
+    whatever its version. Postgres reads a head only at an address `purged` names."""
     if not purged:
         return {}
     rows = await pg.fetch(
-        f"SELECT h.source_uri, h.version, bool_or({_HEAD_DOC} = p.doc_id) AS named "
+        "SELECT h.source_uri, h.version, "
+        f"bool_or({_HEAD_DOC} = p.doc_id "
+        "OR (h.version <= p.below AND h.committed_at < p.purged_at)) AS named, "
+        "bool_or(p.below = 0 AND h.committed_at < p.purged_at) AS timed "
         "FROM loom.knowledge_heads h "
-        "JOIN unnest($3::text[], $4::text[], $5::timestamptz[]) "
-        "AS p(source_uri, doc_id, purged_at) ON h.source_uri = p.source_uri "
+        "JOIN unnest($3::text[], $4::text[], $5::bigint[], $6::timestamptz[]) "
+        "AS p(source_uri, doc_id, below, purged_at) ON h.source_uri = p.source_uri "
         f"AND ({_HEAD_DOC} = p.doc_id OR h.committed_at < p.purged_at) "
         "WHERE h.org = $1 AND h.namespace = $2 GROUP BY h.source_uri, h.version",
         org,
         namespace,
-        [uri for uri, _, _ in purged],
-        [doc_id for _, doc_id, _ in purged],
-        [at for _, _, at in purged],
+        [uri for uri, _, _, _ in purged],
+        [doc_id for _, doc_id, _, _ in purged],
+        [below for _, _, below, _ in purged],
+        [at for _, _, _, at in purged],
     )
-    return {str(r["source_uri"]): (int(r["version"]), bool(r["named"])) for r in rows}
+    return {
+        str(r["source_uri"]): (int(r["version"]), bool(r["named"]), bool(r["timed"])) for r in rows
+    }
 
 
 # The sources of namespace $2 a purge emptied below a version ($3 addresses, $4 versions).
@@ -1635,7 +1648,8 @@ async def drop_purged(org: str, namespace: str, floors: Sequence[tuple[str, int]
 
 # A purge's addresses with their floors: every revision below `floor` goes, every
 # dataset catalog row below `vfloor` (`loom.documents` versions), and with `whole` the
-# finished jobs created before `removed_at`.
+# jobs created before `removed_at`, the per-item labels' references to the address and the
+# runs' reads of it.
 _FLOORS = (
     "unnest($3::text[], $4::bigint[], $5::bigint[], $6::bool[], $7::timestamptz[])"
     " AS f(source_uri, floor, vfloor, whole, removed_at)"
@@ -1659,17 +1673,34 @@ _PURGE_STEPS = (
     + _FLOORS
     + " WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = f.source_uri AND h.deleted"
     " AND h.revision < f.floor RETURNING h.row->>'doc_id' AS doc_id, NULL::float8 AS left_s",
-    # finished ingestion jobs of whole purges, created before the removal; an open one
-    # stays until a later pass, and one created since is a new write's
+    # the ingestion jobs of whole purges created before the removal, open or finished,
+    # the ones `_RESIDUE` counts; one created since is a new write's. A run of a deleted
+    # job stops at its next read or save (`ingest_run.JobGone`).
     "DELETE FROM loom.knowledge_jobs j USING "
     + _FLOORS
     + " WHERE j.org = $1 AND j.namespace = $2 AND j.source_uri = f.source_uri"
-    " AND f.whole AND j.created_at < f.removed_at AND j.state NOT IN ('pending', 'processing')"
+    " AND f.whole AND j.created_at < f.removed_at"
     " RETURNING NULL AS doc_id, NULL::float8 AS left_s",
     "DELETE FROM loom.knowledge_datasets k USING "
     + _FLOORS
     + " WHERE k.org = $1 AND k.namespace = $2 AND k.source_uri = f.source_uri"
     " AND k.doc_version < f.vfloor RETURNING NULL AS doc_id, NULL::float8 AS left_s",
+    # whole purges: the label items naming the address, by its mirror (the namespace),
+    # each set that held one retired by the marker row (`label_scope.RETIRED_ITEM`) in the
+    # same statement, so no label set that carried it reads again
+    "WITH gone AS (DELETE FROM loom.label_item_sets i USING "
+    + _FLOORS
+    + " WHERE i.org = $1 AND i.mirror = $2 AND i.source_uri = f.source_uri AND f.whole"
+    " RETURNING i.item_set_id)"
+    " INSERT INTO loom.label_item_sets (org, item_set_id, mirror, source_uri)"
+    " SELECT $1, item_set_id, '', '' FROM gone GROUP BY item_set_id"
+    " ON CONFLICT (org, item_set_id, mirror, source_uri) DO NOTHING"
+    " RETURNING NULL AS doc_id, NULL::float8 AS left_s",
+    # whole purges: the runs' reads of the address, by its mirror (the namespace)
+    "DELETE FROM loom.run_read_items r USING "
+    + _FLOORS
+    + " WHERE r.org = $1 AND r.namespace = $2 AND r.item = f.source_uri AND f.whole"
+    " RETURNING NULL AS doc_id, NULL::float8 AS left_s",
 )
 
 
@@ -1687,16 +1718,17 @@ async def delete_pg_knowledge_by_uris(
 ) -> set[str]:
     """Below each address's floor (`floors`, `floor_versions`, `whole` and `removed_at`
     aligned with `uris`), in one transaction under the namespace's document lock: deleted
-    heads (never a live one), deliveries, published copies, finished jobs created before
-    the removal (whole purges only) and dataset catalog rows; every removed `doc_id` and
-    each of `doc_ids` kept as deletion evidence, a live head's aside, so no write built
-    from a purged revision commits. A head the lock finds that the floors did not account for
-    (`locked_floors`) keeps its revision and what is newer. The key of a source left with no
-    head or owed delivery goes too (`DROP_KEYS`), the org marked owed a retirement
-    (`content_keys.mark_deleted`) and the receipt of each erasure of `sagas` raised to
-    it. Then the wait for the removed deliveries' publishers. Answers the addresses of a
-    whole purge such a head ended: a write since step 0, maybe not yet in ClickHouse. A
-    deadlock with a concurrent erasure runs the transaction again, three times in all."""
+    heads (never a live one), deliveries, published copies, dataset catalog rows and, for
+    whole purges only, the jobs created before the removal, the per-item labels' references
+    to the address and the runs' reads of it; every removed `doc_id` and each of `doc_ids`
+    kept as deletion evidence, a live head's aside, so no write built from a purged revision
+    commits. A head the lock finds that the floors did not account for (`locked_floors`)
+    keeps its revision and what is newer. The key of a source left with no head or owed
+    delivery goes too (`DROP_KEYS`), the org marked owed a retirement
+    (`content_keys.mark_deleted`) and the receipt of each erasure of `sagas` raised to it.
+    Then the wait for the removed deliveries' publishers. Answers the addresses of a whole
+    purge such a head ended: a write since step 0, maybe not yet in ClickHouse. A deadlock
+    with a concurrent erasure runs the transaction again, three times in all."""
     import asyncpg
 
     if not uris:
@@ -1896,6 +1928,12 @@ _RESIDUE = (
     f" FROM loom.knowledge_jobs j JOIN {_RESIDUE_FLOORS} ON j.source_uri = f.source_uri"
     " WHERE j.org = $1 AND j.namespace = $2 AND f.whole AND j.created_at < f.removed_at"
     " GROUP BY j.source_uri"
+    " UNION ALL SELECT i.source_uri, 'pg:loom.label_item_sets', count(*)"
+    f" FROM loom.label_item_sets i JOIN {_RESIDUE_FLOORS} ON i.source_uri = f.source_uri"
+    " WHERE i.org = $1 AND i.mirror = $2 AND f.whole GROUP BY i.source_uri"
+    " UNION ALL SELECT r.item, 'pg:loom.run_read_items', count(*)"
+    f" FROM loom.run_read_items r JOIN {_RESIDUE_FLOORS} ON r.item = f.source_uri"
+    " WHERE r.org = $1 AND r.namespace = $2 AND f.whole GROUP BY r.item"
 )
 
 
@@ -1908,9 +1946,9 @@ async def purge_residue(
     removed_at: Sequence[datetime | None],
 ) -> list[tuple[str, str, int]]:
     """What a purge by `delete_pg_knowledge_by_uris` leaves of these addresses: deleted
-    heads, deliveries and published copies below each floor, and every job of a whole
-    purge created before the removal, open ones included. (source_uri, table, rows) for
-    each table with a row left."""
+    heads, deliveries and published copies below each floor, every job of a whole purge
+    created before the removal, open ones included, and a whole purge's label items and
+    runs' reads of the address. (source_uri, table, rows) for each table with a row left."""
     if not uris:
         return []
     rows = await pg.fetch(

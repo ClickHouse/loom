@@ -70,6 +70,19 @@ function detail(over: Partial<KnowledgeSourceDetail> = {}): KnowledgeSourceDetai
   } as KnowledgeSourceDetail;
 }
 
+/** A source assigned to a worker whose copies live in the namespace. */
+function assignedDetail(over: Partial<KnowledgeSourceDetail> = {}): KnowledgeSourceDetail {
+  return detail({
+    kind: "mcp",
+    credential_mode: "worker",
+    worker_subject: "sa:fleet:scout",
+    managed_by: "alice",
+    recording_links: undefined,
+    backfill_days: null,
+    ...over,
+  });
+}
+
 function would(over: Partial<WouldDelete> = {}): WouldDelete {
   return {
     documents: 214,
@@ -745,6 +758,59 @@ describe("SourcePrivacyDialog: secrets", () => {
   });
 });
 
+describe("SourcePrivacyDialog: an assigned source's first-run window", () => {
+  const field = () => screen.getByRole("spinbutton", { name: "First run reads back (days)" });
+
+  // Fails when the field does not show the saved window, a window-only save is previewed or
+  // carries retention, a cleared window does not ask for every item, or the toast does not
+  // say what the first run reads.
+  it("saves a changed window at once, and a cleared one reads every item", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(assignedDetail({ backfill_days: 365 }));
+    vi.mocked(setSourceRetention).mockResolvedValueOnce(answer({ changed: true, backfill_days: null }));
+    const { user, onChanged } = open("mcp");
+    await screen.findByRole("switch", { name: "Delete automatically" });
+    expect(field()).toHaveValue(365);
+    expect(screen.getByText(/deletes nothing already stored/)).toBeInTheDocument();
+    const save = screen.getByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();
+    await user.clear(field());
+    await user.click(save);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(`The first run of ${NAME} reads every item.`, "ok"));
+    expect(sent()).toEqual([{ backfill_all: true }]);
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  // Fails when turning retention off drops the window saved with it.
+  it("turns retention off with the window", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(assignedDetail({ retention_days: 30 }));
+    vi.mocked(setSourceRetention).mockResolvedValueOnce(answer({ changed: true, backfill_days: 0 }));
+    const { user } = open("mcp");
+    await user.click(await screen.findByRole("switch", { name: "Delete automatically" }));
+    await user.type(field(), "0");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await user.click(await screen.findByRole("button", { name: "Turn off" }));
+    await waitFor(() => expect(sent()).toEqual([{ retention_days: 0, backfill_days: 0 }]));
+  });
+
+  // Fails when a typed window out of range can be saved or says nothing.
+  it("refuses a window out of range", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(assignedDetail());
+    const { user } = open("mcp");
+    await screen.findByRole("switch", { name: "Delete automatically" });
+    await user.type(field(), "36501");
+    expect(screen.getByText("First run: empty, or a whole number of days from 0 to 36,500.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
+  // Fails when a source that takes no window draws the field.
+  it("draws no window on another source", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail());
+    open();
+    await screen.findByRole("switch", { name: "Delete automatically" });
+    expect(screen.queryByRole("spinbutton", { name: "First run reads back (days)" })).toBeNull();
+  });
+});
+
 describe("SourcePrivacyDialog: accessibility", () => {
   it("labels every control", async () => {
     vi.mocked(inspectKnowledgeSource).mockResolvedValue(
@@ -762,11 +828,37 @@ describe("retentionChange", () => {
   // Fails when an unchanged value is sent again, or a save with nothing changed is offered.
   it("sends only what changed", () => {
     const d = detail({ kind: "gdrive", retention_days: 30, retention_scope: "discussions" });
-    expect(retentionChange(d, { on: "on", days: "30", scope: "discussions" })).toBeNull();
-    expect(retentionChange(d, { on: "on", days: "60", scope: "discussions" })).toEqual({ retention_days: 60 });
-    expect(retentionChange(d, { on: "off", days: "30", scope: "discussions" })).toEqual({ retention_days: 0 });
-    expect(retentionChange(d, { on: "on", days: "0", scope: "discussions" })).toBeNull();
-    expect(retentionChange(detail(), { on: "off", days: "30", scope: "" })).toBeNull();
+    expect(retentionChange(d, { on: "on", days: "30", scope: "discussions", window: "" })).toBeNull();
+    expect(retentionChange(d, { on: "on", days: "60", scope: "discussions", window: "" })).toEqual({
+      retention_days: 60,
+    });
+    expect(retentionChange(d, { on: "off", days: "30", scope: "discussions", window: "" })).toEqual({
+      retention_days: 0,
+    });
+    expect(retentionChange(d, { on: "on", days: "0", scope: "discussions", window: "" })).toBeNull();
+    expect(retentionChange(detail(), { on: "off", days: "30", scope: "", window: "" })).toBeNull();
+  });
+
+  // Fails when an assigned source's unchanged window is sent again, a cleared window does
+  // not ask for every item, a typed window out of range can be saved, or a window goes
+  // with a source that takes none.
+  it("sends an assigned source's window only when it changed", () => {
+    const off = { on: "off" as const, days: "30", scope: "" as const };
+    const d = assignedDetail({ backfill_days: 365 });
+    expect(retentionChange(d, { ...off, window: "365" })).toBeNull();
+    expect(retentionChange(d, { ...off, window: " 730 " })).toEqual({ backfill_days: 730 });
+    expect(retentionChange(d, { ...off, window: "0" })).toEqual({ backfill_days: 0 });
+    expect(retentionChange(d, { ...off, window: "" })).toEqual({ backfill_all: true });
+    expect(retentionChange(d, { ...off, window: "-1" })).toBeNull();
+    expect(retentionChange(d, { ...off, window: "36501" })).toBeNull();
+    expect(retentionChange(d, { on: "on", days: "90", scope: "", window: "30" })).toEqual({
+      retention_days: 90,
+      backfill_days: 30,
+    });
+    const every = assignedDetail({ backfill_days: null });
+    expect(retentionChange(every, { ...off, window: "" })).toBeNull();
+    expect(retentionChange(every, { ...off, window: "0" })).toEqual({ backfill_days: 0 });
+    expect(retentionChange(detail(), { ...off, window: "30" })).toBeNull();
   });
 });
 

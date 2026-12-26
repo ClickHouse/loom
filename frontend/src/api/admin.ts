@@ -396,6 +396,14 @@ export interface LabelPreview {
   admins_losing: string[];
   admins_losing_total: number;
   caller_keeps: boolean;
+  /** What the bots a `working_for` change names read there in their runs for people:
+   *  the live rows under the caller's label scope, those the bots did not write, and their
+   *  delegators with no grant (a lower bound when capped); null unless `working_for`
+   *  changes to a non-empty list. */
+  working_for_rows?: number | null;
+  working_for_rows_not_by_named_bots?: number | null;
+  working_for_delegators_without_grant?: number | null;
+  working_for_delegators_capped?: boolean;
   preview_sha256: string;
 }
 
@@ -574,6 +582,10 @@ export interface NamespaceRegisterFields extends SharedSettingsFields {
 export type RegisterResult = {
   writer_proposals?: string;
   registered: boolean;
+  /** True when the call created the namespace; false when it wrote a registered one's
+   *  settings or wrote nothing (`registered` false); absent from a server that does not
+   *  answer it. */
+  created?: boolean;
   namespace: string;
   updated_at: string;
   visibility?: string;
@@ -1030,6 +1042,22 @@ export interface ErasureListRow extends ErasureHoldFields {
   derived_erased?: Record<string, number> | null;
   derived_scrubbed?: Record<string, number> | null;
   derived_outside_scope?: number | null;
+  /** Its mirror lines that count a derived row behind a mirror, each with `derived`
+   *  alone: for a platform admin only. */
+  mirror_lines?: SpeakerReceiptMirror[] | null;
+}
+
+/** Mirrors `server/erasure/api/erasure.py::SpeakerReceiptMirror`: a mirror line of a
+ *  person receipt, included or left. */
+export interface SpeakerReceiptMirror {
+  code: string;
+  choice: "include" | "leave";
+  /** The person's documents erased there: for a platform admin only. */
+  count?: number | null;
+  /** The rows derived from the person's items behind the mirror that the erasure erased,
+   *  scrubbed or left outside its reach, which no other figure counts: for a platform
+   *  admin only. */
+  derived?: number | null;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::WaitingOnHold`: documents of an erasure a
@@ -1193,8 +1221,9 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   code_rows_stripped?: number | null;
   /** The upstream ids the preview matched, each as its hash. */
   matched_ids?: { kind: string; id_sha256: string; step: string }[] | null;
-  /** One line per mirror the request named; `count` for a platform admin only. */
-  mirror_lines?: { code: string; choice: "include" | "leave"; count?: number | null }[] | null;
+  /** One line per mirror the request named; `count` and `derived` for a platform admin
+   *  only, who also gets a line for each mirror it did not name that counts a derived row. */
+  mirror_lines?: SpeakerReceiptMirror[] | null;
   /** The source kinds whose upstream system keeps its own original. */
   upstream_holders?: string[] | null;
   /** The copies of the person's words Loom keeps no record of, which no erasure reaches. */
@@ -1238,6 +1267,25 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   /** What a user erasure erases, which no person erasure does: the same words on every
    *  person receipt. */
   user_erasure_sentence?: string | null;
+  /** The owners of the table and push sources whose copies the erasure reached, each told
+   *  the raw records it keeps are its own to erase; absent from a server a release behind. */
+  owner_notices?: OwnerNotice[];
+  /** The sources it reached past the notices one erasure sends, whose owners were not
+   *  told; absent from a server a release behind. */
+  owner_notices_cut?: number;
+}
+
+/** Mirrors `server/erasure/api/erasure.py::OwnerNotice`. */
+export interface OwnerNotice {
+  source: string;
+  namespace: string;
+  channel: "webhook" | "mail" | "none";
+  state: "pending" | "enqueued" | "delivered" | "failed";
+  /** Why it failed; '' otherwise. */
+  reason: string;
+  /** The source's copies the erasure reached; null on a receipt whose counts are withheld. */
+  documents: number | null;
+  raw_copy: "owner_managed";
 }
 
 /** Mirrors `server/erasure/api/erasure.py::AddedOutcome`. */

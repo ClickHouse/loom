@@ -24,6 +24,7 @@ from datetime import date, datetime
 from typing import Any, Literal, TypedDict, cast
 
 from server.core import ch_params
+from server.core.ch import decision_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.hashing import sha256_text
 from server.core.naming import MIRROR_PREFIX, not_reserved_sql
@@ -69,6 +70,9 @@ CARD_DEFAULTS: dict[str, Any] = {
     "terms_override": "",
     # flag or withhold: what a native source's reads do past its deletion bound.
     "deletion_lag_action": "flag",
+    "owner_webhook": "",
+    "derived": False,
+    "mail": "",
 }
 ROW_COLUMNS = (
     "org",
@@ -134,6 +138,9 @@ class CardRow(TypedDict):
     lag_bounds: str
     terms_override: str
     deletion_lag_action: str
+    owner_webhook: str
+    derived: bool
+    mail: str
 
 
 def card_row(
@@ -216,6 +223,43 @@ async def read_cards(
         (str(r["namespace"]), str(r["card_key"]), str(r["source_id"])): cast("CardRow", dict(r))
         for r in rows
     }
+
+
+async def owner_webhooks(
+    org: str, keys: Sequence[tuple[str, str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str, str], str]:
+    """{(namespace, card_key, source_id): owner webhook id} of the cards among `keys` that
+    name one, read across the org's namespaces."""
+    rows = await _select(
+        ("namespace", "card_key", "source_id", "owner_webhook"),
+        "org = {org:String} AND (namespace, card_key, source_id) "
+        "IN {keys:Array(Tuple(String, String, String))} AND owner_webhook != ''",
+        {"org": org},
+        keys,
+        ch,
+    )
+    return {
+        (str(r["namespace"]), str(r["card_key"]), str(r["source_id"])): str(r["owner_webhook"])
+        for r in rows
+    }
+
+
+async def read_mail(
+    org: str, namespace: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], str]:
+    """{(card_key, source_id): its `mail` column} of the cards among `keys` that name a mail
+    source's fields: what a claim, a commit and a list read to decide a mail source's
+    mailboxes. A decision read."""
+    with decision_reads():
+        rows = await _select(
+            ("card_key", "source_id", "mail"),
+            "org = {org:String} AND namespace = {ns:String} "
+            "AND (card_key, source_id) IN {keys:Array(Tuple(String, String))} AND mail != ''",
+            {"org": org, "ns": namespace},
+            keys,
+            ch,
+        )
+    return {(str(r["card_key"]), str(r["source_id"])): str(r["mail"]) for r in rows}
 
 
 async def read_card_tags(
@@ -326,20 +370,39 @@ async def withholding_cards(
     return [(str(r["namespace"]), str(r["card_key"]), str(r["source_id"])) for r in rows]
 
 
-async def card_authority(
-    org: str, namespace: str, card_key: str, source_id: str, *, ch: _CHClient | None = None
-) -> str | None:
-    """The stored grade of the card of `card_key` written for the source `source_id` in
+async def _card_value(
+    org: str, namespace: str, card_key: str, source_id: str, column: str, ch: _CHClient | None
+) -> Any:
+    """`column` of the card of `card_key` written for the source `source_id` in
     `namespace`; None when there is no such card."""
     rows = await _select(
-        ("authority",),
+        (column,),
         "org = {org:String} AND namespace = {ns:String} "
         "AND (card_key, source_id) IN {keys:Array(Tuple(String, String))}",
         {"org": org, "ns": namespace},
         [(card_key, source_id)],
         ch,
     )
-    return str(rows[0]["authority"]) if rows else None
+    return rows[0][column] if rows else None
+
+
+async def card_authority(
+    org: str, namespace: str, card_key: str, source_id: str, *, ch: _CHClient | None = None
+) -> str | None:
+    """The stored grade of the card of `card_key` written for the source `source_id` in
+    `namespace`; None when there is no such card."""
+    grade = await _card_value(org, namespace, card_key, source_id, "authority", ch)
+    return None if grade is None else str(grade)
+
+
+async def card_derived(
+    org: str, namespace: str, card_key: str, source_id: str, *, ch: _CHClient | None = None
+) -> bool:
+    """Whether the card of `card_key` written for `source_id` says its source's documents
+    are produced from Loom reads; False for no card. A decision read: the flag decides
+    whether an entry that declares nothing is refused or labelled as from outside Loom."""
+    with decision_reads():
+        return bool(await _card_value(org, namespace, card_key, source_id, "derived", ch))
 
 
 async def card_next_version(

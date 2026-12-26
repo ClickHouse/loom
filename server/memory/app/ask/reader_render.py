@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from server.core.ifc import UNTRUSTED_CLASSES
+from server.memory.app.served_superseded import superseded_label
 from server.memory.domain import code_change, prompt_fence, replaced_names, served_label
 from server.memory.domain.check_flags import check_lines
 from server.memory.domain.context_layout import (
@@ -93,7 +94,8 @@ def reader_block(
     label before its served text (`served_label.text`), and no `[use: …]`: a step beside
     the label would be a second instruction on one line. A hit that names what a replaced
     decision was about says so after its label (`replaced_names.lead`); a hit memory.ask
-    reads carries no such mark. An out-of-date or upstream-changed hit prints no code
+    reads carries no such mark. A replaced hit says so before all of these, as memory.ask's
+    line does (`superseded_label`). An out-of-date or upstream-changed hit prints no code
     note, and an out-of-date one names the writer of a row the caller did not write after
     its type (`by=`, from its event's `writer`, set only on a server with sign-in). The
     text of a hit copied from outside Loom (`UNTRUSTED_CLASSES`), with what it names of a
@@ -178,7 +180,12 @@ def reader_block(
         quiet = event or lbl.startswith(served_label.UPSTREAM_MARK)
         code = "" if quiet else code_change.hit_note(h)
         by = author_label([writer]) if writer else ""
-        text = served_label.lead(lbl) + names_lead + (f"{lead} {text}" if lead else text)
+        text = (
+            served_label.lead(superseded_label(h))
+            + served_label.lead(lbl)
+            + names_lead
+            + (f"{lead} {text}" if lead else text)
+        )
         checks, term = _check_part(h)
         fenced = fenced or term
         items = ""

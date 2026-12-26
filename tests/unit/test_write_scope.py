@@ -389,6 +389,7 @@ def test_point_write_same_key_batch_under_a_namespace_wide_token_reads_the_named
             org="o", namespace="n", agent="a", user_id="bob", memory_key="seat", value="window"
         ),
         "m-bob",
+        expires_at=None,
     )
     ch = _SqlCH()
     _run_as(
@@ -419,7 +420,9 @@ def test_update_by_id_supersession_under_a_namespace_wide_token_reads_the_existi
     ch = _SqlCH()
     _run_as(
         _namespace_wide(),
-        lambda: _revision_supersession("o", existing, "aisle", [], ch, "newest_wins", []),
+        lambda: _revision_supersession(
+            "o", existing, "aisle", [], ch, "newest_wins", [], expires_at=None, valid_to=None
+        ),
     )
     assert _scoped_to(ch, "bob")
 
@@ -750,7 +753,13 @@ def test_set_from_messages_skips_its_record_projection_when_narrowed(monkeypatch
     monkeypatch.setattr(records, "handle_memory_schema_register", schema_register)
     monkeypatch.setattr(records, "schema_row", no_schema)
     inp = SimpleNamespace(
-        org="o", namespace="n", agent="a", user_id="U", session_id="-", memory_key="k"
+        org="o",
+        namespace="n",
+        agent="a",
+        user_id="U",
+        session_id="-",
+        memory_key="k",
+        source_class=None,
     )
 
     def project() -> Any:

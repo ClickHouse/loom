@@ -102,7 +102,10 @@ const pack = new Datapack("acme", "support", {
 });
 const bot = pack.agent("assistant");
 
-await bot.remember("deploy_window", "Deploys run Tue and Thu only; never Friday.");
+// waits until a search finds the new key
+await bot.remember("deploy_window", "Deploys run Tue and Thu only; never Friday.", {
+  wait_for_verdict: true,
+});
 const hits = await bot.recall("when can we deploy?", { top_k: 5 });
 const answer = await bot.ask("When is the deploy window?");
 if (!answer.abstain) console.log(answer.answer, answer.memory_keys);
@@ -316,7 +319,7 @@ const status = await loom.knowledge.ingestFile({
 ### The assistant
 
 `loom.assistant.stream({ namespace, question, history, answerChars, turnKey,
-historyBudgetChars, effort, signal, readTimeoutMs })` asks the Loom assistant through
+historyBudgetChars, effort, namespaces, audience, signal, readTimeoutMs })` asks the Loom assistant through
 `POST /v1/assistant/chat/completions` as the client's token and yields
 `{ type: "text", text }` for each piece of the answer, then
 one `{ type: "answer", answer }` with its `runId`, usage and the citations the server
@@ -359,7 +362,14 @@ not read. `turnKey` names the question (1 to 128 letters, digits, `.`, `_`, `:` 
 a repeat with the same key while that answer runs, or after it completed, throws
 `AnswerAlreadyStarted` with `reason` (`running` or `completed`) and the first answer's
 `runId` ([turn keys](../architecture/assistant.md#turn-keys)). A server that predates
-options sends no completion, so with `completion` null they may not have been read. The live
+options sends no completion, so with `completion` null they may not have been read.
+`namespaces` names more namespaces to read and `audience` the reader the answer is written
+for, sent in the body's `loom` object, the audience in the `X-Loom-Audience` header too
+([answer sets](../architecture/answer-sets.md)); the answer's `namespacesRead`,
+`namespacesUnreadCount` and `audience` say what it read (empty from an older server), and
+a server that did not apply either throws `NotAppliedError` once the answer ends, in place
+of the answer. The audience travels as a header, so it must be printable ASCII: for a
+person whose address is not, send `user:<handle>`. The live
 `loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a newer
 server sends, are skipped, and `loom.done` is read into `completion`. A refusal throws
 its typed error before any text; an `error` event after the answer began throws the same
@@ -636,7 +646,7 @@ Writes need a nonempty namespace, and a ranked search asks for at most `searchTo
 
 `loomTools(agent, scope)` from `@clickhouse/loom/integrations/mastra` returns `AgentTools`
 as Mastra tools keyed by name, built with `createTool` from `@mastra/core`, an optional peer
-dependency (`@mastra/core` 1.83.x, whose dependencies need Node 22.22 or later).
+dependency (`@mastra/core` 1.83.x or 1.91.x, whose dependencies need Node 22.22 or later).
 `loomTools(agent, {}, { tools })` serves a loaded `ToolsetTools` in their place, and
 throws beside a scope or the verbs' options.
 `LoomMemoryStorage(agent, { resourceId, storeId? })` from the same entry point implements
@@ -762,6 +772,13 @@ own class answers (`detail` stays what the server sent):
   `dependency` (`PUBLICATION_PENDING`: the write is committed and its rows follow;
   `RETRY_BUDGET_EXHAUSTED`: the server's retries to a model provider are past their share,
   and a resend adds to that load), not retryable;
+- a push turn that cannot go on (`PushError`, `PushNotDue` or `PushTurnExpired`, from
+  [`PushSession`](../guides/document-worker-as-a-service.md#documents-an-owners-service-pushes)
+  is `dependency` and retryable when it carries a wait (`retryAfterS` above 0): run the
+  session again after it. With no wait it is not retryable, and has the category the item
+  above gives its code, or `internal` for any other code: the SDK reads its own list, so a
+  code only the server's body classes `configuration`, such as `PROVIDER_REFUSED`, is
+  `internal` here;
 - a 5xx on an op that is not idempotent is not retryable, since the call may have written,
   unless its code proves the handler never ran (`AUTH_UNAVAILABLE`). This is stricter than
   the server, which also keeps a refusal it makes before dispatch retryable

@@ -3,9 +3,11 @@ of each fault with the heal that ends it, the seeded op sequence of the workload
 setup rule that holds every enabled worker's pass deadline at 900 s, so the org stop wait
 of F4 (`org_delete.stop_bound_s`) ends within the run.
 
-Three profiles, each a timeline of the faults its mode has: `postgres` (the Postgres
+Four profiles, each a timeline of the faults its mode has: `postgres` (the Postgres
 authority beside two ClickHouse replicas), `clickhouse` (ClickHouse-only on the same two
-replicas) and `lite` (Loom Lite, one process on embedded chDB).
+replicas), `lite` (Loom Lite, one process on embedded chDB) and `content` (the Postgres
+authority with its content shards, whose timeline runs the registered content cases,
+cases.py).
 
 Pure: no I/O. The gate records the timeline and the seed in its artifact with the build.
 """
@@ -17,24 +19,37 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-PROFILES = ("postgres", "clickhouse", "lite")
-# The gate's cases: the faults, the three invariants and the two-store reconciliation.
-CASES = ("F1a", "F1b", "F2", "F3", "F4", "F5", "F6", "F7", "F8a", "F8b", "I1", "I2", "I3", "R")
+from scripts.gates.testsupport.fault_gate import cases as content_cases
+
+PROFILES = ("postgres", "clickhouse", "lite", "content")
+# The gate's cases: the faults, the invariants (I4 on content shards alone) and the
+# two-store reconciliation.
+CASES = (
+    *("F1a", "F1b", "F2", "F3", "F4", "F5", "F6", "F7", "F8a", "F8b"),
+    *("I1", "I2", "I3", "I4", "R"),
+)
 
 # Each profile's job timeout in .github/workflows/fault-gate.yml, past its budget.
-JOB_TIMEOUT_MIN = {"postgres": 200, "clickhouse": 185, "lite": 80}
+JOB_TIMEOUT_MIN = {"postgres": 200, "clickhouse": 185, "lite": 80, "content": 105}
 # A worker pass deadline the org stop wait can wait out within F4.
 MAX_DEADLINE_S = 900.0
 # The lease TTL's floor (catalog: supervisor_lease_ttl_s ge=24); two terms are 48 s.
 LEASE_TTL_S = 24
 # The lane slot TTL (server/memory/app/pg_lanes.py) that F3 stops its sender past, twice.
 LANE_TTL_S = 10.0
+# Under ClickHouse alone `memory.set` answers a new key before its search document is
+# stored, and a kill or an outage can lose the step that stores it. The embedding worker's
+# orphan scan takes such a row once it is ORPHAN_GRACE_S old, longer than F2 holds an
+# insert (60 s), on a pass at most ORPHAN_SCAN_S after the last (its idle interval).
+ORPHAN_GRACE_S = 90
+ORPHAN_SCAN_S = 30
 # The oracle's checks in each profile: R compares Postgres with every replica, or under
 # ClickHouse-only the two replicas with each other; Lite holds one copy.
 CHECKS = {
     "postgres": ("I1", "I2", "I3", "R"),
     "clickhouse": ("I1", "I2", "I3", "R"),
     "lite": ("I1", "I2", "I3"),
+    "content": ("I1", "I2", "I3", "I4", "R"),
 }
 
 ORGS = ("fg-a", "fg-b", "fg-c", "fg-d")
@@ -83,22 +98,34 @@ _REPLICATED_ENV: dict[str, str] = {
     "LOOM_ORG_DELETE_GRACE_DAYS": "0",
     "LOOM_ORG_DELETE_INTERVAL_SECONDS": "600",
 }
+_POSTGRES_ENV: dict[str, str] = {
+    **_REPLICATED_ENV,
+    "LOOM_STORAGE_AUTHORITY": "postgres",
+    "LOOM_PG_POOL_MAX_SIZE": "2",
+    "LOOM_PG_DEDICATED_MAX_SESSIONS": "1",
+    "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS": "1",
+    "LOOM_PG_ACQUIRE_WAIT_MS": "5000",
+    "LOOM_PG_DURABILITY": "synchronous",
+    "LOOM_SQL_SURFACE_PG_HOST": "primary:5432",
+    "LOOM_PG_CONTENT_KEY_RETIRE_INTERVAL_S": "60",
+    "LOOM_ROUTER_PLACEMENTS_PER_MINUTE": "600",
+}
+# The profiles in which a search document can follow its write's answer.
+_CLICKHOUSE_ALONE_ENV: dict[str, str] = {
+    "LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS": str(ORPHAN_GRACE_S),
+    "LOOM_EMBEDDING_WORKER_IDLE_INTERVAL_SECONDS": str(ORPHAN_SCAN_S),
+}
 _PROFILE_ENV: dict[str, dict[str, str]] = {
-    "postgres": {
+    "postgres": _POSTGRES_ENV,
+    "clickhouse": {
         **_REPLICATED_ENV,
-        "LOOM_STORAGE_AUTHORITY": "postgres",
-        "LOOM_PG_POOL_MAX_SIZE": "2",
-        "LOOM_PG_DEDICATED_MAX_SESSIONS": "1",
-        "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS": "1",
-        "LOOM_PG_ACQUIRE_WAIT_MS": "5000",
-        "LOOM_PG_DURABILITY": "synchronous",
-        "LOOM_SQL_SURFACE_PG_HOST": "primary:5432",
-        "LOOM_PG_CONTENT_KEY_RETIRE_INTERVAL_S": "60",
-        "LOOM_ROUTER_PLACEMENTS_PER_MINUTE": "600",
+        **_CLICKHOUSE_ALONE_ENV,
+        "LOOM_STORAGE_AUTHORITY": "clickhouse",
     },
-    "clickhouse": {**_REPLICATED_ENV, "LOOM_STORAGE_AUTHORITY": "clickhouse"},
+    # The shards are containers beside the Postgres profile's deployment (deployment.py).
+    "content": _POSTGRES_ENV,
     # The Lite launcher sets LOOM_STORAGE=chdb; the one process runs the workers.
-    "lite": {},
+    "lite": _CLICKHOUSE_ALONE_ENV,
 }
 
 
@@ -223,15 +250,7 @@ def _postgres(victim: int) -> tuple[Phase, ...]:
         ),
         Phase("quiesce 1", 10, (Step("quiesce"),)),
         Phase("oracle 1", 9, (Step("oracle"),)),
-        Phase(
-            "leakage",
-            17,
-            (
-                Step("restart_bc", args={"workers": "off"}),
-                Step("leakage"),
-                Step("restart_bc", args={"workers": "auto"}),
-            ),
-        ),
+        _leakage(),
         _f4(registry=True),
         Phase("quiesce 2", 10, (Step("quiesce"),)),
         Phase("oracle 2", 10, (Step("oracle"),)),
@@ -292,6 +311,22 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
             16,
             (Step("restart_bc", args={"workers": "off"}), Step("leakage")),
         ),
+        Phase("oracle 2", 10, (Step("oracle"),)),
+        Phase("teardown", 2),
+    )
+
+
+def _content(_: int) -> tuple[Phase, ...]:
+    """The registered content cases on the Postgres deployment with content shards, whose
+    containers setup starts too, then the leakage file against the shards the cases left.
+    The gate's own faults run in the postgres profile, and none reaches a shard."""
+    return (
+        Phase("setup", 22),
+        Phase("preload", 8, (Step("preload"), Step("workload_start"))),
+        *(case.phase for case in content_cases.CASES.values()),
+        Phase("quiesce", 10, (Step("quiesce"),)),
+        Phase("oracle 1", 10, (Step("oracle"),)),
+        _leakage(),
         Phase("oracle 2", 10, (Step("oracle"),)),
         Phase("teardown", 2),
     )
@@ -390,7 +425,26 @@ def _f4(*, registry: bool) -> Phase:
     )
 
 
-_TIMELINES = {"postgres": _postgres, "clickhouse": _clickhouse, "lite": _lite}
+def _leakage() -> Phase:
+    """tests/integration/test_cross_principal_leakage.py whole, with no workers on B and C
+    while it runs, as in the tenant-isolation job."""
+    return Phase(
+        "leakage",
+        17,
+        (
+            Step("restart_bc", args={"workers": "off"}),
+            Step("leakage"),
+            Step("restart_bc", args={"workers": "auto"}),
+        ),
+    )
+
+
+_TIMELINES = {
+    "postgres": _postgres,
+    "clickhouse": _clickhouse,
+    "lite": _lite,
+    "content": _content,
+}
 
 
 def hosted(seed: int, oracle_min: float, lease_ttl_s: int) -> tuple[Phase, ...]:

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pydantic
 import pytest
@@ -46,17 +47,19 @@ from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 SECRET = "G0123SECR"
 OTHER_SECRET = "G0123TWO1"
 MIRROR = "acl-0123456789abcdef01234567"
+ENSURE_MIRROR = mirrors.ensure_mirror  # the real one, which `private` replaces
 MEMBERS = {"private_channels": {"access": "members"}}
 NAMESPACE = {"private_channels": {"access": "namespace"}, "audience_attested": True}
 
 
 @pytest.fixture
 def private(world: _World, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The switch on, the namespace restricted, sign-in on, a private channel the app is
+    """The switches on, the namespace restricted, sign-in on, a private channel the app is
     in, a token of the private scopes and the namespace's mirror. `classified` holds what
     the classification read answers (`answer`: a bool, or an exception it raises) and the
     directory row's `kind`."""
     monkeypatch.setattr(settings, "knowledge_slack_private_channels_enabled", True)
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     classified: dict[str, Any] = {"answer": True, "kind": ""}
 
@@ -204,6 +207,47 @@ def test_member_access_needs_sign_in_and_is_never_mined(
     out = _added(world, MEMBERS, mine_decisions=True)
     assert not domain.mines(_stored(world))
     assert "A language model reads them" not in out.notice
+
+
+def test_member_access_needs_mirrored_sources_and_namespace_access_does_not(
+    world: _World, private: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Member access keeps each channel's copies in the namespace's mirror, which this
+    deployment makes only with mirrored sources on; namespace access keeps none there."""
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", False)
+    refused = _refusal(app.handle_knowledge_source_add(_private_add(MEMBERS)))
+    assert refused["reason"] == "mirrored_sources_off"
+    assert "knowledge_mirrored_sources_enabled" in refused["message"]
+    assert world.slack.requests == [] and world.store.states == {}
+    _added(world, NAMESPACE)
+    assert _stored(world).access != domain.MIRRORED_ACCESS
+
+
+def test_member_access_whose_mirror_latch_cannot_be_set_answers_503_and_adds_nothing(
+    world: _World,
+    private: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    mirror_latch_world: Any,
+) -> None:
+    """Fails when an add that makes the namespace's mirror makes it, or keeps the source,
+    while the deployment's mirror latch cannot be set, or answers that as a 500 rather than
+    a 503 a resend may pass."""
+
+    async def _no_mirror(org: str, namespace: str) -> str:
+        return ""
+
+    async def _add_mirror(*a: Any, **kw: Any) -> None:
+        raise AssertionError("a mirror was made without the latch")
+
+    monkeypatch.setattr(mirrors, "ensure_mirror", ENSURE_MIRROR)
+    monkeypatch.setattr(mirrors, "live_mirror", _no_mirror)
+    monkeypatch.setattr(mirrors, "add_mirror", _add_mirror)
+    monkeypatch.setattr(
+        mirror_latch_world, "query_one", AsyncMock(side_effect=ConnectionError("peer"))
+    )
+    refused = _refusal(app.handle_knowledge_source_add(_private_add(MEMBERS)))
+    assert (refused["code"], refused["retry_after_s"]) == ("BACKEND_UNAVAILABLE", 5)
+    assert world.store.rows == {} and not mirror_latch_world.enabled
 
 
 def test_namespace_access_needs_a_person_s_attestation(

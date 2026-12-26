@@ -159,12 +159,6 @@ class MemoryAskResult:
     count_recomputed: bool = False
 
 
-# Hits that name only the copied class of the text they repeat, '' for Loom's own: a chunk
-# and the neighbour served beside it, a session digest, an entity summary and a
-# current-state observation (`provenance.chunk_class`, `summary_sources._classed`).
-_COPIED_FORM_SOURCES = frozenset({"chunk", "summary", "entity_summary", "observation"})
-
-
 def answer_class(rows: Iterable[Any], passages: Iterable[Any] = ()) -> str:
     """The class an answer built from `rows` (memory hits), the other claims of the
     definitions among them and the knowledge `passages` is served under: the copied class
@@ -175,24 +169,16 @@ def answer_class(rows: Iterable[Any], passages: Iterable[Any] = ()) -> str:
     head that stores none (`provenance.fenced_class`). Some hits carry a computed class
     instead. A chunk, session digest, entity summary or observation hit names the copied
     class of the text it repeats, so its '' is Loom's own text and adds none
-    (`_COPIED_FORM_SOURCES`). A search's derived aggregate names the copied class of the
+    (`provenance.hit_class`). A search's derived aggregate names the copied class of the
     memories it counts, and `derived` for '', their being written in Loom
     (`search.evidence._derived_evidence_hit`), so it never holds ''."""
     listed = list(rows)
     held = [*(claim for m in listed for claim in other_claims(m)), *passages]
     classes = [
-        *(c for r in listed if (c := _row_class(r)) is not None),
+        *(c for r in listed if (c := provenance.hit_class(r)) is not None),
         *(str(getattr(r, "source_class", "") or "") for r in held),
     ]
     return provenance.copied_of(*classes)
-
-
-def _row_class(r: Any) -> str | None:
-    """The class a memory hit adds to an answer's, as stored; None for a hit that names
-    only a copied class and names none, its text being Loom's own."""
-    stored = str(getattr(r, "source_class", "") or "")
-    copied_form = str(getattr(r, "source", "") or "") in _COPIED_FORM_SOURCES
-    return None if copied_form and not stored else stored
 
 
 def _by_keys(memories: list[Any], keys: list[str]) -> list[Any]:

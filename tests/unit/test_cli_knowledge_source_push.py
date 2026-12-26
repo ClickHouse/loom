@@ -18,7 +18,7 @@ from server.cli import knowledge_source as cli
 from server.cli.knowledge_source_push import SWITCH_OFF
 from server.knowledge.api.models_source_push import PushStatusOutput
 from server.settings import Settings
-from tests.unit.cli_notes import NOTED, NOTES
+from tests.unit.cli_notes import IGNORED_NOTE, NOTED, NOTES
 from tests.unit.test_cli_knowledge_source import _answers, _run
 
 SCOPE = ["--namespace", "docs", "--org", "acme", "--name", "decks"]
@@ -65,6 +65,7 @@ ACTIVE = _answer(
     enabled=True,
     status="active",
     provider="gdrive",
+    scheme="provider",
     generation=GENERATION,
     callback_url=CALLBACK,
     channels=3,
@@ -73,6 +74,7 @@ ACTIVE = _answer(
 )
 ACTIVE_TEXT = f"""status: active
 provider: gdrive
+scheme: provider
 generation: {GENERATION}
 callback_url: {CALLBACK}
 channels: 3
@@ -80,7 +82,12 @@ expires_at: 2026-03-08T08:00:00+00:00
 last_delivery_at: 2026-03-01T08:00:12+00:00
 """
 PENDING_LINEAR = _answer(
-    enabled=True, status="pending", provider="linear", generation=GENERATION, callback_url=CALLBACK
+    enabled=True,
+    status="pending",
+    provider="linear",
+    scheme="provider",
+    generation=GENERATION,
+    callback_url=CALLBACK,
 )
 
 
@@ -212,8 +219,10 @@ def test_enable_and_disable_send_the_switch_and_print_the_state(
     assert _run(_argv("enable")) == 0
     assert sent == [{"op": OPS["enable"], **SENT, "enabled": True}]
     assert capsys.readouterr().out == (
-        f"status: pending\nprovider: linear\ngeneration: {GENERATION}\ncallback_url: {CALLBACK}\n"
+        f"status: pending\nprovider: linear\nscheme: provider\ngeneration: {GENERATION}\n"
+        f"callback_url: {CALLBACK}\n"
     )
+    # A source that holds no setup answers no scheme.
     sent = _answers(monkeypatch, 200, _answer(enabled=True, provider="linear"))
     assert _run(_argv("disable")) == 0
     assert sent == [{"op": OPS["disable"], **SENT, "enabled": False}]
@@ -252,6 +261,17 @@ NEXT_STEPS = {
         f"then confirm: loom knowledge source push confirm {WHERE} "
         f"--generation {GENERATION} --challenge-fingerprint {FINGERPRINT} {GIVEN}",
     ),
+    "standard-webhooks": (
+        {
+            "status": "pending",
+            "provider": "slack",
+            "scheme": "standard_webhooks",
+            "generation": GENERATION,
+        },
+        "Next: give the sender the callback_url, then confirm with a file that holds the "
+        "whsec_ secret it signs with (- reads standard input): loom knowledge source push "
+        f"confirm {WHERE} --generation {GENERATION} --signing-secret-file FILE {GIVEN}",
+    ),
     "pending-other": (
         {"status": "pending", "provider": "gdrive", "generation": GENERATION},
         f"Next: the setup did not finish. Start a new one: {ENABLE_AGAIN}",
@@ -260,6 +280,16 @@ NEXT_STEPS = {
         {"status": "obsolete", "provider": "notion", "generation": GENERATION},
         "Next: the source's credential or items changed after this setup. Start a new "
         f"one: {ENABLE_AGAIN}",
+    ),
+    "obsolete-standard-webhooks": (
+        {
+            "status": "obsolete",
+            "provider": "slack",
+            "scheme": "standard_webhooks",
+            "generation": GENERATION,
+        },
+        "Next: the source's credential or items changed after this setup. Start a new "
+        f"one: loom knowledge source push enable {WHERE} --scheme standard_webhooks {GIVEN}",
     ),
     "expired": (
         {"status": "expired", "provider": "gdrive", "generation": GENERATION, "channels": 2},
@@ -499,6 +529,7 @@ def test_text_a_server_sent_stays_on_its_line(
         enabled=True,
         status="active",
         provider=HOSTILE,
+        scheme=HOSTILE,
         generation=HOSTILE,
         callback_url=HOSTILE,
         verification_token=HOSTILE,
@@ -509,6 +540,7 @@ def test_text_a_server_sent_stays_on_its_line(
     assert out.splitlines() == [
         "status: active",
         f"provider: {CALMED}",
+        f"scheme: {CALMED}",
         f"generation: {CALMED}",
         f"callback_url: {CALMED}",
         f"verification_token: {CALMED}",
@@ -565,3 +597,101 @@ def test_the_text_ends_with_the_notes_and_the_json_form_prints_none(
     printed = capsys.readouterr()
     assert json.loads(printed.out) == PENDING_LINEAR | NOTED
     assert printed.err == plain.err
+
+
+# Built here, so no tracked file holds a value shaped like a signing secret.
+WHSEC = "whsec_" + "a2V5LWZvci10ZXN0LW9ubHktMzItYnl0ZXMhISE="
+PENDING_HINTS = _answer(
+    enabled=True,
+    status="pending",
+    provider="slack",
+    scheme="standard_webhooks",
+    generation=GENERATION,
+    callback_url=CALLBACK,
+)
+
+
+def test_enable_sends_a_scheme_only_when_one_is_named(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the provider's scheme, the server's default, is sent, so a server
+    without schemes would name it as ignored, or when Standard Webhooks is not."""
+    sent = _answers(monkeypatch, 200, PENDING_HINTS)
+    assert _run([*_argv("enable"), "--scheme", "standard_webhooks"]) == 0
+    assert _run([*_argv("enable"), "--scheme", "provider"]) == 0
+    assert sent == [
+        {"op": OPS["enable"], **SENT, "enabled": True, "scheme": "standard_webhooks"},
+        {"op": OPS["enable"], **SENT, "enabled": True},
+    ]
+    assert "scheme: standard_webhooks\n" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as refused:
+        _run([*_argv("enable"), "--scheme", "unsigned"])
+    assert refused.value.code == 2 and len(sent) == 2
+
+
+def test_a_scheme_the_server_did_not_apply_ends_with_1_and_no_next_step(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a server a release behind, which reads no scheme and sets up the
+    provider's own, is reported as a success, when the next step names that setup's
+    confirmation, or when the scheme is named on more than its not-applied line."""
+    unapplied = PENDING_LINEAR | {"ignored_args": ["scheme"]}
+    line = "not applied by this server: scheme; try again after the upgrade\n"
+    _answers(monkeypatch, 200, unapplied)
+    argv = [*_argv("enable"), "--scheme", "standard_webhooks"]
+    assert _run(argv) == 1
+    out, err = capsys.readouterr()
+    assert out.startswith("status: pending\n")
+    assert err == line
+    assert _run([*argv, "--json"]) == 1
+    out, err = capsys.readouterr()
+    assert json.loads(out) == unapplied and err == line
+    # A field the run did not send keeps its note.
+    _answers(
+        monkeypatch, 200, PENDING_LINEAR | {"ignored_args": ["scheme", *NOTED["ignored_args"]]}
+    )
+    assert _run(argv) == 1
+    assert capsys.readouterr().err == f"{IGNORED_NOTE}\n{line}"
+
+
+def test_a_standard_webhooks_setup_is_confirmed_from_standard_input(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the whsec_ value is not read from standard input, is sent with its
+    newline, or reaches either stream."""
+    sent = _answers(monkeypatch, 200, PENDING_HINTS | {"status": "active"})
+    monkeypatch.setattr(sys, "stdin", io.StringIO(f"{WHSEC}\n"))
+    argv = _by_secret("-")
+    assert WHSEC not in argv
+    assert _run(argv) == 0
+    assert sent == [
+        {"op": OPS["confirm"], **SENT, "generation": GENERATION, "signing_secret": WHSEC}
+    ]
+    out, err = capsys.readouterr()
+    assert WHSEC not in out + err and "scheme: standard_webhooks" in out
+
+
+def test_a_refused_secret_prints_the_servers_message_without_the_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    message = "the signing secret must be a whsec_ value of 24 to 64 bytes"
+    _answers(monkeypatch, 422, {"detail": {"code": "VALIDATION_FAILED", "message": message}})
+    held = tmp_path / "held"
+    held.write_text(SECRET, encoding="utf-8")
+    assert _run(_by_secret(str(held))) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and err == f"{OPS['confirm']} → HTTP 422 VALIDATION_FAILED: {message}\n"
+    assert SECRET not in err
+
+
+@pytest.mark.parametrize(("share", "line"), [(0.42, "hint_share: 0.42"), (0, "hint_share: 0")])
+def test_status_prints_the_hint_share_as_a_number_only(
+    share: float, line: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _answers(monkeypatch, 200, ACTIVE | {"hint_share": share})
+    assert _run(_argv("status")) == 0
+    assert capsys.readouterr().out.endswith(f"{line}\n")
+    for absent in (None, True, "0.4"):
+        _answers(monkeypatch, 200, ACTIVE | {"hint_share": absent})
+        assert _run(_argv("status")) == 0
+        assert "hint_share" not in capsys.readouterr().out

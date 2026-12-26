@@ -175,7 +175,7 @@ def test_the_filter_table_is_keyed_by_kind_and_value_and_created_before_the_view
     views = [i for i, s in enumerate(statements) if s.startswith("CREATE VIEW")]
     assert statements.index(table) < min(views)
     assert "feed_filters" in store.TABLES and app._FILTERS_VERSION == 5
-    assert app._COMMENT_FILTERS_VERSION == 6 and app.SCHEMA_VERSION == 7
+    assert app._COMMENT_FILTERS_VERSION == 6 and app.SCHEMA_VERSION == 8
 
 
 async def test_the_list_reads_filter_on_the_sort_key_and_name_no_body():
@@ -338,6 +338,8 @@ def memory(monkeypatch):
         provider=AsyncMock(return_value="github"),
         clock=AsyncMock(return_value=NOW),
         item_comments=AsyncMock(return_value=([], False)),
+        # The record follows no source's retention.
+        retention_binding=AsyncMock(return_value=None),
     ).items():
         monkeypatch.setattr(app.store, name, fake)
     monkeypatch.setattr(
@@ -631,7 +633,7 @@ async def test_the_ignore_command_refuses_what_it_cannot_apply(memory, monkeypat
         "labels": {"b": {"documents_hidden": 0}},
         "logins": {"c": {"documents_hidden": 0}, "d": {"documents_hidden": 0}},
         "comment_logins": {},
-        "schema_version": 7,
+        "schema_version": 8,
     }
     # The three lists share the bound.
     with pytest.raises(domain.FeedInputError, match="hold at most 3 values"):
@@ -691,7 +693,7 @@ async def test_a_comment_login_from_the_command_reaches_the_next_feed_pass(memor
     ]
     common = ["tracker-feed", "ignore", "--org", "team", "--writer-user", "writer"]
     args = parser.parse_args([*common, "--source", "feed", "--comment-login", "bot-x"])
-    report = await cli._work(args, object(), OWNER, {REPO}, set(), None)
+    report = await cli._work(args, object(), OWNER, {REPO}, set(), None, False)
     assert report["comment_logins"] == {"bot-x": {"comments_hidden": 1}}
     assert _cursors(memory) == {"documents": 0}
     await _sync()
@@ -741,7 +743,7 @@ async def test_removing_a_filter_brings_the_issue_back_after_the_rebuild(local, 
         "labels": {"spam": {"documents_hidden": 1}},
         "logins": {},
         "comment_logins": {},
-        "schema_version": 7,
+        "schema_version": 8,
     }
     # The change wrote no document: the rows wait for the rebuild its cursor asks for.
     assert await local.query_all(VIEW) == first
@@ -841,7 +843,7 @@ async def test_a_comment_login_hides_its_issue_comments_and_keeps_its_issues(loc
         "ghost": {"comments_hidden": 0},
         "release-bot": {"comments_hidden": 1},
     }
-    assert (report["logins"], report["schema_version"]) == ({}, 7)
+    assert (report["logins"], report["schema_version"]) == ({}, 8)
     await _rebuild(local)
     documents = await local.query_all(VIEW)
     assert [row["deleted"] for row in documents] == [0, 0]
@@ -1012,7 +1014,7 @@ def test_no_flag_prints_both_lists_with_their_counts(
     monkeypatch.setattr(pg, "close_pool", AsyncMock())
     registered = Mock(return_value=(endpoint, {REPO}, set(), "reader"))
     monkeypatch.setattr(cli, "_registered", registered)
-    monkeypatch.setattr(cli, "_connection", AsyncMock(return_value=record))
+    monkeypatch.setattr(cli, "_connection", AsyncMock(return_value=(record, False)))
 
     parser = argparse.ArgumentParser()
     cli.register_tracker_feed(parser.add_subparsers(dest="command"))
@@ -1025,7 +1027,7 @@ def test_no_flag_prints_both_lists_with_their_counts(
         "labels": {"spam": {"documents_hidden": 2}, "wontfix": {"documents_hidden": 1}},
         "logins": {"ghost": {"documents_hidden": 0}, "release-bot": {"documents_hidden": 2}},
         "comment_logins": {},
-        "schema_version": 7,
+        "schema_version": 8,
     }
     # Reading the lists wrote nothing: no list row and no cursor.
     assert asyncio.run(_versions(record)) == before

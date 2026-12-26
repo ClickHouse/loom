@@ -83,7 +83,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
 3. **Guard the existing row** (`_guard_existing_row`). A byte-identical value is a
    restatement: the new version carries `reinforcement_count + 1`. A changed value meets
    the lock (423), then the pin (409 `PINNED_CONFLICT` unless the write pins too): its own
-   row's, or that of the pinned row the key's scope holds elsewhere, whose own text passes.
+   row's, or that of the pinned row the key's scope holds elsewhere, whose own text passes
+   and which refuses nothing past its `valid_to` or `expires_at`, nor a value whose own
+   `valid_to` has passed.
    A restatement that keeps its row's scope reads the pinned row of that scope instead. One
    that brings back the writer's own pinned row, expired or ended, reads who else holds the
    key there.
@@ -141,8 +143,8 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    Automatic grading can reject or mark a proposal ready, but never accepts one.
    The storage commit admits its rows through one function
    (`server/memory/domain/admission.py::admit`), in a fixed order: the pending-content
-   permit, then the namespace's review rule
-   ([the review rule](security.md#the-review-rule)), then the
+   permit, then the namespace's [memory protection](security.md#memory-protection), then
+   its review rule ([the review rule](security.md#the-review-rule)), then the
    [required regression suite](regression-suites.md#every-write-of-a-memory-row). A row
    that two of them refuse answers the earlier one's refusal.
 7. **Build the version row** (`_set_build_memory_row`). Over a live row,
@@ -193,7 +195,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     inside the writer's scope (a promoted copy's vector has no memory row), from the
     namespace's serving vector method (codes first where the codes apply, full precision
     on `exact`), then those candidates' memory rows by key under `FINAL`, which decide
-    type, status and scope key. When every candidate is dead, of another type or of
+    type, status, scope key and whether the row is past its `valid_to` or `expires_at`
+    (`CURRENT_ROWS`, the reads' own rule: no search serves such a row, so it is no peer, and
+    a write past its own end reads none). When every candidate is dead, of another type or of
     another scope key, the write weighs fewer peers: the read never widens and never scans
     the scope. Pinned rows are the exception: when every candidate was inside the reach
     and left places empty, a third statement reads the writer's scope's pinned rows of
@@ -205,7 +209,12 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     - under `newest_wins`, a templated substitution of a peer (same subject and
       predicate, different object): `refines`, which retires the peer, or `conflict`
       when the peer's `valid_at` is later than the new row's or its standing is above
-      the new row's ([standing](#standing-of-a-retiring-row));
+      the new row's ([standing](#standing-of-a-retiring-row)). Two keys that each hold a
+      word of their own value that the other key and value lack list the members of a set
+      (`updates_value`): the pair goes on to the two checks below. When the write
+      `refines` one peer, any other it would conflict with is not flagged; the row is
+      marked for the conflict resolver. A `conflict` with a later-dated peer names those
+      others too;
     - peer at or above `LOOM_DUPLICATE_THRESHOLD` with the same content words, unless
       each side states a value the other lacks (`values_differ`) or the two sides state
       different negations (`merge_guard.negations`: every negation word counts as one
@@ -240,6 +249,12 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     fact from every writer, and a proposal must not retire anyone's fact. The refusal
     names no row, id or value, so the narrowed token learns only that its write was
     refused.
+
+    Under ClickHouse alone an ordinary new key whose call does not wait (a call over MCP
+    does) runs this phase after its answer, once its search document is stored, against the
+    rows stored before it and pinned rows, and lands the verdict on its stored row
+    (`memory/app/set_after_answer.py`; which writes, in [a verdict reached after the
+    answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
     No verdict on the write calls an LLM. With the conflict resolver on, the peer read
     reaches down to `LOOM_MEMORY_CONFLICT_RESOLVER_MIN_SIMILARITY` (0.60), and a write
@@ -323,14 +338,15 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     Conflict marks then go on the peers, or `refines` supersedes them.
 13. **After the write** (`_set_after_write`, `_set_post_insert`). Same-key supersession
     under `newest_wins` (`memory/app/key_supersession.py`, which never retires a
-    definition's namespace-wide row; under `auto_reinforce` and `manual_review` the
-    conflict resolver judges same-key rows, see below, and under `append_only` nothing is
-    marked) and the hash-only audit row are awaited in one round trip. The entity-graph
-    projection is scheduled beside the response (`memory/app/after_write.py`) and repaired
-    by `entity_extractor` if lost. The stated relations run after the supersession and a
-    revision's entity projection, whose dropped facts they close. A long value is also split
-    into `memory_chunks`, fail-open, while those steps run, since neither reads what the
-    other writes; a failure of those steps is raised once the chunk write has ended.
+    definition's namespace-wide row or a row past its end, nor any row behind one; under
+    `auto_reinforce` and `manual_review` the conflict resolver judges same-key rows, see
+    below, and under `append_only` nothing is marked) and the hash-only audit row are
+    awaited in one round trip. The entity-graph projection is scheduled beside the response
+    (`memory/app/after_write.py`) and repaired by `entity_extractor` if lost. The stated
+    relations run after the supersession and a revision's entity projection, whose dropped
+    facts they close. A long value is also split into `memory_chunks`, fail-open, while
+    those steps run, since neither reads what the other writes; a failure of those steps is
+    raised once the chunk write has ended.
     The restate probe's reads run beside them, since they read rows of other keys only;
     the flags it finds are written after the response.
 
@@ -348,15 +364,18 @@ helper checks batch cardinality, width and finite values before a write consumes
 An embedding provider implements both methods in the `Embedder` protocol; writes never
 substitute a query vector when a document batch is malformed or unavailable.
 
-**Embedding stubs.** `memory.set` embeds before it inserts, so an embed failure fails the
-call and writes nothing; `memory.copy_to` and `memory.cross_promote` embed the copy the same
-way, from the texts `memory.set` embeds, and store it with its search document, so a search
-finds a copy once the call answers. A `high` copy and an `episodic` or `profile` one get no
-search document, as from `memory.set`. Writers that store a memory without its vector
-(`memory.promote` on an embed failure, `namespace.rollback`, a copy rule's run,
-`namespace.restore`) write a stub in the same call: `embedding_dim = 0` and a zero vector. Under the Postgres authority a restore batch its request did not publish is
-queued by the delivery worker when it publishes the batch. The orphan scan of
-`embedding_worker` queues a memory whose key holds no live embedding row, such as a write
+**Embedding stubs.** A `memory.set` that waits for its verdict embeds before it inserts, so
+an embed failure fails the call and writes nothing; `memory.copy_to` and
+`memory.cross_promote` embed the copy the same way, from the texts `memory.set` embeds, and
+store it with its search document, so a search finds a copy once the call answers. A `high`
+copy and an `episodic` or `profile` one get no search document, as from `memory.set`. Writers
+that store a memory without its vector (`memory.promote` on an embed failure,
+`namespace.rollback`, a copy rule's run, `namespace.restore`) write a stub in the same call:
+`embedding_dim = 0` and a zero vector. A new key answered `pending` whose step after the
+answer fails or is cancelled before its search document is stored queues the row the same way
+(`memory/app/set_after_answer.py`). Under the Postgres authority a restore batch its request
+did not publish is queued by the delivery worker when it publishes the batch. The orphan scan
+of `embedding_worker` queues a memory whose key holds no live embedding row, such as a write
 that stopped before its stub, once the memory is older than
 `orphan_vector_reconcile_grace_seconds`: a younger one may be a write between its memory
 insert and its embedding insert, and a stub over that writer's vector would be filled
@@ -785,9 +804,10 @@ blacklisted entry is skipped, not raised; pinned, locked and protected keys come
 
 An entry that repeats a key's stored bytes writes a version only when it names a new
 sensitivity, adds a pin or sets `ttl_seconds`; otherwise it counts in `skipped_unchanged`.
-Other fields, status among them, are not compared: a replayed extraction batch must not
-revive a superseded, rejected or proposed row over the write that retired it. An entry that
-does change the level, the pin or the expiry writes the row as active, as `memory.set` does.
+Other fields, status and the stored row's end among them, are not compared: a replayed
+extraction batch must not revive a superseded, rejected or proposed row over the write that
+retired it, nor bring an ended one back. An entry that does change the level, the pin or the
+expiry writes the row as active, as `memory.set` does.
 
 `memory.import` (`handle_memory_import` in `memory/app/memory_import.py`) writes through
 `handle_memory_bulk_set`, so an imported item meets every check above. The bulk write's
@@ -829,15 +849,13 @@ import reads the links of its keys before the write and adds only pairs never st
 link the owner rescinded stays rescinded (a rescind that lands between that read and the
 insert is written over, as a delete is), and the new links leave one `memory.import` audit
 row of keys and category names. It sends its entries to the bulk write oldest first, then
-in request order (`said_at` in `memory/domain/memory_import.py`), because under
-`newest_wins` the later of two statements of one attribute in a batch retires the earlier.
-An entry counts by its `valid_at`; one with no `valid_at` whose `valid_to` has passed
-counts a second before that end, the date the conflict check gives it (`conflict_date`),
-so the fact that replaced it is later and stays active; any other as said now. An entry's
-`valid_to` reaches the bulk entry as it is, so the memory row and its embedding row carry
-it and the conflict check dates the entry by it, as for a `memory.set` with that
-`valid_to`. `valid_to_written` in the answer is the proof `applied_fields` names for
-`entries[].valid_to`: a build that drops the nested field sends none.
+in request order, because under `newest_wins` the later of two statements of one attribute
+in a batch retires the earlier. An entry counts by its `valid_at`, any other as said now;
+one that has ended retires no entry and is retired by none. An entry's `valid_to` reaches
+the bulk entry as it is, so the memory row and its embedding row carry it and the conflict
+check reads it, as for a `memory.set` with that `valid_to`. `valid_to_written` in the
+answer is the proof `applied_fields` names for `entries[].valid_to`: a build that drops
+the nested field sends none.
 
 `memory.set_from_messages` runs a step pipeline over a `WorkflowState`
 (`memory/app/pipeline.py`, `DEFAULT_PIPELINE`) and writes through the bulk path:
@@ -876,7 +894,8 @@ turn's text and the answer would confirm what that writer's turn said.
 
 The storage identity includes the session, so a key that a later session states again is
 a second live row, and the conflict check skips same-key peers. Under `newest_wins` the
-newer write retires the older row, except a definition's namespace-wide row. Under
+newer write retires the older row, except a definition's namespace-wide row and a row past
+its `valid_to` or `expires_at`; a write past its own end retires none. Under
 `auto_reinforce` a shared key alone is not evidence of one attribute: extraction reuses
 generic keys (`assistant_recommended_3`, `user_attended`) for different items, and in a
 labelled sample of 60 same-key pairs from chat-history namespaces 52 were different
@@ -884,11 +903,12 @@ facts, 7 were restatements and 1 was an update.
 
 Those rows are judged by the conflict resolver like any other peers: under `auto_reinforce`
 and `manual_review`, a point write (`conflicts.same_key_mark`) and a bulk write mark each
-row whose key a live row of the same `user_id` from another session holds
-(`key_supersession.keys_held_elsewhere`). The anonymous user (`-`, or a `user_id` sent
-empty) is never marked so: its sessions are separate tasks, where a verdict could only
-clear a flag. Under `append_only` nothing is marked, and the resolver never judges a
-definition: its key is its identity ([conflicts and refusal](../features/memory/conflicts-and-refusal.md)).
+row whose key a live row of the same `user_id` from another session holds, unless either
+is past its end (`key_supersession.keys_held_elsewhere`). The anonymous user (`-`, or a
+`user_id` sent empty) is never marked so: its sessions are separate tasks, where a verdict
+could only clear a flag. Under `append_only` nothing is marked, and the resolver never
+judges a definition: its key is its identity
+([conflicts and refusal](../features/memory/conflicts-and-refusal.md)).
 The writer's own identity is never a peer: its stored row is the one the write revises.
 
 ### Standing of a retiring row
@@ -939,7 +959,9 @@ suggestion does not ask either (`decision_supersede.supersede_keys(chosen=...)`,
 - **A write's answer.** A `refines` verdict whose peer was left live answers `conflict`
   (`domain.conflicts.refused_refines`), from `memory.set`, `memory.update` and each
   `memory.bulk_set` entry; its `peers` are the rows left live, without the ones that
-  retired. Every other refusal is settled after the verdict and leaves the answer as it
+  retired. The `next` of `memory.set` and of a bulk entry names the `memory.restore` call
+  of each row that did retire (`apply_refines`, `replaced`), whichever verdict it answers.
+  Every other refusal is settled after the verdict and leaves the answer as it
   was: a same-key refusal and a refusal of a pair inside one batch flag the new row
   once it is in, so the write still answers its own verdict and the status the row was
   written with. The flag shows on a read of either row, in `conflicts.list` and in the
@@ -1120,7 +1142,9 @@ was written or stated for (`carried`):
   straight one. A comma or dot inside the triple's subject or object ("Austin, Texas",
   "St. Louis", "1,000") is the name's, never a clause or sentence break, so an unchanged
   value still states it. The templated-substitution rule behind `newest_wins` pairs two
-  statements only when they share their beginning and differ in the span that ends them.
+  statements only when they share their beginning and differ in the span that ends them,
+  and never when each key names its own value (`allergy_peanuts` / `allergy_shellfish`):
+  the extraction prompt keeps the value out of a key, so such keys list members.
   Two statements about different subjects share their ending instead ("Basketball was
   created in the country of Soviet Union" / "Club Nouveau was created in …"), or differ
   in a span that carries the copula ("The capital of Soviet Union is Moscow" / "The
@@ -1706,6 +1730,14 @@ id, so the worker and the op never replay one failure at once.
 | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `set_from_messages(defer=true)`, or an agent in `LOOM_EXTRACTION_DEFER_AGENTS` | A `loom.memory_extraction_queue` row; returns `queue_id`                | `extraction_queue` claims the oldest `pending` rows and runs the inline handler: `pending → running → done`, or back to `pending` with `attempts + 1` and a backoff until `failed`; an unreachable provider spends no attempt (on a `local` provider a read timeout and a replay cut short by the pass deadline or a shutdown spend one), and a held model call makes the row `held` until the hold ends. A `running` row past `lease_until` is reclaimable. |
 | `observe.record` / `observe.crystallize`                                       | Tool-trace observations as episodic rows, marked ready by `crystallize` | `observe_extract` (off by default, needs an LLM) replays each ready session through `set_from_messages`.                                                                                                                                                                                                                                                                                                                                                     |
+
+An `observe.record` that requests `demote_after_capture` schedules one confidence
+change after `capture_demote_days` from receipt. The observation can arrive after
+`run.complete`. The [expiry sweep](../features/memory/retention-and-erasure.md#writer-set-expiry)
+uses this separate interval because a table retention rule would treat `expires_at`
+as a deletion deadline. The rule can change after the observation arrives. An edit
+of the text, a pin, verification or a change to expiry clears the interval. Marking
+an observation ready for extraction keeps it.
 
 Until a queued request is done, `memory.search` and `memory.ask` report
 `pending_extraction` for the scope. `memory.extraction_status` reads the namespace's
@@ -3954,9 +3986,9 @@ pass's own share.
 
 Every write that creates or changes memory leaves one hash-only row in `loom.audit_log`
 (`server/observability/audit.py`): no value, only identity, actor, key, id, content
-hash (none for a `high` row, `sensitivity.receipt_hash`), source class and verdict. The
-row hash and the checkpoint chain are described in
-[audit](../features/observability/audit.md).
+hash (none for a `high` row, `sensitivity.receipt_hash`), source class and verdict
+(`pending` for a write judged after its answer). The row hash and the checkpoint chain are
+described in [audit](../features/observability/audit.md).
 
 One write leaves no row of its own on ClickHouse: the tombstone a keyed write or delete
 leaves on another live version of the key (`handlers.tombstone_unannounced`,

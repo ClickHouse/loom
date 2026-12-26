@@ -110,6 +110,8 @@ export interface AssistantAskInput {
   history_budget_chars?: number | null;
   /** How hard the model reasons: low, medium or high, sent where the provider takes one; '' (the default) takes the deployment's assistant_reasoning_effort. */
   effort?: "" | "low" | "medium" | "high";
+  /** Namespaces to read besides the home namespace (`@me`: your personal collection); omitted or [] reads the home namespace only. */
+  namespaces?: string[] | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -383,6 +385,8 @@ export interface AssistantAskOutput {
   history_used?: AssistantHistoryUsed;
   /** How the answer ran: its cost, time, usage, ids and outcome. */
   completion?: AssistantCompletion | null;
+  namespaces_read?: string[] | null;
+  namespaces_unread_count?: number | null;
 }
 
 export interface AuditListInput {
@@ -1392,6 +1396,8 @@ export interface CodeCallersOutput {
   candidate_sites?: CodeCandidateSitesWire | null;
   registrations?: RegistrationWire[];
   registrations_more?: number;
+  boundaries?: Array<Record<string, unknown>>;
+  boundaries_more?: number;
   cross_repo?: CrossRepoBlock | null;
   trace_run_id?: string;
 }
@@ -2110,16 +2116,18 @@ export interface CodeEditContextInput {
   agent?: string;
   user_id?: string;
   consumer?: string;
-  /** Name, path:symbol, path:line, or file with clues. */
+  /** Name, path:symbol or path:line. */
   name?: string;
-  /** Text fragments or exact declarations. */
+  /** Trace calls from name. */
+  flow_to?: string;
   clues?: string[];
-  /** Exact names or locations. */
   names?: string[];
-  /** Set false after reading extra bodies. */
+  /** Return raw bodies by default, numbered lines or local read locations. */
+  source_mode?: "inline" | "numbered" | "local_read";
   include_related_source?: boolean;
   at_commit?: string;
   diff?: string;
+  /** Reply or batch token cap. */
   token_budget?: number;
   include_per_item?: boolean | "own" | null;
 }
@@ -2219,6 +2227,8 @@ export interface CodeSymbolOutput {
   neighbour_tokens?: number;
   presence?: Array<Record<string, unknown>>;
   summary?: Record<string, string[]>;
+  flow?: Record<string, unknown>;
+  edit_budget?: Record<string, unknown>;
   edit_targets?: CodeEditContextTarget[];
   at_commit?: Record<string, unknown>;
   names_not_read?: string[];
@@ -2382,6 +2392,8 @@ export interface CodeGrepInput {
   /** Include linked lessons (default true) or set false when you already have the relevant notes. */
   include_lessons?: boolean;
   lesson_namespaces?: string[];
+  /** Prefer up to 20 active paths in close matches, empty by default. */
+  focus_paths?: string[];
   org?: string;
   namespace?: string;
   agent?: string;
@@ -2608,6 +2620,8 @@ export interface CodeImpactOutput {
   paths_seen?: Array<Record<string, string>>;
   registrations?: RegistrationWire[];
   registrations_more?: number;
+  boundaries?: Array<Record<string, unknown>>;
+  boundaries_more?: number;
   note?: string;
   overlay?: boolean;
   overlay_head_sha?: string;
@@ -3013,13 +3027,14 @@ export interface CodeReadInput {
   consumer?: string;
   ranges?: string[] | Array<CodeReadRangeInput | string> | number[][];
   path?: string | null;
+  expected_commit?: string;
   start_line?: number | null;
   end_line?: number | null;
-  /** Path prefix to read as one bundle ('' = whole repository); not with path or ranges. */
+  /** Read one bundle ('' = repository). */
   prefix?: string | null;
-  /** Bundle cap in estimated tokens: default 16000; over MCP at most 20000 and the reply budget, filled to 85%. */
+  /** Bundle default 16000; over MCP at most 20000 and the reply budget, filled to 85%. */
   token_budget?: number | null;
-  /** With prefix: token counts per child directory and whether the bundle fits, no source. */
+  /** Bundle fit and tokens per child directory. */
   count_only?: boolean;
   include_per_item?: boolean | "own" | null;
 }
@@ -3383,6 +3398,15 @@ export interface RepoAudiencePreview {
   files?: number;
   rows?: number;
   preview_sha256: string;
+  withheld?: WithheldTarget[];
+  withheld_truncated?: boolean;
+}
+
+export interface WithheldTarget {
+  namespace: string;
+  rows: number;
+  counted?: boolean;
+  by_rule?: Record<string, number>;
 }
 
 export interface RepoAudienceCounts {
@@ -3446,6 +3470,8 @@ export interface SourceCardSummary {
   tags_pending?: boolean | null;
   examples?: CardExample[];
   lifecycle?: CardLifecycle | null;
+  owner_webhook?: string | null;
+  derived?: boolean;
 }
 
 export interface CardLintFinding {
@@ -3841,12 +3867,22 @@ export interface CodeScipStatusOutput {
   applied_at?: string;
 }
 
+export interface CodeDeliveredRange {
+  path: string;
+  start_line: number;
+  end_line: number;
+  commit: string;
+  blob_sha: string;
+}
+
 export interface CodeSearchInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
   reply_chars?: number | null;
   include_lessons?: boolean;
   lesson_namespaces?: string[];
+  /** Prefer up to 20 active paths in close matches, empty by default. */
+  focus_paths?: string[];
   org?: string;
   namespace?: string;
   agent?: string;
@@ -3854,6 +3890,8 @@ export interface CodeSearchInput {
   consumer?: string;
   /** Issue, task, behavior question or identifier to locate in indexed code. */
   query: string;
+  /** Break close ties away from up to 16 inclusive line ranges still visible at the given Git head and blob, empty by default. */
+  delivered_ranges?: CodeDeliveredRange[];
   report?: string;
   top_k?: number;
   token_budget?: number | null;
@@ -3878,6 +3916,7 @@ export interface CodeSearchInput {
   path_globs?: string[];
   exclude_globs?: string[];
   langs?: string[];
+  connectivity?: "off" | "support" | "pagerank" | "weighted";
   legs?: "hybrid" | "lexical" | "vector" | null;
   track_path?: string;
   vector_model?: string;
@@ -4102,6 +4141,8 @@ export interface CodeSymbolInput {
   symbol_id?: string;
   /** Include retained implementation source when available; false returns metadata. */
   include_body?: boolean;
+  /** Return raw bodies by default or prefix source lines with their numbers. */
+  source_mode?: "inline" | "numbered";
   include_history?: boolean;
   include_examples?: boolean;
   /** Restrict usage examples to indexed tests. */
@@ -4334,6 +4375,8 @@ export interface CodeVerifyOutput {
   index_verdict?: string;
   registrations?: RegistrationWire[];
   registrations_more?: number;
+  boundaries?: Array<Record<string, unknown>>;
+  boundaries_more?: number;
   trace_run_id?: string;
 }
 
@@ -4673,7 +4716,7 @@ export interface LabelPreview {
   persons_losing: number;
   /** Groups granted on the namespace that read every namespace of the stored default label and not every one of the new label. */
   groups_losing: number;
-  /** Rows a namespace taken out of the default label now withholds, estimated. */
+  /** Estimated rows the change withholds: those written from a namespace the default label drops, or from one everyone reads once the public reaches the namespace. */
   rows_withheld?: number;
   /** The namespace's admins among the people losing it, who lose its administration too; sorted, at most 20. */
   admins_losing?: string[];
@@ -4681,6 +4724,14 @@ export interface LabelPreview {
   admins_losing_total?: number;
   /** False when the caller is among the people losing it. A change names only namespaces the caller reads, so false means the caller's reach changed during the call. */
   caller_keeps?: boolean;
+  /** Live rows of the namespace and its shadow under the caller's label scope, counted whatever read scope serves them, which the bots in `working_for` read in their */
+  working_for_rows?: number | null;
+  /** Of them, those the named bots did not write themselves; every typed record counts, since a record keeps no writer. Null unless `working_for` changes to a non-em */
+  working_for_rows_not_by_named_bots?: number | null;
+  /** People whose live consent lets a named bot read as them and who hold no grant on the namespace under the name they consented with; null unless `working_for` cha */
+  working_for_delegators_without_grant?: number | null;
+  /** True when more people consented than one dry run reads: a lower bound. */
+  working_for_delegators_capped?: boolean;
   /** Send it back to confirm the change; '' on the answer that wrote it. */
   preview_sha256?: string;
 }
@@ -5090,6 +5141,8 @@ export interface ContextPackInput {
   /** 'taken_up': the memories recalled for `query` come with a `taken_up_memories` section, the matching accepted memories of the first three namespaces the caller t */
   namespace_scope?: "taken_up" | null;
   mode?: "startup" | "task" | "debug" | "handoff";
+  /** In a startup pack without a query, load only pins in memories and private notes. Use only_sections to choose which sections to receive. */
+  startup_pins_only?: boolean;
   include_knowledge?: boolean;
   include_conversations?: boolean;
   history_cue?: boolean;
@@ -6873,6 +6926,93 @@ export interface DelegationRevokeOutput {
   opted_out?: boolean;
 }
 
+export interface DeploymentStatusInput {
+  /** The latest moves and absorbs listed, at most; 1 to 200. */
+  moves_limit?: number;
+}
+
+export interface DeploymentStore {
+  /** chdb for Loom Lite's embedded engine. */
+  kind: "chdb" | "clickhouse" | "postgres";
+  /** host:port/database with no user or password; Loom Lite's data directory; empty for a Postgres DSN that is not a URL. */
+  address: string;
+  /** The server's version. */
+  version: string;
+  /** Whether the connection requires TLS: for Postgres, a DSN whose sslmode is require, verify-ca or verify-full; false for chdb. */
+  secure: boolean;
+}
+
+export interface DeploymentMove {
+  /** The move's id; an absorb's starts with `absorb:`. */
+  move_id: string;
+  /** Whether these stores were the move's or the absorb's source or its target. */
+  role: "source" | "target";
+  /** The stores moved or absorbed from, with no password. */
+  source: string;
+  /** The stores moved or absorbed into, with no password. */
+  target: string;
+  from_shape: "lite" | "clickhouse" | "clickhouse+postgres";
+  to_shape: "lite" | "clickhouse" | "clickhouse+postgres";
+  /** copying: unfinished, rerun to resume; copied: an absorb's source serving its other orgs; moved: done, a source refuses to serve; released: serving again. */
+  state: "copying" | "copied" | "moved" | "released";
+  started_at: string; // date-time
+  updated_at: string; // date-time
+  /** Who wrote its state: `process:cli:<user>` for a move or release, `process:cli:instance` for a CLI absorb, the platform admin's subject for `instance.absorb`. */
+  actor: string;
+}
+
+export interface DeploymentAbsorb {
+  /** The absorb's id, which `instance.absorb` `abandon` and `loom instance absorb --abandon` take. */
+  absorb_id: string;
+  /** The id of the deployment it brings orgs from. */
+  deployment_id: string;
+  /** That deployment's ClickHouse as a pass recorded it, with no password; empty before a pass got that far. */
+  source: string;
+  /** The orgs it claims here: no import, create, sign-up or other absorb takes their names until it lands or is abandoned. */
+  orgs: string[];
+}
+
+export interface DeploymentNextMove {
+  to_shape: "lite" | "clickhouse" | "clickhouse+postgres";
+  /** Where the move takes the deployment. */
+  what: string;
+  /** The command, a dry run until --apply is added; run it with every process of the deployment stopped. */
+  command: string;
+}
+
+export interface DeploymentBringIn {
+  /** What comes in, and what stays behind. */
+  what: string;
+  /** The command, run here with this deployment's settings: a dry run until --apply is added. */
+  command: string;
+}
+
+export interface DeploymentStatusOutput {
+  /** lite (Loom Lite), clickhouse, or clickhouse+postgres (the Postgres memory authority beside ClickHouse). */
+  shape: "lite" | "clickhouse" | "clickhouse+postgres";
+  /** The id the stores record at the first boot; empty until then. */
+  deployment_id: string;
+  /** Where live memory is kept: the memory authority. */
+  authority: "clickhouse" | "postgres";
+  /** Raised by each switch and move of the authority; 0 before one is recorded. */
+  authority_epoch: number;
+  clickhouse: DeploymentStore;
+  /** Null without the Postgres authority. */
+  postgres: DeploymentStore | null;
+  /** This server's release. */
+  version: string;
+  /** This server's build commit. */
+  build_commit: string;
+  /** The moves and absorbs these stores took part in, the latest first. */
+  moves: DeploymentMove[];
+  /** The absorbs of another deployment's orgs begun here that have not landed, each to finish with its last pass or to abandon. */
+  absorbs: DeploymentAbsorb[];
+  /** The moves open to this deployment: up the ladder or sideways, never down. */
+  next_moves: DeploymentNextMove[];
+  /** The ways to bring another installation's orgs into this deployment. */
+  bring_in: DeploymentBringIn[];
+}
+
 export interface EntityDecideInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -7237,6 +7377,7 @@ export interface ErasureListRow {
   derived_erased?: Record<string, number> | null;
   derived_scrubbed?: Record<string, number> | null;
   derived_outside_scope?: number | null;
+  mirror_lines?: SpeakerReceiptMirror[] | null;
 }
 
 export interface WaitingOnHold {
@@ -7244,6 +7385,13 @@ export interface WaitingOnHold {
   namespace: string;
   documents: number;
   turns?: number;
+}
+
+export interface SpeakerReceiptMirror {
+  code: string;
+  choice: "include" | "leave";
+  count?: number | null;
+  derived?: number | null;
 }
 
 export interface ErasureListOutput {
@@ -7264,7 +7412,7 @@ export interface ErasureRequestInput {
   external?: boolean;
   /** For scope_type speaker: the preview_sha256 erasure.speaker_preview answered for this selection; required there, refused for every other scope. */
   preview_sha256?: string;
-  /** The request's ticket id, shown in erasure.list; never a name or an email. */
+  /** The request's ticket id, never a name or an email: erasure.list shows it, and a legal hold that keeps a document of the erasure shows it to its admins. */
   reference?: string;
   /** For scope_type speaker: the removal request this erasure answers; it reads taken until the erasure finishes. Refused for every other scope. */
   report_id?: string;
@@ -7483,6 +7631,7 @@ export interface SpeakerMirrorLine {
   sources: string[];
   retiring?: string[];
   count?: number | null;
+  derived?: number | null;
 }
 
 export interface SpeakerDerivedRow {
@@ -7581,12 +7730,6 @@ export interface SpeakerReceiptId {
   step: string;
 }
 
-export interface SpeakerReceiptMirror {
-  code: string;
-  choice: "include" | "leave";
-  count?: number | null;
-}
-
 export interface HeldDerived {
   namespace: string;
   source_uri: string;
@@ -7602,6 +7745,16 @@ export interface AddedOutcome {
   repo_file?: boolean;
   follow_up?: string;
   source?: string;
+}
+
+export interface OwnerNotice {
+  source: string;
+  namespace: string;
+  channel: "webhook" | "mail" | "none";
+  state: "pending" | "enqueued" | "delivered" | "failed";
+  reason?: string;
+  documents?: number | null;
+  raw_copy?: "owner_managed";
 }
 
 export interface ErasureStatusOutput {
@@ -7666,6 +7819,8 @@ export interface ErasureStatusOutput {
   outside_left?: number | null;
   outside_line?: string | null;
   user_erasure_sentence?: string | null;
+  owner_notices?: OwnerNotice[];
+  owner_notices_cut?: number;
 }
 
 export interface ErasureSuppressionsListInput {
@@ -7850,6 +8005,8 @@ export interface FactsListInput {
   min_co_occur?: number;
   as_of?: string | null;
   provenance?: Array<"extracted" | "inferred" | "facet"> | null;
+  subject_type?: string | null;
+  object_type?: string | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -7960,6 +8117,7 @@ export interface FactsRelatedInput {
   entity: string;
   top_k?: number;
   as_of?: string | null;
+  neighbor_type?: string | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -7967,6 +8125,7 @@ export interface RelatedEntity {
   entity: string;
   co_occur: number;
   role: "subject" | "object" | "both";
+  entity_type?: string;
 }
 
 export interface FactsRelatedOutput {
@@ -7974,6 +8133,7 @@ export interface FactsRelatedOutput {
   entity: string;
   entity_type?: string;
   related: RelatedEntity[];
+  truncated?: boolean;
   identity?: IdentityEntry[] | null;
   coverage?: Coverage | null;
 }
@@ -7999,6 +8159,7 @@ export interface FactsTraverseInput {
   hub_share?: number | null;
   rank_by?: "co_occur" | "specificity" | "cosine" | null;
   closure?: "out" | "in" | null;
+  node_types?: string[] | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -8019,6 +8180,7 @@ export interface TraversalNode {
   valid_from?: string;
   valid_to?: string;
   community_id?: number | null;
+  entity_type?: string;
   path?: string[];
   chain?: PathEdge[];
 }
@@ -8080,6 +8242,46 @@ export interface GrantsCreateInput {
   granted_by?: string;
   replace?: boolean;
   field_classes?: string[] | null;
+  expires_at?: string | null;
+  reason?: string;
+  dry_run?: boolean;
+  preview_sha256?: string;
+}
+
+export interface PublicGrantPreview {
+  items_without_removals: number;
+  feeding_sources?: FeedingSource[];
+  feeding_sources_truncated?: boolean;
+  items_readable: number;
+  rows_readable: number;
+  lapsed_withheld?: WithheldTarget[];
+  lapsed_withheld_truncated?: boolean;
+  shadow_rows_withheld: number;
+  preview_sha256: string;
+}
+
+export interface FeedingSource {
+  name: string;
+  kind: string;
+  sync_status: string;
+  last_synced_at?: string | null;
+}
+
+export interface PublicGrantOpened {
+  items_without_removals: number;
+  feeding_sources?: FeedingSource[];
+  feeding_sources_truncated?: boolean;
+}
+
+export interface PublicGrantCounts {
+  items_without_removals: number;
+  feeding_sources?: FeedingSource[];
+  feeding_sources_truncated?: boolean;
+  items_readable: number;
+  rows_readable: number;
+  lapsed_withheld?: WithheldTarget[];
+  lapsed_withheld_truncated?: boolean;
+  shadow_rows_withheld: number;
 }
 
 export interface GrantsCreateOutput {
@@ -8087,8 +8289,13 @@ export interface GrantsCreateOutput {
   namespace: string;
   subject: string;
   role: "viewer" | "writer" | "admin";
-  granted_at: string; // date-time
+  granted?: boolean;
+  granted_at?: string | null;
   field_classes?: string[];
+  expires_at?: string | null;
+  preview?: PublicGrantPreview | null;
+  previewed?: PublicGrantOpened | null;
+  applied?: PublicGrantCounts | null;
 }
 
 export interface GrantsInviteInput {
@@ -8096,6 +8303,8 @@ export interface GrantsInviteInput {
   namespace: string;
   to: string;
   role: "viewer" | "writer" | "admin";
+  expires_at?: string | null;
+  reason?: string;
 }
 
 export interface GrantsInviteOutput {
@@ -8129,6 +8338,8 @@ export interface GrantEntry {
   pending_since?: string | null;
   granted_at: string; // date-time
   granted_by: string;
+  expires_at?: string | null;
+  reason?: string;
   also?: string[];
   field_classes?: string[];
 }
@@ -8209,11 +8420,15 @@ export interface GrantsRevokeInput {
   org: string;
   namespace: string;
   subject: string;
+  dry_run?: boolean;
 }
 
 export interface GrantsRevokeOutput {
   revoked: boolean;
   revoked_at?: string | null;
+  dry_run?: boolean;
+  withheld?: WithheldTarget[];
+  withheld_truncated?: boolean;
 }
 
 export interface GrantsShareAgentInput {
@@ -8611,6 +8826,81 @@ export interface InsightsSqlAccessOutput {
   statement: string;
 }
 
+export interface InstanceAbsorbInput {
+  /** The source's ClickHouse, https://user@host:8443[/database] (http:// for no TLS); on the same release as this deployment. Required but with `abandon`. */
+  from_clickhouse?: string;
+  /** Its password; kept sealed until the pass ends, never returned. */
+  clickhouse_password?: string;
+  /** The source's Postgres, postgres://user@host:5432/database, with sslmode and sslrootcert as query parameters where its TLS asks for them, when both deployments r */
+  from_postgres?: string;
+  /** Its password; kept sealed until the pass ends, never returned. */
+  postgres_password?: string;
+  /** The source's orgs to bring, new here; empty brings every org it holds. */
+  orgs?: string[];
+  /** The source's sealing root (its LOOM_SEALING_SECRET, or the root its key manager unwraps): the credentials it sealed are sealed again here; without it they stay  */
+  source_secret?: string;
+  /** Copy while the source serves, holding back its accounts, bots, grants and sign-in links; run it as often as wanted, then once with false and the source stopped. */
+  live?: boolean;
+  /** Copy; false (the default) only plans, reporting what the orgs hold and what the source still owes. */
+  apply?: boolean;
+  /** The id of an absorb begun here and not landed (`deployment.status` `absorbs`) to abandon, every other field empty but `apply`: the transfer deletes what its pas */
+  abandon?: string;
+}
+
+export interface AbsorbSource {
+  /** The source deployment's ClickHouse, with no password. */
+  clickhouse: string;
+  /** The source's Postgres under the Postgres authority, with no password; empty under the ClickHouse authority. */
+  postgres: string;
+  /** A pass while the source serves, holding back its accounts, bots, grants and sign-in links; false: the last pass, with the source stopped. */
+  live: boolean;
+  /** The id of the absorb this transfer abandons, its other fields empty; empty for a pass. */
+  abandon?: string;
+}
+
+export interface Transfer {
+  /** The transfer's id. */
+  id: string;
+  /** `export`: the server writes a bundle of `orgs`; `upload`: a bundle sent in parts; `import`: a stored bundle (`bundle_id`) planned, and written with `apply`, her */
+  kind: "export" | "upload" | "import" | "absorb";
+  /** `receiving` (an upload taking parts), `queued`, `running`, `ready` (a bundle is stored: download or import it), `expired` (its retention ran out), `done` (an im */
+  status: "receiving" | "queued" | "running" | "ready" | "expired" | "done" | "failed" | "deleted";
+  /** The platform admin who asked; an import writes as them. */
+  requested_by: string;
+  /** The orgs the bundle carries; an import's are its bundle's. */
+  orgs: string[];
+  /** The namespaces an export selected; empty selects every one of `orgs`. */
+  namespaces: string[];
+  /** An import's bundle: the export or upload that stored it. */
+  bundle_id: string;
+  /** An import's map file (YAML): how source orgs, namespaces and subjects land; empty in a list. */
+  map_yaml: string;
+  /** An import that writes once its plan is `expect_plan`. */
+  apply: boolean;
+  /** The plan digest an applying import was reviewed as. */
+  expect_plan: string;
+  /** The stored bundle's part count, once stored or received. */
+  parts: number;
+  /** The stored bundle's tar size in bytes, once `ready`. */
+  size: number;
+  /** The SHA-256 (hex) of the stored bundle's tar, once `ready`. */
+  sha256: string;
+  /** An export's or upload's manifest summary, an import's plan lines, digest and, once written, receipt, or an absorb's report lines (`lines`), the rows it copied ( */
+  result: Record<string, unknown>;
+  /** Why it failed, or the error its last run stopped with; empty while a run is under way and after a run that was cut off. */
+  error: string;
+  /** How many runs it took; the third that stops fails it. */
+  attempts: number;
+  /** When it was asked for (UTC). */
+  created_at: string; // date-time
+  /** When it last changed (UTC). */
+  updated_at: string; // date-time
+  /** When a stored bundle's parts expire (UTC): the retention from when an export stored them, or from an upload's first part. */
+  expires_at: string; // date-time
+  /** An absorb's source deployment; null for other kinds. */
+  source?: AbsorbSource | null;
+}
+
 export interface InstanceBundleGetPartInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -8644,47 +8934,6 @@ export interface InstanceBundlePutPartInput {
   last?: boolean;
   /** With `last`, optional: the SHA-256 (hex) of the whole tar, checked. */
   sha256?: string;
-}
-
-export interface Transfer {
-  /** The transfer's id. */
-  id: string;
-  /** `export`: the server writes a bundle of `orgs`; `upload`: a bundle sent in parts; `import`: a stored bundle (`bundle_id`) planned, and written with `apply`, her */
-  kind: "export" | "upload" | "import";
-  /** `receiving` (an upload taking parts), `queued`, `running`, `ready` (a bundle is stored: download or import it), `expired` (its retention ran out), `done` (an im */
-  status: "receiving" | "queued" | "running" | "ready" | "expired" | "done" | "failed" | "deleted";
-  /** The platform admin who asked; an import writes as them. */
-  requested_by: string;
-  /** The orgs the bundle carries; an import's are its bundle's. */
-  orgs: string[];
-  /** The namespaces an export selected; empty selects every one of `orgs`. */
-  namespaces: string[];
-  /** An import's bundle: the export or upload that stored it. */
-  bundle_id: string;
-  /** An import's map file (YAML): how source orgs, namespaces and subjects land; empty in a list. */
-  map_yaml: string;
-  /** An import that writes once its plan is `expect_plan`. */
-  apply: boolean;
-  /** The plan digest an applying import was reviewed as. */
-  expect_plan: string;
-  /** The stored bundle's part count, once stored or received. */
-  parts: number;
-  /** The stored bundle's tar size in bytes, once `ready`. */
-  size: number;
-  /** The SHA-256 (hex) of the stored bundle's tar, once `ready`. */
-  sha256: string;
-  /** An export's or upload's manifest summary, or an import's plan lines, digest and, once written, receipt; empty in a list. */
-  result: Record<string, unknown>;
-  /** Why it failed, or the error its last run stopped with; empty while a run is under way and after a run that was cut off. */
-  error: string;
-  /** How many runs it took; the third that stops fails it. */
-  attempts: number;
-  /** When it was asked for (UTC). */
-  created_at: string; // date-time
-  /** When it last changed (UTC). */
-  updated_at: string; // date-time
-  /** When a stored bundle's parts expire (UTC): the retention from when an export stored them, or from an upload's first part. */
-  expires_at: string; // date-time
 }
 
 export interface InstanceExportInput {
@@ -9033,6 +9282,7 @@ export interface CatalogCard {
   live?: LiveCardView | null;
   composite?: CompositeCardView | null;
   mode_advice?: ModeAdvice | null;
+  progress?: KnowledgeSourceProgress | null;
   continued?: boolean;
 }
 
@@ -9203,6 +9453,7 @@ export interface LiveOperationView {
   probe_state?: "ok" | "failing" | "unknown";
   probed_at?: string | null;
   probe_reason?: string;
+  credential_mode?: "service" | "connected" | "obo" | "none";
   example: NextCall;
 }
 
@@ -9236,6 +9487,29 @@ export interface ModeMove {
   reasons?: string[];
   signals?: Record<string, number> | null;
   applicable?: boolean;
+}
+
+export interface KnowledgeSourceProgress {
+  /** How the source is read: native, worker, mapped, table, push or crawl. */
+  engine: string;
+  /** `all`: the listing's own figures, of a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads, or of a */
+  scope?: "all" | "admitted";
+  /** Pages the listing's worker turns committed; null for a listing the server's own sync reads, which counts no pages, and once a turn of the listing came from a wo */
+  pages_listed?: number | null;
+  /** Documents the listing has read so far; null before its first turn. */
+  documents_done?: number | null;
+  /** The upstream's estimate of the documents to list; null when unknown. */
+  documents_total_estimate?: number | null;
+  /** Documents the source's passes wrote in the last hour; null with no pass in it. */
+  rate_per_hour?: number | null;
+  /** Items the current listing read whole, of those the caller may see; null for a kind that lists no items. */
+  items_done?: number | null;
+  /** Items the caller may see; null for a kind that lists no items. */
+  items_total?: number | null;
+  /** When the listing's first turn started, ISO UTC; '' before one. */
+  listing_started_at?: string;
+  /** When the listing reached its end, ISO UTC; '' while it runs. */
+  listing_ended_at?: string;
 }
 
 export interface PushedSet {
@@ -10500,6 +10774,8 @@ export interface Fresh {
   status?: string | null;
   title?: string | null;
   permalink?: string | null;
+  rows?: Array<Record<string, unknown>> | null;
+  rows_cut?: boolean;
 }
 
 export interface SyncedFrom {
@@ -10545,6 +10821,28 @@ export interface HiddenPassageOut {
   start: number;
   end: number;
   excluded: boolean;
+}
+
+export interface Unfurled {
+  sections?: UnfurledSection[];
+  /** The links not quoted, by outcome: capability_url (it may carry a key), not_allowlisted, over_limit and failed. */
+  skipped?: Record<string, number>;
+}
+
+export interface UnfurledSection {
+  /** The link the page was read from. */
+  url: string;
+  /** When Loom read the page, UTC. */
+  fetched_at: string; // date-time
+  /** The section's place in the whole served text, as the hidden passages count it, even when the call pages the text. */
+  range: UnfurledRange;
+  /** The section's text is the page's, not the item's: its chunks are external text, and links in it are leads. */
+  source_class?: "external";
+}
+
+export interface UnfurledRange {
+  start: number;
+  end: number;
 }
 
 export interface DiscussionDocument {
@@ -10600,6 +10898,28 @@ export interface KnowledgeFacetExplain {
   author?: string | null;
   dataset?: string | null;
   snapshot?: string | null;
+}
+
+export interface EntityOut {
+  address: string;
+  kind: string;
+  key: string;
+  namespace: string;
+  names: string[];
+  attributes: Record<string, string>;
+  state: "live" | "retired";
+  retired_at?: string | null;
+  first_seen: string; // date-time
+  last_seen: string; // date-time
+  origin: string;
+  joined: string[];
+  live?: EntityLive | null;
+}
+
+export interface EntityLive {
+  registration: string;
+  operation: string;
+  params: Record<string, string>;
 }
 
 export interface ItemMeta {
@@ -10674,6 +10994,7 @@ export interface FetchItemOut {
   hidden_note?: string;
   hidden_passages?: HiddenPassageOut[];
   bidi_controls?: number;
+  unfurled?: Unfurled | null;
   machine_omitted?: number;
   discussion?: DiscussionDocument | null;
   truncated?: boolean;
@@ -10683,6 +11004,7 @@ export interface FetchItemOut {
   hold_ids?: string[] | null;
   facets?: Record<string, string[]> | null;
   facet_explain?: KnowledgeFacetExplain[] | null;
+  entity_record?: EntityOut | null;
   audience_label?: string;
   machine_authored?: boolean;
   _meta?: ItemMeta | null;
@@ -10711,6 +11033,7 @@ export interface GraphNode {
   degree_bounded?: boolean | null;
   truncated?: boolean | null;
   cut?: NodeCut | null;
+  live?: EntityLive | null;
 }
 
 export interface NodeCut {
@@ -10815,6 +11138,7 @@ export interface KnowledgeGetOutput {
   hidden_note?: string;
   hidden_passages?: HiddenPassageOut[];
   bidi_controls?: number;
+  unfurled?: Unfurled | null;
   machine_omitted?: number;
   discussion?: DiscussionDocument | null;
   truncated?: boolean;
@@ -10824,6 +11148,7 @@ export interface KnowledgeGetOutput {
   hold_ids?: string[] | null;
   facets?: Record<string, string[]> | null;
   facet_explain?: KnowledgeFacetExplain[] | null;
+  entity_record?: EntityOut | null;
   audience_label?: string;
   machine_authored?: boolean;
   _meta?: ItemMeta | null;
@@ -12867,6 +13192,8 @@ export interface KnowledgeSourceKindOptions {
   audience_attested?: boolean | null;
   /** github: a person states that the namespace's readers are the intended audience of the source's private repositories, required when the probe finds one it does n */
   private_repositories_attested?: boolean | null;
+  /** github only: name patterns over the titles of the open boards of the source's repository owners (`*` any run, `?` one character, `[...]` one of a set, case fold */
+  board_rules?: string[] | null;
   /** notion only: the longest, in seconds, a page unshared from the integration is still served, 900 to 604,800; one below the smallest its sync turns and rate budge */
   unshare_bound_s?: number | null;
   /** linear team and workspace sources: keep an archived issue with status archived (keep, the default) or retire it (retire); null keeps the stored value. */
@@ -13232,6 +13559,10 @@ export interface KnowledgeSourceAddInput {
   discover_org_wide?: boolean | null;
   /** Changes to the source's link profile: metadata fields that declare links, URL links from text, person edges (off by default), reference extractors and the conta */
   profile?: SourceProfile | null;
+  /** The source's environment tier: production, staging or development. Left out, the source takes the deployment's tier. A tier other than the deployment's is refus */
+  tier?: "production" | "staging" | "development" | null;
+  /** Namespace admins only, a person: why a source of another tier than this deployment's belongs here, 1-500 characters, recorded with who gave it and when; used on */
+  tier_override_reason?: string | null;
   /** Probe and write nothing. */
   dry_run?: boolean;
   include_per_item?: boolean | "own" | null;
@@ -13349,6 +13680,21 @@ export interface KnowledgeSourceTranscription {
   meeting_transcripts?: boolean;
 }
 
+export interface TierCheckView {
+  state: "unchecked" | "inherited" | "match" | "override" | "mismatch";
+  tier: string;
+  deployment_tier: string;
+  override?: TierOverrideView | null;
+}
+
+export interface TierOverrideView {
+  tier: string;
+  deployment_tier: string;
+  by: string;
+  at: string; // date-time
+  reason?: string | null;
+}
+
 export interface KnowledgeSourceAddOutput {
   audience?: string | null;
   crawl_proof?: KnowledgeSourceCrawlProof | null;
@@ -13380,6 +13726,8 @@ export interface KnowledgeSourceAddOutput {
   transcription?: KnowledgeSourceTranscription | null;
   /** On a dry run, true when the source transcribes audio or video but its projection could not be read (a listing the store refused, or an upstream budget that coul */
   transcription_unread?: boolean;
+  /** The source's tier against this deployment's: unchecked, inherited, match or override. */
+  tier_check?: TierCheckView | null;
 }
 
 export interface KnowledgeSourceCheckInput {
@@ -13668,8 +14016,14 @@ export interface KnowledgeSourceSync {
   verified_at?: string;
   /** When the source's copies were last retired because its connection had not been verified within the bound, ISO UTC; empty when never. */
   copies_expired_at?: string;
-  /** Only for a source assigned to a worker subject: when a sync pass that lists every document last completed its listing, ISO UTC; empty when none has, and while s */
+  /** When a sync pass that lists every document last completed its listing, ISO UTC; empty when none has, and for a source assigned to a worker subject while such a  */
   last_full_at?: string;
+  /** When the source's first complete listing ended, ISO UTC: set once and never changed; empty until then. */
+  first_full_at?: string;
+  /** When a change notification (set up with `knowledge.source.push_configure`) last recorded a sync request for the source, ISO UTC. Answered to a namespace admin a */
+  last_hint_at?: string;
+  /** Since a notification first requested a sync pass: of the documents that notifications' passes and scheduled passes wrote, the share that notifications' passes w */
+  hint_share?: number | null;
   /** Only for a source assigned to a worker subject: how many copies its last full listing no longer named and did not retire, because they were more than the share  */
   absent_held?: number;
   /** With `absent_held` above 0: the copies the source held when that listing was measured. 0 otherwise. */
@@ -13692,8 +14046,12 @@ export interface KnowledgeSourceSync {
   paused_until?: string;
   /** Only for a source assigned to a worker subject: what its reader counted in the last sync pass that reported it, by name, such as Markdown fallbacks and redirect */
   reader_stats?: Record<string, number>;
+  /** Only for a source assigned to a worker subject: the elements the HTML conversion of the documents its last sync pass fetched left out, by kind, such as `script` */
+  dropped_elements?: Record<string, number>;
   /** Only for a source assigned to a worker subject: the field profile its worker's reader reads through changed after copies were made, so some may hold what the ea */
   profile_changed?: boolean;
+  /** Only for a source assigned to a worker subject: the last sync pass ended `api_version_changed`, because the upstream reported another API version than the profi */
+  api_version_held?: KnowledgeSourceApiVersionHeld | null;
   /** Only for a source assigned to a worker subject whose reader has a field profile: what the profile left out, redacted and refused in the last sync pass. Null whe */
   fields?: KnowledgeSourceSyncFields | null;
   /** Slack only: every change Slack's history shows (a message deleted or edited, a thread deleted, a reply added or deleted) made before this time is reflected in L */
@@ -13757,6 +14115,14 @@ export interface KnowledgeSourceSync {
   removed?: number;
   unconverted?: number;
   unconverted_reasons?: Record<string, number>;
+  /** Only for a source assigned to a worker subject: why the last sync pass's `failed` documents failed, documents by reason, each one of checks_required, denied, fo */
+  failed_reasons?: Record<string, number>;
+  /** A source assigned to a worker subject: the object rows its last turn handled whose media type is audio; 0 otherwise, and on a mirrored source. */
+  objects_audio?: number;
+  /** A source assigned to a worker subject: the object rows its last turn handled whose media type is video; 0 otherwise, and on a mirrored source. */
+  objects_video?: number;
+  /** A source assigned to a worker subject: the object rows its last turn handled of any other media type; 0 otherwise, and on a mirrored source. */
+  objects_document?: number;
   /** How many of the source's files are given up for their size: past LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES, a Drive spreadsheet whose export passes 10 MiB, or a */
   too_large?: number;
   /** Drive only, with `kind_options.include_comments`: the files the last sync pass wrote with only their first 500 comments, the section's last line saying more are */
@@ -13771,13 +14137,17 @@ export interface KnowledgeSourceSync {
   secrets_held?: number;
   /** The documents the last sync pass did not write because they hold a credential-shaped value and the source's secret policy is `refuse`; each is given up on its r */
   documents_refused?: number;
+  /** slack only, with `bot_threads.exclude`: the threads the last sync pass did not copy because no person wrote in them, each also counted in `skipped`. 0 otherwise */
+  bot_threads_left_out?: number;
+  /** slack only, with `bot_threads.exclude`: the threads the last sync pass stopped remembering as left out because the source's memory of them passed `knowledge_sou */
+  bot_threads_forgotten?: number;
   /** The link rows the last sync pass's writes stored: new links and links whose relation, attributes, validity or authority changed. */
   links_written?: number;
   /** The links the last sync pass tombstoned: no longer stated by their item, or their item went. */
   links_retracted?: number;
   /** The links the last sync pass did not store because an attribute, an address or the validity was not of its type, or their asserter was outside the writer's clas */
   links_invalid?: number;
-  /** The links the last sync pass did not store because their item already states LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX links; strong links are kept first. */
+  /** The links the last sync pass did not store because their item already states LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX links; strong links are kept first. For a source  */
   links_capped?: number;
   /** The links the last sync pass did not store because the namespace's relation registry refused them, by reason: relation_unknown, relation_retired, derived_relati */
   links_refused?: Record<string, number>;
@@ -13789,6 +14159,8 @@ export interface KnowledgeSourceSync {
   facet_rules?: Record<string, Record<string, number>>;
   /** The last 20 machine blocks the last sync pass's derives ignored, oldest first. Empty when none was, and for a source whose copies are in a mirror. */
   block_issues?: KnowledgeSourceBlockIssue[];
+  /** The links in the items the last sync pass wrote, by outcome: fetched (quoted after the item's text), capability_url (it may carry a key: never requested), not_a */
+  unfurl?: Record<string, number> | null;
   skipped?: number;
   error?: string;
   /** The files whose write a required regression suite holds, by address, at most 20: each with the suite, its revision, the state and counts of the file's text unde */
@@ -13827,6 +14199,15 @@ export interface KnowledgeSourceSync {
   extract_error?: string;
   /** Only for a source assigned to a worker subject with identity_stream on: its identity turns, which read its users and groups; null for every other source. */
   identities?: KnowledgeSourceIdentities | null;
+}
+
+export interface KnowledgeSourceApiVersionHeld {
+  /** The API version the profile's qualification report names: the one its mapping was reviewed against. Empty when no report of the profile is stored. */
+  approved?: string;
+  /** The API version the upstream reported, at most 64 visible ASCII characters; `unprintable` for one with any other character, empty for none. */
+  reported?: string;
+  /** When the sync pass that saw it ended, ISO UTC. */
+  at?: string;
 }
 
 export interface KnowledgeSourceSyncFields {
@@ -14138,6 +14519,15 @@ export interface StoreCheck {
   error?: string;
 }
 
+export interface KnowledgeSourceBotThreads {
+  /** Leave out of the copies each thread whose every message a bot, app, integration or webhook wrote; a person's reply has the thread copied on the next pass. Off b */
+  exclude?: boolean;
+  /** Channel ids (C…, G…) whose bot-only threads are kept, such as a channel where people read an alerting bot's posts; none by default. */
+  keep_channels?: string[];
+  /** Bot and member ids, as `exclude_authors` names them, whose threads are kept in any channel; none by default. */
+  keep_authors?: string[];
+}
+
 export interface RuleOut {
   /** The rule's id, as `remove` names it. */
   rule_id: string;
@@ -14166,6 +14556,101 @@ export interface SourceDecisions {
   frozen?: number;
 }
 
+export interface KnowledgeSourceTableContract {
+  contract: number;
+  kind: string;
+  access: string;
+  deletion_mode: string;
+  permission_lag_s?: number | null;
+  checked_at?: string;
+  kit_passed?: boolean | null;
+  kit_check?: string;
+  kit_detail?: string;
+}
+
+export interface KnowledgeSourceMailbox {
+  address: string;
+  verdict: "ok" | "pending" | "refused";
+  rule?: string;
+  text?: string;
+  scope_text?: string;
+  refusal?: string;
+  credential_scope_verified?: boolean;
+  evidence?: KnowledgeSourceMailboxEvidence | null;
+  purpose?: string;
+  owner?: string;
+}
+
+export interface KnowledgeSourceMailboxEvidence {
+  type?: string;
+  converted_from?: string;
+  credential_scope?: string;
+  reported_at?: string;
+}
+
+export interface KnowledgeSourcePass {
+  /** How the pass read the source, as `progress.engine`. */
+  engine: string;
+  /** The pass's id. */
+  pass_id: string;
+  /** What started it: schedule, request, hint, qualify or full. */
+  trigger: string;
+  /** Whether it listed every document. */
+  full: boolean;
+  /** When it started, ISO UTC. */
+  started_at: string;
+  /** When it ended, ISO UTC. */
+  ended_at: string;
+  /** Documents its listing named. */
+  listed?: number;
+  /** Documents it wrote: new or changed. */
+  written?: number;
+  /** Documents already stored as listed. */
+  unchanged?: number;
+  /** Copies it retired. */
+  retired?: number;
+  /** Documents it could not read or store. */
+  failed?: number;
+  /** Documents it kept back: past the source's limit or with no usable list. */
+  withheld?: number;
+}
+
+export interface KnowledgeSourceUnread {
+  /** The id of the pass that made the listing; '' on a `private_only` answer. */
+  listing_id: string;
+  /** When the listing was recorded, ISO UTC; '' on a `private_only` answer. */
+  at: string;
+  /** Items not read, by reason, only of the reasons counted: exact, except where a listing spans many turns (a Slack source's, a `notion` workspace's, a `github` sou */
+  counts?: Record<string, number>;
+  /** The reasons whose count could not be read. */
+  uncounted?: string[];
+  /** Whether the sample leaves out an address the listing noted, or on inspect its rows expired; counts with no address never set it. */
+  truncated?: boolean;
+  /** One keep-out line per person erasure's entry that kept documents out, oldest first; on inspect then the sampled items, at most 500 a part. */
+  items?: UnreadItem[];
+  /** Whether every item of the source is private, so only platform admins are shown its record and this answer holds nothing else. */
+  private_only?: boolean;
+}
+
+export interface UnreadItem {
+  /** Why the item was not read: `excluded`, `not_member`, `pending_notice`, `acl_stale`, `ignored_label`, `creator_excluded`, `shared_channel`, `over_cap`, `too_larg */
+  reason: string;
+  /** The item's address as its source names it; '' on a keep-out line. */
+  address?: string;
+  /** The rule that kept the item out: a rule id, `retention`, `follow_exclude`, `label:<name>` for an ignored label, `creator:<index>` for the source item at that in */
+  rule_id?: string;
+  /** The source item the address belongs to, such as `channel:<id>`. */
+  item_key?: string;
+  /** When the listing that did not read it was recorded, ISO UTC; '' on a keep-out line. */
+  seen_at?: string;
+  /** The keep-out entry's id, on a keep-out line. */
+  entry_id?: string;
+  /** When the keep-out entry was made, ISO UTC, on a keep-out line; '' when it could not be read. */
+  created_at?: string;
+  /** The documents the keep-out entry kept out whole, on a keep-out line. */
+  count?: number;
+}
+
 export interface KnowledgeSourceDerivation {
   profile_version?: number;
   state?: "current" | "backfill" | "catch_up" | "cancelled";
@@ -14174,6 +14659,62 @@ export interface KnowledgeSourceDerivation {
   unprocessed?: Record<string, number>;
   started_at?: string;
   finished_at?: string;
+}
+
+export interface ProposedBoard {
+  owner: string;
+  number: number;
+  title: string;
+  rule: string;
+  first_seen: string;
+}
+
+export interface BoardView {
+  board: string;
+  title?: string;
+  status?: "ok" | "pending" | "no_permission" | "no_access" | "too_large" | "failed";
+  error?: string;
+  listed_at?: string;
+  fields?: Record<string, string>;
+  counts?: Record<string, number>;
+  withheld_by_repository?: Record<string, number>;
+}
+
+export interface UnfurlView {
+  /** The hosts whose pages the source's items quote. */
+  hosts: string[];
+  /** Links quoted per item, as in force (the lower of the source's and the setting); 0 when `active` is false. */
+  per_item: number;
+  /** Seconds one item's fetches may take, as in force. */
+  timeout_s: number;
+  /** Characters kept per quoted page, as in force. */
+  max_chars: number;
+  /** How many key patterns the source holds; their text is a namespace admin's. */
+  key_pattern_count: number;
+  limits: UnfurlLimitsView;
+  /** False when the stored option cannot be read: nothing is unfurled until an admin saves it again. */
+  readable?: boolean;
+  /** False when the per-item limit in force is 0 (the source's or the setting's), so nothing is unfurled although hosts are set. */
+  active?: boolean;
+  /** The option as stored, nulls taking their setting; namespace admins only, null for anyone else and for an unreadable option. */
+  stored?: UnfurlStoredView | null;
+}
+
+export interface UnfurlLimitsView {
+  /** LOOM_KNOWLEDGE_UNFURL_LINKS_PER_ITEM_MAX. */
+  per_item: number;
+  /** LOOM_KNOWLEDGE_UNFURL_TIMEOUT_S. */
+  timeout_s: number;
+  /** LOOM_KNOWLEDGE_UNFURL_MAX_CHARS. */
+  max_chars: number;
+}
+
+export interface UnfurlStoredView {
+  hosts: string[];
+  per_item?: number | null;
+  timeout_s?: number | null;
+  max_chars?: number | null;
+  key_patterns?: string[];
 }
 
 export interface KnowledgeSourceInspectOutput {
@@ -14262,6 +14803,8 @@ export interface KnowledgeSourceInspectOutput {
   secret_allow_pattern_count?: number;
   /** Namespace admins only, for a chat source: the authors its copies leave out, member and bot ids and `answer_app` for posts marked `loom_answer`; null for others. */
   exclude_authors?: string[] | null;
+  /** Namespace admins only, for a chat source: whether it leaves out the threads no person wrote in, and the channels and authors whose such threads it keeps; null f */
+  bot_threads?: KnowledgeSourceBotThreads | null;
   /** Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and  */
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
@@ -14282,24 +14825,46 @@ export interface KnowledgeSourceInspectOutput {
   card?: SourceCardSummary | null;
   /** The source's contract: each data set's mode, the words it is proven to keep, its lag bounds, terms and credential mode, and to a namespace admin its qualificati */
   contract?: ContractView | null;
+  /** The table contract a table or push source's reader declares, and what its last turn's contract checks found, to a namespace admin with the failed check and its  */
+  table_contract?: KnowledgeSourceTableContract | null;
+  /** Of a mail source, to a namespace admin: each mailbox it names with the guard's verdict as of the last check; absent otherwise. */
+  mailboxes?: KnowledgeSourceMailbox[] | null;
   /** The source's declared upstream rate as stored, with nulls for none, to a namespace admin for a source that takes one, and a connected source's only to an admin  */
   rate_budget?: KnowledgeSourceRateBudget | null;
   /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else */
   rate?: KnowledgeSourceRate | null;
+  /** How far the source's current listing has come, as the caller may see it; null from a build that does not report it. */
+  progress?: KnowledgeSourceProgress | null;
+  /** The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whose co */
+  last_good_pass?: KnowledgeSourcePass[];
+  /** What the source's last complete full listing saw and did not read, by reason, for a namespace admin; null for anyone else, before a listing was recorded, or whe */
+  unread?: KnowledgeSourceUnread | null;
   /** Up to five of a chat source's archive import jobs, newest first: its open job, a preview waiting for its confirm and those that changed last; namespace admins o */
   archive_imports?: KnowledgeSourceArchiveImport[];
   /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
   access_missing?: number | null;
   /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and lef */
   access_stale?: number | null;
-  /** Documents the worker kept back in its last turn because the server stored no access lists; namespace admins only. */
+  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only. */
   withheld_n1?: number | null;
-  /** The source's stored link profile, every key of this server's profile with its defaults, in the form `profile` on knowledge.source.update takes; absent for a wor */
+  /** The source's stored link profile, every key of this server's profile with its defaults, in the form `profile` on knowledge.source.update takes; absent for a sou */
   profile?: SourceProfile | null;
   /** The stored link profile's version, 0 while none is stored; absent with `profile`. */
   profile_version?: number | null;
   /** The re-derivation of the source's stored items after a profile change: its state and profile version, and where the source's other sync counts are shown its don */
   derivation?: KnowledgeSourceDerivation | null;
+  /** The source's environment tier as stored (production, staging or development); absent when it takes the deployment's. */
+  tier?: string | null;
+  /** The source's tier against this deployment's: unchecked (the deployment sets no tier), inherited, match, override (a namespace admin recorded an override for thi */
+  tier_check?: TierCheckView | null;
+  /** github only, to a caller shown the source's details: the boards its `board_rules` propose, as the last listing of the owners' boards found them; [] otherwise. */
+  proposed_boards?: ProposedBoard[];
+  /** github only, to a caller shown the source's details: each board its repository items select, in board order; [] otherwise. */
+  boards?: BoardView[];
+  /** github only: the matching boards left out of `proposed_boards` past the room selection leaves under knowledge_boards_per_source_max; 0 otherwise. */
+  proposals_capped?: number;
+  /** The source's unfurl option, for a source that takes one: the hosts whose pages its items quote and the limits in force; absent when none is stored. */
+  unfurl?: UnfurlView | null;
 }
 
 export interface KnowledgeSourceListInput {
@@ -14392,6 +14957,8 @@ export interface KnowledgeSourceEntry {
   secret_allow_pattern_count?: number;
   /** Namespace admins only, for a chat source: the authors its copies leave out, member and bot ids and `answer_app` for posts marked `loom_answer`; null for others. */
   exclude_authors?: string[] | null;
+  /** Namespace admins only, for a chat source: whether it leaves out the threads no person wrote in, and the channels and authors whose such threads it keeps; null f */
+  bot_threads?: KnowledgeSourceBotThreads | null;
   /** Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and  */
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
@@ -14410,19 +14977,33 @@ export interface KnowledgeSourceEntry {
   card?: SourceCardSummary | null;
   /** The source's contract: each data set's mode, the words it is proven to keep, its lag bounds, terms and credential mode, and to a namespace admin its qualificati */
   contract?: ContractView | null;
+  /** The table contract a table or push source's reader declares, and what its last turn's contract checks found, to a namespace admin with the failed check and its  */
+  table_contract?: KnowledgeSourceTableContract | null;
+  /** Of a mail source, to a namespace admin: each mailbox it names with the guard's verdict as of the last check; absent otherwise. */
+  mailboxes?: KnowledgeSourceMailbox[] | null;
   /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else */
   rate?: KnowledgeSourceRate | null;
+  /** How far the source's current listing has come, as the caller may see it; null from a build that does not report it. */
+  progress?: KnowledgeSourceProgress | null;
+  /** The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whose co */
+  last_good_pass?: KnowledgeSourcePass[];
+  /** What the source's last complete full listing saw and did not read, by reason, for a namespace admin; null for anyone else, before a listing was recorded, or whe */
+  unread?: KnowledgeSourceUnread | null;
   /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
   access_missing?: number | null;
   /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and lef */
   access_stale?: number | null;
-  /** Documents the worker kept back in its last turn because the server stored no access lists; namespace admins only. */
+  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only. */
   withheld_n1?: number | null;
   /** Every reference extractor the source's profile runs, with its origin, version and counters since that version first ran; the counters read zero where the source */
   extractors?: SourceExtractor[];
   /** The re-derivation of the source's stored items after a profile change: its state and profile version, and where the source's other sync counts are shown its don */
   derivation?: KnowledgeSourceDerivation | null;
   unresolved?: KnowledgeSourceUnresolved | null;
+  /** The source's environment tier as stored (production, staging or development); absent when it takes the deployment's. */
+  tier?: string | null;
+  /** The source's tier against this deployment's: unchecked (the deployment sets no tier), inherited, match, override (a namespace admin recorded an override for thi */
+  tier_check?: TierCheckView | null;
 }
 
 export interface SourceExtractor {
@@ -14495,6 +15076,7 @@ export interface KnowledgeSourceListOutput {
   accepts_sources?: boolean;
   self_service?: boolean;
   slack_private_channels?: boolean;
+  slack_private_channel_members?: boolean;
   linear_private_team_members?: boolean;
   /** The sources `sources` no longer lists whose copies are being purged after a revocation of their credential, such as a connected source whose account was disconn */
   revoked_sources?: KnowledgeSourceRevoked[];
@@ -14538,6 +15120,14 @@ export interface OrgSourceRow {
   probe?: ProbeOut | null;
   /** Seconds since the source's last successful sync pass, or since it was registered when none has succeeded: a failing source's age runs from its last successful p */
   last_success_age_s?: number | null;
+  /** When the source's first complete listing ended, ISO UTC, as knowledge.source.list's `sync.first_full_at` shows it; empty until then, and for a source whose `syn */
+  first_full_at?: string;
+  /** When a listing of every document last completed, ISO UTC, as knowledge.source.list's `sync.last_full_at` shows it; empty when none has, and for a source whose ` */
+  last_full_at?: string;
+  /** How far the source's current listing has come, as the caller may see it; null from a build that does not report it. */
+  progress?: KnowledgeSourceProgress | null;
+  /** The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whose co */
+  last_good_pass?: KnowledgeSourcePass[];
 }
 
 export interface OrgLiveRow {
@@ -14651,6 +15241,8 @@ export interface KnowledgeSourcePushConfigureInput {
   name: string;
   /** Enable a fresh setup; false disables push. */
   enabled?: boolean;
+  /** How deliveries are signed: `provider`, the provider's own scheme (gdrive, linear, notion), or `standard_webhooks` (github, linear, recording, slack); default pr */
+  scheme?: "provider" | "standard_webhooks";
   /** The configuring agent, default '-'. */
   agent?: string;
   /** The configuring user, default '-'. */
@@ -14663,6 +15255,8 @@ export interface PushStatusOutput {
   enabled?: boolean;
   status?: string;
   provider?: string;
+  /** How the setup's deliveries are signed: `provider` (the provider's own scheme) or `standard_webhooks`; empty when the source holds no setup. */
+  scheme?: string;
   generation?: string;
   callback_url?: string;
   provider_id?: string;
@@ -14672,6 +15266,8 @@ export interface PushStatusOutput {
   expires_at?: number;
   /** When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty  */
   last_delivery_at?: string;
+  /** Since a notification first requested a sync pass: of the documents that notifications' passes and scheduled passes wrote, the share that notifications' passes w */
+  hint_share?: number | null;
 }
 
 export interface KnowledgeSourcePushConfirmInput {
@@ -14685,7 +15281,7 @@ export interface KnowledgeSourcePushConfirmInput {
   generation: string;
   /** The inspected Notion challenge's SHA-256 fingerprint; empty for Linear. */
   challenge_fingerprint?: string;
-  /** The Linear webhook signing secret; empty for Notion. */
+  /** The Linear webhook signing secret, or the `whsec_` secret of a Standard Webhooks setup; empty for Notion. */
   signing_secret?: string;
 }
 
@@ -14772,6 +15368,10 @@ export interface KnowledgeSourceSetRetentionInput {
   follow_store?: boolean | null;
   /** Recording sources: start a store check, or answer the one running; writes nothing else; default false. */
   start_store_check?: boolean;
+  /** Worker, mapped, table, push and feed sources: how many days before the source was added its items are also read on the first run, 0-36,500; 0 reads only items f */
+  backfill_days?: number | null;
+  /** Worker, mapped, table, push and feed sources: true reads every item on the first run, clearing a stored backfill_days; the default for a source never given a wi */
+  backfill_all?: boolean;
 }
 
 export interface WouldDelete {
@@ -14809,6 +15409,7 @@ export interface RetentionValues {
   retention_days: number;
   retention_scope: string;
   follow_store?: boolean;
+  backfill_days?: number | null;
 }
 
 export interface KnowledgeSourceSetRetentionOutput {
@@ -14826,7 +15427,7 @@ export interface KnowledgeSourceSetRetentionOutput {
   would_delete?: WouldDelete | null;
   /** The source's pending retention change; null: none. */
   pending_change?: PendingChange | null;
-  /** The values in force before a call that changed them at once; null otherwise. */
+  /** The values in force before a call that changed them at once, a first-run window included; null otherwise. */
   previous?: RetentionValues | null;
   /** What a cancel kept, as a sentence. */
   restored?: string;
@@ -14836,6 +15437,8 @@ export interface KnowledgeSourceSetRetentionOutput {
   follow_store?: boolean;
   /** The source's Zoom check, answered to a call that starts one or turns follow_store on; null otherwise. */
   store_check?: StoreCheck | null;
+  /** Worker, mapped, table, push and feed sources: how many days before the source was added its first run also reads items, 0 for none; null when it reads every ite */
+  backfill_days?: number | null;
 }
 
 export interface KnowledgeSourceSetRulesInput {
@@ -14991,6 +15594,30 @@ export interface KnowledgeSourceGroupEvidence {
   authoritative_directory?: boolean;
 }
 
+export interface KnowledgeSourceMailboxAttestation {
+  /** The mailbox's address. */
+  address: string;
+  /** What the mailbox is for, never an email address; required unless withdraw. */
+  purpose?: string;
+  /** The team or function that owns the mailbox, never an email address; required unless withdraw. */
+  owner?: string;
+  /** Withdraw this mailbox's attestation. */
+  withdraw?: boolean;
+}
+
+export interface UnfurlInput {
+  /** The hosts whose pages a link in this source's items is quoted from: exact host names or IP literals, with no scheme, port, path or wildcard; under outbound_host */
+  hosts: string[];
+  /** Links quoted per item; null takes LOOM_KNOWLEDGE_UNFURL_LINKS_PER_ITEM_MAX, and a value above it is refused. */
+  per_item?: number | null;
+  /** Seconds the fetches of one item may take together; null takes LOOM_KNOWLEDGE_UNFURL_TIMEOUT_S, and a value above it is refused. */
+  timeout_s?: number | null;
+  /** Characters kept per quoted page; null takes LOOM_KNOWLEDGE_UNFURL_MAX_CHARS, and a value above it is refused. */
+  max_chars?: number | null;
+  /** RE2 patterns: a link one matches may carry a key, and is never requested. */
+  key_patterns?: string[];
+}
+
 export interface KnowledgeSourceUpdateInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -15064,12 +15691,14 @@ export interface KnowledgeSourceUpdateInput {
   deletion_lag_action?: "flag" | "withhold" | null;
   /** Namespace admins only, and for a connected source its owner, sent with no other change (beside `paused` for a source assigned to a worker): the source's declare */
   rate_budget?: KnowledgeSourceRateBudget | null;
-  /** Namespace admins only, sent with no other change but `secret_allow_patterns`: what the source's document writes do with a credential-shaped value. redact masks  */
+  /** Namespace admins only, sent with no other change but `secret_allow_patterns`, `exclude_authors` and `bot_threads`: what the source's document writes do with a c */
   secret_policy?: "" | "redact" | "hold" | "refuse" | null;
-  /** Namespace admins only, sent with no other change but `secret_policy`: RE2 patterns of identifiers that look like credentials and are not; a detected value a pat */
+  /** Namespace admins only, sent with no other change but `secret_policy`, `exclude_authors` and `bot_threads`: RE2 patterns of identifiers that look like credential */
   secret_allow_patterns?: string[] | null;
-  /** Namespace admins only, for a chat source, sent with no other change but the secret policy fields: the member and bot ids whose messages the source leaves out of */
+  /** Namespace admins only, for a chat source, sent with no other change but `secret_policy`, `secret_allow_patterns` and `bot_threads`: the member and bot ids whose */
   exclude_authors?: string[] | null;
+  /** Namespace admins only, for a chat source, sent with no other change but `secret_policy`, `secret_allow_patterns` and `exclude_authors`: whether the source leave */
+  bot_threads?: KnowledgeSourceBotThreads | null;
   /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search a */
   discover_org_wide?: boolean | null;
   /** Changes to the source's link profile: metadata fields that declare links, URL links from text, person edges (off by default), reference extractors and the conta */
@@ -15084,8 +15713,20 @@ export interface KnowledgeSourceUpdateInput {
   preview_sha256?: string;
   /** Namespace admins only, sent with no other change, on a shared or connected source whose copies are read per item: seconds after a copy's access list was read pa */
   recheck_after_s?: number | null;
+  /** Of a mail source, a card field: The mailboxes or list archives a mail source reads, 1 to the deployment's LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX, each an  */
+  mailboxes?: string[] | null;
+  /** Of a mail source, a card field: A person admin's attestations to add or replace, by address; others are kept. {address, withdraw: true} withdraws one, [] withdr */
+  mailbox_attestations?: KnowledgeSourceMailboxAttestation[] | null;
+  /** Of a mail source, a card field: A person admin's acknowledgement that the credential's reach cannot be checked (the provider cannot scope it, or the mapping rep */
+  mailbox_credential_ack?: boolean | null;
   /** Cancel the re-derivation of the source's stored items that a profile apply started, or resume a cancelled one; a namespace admin's, sent with no other change. */
   derivation?: "cancel" | "resume" | null;
+  /** Namespace admins only, sent with no other change: the source's environment tier, '' to take the deployment's; null leaves it as stored. A tier other than the de */
+  tier?: "" | "production" | "staging" | "development" | null;
+  /** Namespace admins only, a person: why a source of another tier than this deployment's belongs here, 1-500 characters, recorded with who gave it and when; used on */
+  tier_override_reason?: string | null;
+  /** Namespace admins only, sent with no other change, on a source Loom syncs into its namespace or one assigned to a worker: quote the pages that links in the sourc */
+  unfurl?: UnfurlInput | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -15254,6 +15895,8 @@ export interface KnowledgeSourceUpdateOutput {
   reads_as_preview?: ReadsAsLabel[] | null;
   /** A reads_as dry run: send it with the same mapping to confirm it; '' otherwise. It covers the source and the mapping, never the counts. */
   preview_sha256?: string;
+  /** Of a mail source whose mail fields the call set: each mailbox with its verdict; left out otherwise. */
+  mailboxes?: KnowledgeSourceMailbox[] | null;
   /** The link profile after an applied profile change; left out otherwise. */
   profile?: ProfileAnswer | null;
   /** With profile and dry_run: what the change would do to the source's stored items; left out otherwise. */
@@ -15262,6 +15905,12 @@ export interface KnowledgeSourceUpdateOutput {
   group_evidence?: KnowledgeSourceGroupEvidencePreview | null;
   /** The re-derivation after a call that sent derivation, or after an applied profile change that started one; left out otherwise. */
   derivation?: KnowledgeSourceDerivation | null;
+  /** The source's tier against this deployment's after the call: unchecked, inherited, match, override or mismatch (the source does not sync until resolved); null wh */
+  tier_check?: TierCheckView | null;
+  /** github only: the boards the call selected that no item selected before, each `<owner>/<number>`, sorted; [] otherwise. */
+  boards_added?: string[];
+  /** github only: the boards no item selects any more after the call, each `<owner>/<number>`, sorted; the next sync retracts their member links. */
+  boards_removed?: string[];
 }
 
 export interface KnowledgeSourceWorkerClaimInput {
@@ -15277,6 +15926,10 @@ export interface KnowledgeSourceWorkerClaimInput {
   features?: string[];
   /** The turn kinds this worker runs: `documents`, and `identities` when one of its readers reads a source's users and groups. An identity turn is offered only to a  */
   kinds?: Array<"documents" | "identities">;
+  /** The one source to offer, by its name; '' for every source assigned to the caller. Sent with `namespace`. */
+  name?: string;
+  /** The namespace of the source `name` names; required with `name`. */
+  namespace?: string;
 }
 
 export interface KnowledgeSourceWorkerTurn {
@@ -15294,9 +15947,15 @@ export interface KnowledgeSourceWorkerTurn {
   checkpoint?: string;
   remaining_documents?: number;
   excluded?: string[];
+  page_size_floor?: number;
+  page_retries?: number;
   access?: "namespace" | "mirrored";
   permission_lag_bound_s?: number;
   qualify?: KnowledgeSourceWorkerQualify | null;
+  proven?: Array<"listing" | "search" | "revisions" | "removal_evidence" | "subscriptions" | "list_changes" | "complete_enumeration" | "document_permissions" | "identities" | "service_auth" | "live_ops" | "relations" | "facets">;
+  cursor_hold_left?: number;
+  item_floor?: string;
+  mailboxes?: KnowledgeSourceWorkerMailbox[] | null;
 }
 
 export interface KnowledgeSourceWorkerItem {
@@ -15314,6 +15973,11 @@ export interface KnowledgeSourceWorkerCanary {
   document_id: string;
   member: string;
   group: string;
+}
+
+export interface KnowledgeSourceWorkerMailbox {
+  address: string;
+  withheld?: string;
 }
 
 export interface KnowledgeSourceWorkerAttention {
@@ -15361,9 +16025,11 @@ export interface KnowledgeSourceWorkerCounts {
   over_budget?: number;
   /** Copies the turn's complete listing no longer names, all of them: the total its `absent` observations add up to over the turn's commits; 0 until the listing comp */
   absent?: number;
-  /** Documents not stored: a mirrored source's upload had no usable access list. */
+  /** Documents of a mirrored source not stored for want of a usable access list: the worker read none, or the server refused the one uploaded. */
   access_missing?: number;
-  /** Documents the worker kept back: they carry an access list and the server stores none. */
+  /** Documents the worker sent nothing of because their access list was read upstream longer ago than the source's permission lag. */
+  acl_stale?: number;
+  /** Documents the worker kept back from a server that cannot store them: one that carries an access list where the server stores none, or a file where the server ta */
   withheld_n1?: number;
   /** Fields the reader's field profile left out of the records it read. */
   fields_dropped?: number;
@@ -15375,6 +16041,40 @@ export interface KnowledgeSourceWorkerCounts {
   redactions_drop?: number;
   /** Documents not sent: their record does not have the shape the reader's field profile needs. */
   profile_refused?: number;
+  /** Originals handed to transcription, waiting for it. */
+  queued?: number;
+  /** Originals of a format no extractor or transcriber of the deployment reads. */
+  no_extractor?: number;
+  /** Objects the worker found missing from their bucket. */
+  object_missing?: number;
+  /** Objects whose size or SHA-256 differs from what their row names. */
+  object_mismatch?: number;
+  /** Objects their bucket refused to serve the worker: a 4xx answer other than 404, 408 and 429, such as AccessDenied. */
+  object_refused?: number;
+  /** Object rows naming a bucket or prefix outside the worker's profile, refused before any request. */
+  object_outside?: number;
+  /** Originals the extractor or the transcriber refused; a document is fetched again at each listing, audio or video refused for good once its SHA-256 changes. */
+  extraction_failed?: number;
+  /** Object rows the turn handled whose media type is audio. */
+  objects_audio?: number;
+  /** Object rows the turn handled whose media type is video. */
+  objects_video?: number;
+  /** Object rows the turn handled of any other media type. */
+  objects_document?: number;
+  /** Declared links of the turn's uploads not kept with their copy, which the worker could not read or the put found malformed, and links of its copies their derive  */
+  links_invalid?: number;
+  /** Declared facet values of the turn's uploads not kept with their copy: the worker could not read them, or the put found them malformed. */
+  facets_invalid?: number;
+  /** Links of the turn's copies the relation registry refused, by reason, as the puts answered them. */
+  links_refused?: Record<string, number>;
+  /** Links of the turn's copies not stored because their copy already states LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX links, as the puts answered them. */
+  links_capped?: number;
+  /** Facet values of the turn's copies their derive did not store, as the puts answered them: a value its rule's type could not read or past a bound, or one declared */
+  facets_dropped?: number;
+  /** Listing pages the turn's commits finished; null from a worker that counts none. */
+  pages?: number | null;
+  /** Documents the finished pages named; null from a worker that counts none, whose `listed` stands for it. */
+  passed?: number | null;
 }
 
 export interface KnowledgeSourceWorkerObservation {
@@ -15446,6 +16146,43 @@ export interface KnowledgeSourceWorkerLinkPatternCheck {
   fixture?: string;
 }
 
+export interface KnowledgeSourceWorkerTableContract {
+  /** The contract's version. */
+  contract: 1;
+  /** The reader's kind. */
+  kind?: "table" | "push";
+  /** Who reads the copies: every reader of the namespace, or each copy's own access list. */
+  access: "namespace" | "per_document";
+  /** How a document goes: a row marked deleted, or private under a profile without allow_private; a row no longer in the table; or a document a complete listing no l */
+  deletion_mode: "column" | "snapshot" | "listing";
+  /** With per_document access: the seconds after a row's access list was read upstream that it is sent with it. */
+  permission_lag_s?: number | null;
+  /** What the turn's contract checks found; none before they ran. */
+  kit?: KnowledgeSourceWorkerTableKit | null;
+}
+
+export interface KnowledgeSourceWorkerTableKit {
+  /** Every check passed. */
+  passed: boolean;
+  /** The check that failed, such as `grants`; '' for none. */
+  check?: string;
+  /** What the failed check found, naming a column, a type or a grant and never a value; '' for none. */
+  detail?: string;
+}
+
+export interface KnowledgeSourceWorkerMailboxEvidence {
+  /** The mailbox's address. */
+  address: string;
+  /** The mailbox's type as the directory reports it; '' for none. */
+  type?: "shared" | "group" | "list" | "resource" | "user" | "";
+  /** `user` when the directory reports it converted from a user mailbox. */
+  converted_from?: "user" | "";
+  /** What the credential reaches: `mailboxes`, the named set; `wider`, more; `unscoped`, the provider cannot scope it; '' when the mapping reports none. */
+  credential_scope?: "mailboxes" | "wider" | "unscoped" | "";
+  /** The read failed: the mailbox keeps the evidence stored before. */
+  failed?: boolean;
+}
+
 export interface KnowledgeSourceWorkerRateLimitAnswer {
   /** The upstream answer's HTTP status. */
   status: number;
@@ -15471,16 +16208,20 @@ export interface KnowledgeSourceWorkerCommitInput {
   done?: boolean;
   /** With `done`: `complete` when the listing reached its end, `partial` when more is left for the next turn. */
   listing?: "complete" | "partial";
-  /** With `done`: why the turn failed, one of reconnect_required, tool_not_allowed, server_off, mapping_changed, rate_limited, upstream_unavailable, timeout, protoco */
+  /** With `done`: why the turn failed, one of reconnect_required, tool_not_allowed, server_off, mapping_changed, api_version_changed, rate_limited, upstream_unavaila */
   error?: string;
   /** With `error: upstream_disabled` (the upstream's admin turned its API off, so no turn is offered until a person asks for a sync): what an admin of the upstream d */
   disabled_action?: string;
+  /** With the error `api_version_changed`: the API version the upstream reported, at most 64 visible ASCII characters, `unprintable` for one with any other character */
+  observed_api_version?: string;
   /** Documents the upstream no longer serves, at most the deployment's `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit and never more than 500; one t */
   observations?: KnowledgeSourceWorkerObservation[];
   /** With `done`, where an `absent` observation is accepted, from a turn that reported none: the turn's time cut its absence check, so a held retirement stays held;  */
   absence_cut?: boolean;
   /** With `done`, where an `absent` observation is accepted: the turn's absence check ran to its end over a listing its reader read whole, so every copy the listing  */
   absence_checked?: boolean;
+  /** With `done`: false from a reader that retires no copy by absence, as a table whose upstream marks each row it removes, so a turn that reported no copy `absent`  */
+  absence_retires?: boolean;
   /** The digest of the field profile the turn's reader reads through, '' for a reader without one; a digest other than the one the source's last commit named marks i */
   fields_digest?: string | null;
   /** With `done`: the reader profile's options as the worker reads them, shown on the source; at most 16 keys of `[a-z][a-z0-9_]`, up to 40 characters, one level of  */
@@ -15499,6 +16240,18 @@ export interface KnowledgeSourceWorkerCommitInput {
   link_pattern_check?: KnowledgeSourceWorkerLinkPatternCheck | null;
   /** With `done`, on a turn whose claim named `qualify.revision`: the contract the revision declares, sent in place of `contract`, which such a turn does not store. */
   revision_contract?: DeclaredContract | null;
+  /** With `done`, from a table or push reader: the contract it reads under and what its contract checks found, shown on the source while it is assigned on this profi */
+  table_contract?: KnowledgeSourceWorkerTableContract | null;
+  /** With `done`: the turn kept its cursor on a page where a document failed with `upstream_unavailable` or `timeout`, spending one of the claim's `cursor_hold_left` */
+  held?: boolean;
+  /** Why the turn's `failed` documents failed so far, documents by reason, each one of checks_required, denied, follow_up_failed, invalid_text, not_found, protocol,  */
+  failed_reasons?: Record<string, number>;
+  /** The elements the HTML conversion of the documents the turn fetched left out so far, by kind, such as `script`, `img` or `table_in_cell`; a kind the server does  */
+  dropped_elements?: Record<string, number>;
+  /** With `done`, of a mail source, to a server that lists `mail_sources`: the evidence of every mailbox the worker's mapping names, those the claim withheld include */
+  mailbox_evidence?: KnowledgeSourceWorkerMailboxEvidence[] | null;
+  /** The upstream's estimate of the documents the turn's listing names, when it gives one; null keeps the turn's last. */
+  total_estimate?: number | null;
   /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
@@ -15528,14 +16281,14 @@ export interface KnowledgeSourceWorkerPutInput {
   document_id: string;
   /** The host's revision of the document, at most 2048 bytes. */
   revision: string;
-  /** The SHA-256 of the document's text as UTF-8, lower-case hex. */
-  text_sha256: string;
+  /** The SHA-256 of the document's text, or of the transcript JSON, as UTF-8, lower-case hex; required with `text` and `transcript`. */
+  text_sha256?: string;
   /** The document's title; stored without control characters, cut at 512 characters. */
   title: string;
   /** An https link to the document at the host, with no user name; '' for none. */
   source_link?: string;
-  /** What the text is: text/plain or text/markdown. */
-  mime_type: string;
+  /** What the text is: text/plain or text/markdown; required with `text` and refused with the other kinds. */
+  mime_type?: string;
   /** When the host last changed the document, ISO 8601 with an offset; '' for unknown, and not stored when before 1970 or from 2100 on. */
   modified_at?: string;
   /** When the host created the document, ISO 8601 with an offset; '' for unknown, and not stored at the epoch instant, before 1970 or from 2100 on. */
@@ -15544,8 +16297,8 @@ export interface KnowledgeSourceWorkerPutInput {
   source_author?: string;
   /** The reader's tags, at most 32 of 1-64 characters each; one that starts with `source:`, `source-id:` or `source-kind:` is refused as invalid input. */
   tags?: string[];
-  /** The document's text (`identity`), or base64 of one gzip member of it (`gzip`), at most 8,000,000 characters; a longer payload is refused as invalid input. */
-  payload: string;
+  /** The document's text, or the transcript JSON (`identity`), or base64 of one gzip member of it (`gzip`), at most 8,000,000 characters; a longer payload is refused */
+  payload?: string;
   /** How `payload` carries the text. */
   payload_encoding?: "identity" | "gzip";
   /** Who may read the document, as the upstream listed it: required on a mirrored source, refused on a namespace source. */
@@ -15554,6 +16307,30 @@ export interface KnowledgeSourceWorkerPutInput {
   labels?: string[] | null;
   /** A run whose recorded reads the document derives from; they join its label. Default none. */
   derived_from_run?: string;
+  /** Links the document declares, at most 200: each `{relation, target, attributes}`, with string attributes. A malformed one is not kept and is counted in `links_in */
+  links?: Array<Record<string, unknown>>;
+  /** The document's facet values by field, at most 32 fields of string lists. A malformed value is not kept and is counted in `facets_invalid`. Default none. */
+  facets?: Record<string, unknown>;
+  /** The id the host listed the document at before moving it to `document_id` ('' for none): while the source holds a copy there, the source's first-run window does  */
+  moved_from?: string;
+  /** What the put carries: `text` (the document's text in `payload`), `original` (a file named by `filename` and `media_type`, uploaded under the claim as `upload_id */
+  payload_kind?: "text" | "original" | "transcript";
+  /** With `original`: the `upload_id` a claim upload answered; '' asks whether the bytes are needed. */
+  upload_id?: string;
+  /** With `original`: the file's name, which names its format with `media_type`. */
+  filename?: string;
+  /** With `original`: its media type. */
+  media_type?: string;
+  /** With `original`: the SHA-256 of the file's bytes, lower-case hex. */
+  content_sha256?: string;
+  /** With `original`: the file's size in bytes. */
+  size_bytes?: number;
+  /** With an audio or video `original`: when the recording started, ISO 8601 with an offset; '' for unknown. */
+  started_at?: string;
+  /** With an audio or video `original`: an https link to the recording; '' for none. */
+  recording_link?: string;
+  /** With an audio or video `original`: the people in the recording, at most 1,000; they fill the transcript's participant list and are never tied to a speaker the t */
+  participants?: KnowledgeMediaParticipant[];
   /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
@@ -15564,7 +16341,82 @@ export interface KnowledgeSourceWorkerPutOutput {
   status: string;
   source_uri?: string;
   reason?: string;
+  format?: string;
+  links_invalid?: number;
+  facets_invalid?: number;
+  links_refused?: Record<string, number>;
+  links_capped?: number;
+  facets_dropped?: number;
   budget?: KnowledgeSourceWorkerBudget | null;
+}
+
+export interface KnowledgeSourceWorkerBatchEntry {
+  /** The host's id of the document, at most 2048 bytes. */
+  document_id: string;
+  /** The host's revision of the document, at most 2048 bytes. */
+  revision: string;
+  /** The SHA-256 of the document's text as UTF-8, or of the file's bytes for a document type, lower-case hex. */
+  text_sha256: string;
+  /** The document's title; stored without control characters, cut at 512 characters. */
+  title: string;
+  /** An https link to the document at the host, with no user name; '' for none. */
+  source_link?: string;
+  /** What the payload is: text/plain or text/markdown, or a document type the extractor converts (such as application/pdf), sent as base64. */
+  mime_type: string;
+  /** When the host last changed the document, ISO 8601 with an offset; '' for unknown, and not stored when before 1970 or from 2100 on. */
+  modified_at?: string;
+  /** When the host created the document, ISO 8601 with an offset; '' for unknown, and not stored at the epoch instant, before 1970 or from 2100 on. */
+  created_at?: string;
+  /** Who created the document at the host, as a display name; stored on one line cut at 256 characters, and not stored when it holds an email address. */
+  source_author?: string;
+  /** The reader's tags, at most 32 of 1-64 characters each; one that starts with `source:`, `source-id:` or `source-kind:` is refused as invalid input. */
+  tags?: string[];
+  /** The document's text (`identity`), base64 of one gzip member of it (`gzip`), or base64 of the file's bytes (`base64`), at most 8,000,000 characters; a longer pay */
+  payload: string;
+  /** How `payload` carries the document: identity or gzip for a text type, base64 of the file's bytes for a document type. */
+  payload_encoding?: "identity" | "gzip" | "base64";
+  /** Who may read the document, as the upstream listed it: required on a mirrored source, refused on a namespace source. */
+  access?: AccessListIn | null;
+  /** Namespaces the document's content came from beyond the run's reads; [] for content from outside Loom. Default none, read as []; a source that carries content bu */
+  labels?: string[] | null;
+  /** A run whose recorded reads the document derives from; they join its label. Default none. */
+  derived_from_run?: string;
+  /** Links the document declares, at most 200: each `{relation, target, attributes}`, with string attributes. A malformed one is not kept and is counted in `links_in */
+  links?: Array<Record<string, unknown>>;
+  /** The document's facet values by field, at most 32 fields of string lists. A malformed value is not kept and is counted in `facets_invalid`. Default none. */
+  facets?: Record<string, unknown>;
+  /** The id the host listed the document at before moving it to `document_id` ('' for none): while the source holds a copy there, the source's first-run window does  */
+  moved_from?: string;
+}
+
+export interface KnowledgeSourceWorkerPutBatchInput {
+  /** The org. */
+  org: string;
+  /** The namespace of the claimed source. */
+  namespace: string;
+  /** The claimed source's name. */
+  name: string;
+  /** The claim the turn was answered with. */
+  claim: string;
+  /** 1-500 documents, at most 4 of a document type, each document id once. */
+  entries: KnowledgeSourceWorkerBatchEntry[];
+}
+
+export interface KnowledgeSourceWorkerBatchResult {
+  status: string;
+  source_uri?: string;
+  reason?: string;
+  error_code?: string;
+  retry_after_s?: number;
+  links_invalid?: number;
+  facets_invalid?: number;
+  links_refused?: Record<string, number>;
+  links_capped?: number;
+  facets_dropped?: number;
+}
+
+export interface KnowledgeSourceWorkerPutBatchOutput {
+  results?: KnowledgeSourceWorkerBatchResult[];
 }
 
 export interface KnowledgeSourceWorkerIdentityUser {
@@ -15813,6 +16665,18 @@ export interface KnowledgeSourceWorkerAssignInput {
   identity_stream?: boolean | null;
   /** The entity kind the source's users are recorded as, a kind the namespace's ontology defines. null: person for a new source, kept for a held one. */
   identity_kind?: string | null;
+  /** Of a `table` or `push` source: the webhook_id of a webhook of this namespace that takes source.erasure_notice, told when an erasure removes documents of the sou */
+  owner_webhook?: string | null;
+  /** Of a `table` or `push` source: its documents are produced from Loom reads, so an entry that sends neither labels nor derived_from_run is refused; null keeps the */
+  derived?: boolean | null;
+  /** `email_thread`: the source is a mail source, which names the mailboxes it reads in `mailboxes`, each thread one document. Sent with mailboxes; taken only once e */
+  shape?: "email_thread" | null;
+  /** The mailboxes or list archives a mail source reads, 1 to the deployment's LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX, each an email address. A mailbox whose a */
+  mailboxes?: string[] | null;
+  /** A person admin's attestations to add or replace, by address; others are kept. {address, withdraw: true} withdraws one, [] withdraws all. Each answers only a mai */
+  mailbox_attestations?: KnowledgeSourceMailboxAttestation[] | null;
+  /** A person admin's acknowledgement that the credential's reach cannot be checked (the provider cannot scope it, or the mapping reports no scope): the mailboxes ar */
+  mailbox_credential_ack?: boolean | null;
   /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which h */
   preview_sha256?: string;
   /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, a */
@@ -15832,6 +16696,8 @@ export interface KnowledgeSourceWorkerAssignOutput {
   source_id: string;
   created?: boolean;
   changed?: boolean;
+  /** Of a call that sends a mail field: each mailbox with the verdict decided now; left out otherwise. */
+  mailboxes?: KnowledgeSourceMailbox[] | null;
   /** How this call switched who reads the source's copies: `narrow` (namespace to mirrored) or `widen` (mirrored to namespace); '' for no switch. The copies at the p */
   switch?: "" | "narrow" | "widen";
   /** The source's contract after the call; null when the call set no contract field and approved no revision of the source's spec. */
@@ -15875,6 +16741,18 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   identity_stream?: boolean | null;
   /** The entity kind the source's users are recorded as, a kind the namespace's ontology defines. null: person for a new source, kept for a held one. */
   identity_kind?: string | null;
+  /** Of a `table` or `push` source: the webhook_id of a webhook of this namespace that takes source.erasure_notice, told when an erasure removes documents of the sou */
+  owner_webhook?: string | null;
+  /** Of a `table` or `push` source: its documents are produced from Loom reads, so an entry that sends neither labels nor derived_from_run is refused; null keeps the */
+  derived?: boolean | null;
+  /** `email_thread`: the source is a mail source, which names the mailboxes it reads in `mailboxes`, each thread one document. Sent with mailboxes; taken only once e */
+  shape?: "email_thread" | null;
+  /** The mailboxes or list archives a mail source reads, 1 to the deployment's LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX, each an email address. A mailbox whose a */
+  mailboxes?: string[] | null;
+  /** A person admin's attestations to add or replace, by address; others are kept. {address, withdraw: true} withdraws one, [] withdraws all. Each answers only a mai */
+  mailbox_attestations?: KnowledgeSourceMailboxAttestation[] | null;
+  /** A person admin's acknowledgement that the credential's reach cannot be checked (the provider cannot scope it, or the mapping reports no scope): the mailboxes ar */
+  mailbox_credential_ack?: boolean | null;
   /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which h */
   preview_sha256?: string;
   /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, a */
@@ -15885,6 +16763,28 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   terms?: TermsInput | null;
   /** Namespace admins only: what reads do once the source's deletion clock is past its bound. flag (the default) shows the clock behind. withhold leaves the source's */
   deletion_lag_action?: "flag" | "withhold" | null;
+}
+
+export interface WorkerSpecSummary {
+  /** The upstream API version the spec's mapping was reviewed against, as the report names it; empty for none. */
+  api_version?: string;
+  /** How the profile's reader asks the upstream: HTTP requests, or the tools of a protocol server. */
+  transport: "http" | "mcp";
+  /** The highest ceiling of the spec's data sets. */
+  ceiling: string;
+  /** The spec's data sets. */
+  data_sets: WorkerSpecDataSet[];
+  /** When the report's qualification ran, ISO UTC. */
+  qualified_at?: string | null;
+}
+
+export interface WorkerSpecDataSet {
+  /** The data set's name; `documents` for a document source. */
+  name: string;
+  /** The capability words the spec claims for the data set. */
+  declared_words: string[];
+  /** The highest mode the proven words allow: none, live, cache, rolling or index; `none` when nothing is proven. */
+  ceiling: string;
 }
 
 export interface KnowledgeSourceWorkerAssignPreviewOutput {
@@ -15907,8 +16807,12 @@ export interface KnowledgeSourceWorkerAssignPreviewOutput {
   access_stale?: number;
   /** With a widening: the live grants made on the namespace itself, whose holders then read the copies; 0 otherwise. Readers by another path (a group's members, a gr */
   readers?: number;
+  /** Of a call that sends a mail field: each mailbox with the verdict decided now, as the assignment would answer it; left out otherwise. */
+  mailboxes?: KnowledgeSourceMailbox[] | null;
   /** With a widening: send it with knowledge.source.worker_assign to confirm the switch; '' otherwise. It covers the source, its version, the access it takes and the */
   preview_sha256?: string;
+  /** What the spec of `profile_digest` is proven to do, from the newest qualification report of that digest on a source of this namespace. Null when no source here h */
+  spec?: WorkerSpecSummary | null;
 }
 
 export interface KnowledgeSourceWorkerCapabilitiesInput {
@@ -16106,6 +17010,8 @@ export interface WorkerProfileChoice {
   approval_generation: string;
   /** The operator's statement of the profile's field profile, as the worker computes it from its configuration: shown, never enforced, since the worker applies its o */
   fields?: WorkerProfileFields | null;
+  /** What the profile's spec is proven to do, from the newest qualification report of its digest on a source of this collection, its ceiling judged for that source.  */
+  spec?: WorkerSpecSummary | null;
 }
 
 export interface WorkerProfileFields {
@@ -16842,6 +17748,31 @@ export interface LearningsReviewOutput {
   report_id?: string;
 }
 
+export interface LiveCatalogueConfirmInput {
+  org: string;
+  namespace: string;
+  /** The live source whose spec declares the catalogue. */
+  source_name: string;
+  /** The catalogue's operation in that spec. */
+  operation: string;
+  /** The held partition; '' for a catalogue that declares no partition column. */
+  partition?: string;
+  /** The preview_sha256 a dry run of this confirmation answered; without it the call is that dry run and confirms nothing. */
+  preview_sha256?: string;
+}
+
+export interface LiveCatalogueConfirmOutput {
+  source_name: string;
+  operation: string;
+  partition: string;
+  accepted_rows: number;
+  proposed_rows: number;
+  would_retire: number;
+  preview_sha256: string;
+  confirmed: boolean;
+  refresh_requested: boolean;
+}
+
 export interface LiveCallIn {
   id?: string | null;
   op?: string | null;
@@ -17022,9 +17953,9 @@ export interface LiveSourceAddInput {
   namespace: string;
   /** The source's name in the namespace. */
   name: string;
-  /** The engine: clickhouse or postgres for a database, or promql for a Prometheus-compatible query API; default clickhouse. */
-  engine?: "clickhouse" | "postgres" | "promql";
-  /** Whose credential the source reads with; default service. */
+  /** The engine: clickhouse or postgres for a database, promql for a Prometheus-compatible query API, or mapped for operations the source worker runs; default clickh */
+  engine?: "clickhouse" | "postgres" | "promql" | "mapped";
+  /** Whose credential the source reads with, default service; a mapped source's operations each run under the mode they name (service when none), and `connected` or  */
   credential_mode?: "service" | "connected" | "obo" | "none";
   /** The database's host name or IP literal. */
   host?: string | null;
@@ -17054,6 +17985,18 @@ export interface LiveSourceAddInput {
   ad_hoc_sql?: boolean | null;
   /** A promql source's options; required on its first add, kept when a re-add leaves it out. */
   promql?: PromqlOptions | null;
+  /** A mapped source's source worker, by worker id. */
+  worker_id?: string | null;
+  /** The live profile a mapped source's operations run from, by its digest. */
+  profile_digest?: string | null;
+  /** The approved profile whose person accounts a mapped source's `connected` and `obo` operations read with, by its digest. */
+  account_profile_digest?: string | null;
+  /** The values of a mapped operation's placement column whose rows the source returns; with none declared, an operation with a placement column returns no rows. */
+  placement_values?: string[] | null;
+  /** The source's environment tier: production, staging or development, or '' to take the deployment's. Left out, a first add takes the deployment's and a re-add kee */
+  tier?: "" | "production" | "staging" | "development" | null;
+  /** Why a source of another tier than this deployment's belongs here, 1-500 characters, recorded with who gave it and when and shown to namespace admins; used only  */
+  tier_override_reason?: string | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -17069,6 +18012,8 @@ export interface LiveOperationCard {
   probe_state?: "ok" | "failing" | "unknown";
   probed_at?: string | null;
   probe_reason?: string;
+  credential_mode?: "service" | "connected" | "obo" | "none";
+  attested?: boolean;
 }
 
 export interface LiveParamIn {
@@ -17115,6 +18060,7 @@ export interface LiveSpecDiff {
   removed?: string[];
   changes?: LiveOpChange[];
   header?: LiveHeaderChange | null;
+  catalogue_changes?: LiveCatalogueChange[];
 }
 
 export interface LiveOpChange {
@@ -17130,6 +18076,52 @@ export interface LiveHeaderChange {
   fields?: string[];
   before?: Record<string, unknown>;
   after?: Record<string, unknown>;
+}
+
+export interface LiveCatalogueChange {
+  operation: string;
+  change: "added" | "changed" | "removed";
+  fields?: string[];
+  before?: Record<string, unknown> | null;
+  after?: Record<string, unknown> | null;
+}
+
+export interface LiveCatalogueState {
+  operation: string;
+  entity_kind: string;
+  state?: string;
+  rows?: number;
+  last_accepted_at?: string;
+  last_run_at?: string;
+  failures?: number;
+  partitions?: LiveCataloguePartition[];
+  last_error?: string;
+  last_error_text?: string;
+  dropped?: Record<string, number>;
+  columns?: CatalogueColumns | null;
+  partition_column?: string;
+}
+
+export interface LiveCataloguePartition {
+  name: string;
+  rows: number;
+  accepted_at: string;
+  held?: HeldView | null;
+}
+
+export interface HeldView {
+  accepted: number;
+  proposed: number;
+  first_held_at: string;
+  agreeing_runs: number;
+}
+
+export interface CatalogueColumns {
+  key: string;
+  names?: string[];
+  aliases?: string[];
+  match_keys?: Record<string, unknown>;
+  attributes?: Record<string, unknown>;
 }
 
 export interface LiveSourceRow {
@@ -17150,6 +18142,8 @@ export interface LiveSourceRow {
   pending_spec?: string;
   operations?: LiveOperationCard[];
   ad_hoc_sql?: boolean;
+  tier?: string | null;
+  tier_check?: TierCheckView | null;
   checks?: LiveCheckItem[] | null;
   host?: string | null;
   login?: string | null;
@@ -17164,6 +18158,10 @@ export interface LiveSourceRow {
   hop_grant_public_key?: string | null;
   hop_grant_issuer?: string | null;
   promql?: PromqlOptions | null;
+  worker_id?: string | null;
+  profile_digest?: string | null;
+  account_profile_digest?: string | null;
+  placement_values?: string[] | null;
   ad_hoc_sql_stored?: boolean | null;
   ad_hoc_sql_off?: "deployment" | "role" | null;
   pending?: LivePendingSpec | null;
@@ -17172,6 +18170,7 @@ export interface LiveSourceRow {
   outcomes_24h?: Record<string, number> | null;
   org_cap?: number | null;
   rate?: KnowledgeSourceRate | null;
+  catalogues?: LiveCatalogueState[];
 }
 
 export interface LiveSourceApproveInput {
@@ -17253,8 +18252,10 @@ export interface LiveSourceSetSpecInput {
   namespace: string;
   /** The source's name in the namespace. */
   name: string;
-  /** The spec: `operations`, each with its statement or view, typed parameters, declared columns and golden parameters, and the card texts `description` and `cards`; */
+  /** The spec: `operations`, each with its statement or view, typed parameters, declared columns and golden parameters, and the card texts `description` and `cards`, */
   spec: Record<string, unknown>;
+  /** A mapped source's operations sending a POST that the admin attests only read; an operation sending a POST is refused without it. */
+  attest_read_posts?: string[];
 }
 
 export interface LiveSourceSetSpecOutput {
@@ -17266,6 +18267,7 @@ export interface LiveSourceSetSpecOutput {
   removed?: string[];
   changes?: LiveOpChange[];
   header?: LiveHeaderChange | null;
+  catalogue_changes?: LiveCatalogueChange[];
   hosts_added?: string[];
 }
 
@@ -19545,6 +20547,8 @@ export interface MemoryGetByIdInput {
 }
 
 export interface MemoryGetByIdOutput {
+  version?: number | null;
+  version_text?: string | null;
   audience?: string | null;
   kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
@@ -19574,7 +20578,6 @@ export interface MemoryGetByIdOutput {
   memory_type?: string | null;
   value?: Record<string, unknown> | unknown[] | string | number | boolean | null;
   confidence?: number | null;
-  version?: number | null;
   created_at?: string | null;
   expires_at?: string | null;
   valid_at?: string | null;
@@ -20680,6 +21683,8 @@ export interface MemorySetInput {
   char_limit?: number | null;
   sensitivity?: "" | "low" | "medium" | "high";
   dry_run?: boolean;
+  /** Wait for the conflict verdict, `peers` and `older`; default false: an unpinned new key may answer `pending`. A call over MCP waits unless it sends false. */
+  wait_for_verdict?: boolean;
   /** Store as a proposal, searchable once an admin of the namespace accepts it; default false. */
   proposed?: boolean;
   /** With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. */
@@ -20687,6 +21692,14 @@ export interface MemorySetInput {
   /** Items this write was derived from, as memory:<namespace>/<key> or knowledge:<namespace>/<source_uri>; each one the writer reads joins the label. Default none. */
   derived_from?: string[] | null;
   include_per_item?: boolean | "own" | null;
+}
+
+export interface OlderNote {
+  memory_key: string;
+  excerpt: string;
+  stated: string;
+  by?: string;
+  source_class?: string;
 }
 
 export interface MemorySetOutput {
@@ -20710,6 +21723,7 @@ export interface MemorySetOutput {
   retyped_from?: string;
   conflict_verdict?: string;
   peers?: MemorySetPeer[];
+  older?: OlderNote[];
   next?: string;
   noop?: boolean;
   dry_run?: boolean;
@@ -20743,12 +21757,19 @@ export interface MemoryPromoteOutput {
   ignored_args?: string[];
 }
 
+export interface ReviewedProposal {
+  memory_id: string;
+  version: number | string;
+  content_sha256: string;
+}
+
 export interface MemoryProposalDecideInput {
   org: string;
   namespace: string;
   memory_keys: string[];
   decision: "accept" | "reject" | "reopen";
   approved_sha256?: Record<string, string>;
+  approved_rows?: Record<string, ReviewedProposal>;
   reason?: string;
 }
 
@@ -20759,6 +21780,7 @@ export interface MemoryProposalDecision {
   reason?: string;
   code?: string;
   memory_id?: string;
+  version_text?: string;
   self_accepted?: boolean;
   citation_check?: ProposalCitationCheck | null;
 }
@@ -20812,6 +21834,7 @@ export interface MemoryProposalsInput {
 export interface MemoryProposal {
   memory_key: string;
   memory_id: string;
+  version_text?: string;
   content_sha256?: string;
   agent?: string;
   actor?: string;
@@ -20989,6 +22012,7 @@ export interface RecallTurn {
   content?: string;
   truncated?: boolean;
   matched_tokens?: number;
+  source_class?: string;
 }
 
 export interface MemoryRecallOutput {
@@ -21032,6 +22056,7 @@ export interface MemoryRecordConflictRow {
   incoming_memory_id?: string;
   detected_at?: string | null;
   resolved_at?: string | null;
+  source_class?: string;
 }
 
 export interface MemoryRecordConflictsOutput {
@@ -21068,6 +22093,7 @@ export interface MemoryRecordRow {
   valid_basis?: "stated" | "first_write" | null;
   since?: "current" | "changed" | "deleted" | null;
   superseded_at?: string | null;
+  source_class?: string;
 }
 
 export interface MemoryRecordHistoryOutput {
@@ -21130,6 +22156,7 @@ export interface MemoryRecordWriteInput {
   valid_at?: string | null;
   valid_to?: string | null;
   if_record_version?: string | null;
+  source_class?: "derived" | "external" | "imported" | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -21149,6 +22176,7 @@ export interface MemoryRecordWriteOutput {
   superseded_record_id?: string;
   conflicts?: number;
   finding?: FindingLink | null;
+  source_class?: string;
 }
 
 export interface MemoryRedactInput {
@@ -21970,20 +22998,23 @@ export interface MemoryTouchInput {
   memory_keys?: string[];
   ttl_seconds?: number | null;
   clear_expiry?: boolean;
+  clear_expiry_at_version?: number | string | null;
   on_expire?: "" | "tombstone" | "demote" | "anonymize";
   expire_reason?: string;
 }
 
 export interface MemoryTouchResult {
+  version?: number | null;
+  version_text?: string | null;
   memory_key: string;
   touched: boolean;
-  version?: number | null;
   expires_at?: string | null;
 }
 
 export interface MemoryTouchOutput {
-  touched: boolean;
   version?: number | null;
+  version_text?: string | null;
+  touched: boolean;
   expires_at?: string | null;
   results?: MemoryTouchResult[];
   touched_count?: number;
@@ -22572,6 +23603,33 @@ export interface NamespaceDeleteOutput {
   sources_retired?: string[];
 }
 
+export interface NamespaceExportOntologyInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  reply_chars?: number | null;
+  reply_offset?: number | null;
+  reply_item_offset?: number | null;
+  reply_set?: string | null;
+  org: string;
+  namespace: string;
+  format?: "yaml" | "json";
+  with_meta?: boolean;
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface ExportPartial {
+  code_refs_hidden?: number;
+  unreadable?: string[];
+}
+
+export interface NamespaceExportOntologyOutput {
+  audience?: string | null;
+  document: string;
+  format: "yaml" | "json";
+  terms: number;
+  partial: ExportPartial;
+}
+
 export interface NamespaceFindingsHistoryInput {
   reply_chars?: number | null;
   reply_offset?: number | null;
@@ -23051,6 +24109,7 @@ export interface NamespaceListOntologyInput {
   status?: "accepted" | "pending" | "tombstoned" | null;
   origin?: "seed" | "namespace" | null;
   names?: string[];
+  counts?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -23114,6 +24173,7 @@ export interface EntitySpec {
   tie_rule?: TieRule;
   suggest_min_score?: number;
   person?: boolean;
+  live?: LiveBinding | null;
 }
 
 export interface MatchKeySpec {
@@ -23124,6 +24184,12 @@ export interface MatchKeySpec {
 export interface TieRule {
   context?: string | null;
   window_s?: number;
+}
+
+export interface LiveBinding {
+  registration: string;
+  operation: string;
+  key_param: string;
 }
 
 export interface OntologyDerivedRule {
@@ -23157,6 +24223,7 @@ export interface NamespaceListOntologyOutput {
   delivery?: VocabularyDelivery | null;
   extraction?: ExtractionOffer | null;
   section_warnings?: TermWarning[];
+  type_counts?: Record<string, number> | null;
 }
 
 export interface NamespaceMarkSeenInput {
@@ -23307,6 +24374,7 @@ export interface NamespaceRegisterInput {
 
 export interface NamespaceRegisterOutput {
   registered: boolean;
+  created?: boolean;
   namespace: string;
   updated_at: string; // date-time
   visibility?: "private" | "public";
@@ -23495,6 +24563,8 @@ export interface SnapshotMemoryRow {
   expire_reason?: string;
   files?: string[];
   concepts?: string[];
+  input_namespaces?: string[];
+  reach_removed?: string[];
 }
 
 export interface SnapshotTypeRow {
@@ -23510,6 +24580,8 @@ export interface SnapshotGrantRow {
   role: string;
   granted_by: string;
   field_classes?: string[];
+  expires_at?: string | null;
+  reason?: string;
 }
 
 export interface SnapshotAuditRow {
@@ -24143,6 +25215,8 @@ export interface ObserveRecordInput {
   action_type?: string;
   metadata?: Record<string, unknown>;
   observed_at?: string;
+  /** Lower the observation's confidence once after the run expiry interval from receipt, even without a run. This leaves the deletion schedule unchanged. */
+  demote_after_capture?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -24150,6 +25224,8 @@ export interface ObserveRecordOutput {
   audience?: string | null;
   memory_key: string;
   memory_id?: string;
+  /** Days from receipt to a single confidence reduction. Null when none is scheduled. */
+  capture_demote_days?: number | null;
   kind?: string;
   tags?: string[];
   file_paths?: string[];
@@ -24201,6 +25277,7 @@ export interface OpsCapabilitiesOutput {
   hidden_text_unchecked?: string[];
   egress?: "off" | "report" | "pending" | "enforced";
   access_lists?: "pending" | "enforced";
+  mirrored_sources?: boolean | null;
   bot_flags?: "pending" | "enforced";
   audience?: "pending" | "enforced";
   assistant_audience?: "unsupported" | "enforced";
@@ -24248,6 +25325,8 @@ export interface OpsIncidentSources {
   sample?: OpsFailingSource[];
   notice_waiting?: number;
   notice_waiting_sample?: OpsNoticeWaiting[];
+  catalogues_held?: number;
+  catalogues_held_sample?: OpsHeldCatalogue[];
   read?: "read" | "not_permitted" | "unread";
 }
 
@@ -24265,6 +25344,16 @@ export interface OpsNoticeWaiting {
   channel_name: string;
   waiting_since: string;
   status?: "source_notice_waiting";
+}
+
+export interface OpsHeldCatalogue {
+  namespace: string;
+  source_name: string;
+  operation: string;
+  accepted_rows: number;
+  proposed_rows: number;
+  held_since: string;
+  status?: "catalogue_held";
 }
 
 export interface OpsObjective {
@@ -26432,6 +27521,7 @@ export interface SearchQueryInput {
   reviewed_only?: boolean;
   /** True also returns memories kept for one session, branch or person, each labelled; pass true when the user refers to this task, session or branch; default false  */
   include_scoped?: boolean;
+  include_superseded?: boolean;
   page?: string;
   include_turns?: boolean;
   sections?: Array<"memory" | "knowledge" | "profile" | "conversations" | "tracker" | "catalog"> | null;
@@ -28727,7 +29817,8 @@ export interface WebhookInfo {
   webhook_id: string;
   url: string;
   secret_ref: string;
-  events: Array<"memory.written" | "memory.revised" | "memory.tombstoned" | "memory.restored" | "memory.redacted" | "memory.erased">;
+  events: Array<"memory.written" | "memory.revised" | "memory.tombstoned" | "memory.restored" | "memory.redacted" | "memory.erased" | "source.erasure_notice">;
+  require_tag?: string;
   created_at: string; // date-time
   secret_present?: boolean;
 }
@@ -28736,12 +29827,18 @@ export interface WebhookListOutput {
   webhooks?: WebhookInfo[];
 }
 
+export interface TaggedEvents {
+  types: Array<"memory.written" | "memory.revised">;
+  require_tag: string;
+}
+
 export interface WebhookRegisterInput {
   org: string;
   namespace: string;
   url: string;
   secret_ref: string;
-  events?: Array<"memory.written" | "memory.revised" | "memory.tombstoned" | "memory.restored" | "memory.redacted" | "memory.erased">;
+  /** List events (all memory events by default), or send types and require_tag to filter writes and revisions. Only a list can request source.erasure_notice. */
+  events?: Array<"memory.written" | "memory.revised" | "memory.tombstoned" | "memory.restored" | "memory.redacted" | "memory.erased" | "source.erasure_notice"> | TaggedEvents;
 }
 
 export interface WebhookRegisterOutput {
@@ -29073,6 +30170,7 @@ export type OpName =
   | "delegation.grant"
   | "delegation.list"
   | "delegation.revoke"
+  | "deployment.status"
   | "entity.decide"
   | "entity.history"
   | "entity.suggestions"
@@ -29116,6 +30214,7 @@ export type OpName =
   | "insights.catalog"
   | "insights.query"
   | "insights.sql_access"
+  | "instance.absorb"
   | "instance.bundle.get_part"
   | "instance.bundle.put_part"
   | "instance.export"
@@ -29206,6 +30305,7 @@ export type OpName =
   | "knowledge.source.worker.claim"
   | "knowledge.source.worker.commit"
   | "knowledge.source.worker.put"
+  | "knowledge.source.worker.put_batch"
   | "knowledge.source.worker.put_identities"
   | "knowledge.source.worker.renew"
   | "knowledge.source.worker.stored"
@@ -29237,6 +30337,7 @@ export type OpName =
   | "learnings.list"
   | "learnings.quality"
   | "learnings.review"
+  | "live.catalogue.confirm"
   | "live.query"
   | "live.source.add"
   | "live.source.approve"
@@ -29361,6 +30462,7 @@ export type OpName =
   | "namespace.cancel_request"
   | "namespace.confirm_ontology"
   | "namespace.delete"
+  | "namespace.export_ontology"
   | "namespace.findings_history"
   | "namespace.get"
   | "namespace.guide_get"
@@ -29684,6 +30786,7 @@ export interface OpMap {
   "delegation.grant": { input: DelegationGrantInput; output: DelegationGrantOutput };
   "delegation.list": { input: DelegationListInput; output: DelegationListOutput };
   "delegation.revoke": { input: DelegationRevokeInput; output: DelegationRevokeOutput };
+  "deployment.status": { input: DeploymentStatusInput; output: DeploymentStatusOutput };
   "entity.decide": { input: EntityDecideInput; output: EntityDecideOutput };
   "entity.history": { input: EntityHistoryInput; output: EntityHistoryOutput };
   "entity.suggestions": { input: EntitySuggestionsInput; output: EntitySuggestionsOutput };
@@ -29727,6 +30830,7 @@ export interface OpMap {
   "insights.catalog": { input: InsightsCatalogInput; output: InsightsCatalogOutput };
   "insights.query": { input: InsightsQueryInput; output: InsightsQueryOutput };
   "insights.sql_access": { input: InsightsSqlAccessInput; output: InsightsSqlAccessOutput };
+  "instance.absorb": { input: InstanceAbsorbInput; output: Transfer };
   "instance.bundle.get_part": { input: InstanceBundleGetPartInput; output: InstanceBundleGetPartOutput };
   "instance.bundle.put_part": { input: InstanceBundlePutPartInput; output: Transfer };
   "instance.export": { input: InstanceExportInput; output: Transfer };
@@ -29817,6 +30921,7 @@ export interface OpMap {
   "knowledge.source.worker.claim": { input: KnowledgeSourceWorkerClaimInput; output: KnowledgeSourceWorkerClaimOutput };
   "knowledge.source.worker.commit": { input: KnowledgeSourceWorkerCommitInput; output: KnowledgeSourceWorkerCommitOutput };
   "knowledge.source.worker.put": { input: KnowledgeSourceWorkerPutInput; output: KnowledgeSourceWorkerPutOutput };
+  "knowledge.source.worker.put_batch": { input: KnowledgeSourceWorkerPutBatchInput; output: KnowledgeSourceWorkerPutBatchOutput };
   "knowledge.source.worker.put_identities": { input: KnowledgeSourceWorkerPutIdentitiesInput; output: KnowledgeSourceWorkerPutIdentitiesOutput };
   "knowledge.source.worker.renew": { input: KnowledgeSourceWorkerRenewInput; output: KnowledgeSourceWorkerRenewOutput };
   "knowledge.source.worker.stored": { input: KnowledgeSourceWorkerStoredInput; output: KnowledgeSourceWorkerStoredOutput };
@@ -29848,6 +30953,7 @@ export interface OpMap {
   "learnings.list": { input: LearningsListInput; output: LearningsListOutput };
   "learnings.quality": { input: LearningsQualityInput; output: LearningsQualityOutput };
   "learnings.review": { input: LearningsReviewInput; output: LearningsReviewOutput };
+  "live.catalogue.confirm": { input: LiveCatalogueConfirmInput; output: LiveCatalogueConfirmOutput };
   "live.query": { input: LiveQueryInput; output: LiveQueryOutput };
   "live.source.add": { input: LiveSourceAddInput; output: LiveSourceRow };
   "live.source.approve": { input: LiveSourceApproveInput; output: LiveSourceRow };
@@ -29972,6 +31078,7 @@ export interface OpMap {
   "namespace.cancel_request": { input: NamespaceCancelRequestInput; output: NamespaceCancelRequestOutput };
   "namespace.confirm_ontology": { input: NamespaceConfirmOntologyInput; output: NamespaceConfirmOntologyOutput };
   "namespace.delete": { input: NamespaceDeleteInput; output: NamespaceDeleteOutput };
+  "namespace.export_ontology": { input: NamespaceExportOntologyInput; output: NamespaceExportOntologyOutput };
   "namespace.findings_history": { input: NamespaceFindingsHistoryInput; output: NamespaceFindingsHistoryOutput };
   "namespace.get": { input: NamespaceGetInput; output: NamespaceGetOutput };
   "namespace.guide_get": { input: NamespaceGuideGetInput; output: NamespaceGuideGetOutput };
@@ -30156,7 +31263,7 @@ export interface OpMap {
 export const OPS: readonly OpSpec[] = [
   { name: "admin.users", group: "admin", method: "users", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false },
   { name: "agents.connected", group: "agents", method: "connected", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
+  { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"namespaces": "namespaces_read", "audience": "audience"} },
   { name: "audit.list", group: "audit", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"document": "", "document_day": "", "document_source": "", "mirror_purges": "", "term_kind": "", "term_name": "", "reply_offset": ""} },
   { name: "audit.reads", group: "audit", method: "reads", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "blacklist.add", group: "blacklist", method: "add", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 50, audit: true, readOnly: false },
@@ -30295,6 +31402,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "delegation.grant", group: "delegation", method: "grant", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, replays: false },
   { name: "delegation.list", group: "delegation", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "delegation.revoke", group: "delegation", method: "revoke", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, replays: false },
+  { name: "deployment.status", group: "deployment", method: "status", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "entity.decide", group: "entity", method: "decide", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
   { name: "entity.history", group: "entity", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "entity.suggestions", group: "entity", method: "suggestions", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
@@ -30310,10 +31418,10 @@ export const OPS: readonly OpSpec[] = [
   { name: "extraction_policy.get", group: "extraction_policy", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "extraction_policy.set", group: "extraction_policy", method: "set", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "facts.expire_by_adapter", group: "facts", method: "expireByAdapter", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
-  { name: "facts.list", group: "facts", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
+  { name: "facts.list", group: "facts", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"object_type": "", "subject_type": "", "reply_offset": "", "audience": "audience"} },
   { name: "facts.path", group: "facts", method: "path", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "facts.related", group: "facts", method: "related", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "facts.traverse", group: "facts", method: "traverse", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"closure": "", "reply_offset": "", "audience": "audience"} },
+  { name: "facts.related", group: "facts", method: "related", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"neighbor_type": "", "reply_offset": "", "audience": "audience"} },
+  { name: "facts.traverse", group: "facts", method: "traverse", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"closure": "", "node_types": "", "reply_offset": "", "audience": "audience"} },
   { name: "grants.accept_invite", group: "grants", method: "acceptInvite", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false, replays: false },
   { name: "grants.approve", group: "grants", method: "approve", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "grants.cancel_invite", group: "grants", method: "cancelInvite", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -30323,7 +31431,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "grants.list_invites", group: "grants", method: "listInvites", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: false },
   { name: "grants.pending_for_me", group: "grants", method: "pendingForMe", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "grants.resolve", group: "grants", method: "resolve", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 250, audit: true, readOnly: false, replays: false },
-  { name: "grants.revoke", group: "grants", method: "revoke", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
+  { name: "grants.revoke", group: "grants", method: "revoke", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false, appliedFields: {"dry_run": "dry_run"} },
   { name: "grants.share_agent", group: "grants", method: "shareAgent", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "grants.unshare_agent", group: "grants", method: "unshareAgent", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "help.get", group: "help", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 20, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
@@ -30338,6 +31446,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "insights.catalog", group: "insights", method: "catalog", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 20, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "insights.query", group: "insights", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"doc_sets": "doc_sets", "audience": "audience"} },
   { name: "insights.sql_access", group: "insights", method: "sqlAccess", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
+  { name: "instance.absorb", group: "instance", method: "absorb", idempotent: false, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false, replays: false },
   { name: "instance.bundle.get_part", group: "instance", method: "bundleGetPart", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
   { name: "instance.bundle.put_part", group: "instance", method: "bundlePutPart", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, replays: false },
   { name: "instance.export", group: "instance", method: "export", idempotent: false, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false, replays: false },
@@ -30406,7 +31515,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.schema_checks.run", group: "knowledge", method: "schemaChecksRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 32000, audit: false, readOnly: false, clientTimeoutMs: 135000 },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"collapse_documents": "", "contains_whole": "", "date": "", "exclude": "", "exclude_tags": "", "expand": "", "facet_counts": "", "facet_values": "", "facets": "", "include_hidden": "", "include_turns": "", "kinds": "", "lifecycle": "", "linked_to": "", "machine_authored": "", "not_linked": "", "page": "", "recheck_permissions": "", "reply_chars": "", "sources": "", "audience": "audience"} },
-  { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "archived_on": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "profile": "", "audience": "audience"} },
+  { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "archived_on": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "profile": "", "tier": "tier_check", "tier_override_reason": "tier_check", "audience": "audience"} },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.held", group: "knowledge", method: "sourceHeld", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
@@ -30416,7 +31525,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.list_org", group: "knowledge", method: "sourceListOrg", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false, appliedFields: {"kinds": "", "states": ""} },
   { name: "knowledge.source.live", group: "knowledge", method: "sourceLive", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "knowledge.source.parse_links", group: "knowledge", method: "sourceParseLinks", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "knowledge.source.push_configure", group: "knowledge", method: "sourcePushConfigure", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, replays: false },
+  { name: "knowledge.source.push_configure", group: "knowledge", method: "sourcePushConfigure", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, replays: false, appliedFields: {"scheme": ""} },
   { name: "knowledge.source.push_confirm", group: "knowledge", method: "sourcePushConfirm", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, replays: false },
   { name: "knowledge.source.push_status", group: "knowledge", method: "sourcePushStatus", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.remove", group: "knowledge", method: "sourceRemove", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
@@ -30424,10 +31533,11 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.set_rules", group: "knowledge", method: "sourceSetRules", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, appliedFields: {"qualify": "", "profile_digest": ""} },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "config": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract", "reads_as": "reads_as", "profile": "", "dry_run": "", "audience": "audience"} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "config": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract", "reads_as": "reads_as", "profile": "", "dry_run": "", "tier": "tier_check", "tier_override_reason": "tier_check", "audience": "audience"} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, replays: false },
+  { name: "knowledge.source.worker.put_batch", group: "knowledge", method: "sourceWorkerPutBatch", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: false, readOnly: false, clientTimeoutMs: 180000 },
   { name: "knowledge.source.worker.put_identities", group: "knowledge", method: "sourceWorkerPutIdentities", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.renew", group: "knowledge", method: "sourceWorkerRenew", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.stored", group: "knowledge", method: "sourceWorkerStored", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },
@@ -30459,8 +31569,9 @@ export const OPS: readonly OpSpec[] = [
   { name: "learnings.list", group: "learnings", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "learnings.quality", group: "learnings", method: "quality", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "learnings.review", group: "learnings", method: "review", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
+  { name: "live.catalogue.confirm", group: "live", method: "catalogueConfirm", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "live.query", group: "live", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, clientTimeoutMs: 130000, appliedFields: {"audience": "audience"} },
-  { name: "live.source.add", group: "live", method: "sourceAdd", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000, appliedFields: {"audience": "audience"} },
+  { name: "live.source.add", group: "live", method: "sourceAdd", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000, appliedFields: {"tier": "tier_check", "tier_override_reason": "tier_check", "audience": "audience"} },
   { name: "live.source.approve", group: "live", method: "sourceApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 65000, audit: true, readOnly: false, clientTimeoutMs: 90000, appliedFields: {"audience": "audience"} },
   { name: "live.source.check", group: "live", method: "sourceCheck", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000, appliedFields: {"audience": "audience"} },
   { name: "live.source.list", group: "live", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -30583,6 +31694,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.cancel_request", group: "namespace", method: "cancelRequest", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "namespace.confirm_ontology", group: "namespace", method: "confirmOntology", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "namespace.delete", group: "namespace", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 60, audit: true, readOnly: false },
+  { name: "namespace.export_ontology", group: "namespace", method: "exportOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.findings_history", group: "namespace", method: "findingsHistory", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "namespace.get", group: "namespace", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.guide_get", group: "namespace", method: "guideGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -30596,7 +31708,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.list_accessible", group: "namespace", method: "listAccessible", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "namespace.list_categories", group: "namespace", method: "listCategories", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.list_mine", group: "namespace", method: "listMine", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"include_review_counts": "", "reply_offset": "", "audience": "audience"} },
-  { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"names": "", "reply_offset": "", "audience": "audience"} },
+  { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"counts": "", "names": "", "reply_offset": "", "audience": "audience"} },
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "namespace.ontology_verbs", group: "namespace", method: "ontologyVerbs", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "clean_up_auto": "", "declassify_review": "", "declassify_role": "", "default_label": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "link_suggestions": "", "memory_protection": "memory_protection", "writer_proposals": "writer_proposals", "preferred_namespaces": "", "protected_prefixes": "document_rules", "working_for": ""} },
@@ -30973,7 +32085,6 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_knowledge_source_sync_now": "knowledge.source.sync_now",
   "loom_knowledge_source_update": "knowledge.source.update",
   "loom_knowledge_source_worker_accounts": "knowledge.source.worker_accounts",
-  "loom_knowledge_source_worker_approve": "knowledge.source.worker_approve",
   "loom_knowledge_source_worker_assign": "knowledge.source.worker_assign",
   "loom_knowledge_source_worker_assign_preview": "knowledge.source.worker_assign_preview",
   "loom_knowledge_source_worker_capabilities": "knowledge.source.worker_capabilities",
@@ -30985,6 +32096,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_knowledge_source_worker_preview": "knowledge.source.worker_preview",
   "loom_knowledge_source_worker_profiles": "knowledge.source.worker_profiles",
   "loom_knowledge_source_worker_put": "knowledge.source.worker.put",
+  "loom_knowledge_source_worker_put_batch": "knowledge.source.worker.put_batch",
   "loom_knowledge_source_worker_put_identities": "knowledge.source.worker.put_identities",
   "loom_knowledge_source_worker_register": "knowledge.source.worker_register",
   "loom_knowledge_source_worker_renew": "knowledge.source.worker.renew",
@@ -31097,6 +32209,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_namespace_browse": "namespace.browse",
   "loom_namespace_cancel_request": "namespace.cancel_request",
   "loom_namespace_delete": "namespace.delete",
+  "loom_namespace_export_ontology": "namespace.export_ontology",
   "loom_namespace_findings_history": "namespace.findings_history",
   "loom_namespace_get": "namespace.get",
   "loom_namespace_guide_get": "namespace.guide_get",

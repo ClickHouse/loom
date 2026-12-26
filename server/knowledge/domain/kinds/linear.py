@@ -57,6 +57,7 @@ from server.knowledge.domain.sources import (
     TRACKER_ID_RE,
     KnowledgeSource,
     item_data_sets,
+    item_ids,
     names_teams,
     private_access,
 )
@@ -83,13 +84,18 @@ ORG_STATE, TEAMS_STATE, STREAMS_STATE, SETS_STATE, MOVES_STATE, REMOVALS_STATE =
     "linear_moves",
     "linear_removals",
 )
-# A team's status: its issues are read (ok, archived), withheld (private) or unknown.
+# A team's status: its issues are read (ok, archived: `TEAM_READ`), withheld (private) or
+# unknown.
 TEAM_OK, TEAM_PRIVATE, TEAM_NOT_VISIBLE, TEAM_ARCHIVED = (
     "ok",
     "private_withheld",
     "not_visible",
     "archived",
 )
+TEAM_READ: Final = (TEAM_OK, TEAM_ARCHIVED)
+# A team entry's mark once the team's own issue stream ended and it joined the source's
+# shared stream: its issues were read whole.
+TEAM_SETTLED: Final = "settled"
 
 
 def team_held(status: str, private: bool) -> bool:
@@ -97,7 +103,7 @@ def team_held(status: str, private: bool) -> bool:
     (`catalog_card.private_item`'s `held`): a public team's, and a private team's whose
     issues it reads (ok or archived); not a private team's it withholds or no longer sees,
     which a listing shows to an admin alone."""
-    return not private or status in (TEAM_OK, TEAM_ARCHIVED)
+    return not private or status in TEAM_READ
 
 
 AddressKind = Literal["issue", "project", "project-update", "customer-request"]
@@ -248,6 +254,31 @@ def revision_of(node: Mapping[str, Any], hinted_at: str) -> str:
     updated = str(node.get("updatedAt") or "")
     seen, hinted = parse_iso_aware(updated), parse_iso_aware(hinted_at)
     return hinted_at if seen is not None and hinted is not None and hinted > seen else updated
+
+
+def later(*stamps: str) -> str:
+    """The latest of `stamps` read as times; '' when none reads as one."""
+    timed = [(at, s) for s in stamps if (at := parse_iso_aware(s)) is not None]
+    return max(timed)[1] if timed else ""
+
+
+def issue_revision(state: Mapping[str, Any], stored: str, commented_at: str | None) -> str:
+    """The latest of the issue's own change, `stored` (the copy's revision) and, when it
+    is later than `commented_at`, the change of the issue's newest comment, archived or
+    not: the revision a turn would stamp the issue's copy with now, from the issue's state
+    (`linear.issue_state`). `commented_at` is the newest comment change the copy recorded
+    when it was written (`revision_of`). A turn reads a comment's time only off its
+    comment stream, so an older comment moves nothing. A copy that recorded none (None)
+    compares the issue's own time alone, and a deleted comment moves nothing: the comment
+    reconcile finds it."""
+    comments = state.get("comments")
+    nodes = comments.get("nodes") if isinstance(comments, Mapping) else None
+    newest = nodes[0] if isinstance(nodes, list) and nodes else None
+    newest_comment_at = str(newest.get("updatedAt") or "") if isinstance(newest, Mapping) else ""
+    commented_since = (
+        commented_at is not None and later(newest_comment_at, commented_at) != commented_at
+    )
+    return revision_of(state, later(newest_comment_at if commented_since else "", stored))
 
 
 def _status(node: Mapping[str, Any]) -> Literal["current", "archived"]:
@@ -630,6 +661,74 @@ def retires_archived(src: KnowledgeSource) -> bool:
     return str(src.kind_options.get(ARCHIVED.key, ARCHIVED.default)) == "retire"
 
 
+def reads_team(src: KnowledgeSource, team: Any) -> bool:
+    """Whether a turn of `src` reads the issues of `team` (an issue's team: its id and
+    visibility): one its team items name for issues, or any on a workspace item that reads
+    them, and a private one only on a source that reads private teams (`private_reads`).
+    An issue that names no team is in none of them."""
+    if not isinstance(team, Mapping):
+        return False
+    named = issue_teams(src)
+    if named is not None and str(team.get("id") or "") not in named:
+        return False
+    return not team_private(team.get("visibility")) or bool(private_reads(src))
+
+
+def team_data_sets(src: KnowledgeSource, team_id: str) -> tuple[str, ...]:
+    """The data sets a tracker source's items name for a team: the workspace item's, which
+    covers every team, else those of the team's own item; none for a team no item names."""
+    workspace = next((i for i in src.items if i.get("type") == "workspace"), None)
+    if workspace is not None:
+        return item_data_sets(workspace)
+    return next(
+        (
+            item_data_sets(i)
+            for i in src.items
+            if i.get("type") == "team" and i.get("id") and str(i["id"]) == team_id
+        ),
+        (),
+    )
+
+
+def reads_set_team(src: KnowledgeSource, data_set: str, team_id: str, *, private: bool) -> bool:
+    """Whether a turn of `src` reads `data_set`, a data set other than issues, through a
+    team it sees (`team_id`, `private` its visibility): one whose items name the set
+    (`team_data_sets`); a private one only on a source that reads private teams
+    (`private_reads`) and is not in the mirror, where the set's copies would admit
+    anyone."""
+    if data_set not in team_data_sets(src, team_id):
+        return False
+    return not private or (bool(private_reads(src)) and src.access != MIRRORED_ACCESS)
+
+
+def reads_project(src: KnowledgeSource, project: Any) -> bool | None:
+    """Whether a turn of `src` reads the documents of `project`, a document's project as
+    `linear.document_reach` reads it (its id and the first page of its teams): one of its
+    project items; on a source of team or workspace items, one that a team the source
+    reads documents through reaches (`reads_set_team`), as the documents stream's filter
+    scopes them (`set_filter`). None when none of the teams read does and more follow, or
+    the answer names no teams: no evidence either way."""
+    if not isinstance(project, Mapping):
+        return False
+    if not names_teams(src.items):
+        return str(project.get("id") or "") in item_ids(src.items, "project")
+    teams = project.get("teams")
+    if not isinstance(teams, Mapping) or not isinstance(teams.get("nodes"), list):
+        return None
+    if any(
+        isinstance(team, Mapping)
+        and team.get("id")
+        and reads_set_team(
+            src, "documents", str(team["id"]), private=team_private(team.get("visibility"))
+        )
+        for team in teams["nodes"]
+    ):
+        return True
+    info = teams.get("pageInfo")
+    whole = isinstance(info, Mapping) and info.get("hasNextPage") is False
+    return False if whole else None
+
+
 def authors_keyed(items: Sequence[Mapping[str, Any]]) -> Keyed:
     """How many of a tracker source's items key their authors by user id: a team or
     workspace item's issues and their comments do; a project item, and every other data
@@ -718,8 +817,10 @@ __all__ = [
     "issue_document",
     "issue_filter",
     "issue_record",
+    "issue_revision",
     "issue_tags",
     "issue_teams",
+    "later",
     "non_human",
     "outside_filter",
     "parse_address",
@@ -729,10 +830,14 @@ __all__ = [
     "project_document",
     "project_document_file",
     "project_update_document",
+    "reads_project",
+    "reads_set_team",
+    "reads_team",
     "retires_archived",
     "revision_of",
     "set_filter",
     "synced_at",
+    "team_data_sets",
     "team_held",
     "team_ids",
     "team_private",

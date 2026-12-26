@@ -14,7 +14,7 @@ from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import parse_iso_dt
 from server.memory.app.chunk_projection import message_index_to_evidence_id
 from server.memory.app.projection_errors import messages_source_resource_id
-from server.memory.domain.provenance import repo_from_tags
+from server.memory.domain.provenance import repo_from_tags, source_class_for
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +58,8 @@ async def _write_source_evidence(
     session_day = parse_iso_dt(observation_date) if observation_date else None
     # The checkout's repository, so session search can keep to it.
     repo = repo_from_tags(input.extra_tags)
+    # The turns take the class the request's facts do: its downgrade, else `extracted`.
+    source_class = source_class_for(default="extracted", requested=input.source_class)
     rows = await write_evidence_rows(
         [
             EvidenceInput(
@@ -82,6 +84,7 @@ async def _write_source_evidence(
                     **({"msg_id": msg["msg_id"]} if msg.get("msg_id") else {}),
                 },
                 writer=writer,
+                source_class=source_class,
             )
             for idx, msg in enumerate(msgs)
             if str(msg.get("content") or "").strip()

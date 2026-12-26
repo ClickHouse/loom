@@ -23,10 +23,12 @@ from server.memory.api.models_lifecycle import MemoryCopyToInput, MemoryCrossPro
 from server.memory.app import copy_ops, triple_projections
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import triples_follow_rows as tfr
+from server.memory.domain.labels import LabelSet
 from server.memory.store import MemoryRow
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import post_rows
+from tests.unit.copy_fakes import unlabelled_copies
 
 _MID = "11111111-1111-1111-1111-111111111111"
 _TARGET_MID = UUID("22222222-2222-4222-8222-222222222222")
@@ -79,6 +81,7 @@ def emitted(monkeypatch: pytest.MonkeyPatch) -> Any:
         return _row("A")
 
     monkeypatch.setattr("server.observability.audit.emit", _emit)
+    unlabelled_copies(monkeypatch)
     monkeypatch.setattr(memory_repo, "insert_memory_versions", _noop)
     monkeypatch.setattr(memory_repo, "insert_documented_versions", _published)
     monkeypatch.setattr(memory_repo, "get_by_id", _by_id)
@@ -143,8 +146,12 @@ async def test_a_copy_a_rule_proposed_audits_the_rule_and_no_text(
     async def _inserted(rows: Any, read: Any, **kw: Any) -> int:
         return 0
 
+    async def _unlabelled(*_: Any, **__: Any) -> LabelSet:
+        return LabelSet((), (), "person", "person")
+
     monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", _no_head)
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", _inserted)
+    monkeypatch.setattr("server.memory.app.labels.label_for_copy", _unlabelled)
     out = await copy_ops.copy_one(
         _row("A"),
         namespace="b",

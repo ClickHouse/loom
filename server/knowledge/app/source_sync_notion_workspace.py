@@ -24,12 +24,13 @@ done and a full reading is due, or when a full sync is asked for (once a request
 request to retry given-up pages gives them one more try in the current generation.
 
 A page an exclusion keeps out, or one under a page or data source one keeps out, is not
-written and not read further; one whose place cannot be told (a refused or failed
-lookup on the way up, or more than `_MAX_ANCESTRY_HOPS` lookups) is kept as it is and
-not written until the generation reaches it again from a parent it read. Once the queue
-is empty, the generation looks up each stored page it did not list: one the store no
-longer has, has in the trash, or an exclusion now keeps out is retired, by its own lookup
-alone; any other is kept and read in the next generation. A generation that met an
+written and not read further, and one whose creator an `exclude_creator` item names is
+noted for the listing's unread record (`source_unread`); one whose place cannot be told
+(a refused or failed lookup on the way up, or more than `_MAX_ANCESTRY_HOPS` lookups) is
+kept as it is and not written until the generation reaches it again from a parent it
+read. Once the queue is empty, the generation looks up each stored page it did not list:
+one the store no longer has, has in the trash, or an exclusion now keeps out is retired,
+by its own lookup alone; any other is kept and read in the next generation. A generation that met an
 incomplete window at its narrowest, or a window that failed its every try, retires
 nothing and records no full reading.
 """
@@ -51,6 +52,7 @@ from server.core.datetimes import iso_utc_ms, parse_iso_aware
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import source_sync_notion as pages
 from server.knowledge.app import source_sync_notion_unshare as unshare
+from server.knowledge.app import source_unread
 from server.knowledge.domain import convert, failures
 from server.knowledge.domain.kinds import notion as kind
 from server.knowledge.domain.kinds.notion import (
@@ -585,6 +587,7 @@ async def _handle(
     if verdict is _Verdict.EXCLUDED:
         if before != EXCLUDED:
             t.trav.excluded += 1
+        _note_creator_excluded(t, obj)
         _mark(t, page_id, holder, EXCLUDED)
         return True
     if verdict is _Verdict.UNKNOWN:
@@ -607,7 +610,18 @@ async def _handle(
     _mark(t, page_id, holder, RETRY if read.waited else HANDLED)
     t.seen.add(page_id)
     t.result.documents_seen += 1
+    if before not in (HANDLED, RETRY):  # its generation's first: a listing's next page
+        t.result.documents_walked += 1
     return True
+
+
+def _note_creator_excluded(t: _WorkspaceTurn, obj: dict[str, Any]) -> None:
+    """A kept-out page whose creator an `exclude_creator` item names, noted for the
+    listing's unread record at the address its copy would have, under the item's index and
+    never the creator (`kinds.notion.creator_rule`)."""
+    if rule := kind.creator_rule(obj, t.src.items):
+        uri = sync.bound_source_uri(t.src, sync.source_uri_of(pages.page_item(obj)))
+        source_unread.note("creator_excluded", uri, rule_id=rule)
 
 
 async def _fetch_and_write(t: _WorkspaceTurn, f: dict[str, Any], uri: str, read: _Read) -> str:

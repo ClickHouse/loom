@@ -12,7 +12,7 @@ from server.auth.authz import check_authorized
 from server.auth.context import current_auth
 from server.auth.fail_closed import noting_failures
 from server.auth.grant_claims import account_change, collections_change
-from server.core import governance_journal, grant_cache, pg
+from server.core import collection_tree, governance_journal, grant_cache, pg
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import (
@@ -83,8 +83,8 @@ def check_placement(tree: sharing.Tree, child: str, parent: str) -> None:
     lineage = tree.lineage(parent)
     if child in lineage:
         raise ValidationError(f"{parent!r} is inside {child!r}; a collection cannot hold itself")
-    if len(lineage) + tree.height(child) > sharing.MAX_DEPTH:
-        raise ValidationError(f"collections nest at most {sharing.MAX_DEPTH} deep")
+    if len(lineage) + tree.height(child) > collection_tree.MAX_DEPTH:
+        raise ValidationError(f"collections nest at most {collection_tree.MAX_DEPTH} deep")
 
 
 def _check_name(namespace: str) -> None:
@@ -413,17 +413,24 @@ async def handle_collection_move(input: CollectionMoveInput) -> CollectionMoveOu
 async def _moved(
     org: str, current: dict[str, Any], row: dict[str, Any]
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The stored and the moved row, each `parent` with the reach its lineage grants, for
-    the governance journal: a move under a parent fewer subjects reach restricts."""
+    """The stored and the moved row, each `parent` with the reach the collection's lineage
+    under it grants (`sharing.reach_map`), for the governance journal: a move under a
+    parent fewer subjects reach restricts. The public principal's grant counts on the
+    collection itself alone, the same on both sides, so a move never records one."""
     tree = await sharing.load_tree(org)
+    namespace = str(row["namespace"])
+    lineages = {
+        parent: {namespace, *(tree.lineage(parent) if parent else ())}
+        for parent in (current["parent"], row["parent"])
+    }
+    # One read of the grants on both sides' lineages, the collection's own once.
+    grants = await grants_repo.lineage_grants(org, sorted(set().union(*lineages.values())))
 
-    async def reach(parent: str) -> tuple[str, dict[str, int]]:
-        return parent, await grants_repo.lineage_reach(org, tree.lineage(parent) if parent else [])
+    def reach(parent: str) -> tuple[str, dict[str, int]]:
+        lineage = lineages[parent]
+        return parent, sharing.reach_map(namespace, (g for g in grants if g[0] in lineage))
 
-    return (
-        {**current, "parent": await reach(current["parent"])},
-        {**row, "parent": await reach(row["parent"])},
-    )
+    return {**current, "parent": reach(current["parent"])}, {**row, "parent": reach(row["parent"])}
 
 
 async def handle_collection_list(input: CollectionListInput) -> CollectionListOutput:

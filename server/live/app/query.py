@@ -6,11 +6,12 @@ text on, `source` `<namespace>/<live source>` with one `sql` statement or one `p
 query. A statement passes the guard (its text, read once here off the event loop, then
 the target's plan of it in the leg) before it runs; a query is read once here off the
 event loop and given the live source's matchers. An address in a namespace the caller
-cannot read answers exactly as one that names nothing (`not_found`), and the close
-matches a `not_found` call lists come only from namespaces the caller reads. A refused
-call says why in `reason` and how to fix it in `rewrite`, in fixed words that never hold
-upstream text; a refused statement's lists the operations to use instead and an excerpt
-of the tables' schema. The address `<namespace>/composite/<name>` in a namespace the caller
+cannot read, or the request's audience does not read, answers exactly as one that names
+nothing (`not_found`), and the close matches a `not_found` call lists come only from
+namespaces the caller and that audience read (`LiveReach.admits`). A refused call says
+why in `reason` and how to fix it in `rewrite`, in fixed words that never hold upstream
+text; a refused statement's lists the operations to use instead and an excerpt of the
+tables' schema. The address `<namespace>/composite/<name>` in a namespace the caller
 reads goes to the router registered for it, beside the legs.
 
 The calls share the reply budget fairly (`_plan`): a call within its share answers
@@ -43,6 +44,7 @@ from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple, Protocol, cast
 
 from server.auth import machines
+from server.auth import reach as auth_reach
 from server.auth.context import current_auth
 from server.code.domain import units
 from server.core import read_envelope
@@ -77,7 +79,7 @@ from server.live.api.models import (
     ReducePlan,
 )
 from server.live.api.models_sources import RESERVED_NAMES
-from server.live.app import broker, engines, handles, registrations
+from server.live.app import broker, engines, handles, registration_tiers, registrations
 from server.live.app import sources as source_handlers
 from server.live.app.handles import (
     HandleExpired,
@@ -107,6 +109,7 @@ from server.live.domain import (
 from server.live.domain import promql as promql_text
 from server.live.domain.formats import Format
 from server.live.domain.guard import GuardRefusal
+from server.live.domain.leg_identity import PERSON_MODES
 from server.live.domain.model import (
     NAME_PATTERN,
     OPERATION_PATTERN,
@@ -119,6 +122,7 @@ from server.live.domain.model import (
     Runner,
     SourceRow,
     Spec,
+    op_mode,
 )
 from server.live.domain.spec import (
     Bound,
@@ -174,6 +178,13 @@ _PLACEHOLDER_EXPIRY: Final = datetime(9999, 12, 31, 23, 59, 59, 999_999, tzinfo=
 _UNSTORED_RETRY_S: Final = int(machines.FLEET_CACHE_S)
 # The call options a reduction leaves out, since it reads the whole result.
 _WHOLE_ONLY: Final = ("max_rows", "fields", "estimate_only")
+# Each reason a live source serves nothing for, and the sentence that names it with the
+# source's `{name}`.
+_NOT_SERVING: Final[Mapping[str, str]] = {
+    "registration_refused": outcomes.REGISTRATION_REFUSED,
+    "tier_mismatch": outcomes.TIER_MISMATCH,
+    "credential": outcomes.CREDENTIAL_UNREADABLE,
+}
 # (org, namespace, source name, spec digest, engine, database)
 _SpecTablesKey = tuple[str, str, str, str, str, str]
 # Each approved spec's operations' tables, by registration, digest, engine and database.
@@ -275,12 +286,13 @@ def parse_address(op: str) -> tuple[str, str, str] | None:
     return namespace, name, operation
 
 
-def _source(reg: Registration) -> LiveCallSource:
+def _source(reg: Registration, op: Operation | None = None) -> LiveCallSource:
+    """The source a call reads, under the mode a call of `op` runs with (`op_mode`)."""
     return LiveCallSource(
         namespace=reg.namespace,
         name=reg.source_name,
         engine=reg.engine,
-        credential_mode=reg.credential_mode,
+        credential_mode=op_mode(op, reg),
     )
 
 
@@ -307,16 +319,18 @@ def _reach_unverified(call_id: str, op: str) -> LiveCallResult:
     )
 
 
-def _registration_refused(
-    call_id: str, op: str, source: LiveCallSource, **extra: Any
+def _unavailable(
+    call_id: str, op: str, source: LiveCallSource, reason: str, **extra: Any
 ) -> LiveCallResult:
+    """The answer of a call on `source` that serves nothing for `reason`, a key of
+    `_NOT_SERVING`, as the broker's classify step answers its legs."""
     return LiveCallResult(
         id=call_id,
         op=op,
         source=source,
         status="unavailable",
-        reason="registration_refused",
-        rewrite={"text": outcomes.REGISTRATION_REFUSED.format(name=source.name)},
+        reason=reason,
+        rewrite={"text": _NOT_SERVING[reason].format(name=source.name)},
         **extra,
     )
 
@@ -374,14 +388,14 @@ async def resolve(
     head = await registrations.head(org, namespace, name)
     if head is None:
         return not_found(call_id, call.op)
-    source = _source(head)
     adapter = engines.adapter(head.engine)
     if adapter is None or adapter.runner is None:
-        return _registration_refused(call_id, call.op, source)
+        return _unavailable(call_id, call.op, _source(head), "registration_refused")
     spec = await registrations.active_spec(head)
     op = spec.operations.get(operation) if spec is not None else None
     if op is None or await reach.audience_admits(namespace, op.audience) is not True:
         return not_found(call_id, call.op)
+    source = _source(head, op)
     reduction = None
     if call.reduce is not None:
         if extra := next((f for f in _WHOLE_ONLY if getattr(call, f) not in (None, False)), None):
@@ -487,8 +501,8 @@ async def _adhoc_source(
 ) -> _AdhocSource | LiveCallResult:
     """The live source of an ad hoc call that sends `text_field`, or its answer with
     nothing sent: a source the caller cannot read answered as a missing operation, one
-    whose engine takes other text (`param_invalid`), and one that is not ready, the last
-    two carrying `adhoc`."""
+    whose engine takes other text (`param_invalid`), one held for its environment tier
+    (`tier_mismatch`) and one that is not ready, the last three carrying `adhoc`."""
     address = call.address
     parsed = parse_source(address)
     if parsed is None or (reach.org != org and not reach.unreadable):
@@ -508,8 +522,10 @@ async def _adhoc_source(
         text = outcomes.engine_text(text_field, reg.engine, adapter.adhoc_field)
         rewrite = {"param": text_field, "schema": None, "value": None, "text": text}
         return _refused(call_id, address, source, "param_invalid", rewrite, **adhoc)
+    if registration_tiers.held(reg):
+        return _unavailable(call_id, address, source, "tier_mismatch", **adhoc)
     if registrations.serving_state(reg, utc_now())[0] != "ready":
-        return _registration_refused(call_id, address, source, **adhoc)
+        return _unavailable(call_id, address, source, "registration_refused", **adhoc)
     runner = adapter.adhoc_runner if adapter is not None else None
     return _AdhocSource(row, reg, source, runner if source_handlers.ad_hoc_allowed(row) else None)
 
@@ -1435,6 +1451,8 @@ def _entry(d: _Done, reason: CutReason, *, placeholder: bool = False) -> LiveCal
             arguments: dict[str, Any] = {"handle": handle_id, "offset": served, "limit": limit}
             if d.fmt != "objects":
                 arguments["format"] = d.fmt
+            # The handle is stored under the audience's principal set: its page asks for it.
+            arguments.update(auth_reach.sent_argument())
             nxt = NextCall(op="live.query", arguments=arguments)
         cut = Cut(
             reason=reason if n < len(table.rows) else d.more_reason, remaining=remaining, next=nxt
@@ -1531,8 +1549,10 @@ def _unreadable(
 
 
 def _again(call: Mapping[str, Any]) -> dict[str, Any]:
-    """The call that makes an expired handle's result again, as a `next` names it."""
-    return NextCall(op="live.query", arguments={"calls": [dict(call)]}).model_dump()
+    """The call that makes an expired handle's result again, as a `next` names it, for
+    the audience the request named."""
+    arguments = {"calls": [dict(call)], **auth_reach.sent_argument()}
+    return NextCall(op="live.query", arguments=arguments).model_dump()
 
 
 async def _drifted(
@@ -1574,16 +1594,16 @@ def _rewrite(name: str, r: LegResult) -> dict[str, Any] | None:
     if r.reason == "breaker_open":
         wait = r.retry_after_s or 0.0
         return {"text": outcomes.BREAKER_OPEN.format(name=name, retry_after_s=wait)}
-    if r.reason == "registration_refused":
-        return {"text": outcomes.REGISTRATION_REFUSED.format(name=name)}
-    if r.reason == "credential":
-        return {"text": outcomes.CREDENTIAL_UNREADABLE.format(name=name)}
+    if (text := _NOT_SERVING.get(r.reason or "")) is not None:
+        return {"text": text.format(name=name)}
     return None
 
 
 def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
     """One leg per call, named by the live source it read (`live:<namespace>/<name>`), or
-    by the address sent when it read none; a name that repeats is told apart by `#<n>`."""
+    by the address sent when it read none; a name that repeats is told apart by `#<n>`.
+    Under an audience that narrows the read, a call skipped for it keeps its leg, which
+    keeps the answer incomplete, and the summary names no such leg."""
     seen: dict[str, int] = {}
     legs: list[LegCoverage] = []
     for c in calls:
@@ -1601,7 +1621,10 @@ def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
             )
         )
     return read_envelope.present_coverage(
-        legs, empty=not any(c.row_count for c in calls), view="summary"
+        legs,
+        empty=not any(c.row_count for c in calls),
+        view="summary",
+        narrowed=auth_reach.narrowed(),
     )
 
 
@@ -1767,6 +1790,7 @@ def _reduce_answer(
         arguments: dict[str, Any] = {"handle": m.handle_id, "reduce": wider}
         if fmt != "objects":
             arguments["format"] = fmt
+        arguments.update(auth_reach.sent_argument())
         widen = NextCall(op="live.query", arguments=arguments)
     if not m.total_exact:
         base = base.model_copy(update={"status": "partial"})
@@ -1869,13 +1893,24 @@ _Source = tuple[str, list[_Candidate]]
 
 async def _candidates(org: str, reach: LiveReach) -> tuple[list[_Source], int]:
     """The live sources the caller reads with the operations it may call, the first by
-    namespace and name, and how many it reads past those."""
+    namespace and name, and how many it reads past those. Under an audience that narrows
+    the read, an operation that reads a person's account (`connected` or `obo`) is not
+    listed: its every call answers `skipped: audience` there (`broker._classify`). A source
+    whose registration reads one is not read, nor counted among those past, unless its
+    engine's operations each name their own mode (`engines.op_mode_engines`)."""
     if reach.unreadable or reach.org != org:
         return [], 0
     namespaces = await sources.ready_namespaces(org, limit=_NAMESPACES_MAX)
     verdicts = await bounded_gather(_REACH_READS, (reach.admits(ns) for ns in namespaces))
     admitted = [ns for ns, ok in zip(namespaces, verdicts, strict=True) if ok is True]
-    heads, total = await sources.ready_heads(org, admitted, limit=_HEADS_MAX)
+    narrowed = reach.narrowed
+    heads, total = await sources.ready_heads(
+        org,
+        admitted,
+        limit=_HEADS_MAX,
+        skip_modes=sorted(PERSON_MODES) if narrowed else (),
+        keep_engines=engines.op_mode_engines() if narrowed else (),
+    )
     keys = [(str(h["namespace"]), str(h["source_name"]), str(h["active_spec"])) for h in heads]
     active = await spec_store.active_operations(org, keys)
     # One verdict per namespace and audience: most operations share an empty one.
@@ -1885,6 +1920,9 @@ async def _candidates(org: str, reach: LiveReach) -> tuple[list[_Source], int]:
         ops: list[_Candidate] = []
         for a in active.get((ns, name), ()):
             op = a.operation
+            # The registrations read are of no person's mode, or their operations name one.
+            if narrowed and op.credential_mode in PERSON_MODES:
+                continue
             seen = audiences.get((ns, op.audience))
             if seen is None:
                 seen = audiences[(ns, op.audience)] = (

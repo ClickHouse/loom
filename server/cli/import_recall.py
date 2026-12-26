@@ -440,6 +440,8 @@ def _recall_map_memory_row(
         "source_resource_id": (
             f"{_RECALL_SOURCE}:{table}:{source_id if source_id not in (None, '') else '-'}"
         ),
+        # Judged against the rows imported before it as it is stored, not after its answer.
+        "wait_for_verdict": True,
     }
 
 

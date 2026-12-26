@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Final
 
-from server.identity.domain.relations import RelationDef
+from server.identity.domain.relations import AttributeDef, RelationDef
 
 _ITEM = ("item",)
 _DECISION = ("item:decision",)
@@ -95,6 +95,8 @@ SEED: Final[tuple[RelationDef, ...]] = (
     RelationDef(
         "member_of",
         inverse="has_member",
+        # A board's status, and each declared field's value keyed by the field's id.
+        attributes=(AttributeDef("status", "keyword"), AttributeDef("field.*", "keyword")),
         origin="seed",
         description="The item or entity belongs to the other one, such as a team or a set.",
     ),

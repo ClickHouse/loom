@@ -125,7 +125,12 @@ from server.knowledge.app import (
     suppression,
 )
 from server.knowledge.app.removal_audit import address_sha256
-from server.knowledge.app.speaker_documents import LoadedDoc, OwedHeadsTooMany, Rewritten
+from server.knowledge.app.speaker_documents import (
+    LoadedDoc,
+    OwedHeadsTooMany,
+    Rewritten,
+    SpeakerHeadsUnpublished,
+)
 from server.knowledge.domain import speaker_text
 from server.knowledge.domain.discussion import (
     DiscussionItem,
@@ -265,13 +270,6 @@ class SpeakerPurgeIncomplete(Exception):
 
 class SpeakerDeliveriesOwed(Exception):
     """More documents of a namespace wait for delivery to ClickHouse than one read lists."""
-
-
-class SpeakerHeadsUnpublished(Exception):
-    """Listed documents of a namespace have a head ClickHouse does not hold at its
-    version: the step waits for the reconcile after a ClickHouse restore to publish them
-    or, for a document whose privacy removal is purged, for the reconcile after a Postgres
-    restore to delete its head."""
 
 
 # ============================================================
@@ -1230,10 +1228,10 @@ Source = tuple[str, str]  # (namespace, address): an item a derived row or decis
 
 class Runs:
     """One page's sources: which of them the request erases (a listed item of one of its
-    namespaces with a label it removes) and the keyed runs of the person's words in each
-    under the labels it removes, as the preview recorded them and as the item reads now:
-    what a derived row or a decision is judged on (`speaker_derived`, `speaker_outside`).
-    Dropped with the page."""
+    namespaces with a label it removes, never a copy behind a mirror line) and the keyed
+    runs of the person's words in each under the labels it removes, as the preview
+    recorded them and as the item reads now: what a derived row or a decision is judged
+    on (`speaker_derived`, `speaker_outside`). Dropped with the page."""
 
     def __init__(self, run: SpeakerRun) -> None:
         self.run = run
@@ -2021,12 +2019,7 @@ async def _refuse_unpublished(run: SpeakerRun, ns: str, uris: Sequence[str]) -> 
         return
     waiting = await speaker_documents.unpublished_heads(run.org, ns, uris)
     if waiting:
-        raise SpeakerHeadsUnpublished(
-            f"{len(waiting):,} documents of {quoted_name(ns)} have a head ClickHouse does not "
-            "hold; `loom reconcile --restored clickhouse --point <time> --apply` publishes them "
-            "or, for a document whose privacy removal is purged, "
-            "`loom reconcile --restored postgres --point <time> --apply` deletes its head"
-        )
+        raise SpeakerHeadsUnpublished(ns, len(waiting))
 
 
 async def _remove_deleted(

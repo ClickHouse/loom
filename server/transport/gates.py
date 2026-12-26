@@ -869,7 +869,7 @@ async def _replay_recorded(
     if recording is not None:
         checked = [*hit.handler_checks, hit.row_namespace]
         await run_reads.record_replay(
-            recording, op, namespace, hit.body, checked, hit.served_namespaces
+            recording, op, namespace, hit.body, checked, hit.served_namespaces, hit.served_items
         )
 
 
@@ -1111,9 +1111,9 @@ def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:
     return with_read_identity(input_obj, result)
 
 
-# Ops that refuse an audience that narrows themselves, with a next step of their own: the
-# assistant (`server.assistant.app.runtime.authorize`, `assistant_audience_unsupported`).
-_REFUSES_AUDIENCE_ITSELF: Final = frozenset({"assistant.ask"})
+# Ops that keep their answer to an audience themselves: the assistant, whose answer token
+# carries the audience to every read it makes (`server.assistant.app.runtime.answer_token`).
+_KEEPS_AUDIENCE_ITSELF: Final = frozenset({"assistant.ask"})
 
 
 def _audience_read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any, result: Any) -> Any:
@@ -1121,8 +1121,9 @@ def _audience_read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any, r
     which every reader of the namespace reads. A call that names a user's rows (a
     `user_id`, a token pinned to a user, `own_session`) is refused, a scope the token's
     own claims do not resolve stays refused, and so is an op that cannot keep its answer
-    inside that scope: fail closed."""
-    from server.identity.domain.read_scope import ReadFilters, honours_read_scope, pinned_user
+    inside that scope: fail closed. An op that admits each namespace it reads for the
+    audience itself (`AUDIENCE_SCOPED_OPS`) is served though a pinned token is not."""
+    from server.identity.domain.read_scope import ReadFilters, keeps_audience, pinned_user
 
     user_id = getattr(input_obj, "user_id", None)
     if (
@@ -1137,7 +1138,7 @@ def _audience_read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any, r
         )
     if isinstance(result, Exception):
         raise result
-    if not honours_read_scope(op.name) and op.name not in _REFUSES_AUDIENCE_ITSELF:
+    if not keeps_audience(op.name) and op.name not in _KEEPS_AUDIENCE_ITSELF:
         raise AuthInsufficientError(
             f"{op.name} cannot keep its answer to an audience; call it without one",
             reason="audience_unsupported",
@@ -1439,7 +1440,8 @@ async def idempotency_check(
     (its answer must not outlive what it names) or a dry run of one with
     `dry_run_replays=False` (it answers a read under the caller's access now), so none
     costs a lookup or an in-progress claim. Otherwise the key scoped to the verified caller,
-    the end user its token is pinned to included (an anonymous call to the target's org), and
+    the end user its token is pinned to and the parties its call runs through
+    (`acting_parties`) included (an anonymous call to the target's org), and
     the op, the validated input's hash — `unset` names fields the transport filled for the
     caller, the audience the call reads for stands in its `audience` field, and a private
     note's team and session in the fields that sent them — and what the replay cache holds
@@ -1460,6 +1462,7 @@ async def idempotency_check(
     as it is. A stored answer of a content op is served once it is recorded as the
     resend's run's reads, and refused as `handled` refuses a handler's answer
     (`_replay_recorded`)."""
+    from server.auth.context import acting_parties
     from server.core import idempotency, pg
     from server.identity.domain.read_scope import pinned_user
     from server.memory.app import private_notes
@@ -1476,6 +1479,7 @@ async def idempotency_check(
         subject=auth.subject if auth is not None else "",
         operation=op.name,
         pinned_user=pinned_user(auth),
+        acting_parties=acting_parties(auth),
         filed_under=target.org or keyed_org,
     )
     bound = reach.current()

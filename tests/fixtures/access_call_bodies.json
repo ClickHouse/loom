@@ -1,0 +1,67 @@
+{
+  "audience group": {
+    "op": "code.repo.set_access",
+    "tokens": ["org=acme", "namespace=code-app", "audience_grants=group:eng"],
+    "body": { "org": "acme", "namespace": "code-app", "audience_grants": ["group:eng"] }
+  },
+  "audience public dry run": {
+    "op": "code.repo.set_access",
+    "tokens": [
+      "org=acme",
+      "namespace=code-app",
+      "audience_grants=group:eng",
+      "audience_grants=public",
+      "dry_run=true"
+    ],
+    "body": {
+      "org": "acme",
+      "namespace": "code-app",
+      "audience_grants": ["group:eng", "public"],
+      "dry_run": true
+    }
+  },
+  "audience public confirm": {
+    "op": "code.repo.set_access",
+    "tokens": [
+      "org=acme",
+      "namespace=code-app",
+      "audience_grants=group:eng",
+      "audience_grants=public",
+      "preview_sha256=<hash>"
+    ],
+    "body": {
+      "org": "acme",
+      "namespace": "code-app",
+      "audience_grants": ["group:eng", "public"],
+      "preview_sha256": "<hash>"
+    }
+  },
+  "collection public dry run": {
+    "op": "grants.create",
+    "tokens": ["org=acme", "namespace=col-handbook", "subject=public", "role=viewer", "dry_run=true"],
+    "body": {
+      "org": "acme",
+      "namespace": "col-handbook",
+      "subject": "public",
+      "role": "viewer",
+      "dry_run": true
+    }
+  },
+  "collection public confirm": {
+    "op": "grants.create",
+    "tokens": [
+      "org=acme",
+      "namespace=col-handbook",
+      "subject=public",
+      "role=viewer",
+      "preview_sha256=<hash>"
+    ],
+    "body": {
+      "org": "acme",
+      "namespace": "col-handbook",
+      "subject": "public",
+      "role": "viewer",
+      "preview_sha256": "<hash>"
+    }
+  }
+}

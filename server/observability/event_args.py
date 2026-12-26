@@ -780,7 +780,7 @@ def _declared(model: type[BaseModel]) -> frozenset[str]:
 # the field a fixed set of words (`memory.outcome`'s `outcome`). Under another op the same
 # name holds the caller's text (`decision.record`'s `outcome`), kept as a text is, or an
 # object (`task.complete`'s), which is not rendered.
-_VOCABULARY_KEYS: Final = frozenset({"outcome"})
+_VOCABULARY_KEYS: Final = frozenset({"outcome", "connectivity"})
 
 
 @functools.cache  # by the model class: its fields are fixed once it is defined
@@ -1006,7 +1006,16 @@ def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
                 break
             value = stripped[key]
             rendered: str | None
-            if key == "links":
+            if key == "connectivity":
+                # A refused request can still have an arbitrary string under this name.
+                rendered = (
+                    value
+                    if key in _vocabulary_fields(model)
+                    and isinstance(value, str)
+                    and value in ("off", "support", "pagerank", "weighted")
+                    else None
+                )
+            elif key == "links":
                 rendered = _links_arg(value)
             elif key == "expand":  # a search's links request, under `links`
                 rendered = _links_arg(value.get("links")) if isinstance(value, dict) else None
@@ -1115,6 +1124,50 @@ def validation_error_text(errors: Sequence[Mapping[str, Any]]) -> str:
             return text + _MORE_ERRORS
         text += "; " + part
     return text
+
+
+_CODE_RANK_COUNTS = (
+    "connectivity_support",
+    "connectivity_pagerank",
+    "connectivity_weighted",
+    "connectivity_seeds",
+    "connectivity_reads",
+    "connectivity_nodes",
+    "connectivity_edges",
+    "connectivity_compiler",
+    "connectivity_candidates",
+    "connectivity_ms",
+    "connectivity_sampled",
+    "connectivity_partial",
+)
+_SESSION_RANK_COUNTS = (
+    "focus_paths",
+    "focus_swaps",
+    "delivered_ranges",
+    "overlap_units",
+    "overlap_swaps",
+    "overlap_unavailable",
+)
+
+
+def _code_rank_columns(work: Any) -> dict[str, str]:
+    """Preserve a skipped ranking separately from an answer with no instrumentation."""
+    if not isinstance(work, dict):
+        return {}
+    graph = {key: work[key] for key in _CODE_RANK_COUNTS if key in work}
+    session = {key: work[key] for key in _SESSION_RANK_COUNTS if key in work}
+    if any(
+        type(n) is not int or not 0 <= n <= 2**32 - 1 for n in (*graph.values(), *session.values())
+    ):
+        return {}
+    out = {}
+    for label, counters in (("code_rank", {"observed": 1, **graph}), ("session_rank", session)):
+        if counters:
+            packed = _numeric_map(counters)
+            if not packed or packed.endswith("…"):
+                return {}
+            out[RESULT_PREFIX + label] = packed
+    return out
 
 
 def _retrieval_work_columns(work: Any) -> dict[str, str]:
@@ -1439,12 +1492,17 @@ def _deferred_column(result: dict[str, Any]) -> dict[str, str]:
     return {RESULT_PREFIX + "deferred": str(deferred)}
 
 
+# The scheme of an entity address, whose fresh reads `out_fresh` counts apart.
+_ENTITY_SCHEME: Final = "entity:"
+
+
 def _fresh_column(result: dict[str, Any]) -> dict[str, str]:
     """`out_fresh`: how many documents a `knowledge.get` with `fresh` served each outcome
     of a source's read now counts, as `unchanged=2,changed=1,no_binding=1`: labelled as
     `loom.fetch.fresh_total` labels them (`server.core.fresh.outcome`), or by why the
-    source was not read. Counts only, never a value the source sent; nothing for a read
-    without `fresh`."""
+    source was not read; an entity address's as `entity:ok` when its live call answered,
+    rows or none, else `entity:` and why it did not. Counts only, never a value the source
+    sent; nothing for a read without `fresh`."""
     items = result.get("items")
     answers = items if isinstance(items, list) else [result]
     counts: dict[str, int] = {}
@@ -1452,12 +1510,16 @@ def _fresh_column(result: dict[str, Any]) -> dict[str, str]:
         if not isinstance(answer, dict):
             continue
         live, reason = answer.get("fresh"), answer.get("fresh_unavailable")
+        entity = str(answer.get("source_uri") or "").lower().startswith(_ENTITY_SCHEME)
         if isinstance(live, dict):
-            outcome = fresh_outcome(str(live.get("state") or ""), bool(live.get("changed")))
+            state, changed = str(live.get("state") or ""), bool(live.get("changed"))
+            outcome = "ok" if entity else fresh_outcome(state, changed)
         elif isinstance(reason, str):
             outcome = reason
         else:
             continue
+        if entity:
+            outcome = _ENTITY_SCHEME + outcome
         counts[outcome] = counts.get(outcome, 0) + 1
     rendered = _numeric_map(counts)
     return {RESULT_PREFIX + "fresh": rendered} if rendered else {}
@@ -1883,6 +1945,8 @@ def project_result(
             return {}
         out: dict[str, str] = {}
         out.update(_retrieval_work_columns(result.get("retrieval_work")))
+        if op_name == "code.search":
+            out.update(_code_rank_columns(result.get("retrieval_work")))
         out.update(_read_outcome_columns(result))
         out.update(_hits_column(op_name, result))
         out.update(_served_column(op_name, result, carried or {}))

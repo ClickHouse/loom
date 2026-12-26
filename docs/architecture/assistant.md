@@ -12,7 +12,11 @@ its MCP tool and both SDKs use the same runtime. The chat route accepts OpenAI-s
 user and assistant messages, with streaming or whole responses. The op accepts a question
 and history. Callers provide history; Loom stores no conversation for these interfaces.
 A system message, file, tool result or model supplied by a client cannot override the
-server's runtime. The namespace header and existing op identity tuple keep their meaning.
+server's runtime. The namespace header and existing op identity tuple keep their meaning:
+they name the answer's home namespace. A request may name more namespaces to read, and
+an audience the answer is written for; the answer then reads its
+[answer set](answer-sets.md), each namespace only where the asker and the audience may
+read it.
 The chat route takes the caller's `X-Request-Id` as the answer's request id, as an op
 does: 1 to 64 letters, digits, `.`, `_` or `-`, else a fresh UUID. The answer's ledger
 row, its log lines and the route's ClickHouse statements carry it, and every response
@@ -123,15 +127,15 @@ flowchart LR
 Admission checks the caller's viewer role, narrowed reads, expiry, org model-call
 switch, namespace budget share and concurrency. Org-wide callers and answer tokens
 or their descendants cannot start an answer. A viewer token is delegated from the
-asker's own subject, for this namespace and answer lifetime, ending with the caller's
+asker's own subject, for the answer's set and lifetime, ending with the caller's
 session or revocation. No global service account authorizes a tool call. Either
 answer token, delegated or minted with auth off, carries the answer's traffic class, so
 its tool calls run in the class the answer was classed in.
 
 With auth off, a request without a token asks as the server's single user, in the
 org it names (the chat route's is the sign-up org). The user has no token to delegate
-from, so the answer's token is minted for it with the same role, namespace and
-lifetime, and a tool call still cannot write. Admission gates that token, not the
+from, so the answer's token is minted for it with the same role, set and lifetime,
+and a tool call still cannot write. Admission gates that token, not the
 user: the user reaches every namespace without a token, but the answer's tool calls
 present one, which a restricted namespace or a collection admits only where the user
 holds a grant. An ask is admitted where its answer can read, and refused before any
@@ -140,8 +144,9 @@ open mode MCP serves a request whose bearer fails verification as one with no to
 but it refuses an answer token or one delegated from one: served with no token, a tool
 call would read any namespace it names.
 
-The namespace's active mirrored-source registrations mark the answer before budget,
-context or model work. Marked responses send the marker first and use private
+The active mirrored-source registrations of every namespace of the answer's set mark the
+answer before budget, context or model work; an answer under a narrowed audience reads
+no mirror and is never marked. Marked responses send the marker first and use private
 accounting. The delegated token retains session protection and the answer's fixed
 mirror-admission bit. Current source ACLs still decide each returned item. A source
 becoming active later cannot widen an unmarked answer. Unknown admission refuses.
@@ -637,12 +642,13 @@ text, statement or path reaches a client.
 | `ASSISTANT_UPSTREAM_FAILED`                                                                                | `step_budget`, `tool_budget`, `cost_ceiling`, `token_budget`, `context_bound`, `output_bound`, `output_token_cap`, `result_bound` | `too_broad`     | This question needs more reading than one answer allows; narrow it to a source, channel or date range. | no              |
 | `ASSISTANT_UPSTREAM_FAILED`                                                                                | `deadline`                                                                                                                        | `timeout`       | This answer took too long; narrow the question or try again.                                           | yes             |
 | `ASSISTANT_UPSTREAM_FAILED`                                                                                | `provider_refused`                                                                                                                | `misconfigured` | The assistant is misconfigured; the team has been told.                                                | no              |
-| `ASSISTANT_UPSTREAM_FAILED`                                                                                | `tool_failed`, `model_failed`, `tool_outside_plan` or any other                                                                   | `error`         | A search or the model failed; try again in a minute.                                                   | yes             |
+| `ASSISTANT_UPSTREAM_FAILED`                                                                                | `tool_failed`, `model_failed`, `tool_outside_plan`, `namespace_not_in_set` or any other                                           | `error`         | A search or the model failed; try again in a minute.                                                   | yes             |
 | `ASSISTANT_UNAVAILABLE`, `BACKEND_UNAVAILABLE`, `SCHEMA_PENDING`                                           | any, such as `not_configured` or `spend_unread`                                                                                   | `error`         | The assistant is unavailable right now; try again in a minute.                                         | the error's own |
 | `AUTH_INSUFFICIENT`                                                                                        | `subject_refused`                                                                                                                 | `refused`       | You don't have access to these sources.                                                                | no              |
 | `MODEL_CALLS_DISABLED`                                                                                     | any                                                                                                                               | `disabled`      | Answers are switched off right now.                                                                    | no              |
 | `AUTH_INSUFFICIENT`, over MCP `NAMESPACE_NOT_ACCESSIBLE`                                                   | `token_expires_soon`, `narrowed`, `org_wide`, `no_read` or any other                                                              | `misconfigured` | The assistant is misconfigured; the team has been told.                                                | no              |
 | `VALIDATION_FAILED`                                                                                        | `question_too_long`                                                                                                               | `too_long`      | Your message is over 20,000 characters; send the relevant part.                                        | no              |
+| `VALIDATION_FAILED`                                                                                        | `namespaces_over_limit`                                                                                                           | `misconfigured` | The request names too many namespaces.                                                                 | no              |
 | `VALIDATION_FAILED`                                                                                        | `turn_key_invalid`                                                                                                                | `misconfigured` | The request's turn key is invalid.                                                                     | no              |
 | `VALIDATION_FAILED`                                                                                        | `option_invalid`                                                                                                                  | `misconfigured` | The request carries an option Loom does not accept. Fix the named option and ask again.                | no              |
 | `VALIDATION_FAILED`                                                                                        | `history_invalid`                                                                                                                 | `misconfigured` | The request's history is not valid. Fix what the error names and ask again.                            | no              |
@@ -654,6 +660,9 @@ only where it is retryable. An access refusal whose check ran and that names no 
 reads as `no_read`, a question over its length refused by the op's input model as
 `question_too_long`, a refused earlier message as `history_invalid`, a refused field of
 `AskOptions` as `option_invalid`, and a turn key out of shape as `turn_key_invalid`.
+A namespace list over the op's input bound of 100 and a set over
+`assistant_max_namespaces`, the home namespace included, both read as
+`namespaces_over_limit`.
 An access check that could not run is the server's fault, not a missing grant: it names
 no reason, keeps `retryable: true` and reads as unavailable. A
 spend that could not be read (`spend_unread`) is refused before anything runs, so it is
@@ -918,15 +927,16 @@ its size, the limit and how long it ran.
 
 ### Corpus mode
 
-Before it plans, an answer reads its namespace's catalogue: `knowledge.catalog`, posted
+Before it plans, an answer reads the catalogue of its [set](answer-sets.md), its
+home namespace first: `knowledge.catalog`, posted
 to `/v1/knowledge.catalog` under the answer's token with the `items` part alone
 (`server/assistant/app/catalogue.py`), the least that lists a repository's document
 sets beside the sources and each source's items, which a corpus answer's catalogue
 names ([corpus context](#corpus-context)). The read is the host's own: the model is not offered it, and it leaves no receipt and no step. A
 request names at most 21 namespaces, the first as `namespace` and the rest as
 `namespaces`. The answer runs in corpus mode when the catalogue holds a `source` card or
-a `repository_set` card: a document source registered on the namespace, or a
-repository whose document set targets it (`server/assistant/domain/corpus.py`). A
+a `repository_set` card: a document source registered on a namespace of the set, or a
+repository whose document set targets one (`server/assistant/domain/corpus.py`). A
 `registration` card alone is no document corpus; it stays among the cards read. When the
 read fails, is refused, answers over 2 MB or answers no object, the failure is logged,
 the answer's ledger row says `out_catalogue_read` `failed`, and the answer plans and is
@@ -1765,7 +1775,7 @@ reaches the ceiling. A zero cost ceiling refuses calls.
 
 ### Prompt caching
 
-Every answer sends one of two prefixes, as its namespace's catalogue decides: outside
+Every answer sends one of two prefixes, as the catalogue of its set decides: outside
 corpus mode the default tool roster in registry order, then a system block of the
 instructions alone, followed by a line saying the catalogue could not be read when it
 could not; in [corpus mode](#corpus-mode) the corpus roster, then a system block of the
@@ -1830,22 +1840,23 @@ request.
 An answer asks for a reasoning effort when its request names one (`effort`: `low`,
 `medium` or `high`, in the chat route's `loom` object) or else when
 `assistant_reasoning_effort` is set. The setting is a default, not a limit: a request may
-ask for more or less. The `anthropic` route sends it as `output_config.effort` and sends
-no `thinking` field, so a model that reasons by default goes on doing so. The `openai`
-route sends it as `reasoning.effort`, raised to the lowest effort Loom has learned the
-model takes. A model Loom has learned refuses the field is sent none. A 400 that refuses
-the effort ends its answer as `provider_refused`, with no request sent again, and Loom
-learns what it names. On `openai` the lowest effort a refusal names as supported raises
-that model's later answers to it; a refusal that lists none raises nothing, since it does
-not say which way the model's range lies. A refusal that names an effort level refuses
-that value alone, so a request's effort out of the model's range fails only the answer
-that asked for it, and an `assistant_reasoning_effort` out of it fails every answer that
-takes the default until it is lowered or unset. Only a refusal of the field itself leaves
-the effort out of that model's later answers, the deployment's default included. The
-other routes (`bedrock`, `vertex`, `local` and `fake`) send none: a request's effort is
-not sent there, and while `assistant_reasoning_effort` is set on one of them the
-assistant refuses answers with `effort_unsupported`, which readiness reports, rather than
-drop the effort from every answer. The setting is read at start.
+ask for more or less. The `anthropic` route sends it as `output_config.effort`, and sends
+a `thinking` field only when `assistant_thinking` asks for one ([thinking](#thinking)),
+so a model that reasons by default goes on doing so. The `openai` route sends it as
+`reasoning.effort`, raised to the lowest effort Loom has learned the model takes. A model
+Loom has learned refuses the field is sent none. A 400 that refuses the effort ends its
+answer as `provider_refused`, with no request sent again, and Loom learns what it names.
+On `openai` the lowest effort a refusal names as supported raises that model's later
+answers to it; a refusal that lists none raises nothing, since it does not say which way
+the model's range lies. A refusal that names an effort level refuses that value alone, so
+a request's effort out of the model's range fails only the answer that asked for it, and
+an `assistant_reasoning_effort` out of it fails every answer that takes the default until
+it is lowered or unset. Only a refusal of the field itself leaves the effort out of that
+model's later answers, the deployment's default included. The other routes (`bedrock`,
+`vertex`, `local` and `fake`) send none: a request's effort is not sent there, and while
+`assistant_reasoning_effort` is set on one of them the assistant refuses answers with
+`effort_unsupported`, which readiness reports, rather than drop the effort from every
+answer. The setting is read at start.
 
 Reasoning spends output tokens. Each turn's output cap, `assistant_max_output_tokens`,
 bounds its reasoning and its text together, and the answer's token and cost ceilings and
@@ -1859,12 +1870,49 @@ reports: the `openai` route's `output_tokens_details.reasoning_tokens` and the `
 route's thought tokens. The `anthropic` route counts reasoning inside its output and
 reports no figure, so both are null there: unknown, never 0.
 
-On the `anthropic` route a turn that reasons before calling tools returns its thinking
-and redacted thinking blocks, with their signatures. The host keeps them on the turn and
-sends them back unchanged and in order on the next request, as the provider requires.
-They are never streamed, cited, stored, logged or put in a ledger row, and a turn whose
-reasoning passes 1,000,000 characters is refused. The `bedrock` route keeps no reasoning
-blocks.
+### Thinking
+
+`assistant_thinking` (empty by default, live) asks a Claude model for thinking. At
+`adaptive`, every model turn of an answer carries `thinking: {"type": "adaptive"}`: in the
+request on the `anthropic` route, and in `additionalModelRequestFields` on the `bedrock`
+route. Empty sends no `thinking` field. The other routes (`openai`, `vertex`, `local` and
+`fake`) send none whatever the setting, and no answer is refused for it. An answer reads
+the setting once, so its turns all ask the same and a change applies from the next answer.
+No display is asked for, so the provider's default holds, and Loom shows no reasoning.
+
+The setting is for the models listed here. Claude Opus 4.8, 4.7 and 4.6 and Claude
+Sonnet 4.6 run without thinking unless the request asks for it, and on Opus 4.8 and 4.7
+`{"type": "adaptive"}` is the only way to ask. Models that think by default (Claude Opus 5
+and 5.5, Claude Sonnet 5 and 5.5, Claude Haiku 5.5 and the Claude Fable models) take the
+field and think as they do without it. Claude 4.5 models (Opus, Sonnet, Haiku) and older
+take thinking only with a token budget, which Loom does not send, and do not take
+`adaptive`. On the `anthropic` route a 400 whose message has the thinking field as its
+subject (it starts with `thinking`, perhaps quoted or after `adaptive`, in any case) ends
+its answer as `provider_refused`, and Loom then leaves `thinking` out of that model's
+later answers until a restart, as it does a refused effort field. A 400 that only names
+thinking later, as one about a replayed block does (`messages.1.content.0: ...`), leaves
+thinking on. Such a 400, like a refusal of thinking worded otherwise, goes through the
+effort rules: one that names `output_config` or quotes its `effort` key, and quotes no
+effort level, is learned as a refusal of the effort, which leaves the effort out of that
+model's answers until a restart, even once `assistant_thinking` is cleared. A
+refusal of thinking Loom learns nothing from fails every answer to that model until the
+setting is cleared, as it does on the `bedrock` route, which learns nothing from a
+refusal; on the `anthropic` route its log line says the request asked for thinking,
+without its message.
+Thinking spends output tokens: `assistant_max_output_tokens` bounds a turn's thinking and
+its text together, as it bounds an effort's reasoning, and a turn whose thinking uses up
+the cap is cut, which fails the answer as `model_failed`.
+
+A turn that reasons before calling tools returns its thinking and redacted thinking
+blocks, with their signatures: content blocks on the `anthropic` route, reasoning content
+on the `bedrock` route, which keeps it in the same shape. The host keeps them on the turn
+and sends them back unchanged on the next request, each where it stood among the turn's
+tool calls, as the provider requires; the `bedrock` route sends them as reasoning content
+again. A model that reasons by default returns them with the setting empty too. A tool
+turn's text is left out: text beside tool calls fails the answer, so it is whitespace at
+most. Reasoning is never streamed, cited, stored, logged or put in a ledger row, never
+counts toward the answer's text or `assistant_max_output_chars`, and a turn whose
+reasoning passes 1,000,000 characters is refused.
 
 ### Provider-side clearing
 
@@ -1964,6 +2012,12 @@ requests to the provider, so a reasoning block never crosses builds. Set
 this build sends the effort, and only it refuses answers on a route that takes none
 (`effort_unsupported`).
 
+Thinking changes no stored or wire shape. A replica of the build before it ignores
+`assistant_thinking` and an override of it, so the answers it serves ask for no thinking,
+and its `bedrock` route fails a turn whose model returns reasoning. An answer runs on one
+replica, so a reasoning block never crosses builds. Set `assistant_thinking` once every
+replica runs this build.
+
 From version 11 on, the settings of each statement that writes the analyst's main profile
 start with `INHERIT` of the operator's profile. A build at version 10 never writes over it,
 so during the roll the inherited profile stays in force, and that build's `insights.query`
@@ -1973,6 +2027,7 @@ statements run on the serving compute until it is replaced, since it does not re
 ## Source entry points
 
 - `server/assistant/app/runtime.py`: admission, mirror marking and publication.
+- `server/assistant/app/answer_set.py`: the namespaces an answer reads.
 - `server/assistant/app/agent.py`: bounded host and model orchestration.
 - `server/assistant/app/tools.py`: registry schemas and authenticated MCP dispatch.
 - `server/assistant/app/evidence.py`: citation receipts.
@@ -1997,6 +2052,7 @@ resume queue is created. No operator data is deleted as part of runtime replacem
 
 ## Related
 
+- [Answer sets](answer-sets.md)
 - [Storage authority](storage-authority.md)
 - [Rolling upgrades](rolling-upgrades.md)
 - [LLM architecture](llm-architecture.md)

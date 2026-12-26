@@ -18,6 +18,7 @@ from typing import Any, Literal
 from server.core.errors import VectorInputTooLargeError
 from server.core.shielded import to_its_end
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
+from server.memory.app.search.scoring import key_item, one_per_key, per_key_fetch
 from server.memory.domain import code_change
 from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
 from server.observability import degradations
@@ -34,7 +35,6 @@ async def search_repo_decisions(
     add or the search abstains, `dropped` on ordinary backend failures. Typed input
     refusals propagate. The token read scope is pinned as for the base search."""
     from server.memory.app.search import handle_memory_search
-    from server.memory.app.search.scoring import one_per_key, per_key_fetch
 
     # The base search already reads its own namespace.
     if repo_namespace == mem_input.namespace or not mem_input.query.strip():
@@ -51,7 +51,8 @@ async def search_repo_decisions(
         # The fact legs only: session digests do not filter on memory_type.
         legs=["memory"],
         query=mem_input.query,
-        # One item per decision key: ask for enough rows that `top_k` keys survive the trim.
+        # One row per item (`key_item`): ask for enough rows that `top_k` items survive the
+        # trim.
         top_k=per_key_fetch(mem_input.top_k),
         # Kept whole here: the merge elides them as the home search elides its own.
         explain=True,
@@ -59,8 +60,9 @@ async def search_repo_decisions(
         tags_every=mem_input.tags_every,
         exclude_tags=mem_input.exclude_tags,
         # The scoped repository's decisions pass the same tag filter, review check, date
-        # window and excluded keys as the home rows.
+        # window and excluded keys as the home rows, and replaced ones are served alike.
         reviewed_only=mem_input.reviewed_only,
+        include_superseded=mem_input.include_superseded,
         since=mem_input.since,
         until=mem_input.until,
         exclude_keys=list(mem_input.exclude_keys),
@@ -87,6 +89,9 @@ async def search_repo_decisions(
     decision_input._merged_into_parent = True
     # Its decisions join the parent's hits, and serve their quotes where the parent's do.
     decision_input._serve_quotes = mem_input._serve_quotes
+    # What they replaced is served as the parent's facts serve it, in as many places.
+    decision_input._follow_replaced = mem_input._follow_replaced
+    decision_input._kept_hits = mem_input.top_k
     # Marked for the same reasons as the parent's, which moves them after the merge.
     decision_input._ranks_settled = mem_input._ranks_settled
     try:
@@ -103,6 +108,9 @@ async def search_repo_decisions(
         return "dropped"
     # Only decision rows: no computed row, digest or entity summary from this pass.
     decisions = [h for h in out.results if h.memory_type == "decision" and h.source == "fact"]
+    # The floor served a replaced decision under it last: back behind the one that replaced
+    # it, or the cut takes it first.
+    decisions.sort(key=lambda h: h.rank_score, reverse=True)
     decisions = one_per_key(decisions, repo_namespace, mem_input.top_k)
     settled = out._settled_input
     if out.abstain or not decisions or settled is None:
@@ -129,17 +137,17 @@ def merge_memory_hits(
     (moved, or left in place with nothing to pass) holds no slot: an `extra` hit
     lands after it only when a row below it that its search did not rank down is at
     least as similar, and its `code_changed_places` counts only its own search's
-    rows. An `extra` hit whose (namespace, memory_key) the base or an earlier extra
-    hit holds is left out. Nothing is cut: the extra hits are bounded by the
-    caller's `top_k` (`search_repo_decisions` keeps one per key), and a base hit
-    pushed out would be served on no page."""
-    seen = {(h.namespace or home_ns, h.memory_key) for h in base}
+    rows. An `extra` hit whose `key_item` the base or an earlier extra hit holds is left
+    out: a replaced decision and the current one of its key are two items. Nothing is
+    cut: the extra hits are bounded by the caller's `top_k` (`search_repo_decisions`
+    keeps one per item), and a base hit pushed out would be served on no page."""
+    seen = {key_item(h, home_ns) for h in base}
     slot_sims = [_slot_similarity(b) for b in base]
     # slots[i]: the extra hits that go after the first i base hits
     slots: list[list[_MemorySearchHit]] = [[] for _ in range(len(base) + 1)]
     added: list[_MemorySearchHit] = []
     for h in sorted(extra, key=lambda x: x.similarity, reverse=True):
-        key = (h.namespace or home_ns, h.memory_key)
+        key = key_item(h, home_ns)
         if key in seen:
             continue
         seen.add(key)

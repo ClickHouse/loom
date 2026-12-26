@@ -46,10 +46,13 @@ RESTRICTED_PREFIX: Final = "restricted:"
 # only the asker or its writer may read.
 PERSONAL: Final = "personal"
 # The audience label of an item read through its own access list: a mirror's, and a live
-# source's operation, which its card lists only to the roles and subjects it admits.
+# source's operation read with no audience that narrows the read, which its card lists to
+# the roles and subjects it admits.
 ITEM_ACCESS: Final = "item_access"
-# What a label names for a stored field Loom could not read (an audience label) or did not
-# keep (the source class of a row stored before its class was kept, '').
+# What a label names for a stored field Loom could not read (an audience label) or an
+# item that names none (a source class of ''), and what a use guidance names for a row
+# that stores no class Loom knows. As a source class it names none: the prompt fence
+# reads a record of it by the record that holds it.
 UNKNOWN: Final = "unknown"
 
 
@@ -68,7 +71,8 @@ class IfcLabel(BaseModel):
     """A served item's information-flow label."""
 
     # `asserted` for a writer's own content; `derived`, `external` or `imported` as the
-    # writer declared; `unknown` for a row stored before its class was kept.
+    # writer declared, `imported` too for a document that stores none; `unknown` for an
+    # item that names none.
     source_class: str
     # The audience the namespace that stores the item declares.
     audience_label: str

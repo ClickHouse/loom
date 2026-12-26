@@ -378,7 +378,8 @@ loom mint-token --subject support-bot --org acme --namespaces support --roles wr
 The end user a token is pinned to is part of its caller: its MCP session state, its
 session's run and its stored idempotent answers are shared with the subject's tokens
 pinned to the same end user and kept apart from those of its tokens pinned to another end
-user or to none ([sessions and identity](../reference/mcp.md#sessions-and-identity),
+user or to none, and a stored answer is also kept apart by each party a call runs through
+([sessions and identity](../reference/mcp.md#sessions-and-identity),
 [idempotency](../reference/http-api.md#idempotency)).
 
 A scoped read without the `user_id` / `session_id` it binds to is 400
@@ -397,7 +398,7 @@ token's claim goes no further than it.
 
 | Op                      | Role               | Does                                                                                                                                                                                                                                                                                                                                                                                           |
 | ----------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `grants.create`         | admin              | Give `subject` a `role`. Below the subject's current role it answers 409 `GRANT_WOULD_DOWNGRADE` unless `replace: true`.                                                                                                                                                                                                                                                                       |
+| `grants.create`         | admin              | Give `subject` a `role`, until `expires_at` when one is sent, with a `reason` that `grants.list` shows. Below the subject's current role it answers 409 `GRANT_WOULD_DOWNGRADE` unless `replace: true`.                                                                                                                                                                                        |
 | `grants.invite`         | admin              | Give a person a `role` by login handle or email: a handle that owns an active namespace or holds a live grant, or a verified email, is granted at once; any other email gets a single-use invitation link, or, under single sign-on only, a grant as typed. Any other handle is refused (404). A request with no token, which only auth off serves, grants any other handle or email as typed. |
 | `grants.accept_invite`  | a signed-in person | Accept an invitation link; its role goes to the account the caller signs in as.                                                                                                                                                                                                                                                                                                                |
 | `grants.list_invites`   | admin              | The open invitations, each marked `stopped` when its maker's grants, account or tokens no longer stand behind it, so it admits nobody now; it stays listed until it is cancelled or expires.                                                                                                                                                                                                   |
@@ -414,6 +415,20 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   -d '{"org":"acme","namespace":"team-shared","subject":"sa:triage","role":"viewer"}'
 ```
 
+- **A grant ends at its expiry.** Past `expires_at`, every read that decides access counts
+  the grant as gone, as if revoked, with no job to run: `grants.list` drops it, and from
+  the next request in every process a token's claim there is capped at no access, since a
+  cached grant map past an expiry it counted is read again. The row stays as written.
+  Over a live grant, a `grants.create` or `grants.invite` that sends no expiry or no
+  reason keeps the grant's, so adding a person again never makes their grant last for
+  good; `replace: true` writes them as sent, with no expiry when it sends none. A
+  member's request for more, an approval and a revoke keep the grant's own. A namespace
+  keeps an admin with no expiry: revoking, lowering or giving an expiry to the last one
+  answers 409, as for its last admin. Make another member an admin with no expiry first,
+  with `replace: true`, since a create without it keeps their expiry; in the dashboard's
+  members dialog, the calendar button on a member's row removes their end date. An
+  invitation link carries no expiry or reason, so `grants.invite` refuses either for an
+  email that would get a link.
 - **A claim goes no further than the grant.** Where the subject holds a grant row on a
   namespace the token names, of any status, the claim is capped at that grant: a
   `grants.revoke`, a `replace: true` lowering, `namespace.leave`, `loom claim-release` or
@@ -1201,12 +1216,12 @@ loom namespace set research classification=restricted --apply  # asks you to typ
   `approval`. The change writes a `namespace.classification` audit row naming the person.
 - After it, grants that are not direct (a group's or one a service account inherits),
   tokens whose namespace claim is `*`, and org-readable rules stop reaching the namespace:
-  at once on the server process that made the change, and on the others within 30 s,
-  when they next read the org's classifications. A process that cannot read them keeps
-  the ones it last read for up to `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` (600 s by
-  default). Past that, until a read succeeds, it refuses every call on a namespace of the
-  org that the restricted check decides (any but a collection), a direct grant's holder
-  included.
+  at once on the server process that made the change, and on the others within 30 s, when
+  they next read the org's classifications. A process that cannot read them, or whose read
+  takes longer than 5 s, keeps the ones it last read for up to
+  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` (600 s by default). Past that, until a read
+  succeeds, it refuses every call on a namespace of the org that the restricted check
+  decides (any but a collection), a direct grant's holder included.
   The dry run counts the people who hold a direct grant there.
 - Nothing returns a namespace to standard. A person who loses access asks an admin of the
   namespace who holds a direct grant for a direct grant of their own, then uses a token
@@ -1314,7 +1329,9 @@ the person sign up again, under a new subject.
 the real caller in `impersonated_by`. A subject spelled like a grant principal (`user:`,
 `group:`, `agent:`, `everyone`, in any case, bare or after a `/`) is refused: end users are
 signed in by their own issuer. So is the reserved subject `public`, under which no grant
-is written either. So is one spelled `unmapped:`, which
+is written but a collection's confirmed
+[public grant](../features/namespaces-and-sharing.md#public-grants). So is one spelled
+`unmapped:`, which
 [a read receipt](../architecture/read-receipts.md#an-unmapped-person) keeps for a person
 with no Loom account. `-` is refused too (403): it stands for no caller, and a
 call that names it is not run as the trusted caller itself. A grant principal's spelling
@@ -1529,7 +1546,10 @@ per org. A token of no one org (`*`) is refused by its subject's revocation in a
 end user's key (`<org>/user:<id>`) names its org, and an `sa:` name is unique in the
 deployment, so neither takes `--org` ([revocation](../architecture/security.md#tokens)).
 `--org -` and an org the deployment does not know are refused, since a revocation there
-would refuse no token.
+would refuse no token. It knows an org its configuration names or that holds a registered
+namespace, and with no router under the ClickHouse authority one its org directory holds
+in any state, so a deleted org's subjects can be revoked before a switch to the Postgres
+authority ([deployment moves](../operations/deployment-moves.md)).
 A subject's row from before revocations named their org still holds in every org; to free
 another org's account of that name, revoke the subject in the org meant, then narrow the old
 row with `loom revoke-token --jti <subject> --issued-before <now>`
@@ -1698,12 +1718,16 @@ never past the consent. Its subject is the person, with the bot in `act` and the
 `delegation_id` (`/v1/whoami` shows both). It reaches the namespaces the person approved,
 at the lower of the role approved there and the bot's role then (viewer for a read-only
 bot), and only where the person still holds a grant, except an org-readable code repository inside the bot's roles, which it reads with
-no grant as anyone in the org does. It reads mirrored documents as the person. Its writes
-record `process:<person>` as their actor: the person's, made by an agent, so the bot is
-judged as an agent wherever Loom tells a person from one (document protection, hidden
-text, Agent drafts, draft and proposal decisions, verifying as a person). The request
-ledger records the person as `subject` and the bot as `impersonated_by`, and the bot's rate
-limit counts its calls for every person together.
+no grant as anyone in the org does. The bot's working namespace, one whose `working_for`
+names the bot, is the other exception: the token reaches it at the bot's role up to writer
+without the person's approval or grant, and serves its rows only when the person and the
+audience read each namespace of its default label
+([a bot's runs for people](../architecture/labels.md#a-bots-runs-for-people)). It reads
+mirrored documents as the person. Its writes record `process:<person>` as their actor: the
+person's, made by an agent, so the bot is judged as an agent wherever Loom tells a person
+from one (document protection, hidden text, Agent drafts, draft and proposal decisions,
+verifying as a person). The request ledger records the person as `subject` and the bot as
+`impersonated_by`, and the bot's rate limit counts its calls for every person together.
 
 The token is served by the op endpoint over HTTP and MCP, downloads, uploads, the
 assistant's chat route, the task-watch stream and `/v1/whoami`. Every other route,
