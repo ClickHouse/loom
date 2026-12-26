@@ -88,12 +88,13 @@ def _pair(
     async def agent(*, base_url: str, **kwargs):
         store = stores[base_url]
 
+        async def set_(memory_key: str, value: str, *, wait_for_verdict: bool = False) -> None:
+            store[memory_key] = value
+
         async def search(query: str) -> list[SimpleNamespace]:
             return [SimpleNamespace(memory_key=key) for key in store]
 
-        yield SimpleNamespace(
-            memory=SimpleNamespace(set=AsyncMock(side_effect=store.__setitem__), search=search)
-        )
+        yield SimpleNamespace(memory=SimpleNamespace(set=set_, search=search))
 
     monkeypatch.setattr(lite_smoke.lite, "ephemeral", ephemeral)
     monkeypatch.setattr(lite_smoke, "Agent", agent)

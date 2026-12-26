@@ -1014,14 +1014,28 @@ async def test_the_read_of_the_host_lists_tells_a_server_without_the_user_on_cli
     assert list((await mover._host_lists(ch, "", "v")).values()) == [None]
 
 
+# The first ClickHouse release whose `system.users` shows the network `::ffff:0.0.0.0/96` as
+# it was set. The releases before it, down to the oldest Loom runs on (`MIN_VERSION`), show
+# `::ffff:/96`, which no release parses.
+_MAPPED_NETWORK_SHOWN_AS_SET = (26, 11)
+
+
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
 def test_a_network_clickhouse_shows_in_a_form_it_cannot_parse_fails_the_lift() -> None:
-    """Fails when the lift statement written from what `system.users` shows for the network
-    `::ffff:0.0.0.0/96` (`::ffff:/96`) is taken: the fence gives the user its lists again
-    before the lock and refuses a list ClickHouse rejects, so a lock is never set that the
-    lift could not undo, and this is the list that needs it."""
+    """Fails when the lift statement written from `::ffff:/96`, what `system.users` shows
+    for the network `::ffff:0.0.0.0/96` before ClickHouse 26.11, is taken: the fence gives
+    the user its lists again before the lock and refuses a list ClickHouse rejects, so a
+    lock is never set that the lift could not undo, and on those releases this is the list
+    that needs it. From 26.11 `system.users` shows the network as it was set."""
     create = "CREATE USER u HOST IP '::ffff:0.0.0.0/96'"
-    before = _host_lists(create)
-    assert before == {**_NONE, "host_ip": ("::ffff:/96",)}
+    [row] = clickhouse_local.run(
+        [create], "SELECT host_ip, version() AS v FROM system.users WHERE name = 'u'"
+    )
+    release = tuple(int(part) for part in str(row["v"]).split(".")[:2])
+    shown = "::ffff:/96" if release < _MAPPED_NETWORK_SHOWN_AS_SET else "::ffff:0.0.0.0/96"
+    assert row["host_ip"] == [shown]
+    shown_before_26_11 = {**_NONE, "host_ip": ("::ffff:/96",)}
     with pytest.raises(AssertionError, match="Invalid address"):
-        clickhouse_local.run([create, mover.hosts_statement("u", before, "")], "SELECT 1")
+        clickhouse_local.run(
+            [create, mover.hosts_statement("u", shown_before_26_11, "")], "SELECT 1"
+        )

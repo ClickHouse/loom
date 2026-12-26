@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.core import governance_journal
 from server.core.errors import OverloadedError
 from server.knowledge.app import item_links_write
 from server.memory.app import entity_records as app
@@ -35,6 +36,8 @@ class Retiring(Records):
         super().__init__(monkeypatch)
         self.expired_rows: dict[str, int] = {}
         self.retracted: list[tuple[dict[str, int], str]] = []
+        # The content tables each delete ran inside the removal path of.
+        self.delete_scopes: list[frozenset[str]] = []
         # Set once a delete is sent; cleared, `deleting` holds the delete until it is set.
         self.delete_sent = asyncio.Event()
         self.deleting = asyncio.Event()
@@ -73,6 +76,7 @@ class Retiring(Records):
             org: str, ns: str, kind: str, cuts: Mapping[str, int], **_: Any
         ) -> None:
             self.events.append(("delete_up_to", dict(cuts)))
+            self.delete_scopes.append(governance_journal.scope_tables())
             self.delete_sent.set()
             await self.deleting.wait()
 
@@ -252,6 +256,17 @@ async def test_records_past_the_history_window_go_with_their_aliases_first(
     assert records.retracted == [({"entity:service/api": 7, "entity:service/db": 11}, ACTOR)]
     assert ("delete_up_to", {"api": 7, "db": 11}) in records.events
     assert ("expired", (180, 2)) in records.events
+
+
+async def test_the_delete_past_the_history_window_runs_on_its_housekeeping_path(
+    records: Retiring,
+) -> None:
+    """Fails when the delete runs outside `entity.record_expiry`: the governance guard
+    counts a delete from a content table outside a removal path as a bypass."""
+    records.expired_rows = {"api": 7}
+    assert await app.remove_expired("acme", "eng", "service", ORIGIN, 180, actor=ACTOR) == 1
+    assert records.delete_scopes == [frozenset({store.TABLE})]
+    assert governance_journal.REMOVAL_PATHS["entity.record_expiry"].tables == {store.TABLE}
 
 
 async def test_nothing_past_the_history_window_removes_nothing(records: Retiring) -> None:
