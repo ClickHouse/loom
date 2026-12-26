@@ -253,12 +253,12 @@ connection a step waits for up to `LOOM_PG_STATEMENT_TIMEOUT_MS`, as background 
 First step: `memory.ask.deferred_consistency` waits on the consistency judge's model call,
 each attempt bounded by `LOOM_LLM_REQUEST_TIMEOUT_S`: look at the model provider.
 `loom-conversation-embed` waits on the embedding provider, one call for each 10 turns its
-thread queued, and on the thread's lock: look at the embedding provider, then at its
-statements as below. A turn it has not stored after five minutes is stored by [the
-conversation embedding repair](#loomconversationembedrepairbehind). For any step, read the
-statements it still runs on every replica (`clusterAllReplicas` over `LOOM_CH_CLUSTER`) and
-those it ran in `system.query_log` the same way: each carries its caller's `log_comment`, a
-request's or a pass's, with the step's name after it.
+thread queued, and on the thread's lock: look at the embedding provider. A turn it has not
+stored after five minutes is stored by [the conversation embedding
+repair](#loomconversationembedrepairbehind). For any step, read the statements it still runs
+on every replica (`clusterAllReplicas` over `LOOM_CH_CLUSTER`) and those it ran in
+`system.query_log` the same way: each carries its caller's `log_comment`, a request's or a
+pass's, with the step's name after it.
 
 ```sql
 SELECT elapsed, Settings['log_comment'] AS tag, query
