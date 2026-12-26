@@ -1,4 +1,4 @@
-import { Agent } from "@clickhouse/loom";
+import { Agent, type Body, type Scope, ValidationError } from "@clickhouse/loom";
 import type { IExecuteFunctions, INodeProperties, ISupplyDataFunctions } from "n8n-workflow";
 
 export const identityProperties: INodeProperties[] = [
@@ -62,4 +62,25 @@ export async function memoryClient(context: ISupplyDataFunctions, item: number) 
     reader: new Agent(org, namespace, name, { ...options, headers: { [READ_HEADER]: "automatic" } }),
     userId,
   };
+}
+
+/**
+ * `memory.set` of text the workflow hands in. One refused because the token read nothing in
+ * Loom and it declares nothing (422 `derivation_required` naming no namespace and no setting)
+ * goes once more declaring `labels: []`, content from outside Loom; a server that never
+ * refuses it is never sent the field.
+ */
+export async function remember(agent: Agent, body: Body<"memory.set">, scope: Scope) {
+  try {
+    return await agent.call("memory.set", body, scope);
+  } catch (error) {
+    if (!(error instanceof ValidationError)) throw error;
+    const { reason, namespaces, setting } = error.detail;
+    if (reason !== "derivation_required" || (Array.isArray(namespaces) && namespaces.length > 0) || setting) {
+      throw error;
+    }
+  }
+  // Built apart: the SDK's types name `labels` only from the release whose server labels writes.
+  const declared = { ...body, labels: [] as string[] };
+  return agent.call("memory.set", declared, scope);
 }

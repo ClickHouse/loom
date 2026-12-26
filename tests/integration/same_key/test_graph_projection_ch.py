@@ -876,7 +876,8 @@ async def test_a_merged_write_links_the_facts_it_names_to_the_row_it_merged_into
             **extra,
         )
 
-    first = await handle_memory_set(write("home", []))
+    # Waiting stores its search document before the next write's check reads the documents.
+    first = await handle_memory_set(write("home", [], wait_for_verdict=True))
     merged = await handle_memory_set(write("city", [("user", "live_in", "london")]))
     assert merged.conflict_verdict == "merge"
     links = await ch.query_all(

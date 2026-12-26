@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from server.core.naming import target_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_instructions import InstructionsPlanInput, InstructionsPlanOutput
 from server.memory.app import instructions, instructions_plan
@@ -189,7 +190,8 @@ class World:
         return [
             r
             for r in self.located
-            if r.namespace in namespaces
+            # A namespace's rows, and those of its derived shadow.
+            if target_of(r.namespace) in namespaces
             and tag in r.tags
             and (not scope.narrowed or r.user_id == scope.user_id)
         ][:cap]

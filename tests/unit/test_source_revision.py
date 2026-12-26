@@ -18,6 +18,7 @@ import pytest
 from server.knowledge.api.models_contract import DeclaredContract
 from server.knowledge.app import conformance
 from server.knowledge.app import source_worker_turns as turns
+from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.assigned_source import copy_uri
 from server.knowledge.domain.source_contract import WORDS
 from server.knowledge.domain.source_worker_schedule import QUALIFY_REQUESTED_KEY
@@ -31,6 +32,8 @@ from tests.unit.test_source_worker_mirrored import mirror as mirror  # the fixtu
 from tests.unit.test_source_worker_ops import DIGEST, _claim, _done, _qualification, _World
 from tests.unit.test_source_worker_ops import library as library  # the fixture
 from tests.unit.test_source_worker_ops import world as world  # the fixture
+from tests.unit.test_source_worker_put_batch import _batch, _entry
+from tests.unit.test_source_worker_put_batch import lane as lane  # the fixture
 from tests.unit.test_sync_now_qualify import _ask, _refusal
 
 REVISION = "cd" * 32
@@ -227,6 +230,34 @@ def test_a_revision_turn_puts_its_access_probe_alone(
     assert ops._put(ordinary.claim, ops._upload(access=_list())).status == "stored"
 
 
+def test_a_revision_turns_batch_puts_its_access_probe_alone(
+    world: _World, lane: ops._Library, mirror: Any, claims: Any, probe: _Probe
+) -> None:
+    """Fails when a batch of a turn bound to a revision stores any document but the access
+    probe its claim named, or goes on past the first other entry, which it refuses as
+    that entry's put does."""
+    src = _mirrored(world)
+    assert _done(_claim().claim, qualification=_qualification()).qualification == "stored"
+    world.tick(ops.INTERVAL)
+    _ask(qualify=True, profile_digest=REVISION)
+    answer = _claim(features=["qualify_canary", *FEATURES], profile_digests=HELD)
+    canary = answer.source.qualify.canary  # type: ignore[union-attr]
+    assert canary is not None
+    listed = _list(emails=[canary.member], groups=[canary.group])
+    got = _batch(
+        answer.claim,
+        _entry(canary.document_id, access=listed),
+        _entry("page-1", access=_list()),
+        _entry("page-2", access=_list()),
+    )
+    assert [(r.status, r.error_code, r.reason) for r in got.results] == [
+        ("stored", "", ""),
+        ("failed", "VALIDATION_FAILED", "revision_turn"),
+        ("not_attempted", "", ""),
+    ]
+    assert list(lane.docs) == [copy_uri(world.rows[src.name], canary.document_id)]
+
+
 def test_an_approved_revision_that_claims_no_word_stops_naming_an_access_probe(
     world: _World, mirror: Any, probe: _Probe
 ) -> None:
@@ -257,6 +288,49 @@ def test_an_approved_revision_that_claims_no_word_stops_naming_an_access_probe(
         _done(answer.claim)
         world.tick(ops.INTERVAL)
     assert named == [True] * conformance.UNREPORTED_TURNS + [False, False]
+
+
+def test_a_revision_turn_adds_nothing_to_the_sources_listing_and_records_no_pass(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn bound to a revision, whose state keeps the counts the last turn
+    of the assigned spec left, has them shown as its own running turn's while its listing
+    goes on or once it ended, or folds them into the listing and records a failed pass of
+    them when it lapses."""
+    recorded: list[Any] = []
+
+    async def record(records: list[Any]) -> None:
+        recorded.extend(records)
+
+    monkeypatch.setattr("server.knowledge.app.source_passes.record", record)
+    world.assign()
+    counts = {"listed": 5, "uploaded": 5, "pages": 2, "passed": 5}
+    first = _done(
+        _claim().claim,
+        counts=counts,
+        listing="partial",
+        checkpoint="row-5",
+        qualification=_qualification(),
+    )
+    assert first.qualification == "stored" and len(recorded) == 1
+    world.tick(ops.INTERVAL)
+    listing = world.detail()["listing"]
+    assert (listing["base_done"], listing["ended_at"]) == (5, "")
+    _ask(qualify=True, profile_digest=REVISION)
+    bound = _claim(features=FEATURES, profile_digests=HELD)
+    assert bound.source.profile_digest == REVISION
+    assert ops._commit(bound.claim, counts={"listed": 1, "pages": 1, "passed": 1}).status == "ok"
+    running = world.detail()
+    # Its commit names it and keeps the last turn's counts, which name that turn.
+    assert running["turn"] != running[passes.COUNTS_TURN] and running["counts"]["passed"] == 5
+    assert passes.running_turn(running) is None and running["listing"] == listing
+    for ended in ("", running["turn_started_at"]):
+        state = {**running, "listing": {**listing, "ended_at": ended}}
+        assert passes.running_turn(state) is None
+    world.tick(ops.BOUND + 1)  # the revision turn's lease ends with no last commit
+    ordinary = _claim(features=FEATURES, profile_digests=HELD)
+    assert ordinary.source.profile_digest == DIGEST
+    assert world.detail()["listing"] == listing and len(recorded) == 1
 
 
 def test_a_request_for_the_assigned_spec_made_with_the_revision_goes_first(world: _World) -> None:

@@ -69,7 +69,8 @@ arrives, so a page the server refuses leaves those before it printed and the cur
 resume from.
 `--json` prints each page's answer on one line. Keys drawn from documents read through
 their own access lists are listed only when you wrote them; when the list left out
-others you may read, a line before the coverage sentence counts them, and
+others you may read, a line before the coverage sentence counts them (each page counts
+those of its own window, and `--all` adds the pages' counts up), and
 `--include-per-item` lists them too.
 
 `loom history list --records SCHEMA` lists the typed records the schema held at
@@ -161,10 +162,12 @@ item (its kind, its key, its state, the version its report named, the versions i
 served at, when it was last served, and with `--content` how the history names the
 revision and what happened to the item since) and the coverage sentence last. A revision
 every read of which carried a time field is marked `past-time read`. `--request-id ID`
-lists what one request served instead of a run. `--content` prints under each revision
-the text the run was served, where its history retains it, and under the item what it
-says now when that differs; a revision that is not retained, removed or withheld says so
-and prints no text. `--key` keeps the items with that key and may be repeated.
+lists what one request served instead of a run: your own receipts, and every reader's in
+a namespace you administer that is not another person's own. `--content` prints under
+each revision the text the run was served, where its history retains it, and under the
+item what it says now when that differs; a revision that is not retained, removed or
+withheld says so and prints no text. `--key` keeps the items with that key and may be
+repeated.
 `--served-key KEY` lists the runs that were served one item instead, with `run.list`: a
 memory key, or with `--kind` a document's source URI or a skill's name.
 `--also-namespace NS` also lists what the run was served from another namespace you can
@@ -207,7 +210,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from loom import cli_history_restore, cli_history_served, per_item
-from loom.cli_curator import _line, _session, _session_options
+from loom.cli_curator import _line, _plural, _session, _session_options
 from loom.cli_output import notes, print_note_lines, print_notes
 from loom.cli_runs import status_text
 from loom.cli_skill import _text
@@ -683,8 +686,8 @@ def left_out_line(count: int) -> str:
     if not count:
         return ""
     return (
-        f"left out: {count} keys drawn from documents read through their own access lists, "
-        "which you may read: --include-per-item lists them"
+        f"left out: {_plural(count, 'key')} you may read, drawn from documents read through "
+        "their own access lists (listed with --include-per-item)"
     )
 
 
@@ -710,7 +713,8 @@ async def _list(args: argparse.Namespace, base_url: str | None) -> tuple[bool, s
     arrives: its entries and its gaps, or with `--json` its answer on one line. Returns
     whether any page was incomplete, the coverage sentence to end on (that of the last
     page that is not complete, else of the last page), the notes of the pages printed
-    as text and how many keys the pages left out that `--include-per-item` would list.
+    as text and how many keys the pages left out that `--include-per-item` would list:
+    the sum of the pages' counts, each of which counts the keys of its own window.
     Nothing else is kept of a page once it is printed, and a page that fails leaves the
     cursor it was asked with, then the notes of the pages before it."""
     incomplete, sentence = False, ""
@@ -1630,7 +1634,9 @@ def render_run(answer: Mapping[str, Any], *, content: bool, namespace: str = "")
     what happened since and its text, then the coverage sentence. An item that a
     namespace other than `namespace`, the run's, holds says which."""
     if not answer.get("found"):
-        return _sentence_last(answer, ["no run or request with this id in the namespace"])
+        return _sentence_last(
+            answer, ["no run or request with this id in the namespace, or none that you may list"]
+        )
     lines: list[str] = []
     for item in answer.get("items") or []:
         revisions = item.get("revisions") or []

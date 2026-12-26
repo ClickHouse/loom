@@ -37,6 +37,7 @@ from server.erasure.domain.speaker_match import (
     item_id,
     keys_items,
 )
+from server.knowledge.domain.source_locate import ENTRY_MAX_CHARS
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 
@@ -154,7 +155,7 @@ def _stored_upstream_ids(values: list[str]) -> list[str]:
     """The values, each `<kind>:<id>` of a kind a preview searches, a user id written as its
     kind's maps store it (`speaker_match.item_id`): the preview keys the person by that
     form and answers it in `matched_ids`. A user id no map can store would match no one,
-    and is refused."""
+    and is refused, as is a code-host login with a `:`, which no login holds."""
     out: list[str] = []
     for value in values:
         kind, sep, ident = value.partition(":")
@@ -164,7 +165,7 @@ def _stored_upstream_ids(values: list[str]) -> list[str]:
                 "identifiers.upstream_ids: each is KIND:ID, KIND one of "
                 f"{', '.join(UPSTREAM_KINDS)}; give a chat member id as slack_user_ids"
             )
-        if not keys_items(kind, ident):
+        if not keys_items(kind, ident) and ":" not in ident:
             out.append(value)
         elif stored := item_id(kind, ident):
             out.append(f"{kind}:{stored}")
@@ -217,9 +218,9 @@ class ErasureSpeakerPreviewInput(ReplyChars, PerItemInput, AudienceInput):
     reads by the answer's preview_id (addresses, revisions and hashes, kept 90 days), and
     an audit row with hashed identifiers. ["*"] over more namespaces with meetings, chats
     or the person's change history in the caller's view than
-    erasure_preview_org_max_namespaces is refused 422 preview_org_too_large. A later minor
-    release stops serving it over MCP: a person previews on the dashboard's Erasures tab or
-    with `loom erasure speaker preview`."""
+    erasure_preview_org_max_namespaces is refused 422 preview_org_too_large. MCP does not
+    serve it: a person previews on the dashboard's Erasures tab or with `loom erasure
+    speaker preview`."""
 
     org: str
     namespaces: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
@@ -373,6 +374,10 @@ class SpeakerMirrorLine(BaseModel):
     # Of `sources`, those no longer at `mirrored` access, whose copies the switch is retiring.
     retiring: list[str] = Field(default_factory=list)
     count: int | None = None  # the person's live documents there: for a platform admin only
+    # The rows derived from the person's items behind this mirror that the caller may not
+    # see listed (a row stored in a mirror, or one whose label carries, or whose sources
+    # hold, an item the caller's list check does not admit): for a platform admin only.
+    derived: int | None = None
 
 
 class SpeakerResolved(BaseModel):
@@ -422,6 +427,14 @@ class SpeakerQuotingDecision(BaseModel):
     # `imported` or `external` for a decision copied from outside Loom, whose outcome MCP
     # fences as data; '' otherwise.
     source_class: str = ""
+    # Kept: only earlier versions or pending proposals quote the person, and an erasure
+    # removes their words from them.
+    scrub_only: bool = False
+    # Kept whatever it quotes: another writer than the decision extractor holds it, and an
+    # erasure deletes the extractor's alone. Without `scrub_only` its current version
+    # quotes the person and stays as written; their words leave its earlier versions and
+    # pending proposals.
+    kept: bool = False
 
 
 class SpeakerNamingDecision(BaseModel):
@@ -430,6 +443,12 @@ class SpeakerNamingDecision(BaseModel):
     outcome: Annotated[str, CONTENT]
     # As `SpeakerQuotingDecision.source_class`.
     source_class: str = ""
+    # A stored record or a pending proposal links the person as owner or decision maker.
+    by_field: bool = False
+    # Kept whatever `include_naming_decisions` asks: another writer than the decision
+    # extractor holds it, and an erasure deletes the extractor's alone; the person is
+    # removed from it instead.
+    kept: bool = False
 
 
 class SpeakerDerivedRow(BaseModel):
@@ -686,6 +705,17 @@ class SuppressionEntryOut(BaseModel):
     documents_dropped: int
     last_dropped_at: datetime | None = None
     retitle_later: bool
+    # The documents it keeps out whole that Loom does not store: each added to its erasure
+    # and left out while its source's version holds the person's identifiers or names. One
+    # stored again once a version held none is not counted, unless the label condition
+    # hides it from the caller; a copy in the namespace's mirror, whose state is not read,
+    # counts while the entry holds it. None when the count could not be read within
+    # `erasure_held_out_read_s` (noted in `degraded`).
+    documents_held_out: int | None = 0
+    # Written in a namespace its erasure's preview did not search: it keeps the person out
+    # only of the documents added from here, and `limited_line` says so.
+    limited_to_added_rows: bool = False
+    limited_line: str = ""
 
 
 class ErasureSuppressionsListOutput(BaseModel):
@@ -696,21 +726,39 @@ class ErasureSuppressionsListOutput(BaseModel):
 
 
 class ErasureSuppressionsRemoveInput(BaseModel):
-    """Stop keeping one erased person's words out of later syncs."""
+    """Let one erased person's words back into later syncs, or, with `address`, one document.
+
+    With `address` the entry stays: only the document it keeps out whole at that address is
+    stored again, at its next sync."""
 
     org: str
     namespace: str
     entry_id: str = Field(
         pattern=r"^sx_[0-9a-f]{12}$", description="The entry id from erasure.suppressions_list."
     )
-    confirm: str = Field(default="", description="The entry id again; required.")
+    address: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=ENTRY_MAX_CHARS,
+        description="A link or a stored address: let only this document back, resolved as "
+        "Check a link resolves it; omitted, the whole entry is removed.",
+    )
+    confirm: str = Field(
+        default="",
+        description="The entry id again; with address, the address again, never the entry "
+        "id: a server a release behind ignores address and would remove the whole entry.",
+    )
 
 
 class ErasureSuppressionsRemoveOutput(BaseModel):
     removed: bool  # False: the entry was already removed
-    # What removal changes: documents already rewritten stay as they are; later syncs and
-    # uploads include the person's turns again.
+    # What comes back: after removal, later syncs and uploads include the person's turns
+    # again and documents already rewritten stay as they are; with `address`, that one
+    # document is stored again at its next sync.
     returns: str
+    # With `address`: the document's address as Loom stores it, which the link resolved to
+    # and the entry no longer holds; '' otherwise.
+    address: str = ""
 
 
 __all__ = [

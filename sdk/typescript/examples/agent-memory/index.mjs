@@ -1,5 +1,8 @@
 // An agent that remembers, recalls, answers with citations and closes the loop.
 // Run against any Loom:  LOOM_BASE_URL=… LOOM_API_KEY=… node examples/agent-memory/index.mjs
+// It declares what the user said as content from outside Loom, which a bot's token that
+// read another namespace is refused: each run of a new namespace takes a token that read
+// nothing else, such as a newly minted one.
 import { Datapack, NotFound, probe } from "@clickhouse/loom";
 
 const org = process.env.LOOM_ORG ?? "dev";
@@ -28,8 +31,12 @@ const facts = {
 };
 
 try {
-  // 3. Remember three things the user said across two conversations.
-  for (const [key, text] of Object.entries(facts)) await bot.remember(key, text, { ...scope, tags: ["travel"] });
+  // 3. Remember three things the user said across two conversations. The bot read none of
+  // them through Loom: `labels: []` declares content from outside Loom, which a bot's write
+  // that read nothing must say. `wait_for_verdict` answers once a search finds the memory.
+  for (const [key, text] of Object.entries(facts)) {
+    await bot.remember(key, text, { ...scope, tags: ["travel"], labels: [], wait_for_verdict: true });
+  }
 
   // 4. Recall by meaning.
   const hits = await bot.recall("what seat should I book for a long flight?", { ...scope, top_k: 3 });

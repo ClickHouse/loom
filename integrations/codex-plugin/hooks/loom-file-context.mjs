@@ -261,17 +261,21 @@ function releaseOnce(sessionId, keys, wait) {
  *  context `agentId`: each one's text without the rows the context holds, ""
  *  for one with nothing new, what the lines they hand are held under
  *  (heldLine), and the rows they print. A row is held when the state as it is
- *  now says so within `ttlMs`, of its record whole or of this line of it, or an
- *  earlier answer of the call prints the line. A binding row is never held. */
+ *  now says so within `ttlMs`, of this line of it or, for a line of one text
+ *  line, of its record whole, or an earlier answer of the call prints the line.
+ *  A recall gives a record's own text, not the lines the server prints under it
+ *  here (a disputed definition's other definitions, which a recall can leave
+ *  out), so a row with lines under it is held only by its line. A binding row
+ *  is never held. */
 function unheld(sessionId, agentId, answers, ttlMs) {
   const state = readSessionState(STATE, sessionId);
   const now = Date.now();
   const handed = new Set();
   const record = (row) => seenKey(agentId, row.id);
   const line = (row) => heldLine(record(row), row.line);
+  const whole = (row) => !row.line.includes("\n") && holdsRecord(state, record(row), now, ttlMs);
   const held = (row) =>
-    !row.binding &&
-    (handed.has(line(row)) || holdsRecord(state, record(row), now, ttlMs) || holdsRecord(state, line(row), now, ttlMs));
+    !row.binding && (handed.has(line(row)) || whole(row) || holdsRecord(state, line(row), now, ttlMs));
   const rows = [];
   const blocks = answers.map((answer) => {
     const block = withoutHeld(answer, held);

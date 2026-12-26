@@ -83,6 +83,17 @@ def test_a_reply_reads_as_a_plan_a_question_or_neither() -> None:
     assert swapped.plan == {"limit": 5}  # nor its own org or namespace
 
 
+def test_a_reply_the_parser_refuses_is_told_back_as_unreadable() -> None:
+    """Fails when a reply nested past the JSON parser's depth, or holding an integer past
+    its digit limit, raises out of `knowledge.synthesize`: each is a reply that was not
+    JSON, told back with why."""
+    deep = ap.read_proposal('{"plan": ' + "[" * 100_000 + "]" * 100_000 + "}")
+    assert deep.plan is None and deep.unreadable == "the reply was not JSON: nested too deep"
+    digits = ap.read_proposal('{"plan": {"limit": ' + "9" * 5000 + "}}")
+    assert digits.plan is None
+    assert digits.unreadable == "the reply was not JSON: a number of too many digits"
+
+
 def test_the_prompt_lists_each_dataset_and_says_why_a_plan_was_refused() -> None:
     schemas = [{"alias": "o", "name": "orders.csv", "row_count": 5,
                 "columns": [{"name": "amount", "type": "number"}]}]  # fmt: skip
@@ -560,5 +571,5 @@ async def test_a_synthesis_over_a_facets_dataset_is_refused_before_any_read(
         await synthesize.handle_knowledge_synthesize(ask)
     assert refused.value.extra == {"reason": "facets_not_served"}
     assert "read a facets dataset with knowledge.query" in refused.value.message
-    assert refused.value.headers() is None  # not retried: no build of this one serves it
+    assert refused.value.headers() is None  # not retried: knowledge.query reads a facets dataset
     assert ch.calls == []

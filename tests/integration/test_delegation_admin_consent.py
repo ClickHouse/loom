@@ -26,14 +26,20 @@ import pytest
 import pytest_asyncio
 
 from server.core.ch import sequential_reads
-from tests.integration._delegation import CHALLENGE, RETURN, World, key_proof, stored_now
+from tests.integration._delegation import (
+    CHALLENGE,
+    RETURN,
+    World,
+    exchange,
+    key_proof,
+    stored_now,
+)
 from tests.integration._delegation import call_op as _op
 from tests.integration._delegation import world as unlinked_world  # noqa: F401 — the fixture
 from tests.integration._resources import grant_rows, unique_org
 from tests.integration.test_delegation_consent import _rows
 from tests.integration.test_delegation_tokens import (
     ISSUER,
-    _exchange,
     _grant_ada,
     _keyed_bot,
     _operator,
@@ -375,7 +381,7 @@ async def test_a_personal_consent_still_serves_a_member_who_opted_out_of_the_gro
     assert opted.json()["opted_out"] is True, opted.text[:400]
     await revocation.refresh()
 
-    own = await _exchange(w, bot, key, grant)
+    own = await exchange(w, bot, key, grant)
     assert own.status_code == 200, own.text[:400]
     token = str(own.json()["access_token"])
     assert "delegation_group" not in pyjwt.decode(token, options={"verify_signature": False})

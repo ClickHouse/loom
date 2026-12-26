@@ -18,6 +18,7 @@ import pytest
 from fastapi import HTTPException
 
 from server.core.errors import PreconditionFailedError
+from server.core.naming import shadow_of
 from server.memory.api.models_crud import MemoryUpdateInput
 from server.memory.app import conflicts as cf
 from server.memory.app import handlers as mem_handlers
@@ -26,7 +27,8 @@ from server.memory.app import restore as _restore_mod
 from server.memory.app import stack as _stack_mod
 from server.memory.app import update as update_mod
 from server.memory.domain.conflicts import ConflictPeer, ConflictResult
-from server.memory.store import MemoryRow, key_write_lock, protection_gate
+from server.memory.domain.labels import Pair
+from server.memory.store import MemoryRow, early_admission, key_write_lock, protection_gate
 from server.memory.store import conflict_candidates as conflict_candidates
 
 _NOW = datetime.now(UTC).replace(tzinfo=None)
@@ -194,7 +196,7 @@ async def test_clear_verdict_writes_an_active_version_and_resets_the_old_mark(wi
     assert calls.embedding_rows[0]["status"] == "active"
     assert not calls.marked and not calls.refined
     # Same-key supersession ran with the value-carrying one-row batch, which carries what
-    # the revision's stage is read from.
+    # the revision's stage is read from, and its ends.
     assert calls.superseded == [
         [
             {
@@ -207,6 +209,8 @@ async def test_clear_verdict_writes_an_active_version_and_resets_the_old_mark(wi
                 "tags": [],
                 "pinned": False,
                 "verification": "",
+                "expires_at": None,
+                "valid_to": None,
             }
         ]
     ]
@@ -279,6 +283,35 @@ async def test_a_distilled_event_revision_disputes_nothing(wired, monkeypatch) -
     assert (rows[0]["status"], rows[0]["conflict_with"]) == ("active", [])
     assert not calls.marked
     assert calls.embedding_rows[0].get("conflict_checked_at") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("days", "ended"), [(-1, True), (1, False)])
+async def test_a_revision_keeps_the_rows_end_in_its_check(
+    wired, probes, days: int, ended: bool
+) -> None:
+    """A revision keeps `valid_to`, so one of a row whose validity ended is checked as a
+    version no search serves and probes no restatement of the text it replaces; one of a row
+    that ends later is judged as any other."""
+    end = _NOW + timedelta(days=days)
+    _, calls = wired(ConflictResult(verdict="clear", peers=[]), row=_row(valid_to=end))
+    await update_mod.handle_memory_update(_input())
+    assert [kw["ended"] for kw in calls.check] == [ended]
+    assert len(probes) == (not ended)
+    assert [row["valid_to"] for (row,) in calls.superseded] == [end]
+
+
+@pytest.mark.asyncio
+async def test_a_revived_rows_revision_is_judged_but_probes_no_replaced_value(
+    wired, probes
+) -> None:
+    """The version clears the expiry, so a search serves it; none served the text it replaced."""
+    expired = _row(expires_at=_NOW - timedelta(days=1))
+    _, calls = wired(ConflictResult(verdict="clear", peers=[]), row=expired)
+    await update_mod.handle_memory_update(_input(revive=True))
+    assert [kw["ended"] for kw in calls.check] == [False]
+    assert [row["expires_at"] for (row,) in calls.superseded] == [None]
+    assert probes == []
 
 
 @pytest.mark.asyncio
@@ -517,6 +550,47 @@ async def test_update_by_id_reports_the_same_verdict(wired, monkeypatch) -> None
     )
     assert out.updated and out.conflict_verdict == "conflict" and out.conflict_peers == 1
     assert calls.marked[0]["new_memory_id"] == _ID_A
+
+
+@pytest.mark.parametrize("op", ["memory.update", "memory.update_by_id"])
+async def test_an_update_asks_whether_its_text_repeats_a_version_its_caller_is_not_served(
+    wired, monkeypatch, op: str
+) -> None:
+    """Fails when an update of a labelled memory writes the text of the target's version, which
+    the caller is not served, without the refusal any other text would get."""
+    from server.memory.api.models_crud import MemoryUpdateByIdInput
+
+    async def _in_scope(*_: Any, **__: Any) -> bool:
+        return True
+
+    class _Refused(Exception):
+        pass
+
+    hidden = _row(memory_id=_ID_P, value="Deploys happen on Friday", status="active")
+    labelled = _row(namespace=shadow_of("personal"), status="active", conflict_with=[])
+
+    async def _key_pair(*_: Any, **__: Any) -> Pair[MemoryRow]:
+        return Pair(labelled, (hidden,), (labelled, hidden))
+
+    async def _admit_early(row: Any, *_: Any, **__: Any) -> None:
+        raise _Refused(row["value"])
+
+    monkeypatch.setattr("server.auth.authz.row_in_scope", _in_scope)
+    monkeypatch.setattr(update_mod.labels, "key_pair", _key_pair)
+    monkeypatch.setattr(early_admission, "admit_early", _admit_early)
+
+    async def send(value: str) -> list[Any]:
+        ch, _calls = wired(ConflictResult(verdict="clear", peers=[]), labelled)
+        if op == "memory.update":
+            await update_mod.handle_memory_update(_input(value=value))
+        else:
+            by_id = MemoryUpdateByIdInput(org="test", memory_id=_ID_A, value=value)
+            await update_mod.handle_memory_update_by_id(by_id)
+        return [row for table, rows in ch.inserts if table == "loom.memory" for row in rows]
+
+    with pytest.raises(_Refused, match="Friday"):
+        await send(hidden.value)
+    assert await send("Deploys happen on Thursday")
 
 
 @pytest.mark.asyncio
@@ -1098,5 +1172,6 @@ async def test_a_revision_of_a_shadow_row_is_judged_on_its_target(
         cfg_task=cfg_task,
         op="memory.update_by_id",
         undecided=False,
+        ended=False,
     )
     assert (configs, checks) == (["personal"], ["personal"])

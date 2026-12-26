@@ -30,6 +30,7 @@ import pytest
 
 from server.core.ch import CHClient
 from server.core.ch_errors import error_code
+from server.core.datetimes import naive_utc_now_seconds
 from server.erasure.app.saga_steps import NAMESPACE_STEPS, USER_STEPS
 from server.erasure.store import census, mutations, steps_memory
 from server.knowledge.domain.chunk_terms import version_id_sql
@@ -236,6 +237,7 @@ async def test_a_refused_view_write_fails_the_chunk_insert(ch: CHClient) -> None
             to_version=to_version,
             to_revision=1,
             stamp=(0, 0, 0),
+            created_at=naive_utc_now_seconds(),
             ch=ch,
         )
 

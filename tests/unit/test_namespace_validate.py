@@ -26,8 +26,9 @@ _STALE_LINKS = code_link_reads.stale_links  # the real read, before `_no_code_li
 _SKIP_CAUSE = event_ref_reads.event_stale_skip_cause  # the real one, before `_no_event_refs`
 # the checks read from the code links or the event refs rather than with SQL of their own
 _CODE_LINK_CHECKS = ("code_links_stale", "code_rename_edits", "event_stale")
-# the check read from the namespace's vocabulary, which a report scoped to keys leaves out
-_VOCABULARY_CHECKS = ("ontology_warnings",)
+# the checks read from the namespace's vocabulary, which a report scoped to keys leaves out
+_VOCABULARY_CHECKS = ("ontology_warnings", "types_over_offer")
+_KEYS_SCOPED = [f"{check}: keys_scoped" for check in _VOCABULARY_CHECKS]
 
 
 class _CH:
@@ -48,6 +49,10 @@ class _CH:
                     raise rows
                 return rows
         return []
+
+    def scoped_keys(self) -> list[Any]:
+        """The `keys` bound to each statement that filters on them."""
+        return [p.get("keys") for s, p in zip(self.sqls, self.params, strict=True) if "{keys:" in s]
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None):
         self.sqls.append(sql)
@@ -294,13 +299,13 @@ async def test_keys_reach_clickhouse_and_are_echoed(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(nv, "get_client", lambda: ch)
     out = await nv.handle_namespace_validate(_inp(keys=["deploy_window", "db_engine"]))
     assert out.keys_scoped == 2
-    assert all(p.get("keys") == ["deploy_window", "db_engine"] for p in ch.params)
+    assert ch.scoped_keys() == [["deploy_window", "db_engine"]] * len(nv._CHECKS)
     # the unscoped report binds an empty array (ClickHouse folds `empty([])`)
     ch2 = _CH({})
     monkeypatch.setattr(nv, "get_client", lambda: ch2)
     out2 = await nv.handle_namespace_validate(_inp())
     assert out2.keys_scoped == 0
-    assert all(p.get("keys") == [] for p in ch2.params)
+    assert ch2.scoped_keys() == [[]] * len(nv._CHECKS)
 
 
 def test_keys_are_bounded_to_two_hundred() -> None:
@@ -394,14 +399,26 @@ async def test_two_hundred_keys_that_fit_one_read_reach_every_check(
     ch = _CH({})
     monkeypatch.setattr(nv, "get_client", lambda: ch)
     out = await nv.handle_namespace_validate(_inp(keys=keys))
-    assert out.keys_scoped == 200 and out.skipped == ["ontology_warnings: keys_scoped"]
+    assert out.keys_scoped == 200 and out.skipped == _KEYS_SCOPED
     assert {f.check for f in out.findings} == {
         *nv._CHECKS,
         *_CODE_LINK_CHECKS,
         *nv._CODE_UNLINKED,
     }
-    assert len(ch.params) >= len(nv._CHECKS)
-    assert all(p.get("keys") == keys for p in ch.params)
+    assert ch.scoped_keys() == [keys] * len(nv._CHECKS)
+
+
+@pytest.mark.asyncio
+async def test_the_orphan_check_is_sent_the_duplicates_that_name_one_another(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    links = [{"mid": "a", "duplicate_of": "b"}, {"mid": "b", "duplicate_of": "a"}]
+    ch = _CH({"SELECT toString(memory_id) AS mid, duplicate_of": links})
+    monkeypatch.setattr(nv, "get_client", lambda: ch)
+    out = await nv.handle_namespace_validate(_inp())
+    assert out.skipped == []
+    sent = [p["rings"] for sql, p in zip(ch.sqls, ch.params, strict=True) if "{rings:" in sql]
+    assert sent == [["a", "b"]]
 
 
 @pytest.mark.asyncio
@@ -876,10 +893,38 @@ async def test_vocabulary_warnings_are_reported_from_the_cached_snapshot(
         "parent_type_chain_broken",
     )
     assert "Accept or restore svc" in sample["text"]
-    assert out.healthy is True and read == [("o", "ns")]
+    # each vocabulary check reads the snapshot, a cache hit after the first
+    assert out.healthy is True and read == [("o", "ns")] * 2
     out = await nv.handle_namespace_validate(_inp(keys=["k"]))
     assert "ontology_warnings" not in {f.check for f in out.findings}
     # The keyed report names the check it left out, and stays complete.
-    assert out.skipped == ["ontology_warnings: keys_scoped"] and out.coverage.complete
+    assert out.skipped == _KEYS_SCOPED and out.coverage.complete
     assert "ontology_warnings" not in out.coverage.rules_run
-    assert read == [("o", "ns")]
+    assert read == [("o", "ns")] * 2
+
+
+@pytest.mark.parametrize(("accepted", "count"), [(21, 1), (20, 0)])
+@pytest.mark.asyncio
+async def test_more_types_than_extraction_offers_warn_once(
+    monkeypatch: pytest.MonkeyPatch, accepted: int, count: int
+) -> None:
+    """`types_over_offer` warns while the namespace accepts more entity types than an input
+    is offered, with the text namespace.list_ontology serves, and only then."""
+    rows = [
+        {"kind": "entity_type", "name": f"type{i:02}", "status": "accepted"}
+        for i in range(accepted)
+    ]
+
+    async def load_snapshot(org: str, namespace: str) -> Any:
+        return ontology_layers.derive(namespace_ontology._BASE, rows)
+
+    monkeypatch.setattr(namespace_ontology, "load_snapshot", load_snapshot)
+    monkeypatch.setattr(nv, "get_client", lambda: _CH({}))
+    out = await nv.handle_namespace_validate(_inp(strict=True))
+    found = next(f for f in out.findings if f.check == "types_over_offer")
+    assert (found.count, found.severity, found.kind) == (count, "warning", "usage_heuristic")
+    assert out.healthy is (count == 0)
+    if count:
+        [sample] = found.samples
+        assert (sample["types_accepted"], sample["offered_per_input"]) == (21, 20)
+        assert sample["text"].startswith("Extraction offers up to 20 types per input")

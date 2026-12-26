@@ -26,8 +26,7 @@ the handler (`read_envelope.bind_budget`) and fits the reply after its post-hand
   and a continuation skips past its entries with the items they ride beside. Before it
   cuts, it leaves out what its items carry beside their own fields (`ReplyShape.shed`),
   a step at a time from the last item, and sends a reply that then fits uncut unless its
-  parker names the rest. What an answer holds beside the op's rows for this caller alone
-  (`ReplyShape.spare`) is put back after the fit, as far as the budget has room for it.
+  parker names the rest.
 - `rows` drops trailing rows into `cut.dropped`, with no continuation.
 - `ranges` cuts its text field, at the top level or nested (`document.text`), and leaves
   out the fields that describe the span it held (`ReplyShape.derived`).
@@ -39,6 +38,10 @@ the handler (`read_envelope.bind_budget`) and fits the reply after its post-hand
 
 A read op that declares no shape is cut in its largest top-level list, or its longest
 top-level text when that is larger, as measured on the reply (`DEFAULT_SHAPE`).
+
+Under any kind, what an answer holds beside the op's rows for its caller alone
+(`ReplyShape.spare`: a search's private notes, a code answer's lessons) is left out of the
+fit and put back after it, as far as the budget has room for it.
 
 A shape that resumes by `OFFSET` continues a cut by replaying the call: its `cut.next`
 is the call with the `ReplyResume` fields (`read_envelope.offset_next`), which name the
@@ -127,6 +130,7 @@ from server.memory.domain import prompt_fence
 from server.observability import degradations, metrics
 from server.operations.base import Operation
 from server.operations.reply_shape import (
+    DEFAULT_SHAPE,
     NARROW_HINTS,
     OFFSET,
     REPLY_CHARS_WIRE_MAX,
@@ -309,11 +313,6 @@ def shape_of(op: Operation) -> ReplyShape | None:
     return DEFAULT_SHAPE if op.read_only else None
 
 
-# The shape of a read op that declares none: an `items` shape with no paths, which a fit
-# resolves on the reply (`_measured_shape`) to the reply's largest top-level list, or its
-# longest top-level text when that is larger, continued by replaying the call. A declared
-# `items` shape names its paths.
-DEFAULT_SHAPE: Final = ReplyShape(kind="items", resume=OFFSET)
 # The top-level fields a default cut never shortens: the envelope's, the notes the
 # transport adds and an answer's own continuation.
 _NOT_CUT: Final = frozenset({*Envelope.model_fields, "degraded", "did_you_mean", "next"})
@@ -363,8 +362,8 @@ class Measure:
     says the measure writes non-ASCII text as escapes (MCP's `units.reply_chars`) rather
     than as itself (HTTP's compact JSON), which sets the length of an item and a text.
     `fenced` says the reply's structured content is sent fenced (MCP to a client whose
-    model reads it, `lean_results.fence_structured`), so an item is measured fenced as
-    `whole` measures the reply."""
+    model reads it, `lean_results.fence_structured`), so a list's item is measured fenced
+    as `whole` measures it in the reply (`entries`)."""
 
     whole: Callable[[dict[str, Any]], int]
     ascii: bool
@@ -376,11 +375,11 @@ class Measure:
     fenced: bool = False
 
     def item(self, value: Any) -> int:
-        """`value` as one more entry of a list: its JSON and a separator, with the text of
-        an item that names an untrusted class fenced when `fenced`
-        (`prompt_fence.fence_untrusted`). A fence is as long under any nonce. An entry
-        whose class its container names is measured unfenced: the fit's last check is
-        `whole`, which fences it."""
+        """`value` measured alone: its JSON and a separator, fenced when `fenced` as a value
+        held under no key (`prompt_fence.fence_untrusted`). It measures what is no item of
+        a fitted list: a call's arguments, a field with its name, a list whole. A fence is
+        as long under any nonce. An item of a list is measured by `entries`, under the
+        list's key."""
         if self.fenced:
             value, _ = prompt_fence.fence_untrusted(value, prompt_fence.new_nonce())
         return self._sent(value)
@@ -388,20 +387,25 @@ class Measure:
     def entries(self, path: str, items: list[Any]) -> list[int]:
         """Each of `items`, the list at `path`, as one more entry of it as it is sent
         (`form`), the first with what the list sends once while it keeps an item. When
-        `fenced`, a table's rows are fenced with its columns and constants, as the items
-        they stand for (`prompt_fence.fence_untrusted`), and each part measured apart."""
-        if self.form is None:
-            return [self.item(item) for item in items]
-        head, forms = self.form(path, items)
-        measure = self.item
-        if self.fenced and head is not None:
-            table, _ = prompt_fence.fence_untrusted(
-                {**head, "rows": forms}, prompt_fence.new_nonce()
-            )
-            head, forms, measure = {key: table[key] for key in head}, table["rows"], self._sent
-        sizes = [measure(sent) for sent in forms]
+        `fenced`, the list is fenced once, as the reply holds it
+        (`prompt_fence.fence_untrusted`): under its own key, the last of `path`, by which
+        the fence reads the fields of its records, or, for a table, its rows with its
+        columns and constants, as the items they stand for, each part measured apart. An
+        item then measures what `whole` counts for it, except one that takes its class
+        from a record above the list, which is measured unfenced: the fit's last check is
+        `whole`, which fences it."""
+        head, forms = (None, items) if self.form is None else self.form(path, items)
+        if self.fenced:
+            nonce = prompt_fence.new_nonce()
+            if head is None:
+                key = path.rpartition(".")[2]
+                forms = prompt_fence.fence_untrusted({key: forms}, nonce)[0][key]
+            else:
+                table, _ = prompt_fence.fence_untrusted({**head, "rows": forms}, nonce)
+                head, forms = {name: table[name] for name in head}, table["rows"]
+        sizes = [self._sent(sent) for sent in forms]
         if sizes and head is not None:
-            sizes[0] += measure(head)
+            sizes[0] += self._sent(head)
         return sizes
 
     def entry(self, path: str, item: Any) -> int:
@@ -538,7 +542,7 @@ class _Fit:
             min_reply_chars=size + MIN_MARGIN_CHARS,
             bound_by=self.bound_by,
             chars=self.chars,
-            narrow=self.shape.narrow,
+            narrow=self.shape.narrow_for(self.payload),
             hints=NARROW_HINTS,
         )
 
@@ -1145,10 +1149,11 @@ def _riding_sizes(fit: _Fit, lists: list[tuple[str, list[Any]]]) -> dict[int, in
     paired_lists = _paired_lists(fit.payload, fit.shape)
     end = 0
     for path, items in lists:
-        for of, _, held in paired_lists:
+        for of, paired_list, held in paired_lists:
             if of == path:
-                for i, entry in enumerate(held[: len(items)], start=end):
-                    sizes[i] = sizes.get(i, 0) + fit.measure.item(entry)
+                riding = fit.measure.entries(paired_list, held[: len(items)])
+                for i, size in enumerate(riding, start=end):
+                    sizes[i] = sizes.get(i, 0) + size
         end += len(items)
         fields = [(f, value_at(fit.payload, f)) for f in derived_of(fit.shape, (path,))]
         size = sum(fit.measure.item({f: v}) for f, v in fields if v is not None)
@@ -1478,7 +1483,7 @@ async def fit_answer(
         cut_by = resolved_shape(own, shape, measure)
         carried, filed = _team_counts(fitted, own, cut_by, getattr(input_obj, "namespace", ""))
     if spare:
-        fitted = _with_spare(fitted, spare, shape.spare[0], op.name, budget.chars, measure)
+        fitted = _with_spare(fitted, spare, shape, op.name, budget.chars, measure)
     # The items the reply carried any of, which the ledger row counts (`out_served_n`).
     request_work.narrow_reply_carried(op.name, carried)
     if cut is not None and budget.chars is not None:
@@ -1492,20 +1497,30 @@ async def fit_answer(
 
 
 def _with_spare(
-    fitted: Fitted, spare: dict[str, Any], path: str, op: str, chars: int | None, measure: Measure
+    fitted: Fitted,
+    spare: dict[str, Any],
+    shape: ReplyShape,
+    op: str,
+    chars: int | None,
+    measure: Measure,
 ) -> Fitted:
     """`fitted`, an answer fitted without its `spare` parts, with those parts put back: all
-    of them, or, where `chars` has no room, the first items of the list at `path` that fit
-    and the fields about it, `degraded` saying that some are missing. A budget with no room
-    for that note either gets `fitted` as it is: nothing of the answer's own gives way."""
+    of them, or, where `chars` has no room, the first items of the shape's `spare` list that
+    fit and the fields about it, saying that some are missing: in its `spare_left_out`
+    count, else in `degraded`. A budget with no room for that either gets `fitted` as it is:
+    nothing of the answer's own gives way."""
     whole = with_values(fitted.payload, spare)
     if chars is None or measure.whole(whole) <= chars:
         return dataclasses.replace(fitted, payload=whole)
+    path, left_out = shape.spare[0], shape.spare_left_out
     items = spare.get(path, [])
     about = {field: value for field, value in spare.items() if field != path}
 
     def holding(n: int) -> dict[str, Any]:
-        held = {**about, path: items[:n]} if n else about
+        held = {**about, path: items[:n]} if n else {**about}
+        if left_out:
+            held[left_out] = int(about.get(left_out) or 0) + len(items) - n
+            return with_values(fitted.payload, held)
         return degradations.noted(with_values(fitted.payload, held), op, "private_notes_unread")
 
     n, payload = 0, fitted.payload

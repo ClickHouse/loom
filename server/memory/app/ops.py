@@ -11,12 +11,13 @@ import string
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import label_scope, usage_counters, write_deadline
+from server.core import audit_label, label_scope, usage_counters, write_deadline
 from server.core.ch import own_write_reads
 from server.core.datetimes import end_of_second, naive_utc_now
 from server.core.errors import RequestDeadlineError, SelfLinkError, ValidationError
 from server.core.naming import named
 from server.embedding.documents import document_vectors
+from server.embedding.outage import refused_text
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_admin import (
@@ -414,41 +415,24 @@ def _reindex_position(cursor: str, scope: tuple[str, ...]) -> ReindexPosition:
     return ReindexPosition(int(at.timestamp()), agent, user, session, key)
 
 
-def _refused_text(e: Exception) -> str:
-    """Why `e` may be about one text, for the log, or "" when it is every row's: too long
-    for the model by the embedder's own count (its class), or the provider's status for a
-    400, 413 or 422 whose body does not name the key, or for any 403 (a proxy in front of
-    the provider can answer one text's content 403; the probe in `_page_vectors` tells an
-    account refused everything apart). Anything else (a refused key, a hold, an outage, a
-    malformed answer, missing credentials) is every row's."""
-    from server.clients._http_errors import refused_key
-    from server.embedding._provider import EmbedderInputTooLarge
-
-    if isinstance(e, EmbedderInputTooLarge):
-        return type(e).__name__
-    status = getattr(getattr(e, "response", None), "status_code", None)
-    return str(status) if status in (400, 403, 413, 422) and not refused_key(e) else ""
-
-
 async def _page_vectors(
     embedder: Any, texts: list[tuple[str, str, str]]
 ) -> list[tuple[list[float], list[float]] | None]:
     """Each row's (vector, key-axis vector) of a reindex page, from its `_reindex_texts`:
     one batch of the value texts, then the key texts that exist (memory.set embeds both),
-    strictly paired back. A batch refused for one of its texts (`_refused_text`) is split
-    in halves until each refused text is alone, so k refused texts cost about 2k·log2(n)
-    calls and only their rows are left out (None), all of them if need be: a memory the
-    embedding worker marked failed may be refused again, and the walk goes on past it.
-    The first refusal from the provider embeds a random lowercase word first, which no
-    cache answers and no content filter takes for a credential or a number: a provider that
-    refuses it too refuses every request (an unknown model, a parameter it does not take,
-    an account without access), and that fails the call.
-    Any other failure fails the call too, so the caller runs the same cursor again
-    instead of walking past rows nothing embedded.
-    The embedding stops `HANDOFF_BEFORE_DEADLINE_S` before the request's write deadline,
-    as an erasure's steps do, so the page's writes still start in time: the answer is then
-    the rows decided by that point, the first ones of the page, in order. With that much
-    left or less it does not start, and the answer is empty."""
+    strictly paired back. A batch refused for one of its texts (`refused_text`) is split in
+    halves until each refused text is alone, so k refused texts cost about 2k·log2(n) calls
+    and only their rows are left out (None), all of them if need be: a memory the embedding
+    worker marked failed may be refused again, and the walk goes on past it. The first
+    refusal from the provider embeds a random lowercase word first, which no cache answers
+    and no content filter takes for a credential or a number: a provider that refuses it too
+    refuses every request (an unknown model, a parameter it does not take, an account
+    without access), and that fails the call. Any other failure fails the call too, so the
+    caller runs the same cursor again instead of walking past rows nothing embedded. The
+    embedding stops `HANDOFF_BEFORE_DEADLINE_S` before the request's write deadline, as an
+    erasure's steps do, so the page's writes still start in time: the answer is then the
+    rows decided by that point, the first ones of the page, in order. With that much left or
+    less it does not start, and the answer is empty."""
     from server.embedding._provider import EmbedderInputTooLarge
 
     out: list[tuple[list[float], list[float]] | None] = []
@@ -463,7 +447,7 @@ async def _page_vectors(
                 embedder, [t for _e, t, _k in part] + [part[i][2] for i in keyed], path="memory"
             )
         except Exception as e:  # only a refused text is split out; anything else fails the call
-            if not (why := _refused_text(e)):
+            if not (why := refused_text(e)):
                 raise
             reason = reason or why
             if not probed and not isinstance(e, EmbedderInputTooLarge):
@@ -602,8 +586,8 @@ async def handle_memory_resolve_orphan_duplicates(
     """Re-activate orphaned duplicate rows in (org, namespace).
 
     Scans for active-head rows stuck at status='duplicate' whose canonical is
-    gone (duplicate_of empty, or pointing at a memory that's no longer a live
-    active head), then re-emits each with status='active', carrying every
+    gone (`memory_repo.find_orphan_duplicates`) or that name one another in a ring
+    (`duplicate_rings`), then re-emits each with status='active', carrying every
     column forward (conflicts_repo.mark_active_by_ids →
     memory_repo.write_versions_by_ids).
 
@@ -611,12 +595,15 @@ async def handle_memory_resolve_orphan_duplicates(
     re-activated row is no longer status='duplicate', so a re-run finds nothing.
     """
     import server.memory.store as memory_repo
+    from server.memory.app.dedup import duplicate_rings
     from server.memory.store import conflicts as conflicts_repo
 
+    # Every row, as the scan reads: one the caller's label scope leaves out can close a ring.
+    rings = await duplicate_rings(
+        input.org, label_scope.every_row(input.namespace), limit=input.limit
+    )
     rows = await memory_repo.find_orphan_duplicates(
-        input.org,
-        input.namespace,
-        batch_size=input.limit,
+        input.org, input.namespace, rings=rings, batch_size=input.limit
     )
     memory_ids = [r.memory_id for r in rows if r.memory_id]
 
@@ -914,6 +901,24 @@ async def handle_memory_assign_category(
     )
 
 
+async def _recalled_rows(
+    input: MemoryOutcomeRunInput, keys: list[str], ch: Any
+) -> list[dict[str, Any]]:
+    """The live rows of the namespace at `keys`, any identity's, with their label columns:
+    each id an outcome is recorded for."""
+    rows: list[dict[str, Any]] = await ch.query_all(
+        """
+        SELECT toString(memory_id) AS memory_id, memory_key, org, namespace,
+               input_namespaces, label_set_id, reach_removed
+        FROM loom.memory FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND memory_key IN {keys:Array(String)} AND tombstoned_at IS NULL
+        """,
+        params={"org": input.org, "ns": input.namespace, "keys": keys},
+    )
+    return rows
+
+
 async def handle_memory_outcome_run(input: MemoryOutcomeRunInput) -> MemoryOutcomeRunOutput:
     """Apply an outcome to every memory recalled under a run_id, in one call.
 
@@ -952,20 +957,15 @@ async def handle_memory_outcome_run(input: MemoryOutcomeRunInput) -> MemoryOutco
     if not keys:
         return MemoryOutcomeRunOutput(applied=0, keys_matched=0, run_id=input.run_id)
 
-    id_rows = await ch.query_all(
-        """
-        SELECT toString(memory_id) AS memory_id, memory_key
-        FROM loom.memory FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND memory_key IN {keys:Array(String)} AND tombstoned_at IS NULL
-        """,
-        params={"org": input.org, "ns": input.namespace, "keys": keys},
-    )
+    id_rows = await _recalled_rows(input, keys, ch)
     applied = 0
     event_type = {"positive": "evidence", "used": "used", "negative": "harm"}[input.outcome]
     # The labels belong to the run named (else the one the transport bound) and the
     # caller's principal: `run.retract_credit` cancels them by either.
     run_id, actor = ledger_run_for(input.run_id), label_actor()
+    # The call's audit rows name a memory it may read only to its label's readers; the read
+    # leaves no row out, so a row it may not read is noted for none.
+    await audit_label.note_admitted(input.org, input.namespace, *id_rows)
     for r in id_rows:
         try:
             await memory_repo.record_usage_event(

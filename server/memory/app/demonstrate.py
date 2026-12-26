@@ -11,7 +11,7 @@ from server.memory.api.models_demonstrate import (
     MemoryDemonstrateOutput,
 )
 from server.memory.api.models_search import MemorySearchInput
-from server.memory.domain.provenance import copied_of
+from server.memory.domain.provenance import copied_of, hits_copied_class
 
 
 async def handle_memory_demonstrate(input: MemoryDemonstrateInput) -> MemoryDemonstrateOutput:
@@ -100,7 +100,8 @@ def _labelled(
                 text=str(getattr(h, "content_excerpt", "") or ""),
                 label=label,
                 similarity=float(getattr(h, "similarity", 0.0) or 0.0),
-                source_class=copied_of(str(getattr(h, "source_class", "") or "")),
+                # a chunk or digest hit's '' is Loom's own text, a row's names no class
+                source_class=hits_copied_class([h]),
             )
         )
         used.append(h)

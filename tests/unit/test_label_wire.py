@@ -73,6 +73,8 @@ def test_only_an_unread_record_is_retryable() -> None:
     lost = DerivationPendingError("m", run_incomplete=True)
     assert lost.headers() is None
     assert (lost.extra["retryable"], lost.extra["category"]) == (False, "configuration")
+    # The hint served beside the message gives the message's own advice.
+    assert labels.RUN_INCOMPLETE_TEXT.endswith(lost.to_detail()["next_step"])
     unread = RunLabelUnavailableError("m", cause="label_state")
     assert unread.headers() == {"Retry-After": "5"}
     assert (unread.extra["reason"], unread.extra["cause"]) == (
@@ -106,7 +108,7 @@ def test_the_mcp_refusal_names_only_the_fields_mcp_lists() -> None:
 
 def test_a_personal_agents_mcp_refusal_names_labels_alone() -> None:
     refusal = Refusal("derivation_required", setting="label_person_writes")
-    refused = labels._refused(refusal, 16, "derived_from_run")
+    refused = labels._derivation_refused(refusal, "derived_from_run")
     assert refused.to_detail()["message"] == labels.PERSONAL_AGENT_TEXT.format(
         fields="derived_from_run"
     )
@@ -134,7 +136,8 @@ def test_the_label_fields_are_proven_by_label_checked(op: str) -> None:
     for name in ("derived_from_complete", "derived_from_run", "labels"):
         assert row[name] == "label_checked"
     model = OPERATIONS_BY_NAME[op].output_model
-    assert {"label_checked", "label_unchecked_reason"} <= set(model.model_fields)
+    assert "label_checked" in model.model_fields
+    assert "label_unchecked_reason" not in model.model_fields
 
 
 @pytest.mark.parametrize(
@@ -184,7 +187,12 @@ def test_the_ops_that_take_label_fields_compute_the_label() -> None:
             "labels" in getattr(item, "model_fields", {}) for item in get_args(entries.annotation)
         )
     }
-    assert per_entry == {"memory.bulk_set", "memory.import", "knowledge.bulk_add"}
+    assert per_entry == {
+        "memory.bulk_set",
+        "memory.import",
+        "knowledge.bulk_add",
+        "knowledge.source.worker.put_batch",
+    }
     marked = {op.name for op in OPERATIONS_BY_NAME.values() if op.stores_content or op.ingest}
     assert set(labelled) | per_entry == marked
 

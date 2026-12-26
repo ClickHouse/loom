@@ -31,7 +31,12 @@ from pydantic import ValidationError as InvalidBody
 
 from server.core import naming
 from server.core.background import bounded_gather
-from server.core.errors import ChecksRequiredError, LoomServerError, ValidationError
+from server.core.errors import (
+    ChecksRequiredError,
+    LoomServerError,
+    PerItemLabelOverLimitError,
+    ValidationError,
+)
 from server.memory.api.models_bulk import (
     BLACKLISTED,
     CHECKS_REQUIRED,
@@ -52,6 +57,7 @@ from server.memory.app import labels, suite_holds
 from server.memory.app.bulk_set import handle_memory_bulk_set, value_updates_enabled
 from server.memory.app.bulk_verdicts import NOT_LANDING
 from server.memory.domain import labels as label_rules
+from server.memory.domain import protection
 from server.memory.domain.labels import LabelSet, Pair, RowLabel
 from server.memory.store import Identity
 from server.memory.store.rows import next_version
@@ -103,7 +109,14 @@ async def write_labelled(
     row that holds a restated or merged fact, and a write alone the row it merges into.
     `batch`: the other options of the batch path (`handle_memory_bulk_set`) for the
     entries it writes. Every result carries `label_checked` and `input_namespaces`."""
-    ctx = labels.WriteContext.current(input.org, input.namespace, op)
+    ctx = labels.WriteContext.current(
+        input.org,
+        input.namespace,
+        op,
+        user_id=input.user_id,
+        requested=input.per_item_outcome,
+        dry_run=dry_run,
+    )
     keys = [e.memory_key for e in input.entries]
     identity = Identity(
         org=input.org,
@@ -164,7 +177,7 @@ async def write_labelled(
             stored = bool(r.version) and not dry_run
             if stored:
                 labels.count_stored(op, _label(found[i]))
-            results[i] = r.model_copy(update=labels.reply_fields(_label(found[i]), stored=stored))
+            results[i] = r.model_copy(update=labels.row_fields(_label(found[i]), stored=stored))
     skipped = _call_options_skipped(input)
     done = await _write_keys(ctx, {i: (body, _label(found[i])) for i, body in bodies.items()})
     listed = MemoryBulkSetOutput(written=[])  # the lists of the entries written alone
@@ -173,7 +186,14 @@ async def write_labelled(
             input.entries[i], _label(found[i]), done[i], listed, skipped=skipped
         )
     _merge_lists(out, listed, keys)
+    if any(e.entity_types is not None for e in input.entries):
+        # The pairs that resolved for each entry written alone; none for one stored apart,
+        # which states no fact in the target.
+        answers = (done[i] for i in bodies)
+        typed = sum(a._types_resolved for a in answers if isinstance(a, MemorySetOutput))
+        out.types_resolved = (out.types_resolved or 0) + typed
     out.written = [r for r in results if r is not None]
+    out.applied = labels.per_item_applied(f for f in found if isinstance(f, LabelSet))
     out.labels_applied = sum(
         e.labels is not None and isinstance(f, LabelSet)
         for e, f in zip(input.entries, found, strict=True)
@@ -249,13 +269,15 @@ def _alone_body(
     dry_run: bool,
     reinforce: bool,
 ) -> MemorySetInput:
-    """`entry` as the memory.set its write alone is, under `label`, audited as `op`; a
-    merge reinforces the row merged into only with `reinforce`."""
+    """`entry` as the memory.set its write alone is, under `label`, audited as `op`; a merge
+    reinforces the row merged into only with `reinforce`. It waits for its verdict, as every
+    entry of the batch does."""
     body = MemorySetInput.model_validate(
         {
             **input.model_dump(include=_CALL_FIELDS),
             **entry.model_dump(include=_ENTRY_FIELDS),
             "dry_run": dry_run,
+            "wait_for_verdict": True,
         }
     )
     body._grounding, body._evidence = entry.grounding, entry.evidence
@@ -298,19 +320,19 @@ async def _write_keys(
 async def _write_alone(ctx: labels.WriteContext, body: MemorySetInput, label: LabelSet) -> _Done:
     """`body` written as memory.set writes a labelled write, counted and refused as the
     call's op: a label that holds a person's entry makes the row that person's
-    (`labels.person_user`), and the write stores the label set and removal entries of the
-    label its row stores right before the row. The result of an entry whose label that
-    refuses, the write's answer, or the 4xx that refused the write. A 5xx fails the
-    call."""
+    (`labels.file_under_person`), and the write stores the label set and removal entries
+    of the label its row stores right before the row. The result of an entry whose label
+    that refuses, the write's answer, or the 4xx that refused the write, which offers no
+    request to a person, as the batch's own entries offer none. A 5xx fails the call."""
     from server.memory.app import write
 
     try:
-        if person := await labels.person_user(ctx, label, body.user_id):
-            body.user_id = person
+        body._label = await labels.file_under_person(ctx, label, body)
     except ValidationError as e:  # a label for one person, sent for another user
         return _refused(body.memory_key, e)
     try:
-        return await write.handle_memory_set(body, op=body._audited_as)
+        with protection.unanswered():
+            return await write.handle_memory_set(body, op=body._audited_as)
     except (HTTPException, LoomServerError) as e:
         if e.status_code >= 500:
             raise
@@ -347,8 +369,9 @@ def _answer_alone(
         memory_id=memory_id,
         conflict_verdict=done.conflict_verdict,
         peers=done.peers,
+        ontology_notes=done.ontology_notes,
         next=" ".join(n for n in (done.next, note) if n),
-        **labels.reply_fields(done._label or label, stored=not done.noop),
+        **labels.row_fields(done._label or label, stored=not done.noop),
     )
 
 
@@ -382,7 +405,11 @@ def _write_refused(
     memory_key: str, e: HTTPException | LoomServerError, out: MemoryBulkSetOutput, label: LabelSet
 ) -> _BulkSetResult:
     """The result of a labelled entry its own write refused with a 4xx (`_answer_refusal`);
-    a refusal that names no code is answered by its status."""
+    a refusal that names no code is answered by its status. Past `kept_label_max_items`
+    once settled over the version it revises, the entry is answered as when its own reads
+    pass it (`_refused`): one cause, one reason."""
+    if isinstance(e, PerItemLabelOverLimitError):
+        return _refused(memory_key, e)
     # Served as the batch serves its own: the entry carried its value.
     held = [
         suite_holds.held_entry(h, value_carried=True)

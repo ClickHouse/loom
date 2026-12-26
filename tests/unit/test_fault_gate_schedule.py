@@ -1,17 +1,21 @@
 """The fault gate's schedule (scripts/gates/testsupport/fault_gate/schedule.py): one seed
 gives one op sequence and one timeline per profile, every fault heals before the next
 starts, the phases keep the order the faults depend on, the budgets fit the job, each
-profile runs only the faults its mode has, and setup's worker rule holds every enabled
-worker's pass deadline at 900 s under each profile's settings."""
+profile runs only the faults its mode has, the content profile runs each registered content
+case, and setup's worker rule holds every enabled worker's pass deadline at 900 s under each
+profile's settings. A hosted rung offers its row's load (rungs.py) over orgs each run names
+anew, names a phase short of that load or a cell short of its documents, and is refused
+without a row or its timed budgets, and the hosted timeline heals every fault in turn."""
 
 from __future__ import annotations
 
 import itertools
+from dataclasses import replace
 
 import pytest
 import yaml
 
-from scripts.gates.testsupport.fault_gate import schedule
+from scripts.gates.testsupport.fault_gate import cases, oracle, rungs, schedule
 from scripts.gates.testsupport.fault_gate.deployment import (
     ClickHouseDeployment,
     PostgresDeployment,
@@ -22,6 +26,8 @@ from server.workers import registry
 
 
 def _steps(profile: str = "postgres", seed: int = 7) -> list[tuple[str, schedule.Step]]:
+    if profile == "hosted":
+        return [(p.name, s) for p in schedule.hosted(seed, 30.0, 30) for s in p.steps]
     return [(p.name, s) for p in schedule.timeline(seed, profile) for s in p.steps]
 
 
@@ -42,7 +48,7 @@ def test_one_seed_gives_one_op_sequence_and_one_timeline() -> None:
     )
 
 
-@pytest.mark.parametrize("profile", schedule.PROFILES)
+@pytest.mark.parametrize("profile", [*schedule.PROFILES, "hosted"])
 def test_every_fault_heals_and_no_two_overlap(profile: str) -> None:
     open_fault = ""
     for phase, step in _steps(profile):
@@ -99,7 +105,8 @@ def test_f4_turns_compaction_on_once_org_d_left_its_wait_never_on_a_time(profile
 
 
 @pytest.mark.parametrize(
-    ("profile", "minutes"), [("postgres", 173), ("clickhouse", 157), ("lite", 58)]
+    ("profile", "minutes"),
+    [("postgres", 173), ("clickhouse", 157), ("lite", 58), ("content", 87)],
 )
 def test_the_phase_budgets_fit_the_job_timeout(profile: str, minutes: float) -> None:
     total = schedule.total_budget_min(schedule.timeline(7, profile))
@@ -108,18 +115,31 @@ def test_the_phase_budgets_fit_the_job_timeout(profile: str, minutes: float) -> 
 
 def test_each_profile_has_a_job_with_its_timeout_and_profile() -> None:
     """The replicated profiles are entries of one matrix job, each with its timeout; Lite
-    has a job of its own."""
+    has a job of its own. Until a content case is registered, the content profile runs its
+    self-check alone, in a job of its own that runs only on a pull request, with the
+    replicated job's steps."""
     workflow = yaml.safe_load((paths.REPO_ROOT / ".github/workflows/fault-gate.yml").read_text())
-    replicated, lite = workflow["jobs"]["replicated"], workflow["jobs"]["lite"]
-    timeouts = {e["profile"]: e["timeout"] for e in replicated["strategy"]["matrix"]["include"]}
-    assert replicated["timeout-minutes"] == "${{ matrix.timeout }}"
+    jobs = workflow["jobs"]
+    replicated, lite = jobs["replicated"], jobs["lite"]
+    matrices = [replicated]
+    if cases.CASES:
+        assert "content" not in jobs
+    else:
+        content = jobs["content"]
+        assert content["if"] == "github.event_name == 'pull_request'"
+        assert (content["env"], content["steps"]) == (replicated["env"], replicated["steps"])
+        matrices.append(content)
+    entries = [e for job in matrices for e in job["strategy"]["matrix"]["include"]]
+    timeouts = {e["profile"]: e["timeout"] for e in entries}
+    assert all(job["timeout-minutes"] == "${{ matrix.timeout }}" for job in matrices)
     assert any('--profile "$PROFILE"' in s.get("run", "") for s in replicated["steps"])
     assert any("--profile lite" in s.get("run", "") for s in lite["steps"])
     assert {**timeouts, "lite": lite["timeout-minutes"]} == schedule.JOB_TIMEOUT_MIN
 
 
 def test_each_profile_covers_the_faults_its_timeline_opens_and_its_oracles_checks() -> None:
-    assert schedule.cases("postgres") == set(schedule.CASES)
+    assert schedule.cases("content") == {"I1", "I2", "I3", "I4", "R"}
+    assert schedule.cases("postgres") == set(schedule.CASES) - {"I4"}
     assert schedule.cases("clickhouse") == {
         *("F2", "F4", "F5", "F6", "F8a", "F8b"),
         *("I1", "I2", "I3", "R"),
@@ -128,6 +148,29 @@ def test_each_profile_covers_the_faults_its_timeline_opens_and_its_oracles_check
     assert schedule.erased_during("postgres") == ("F1a", "F2", "F3", "F8a")
     assert schedule.erased_during("clickhouse") == ("F2", "F8a")
     assert schedule.erased_during("lite") == ("F5",)
+    assert schedule.erased_during("content") == ()
+
+
+def test_the_content_timeline_runs_each_registered_case_between_preload_and_quiesce(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Setup, which starts the shards too, the preload, each registered content case's phase,
+    then the quiesce and the oracle, the leakage file as the postgres profile runs it and the
+    oracle again; none of the gate's own faults."""
+    after = ("quiesce", "oracle 1", "leakage", "oracle 2", "teardown")
+    registered = [case.phase.name for case in cases.CASES.values()]
+    names = [p.name for p in schedule.timeline(7, "content")]
+    assert names == ["setup", "preload", *registered, *after]
+    assert _phase("content", "leakage") == _phase("postgres", "leakage")
+    phase = schedule.Phase("warm-up-killed", 6, (schedule.Step("kill_warmer"),))
+    case = cases.Case(
+        "warm-up-killed", "resident-vector-search", "a warm-up killed", ("process",), phase
+    )
+    monkeypatch.setattr(cases, "CASES", cases.registry((case,)))
+    content = schedule.timeline(7, "content")
+    assert [p.name for p in content] == ["setup", "preload", "warm-up-killed", *after]
+    assert schedule.total_budget_min(content) == 79 + 6
+    assert "warm-up-killed" not in [p.name for p in schedule.timeline(7, "postgres")]
 
 
 def test_clickhouse_only_loses_the_replica_no_server_reaches() -> None:
@@ -184,7 +227,8 @@ def test_lite_kills_its_one_process_mid_write_and_restarts_it() -> None:
 
 
 def test_each_profile_names_its_storage_and_no_other_modes_settings() -> None:
-    pg, ch, lite = (schedule.gate_env(p) for p in schedule.PROFILES)
+    pg, ch, lite, content = (schedule.gate_env(p) for p in schedule.PROFILES)
+    assert content == pg
     assert pg["LOOM_STORAGE_AUTHORITY"] == "postgres" and pg["LOOM_PG_DURABILITY"]
     assert ch["LOOM_STORAGE_AUTHORITY"] == "clickhouse"
     assert ch["LOOM_CH_REPLICATED_MERGETREE"] == "true"
@@ -267,6 +311,19 @@ def test_the_worker_rule_holds_every_pass_deadline_at_900_s(
     assert all(value > 0 for value in plan.settings.values() if value is not False)
 
 
+@pytest.mark.parametrize("profile", ["clickhouse", "lite"])
+def test_the_servers_run_the_orphan_scan_the_search_check_waits_for(
+    profile: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, value in schedule.gate_env(profile).items():
+        monkeypatch.setenv(name, value)
+    served = Settings(_env_file=None)
+    assert served.embedding_worker_enabled
+    assert served.embedding_worker_idle_interval_seconds == schedule.ORPHAN_SCAN_S
+    grace = served.orphan_vector_reconcile_grace_seconds
+    assert grace == schedule.ORPHAN_GRACE_S < served.embedding_worker_orphan_recent_seconds
+
+
 def test_setting_values_become_the_environment_a_server_reads() -> None:
     env = schedule.setting_env({"erasure_reclaim_enabled": False, "x_max_pass_s": 700})
     assert env == {"LOOM_ERASURE_RECLAIM_ENABLED": "false", "LOOM_X_MAX_PASS_S": "700"}
@@ -280,3 +337,78 @@ def test_a_worker_with_no_switch_past_the_deadline_refuses_setup(
     monkeypatch.setattr(schedule, "_within", lambda info, value: False)
     with pytest.raises(schedule.SetupRefused, match="instance_transfers"):
         schedule.worker_plan(registry, settings)
+
+
+def _timed(row: rungs.Rung) -> rungs.Rung:
+    return replace(
+        row,
+        oracle_budget_min=rungs.Figure(30, "a timed run"),
+        job_timeout_min=rungs.Figure(300, "a timed run"),
+    )
+
+
+@pytest.mark.parametrize("name", sorted(rungs.RUNGS))
+def test_a_rung_offers_its_rows_load_over_its_orgs(name: str) -> None:
+    row = rungs.rung(name, {name: _timed(rungs.RUNGS[name])})
+    orgs = row.org_names("12345-1")
+    assert len(set(orgs)) == len(orgs) == row.orgs.value == 500
+    assert rungs.admin_org("12345-1") not in orgs
+    assert all(oracle.sentinel_org(f"fg:{org}:1") == org for org in orgs)
+    assert oracle.sentinel_org(f"fg:{rungs.admin_org('12345-1')}:1") == rungs.admin_org("12345-1")
+    # A cell keeps an earlier run's orgs: the next run, or a re-run, names its own.
+    assert row.org_names("12345-1") == orgs
+    assert not set(orgs) & set(row.org_names("12345-2"))
+    writes, reads = row.write_rates(), row.read_rates()
+    assert writes.keys() == {op for op, _ in schedule.WRITE_OPS}
+    assert reads.keys() == {op for op, _ in schedule.READ_OPS}
+    assert sum(writes.values()) == pytest.approx(347)
+    assert sum(v for op, v in reads.items() if op.endswith(".search")) == pytest.approx(694)
+    assert sum(v for op, v in reads.items() if not op.endswith(".search")) == pytest.approx(694)
+    assert row.quiesce_bound_s(0) == rungs.QUIESCE_FLOOR_S
+    assert row.quiesce_bound_s(347 * 60) == pytest.approx(rungs.QUIESCE_FLOOR_S + 120)
+
+
+def test_a_phase_short_of_the_rows_load_or_a_cell_short_of_its_documents_is_named() -> None:
+    row = rungs.RUNGS["1e8"]
+    rates = {**row.write_rates(), **row.read_rates()}
+    full = {op: round(rate * 100) for op, rate in rates.items()}
+    assert row.short_of_load(full, {}, 100.0) == ""
+    halved = {**full, "memory.search": full["memory.search"] // 2}
+    assert row.short_of_load(halved, {}, 100.0).endswith(
+        "search requests a second of the row's 694"
+    )
+    lost = {"memory.set": sum(full.values()) // 50}
+    assert (
+        row.short_of_load(full, lost, 100.0)
+        == f"{lost['memory.set']} of {sum(full.values())} requests unanswered"
+    )
+    assert row.short_of_documents(int(rungs.DOCUMENTS_FLOOR * row.documents.value)) == ""
+    assert "short of rung 1e8's 100,000,000" in row.short_of_documents(1_000)
+
+
+def test_a_rung_with_no_row_or_no_timed_budget_is_refused() -> None:
+    with pytest.raises(rungs.RungRefused, match="no row"):
+        rungs.rung("1e10")
+    for name in rungs.RUNGS:
+        with pytest.raises(rungs.RungRefused, match="oracle_budget_min or job_timeout_min"):
+            rungs.rung(name)
+    half = replace(rungs.RUNGS["1e8"], oracle_budget_min=rungs.Figure(30, "a timed run"))
+    with pytest.raises(rungs.RungRefused, match="no job_timeout_min"):
+        rungs.rung("1e8", {"1e8": half})
+
+
+def test_the_hosted_timeline_fits_its_budgets_and_rebuilds_the_standby_first() -> None:
+    phases = schedule.hosted(7, 30.0, 30)
+    assert phases == schedule.hosted(7, 30.0, 30)
+    assert schedule.total_budget_min(phases) == 127 + 2 * 30
+    (f1b,) = [p for p in phases if p.name == "F1b"]
+    names = [s.name for s in f1b.steps]
+    order = ["stop_loom", "wait_two_terms", "read_replay_point", "wait_sync_standby", "reconcile"]
+    assert [names.index(n) for n in order] == sorted(names.index(n) for n in order)
+    assert names[-1] == "start_loom"
+    for phase in phases:
+        times = [s.at_s for s in phase.steps if s.at_s]
+        assert times == sorted(times), phase.name
+    # Org deletion, compaction and the leakage file are the local rung's.
+    steps = {s.name for p in phases for s in p.steps}
+    assert not {"leakage", "suspend_and_delete_d", "restart_bc_reclaim"} & steps

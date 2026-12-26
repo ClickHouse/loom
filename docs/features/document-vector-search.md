@@ -12,10 +12,11 @@ chunks by one of four methods, and an administrator of the namespace chooses whi
 
 `brute_force` names the scan (`codes_first`, or `exact` without the codec) and `default`
 clears the namespace's choice, so it follows the class default. A namespace that never
-set a method is ranked by brute force. `hnsw` is faster on a large namespace and can miss
-a near chunk the scan finds. A filtered search is ranked by brute force under any method,
-and so is a request that sends `brute_force: true` ([how the vector leg was
-ranked](knowledge.md#how-the-vector-leg-was-ranked)).
+set a method follows the documents default, by the scan where that is `hnsw` or `ivf`.
+`hnsw` is faster on a large namespace and can miss a near chunk the scan finds. A
+filtered search reads the index only when its filters keep enough of the namespace's
+rows, and a request that sends `brute_force: true` is ranked by the exact scan under any
+method ([how the vector leg was ranked](knowledge.md#how-the-vector-leg-was-ranked)).
 
 The operations are
 [`knowledge.vector_search_status`](../reference/operations/knowledge.md#knowledgevector_search_status),
@@ -41,7 +42,8 @@ index is built again from nothing when they pass 20% of it.
 `knowledge.vector_search_status` answers each vector class with its default and, for a
 class the namespace holds, each scope's method, state and figures.
 `loom knowledge vector-search status` prints the same, a block per class that holds a
-scope (`--class` prints one class whatever it holds):
+scope (`--class` prints one class whatever it holds), except that a scope that follows
+the class default, for which no build begins (`default_not_built`), names no phase:
 
 ```bash
 loom knowledge vector-search status --namespace docs
@@ -49,7 +51,7 @@ loom knowledge vector-search status --namespace docs
 
 ```text
 documents (default hnsw)
-  Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows) since 2026-12-01T10:00Z
+  Vector copy: ready
   whole namespace: configured hnsw; serving codes_first; building 61%
     The graph is being built; compressed scan serves until it passes its recall check.
     2,939,445 rows; 1,790,210 indexed; loaded 1.4 GiB (block model); 14 parts
@@ -63,10 +65,10 @@ The documents whole-namespace scope answers:
 
 | Field                                | Holds                                                                                                                                                                                                |
 | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `configured`, `source`               | The method set (`override`), or the class default (`default`).                                                                                                                                       |
+| `configured`, `source`               | The method set (`override`), the class default (`default`), or the scan the upgrade kept the namespace on (`upgrade`, [below](#namespaces-the-upgrade-kept-on-their-scan)).                          |
 | `serving`                            | What a search of the namespace that sets only its query reads now. The search's own plan decides it, for the rows that search asks its vector leg for, so the status and that search agree.          |
 | `phase`, `progress`                  | `ready`, `queued`, `building`, `verifying`, `held`, `failed`, `backfilling`, `clustering`, `warming` or `below_minimum`, with a whole percent while a build runs.                                    |
-| `reason`, `detail`                   | Why `serving` is not `configured`: a word from the table below and one sentence.                                                                                                                     |
+| `reason`, `detail`                   | Why `serving` is not `configured`, or why the newest build failed while the graph it was to replace still serves: a word from the table below and one sentence.                                      |
 | `rows`, `indexed_rows`               | The namespace's live chunks under the serving embedding model, and the rows the index holds.                                                                                                         |
 | `dead_share`                         | The share of index rows whose chunk is no longer live. The index is built again when it passes 20%.                                                                                                  |
 | `parts`, `partitions`                | The parts and partitions the index is in. ClickHouse's merges reduce the parts.                                                                                                                      |
@@ -75,6 +77,7 @@ The documents whole-namespace scope answers:
 | `memory_bytes`, `memory_counted_by`  | The bytes its graphs take loaded in ClickHouse's vector index cache, as the build counted them for the memory budget (`observed`), or the allocator's block model of their parts (`block_capacity`). |
 | `storage_bytes`                      | The index's bytes on disk.                                                                                                                                                                           |
 | `budget_limit`                       | The setting that queues or holds the build (`reason` `queued` or `held`); empty otherwise.                                                                                                           |
+| `replicas`                           | For a graph searches can read: each ClickHouse replica, whether it has loaded the graph, when, and after a restart how long it took ([warm-up](#warm-up-after-a-restart)). Empty otherwise.          |
 | `clusters`, `generation`, `ivf`, ... | For a namespace read through clusters ([below](#namespaces-read-through-clusters)).                                                                                                                  |
 | `refused`                            | For an admin: the sentence each method would be refused with now.                                                                                                                                    |
 | `warnings`                           | Facts worth reading first, one sentence each.                                                                                                                                                        |
@@ -87,18 +90,21 @@ chunks and does not serve below the floor.
 | `reason`              | A search that sets only its query is ranked by a scan because                                                                                                                                                                                                                                                                                                                                                                                                    |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `default_not_built`   | the method is the class default, which no build reads: the phase is `queued`, and a set of `hnsw` or `ivf` begins the build                                                                                                                                                                                                                                                                                                                                      |
-| `not_built`           | no build has begun: the build has not started                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `not_built`           | no build has begun                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `building`            | the index is being built, or built again after a change of the embedding model or a worn index                                                                                                                                                                                                                                                                                                                                                                   |
+| `moving`              | the namespace moves to another method, whose recall the index build checks on the namespace's own chunks first: until it passes, the method it moves from serves (`serving` names it), a graph included                                                                                                                                                                                                                                                          |
 | `merging`             | the index is in too many parts, or holds rows outside a graph; ClickHouse's merges fix both                                                                                                                                                                                                                                                                                                                                                                      |
 | `page_size`           | the deployment's default reranker takes a head of 42 hits or more (`LOOM_KNOWLEDGE_SEARCH_RERANK_TOP`), which asks for more candidates than an index read returns                                                                                                                                                                                                                                                                                                |
 | `filtered`            | a source assigned to the namespace has not been verified within the withhold bound (`LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_WITHHOLD_SECONDS`), the namespace's sources could not be read, or a source set to withhold is past its deletion bound ([document sources](../architecture/document-sources.md#a-source-past-its-deletion-bound)), so the search leaves those documents out and scans the namespace; or the caller's reads leave rows of the namespace out |
 | `unverified`          | nothing vouched for the index in the last ten minutes                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `erasure`             | an erasure reset the index, which is built again from an empty partition                                                                                                                                                                                                                                                                                                                                                                                         |
 | `fleet_upgrading`     | a server below this release is still live, so no index is verified until it is gone                                                                                                                                                                                                                                                                                                                                                                              |
-| `recall_check_failed` | the build measured recall below the floor on the namespace's own chunks and does not serve                                                                                                                                                                                                                                                                                                                                                                       |
+| `recall_check_failed` | the build measured recall below the floor on the namespace's own chunks and does not serve. A rebuild of a worn index whose stamp was fresh keeps that index's graph serving until an hour after the build began, with this reason and `serving` `hnsw`. A move to another method that falls short keeps the method it moves from serving, a graph until an hour after the move began, with this reason and the recall it measured                               |
+| `materialize_failed`  | the mutation that builds the graphs in the staging table was killed, or an attempt of it still failed an hour after it was created; the build does not serve, and a worn index's graph keeps serving as above                                                                                                                                                                                                                                                    |
 | `queued`              | the build waits for a free build slot (`budget_limit` names the bound); it starts on its own, oldest first                                                                                                                                                                                                                                                                                                                                                       |
-| `held`                | the build filled its index, and its graphs would pass the memory budget or the org's share of it, or fit and its recall check waits for a build slot (`budget_limit` names which); each pass checks again                                                                                                                                                                                                                                                        |
+| `held`                | the build filled its staging table, and its graphs would pass the memory budget or the org's share of it, or fit and it waits for a build slot to build them or check their recall (`budget_limit` names which); each pass checks again                                                                                                                                                                                                                          |
 | `disabled`            | every index is turned off for the deployment: `vector_index_memory_budget_bytes` is `0`                                                                                                                                                                                                                                                                                                                                                                          |
+| `warming`             | a ClickHouse replica has not loaded the graph since it started, dropped it from its cache, or read it too slowly; a ready index's phase is `warming` ([warm-up](#warm-up-after-a-restart))                                                                                                                                                                                                                                                                       |
 
 The caller's reads can be the only cause of `filtered`: a namespace whose rows the
 caller's label scope leaves out ([reading labelled rows](../architecture/labels.md#reading-labelled-rows))
@@ -147,7 +153,8 @@ reach such a server after another answered the dry run: the command then says wh
 class's whole namespace the server applied the method to instead and exits 1. The answer
 of a set carries the status after it, `dry_run` and `changed`. Setting the method the
 namespace holds changes nothing, except `hnsw` on a `failed` build, which starts the
-build again. The call is audited.
+build again, and the method of a `failed` move, which starts the move again. The call
+is audited.
 
 A set is refused, and writes nothing, with one sentence:
 
@@ -155,9 +162,7 @@ A set is refused, and writes nothing, with one sentence:
 | -------------------------------------------------------------------------------------------------------------------------------------- | --------------- | --------------------------------------------------------------------------------------------- |
 | 409 `not_eligible`: a ClickHouse replica runs a release older than 26.8.66.20, the oldest Loom runs on, or its release is unread       | `hnsw`          | ClickHouse is upgraded                                                                        |
 | 409 `not_eligible`: the namespace is an access mirror or a code store                                                                  | `hnsw`, `ivf`   | never: Loom keeps those for its own rows                                                      |
-| 409 `not_eligible`: chunks expire by a retention on the deployment or the namespace                                                    | `hnsw`          | the retention is removed                                                                      |
 | 409 `not_eligible`: the budget cannot be read: ClickHouse reports no vector index cache size                                           | `hnsw`, `ivf`   | it does                                                                                       |
-| 409 `not_eligible`: the namespace may still hold a graph, which nothing drops once the method is `ivf`                                 | `ivf`           | a scan is set and the index build has dropped the graph, a few minutes later                  |
 | 422 `budget_exceeded` or `org_share_exceeded`: the graph or router would pass the vector index memory budget, or the org's share of it | `hnsw`, `ivf`   | another namespace is set to a scan, or a platform admin raises the setting the sentence names |
 | 422 `budget_exceeded`: every index is switched off for the deployment                                                                  | `hnsw`, `ivf`   | a platform admin unsets `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` or raises it                  |
 | 503 `rollout_incomplete`: a server below this release is live                                                                          | any, on a write | the rolling upgrade is over and no such server is live                                        |
@@ -166,18 +171,111 @@ A fact that cannot be read refuses the methods of its row. A scan and `default` 
 never refused by the deployment's state or the namespace's. A set whose build would wait
 for a build slot is not refused: the build is `queued` and starts on its own.
 
-After a set to `hnsw` the index build copies the namespace's chunks into the index,
-lets ClickHouse merge them into graphs, checks recall and verifies the index. Searches
-are ranked by a scan until then, and the status answers `building`. After a set to a
-scan, searches stop reading the index within about 30 seconds and the build drops the
-index's storage about 90 seconds later; the documents are untouched. A set to `default`
-is read the same way while the documents default is `hnsw` or `ivf`: no graph or
-clusters are built yet for a namespace that follows the class default, and its dry run
-and its status say so (`default_not_built`). A namespace moves from `hnsw` to `ivf`
-through a scan: `ivf` is refused while a graph may be in place, since nothing drops it
-once the method is `ivf`.
+After a set to `hnsw` the index build copies the namespace's chunks into a staging
+table that no search reads, has ClickHouse merge them and build their graphs there,
+checks their recall against the exact ranking, and only then moves the parts into the
+index and verifies it. Searches are ranked by a scan until then, and the status answers
+`building`. A build that falls short of the floor never serves. When it rebuilds a worn
+index whose stamp was fresh, that index's graph keeps serving for an hour from the
+build's start, the time between two audits, and the scan after that; any other build
+leaves searches scanning.
+
+A set to `exact`, `codes_first` or `ivf` moves the namespace to it only once the index
+build has checked its recall on the namespace's own chunks, the same floor as a
+build's: until then the method it moves from serves, the graph included, and the
+status answers `moving`. `exact` passes at the next pass; `codes_first` is read as a
+search reads the coded copy, codes first, and `ivf` through the clusters searches would
+read, or as one cluster before any are built. Once the check passes, searches stop reading the
+graph within about 30 seconds and the build drops the index's storage about 90 seconds
+later; the documents are untouched. An `ivf` build begins after that. A move that falls
+short is `failed` with `recall_check_failed` and the recall it measured, and its graph
+serves until an hour after the move began, the time between two audits, and the scan
+after that, when its storage is dropped. A set to `default` while the documents
+default is `ivf` is a move to `ivf`. A namespace that follows the class default reads
+no clusters, so the move is checked as its searches read: through the class's scan of
+the coded copy. A set to `default` while the documents default is `hnsw` is checked by
+nothing: searches stop reading the index within about 30 seconds and the build drops its
+storage about 90 seconds later, since no graph is built yet for a namespace that follows
+the class default, and its dry run and its status say so (`default_not_built`).
 [The index build](../architecture/clickhouse.md#the-index-row-is-written-first) has the
 statements.
+
+## Warm-up after a restart
+
+A ClickHouse replica keeps an index's graphs in its vector index cache and loads a graph
+on the first read that needs it, which for a large graph takes longer than a search may
+wait. Loom cannot choose the replica a search runs on, so a search reads the graphs only
+once every replica of `LOOM_CH_CLUSTER` has loaded them since it started; until then it
+is ranked by the scan of the namespace's coded copy
+([searches read the copy](#searches-read-the-copy)), and the status answers reason
+`warming`, and phase `warming` unless a rebuild is under way. With no cluster set, the
+one server is the only replica. A replica that does not answer, or a replica list that
+cannot be read, leaves every index cold.
+
+The index build loads the graphs. Each pass sends one read of every ready index to every
+replica, records which replicas answered and when the read returned, by each replica's
+own clock, and reads the cold indexes first, the most searched in the last hour first.
+Once the pass's 100-second budget is spent it sends no more of these reads: the indexes
+left keep the replicas as their rows recorded them, with the pass's cache misses marked
+cold, until a later pass reads them. A read that fails on the index itself, not at its
+time limit or on a ClickHouse that is busy or not reached, marks the index cold on every
+replica, so its searches take the scan rather than a graph read that fails. A replica reads as cold within 7 seconds of a restart, from its uptime,
+and is warm again once a pass reads it. When a search on a replica missed the cache on
+an index's graphs, a graph the cache dropped, whether the search finished or passed its
+time limit, the next pass marks that replica cold for every index of the table and warms
+them again in the same write, so only a replica that warm-up does not reach stays cold.
+
+A ClickHouse of more than one replica needs `LOOM_CH_CLUSTER` set to its cluster. A
+server that does not know the cluster answers each of these reads for itself, so behind
+a balancer each read may reach another replica and the check covers only the server it
+reached. Loom logs that once, and a pass that finds its warm-up answered by a replica
+its replica list lacks counts its indexes cold under `replica="unread"`.
+
+A graph read that takes longer than `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS` is cancelled and
+the search is ranked by the scan; that namespace's searches then read the scan for 30
+seconds in that process. A search the scan answered for either reason names the
+namespace with `cold` in `vector_index_skipped`, its documents leg's
+`coverage.legs[].tier` is `cold`, and its `loom.agent_events` row carries
+`out_vector_fallback` = `cold`. A search that could not read the graph even were it
+loaded everywhere, such as one past the candidate ceiling or one whose filters keep too
+few of its rows, names that reason instead: `cold` names only a scan the warm-up would
+have spared.
+
+`replicas` in the status names each replica: by host name to a platform administrator,
+and by its place among the replicas (`1`, `2`, ...) to anyone else. `warmup_seconds` is
+the time from the replica's last restart until the build found the graphs loaded on it.
+When the replica list cannot be read, `replicas` lists the replicas the warm-ups
+recorded, none of them warm, and `degraded` names `knowledge: vector_replicas_unread`.
+`loom knowledge vector-search status` prints one line a replica, and the dashboard one
+row a replica. `loom.vector_index.cold_scopes` counts the ready document indexes each
+replica has not loaded, and every one under `replica="unread"` when the build could not
+read the replica list.
+[`LoomVectorIndexCold`](../operations/alerts.md#loomvectorindexcold) fires when one
+stays above zero for 15 minutes.
+
+## Retention
+
+A namespace whose chunks expire, by `LOOM_RETENTION_CHUNKS_DAYS` or its own
+`retention_days`, takes the index like any other. Each index row carries its chunk's
+`created_at`, and the index table takes the TTL of `chunks` without its warm tier, so a
+row expires at the same instant as its chunk and leaves at the table's next TTL merge.
+ClickHouse picks one per partition at most every `merge_with_ttl_timeout` (4 hours by
+default), and on the index table the merge builds the merged part's graph, which can
+take as long again. A search never returns a chunk its TTL removed: every row a search
+returns is read from `chunks`. An expired chunk is returned, by the scan as through the
+index, until the TTL merge of `chunks` removes it. A build copies no chunk past its
+expiry, and the hourly audit builds the index again when it finds rows more than twice
+`merge_with_ttl_timeout` past their expiry; the index serves until the new one moves in.
+Rows that expired while a build ran wait for the TTL merge of the parts it moved in: the
+audit builds again for them no sooner than twice that period and an hour after the build
+ends. A dry run of `hnsw` in such a namespace warns `index_rows_expire` with the window,
+twice `merge_with_ttl_timeout` and the audit period. Under the Postgres authority a
+namespace's `retention_days` leaves its chunks and their index rows alone, as it leaves
+the documents; `LOOM_RETENTION_CHUNKS_DAYS` still applies to both.
+
+A build that began while a server that writes index rows without their chunk's time was
+live is built again once none is, in a namespace whose chunks expire: until then its
+rows may hold the time of their copy.
 
 ## The vector index memory budget
 
@@ -195,10 +293,13 @@ A set that queues a graph is refused (422) while the graph would pass the budget
 `LOOM_VECTOR_INDEX_MEMORY_ORG_SHARE_MAX` of it for the org, and the sentence names the
 setting and the graph's own need, and no other namespace. Graphs grow as a namespace
 does, so the build checks again once it has filled the index: past the budget or the
-share it writes `held` and drops nothing. Writes keep copying into the held index,
-searches scan, and each pass checks again, so the build goes on once there is room and a
-build slot is free; while its graphs fit and no slot is free, its row names the bound in
-flight. An index that has been ready keeps its room and keeps serving when its graphs
+share it writes `held` and drops nothing. Writes keep copying into the held index and
+searches scan; a held rebuild of a worn index whose stamp was fresh keeps serving that
+index's graph for an hour from the build's start, and its status still says the build is
+held and names the setting. Each pass checks again, so the build
+goes on once there is room and a build slot is free; while its graphs fit and no slot is
+free, its row names the bound in flight. An
+index that has been ready keeps its room and keeps serving when its graphs
 grow past the budget; `loom.vector_index.budget_used_bytes` then passes
 `loom.vector_index.budget_bytes`, and new builds are held until there is room. Each
 index's pass weighs its builds against the other index's graphs as it read them when it
@@ -228,80 +329,107 @@ status reports each class's block with its `default` and `exact_tables`:
 | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `exact`       | A full-precision scan.                                                                                                                                         |
 | `codes_first` | A scan of the column's Quantized codes, rescored at full precision. A table whose vector column carries no codec is read exactly, and `exact_tables` names it. |
-| `hnsw`        | A graph index. Documents only.                                                                                                                                 |
+| `hnsw`        | A graph index. Documents and memory.                                                                                                                           |
 | `ivf`         | A codes-first scan of the coded copy's clusters nearest the query. Documents only.                                                                             |
 
-The defaults are reported, and no search reads them: a namespace keeps the method its
-row stores, and one with no row is ranked by brute force, from its coded copy once that
-is complete ([below](#searches-read-the-copy-once-it-is-complete)). The memory default sets the
-method of a write's conflict check candidate read in a namespace with no row. A default
-is changed by a platform administrator (`/v1/admin/settings.set`; an org admin is
-refused with a sentence that names it a platform setting), and a method this release
-does not serve for the class is refused.
+A document search reads the documents default: a namespace keeps the method its row
+stores, a stored `brute_force` read as the class's scan (`codes_first` on a coded
+column, else `exact`), and one with no row takes the default, `exact` and `codes_first`
+each ranked by its own scan, from its coded copy ([below](#searches-read-the-copy)). An
+index or clusters are built only for a namespace whose row stores `hnsw` or `ivf`, so one
+whose `hnsw` or `ivf` comes from the default alone is ranked by the class's scan. A
+memory search ranks a scope with no memory `method` row by the memory default, and so
+does a write's conflict check candidate read: `exact` keeps the fact statement off the
+codes, and `hnsw` is ranked by the scan, since a graph is built only for a namespace whose
+memory `method` row says `hnsw`
+([vector methods of memory scopes](../architecture/memory-architecture.md#vector-methods-of-memory-scopes)).
+No search reads the other defaults. A default is changed
+by a platform administrator (`/v1/admin/settings.set`; an org admin is refused with a
+sentence that names it a platform setting), and a method this release does not serve for
+the class is refused.
 
 A namespace whose stored method is `ivf` is read through its clusters
 ([below](#namespaces-read-through-clusters)). A later release can store a method this
 one does not serve, or a method for another class or for a part of a namespace. This
-release ranks a namespace whose stored method is neither `hnsw` nor `ivf` by brute
-force, so while a fleet runs both releases a search returns the same rows from either. A
-set to `brute_force` over such a stored method writes the class's scan. The documents
+release ranks a namespace whose stored method it does not serve by the class's scan, so
+while a fleet runs both releases a search returns the same rows from either. A set to
+`brute_force` over such a stored method writes the class's scan. The documents
 default `ivf` is refused while a server below this release is live.
+
+## Namespaces the upgrade kept on their scan
+
+A namespace that held chunks before the deployment applied the staging tables' migration
+(`444_vector_staging_tables.sql`) was searched by a scan. Once every live server runs
+that migration, the index worker writes each such namespace with no method row one that
+keeps it on the compressed scan (`codes_first`), and begins no build: its status reads
+source `upgrade`. A namespace whose method was set keeps it, a stored `brute_force`
+included, and one created since follows the class default. Access mirrors, code stores
+and derived rows are left as they are. The worker does this once per organization, and
+for one that kept a namespace the audit log records `vector_index.upgrade_kept`, with the
+namespaces kept (`kept`) and those of them holding at least
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` live chunks (`past_min`).
+
+While such a namespace holds that many chunks and the documents default is `hnsw` or
+`ivf`, its status warns `kept_by_upgrade`:
+
+```text
+Kept on compressed scan by the upgrade although past the minimum size; choose the class default (HNSW) to adopt it.
+```
+
+A set of `default` makes the namespace follow the class default, as one created since
+does, and a set of any method, the scan it holds included, makes the method the admin's:
+the source is `default` or `override`, and the warning leaves.
+
+```bash
+loom knowledge vector-search set default --namespace docs --apply
+```
 
 ## The coded copy
 
-Each document chunk that carries a vector also has a row in `loom.chunk_ivf`, a narrow
-copy of its vector under the Quantized codec, beside its key, identity, labels and hidden
-flag. A namespace whose method is `ivf` is read through this copy instead of
-`loom.chunks`. A write stores the copy row first, and a write whose copy row cannot be
-stored stores nothing and answers a retryable 503 (`BACKEND_UNAVAILABLE`). The copy is
-written once every server of the deployment runs the migration that adds it, and deletes,
-purges, erasure and the chunks' retention remove its rows with their chunks
+Each document chunk that carries a vector has a row in `loom.chunk_ivf`, a narrow copy
+of its vector under the Quantized codec, beside its key, identity, labels and hidden
+flag. That row is where the vector is stored: `loom.chunks` keeps the vector of an
+access mirror's and a derived shadow's chunks alone, and a derived shadow, which no
+search of its own reads, has no copy row. A write stores the copy row first, and a write
+whose copy row cannot be stored stores nothing and answers a retryable 503
+(`BACKEND_UNAVAILABLE`). Deletes, purges, erasure and the chunks' retention remove the
+copy rows with their chunks
 ([the coded copy](../architecture/clickhouse.md#the-coded-copy-of-document-vectors)).
 
-## Searches read the copy once it is complete
+## Searches read the copy
 
-The rows written before the copy existed are copied by a back-fill that the
-`knowledge_vector_index` worker runs after its index and cluster builds, once every
-server of every deployment runs the release that adds the back-fill. It copies the most
-searched namespaces of the last week first, then the largest, one namespace for each
-build slot the index and cluster builds leave free (`LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`,
-`LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG`); a copy holds its slot until it is ready.
-A namespace whose method row says `hnsw`, with at least
-`LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` live chunks, trains centroids on a sample of its
-chunks first, so each vector is copied once, into its cluster, and its clusters serve
-once their recall check passes. A namespace with no method row is copied as one cluster.
-A namespace whose method is `ivf` is copied by its own build.
+A search scores the vectors of every namespace but a readable derived shadow in their
+copy rows, codes first where the copy's column is coded, and reads only the hits' rows
+from `loom.chunks`; a readable shadow's chunks are scored beside, and the two lists merge
+by distance
+([reads of a chunk's vector](../architecture/clickhouse.md#reads-of-a-chunks-vector)).
+A namespace whose method is `ivf` is read through the copy's clusters
+([below](#namespaces-read-through-clusters)). One that a search ranks by a scan (its
+method or the documents default is `exact` or `codes_first`, the default is `hnsw` or
+`ivf` and the namespace has no method row, or its `hnsw` index is not built) is read
+whole from its copy, codes first, or at full precision where its scan is `exact`;
+`vector_methods` still names it `brute_force`, and `coverage.legs[].vector` names the
+copy's scan, while the copies one search reads this way hold no more rows together than
+`LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`, the rows a clustered read's probes are cut to
+under the same time limit, taken in the order the request names the namespaces. Each
+namespace's live chunk rows of the serving model, which every write copies first, are
+counted once a day by the `knowledge_vector_index` worker, and at once by an embedding
+rebuild's publication. The scan ranks the rest, from their copy rows too, codes first or
+at full precision as the scan reads, under the request's filters: a namespace not yet
+counted, and every namespace of a search with a filter other than the one that keeps the
+shared documents, a read at a past time, one that asks for hidden chunks or for brute
+force, or one that asks for a page past the candidate bound, and a namespace with a
+withheld source. The read of the copy applies the caller's label scope
+before it ranks, so a namespace whose rows the caller may not read is still scored in
+its copy. A search whose whole read of a copy fails or comes back short is answered by
+the scan, and so is each search of that namespace in the next 30 seconds; each names it
+in `vector_index_skipped` with `failed`.
 
-Once a namespace's copy is complete, a search that ranks it by brute force (no method
-row, `brute_force`, or an `hnsw` index that is not built) scores its vectors in the
-copy, codes first, and reads only the hits' rows from `loom.chunks`; the answer still
-names the namespace `brute_force`. The copies one search reads this way hold no more
-rows together than `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`, the rows a clustered read's
-probes are cut to under the same time limit, taken in the order the request names the
-namespaces; the rest are scanned from `loom.chunks`. A copy's rows are counted when it
-becomes complete and again at its hourly check. A search scans `loom.chunks` instead
-when it has a filter other than the one that keeps the shared documents, reads at a past
-time, asks for hidden chunks or for brute force, or asks for a page past the candidate
-bound, and so does a namespace with a withheld source. The read of the copy applies the
-caller's label scope before it ranks, so a namespace whose rows the caller may not read
-is still scored in its copy. A search whose read of the copy fails scans the namespace
-too, and so does each search of it in the next 30 seconds; each names it in
-`vector_index_skipped` with `failed`. A search reads a copy in place of the chunks only
-once every server runs the release that adds the back-fill. An embedding rebuild empties
-every copy: it marks each copy incomplete first and waits out the searches that still
-read it as complete, about 30 seconds, before it publishes the emptied copies.
-
-The documents class's `vector_copy` block holds the copy's `state` (`waiting` until every server
-runs the release that adds the back-fill, `queued`, `backfilling` or `ready`), `copied`
-rows (an upper bound, never shown past `total`) and `total` rows, `progress` (whole
-percent, rounded down, and 100 only once ready), `started_at`, `ready_at`, and `reason`
-`copy_rows_missing` when the hourly check of a ready copy found a chunk row with no copy
-row and the copy is being filled again. The command and the dashboard print the same
-figure:
-
-```text
-Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows) since 2026-12-01T10:00:00Z
-```
+The documents class's `vector_copy` block holds the copy's `state`, `ready`, the
+namespace's live chunk rows of the serving model as `copied` and `total` (a chunk past
+its expiry among them until its TTL merge), `progress` 100, and `started_at` and
+`ready_at` from the namespace's copy row. A derived shadow and a namespace with no live
+chunk have no block. The command and the dashboard print it as `Vector copy: ready`.
 
 ## Namespaces read through clusters
 
@@ -357,20 +485,21 @@ no read missing a row meanwhile. An erasure moves each cluster an erased row was
 the mean of the rows left before it deletes them, and the other clusters keep theirs. A
 purge of document versions, or a write's delete of its own chunks, records the clusters
 it takes rows from, which the next erasure or hourly pass re-centres, so no centroid
-keeps an erased vector. An erasure also deletes the centroids the copy back-fill trained
-and no search uses yet for any other namespace it touched, whose copy is then read as
-one cluster; an erasure of a namespace deletes its centroids
+keeps an erased vector. An erasure also deletes the centroids an earlier release's copy
+back-fill trained and no search uses yet for any other namespace it touched, whose copy
+is then read as one cluster; an erasure of a namespace deletes its centroids
 ([clusters of the coded copy](../architecture/clickhouse.md#clusters-of-the-coded-copy)).
 
 ## Warm and cold reads
 
 The documents leg of a `knowledge.search` or `search.query` answer names how its vector
-reads ran in `coverage.legs[].tier`: `cold` when one of the statements that ranked it took
-`LOOM_VECTOR_COLD_READ_MS` (150) or more of ClickHouse's time, `warm` when none did. The
-field is absent when the search ran no vector read, as in `search_mode: "lexical"`. A read
-whose vectors are not in the page cache or the vector index cache reads them from disk,
-and a warm read of a large scan can take as long; set the setting above the warm reads'
-slowest time on your largest namespaces.
+reads ran in `coverage.legs[].tier`: `cold` when one of the statements that ranked it
+took `LOOM_VECTOR_COLD_READ_MS` (150) or more of ClickHouse's time, or a namespace read
+its scan because its graph was cold ([warm-up](#warm-up-after-a-restart)), `warm` when
+neither held. The field is absent when the search ran no vector read, as in
+`search_mode: "lexical"`. A read whose vectors are not in the page cache or the vector
+index cache reads them from disk, and a warm read of a large scan can take as long; set
+the setting above the warm reads' slowest time on your largest namespaces.
 
 ```json
 { "leg": "knowledge", "state": "searched", "hits": 10, "tier": "warm" }
@@ -396,14 +525,21 @@ All are live settings ([configuration](../reference/configuration.md)).
 | `LOOM_VECTOR_INDEX_PART_BUDGET`              | `2500`        | The active parts one index table may take (four times this for a managed ClickHouse service as a whole). A clustered namespace takes 8 partitions of the coded copy of its own only within it. |
 | `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`     | `200000`      | The live chunks from which a graph pays off; a dry run of `hnsw` below it warns.                                                                                                               |
 | `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`       | `hnsw`        | The default method of the documents class: `exact`, `codes_first`, `hnsw` or `ivf`.                                                                                                            |
-| `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`         | `codes_first` | The default method of each other class (`MEMORY`, `CODE`, `CONVERSATIONS`, `ENTITIES`, `TRACKER`, `OTHER`): `exact` or `codes_first`.                                                          |
+| `LOOM_VECTOR_METHOD_DEFAULT_MEMORY`          | `codes_first` | The default method of the memory class: `exact`, `codes_first` or `hnsw`.                                                                                                                      |
+| `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`         | `codes_first` | The default method of each other class (`CODE`, `CONVERSATIONS`, `ENTITIES`, `TRACKER`, `OTHER`): `exact` or `codes_first`.                                                                    |
 | `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`     | `2200000`     | The rows of one namespace past which its coded copy is clustered, the rows a clustered read's probes are cut to, and the most rows of the copies one search reads whole.                       |
 | `LOOM_VECTOR_METHOD_THRESHOLD_<CLASS>`       | `1070000`     | The same for each other class. No read of this release uses them.                                                                                                                              |
+| `LOOM_VECTOR_HNSW_EF_SEARCH`                 | `256`         | The graph's candidate list while a search reads it, at least the candidates the read asks for.                                                                                                 |
+| `LOOM_VECTOR_HNSW_RESCORE_MULTIPLIER`        | `8.0`         | The candidates a graph or clustered read asks for per row of its page, at least 60, each rescored at full precision.                                                                           |
+| `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE`    | `0.3`         | The share of a namespace's rows a search's filters, or the caller's label removals, must keep for the index to serve it.                                                                       |
+| `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER`        | `10.0`        | How many times its candidates a filtered index read asks for.                                                                                                                                  |
+| `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`        | `1000`        | The most candidates a graph read asks for; a search that needs more is ranked by the scan, and reads no clusters or coded copy either.                                                         |
+| `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS`          | `1000`        | The milliseconds a search's graph read may take, 100 to 5,000; a slower read is answered by the scan ([warm-up](#warm-up-after-a-restart)).                                                    |
 | `LOOM_VECTOR_IVF_PROBES`                     | `64`          | Clusters a clustered read probes besides the fresh tier, unless its build's recall check raised them.                                                                                          |
 | `LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS`        | `10000`       | The rows a cluster is trained to hold.                                                                                                                                                         |
 | `LOOM_VECTOR_IVF_CODES_MULTIPLIER`           | `50`          | Codes a clustered read rescores, as a multiple of its candidates, unless its build's recall check raised it.                                                                                   |
 | `LOOM_VECTOR_SCAN_CONCURRENT_READ_MIN_ROWS`  | `1024`        | Rows below which ClickHouse reads a range on one thread, sent on every vector-ranked read. `0` sends nothing, so ClickHouse's default applies.                                                 |
-| `LOOM_VECTOR_COLD_READ_MS`                   | `150`         | Milliseconds of server time at which one statement of the vector leg makes the leg's `tier` `cold`.                                                                                            |
+| `LOOM_VECTOR_COLD_READ_MS`                   | `150`         | Milliseconds of server time at which one statement of the vector or literal leg makes the leg's `tier` `cold`.                                                                                 |
 
 With the budget at `0`, no server writes an index row or reads an index, a set of
 `hnsw` or `ivf` is refused (`budget_exceeded`, the sentence says indexes are switched

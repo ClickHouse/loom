@@ -169,6 +169,24 @@ async def deleted_subjects(subjects: Sequence[str], org: str = CELL) -> set[str]
     return {pg.unescape_text(r["s"]) for r in rows}
 
 
+async def addresses_held(
+    ids: Sequence[str], org: str, org_ids: Sequence[str], addresses: Sequence[str]
+) -> set[str]:
+    """Those of `addresses` a user row holds as its email or among its entries' addresses,
+    in any state: the cell's users and `org`'s own, found by the ids the addresses key
+    (`ids`, `org_ids`) on the primary key and by the addresses on their index."""
+    rows = await pg.fetch(
+        "SELECT DISTINCT a FROM loom.scim_users, unnest(array_prepend(email, addresses)) AS a "
+        f"WHERE ({_BOTH} OR (org IN ('', $2) "
+        "AND loom.scim_keys(addresses) && loom.scim_keys($4::text[]))) AND a = ANY($4::text[])",
+        list(ids),
+        org,
+        list(org_ids),
+        _escaped(addresses),
+    )
+    return {pg.unescape_text(r["a"]) for r in rows}
+
+
 def escaped_sql(column: str) -> str:
     """`pg.escape_text` of a column in SQL, for text Postgres stored as it is, which holds no
     NUL or lone surrogate: \\x01 doubled."""

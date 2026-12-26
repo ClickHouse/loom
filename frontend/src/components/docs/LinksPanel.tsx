@@ -88,6 +88,9 @@ function shown(a: DocumentLinks, c?: LinksControls): Shown {
 
 const isServed = (r: Read): r is Served => typeof r === "object" && "graph" in r;
 
+/** Whether `a` and `b` read the same links. */
+const sameLinks = (a: LinksControls, b: LinksControls) => JSON.stringify(linksBody(a)) === JSON.stringify(linksBody(b));
+
 function shownLine(s: "missing" | "unsupported"): string {
   return s === "missing" ? docsText("ui.item_links.missing") : notSupportedLine("links");
 }
@@ -125,16 +128,22 @@ const IDLE = { busy: false, line: "" };
 const muted = "m-0 text-xs text-text-muted";
 
 function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
-  const { org } = place;
+  const { org, namespace } = place;
   const [controls, setControls] = useState<LinksControls>(DEFAULT_CONTROLS);
   const [attempt, setAttempt] = useState(0);
+  // The read shown, which stays while the next one runs (`reading`), marked busy.
   const [read, setRead] = useState<Read>();
+  const [reading, setReading] = useState(true);
   // The relation filter's choices: those of the last read that filtered none, so a
   // filter costs no read of its own.
   const [seen, setSeen] = useState<string[]>([]);
   // The relations of the last read served, and the server's words for a filter it refused.
   const served = useRef<string[]>([]);
   const [refused, setRefused] = useState("");
+  // The controls of the links listed, null while none are: a refused filter that goes
+  // back to them is answered by the list shown (`restored`), with no read of its own.
+  const listed = useRef<LinksControls | null>(null);
+  const restored = useRef<LinksControls | null>(null);
   const [paging, setPaging] = useState(IDLE);
   // The line a finding's Confirm leaves over the links it read again, and the row it was
   // pressed on, which takes the focus back once that read lands.
@@ -156,13 +165,20 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
   useAbortableEffect(
     async (signal, live) => {
       readSignal.current = signal;
-      setRead(undefined);
       setPaging(IDLE);
+      if (controls === restored.current) {
+        restored.current = null;
+        setReading(false);
+        return;
+      }
+      setReading(true);
       try {
         const answer = shown(await documentLinks(place, sourceUri, linksBody(controls), signal), controls);
         if (!live()) return;
         setRead(answer);
+        setReading(false);
         served.current = controls.relations;
+        listed.current = typeof answer === "string" ? null : controls;
         if (controls.relations.length === 0 && typeof answer !== "string") setSeen(relationsSeen(answer.graph));
       } catch (error) {
         if (!live()) return;
@@ -170,15 +186,19 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
           // The filter goes back to the relations last served, or to none when those are
           // refused too, and the server's words show beside the relations.
           const added = controls.relations.some((r) => !served.current.includes(r));
+          const back = { ...controls, relations: added ? served.current : [] };
+          if (listed.current && sameLinks(back, listed.current)) restored.current = back;
           setRefused(refusalLine(error));
-          setControls({ ...controls, relations: added ? served.current : [] });
+          setControls(back);
         } else {
           // A 404 is a document missing or outside the reader's reach, alike.
           setRead(error instanceof ApiError && error.status === 404 ? "missing" : { error });
+          setReading(false);
+          listed.current = null;
         }
       }
     },
-    [place.org, place.namespace, sourceUri, controls, attempt],
+    [org, namespace, sourceUri, controls, attempt],
   );
 
   // One page at a time: every Show more is busy while one is read. Stable, so the
@@ -189,7 +209,7 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
       markShown(linkRows(listBox.current).map(([key]) => key));
       setPaging({ busy: true, line: "" });
       try {
-        const page = shown(await moreLinks(org, next, signal));
+        const page = shown(await moreLinks({ org, namespace }, next, signal));
         if (signal?.aborted) return;
         if (typeof page === "string") {
           setPaging({ busy: false, line: shownLine(page) });
@@ -201,7 +221,7 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
         if (!signal?.aborted) setPaging({ busy: false, line: errorLine(error, { read: true }) });
       }
     },
-    [org, markShown],
+    [org, namespace, markShown],
   );
 
   const reread = useCallback<OnConfirmed>((key, line) => {
@@ -224,7 +244,9 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
   if (typeof read === "string") return <p className={muted}>{shownLine(read)}</p>;
 
   let body: ReactNode;
-  if (read === undefined) body = <Loading label={docsText("ui.item_links.heading")} className="h-12" />;
+  // A Retry replaces its error with the loader; a list stays while the next read runs.
+  if (read === undefined || (reading && "error" in read))
+    body = <Loading label={docsText("ui.item_links.heading")} className="h-12" />;
   else if ("error" in read)
     body = (
       <div className="flex flex-wrap items-center gap-2">
@@ -245,7 +267,8 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
           pageNs={place.namespace}
           org={org}
           onOpen={onOpen}
-          busy={paging.busy}
+          // A page read while the next read runs would land in the list that replaces it.
+          busy={paging.busy || reading}
           onMore={showMore}
           onConfirmed={reread}
         />
@@ -270,7 +293,7 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
           {notice}
         </p>
       )}
-      <div ref={listBox} tabIndex={-1} className="space-y-3 outline-none">
+      <div ref={listBox} tabIndex={-1} aria-busy={reading || undefined} className="space-y-3 outline-none">
         {body}
       </div>
       {paging.line && <p className="m-0 text-xs text-danger">{paging.line}</p>}
@@ -290,7 +313,6 @@ function Controls({
   refused: string;
   onChange: (c: LinksControls) => void;
 }) {
-  const relationsId = useId();
   const derivedHintId = useId();
   const set = (patch: Partial<LinksControls>) => onChange({ ...controls, ...patch });
   const offered = [...new Set([...seen, ...controls.relations])].sort((a, b) => a.localeCompare(b));
@@ -328,10 +350,8 @@ function Controls({
         </p>
       </div>
       {offered.length > 0 && (
-        <fieldset aria-labelledby={relationsId} className="m-0 min-w-0 border-0 p-0">
-          <legend id={relationsId} className="mb-1 p-0 text-xs font-medium text-text">
-            {docsText("ui.item_links.relations")}
-          </legend>
+        <fieldset className="m-0 min-w-0 border-0 p-0">
+          <legend className="mb-1 p-0 text-xs font-medium text-text">{docsText("ui.item_links.relations")}</legend>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             {offered.map((r) => (
               <Checkbox

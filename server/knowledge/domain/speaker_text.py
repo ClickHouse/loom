@@ -12,6 +12,7 @@ from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
+from server.knowledge.domain import unfurl
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap, normalize_name
 from server.knowledge.domain.transcripts import (
     HEADING_WORDS,
@@ -80,6 +81,19 @@ class Rewrite:
     turns_removed: int
     participants_removed: int
     retitled: bool
+    # The quoted sections over `text` (`unfurl.rewritten`), None for none: the ones its
+    # write stores.
+    unfurled: unfurl.Sections | None
+
+
+def _quoting(
+    unfurled: unfurl.Sections | None, old: str, new: str
+) -> tuple[str, unfurl.Sections | None]:
+    """`new`, the rewrite of `old`, with the quoted pages only removed turns linked cut,
+    and the sections left (`unfurl.rewritten`); as it is when `old` quotes none."""
+    if unfurled is None:
+        return new, None
+    return unfurl.rewritten(unfurled, old, new)
 
 
 # (start, end, replacement) over the original text; disjoint.
@@ -286,6 +300,7 @@ def remove_turns(
     turn_ids: Collection[int],
     participants: Collection[int],
     retitle_at: datetime | None,
+    unfurled: unfurl.Sections | None,
     placeholder: str = PLACEHOLDER,
 ) -> Rewrite:
     """The text, map and title with the turns `turn_ids` and the participants
@@ -294,8 +309,10 @@ def remove_turns(
     export's Attendees lose the removed names, and with `retitle_at` the title reads
     NEUTRAL_TITLE and the topic is cleared. An empty `placeholder` cuts each removed
     turn, and each heading whose section keeps no turn, with its blank line, and leaves
-    the removed turns out of the map; the kept turns keep their ids. Idempotent on its
-    own output."""
+    the removed turns out of the map; the kept turns keep their ids. `unfurled`: the
+    quoted sections of `text`, None for none, always given so that no caller keeps a
+    page by leaving them out; the page of each whose link only removed turns stated is
+    cut, its header and URL with it (`unfurl.rewritten`). Idempotent on its own output."""
     removed = {t.turn_id for t in turn_map.turns if t.turn_id in set(turn_ids)}
     gone = {i for i in participants if 0 <= i < len(turn_map.participants)}
     new_title = NEUTRAL_TITLE.format(retitle_at) if retitle_at is not None else title
@@ -325,13 +342,16 @@ def remove_turns(
             at = moved(_widened(text, turns, i)[0])
             marks[t.turn_id] = 0 if at is None else at
     topic = "" if retitle_at is not None else turn_map.topic
+    # The pages follow the turns: cutting one moves no turn.
+    quoted, pages = _quoting(unfurled, text, new_text)
     return Rewrite(
-        text=new_text,
+        text=quoted,
         turn_map=_remapped(turn_map, removed, gone, moved, marks, topic, placeholder),
         title=new_title,
         turns_removed=sum(1 for t in turns if t.turn_id in removed and t.speaker),
         participants_removed=len(gone),
         retitled=retitle_at is not None,
+        unfurled=pages,
     )
 
 
@@ -342,6 +362,7 @@ def relabel_turns(
     *,
     turn_ids: Collection[int],
     participants: Collection[int],
+    unfurled: unfurl.Sections | None,
     label: str = OPTED_OUT_LABEL,
 ) -> Rewrite:
     """The text and map with the turns `turn_ids` read as `label` and the participants
@@ -349,7 +370,8 @@ def relabel_turns(
     `<label>: `, its speaker is `label` and it is tied to no participant; the other
     turns keep their participants by their new indexes, and a Meet export's Attendees
     lose the removed names. The title, the topic and every turn's words are unchanged.
-    `turns_removed` counts the turns relabelled. Idempotent on its own output."""
+    `turns_removed` counts the turns relabelled. `unfurled`: the quoted sections of
+    `text`, None for none, moved with it. Idempotent on its own output."""
     wanted = set(turn_ids)
     relabelled = {t.turn_id for t in turn_map.turns if t.turn_id in wanted}
     gone = {i for i in participants if 0 <= i < len(turn_map.participants)}
@@ -368,8 +390,9 @@ def relabel_turns(
         dataclasses.replace(t, speaker=label, speaker_ref=-1) if t.turn_id in relabelled else t
         for t in remapped.turns
     )
+    quoted, pages = _quoting(unfurled, text, new_text)
     return Rewrite(
-        text=new_text,
+        text=quoted,
         turn_map=dataclasses.replace(remapped, turns=turns),
         title=title,
         turns_removed=sum(
@@ -377,6 +400,7 @@ def relabel_turns(
         ),
         participants_removed=len(gone),
         retitled=False,
+        unfurled=pages,
     )
 
 

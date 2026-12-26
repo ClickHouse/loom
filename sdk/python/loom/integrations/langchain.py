@@ -49,8 +49,8 @@ except ImportError as e:  # the framework is an optional extra
 
 from loom.integrations._session_protection import _CallbackProtection
 from loom.integrations._stale_signal import stale_signal
-from loom.knowledge import _hit, _typed_hits_only
-from loom.memory import _search_result
+from loom.knowledge import search_body, search_hits
+from loom.memory import recall_body, search_result
 from loom.per_item import warn_left_out
 from loom.session_protection import automatic_roots
 from loom.sync import SyncAgent
@@ -87,11 +87,12 @@ class _LoomRetriever(BaseRetriever):
         return {}
 
     @abstractmethod
-    def _documents(self, answer: dict[str, Any]) -> list[Document]: ...
+    def _documents(self, sent: dict[str, Any], answer: dict[str, Any]) -> list[Document]:
+        """The documents of the answer to `sent`."""
 
     def _sync_search(self, query: str) -> list[Document]:
-        answer = self.agent.automatic_read(self.op, self._body(query), **self._identity())
-        return self._documents(answer)
+        body = self._body(query)
+        return self._documents(body, self.agent.automatic_read(self.op, body, **self._identity()))
 
     def _get_relevant_documents(
         self, query: str, *, run_manager: CallbackManagerForRetrieverRun
@@ -111,8 +112,9 @@ class _LoomRetriever(BaseRetriever):
             if isinstance(self.agent, SyncAgent):
                 # A SyncAgent blocks; its own loop thread serves the call.
                 return await asyncio.to_thread(self._sync_search, query)
-            answer = await self.agent.automatic_read(self.op, self._body(query), **self._identity())
-            return self._documents(answer)
+            body = self._body(query)
+            answer = await self.agent.automatic_read(self.op, body, **self._identity())
+            return self._documents(body, answer)
 
 
 class LoomKnowledgeRetriever(_LoomRetriever):
@@ -131,24 +133,24 @@ class LoomKnowledgeRetriever(_LoomRetriever):
     """``this`` searches the agent's namespace; ``all_mine`` adds the caller's
     other namespaces, up to the server's fan-out cap."""
     search_kwargs: dict[str, Any] = {}
-    """Further ``knowledge.search`` fields (``search_mode``, ``rerank``, ...)."""
+    """Further keyword arguments of ``KnowledgeClient.search`` (``since``, ``search_mode``,
+    ``rerank``, ...); ``fields`` and a ``format`` other than ``objects`` raise ValueError
+    before a search is sent."""
 
     def _body(self, query: str) -> dict[str, Any]:
-        # The hits are parsed as `SearchHit`s: a projection or a table is refused unsent.
-        _typed_hits_only(self.search_kwargs)
-        body: dict[str, Any] = {**self.search_kwargs, "query": query, "top_k": self.k}
+        kwargs: dict[str, Any] = {**self.search_kwargs, "top_k": self.k}
         if self.search_tags:
-            body["tags"] = list(self.search_tags)
+            kwargs["tags"] = list(self.search_tags)
         if self.uri_prefix:
-            body["uri_prefix"] = list(self.uri_prefix)
+            kwargs["uri_prefix"] = list(self.uri_prefix)
         # Always sent: the server's own default is `all_mine`.
-        body["namespace_scope"] = self.namespace_scope
-        return body
+        kwargs["namespace_scope"] = self.namespace_scope
+        return search_body(query, **kwargs)
 
-    def _documents(self, answer: dict[str, Any]) -> list[Document]:
+    def _documents(self, sent: dict[str, Any], answer: dict[str, Any]) -> list[Document]:
         warn_left_out(self, answer)
         docs = []
-        for hit in (_hit(r) for r in answer.get("results", [])):
+        for hit in search_hits(sent, answer):
             # A hit names its namespace only on a fan-out; otherwise it is the agent's.
             namespace = hit.namespace or self.agent.namespace
             docs.append(
@@ -196,19 +198,9 @@ class LoomMemoryRetriever(_LoomRetriever):
     """Leave out memories below Loom's floor; no documents when Loom abstains."""
 
     def _body(self, query: str) -> dict[str, Any]:
-        # Pinned: the stored clip with no ranking terms, whatever the namespace's
-        # search defaults, and from a server a release behind too.
-        body: dict[str, Any] = {
-            "query": query,
-            "top_k": self.k,
-            "bodies": "full",
-            "explain": False,
-        }
-        if self.search_tags:
-            body["tags"] = list(self.search_tags)
-        if self.memory_type:
-            body["memory_type"] = self.memory_type
-        return body
+        return recall_body(
+            query, top_k=self.k, tags=self.search_tags, memory_type=self.memory_type or None
+        )
 
     def _identity(self) -> dict[str, Any]:
         return {
@@ -218,8 +210,8 @@ class LoomMemoryRetriever(_LoomRetriever):
             "agent_id": self.agent_id,
         }
 
-    def _documents(self, answer: dict[str, Any]) -> list[Document]:
-        result = _search_result(answer)
+    def _documents(self, sent: dict[str, Any], answer: dict[str, Any]) -> list[Document]:
+        result = search_result(answer)
         hits = list(result)
         if self.honour_abstain:
             if result.abstain:

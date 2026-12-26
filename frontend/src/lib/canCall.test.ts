@@ -46,10 +46,17 @@ describe("canCall", () => {
     expect(canCall(op, null, user(["WRITER"]))).toBe(false);
   });
 
-  it("an admin claim, or auth off, opens everything", () => {
-    expect(canCall("conflicts.list", null, user(["ADMIN"]))).toBe(true);
-    expect(canCall("conflicts.list", null, user(["org_admin"]))).toBe(true);
+  it("an admin claim the server admits past its claim, or auth off, opens everything", () => {
+    expect(canCall("conflicts.list", null, { ...user(["ADMIN"]), namespaces: ["*"], reads_org: true })).toBe(true);
+    expect(canCall("conflicts.list", null, { ...user(["org_admin"]), reads_org: true })).toBe(true);
     expect(canCall("conflicts.list", null, { authenticated: false })).toBe(true);
+  });
+
+  it("a flat admin claim over named namespaces goes by its role there, as a writer claim does", () => {
+    expect(canCall("conflicts.list", null, user(["ADMIN"]))).toBe(false);
+    expect(canCall("conflicts.list", "viewer", user(["ADMIN"]))).toBe(true);
+    expect(canCall("blacklist.remove", "viewer", user(["ADMIN"]))).toBe(false);
+    expect(canCall("blacklist.remove", "admin", user(["ADMIN"]))).toBe(true);
   });
 
   it("revision 3: the blacklist ops gate on the role the registry names", () => {
@@ -61,7 +68,7 @@ describe("canCall", () => {
     expect(canCall("blacklist.add", "writer", user(["WRITER"]))).toBe(true);
     expect(canCall("blacklist.remove", "writer", user(["WRITER"]))).toBe(false);
     expect(canCall("blacklist.remove", "admin", user(["WRITER"]))).toBe(true);
-    expect(canCall("blacklist.remove", null, user(["ADMIN"]))).toBe(true);
+    expect(canCall("blacklist.remove", null, { ...user(["ADMIN"]), namespaces: ["*"], reads_org: true })).toBe(true);
     expect(canCall("memory.list", null, user(["VIEWER"]))).toBe(false);
     expect(canCall("memory.list", "viewer", user(["VIEWER"]))).toBe(true);
   });

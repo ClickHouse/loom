@@ -224,7 +224,7 @@ async def test_clickhouse_only_sends_its_statements_and_no_postgres_one(
     await terms_store.write_terms(ORG, "a", terms.FILLING, detail="{}", actor="t")
     await terms_store.request_terms_reset(ORG, "a", actor="t")
     await steps_memory.fill_wait_seconds(steps_memory.TERMS_FILL, ORG, None)
-    await repo.orphans()
+    await repo.indexed()
     await boot.carry_moved_queues(ch)
     assert await terms_store.whole(state) is state
     assert [st.sql for st in ch.calls] == [
@@ -235,7 +235,7 @@ async def test_clickhouse_only_sends_its_statements_and_no_postgres_one(
         terms_store.WRITE_TERMS,
         terms_store.WRITE_TERMS_RESET,
         steps_memory.TERMS_FILL.of_org,
-        repo.ORPHANS,
+        repo.INDEXED_NAMED,
     ]
     ch.calls.clear()
     await saga_steps.delete_chunk_vector_build_row(ORG, "a")
@@ -253,15 +253,15 @@ async def test_a_read_begun_before_a_forget_keeps_nothing(
     if authority == "postgres":
         FakePg(clock=lambda: NOW_MS).install(monkeypatch).put(ORG, "a", vi.METHOD, vi.BRUTE_FORCE)
 
-        async def below(migration: int, *, live_s: float) -> tuple[int, bool]:
-            return 10**9, False  # the fleet's beats are Postgres's under its authority
+        async def below(migration: int, later: int, *, live_s: float) -> tuple[int, bool, bool]:
+            return 10**9, False, False  # the fleet's beats are Postgres's under its authority
 
         monkeypatch.setattr(pg_instances, "below", below)
         target: Any = pg
         name, reads = "fetch", (pg_state.STATE, pg_state.ORG_BUILD_STATES)
     else:
         monkeypatch.setattr(settings, "storage_authority", "clickhouse")
-        ch.on("newest_age_ms", [{"newest_age_ms": 10**9, "live": 0}])
+        ch.on("newest_age_ms", [{"newest_age_ms": 10**9, "live": 0, "later_live": 0}])
         sql = index_state.sql(DOCUMENT_INDEX)
         ch.on(sql.state, lambda *_: [{"namespace": "a", "slot": vi.METHOD, **held_method}])
         ch.on(
@@ -330,6 +330,27 @@ async def test_the_admission_counts_the_graphs_of_both_stores(
     assert _on_state_table(ch, DOCUMENT_INDEX.state_table) == []
 
 
+async def test_a_graph_a_build_keeps_serving_is_read_and_counted_from_postgres(
+    ch: RecordingCH, db: FakePg
+) -> None:
+    """A build that keeps the graph it replaces serving: Postgres's state read flags its
+    row, which the cached state names in `serving_graphs`, and its sums count that
+    graph's figure in place of the build's own. A build whose searches scan meanwhile
+    is neither flagged nor counted."""
+    building = {vi.STAGING: True, "phase": vi.PHASE_MERGE, vi.GRAPH_BYTES: 7}
+    for ns in ("a", "b"):
+        db.put(ORG, ns, vi.METHOD, vi.HNSW)
+    graph = {"rows": 10, vi.GRAPH_BYTES: 30}
+    db.put(ORG, "a", vi.BUILD, vi.BUILDING, {**building, vi.SERVING: vi.HNSW, vi.GRAPH: graph})
+    db.put(ORG, "b", vi.BUILD, vi.BUILDING, {**building, vi.SERVING: vi.BRUTE_FORCE})
+
+    values = await index_state.slot_values(DOCUMENT_INDEX, ORG)
+    assert values is not None and values.serving_graphs == {("a", vi.BUILD)}
+    held = await pg_state.graph_bytes_held(ORG, "a")
+    assert (held.org, held.namespace) == (30, 30)
+    assert _on_state_table(ch, DOCUMENT_INDEX.state_table) == []
+
+
 async def test_an_orphan_is_a_namespace_postgres_holds_no_method_of(
     ch: RecordingCH, db: FakePg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -355,8 +376,13 @@ async def test_an_orphan_is_a_namespace_postgres_holds_no_method_of(
         return await fetch(sql, *args)
 
     monkeypatch.setattr(pg, "fetch", logged)
-    found = await repo.orphans()
-    assert found == [(ORG, "bad\x00name"), (ORG, "postings"), ("other", "kept")]
+    found = await repo.indexed()
+    assert list(found.items()) == [
+        ((ORG, "bad\x00name"), False),
+        ((ORG, "kept"), True),
+        ((ORG, "postings"), False),
+        (("other", "kept"), False),
+    ]
     assert order == ["clickhouse", "postgres"]
     assert [st.sql for st in ch.calls] == [repo.INDEXED]
     assert db.statements() == [pg_state.SLOT_ROWS]

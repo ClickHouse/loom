@@ -38,7 +38,7 @@ class StubCH:
         self.query_all_calls: list[tuple[str, dict[str, Any]]] = []
         self.query_all_returns: list[list[dict[str, Any]]] = []
 
-    async def query_all(self, sql, params=None, *, external_data=None):
+    async def query_all(self, sql, params=None, *, settings=None, external_data=None):
         self.query_all_calls.append((sql, params or {}))
         return self.query_all_returns.pop(0) if self.query_all_returns else []
 
@@ -322,18 +322,22 @@ async def test_chunk_hit_is_dated_by_its_conversation() -> None:
 def test_chunk_date_sql_switch() -> None:
     """`memory_search_chunk_date_source` picks the dating: `session` joins the
     digest and coalesces it first; `parent` is the event anchor only."""
-    from server.memory.app.retrieval.chunks import _chunk_date_sql
+    from server.memory.app.retrieval.chunks import _PARENT_KEYS, _chunk_date_sql
 
     params: dict[str, Any] = {}
-    sel, join = _chunk_date_sql(_q(), params, "session")
+    sel, join = _chunk_date_sql(_q(), params, "session", keys=_PARENT_KEYS)
     assert "ss.session_date" in sel and "loom.session_summaries" in join
     assert "pd.pd_memory_key = c.parent_memory_key" in join
     # The digest's table carries no label column: its namespace is the bound `ns`.
     assert "{ns:String}" in join
     params_p: dict[str, Any] = {}
-    sel_p, join_p = _chunk_date_sql(_q(), params_p, "parent")
+    sel_p, join_p = _chunk_date_sql(_q(), params_p, "parent", keys=_PARENT_KEYS)
     assert "ss.session_date" not in sel_p and "session_summaries" not in join_p
     assert "pd.temporal_anchor" in sel_p
+    # Both sides are keyed: the parents by the keys given, the digests by `all_sess`.
+    assert "AND session_id IN {all_sess:Array(String)}" in join
+    for clause in (join, join_p):
+        assert "AND tombstoned_at IS NULL\n              AND memory_key IN {pd_keys:" in clause
     # The parents' dates are read under the search's label condition, bound in `params`.
     for clause, bound in ((join, params), (join_p, params_p)):
         assert "{org:String}" in clause and "(namespace = {ls_t0:String})" in clause
@@ -1204,10 +1208,11 @@ async def test_in_a_large_namespace_bm25_hybrid_asks_its_neighbour_test_of_the_n
         codes_state.set_coded(reading)
         assert await statement(11) == in_where
     codes_state.set_coded(coded)
-    # a patch part on the table under the pinned mode: ClickHouse skips the codes there
-    monkeypatch.setattr(settings, "memory_search_fact_codes_first", "on")
+    # a patch part on the table: ClickHouse skips the codes there, so the read is exact
     patch_parts.set_reading(1)
-    assert await statement(11) == in_where
+    patched = await statement(11)
+    assert patched.split(cut)[0] == in_where.split(cut)[0]
+    assert "vector_search_use_quantized_codes" not in patched.split(cut)[1]
     patch_parts.set_reading(0)
     assert await statement(11) == past
     # an exact read, whose sort computes every row's distance either way
@@ -1457,6 +1462,42 @@ async def test_a_record_gives_way_to_a_stronger_fact_of_its_key_whoever_wrote_it
         _q(query_text="what theme do I use", execution_planes=["fact", "record"]), ch=ch
     )
     assert [(h.memory_key, h.source) for h in out] == [("profile_theme", "fact")]
+
+
+@pytest.mark.asyncio
+async def test_a_labelled_record_is_read_with_its_shadow_and_label() -> None:
+    """`memory_records` is a labelled head table: a labelled record is stored in its
+    target's derived shadow. The leg reads its namespace and label columns, notes them for
+    the run's record, as no receipt names a record, and keeps them on the hit, which a
+    parked page tests its reader against."""
+    from server.core import request_work
+    from server.memory.app.retrieval.side_legs import _search_memory_records
+
+    ch = StubCH()
+    ch.query_all_returns.append(
+        [
+            {
+                "record_id": "r1",
+                "namespace": "ns~derived",
+                "label_set_id": 7,
+                "reach_removed": ["finance#0:default_label"],
+                "input_namespaces": ["finance"],
+                "parent_memory_key": "profile_theme",
+                "schema_name": "preference",
+                "record_json": '{"theme": "dark"}',
+                "lexical_score": 1.0,
+                "rank_score": 0.8,
+            }
+        ]
+    )
+    with request_work.collect_served() as served:
+        (hit,) = await _search_memory_records(ch, _q(query_text="what theme do I use"))
+    assert hit.row_namespace == "ns~derived"
+    assert hit.label == (7, ("finance#0:default_label",), ("finance",))
+    assert served.label_sets == {("ns~derived", 7)} and served.namespaces == {"ns"}
+    assert served.removals == {"finance#0"}
+    sql, _ = ch.query_all_calls[0]
+    assert "r.namespace AS namespace" in sql and "r.label_set_id AS label_set_id" in sql
 
 
 def test_a_record_hit_names_no_memory_row() -> None:

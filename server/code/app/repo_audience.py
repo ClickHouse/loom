@@ -12,10 +12,10 @@ this process's operator entry where it sets the key, and never `public` on a res
 repository.
 
 The maintainers change the list through `code.repo.set_access` (`validate_change`,
-`preview_hash` and `counts`, `apply`): removals are always theirs; on a restricted
-repository only an org admin who holds a direct admin grant on it adds a group; adding
-`public` is an org admin's, confirmed by the hash of a dry run. Every change is audited
-and journalled. An operator entry that sets the key owns the value
+`preview_hash`, `counts` and `withheld`, `apply`): removals are always theirs; on a
+restricted repository only an org admin who holds a direct admin grant on it adds a group;
+adding `public` is an org admin's, confirmed by the hash of a dry run. Every change is
+audited and journalled. An operator entry that sets the key owns the value
 (server/code/app/index/audience_config.py). The user guide:
 docs/features/code-index/repositories.md#audience-grants.
 """
@@ -29,7 +29,7 @@ from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
-from server.auth import authz
+from server.auth import authz, namespace_labels
 from server.auth.directory import directory
 from server.auth.jwt import AuthInfo
 from server.code.api.models_repos import AudienceGrantsSource, RepoAudienceCounts
@@ -50,9 +50,11 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.label_scope import GrantChange
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.principals import PUBLIC
+from server.identity.api.models_grants import WithheldTarget
 
 log = logging.getLogger(__name__)
 
@@ -234,6 +236,20 @@ async def counts(org: str, namespace: str, branches: Sequence[str]) -> RepoAudie
     )
 
 
+async def withheld(org: str, namespace: str, change: Change) -> tuple[list[WithheldTarget], bool]:
+    """The rows `change` would withhold from readers who cannot read a namespace they were
+    written from, per place the caller reads, and whether the list was cut
+    (`namespace_labels.lapse_preview`): only adding or dropping `public` moves a removal,
+    one of the repository's or of a place the public then reaches. Nothing for another
+    change."""
+    public = PUBLIC in change.new
+    if public == (PUBLIC in change.old):
+        return [], False
+    lapse = GrantChange("audience", namespace, audience_public=public)
+    listed, cut = await namespace_labels.lapse_preview(org, lapse)
+    return [WithheldTarget.of(w) for w in listed], cut
+
+
 def preview_hash(
     org: str, namespace: str, change: Change, grants: Sequence[tuple[str, str]]
 ) -> str:
@@ -316,4 +332,5 @@ __all__ = [
     "served_grants",
     "stored_rows",
     "validate_change",
+    "withheld",
 ]

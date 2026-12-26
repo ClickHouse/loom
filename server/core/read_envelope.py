@@ -61,7 +61,16 @@ LegState = Literal[
 # selected and never makes the answer incomplete. A corpus the request did not ask for
 # is not listed at all.
 NARROWING_REASONS: Final[frozenset[str]] = frozenset(
-    {"filtered_out", "no_query", "not_at_record_time", "identity", "owner", "order_recent"}
+    {
+        "filtered_out",
+        "no_query",
+        "not_at_record_time",
+        "identity",
+        "owner",
+        "order_recent",
+        # A part of a composite read that the part it reads from found nothing for.
+        "input_empty",
+    }
 )
 # A leg in one of these states served its read, `partial` with a part left unread.
 SERVED_STATES: Final[frozenset[str]] = frozenset({"searched", "partial"})
@@ -77,6 +86,7 @@ WithheldReason = Literal[
     "acl_stale",
     "audience",
     "label",
+    "labelled_namespace",
     "changed_since_page",
     "unplaceable",
     "recheck_unavailable",
@@ -135,6 +145,7 @@ REASON_WORDS: Final = {
     "audience": "not readable by the audience",
     "not_permitted": "not permitted",
     "deadline": "ran out of time",
+    "not_ready": "not ready yet",
     "timeout": "timed out",
     "hits": "result cap reached",
     "bytes": "size cap reached",
@@ -151,6 +162,7 @@ REASON_WORDS: Final = {
     "lexical_capped": "very common words ranked over a sample",
     "budget": "too many live calls at once",
     "registration_refused": "its checks failed",
+    "tier_mismatch": "its environment tier does not match this deployment",
     "reach_unverified": "access could not be verified",
     "credential": "its stored key could not be read",
     "upstream_error": "the source answered with an error",
@@ -159,6 +171,11 @@ REASON_WORDS: Final = {
     "kind": "its kind is not searched live",
     "source_limit": "past the live source limit",
     "access_lists": "too many access lists to check",
+    "namespace_unavailable": "namespaces being restored or erased left out",
+    # A part of a composite read.
+    "input_unavailable": "a part it reads from did not return",
+    "input_empty": "a part it reads from found nothing",
+    "policy": "an access rule denies it",
 }
 # The leg reasons: a new one is a new entry of `REASON_WORDS`, so every reason has words.
 LEG_REASONS: Final[frozenset[str]] = frozenset(REASON_WORDS)
@@ -184,6 +201,7 @@ _WITHHELD_WORDS: Final = {
     "acl_stale": "with a stale access list",
     "audience": "not readable by the audience",
     "label": "labelled for other readers",
+    "labelled_namespace": "namespaces labelled for other readers",
     "changed_since_page": "changed since the page was made",
     "unplaceable": "outside their source's scope",
     "recheck_unavailable": "whose access could not be rechecked live",
@@ -194,7 +212,11 @@ _TRIMMED_WORDS: Final = {
     "no_created_at": "without a creation date",
     "archived": "archived",
 }
-_ONE_WORDS: Final = {"unverified_copy": "unverified copy", "stale_copy": "stale copy"}
+_ONE_WORDS: Final = {
+    "unverified_copy": "unverified copy",
+    "stale_copy": "stale copy",
+    "labelled_namespace": "namespace labelled for other readers",
+}
 # The lead of each source note's clause; the names and their links follow.
 NOTE_WORDS: Final[dict[NoteReason, str]] = {
     "source_withheld": "Withheld until an admin acknowledges what the source exposes",
@@ -567,18 +589,46 @@ class Envelope(BaseModel):
     An output mixes it in once it fills the fields.
     """
 
+    # What the read covered and what it may leave out.
     coverage: Coverage | None = None
     # Request options served differently from how they were asked.
     applied: list[Applied] = Field(default_factory=list)
+    # True when the answer was shortened.
     truncated: bool = False
+    # Where the answer was cut, and the call that reads the rest.
     cut: Cut | None = None
     # Request fields this server does not read.
     ignored_args: list[str] | None = None
     # How many namespaces the request named that the read left out because the caller
-    # cannot read them or they do not exist, counted alike and never named.
+    # cannot read them or they do not exist, counted alike and never named. On
+    # `knowledge.get` with `links`: the caller's namespaces past the fan-out cap, whose
+    # links the graph does not read.
     namespaces_unread_count: int | None = Field(default=None, ge=0)
     # True when the set a continuation reads changed since its first page.
     set_changed: bool | None = None
+
+
+# Each envelope field's default: what it holds while the read leaves it unset.
+_ENVELOPE_UNSET: Final = {
+    name: field.get_default(call_default_factory=True)
+    for name, field in Envelope.model_fields.items()
+}
+
+
+def without_unset_envelope(data: dict[str, Any]) -> dict[str, Any]:
+    """`data`, an answer as dumped, without the envelope fields that hold their default: a
+    null, an empty `applied` or a false `truncated`."""
+    return {k: v for k, v in data.items() if k not in _ENVELOPE_UNSET or v != _ENVELOPE_UNSET[k]}
+
+
+class SparseEnvelope(Envelope):
+    """`Envelope` whose fields are left out of the answer while unset
+    (`without_unset_envelope`), so an answer that sets none is the size it was before it
+    carried them. A client reads a missing field as its default."""
+
+    @model_serializer(mode="wrap")
+    def _unset_left_out(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return without_unset_envelope(handler(self))
 
 
 def coverage_add_leg(cov: Coverage, leg: LegCoverage) -> None:
@@ -591,7 +641,8 @@ def coverage_add_leg(cov: Coverage, leg: LegCoverage) -> None:
 
 
 def coverage_withhold(cov: Coverage, reason: WithheldReason, n: int) -> None:
-    """Count `n` items withheld for `reason`; a count below one changes nothing."""
+    """Count `n` withheld for `reason`: items, but namespaces under `labelled_namespace`;
+    a count below one changes nothing."""
     if n > 0:
         cov.withheld[reason] = cov.withheld.get(reason, 0) + n
 
@@ -725,6 +776,15 @@ def fanout_leg(
     if unread:
         return LegCoverage(leg=leg, state="partial", reason=reason, hits=hits, namespaces=[*unread])
     return LegCoverage(leg=leg, state="searched", hits=hits)
+
+
+def live_leg_name(namespace: str, source: str, tag: str = "") -> str:
+    """`live:<namespace>/<source><tag>`, the leg name of live source `source` registered
+    in `namespace`: the namespace is cut from the left, then the name from the right
+    before `tag`, to fit `LEG_CHARS`."""
+    room = LEG_CHARS - len("live:/") - len(source) - len(tag)
+    name = f"live:{namespace[-room:] if room > 0 else ''}/{source}"
+    return name[: LEG_CHARS - len(tag)] + tag
 
 
 def fanout_coverage(
@@ -1000,6 +1060,13 @@ def principal_set_digest(
 # What bound a reply budget: the call's `reply_chars`, the connection's `?reply_chars=`,
 # or the transport's ceiling (`mcp_reply_max_chars`).
 BoundBy = Literal["call", "connection", "transport_ceiling"]
+# not a setting: the room a reply fitted to its budget (a document's page, a catalogue
+# page, a live.query reply) keeps for what the sent reply adds and its measure leaves out:
+# the mentor's hint, a note or knowledge.get's `include_per_item` count taken after the
+# reply is planned and, for an answer measured as dumped (HTTP, an item of a read of
+# several), `ignored_args`, the audience echoed, the `include_per_item` entry and the
+# request's notes, which an answer measured as sent counts (`ReplyBudget.as_sent`)
+PAGE_MARGIN_CHARS: Final = 512
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1116,10 +1183,13 @@ RESUME_ARGS: Final = ("reply_offset", "reply_item_offset", "reply_set")
 
 
 def continues(call: Any) -> bool:
-    """Whether `call`, an op's validated input, continues a cut answer: it names a position
-    earlier pages served, a `reply_offset` past 0 or characters of the item there
-    (`reply_item_offset`), as every `next` that replays a call does. A `reply_offset` of 0
-    alone names none: its call is served and counted as a first page."""
+    """Whether `call`, an op's validated input or its arguments as a mapping, continues a
+    cut answer: it names a position earlier pages served, a `reply_offset` past 0 or
+    characters of the item there (`reply_item_offset`), as every `next` that replays a
+    call does. A `reply_offset` of 0 alone names none: its call is served and counted as a
+    first page."""
+    if isinstance(call, Mapping):
+        return bool(call.get("reply_offset") or call.get("reply_item_offset"))
     return bool(getattr(call, "reply_offset", None) or getattr(call, "reply_item_offset", None))
 
 

@@ -134,8 +134,9 @@ describe("the left-out warning", () => {
       ["OnceReader", { type: "LoomPerItemWarning" }],
       ["OtherReader", { type: "LoomPerItemWarning" }],
     ]);
-    expect(String(emit.mock.calls[0][0])).toContain("left out 2 documents");
+    expect(String(emit.mock.calls[0][0])).toContain("left out 2 documents you may read");
     expect(String(emit.mock.calls[0][0])).toContain("automaticPerItem: true");
+    expect(String(emit.mock.calls[1][0])).toContain("left out 1 document you may read");
     expect(log.warn).not.toHaveBeenCalled();
   });
 
@@ -147,5 +148,22 @@ describe("the left-out warning", () => {
     });
     await new LoomKnowledgeRetriever(agent).invoke("refunds");
     expect(emit.mock.calls.filter((c) => String(c[0]).startsWith("LoomKnowledgeRetriever left out 6"))).toHaveLength(1);
+  });
+
+  it("the ADK service warns of what its document search left out", async () => {
+    const emit = vi.spyOn(process, "emitWarning").mockImplementation(() => undefined);
+    // Both searches answer with the count; only the document search warns of it.
+    const { agent } = harness({
+      results: [],
+      ...applied({ reason: "left_out", left_out: 2, served: { items: "none", rows: "own" } }),
+    });
+    await new LoomMemoryService(agent, { appName: "app", topK: 2 }).searchMemory({
+      appName: "app",
+      userId: "alice",
+      query: "travel",
+    });
+    expect(emit.mock.calls.map((c) => [String(c[0]).split(" you may read")[0], c[1]])).toEqual([
+      ["LoomMemoryService left out 2 documents", { type: "LoomPerItemWarning" }],
+    ]);
   });
 });

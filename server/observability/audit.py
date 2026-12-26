@@ -24,6 +24,7 @@ from urllib.parse import urlsplit, urlunsplit
 from pydantic import BaseModel
 from pydantic.fields import FieldInfo
 
+from server.core import audit_label
 from server.core.background import TaskSet
 from server.core.ch import get_client
 from server.core.ch_writes import batched_insert_settings, unawaited_insert_settings
@@ -37,10 +38,12 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# Rows of the `emit`, `emit_unawaited` and `emit_many` writes that raised since this
-# process started, and of the `memory.set` receipts that were not acknowledged
-# (`set_commit._audit_set_receipt`), by event type. The server names every event type (an
-# op name or one of its own events), so the map is bounded and names no tenant.
+# Rows of the `emit`, `emit_unawaited` and `emit_many` writes that raised since this process
+# started, of the `memory.set` receipts that were not acknowledged
+# (`set_commit._audit_set_receipt`), and of the `memory.set.verdict` rows whose peers could
+# not be read (`set_after_answer._audit_verdict`), by event type. The server names every
+# event type (an op name or one of its own events), so the map is bounded and names no
+# tenant.
 _dropped: dict[str, int] = {}
 
 
@@ -49,21 +52,25 @@ def count_dropped(event_type: str, rows: int) -> None:
     is a name the server chose, never a request's value: `/v1/health` prints the counted
     types to a caller with no token. `emit_strict` counts nothing, since it raises to a
     caller that answers for the row. The writer of a `memory.set` receipt under the
-    ClickHouse authority, whose memory row is stored by then, counts the receipt here."""
+    ClickHouse authority, whose memory row is stored by then, counts the receipt here, and
+    the verdict step a `memory.set.verdict` row whose peers it could not read."""
     _dropped[event_type] = _dropped.get(event_type, 0) + rows
 
 
 def stats() -> dict[str, Any]:
-    """Rows of this process's fail-open audit writes that raised, and of its `memory.set`
-    receipts that were not acknowledged after their row was stored, in total and by event
-    type, for `/v1/health` (the `audit_writes_dropped` problem and `?include=events`) and
-    `loom.audit.dropped`. An upper bound on the rows missing (an insert that raised may
-    have landed, and a failed `memory.auto_supersede` record is owed to the projection
-    repair, which writes it), except an op's row a ClickHouse server queued and then
-    failed to flush, which only `system.asynchronous_insert_log` records, a `memory.set`
-    receipt that was never sent (its row's own insert raised after the row landed, or its
-    write failed or was cancelled before the receipt), and the record of a
-    `namespace.restore` that raised after its rows were restored, which a retry writes."""
+    """Rows of this process's fail-open audit writes that raised, of its `memory.set`
+    receipts that were not acknowledged after their row was stored, and of its
+    `memory.set.verdict` rows whose peers could not be read, in total and by event type, for
+    `/v1/health` (the `audit_writes_dropped` problem and `?include=events`) and
+    `loom.audit.dropped`. An upper bound on the rows missing (an insert that raised may have
+    landed, and a failed `memory.auto_supersede` record is owed to the projection repair,
+    which writes it), except an op's row a ClickHouse server queued and then failed to
+    flush, which only `system.asynchronous_insert_log` records, a `memory.set` receipt that
+    was never sent (its row's own insert raised after the row landed, or its write failed or
+    was cancelled before the receipt), a `memory.set.verdict` row whose step failed or was
+    cancelled after its verdict landed, which its `set.verdict` drop counts, and the record
+    of a `namespace.restore` that raised after its rows were restored, which a retry
+    writes."""
     by_event_type = dict(_dropped)
     return {"dropped": sum(by_event_type.values()), "by_event_type": by_event_type}
 
@@ -578,7 +585,8 @@ def audit_row(
     consumer: str | None = None,
 ) -> dict[str, Any]:
     """One audit row, hashed over its time, event, scope, actor, subject and request; the
-    build, consumer and token stamps sit outside the hash. A subject whose keys `sort_keys`
+    build, consumer and token stamps sit outside the hash. The subject carries the labels of
+    the rows it names (`audit_label.stored_subject`). A subject whose keys `sort_keys`
     cannot order (mixed str and int) raises TypeError to the caller.
 
     `request_id`: None reads the id the transport bound for the request this row is
@@ -590,6 +598,7 @@ def audit_row(
         # Read before the canonical payload: the hash covers it.
         request_id = request_id_var.get() or ""
     ts_norm = _normalize_ts(ts or datetime.now(UTC))
+    subject = audit_label.stored_subject(org, namespace, subject)
     subject_json = json.dumps(subject if subject is not None else {}, sort_keys=True, default=str)
     canonical = {
         "ts": _ts_canonical_form(ts_norm),

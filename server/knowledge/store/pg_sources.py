@@ -33,6 +33,7 @@ from server.knowledge.domain.source_bindings import (
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
+    NO_ACCESS_KEY,
     PAUSED,
     PAUSED_ONLY,
     READS_AS,
@@ -71,6 +72,8 @@ COLUMNS = (
     "pending_delete",
     "created_at",
     "updated_at",
+    "tier",
+    "tier_override",
     "version",
 )
 _TYPED = {
@@ -438,6 +441,14 @@ async def kinds_of(
     return [
         (str(r["namespace"]), str(r["name"]), str(r["source_id"]), str(r["kind"])) for r in found
     ]
+
+
+async def by_ids(org: str, source_ids: Sequence[str]) -> list[dict[str, Any]]:
+    """Every column of the rows that hold one of `source_ids`, by namespace and name."""
+    ids = _names(source_ids)
+    if not ids or not _held(org):
+        return []
+    return await rows("org = $1 AND source_id::text = ANY($2::text[])", org, ids)
 
 
 async def reads_through(org: str, namespace: str, connection_ids: Sequence[str]) -> bool:
@@ -901,13 +912,13 @@ def _failing(scope: str) -> str:
     """The served sources whose last turn failed (`sources._failing_sources_sql`): the sync
     heads' status outside `_served`, and the items the turns could not read. `detail` is
     JSON text jsonb may refuse whole (`_notice_waiting`), so only the list of names under
-    `no_access` is cast: the writer's `json.dumps` spells it `"no_access": [...]`, and an
+    NO_ACCESS_KEY is cast: the writer's `json.dumps` spells it `"no_access": [...]`, and an
     item's name holds no bracket."""
     return f"""
 SELECT s.namespace, s.name, c.status,
        coalesce(
            ARRAY(SELECT jsonb_array_elements_text(
-               substring(c.detail FROM '"no_access": (\\[[^]]*\\])')::jsonb
+               substring(c.detail FROM '"{NO_ACCESS_KEY}": (\\[[^]]*\\])')::jsonb
            )),
            '{{}}'::text[]
        ) AS no_access,

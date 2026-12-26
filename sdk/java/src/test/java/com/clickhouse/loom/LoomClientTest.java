@@ -41,6 +41,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 /** Against a local fake server: what each call sends, what it reads back, and the errors. */
 class LoomClientTest {
   private static final ObjectMapper JSON = new ObjectMapper();
+  private static final String READ_HEADER = "X-Loom-Read";
 
   /** One recorded request. */
   record Seen(String method, String path, Map<String, List<String>> headers, JsonNode body) {
@@ -1062,8 +1063,6 @@ class LoomClientTest {
     }
     assertEquals(ids.size(), seen.size());
   }
-
-  private static final String READ_HEADER = "X-Loom-Read";
 
   @Test
   void anAutomaticReadSendsTheClientsPerItemSettingAndTheMark() {

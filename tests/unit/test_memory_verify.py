@@ -39,6 +39,12 @@ def _sha(value: Any) -> str:
     return sha256_value_json(json.dumps(value, default=str))
 
 
+# The review rule of the namespace `_row` writes to, read and off. An admission whose
+# `rules` do not name the namespace refuses a row the whole namespace is served, a
+# person's too.
+RULE_OFF = {("o", "ns"): ""}
+
+
 def _row(**over: Any) -> MemoryRow:
     base: dict[str, Any] = {
         "memory_id": "11111111-1111-1111-1111-111111111111",
@@ -393,6 +399,50 @@ async def test_revoke_clears_and_is_idempotent(monkeypatch: pytest.MonkeyPatch) 
         MemoryVerifyInput(org="o", memory_id=_row().memory_id, revoke=True)
     )
     assert out.found and out.changed is False and ch.inserted == []
+
+
+@pytest.mark.parametrize("by_id", [True, False], ids=["by_id", "by_key"])
+async def test_a_revoke_with_nothing_to_revoke_names_the_row_only_to_its_readers(
+    monkeypatch: pytest.MonkeyPatch, by_id: bool
+) -> None:
+    """Fails when a revoke of a row with no attestation, which writes nothing, leaves the
+    row it read unnoted: the call's audit row, which names the row by id or by key, is
+    then listed to every reader of the namespace, though the row carries a removal. The
+    row is read through the store's own reads."""
+    from server.core import request_work
+    from server.memory import store as memory_repo
+    from server.memory.store import reads
+    from server.observability.audit import audit_row, input_subject
+
+    removal = "finance#0:default_label"
+    row = _row(reach_removed=[removal])
+    ch = _wire(monkeypatch, row)
+
+    async def found(*_: Any, **__: Any) -> MemoryRow:
+        return row
+
+    monkeypatch.setattr(memory_repo, "get_by_id", reads.get_by_id)
+    monkeypatch.setattr(memory_repo, "get_by_key", reads.get_by_key)
+    monkeypatch.setattr(reads, "_row_by_id", found)
+    monkeypatch.setattr(reads, "_get_by_key", found)
+    set_current_auth(_token("alice"))
+    address = (
+        {"memory_id": row.memory_id}
+        if by_id
+        else {"namespace": "ns", "agent": "claude-code", "memory_key": "deploy_window"}
+    )
+    body = MemoryVerifyInput(org="o", revoke=True, **address)
+    with request_work.bind(request_work.RequestWork()):
+        out = await mv.handle_memory_verify(body)
+        stored = audit_row("memory.verify", "o", "ns", "alice", input_subject(body))
+    assert out.found and out.changed is False and ch.inserted == []
+    label = {
+        "namespace": "ns",
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [removal],
+    }
+    assert json.loads(stored["subject"])["row_labels"] == [label]
 
 
 # ---------------- an agent passes on "still true" ----------------

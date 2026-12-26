@@ -9,6 +9,7 @@ import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { axeViolations } from "../test/axe";
 import { REVIEWS_UNREAD_LINE } from "./DecisionTrust";
 import { MemoryInspector, SelectedMemory } from "./MemoryInspector";
+import { confirmMemoryWrite } from "../flows/confirmMemoryWrite";
 
 // The drawer's lifecycle actions write through the row's own identity, and each is
 // offered only to a role the server lets call it.
@@ -46,6 +47,7 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     getMemory: vi.fn(async () => LIVE),
+    getMemoryById: vi.fn(),
     setMemory: vi.fn(),
     deleteMemory: vi.fn(async () => ({ tombstoned: true, version: 4 })),
     verifyMemory: vi.fn(),
@@ -154,6 +156,7 @@ describe("MemoryInspector lifecycle actions", () => {
       expect(api.getMemory).toHaveBeenCalledWith(row, "coffee_pref", {
         include_recall_breakdown: true,
         include_shared: true,
+        with_entity_types: true,
       });
     },
   );
@@ -266,11 +269,11 @@ describe("MemoryInspector lifecycle actions", () => {
   // Fails when the copy dialog of a memory no search returns promises that its copy is
   // searchable (the server gives a 'high' copy, and an episodic one, no search document),
   // or says no search returns a profile copy, which loom_search's profile leg finds.
-  const NONE = "No search returns it there, as none returns it here";
+  const NONE = "This copy will stay out of search.";
   it.each([
     ["a 'high' memory", { sensitivity: "high" }, NONE],
     ["an episodic memory", { memory_type: "episodic" }, NONE],
-    ["a profile memory", { memory_type: "profile" }, "It is searchable there as soon as the copy is made"],
+    ["a profile memory", { memory_type: "profile" }, "Agents can search for the copy immediately."],
   ])("says what search returns the copy of %s", async (_, over, said) => {
     vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, ...over });
     useStore.setState({
@@ -796,6 +799,101 @@ describe("MemoryInspector lifecycle actions", () => {
     await waitFor(() => expect(lc.lockMemory).toHaveBeenCalledWith(row, "coffee_pref", "no_delete", "legal hold"));
   });
 
+  it.each([
+    ["Edit", "memory"],
+    ["Rename", "memory"],
+    ["Edit", "proposals"],
+  ])("keeps the %s draft and offers the %s link again after a click", async (action, destination) => {
+    await open("writer");
+    const proposals = destination === "proposals";
+    confirmMemoryWrite(
+      identity.org,
+      identity.namespace,
+      "drink",
+      proposals ? { status: "proposed" } : { memory_id: "retained", conflict_verdict: "merge" },
+      "propose",
+    );
+    const link = vi.mocked(toast).mock.calls.at(-1)?.[2]?.action;
+    expect(link).toBeDefined();
+    if (action === "Edit") {
+      await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    } else {
+      await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Rename" }));
+    }
+    const form = () =>
+      action === "Edit" ? screen.getByRole("button", { name: "Save new version" }) : screen.getByTestId("rename-form");
+    expect(form()).toBeVisible();
+    const navigate = vi.spyOn(useStore.getState(), "navigate").mockImplementation(() => {});
+    const inspect = vi.spyOn(useStore.getState(), "inspect").mockImplementation(() => {});
+    vi.mocked(api.getMemoryById)
+      .mockClear()
+      .mockResolvedValue({
+        ...LIVE,
+        namespace: identity.namespace,
+        memory_key: "drink",
+        memory_id: "retained",
+      } as api.MemoryById);
+    try {
+      await act(async () => link?.run());
+      expect(navigate).not.toHaveBeenCalled();
+      expect(api.getMemoryById).not.toHaveBeenCalled();
+      expect(inspect).not.toHaveBeenCalled();
+      expect(form()).toBeVisible();
+      const retry = vi.mocked(toast).mock.calls.at(-1);
+      expect(retry?.[0]).toMatch(/finish.*editing/i);
+      expect(retry?.[2]?.action?.label).toBe(link?.label);
+      await userEvent.keyboard("{Escape}");
+      if (action === "Edit") expect(screen.queryByRole("button", { name: "Save new version" })).toBeNull();
+      else expect(screen.queryByTestId("rename-form")).toBeNull();
+      await act(async () => retry?.[2]?.action?.run());
+      expect(proposals ? navigate : inspect).toHaveBeenCalledOnce();
+    } finally {
+      navigate.mockRestore();
+      inspect.mockRestore();
+      vi.mocked(api.getMemoryById).mockReset();
+    }
+  });
+
+  it.each(["Edit", "Rename", "Copy"])("keeps a new %s draft over a delayed receipt", async (action) => {
+    await open("writer");
+    const inspect = vi.spyOn(useStore.getState(), "inspect");
+    try {
+      let finish!: (result: api.MemoryById) => void;
+      vi.mocked(api.getMemoryById).mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+      confirmMemoryWrite(
+        identity.org,
+        "other",
+        "drink",
+        { memory_id: "retained", conflict_verdict: "merge" },
+        "propose",
+      );
+      const pending = vi.mocked(toast).mock.calls.at(-1)?.[2]?.action?.run();
+      expect(api.getMemoryById).toHaveBeenCalled();
+      if (action === "Edit") {
+        await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+        expect(await screen.findByRole("button", { name: "Save new version" })).toBeVisible();
+      } else if (action === "Rename") {
+        await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Rename" }));
+        expect(await screen.findByTestId("rename-form")).toBeVisible();
+      } else {
+        act(() => useStore.setState({ whoami: { ...person, roles: ["WRITER"] } }));
+        await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Copy live to namespace…" }));
+        expect(await screen.findByRole("dialog", { name: "Copy live to namespace" })).toHaveTextContent("coffee_pref");
+      }
+      await act(async () => {
+        finish({ ...LIVE, namespace: "other", memory_key: "drink", memory_id: "retained" } as api.MemoryById);
+        await pending;
+      });
+      expect(inspect).not.toHaveBeenCalled();
+    } finally {
+      inspect.mockRestore();
+    }
+  });
+
   it("closes an open edit when a read only lock lands, and says so", async () => {
     await open("writer");
     await userEvent.click(screen.getByRole("button", { name: "Edit" }));
@@ -1214,6 +1312,7 @@ describe("MemoryInspector lifecycle actions", () => {
     expect(vi.mocked(api.getMemory).mock.calls.at(-1)?.[2]).toEqual({
       include_recall_breakdown: true,
       include_shared: true,
+      with_entity_types: true,
     });
   });
 });

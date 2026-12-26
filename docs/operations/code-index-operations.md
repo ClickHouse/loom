@@ -247,10 +247,11 @@ card for such a file. The globs apply to chunks written after they change:
 
 An entry whose `git_remote` is a local path or `file://` mirror is known by its `repo`,
 which a page add of the same repository must match: name a mirror of a repository on a
-host other than GitHub as `host/owner/name` in `repo`. Its repository id is the id of
-that name where the remote is a path on the machine: one that starts, after any
-remote-helper prefix, with `/`, `~/`, `./`, `../`, `file://`, or one letter followed by
-`:` and a `/` or a `\`
+host other than GitHub as `host/owner/name` in `repo`, with a host that is an IPv6
+address written in brackets, as the repository's remote spells it. Its repository id
+is the id of that name where the remote is a path on the machine: one that starts,
+after any remote-helper prefix, with `/`, `~/`, `./`, `../`, `file://`, or one letter
+followed by `:` and a `/` or a `\`
 ([how Loom reads a repository reference](../features/code-index/repositories.md#how-loom-reads-a-repository-reference)).
 A relative path written with no leading `./`, such as `srv/git/acme/api.git`, is none
 of these: its text is read as `host/owner/name`, so the entry has the id of
@@ -759,7 +760,7 @@ cadence setting and default is in the [workers reference](../reference/workers.m
 
 | Worker                 | Flag                                     | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | ---------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `code_ingest`          | `LOOM_CODE_INGEST_ENABLED` (on)          | every `LOOM_CODE_INGEST_INTERVAL_SECONDS`: fetch, then per first-parent commit re-chunk only changed content, refresh symbols and edges, tombstone deletions, build the merged PR's context pack, advance `git_head`. Hourly it also finds indexed files whose chunks predate their content at head and heals up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS` per pass. Builds self-service first indexes.                                                                                                                                                                                                                                                                                                                                       |
+| `code_ingest`          | `LOOM_CODE_INGEST_ENABLED` (on)          | every `LOOM_CODE_INGEST_INTERVAL_SECONDS`: fetch, then per first-parent commit re-chunk only changed content, refresh symbols and edges, tombstone deletions, build the merged PR's context pack, advance `git_head`. Hourly it also finds indexed files whose chunks predate their content at head and heals up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS` per pass. Every `LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS` it purges the rows of a namespace's prefix twin that searches no longer serve, with a lightweight `DELETE` ([maintenance](maintenance.md#compaction-and-optimize)). Builds self-service first indexes.                                                                                                                     |
 | `code_embed_recovery`  | `LOOM_CODE_EMBED_RECOVERY_ENABLED`       | embeds chunks left without a vector (provider outage, `--phase index`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `code_pr_history`      | `LOOM_CODE_PR_HISTORY_ENABLED`           | syncs newly merged PRs from GitHub, a Forgejo host or the git history of an entry with `forge: git`, and walks a GitHub entry's history window back (`LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR`); resolves the commits runs reported to merged PRs ([commits and pull requests](../features/runs.md#commits-and-pull-requests)), counted as `links_resolved` and `links_pending` in `/v1/admin/workers.status`, beside `trailer_markers` and `trailers_ambiguous` for the runs a merged PR's `Loom-Run:` trailer named, and `pr_reads_queued` and `prs_unchanged` for the merged PR descriptions it queued for read-back and those it held already ([decisions in pull requests](../features/tasks-and-decisions.md#decisions-in-pull-requests)) |
 | `code_pr_decisions`    | `LOOM_CODE_PR_HISTORY_ENABLED`           | reads the merged PR descriptions `code_pr_history` queued in a trunk whose read-back is on and writes the decisions they state as undecided decisions, within a daily number of PRs (`LOOM_CODE_PR_DECISIONS_MAX_PER_DAY`) and the namespace's daily cost cap ([decisions in pull requests](../features/tasks-and-decisions.md#decisions-in-pull-requests))                                                                                                                                                                                                                                                                                                                                                                                |
@@ -799,7 +800,14 @@ resolves the head to its end. Each waits for it up to the `code_ingest` deadline
 a refresh nor, in Postgres mode, the pass indexes the entry beside it, and `loom code ship`
 exits 75 while it writes. When the lease store does not answer, the run stops in Postgres
 mode and goes on without the lease under ClickHouse alone, as a refresh does. A run that
-loses the lease stops; run it again to resume.
+loses the lease before its last write stops with exit 1; run it again to resume. A backfill
+that loses it while its `--workers` processes retire, as they drain their last writes, waits
+for them: it keeps its exit and says so, unless one of them exits non-zero for a reason
+other than a Ctrl-C or SIGTERM: that fails the run. Under ClickHouse alone a `code.refresh`
+sent while one of these runs holds the lease answers `already_running` and runs no pass; in
+Postgres mode it waits for the lease, and runs none when the run outlasts that wait. With
+the poller off, send the trigger again once the run ends: a push that landed during it stays
+unindexed until the next trigger.
 
 Open pull requests are not indexed; the working tree stays the client's own.
 
@@ -1263,7 +1271,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   part is gone fails naming it, and its producer uploads it again.
 - **Manual and CI producers** live in `scripts/scip_harness/` (`run_delta.sh`,
   `run_typescript_delta.sh`, `run_python_delta.sh`, `run_go_monorepo_delta.sh`,
-  `run_jvm_delta.sh`, `scip_to_delta.py`; see its README).
+  `run_jvm_delta.sh`, `scip_to_delta.py`; see its README). A build host without a Loom
+  checkout sends an index or a delta file with the Python SDK's `loom scip-upload`
+  ([guide](../guides/feed-the-compiler-tier.md)).
 
 ### JVM tier
 
@@ -2710,25 +2720,28 @@ row records no base namespace and has no such sibling embeds every chunk.
 
 `loom code reconcile --namespace NS` lists indexed paths whose chunks predate their last
 change at the branch head; `--heal` re-ingests them without moving the watermark, then
-re-resolves the dependents of what it healed the way a commit does. It records each batch
-of `LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths in the `dependents_owed` row before it
-heals them, as a reconciliation does, so a run stopped between a heal and that step, or
-whose step fails, leaves them for the next `--heal` or reconciliation, which runs the step
-even with nothing stale. It exits 1 when that step fails. Paths past the step's cap wait
-in `dependents_pending` for the worker's next reconcile, which drains them
-(`LOOM_CODE_RECONCILE_ENABLED`).
+re-resolves the dependents of what it healed the way a commit does. It records each batch of
+`LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths in the `dependents_owed` row before it heals them,
+as a reconciliation does, so a run stopped between a heal and that step, or whose step
+fails, leaves them for the next `--heal` or reconciliation, which runs the step even with
+nothing stale. It exits 1 when that step fails. Paths past the step's cap wait in
+`dependents_pending` for the drain of the worker's next passes, up to
+`LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths a pass.
 
 **After an extractor change.** The code of the modules in `EXTRACTOR_MODULES`
-(`server/code/domain/extract/extractor_stamp.py`) and the grammar versions form the
-index's version stamp. The stamp hashes code tokens only; comment and docstring edits do
-not move it. When a deploy moves the stamp, `code_ingest` re-derives the live files of
-every namespace in the language families the change touches,
+(`server/code/domain/extract/extractor_stamp.py`) and the grammar versions form the index's
+version stamp. The stamp hashes code tokens only; comment and docstring edits do not move
+it. When a deploy moves the stamp, `code_ingest` re-derives the live files of every
+namespace in the language families the change touches,
 `LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS` files per pass, and runs only the stages (chunk,
-symbol, edge, guard) whose stamp moved. A move of the symbol stage takes a second walk
-over the same files for the edge and guard stages, which re-resolves their calls without
-writing chunks or embedding for a file unchanged since its last ingest, before the stamp
-completes. `code.index_status` shows progress
-in its `extractor_stamp*` state keys. On a large index this takes hours.
+symbol, edge, guard) whose stamp moved. A move of the symbol stage takes a second walk over
+the same files for the edge and guard stages, which re-resolves their calls without writing
+chunks or embedding for a file unchanged since its last ingest, before the stamp completes.
+`code.index_status` shows progress in its `extractor_stamp*` state keys. On a large index
+this takes hours. The walk waits while a dependents step is owed (`dependents_owed`), since
+the step's retries read their lookups from the rows it rewrites: `code.index_status` then
+warns that the re-chunk is paused behind the step, with how many of the step's lookups its
+checkpoint has saved, and a step that fails still fails the ingest tier with its own kind.
 
 **After a change outside the stamp** (a language lane, a facet, a new file type),
 existing rows are not healed automatically. Re-ingest the affected paths at the
@@ -2917,7 +2930,7 @@ copy.
 | Command                                      | Does                                                                                                                                                                                                                                                                                                                    |
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom code compact [--table T] [--apply]`    | measures, and with `--apply` runs, `OPTIMIZE … FINAL` on a code vector table once its physical copies per key reach `LOOM_CODE_COMPACT_MIN_RATIO` (1.5), and waits for the merge; bulk passes do it themselves after `LOOM_CODE_COMPACT_AFTER_BULK_ROWS` rows ([maintenance](./maintenance.md#compaction-and-optimize)) |
-| `loom code warm <questions.txt>`             | asks each question once to populate shared `code.ask` answers (text lines or JSONL with `question`); a valid answer hit avoids fresh synthesis, but query embedding can still cost                                                                                                                                      |
+| `loom code warm <questions.txt>`             | asks each question once, as `code.ask` would, to populate shared `code.ask` answers and briefly kept abstentions (text lines or JSONL with `question`); a valid answer hit avoids fresh synthesis, but query embedding can still cost                                                                                   |
 | `loom code answers-purge`                    | retires stored `code.ask` answers; dry run until `--apply`. Normal reuse already checks the model and prompt, answer-key settings, maximum age and recorded source hashes                                                                                                                                               |
 | `loom code repack`                           | rebuilds context packs for recently merged PRs in the current shape                                                                                                                                                                                                                                                     |
 | `loom code crossref`                         | the SQL/shell test → implementing C++ reference pass (idempotent)                                                                                                                                                                                                                                                       |
@@ -3025,7 +3038,21 @@ that is held whole builds nothing and writes the hold's record the same way. A `
 record written beside a hold keeps the refusal's own line, so the next record's fix still
 names the cap.
 
-The record is read where each reader already looks:
+A commit whose dependents step finds its record full (`dependents_scans`) lands with the
+step owed, and the next commit waits for the drain to free room: its pass fails the ingest
+tier with kind `dependents_backlog`, whose fix names `LOOM_CODE_RECONCILE_HEAL_PER_PASS`
+(the files a drain re-extracts), and `code.index_status` warns that indexing waits. A first
+index waits the same way when a slice finds the record full: it runs that slice again on
+every pass, re-ingesting its files, and lands it once the drain has freed room. The tier's
+record clears once the drain makes room and the owed step runs. The pass's errors and the
+worker log name the lookup the step stopped at and how many it has
+(`dependents scan queue full at lookup 20 of 57`), so the step's progress can be followed
+from pass to pass. A drain whose own write would pass the record's limit fails, and the
+worker log names it: `dependents scan record write passes its size limit`. The drain then
+cannot write the record, no setting clears it and the entry stays stalled: report it as a
+defect with that log line.
+
+A tier's record is read where each reader already looks:
 
 - an agent's code answers carry it in `as_of.failing_tiers`
   ([freshness](../features/code-index/freshness.md#the-as_of-block));

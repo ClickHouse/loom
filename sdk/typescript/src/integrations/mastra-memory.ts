@@ -15,6 +15,7 @@ import { automaticReadOf, warnKept } from "../per-item.js";
 import { boundProtection, requireAutomaticAllowed, responseRoots, SessionCapture } from "../session-protection.js";
 import type { CallOptions } from "../transport.js";
 import { hasIdentityWhitespace } from "../whitespace.js";
+import { writeFromOutside } from "./outside.js";
 
 /** One resource is one Loom user, including every thread and message belonging to it. */
 export interface LoomMemoryStorageOptions {
@@ -150,16 +151,18 @@ export class LoomMemoryStorage extends MemoryStorage {
 
   private async write<K extends Kind>(scope: StorageScope, kind: K, data: Entities[K], hash = ""): Promise<void> {
     const key = await this.key(kind, data.id);
-    const out = await this.call(
-      "memory.set",
+    // A write refused because the agent's run read nothing in Loom and it declares nothing goes
+    // once more with `labels: []`.
+    const out = await writeFromOutside(
       {
         memory_key: key,
         memory_type: "episodic",
         value: JSON.stringify({ kind, resourceId: this.resourceId, data }),
         if_match_sha256: hash,
         clear_expiry: true,
+        wait_for_verdict: true, // the checks below refuse a write stored as a duplicate
       },
-      scope,
+      (body) => this.call("memory.set", body, scope),
     );
     await this.allowed(scope);
     warnKept(this, out, this.identity.namespace, this.client.transport.log, this.resourceId);

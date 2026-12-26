@@ -79,11 +79,13 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "delegation.grant",
             "delegation.list",
             "delegation.revoke",
+            "deployment.status",
             "entity.suggestions",
             "governance.declassify",
             "governance.labelled_list",
             "grants.resolve",
             "identity.members_in",
+            "instance.absorb",
             "knowledge.access.explain",
             "knowledge.catalog",
             "knowledge.composite.approve",
@@ -100,6 +102,8 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "knowledge.source.worker.put_batch",
             "knowledge.source.worker.put_identities",
             "knowledge.source.worker.renew",
+            "knowledge.suites.decision_label",
+            "knowledge.suites.decision_sample",
             "knowledge.vector_search_report",
             "live.catalogue.confirm",
             "live.query",
@@ -146,6 +150,13 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "grants.create",
             "grants.revoke",
             "insights.query",
+            "instance.bundle.get_part",
+            "instance.bundle.put_part",
+            "instance.export",
+            "instance.import",
+            "instance.transfer.delete",
+            "instance.transfer.get",
+            "instance.transfer.list",
             "knowledge.bulk_add",
             "knowledge.citations.check",
             "knowledge.get",
@@ -206,6 +217,10 @@ WRITE_ONLY: dict[str, str] = {
     "delegation.consent_link": (
         "writes its audit row and answers a signed link for the calling bot itself, built "
         "from the bot's own row and the request; it reads no row of a person"
+    ),
+    "instance.absorb": (
+        "it queues one absorb transfer and answers that row alone, the one it wrote; it "
+        "reads no transfer it did not write"
     ),
 }
 

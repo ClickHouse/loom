@@ -51,6 +51,7 @@ from server.knowledge.domain.citations import (
 from server.knowledge.domain.discussion import CitedSpan
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import documents as documents_repo
+from server.memory.domain.provenance import fenced_class
 from server.observability.budget_shape import note_budget_shape
 
 if TYPE_CHECKING:
@@ -212,12 +213,13 @@ async def first_unshared(org: str, namespace: str, citations: Sequence[Citation]
     document of `namespace` written for one user; None when every citation names the
     namespace's own shared documents or an address that holds none. What a row every
     reader of the namespace reads may cite."""
+    from server.knowledge.app import document_reads
+
     named = cited_namespaces(org, namespace, citations)
     keys = list(dict.fromkeys(c.ref.key for c in citations))
     # Every head, one the label condition hides from the writer included: the row's
     # readers may hold what the writer does not.
-    served = await copy_freshness.served(org, namespace, keys)
-    heads = await documents_repo.document_heads(org, namespace, served, own_write=True)
+    heads = await document_reads.served_heads(org, namespace, keys)
     for n, (citation, cited) in enumerate(zip(citations, named, strict=True)):
         head = heads.get(citation.ref.key)
         if cited != namespace or (head is not None and head.user_id != "-"):
@@ -382,7 +384,7 @@ async def _compared(
                         # the text, whichever revision holds it.
                         answer._doc_revision = row.revision
                         answer._doc_actor = row.actor
-                        answer._doc_source_class = row.source_class
+                        answer._doc_source_class = fenced_class(row.source_class)
                         answer._doc_ingested_at = row.ingested_at
                 answers.update(compared)
 

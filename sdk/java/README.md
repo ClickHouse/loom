@@ -30,7 +30,8 @@ no token):
 ```java
 LoomClient loom = LoomClient.builder().baseUrl("http://localhost:7777")
     .org("dev").namespace("local").agent("java-demo").build();
-loom.set("seat_pref", "Prefers an aisle seat on long flights.");
+// wait_for_verdict: answers once a search finds the memory
+loom.set("seat_pref", "Prefers an aisle seat on long flights.", Map.of("wait_for_verdict", true));
 System.out.println(loom.get("seat_pref").value());
 loom.search("which seat should I book?", 5).hits().forEach(h -> System.out.println(h.memoryKey()));
 loom.delete("seat_pref");

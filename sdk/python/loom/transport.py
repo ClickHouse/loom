@@ -80,6 +80,7 @@ from loom.errors import (
     NETWORK_ERROR_CODE,
     AuthInvalid,
     BackendUnavailable,
+    DelegationRequired,
     LoomError,
     NotAppliedError,
     PastTimeNotAnswered,
@@ -284,10 +285,9 @@ EVENT_STREAM = "text/event-stream"
 #: The assistant's chat route: OpenAI's chat request, answered by the Loom assistant.
 ASSISTANT_ROUTE = "/v1/assistant/chat/completions"
 # The routes outside the op endpoint that read `X-Loom-Audience`: the download keeps its
-# file to the audience, and the assistant's chat refuses one it cannot keep its answer to
-# (`assistant_audience_unsupported`). Every other route outside the op endpoint is sent
-# none: most refuse it (403 `audience_unsupported`), `/v1/whoami` would only report it,
-# and `/v1/health` would answer as to no caller.
+# file to the audience, and the assistant's chat writes its answer for it. Every other
+# route outside the op endpoint is sent none: most refuse it (403 `audience_unsupported`),
+# `/v1/whoami` would only report it, and `/v1/health` would answer as to no caller.
 _AUDIENCE_ROUTES = frozenset({DOWNLOAD_ROUTE, ASSISTANT_ROUTE})
 
 
@@ -405,6 +405,7 @@ _ARGUMENT_HEADERS = {
     "Idempotency-Key": "idempotency_key",
     "X-Loom-Namespace": "namespace",
     "X-Loom-On-Behalf-Of": "on_behalf_of",
+    "X-Loom-Audience": "audience",
 }
 
 # The header names the HTTP library reads or writes itself, as a refusal lists them: a
@@ -719,7 +720,7 @@ class Transport:
         key_source: str = "api_key",
         audience: str = "",
         require_write_labels: bool = False,
-        automatic_per_item: per_item.AutomaticPerItem = per_item.DEFAULT,
+        automatic_per_item: per_item.AutomaticPerItem = per_item.DEFAULT_AUTOMATIC_PER_ITEM,
     ) -> None:
         # Refused when built, not on the first call. `key_source` names where `api_key`
         # came from (`Credential.source`) in a refusal of it.
@@ -729,7 +730,7 @@ class Transport:
             raise _input_error(
                 "Transport: declare_session_protection needs a session_protection capsule"
             )
-        setting = per_item.checked(automatic_per_item)
+        setting = per_item.as_setting(automatic_per_item)
         if setting is None:
             raise _input_error("Transport: automatic_per_item must be True, False or 'own'")
         #: What a read the client makes on its own sends as `include_per_item`.
@@ -1456,6 +1457,8 @@ class Transport:
                     resp.status_code != 429
                     and policy.retries_status(resp.status_code)
                     and err.code not in _NEVER_RETRIED
+                    # A consent only the person gives: no resend passes it.
+                    and not isinstance(err, DelegationRequired)
                     # Only the server's `configuration` class stops a resend; `retryable: false`
                     # alone does not (an INTERNAL_ERROR on an idempotent op is worth one).
                     and err.detail.get("category") != "configuration"

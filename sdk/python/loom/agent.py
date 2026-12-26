@@ -54,8 +54,13 @@ from loom.live import LiveClient
 from loom.machine import MachineLogin
 from loom.memory import SENTINEL, MemoryClient
 from loom.namespace import NamespaceClient
-from loom.per_item import AUTOMATIC, FIELD, READ_HEADER, AutomaticPerItem
-from loom.per_item import DEFAULT as DEFAULT_AUTOMATIC_PER_ITEM
+from loom.per_item import (
+    AUTOMATIC,
+    DEFAULT_AUTOMATIC_PER_ITEM,
+    FIELD,
+    READ_HEADER,
+    AutomaticPerItem,
+)
 from loom.policy import PolicyClient
 from loom.procedure import ProcedureClient
 from loom.profile import ProfileClient

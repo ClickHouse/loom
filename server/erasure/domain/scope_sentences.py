@@ -83,7 +83,9 @@ HELD_SENTENCE: Final = (
 # copies in other namespaces and records them, so a later preview finds them.
 OUTSIDE_LINE: Final = (
     "An org-wide admin's confirmation erases these; otherwise they stay until an admin of "
-    "their namespace or an org-wide admin previews the person again and confirms."
+    "their namespace or an org-wide admin previews the person again and confirms. Those an "
+    "erasure by upstream ids alone leaves are listed only by a preview that matches one of "
+    "those ids in a namespace it searches."
 )
 # On every person receipt, beside the namespaces an erasure reached only to erase rows its
 # requester added from the identifier search: what it did not do there.
@@ -112,12 +114,12 @@ def requester_view(decisions_reach: str, recorded: object) -> View:
 # On every person receipt and export, in the same bytes whatever the person holds and
 # whether or not the person is a Loom user: what only a user erasure erases.
 USER_ERASURE_SENTENCE: Final = (
-    "A user erasure (an org-wide admin's `erasure.request` with the `user_id` scope) erases"
-    " everything Loom files under the user's id, the memories, documents and agent"
-    " conversations they wrote in every namespace, their personal collection, the requests"
-    " they filed and the read receipts and ledger rows naming them included, and revokes"
-    " their grants and group memberships, removing the access those gave (a person the"
-    " identity provider still provisions, or a grant to everyone, is admitted again)."
+    "A user erasure (an org-wide admin's erasure of one user id) erases everything Loom"
+    " files under the user's id, the memories, documents and agent conversations they wrote"
+    " in every namespace, their personal collection, the requests they filed and the read"
+    " receipts and ledger rows naming them included, and revokes their grants and group"
+    " memberships, removing the access those gave (a person the identity provider still"
+    " provisions, or a grant to everyone, is admitted again)."
 )
 # On every person export, after its view's words, whether or not such copies exist: the
 # copies of the person's words the requester's view leaves out.

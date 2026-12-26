@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 import pytest
 from loom.agent import Agent
+from loom.errors import from_response
 from loom.integrations import langgraph as lg
 from loom.session_protection import (
     AutomaticCaptureSuppressed,
@@ -101,6 +102,24 @@ def _store(**kw: Any) -> tuple[lg.LoomStore, _FakeMemory]:
     return lg.LoomStore(_FakeAgent(mem), **kw), mem  # type: ignore[arg-type]
 
 
+# A bot's write refused for declaring nothing when its run read nothing.
+UNDECLARED = {"code": "VALIDATION_FAILED", "reason": "derivation_required", "namespaces": []}
+
+
+class _RefusingMemory(_FakeMemory):
+    """Refuses each set that declares no `labels` with `UNDECLARED`, keeping its arguments."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.refused: list[dict[str, Any]] = []
+
+    async def set(self, key: str, value: Any, **kw: Any) -> dict[str, Any]:
+        if "labels" not in kw:
+            self.refused.append(kw)
+            raise from_response({"detail": UNDECLARED}, 422)
+        return await super().set(key, value, **kw)
+
+
 # ---- mapping ----
 
 
@@ -142,6 +161,7 @@ def test_put_get_delete_round_trip_with_tags_ttl_and_index_false() -> None:
     assert k == "lg/users/alice/prefs" and v == {"seat": "aisle"}
     assert kw["tags"] == ["tenant:acme", "lg:users", "lg:users/alice"]
     assert kw["memory_type"] == "semantic" and kw["ttl_seconds"] == 300
+    assert kw["wait_for_verdict"] is True  # a search right after the put finds the item
     assert mem.sets[1][2]["memory_type"] == "episodic" and "ttl_seconds" not in mem.sets[1][2]
 
     item = store.get(("users", "alice"), "prefs")
@@ -159,6 +179,16 @@ def test_put_get_delete_round_trip_with_tags_ttl_and_index_false() -> None:
     store.delete(("users", "alice"), "prefs")
     assert mem.deletes == ["lg/users/alice/prefs"]
     assert store.get(("users", "alice"), "prefs") is None
+
+
+def test_a_put_refused_for_declaring_nothing_goes_once_more_declaring_outside_content() -> None:
+    mem = _RefusingMemory()
+    store = lg.LoomStore(_FakeAgent(mem))  # type: ignore[arg-type]
+    store.put(("users", "alice"), "prefs", {"seat": "aisle"})
+    [(key, value, kw)] = mem.sets
+    assert (key, value, kw["labels"]) == ("lg/users/alice/prefs", {"seat": "aisle"}, [])
+    assert mem.refused == [{k: v for k, v in kw.items() if k != "labels"}]
+    assert store.get(("users", "alice"), "prefs").value == {"seat": "aisle"}
 
 
 def test_search_with_a_query_ranks_then_fetches_values_and_applies_prefix_filter_and_paging() -> (

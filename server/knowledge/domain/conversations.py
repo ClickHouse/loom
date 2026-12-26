@@ -110,6 +110,24 @@ THREAD_PUBLISH_KIND = "conversation_threads.publish"
 # under `users` the one saver its writes left on them ('-' none).
 STATE_PUBLISH_KIND = "conversation_states.publish"
 
+# Now on the Postgres clock, in whole seconds as a thread head's projection keeps them:
+# computed from the epoch, so the session's time zone does not enter it.
+HEAD_NOW_S = "to_timestamp(floor(extract(epoch FROM now())))"
+# A changed thread head's `updated_at`, the head aliased `t`: now, or a second past its
+# last write, so two writes of one head within a second never tie.
+HEAD_NEXT_S = f"GREATEST({HEAD_NOW_S}, t.updated_at + interval '1 second')"
+
+
+def thread_job_key(namespace: str, thread_id: str, user_id: str) -> str:
+    """The key a thread head's publications fold by: ASCII JSON, so its length is its
+    bytes."""
+    return json.dumps([namespace, thread_id, user_id])
+
+
+def thread_job_users(user_id: str) -> dict[str, dict[str, Any]]:
+    """A thread publication's `users`, which a user's erasure finds it by: none for '-'."""
+    return {} if user_id == "-" else {user_id: {}}
+
 
 def without_title_refused(raw_metadata: str) -> str:
     """The thread metadata as JSON without the `TITLE_REFUSED` mark; as stored when it has

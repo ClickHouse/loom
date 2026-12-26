@@ -176,7 +176,6 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
         raise ValidationError("cursor continues a tree; send it with tree")
     repo = CodeRepo()
     rid = rr.repository.repo_id
-    targets = await repo_scope.anchor_targets(org, [rid])
     call = _Call(
         org=org,
         repo=repo,
@@ -187,7 +186,7 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
         repo_label=rr.repository.name,
         repo_ref=dd.repo_ref(str(rr.cfg.git_remote or ""), str(rr.cfg.repo or ""), rid),
         requester=document_rules.review_actor(),
-        link_template=targets[rid].options.link_template if rid in targets else "",
+        link_template=await _link_template(org, rr.repository),
         model=_model(),
         input=input,
         started=time.monotonic(),
@@ -211,7 +210,7 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
             row = await _one(call, sf, tree_root="")  # DraftLimitError propagates: 409
         except _ScopeGone as gone:
             raise await _refusal(call, path, gone.fault, gone.head) from None
-        return _answer(call, [row], await _after(call, as_of))
+        return _answer(call, [row], await _after(call, as_of, one_build=True))
     note_budget_shape("tree")
     return await _tree(call, sf, as_of)
 
@@ -279,6 +278,13 @@ async def _require_gate() -> None:
             "not every replica reads drafts of new documents yet; retry once the rollout is done",
             retry_after_s=30,
         )
+
+
+async def _link_template(org: str, repository: repo_scope.Repository) -> str:
+    """The link template of the repository's own documents option, '' for none. The option
+    is read by id, which is the first configured name's where two share a remote."""
+    held = (await repo_scope.anchor_targets(org, [repository.repo_id])).get(repository.repo_id)
+    return held.options.link_template if held and held.repository == repository else ""
 
 
 async def _require_target(org: str, target: str, *, rr: repo_scope.ReadableRepository) -> None:
@@ -817,12 +823,15 @@ def _across(call: _Call) -> AsOfAcross:
     return call.across
 
 
-async def _after(call: _Call, as_of: dict[str, Any]) -> dict[str, Any]:
+async def _after(call: _Call, as_of: dict[str, Any], *, one_build: bool = False) -> dict[str, Any]:
     """The answer's block: for an entry another Loom instance indexes, made after the
     call's last read of the trunk's rows, across them; `as_of`, read at the start,
-    otherwise."""
+    otherwise. `one_build`: one document, gathered at one head (`AsOfAcross.after`); a
+    tree is not, since it lists its modules at the call's first read."""
     across = _across(call)
-    return as_of if across.watch is None else await across.after(settled=call.settled)
+    if across.watch is None:
+        return as_of
+    return await across.after(settled=call.settled, one_build=one_build)
 
 
 def _answer(

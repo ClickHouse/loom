@@ -60,6 +60,225 @@ def test_effective_action_defaults_to_tombstone() -> None:
     assert X.effective_action(_row(on_expire="bogus")) == "tombstone"
 
 
+@pytest.mark.parametrize("bulk", [False, True])
+@pytest.mark.parametrize("change", ["clear", "sweep", "replay", "schedule"])
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_a_restatement_cannot_restore_an_old_timer(
+    monkeypatch: pytest.MonkeyPatch, bulk: bool, change: str, postgres: bool
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.memory.app import bulk_set, set_commit
+    from server.memory.store import pg_memory, write_fence
+    from server.memory.store.rows import _hydrate, build_revision_row
+    from tests.unit.bulk_stubs import StubCH
+
+    read = _row(
+        memory_type="episodic",
+        expires_at=None,
+        capture_demote_days=None if change == "schedule" else 7,
+        content_sha256="ab" * 32,
+    )
+    # The text is unchanged. A replay starts another interval of the same
+    # length but with a different creation date.
+    repeated = build_revision_row(read, {"version": 104, "tags": ["notes"]})
+    assert repeated["capture_demote_days"] == read.capture_demote_days
+    if change in ("replay", "schedule"):
+        replay = read.model_copy(
+            update={
+                "memory_id": "33333333-3333-3333-3333-333333333333",
+                "created_at": _NOW,
+                "capture_demote_days": 7,
+            }
+        )
+        current = build_memory_version_row(replay, version=102)
+        assert X._still_expired(read, _NOW) == (change == "replay")
+        assert not X._still_expired(_hydrate(current), _NOW)
+    else:
+        changes = (
+            X.plan(read, now=_NOW, cfg=X.ExpiryConfig())
+            if change == "sweep"
+            else {"expires_at": None}
+        )
+        current = build_memory_version_row(read, version=102, **changes)
+        assert current["capture_demote_days"] is None
+    key = identity_key(read)
+    batch = SimpleNamespace(
+        memory_rows=[repeated],
+        embedding_rows=[],
+        existing_rows={read.memory_key: read},
+        existing_sha={read.memory_key: read.content_sha256},
+        deleted_heads={},
+    )
+    if postgres:
+        if bulk:
+            recheck = bulk_set._batch_recheck(batch)
+            with pytest.raises(pg_memory.HeadMoved):
+                recheck(key, current)
+        else:
+            with pytest.raises(pg_memory.HeadMoved):
+                pg_memory.write_recheck(read, repeated, restates=True)(current)
+        return
+    monkeypatch.setattr(
+        write_fence,
+        "memory_rows_by_identity_keys",
+        AsyncMock(return_value={key: _hydrate(current)}),
+    )
+    ch = StubCH(lookup_rows=[])
+    insert = AsyncMock(side_effect=AssertionError("wrote a stale timer"))
+    monkeypatch.setattr(ch, "insert", insert)
+    with pytest.raises(pg_memory.AdmissionContendedError):
+        if bulk:
+            await bulk_set._insert_batch(batch, ch)
+        else:
+            point = SimpleNamespace(
+                head=read,
+                existing=read,
+                memory_row=repeated,
+                inserted=False,
+                input=SimpleNamespace(if_match_sha256=""),
+            )
+            await set_commit._land_plain_clickhouse(point, ch, high=False)
+    insert.assert_not_awaited()
+
+
+@pytest.mark.parametrize("new_timer", [False, True])
+async def test_marking_a_capture_ready_keeps_the_current_timer(
+    monkeypatch: pytest.MonkeyPatch,
+    new_timer: bool,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.memory.app.observe import _ready_version
+    from server.memory.store import insert_versions_over_heads, pg_memory, write_fence
+    from server.memory.store.rows import _hydrate
+    from tests.unit.bulk_stubs import StubCH
+
+    old = _row(memory_type="episodic", expires_at=None, capture_demote_days=0)
+    current = _hydrate(
+        build_memory_version_row(old, version=102, **X.plan(old, now=_NOW, cfg=X.ExpiryConfig()))
+    )
+    if new_timer:
+        old, current = current, old.model_copy(update={"version": 104})
+    monkeypatch.setattr(
+        write_fence,
+        "memory_rows_by_identity_keys",
+        AsyncMock(return_value={identity_key(old): current}),
+    )
+    ch = StubCH(lookup_rows=[])
+    with pytest.raises(pg_memory.AdmissionContendedError):
+        await insert_versions_over_heads([_ready_version(old)], [old], ch=ch)
+    assert not ch.rows_for("loom.memory")
+    await insert_versions_over_heads([_ready_version(current)], [current], ch=ch)
+    (saved,) = ch.rows_for("loom.memory")
+    assert saved["capture_demote_days"] == current.capture_demote_days
+    assert saved["confidence"] == current.confidence
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        {"expires_at": None},
+        {"expires_at": _NOW + timedelta(days=30)},
+        {"content_sha256": "cd" * 32},
+    ],
+    ids=["clear", "expiry", "value"],
+)
+def test_an_edit_cannot_overwrite_the_start_of_a_new_capture(edit: dict[str, Any]) -> None:
+    from server.memory.store import pg_memory
+    from server.memory.store.rows import build_revision_row
+
+    read = _row(memory_type="episodic", expires_at=None, capture_demote_days=7)
+    replay = read.model_copy(
+        update={"memory_id": "33333333-3333-3333-3333-333333333333", "created_at": _NOW}
+    )
+    current = build_memory_version_row(replay, version=102)
+    pending = build_revision_row(
+        read, {"version": 104, **edit}, clear_expiry=edit == {"expires_at": None}
+    )
+    assert pending["capture_demote_days"] is None
+    recheck = pg_memory.write_recheck(read, pending, restates="content_sha256" not in edit)
+    with pytest.raises(pg_memory.HeadMoved):
+        recheck(current)
+    if edit.get("expires_at") is not None or "content_sha256" in edit:
+        # A batch can choose its version after lookup and after the recapture.
+        from server.memory.app import bulk_set
+        from server.memory.app.bulk_rows import _BulkWriteState
+
+        batch = _BulkWriteState(
+            memory_rows=[pending],
+            existing_rows={read.memory_key: read},
+            existing_sha={read.memory_key: read.content_sha256},
+        )
+        with pytest.raises(pg_memory.HeadMoved):
+            bulk_set._batch_recheck(batch)(identity_key(read), current)
+
+
+def test_capture_timer_cannot_delete_or_override_expiry() -> None:
+    from server.memory.store.rows import build_memory_version_row
+
+    capture = _row(memory_type="episodic", expires_at=None, capture_demote_days=7)
+    assert X.effective_action(capture) == "demote"
+    assert not X._still_expired(capture, capture.created_at + timedelta(days=6))
+    assert X._still_expired(capture, capture.created_at + timedelta(days=7))
+    assert not X.awaits_delete(capture)
+    change = X.plan(capture, now=_NOW, cfg=X.ExpiryConfig())
+    assert change == {"confidence": 0.4, "capture_demote_days": None}
+    updated = build_memory_version_row(capture, **change)
+    assert updated["capture_demote_days"] is None and updated["expires_at"] is None
+    assert build_memory_version_row(capture, tags=["ready"])["capture_demote_days"] == 7
+    for edit in (
+        {"expires_at": _NOW},
+        {"expires_at": None},
+        {"pinned": 1},
+        {"verified_by": "person"},
+        {"tombstoned_at": _NOW},
+        {"content_sha256": "changed"},
+    ):
+        assert build_memory_version_row(capture, **edit)["capture_demote_days"] is None
+
+
+@pytest.mark.parametrize("confidence", [0.0, 0.01, 0.04999])
+def test_capture_timer_never_raises_a_low_confidence(confidence: float) -> None:
+    row = _row(
+        memory_type="episodic", confidence=confidence, expires_at=None, capture_demote_days=7
+    )
+    assert X.plan(row, now=_NOW, cfg=X.ExpiryConfig()) == {
+        "confidence": confidence,
+        "capture_demote_days": None,
+    }
+
+
+@pytest.mark.parametrize("clear", [True, False])
+def test_restating_an_observation_keeps_its_timer_unless_cleared(clear: bool) -> None:
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import set_commit, write
+
+    src = _row(
+        memory_type="episodic", content_sha256="ac" * 32, expires_at=None, capture_demote_days=7
+    )
+    request = MemorySetInput(
+        org=src.org,
+        namespace=src.namespace,
+        agent=src.agent,
+        memory_key=src.memory_key,
+        value=src.value,
+        memory_type=src.memory_type,
+        clear_expiry=clear,
+    )
+    w = set_commit._SetWrite(
+        input=request, version=101, retyped_from="", existing=src, expires_at=None
+    )
+    w.serialized_value, w.new_sha = src.value, src.content_sha256
+    write._set_build_memory_row(w)
+    assert w.memory_row["capture_demote_days"] == (None if clear else 7)
+
+
+def test_a_renewed_timer_past_the_last_calendar_day_is_not_due() -> None:
+    row = _row(expires_at=None, capture_demote_days=2**32 - 1)
+    assert not X._still_expired(row, _NOW)
+
+
 def test_plans() -> None:
     cfg = X.ExpiryConfig(demote_factor=0.5, demote_floor=0.05)
     t = X.plan(_row(), now=_NOW, cfg=cfg)
@@ -155,6 +374,21 @@ def _stub(monkeypatch: pytest.MonkeyPatch, rows: list[MemoryRow]) -> tuple[_CH, 
     monkeypatch.setattr("server.memory.store.retire_vectors_for_keys", _retire_many)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     return ch, tombstoned_keys
+
+
+async def test_a_searchable_observation_keeps_its_low_score_in_the_mirror(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A write of the same observation as a semantic memory added a search vector.
+    row = _row(memory_type="semantic", expires_at=None, capture_demote_days=0, confidence=0.01)
+    ch, _ = _stub(monkeypatch, [row])
+    result = await X.run_pass(X.ExpiryConfig())
+    assert result.demoted == 1 and not result.failures
+    saved = ch.inserts[0][1][0]
+    assert saved["confidence"] == 0.01 and saved["capture_demote_days"] is None
+    assert _DEMOTE_REEMITS == [
+        (row.memory_key, {"confidence": 0.01, "expires_at": None, "version": saved["version"]})
+    ]
 
 
 @pytest.mark.asyncio
@@ -465,6 +699,8 @@ async def test_the_batch_statement_reads_the_projection_of_its_own_keys() -> Non
     due = probe[probe.index("WHERE ") + len("WHERE ") : probe.index(" LIMIT 1")]
     for term in (
         "expires_at <= now()",
+        "(toUInt64(toUnixTimestamp(created_at)) + toUInt64(capture_demote_days) * 86400)"
+        " <= toUnixTimestamp(now())",
         "AND NOT (lock_mode",
         "org = {org_filter:String}",
         "namespace = {ns_filter:String}",
@@ -473,12 +709,16 @@ async def test_the_batch_statement_reads_the_projection_of_its_own_keys() -> Non
         assert due.count(term) == 1, term
     key = "org, namespace, agent, user_id, session_id, memory_key"
     holders = f"({key}) IN ( SELECT {key} FROM loom.memory WHERE {due} )"
+    order = (
+        "ORDER BY coalesce(toUInt64(toUnixTimestamp(expires_at)), "
+        "(toUInt64(toUnixTimestamp(created_at)) + toUInt64(capture_demote_days) * 86400)) ASC"
+    )
     heads = (
         f"({key}) IN ( SELECT {key} FROM loom.memory FINAL WHERE {holders} AND {due} "
-        "ORDER BY expires_at ASC LIMIT {lim:UInt32} )"
+        f"{order} LIMIT {{lim:UInt32}} )"
     )
     assert batch.endswith(
-        f"FROM loom.memory FINAL WHERE {heads} AND {due} ORDER BY expires_at ASC "
+        f"FROM loom.memory FINAL WHERE {heads} AND {due} {order} "
         "LIMIT {lim:UInt32} SETTINGS select_sequential_consistency = 1"
     ), batch
     assert params == {"lim": 7, "org_filter": "o", "ns_filter": "n", "refused": ["held"]}
@@ -1425,7 +1665,11 @@ async def test_committed_expiry_finishes_followups_after_repeated_cancellation(
             assert _DEMOTE_REEMITS == [
                 (
                     source.memory_key,
-                    X._demote_overrides(source, X.ExpiryConfig()) | {"version": written["version"]},
+                    {
+                        "expires_at": None,
+                        "confidence": written["confidence"],
+                        "version": written["version"],
+                    },
                 )
             ]
         else:

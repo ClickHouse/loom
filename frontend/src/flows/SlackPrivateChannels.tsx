@@ -4,6 +4,8 @@
  * `slack_private_channels`) and `namespace.get` answers the place restricted. Where it
  * answers standard, one line says how a person restricts the place; while that read is out
  * or failed, nothing is shown, and the server refuses a private source there either way.
+ * Access for each channel's members is offered only where the list answers
+ * `slack_private_channel_members`; elsewhere every reader of the place is the one choice.
  */
 import { useState } from "react";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -14,6 +16,7 @@ import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { docsUrl } from "../lib/docsLinks";
 import { useAbortableEffect } from "../lib/hooks";
 import { SLACK_PRIVATE_WORDS as WORDS, type PrivateAccess, type SourceForm } from "../lib/knowledgeSources";
+import { useStore } from "../lib/state";
 import type { SetField } from "./SourceRegistrationFields";
 
 export type Classification = "standard" | "restricted";
@@ -46,6 +49,7 @@ export function SlackPrivateChannels({
   namespace,
   title,
   classification,
+  members,
 }: {
   form: SourceForm;
   set: SetField;
@@ -53,7 +57,10 @@ export function SlackPrivateChannels({
   /** What the form calls the place. */
   title: string;
   classification: Classification | null;
+  /** The deployment offers access for each channel's members (`slack_private_channel_members`). */
+  members: boolean;
 }) {
+  const signInOff = useStore((s) => s.whoami?.authenticated === false);
   if (classification === null) return null;
   if (classification === "standard") {
     const command = WORDS.command(namespace);
@@ -71,6 +78,10 @@ export function SlackPrivateChannels({
     );
   }
   const on = form.privateChannels !== "";
+  const first: PrivateAccess = members ? "members" : "namespace";
+  // The list answers no member access when sign-in is off or mirrored sources are: name the
+  // one that is.
+  const membersOff = signInOff ? WORDS.membersSignInOff : WORDS.membersOff;
   return (
     <fieldset className="space-y-2">
       <legend className="mb-1.5 block text-xs font-medium text-text-muted">{WORDS.legend}</legend>
@@ -78,7 +89,7 @@ export function SlackPrivateChannels({
         <Checkbox
           label={WORDS.read}
           checked={on}
-          onCheckedChange={(v) => set("privateChannels", v === true ? "members" : "")}
+          onCheckedChange={(v) => set("privateChannels", v === true ? first : "")}
           aria-describedby="ksrc-private-help"
         />
         <p id="ksrc-private-help" className="mt-1 text-xs text-text-muted">
@@ -88,12 +99,13 @@ export function SlackPrivateChannels({
       {on && (
         <ChoiceGroup<PrivateAccess>
           label={WORDS.access}
-          value={form.privateChannels || "members"}
+          value={form.privateChannels || first}
           onChange={(v) => set("privateChannels", v)}
           options={[
-            { value: "members", label: WORDS.members, hint: WORDS.membersHint },
-            { value: "namespace", label: WORDS.namespace(title), hint: WORDS.namespaceHint },
+            ...(members ? [{ value: "members" as const, label: WORDS.members, hint: WORDS.membersHint }] : []),
+            { value: "namespace" as const, label: WORDS.namespace(title), hint: WORDS.namespaceHint },
           ]}
+          description={members ? undefined : membersOff}
         />
       )}
       {form.privateChannels === "namespace" && (

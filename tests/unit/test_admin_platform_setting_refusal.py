@@ -104,6 +104,22 @@ async def test_a_body_that_names_no_setting_keeps_the_generic_refusal(
     assert answer.json()["detail"]["message"].startswith(GENERIC)
 
 
+async def test_a_body_nested_past_the_parsers_depth_keeps_the_generic_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the refusal's read of a body raises `RecursionError` out of the gate,
+    which answered 500. The body is sent as text: the route parses a JSON body itself,
+    before the gate, and refuses one it cannot read."""
+    _as(monkeypatch, principal("org_admin", namespaces=()))
+    transport = httpx.ASGITransport(app=_app(), raise_app_exceptions=False)
+    headers = {"authorization": "Bearer token", "content-type": "text/plain"}
+    async with httpx.AsyncClient(transport=transport, base_url="https://loom.example") as client:
+        answer = await client.post(PATH, content="[" * 100_000 + "]" * 100_000, headers=headers)
+
+    assert answer.status_code == 403
+    assert answer.json()["detail"]["message"].startswith(GENERIC)
+
+
 async def test_a_caller_without_a_token_is_told_nothing_of_the_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

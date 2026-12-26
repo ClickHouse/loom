@@ -9,6 +9,9 @@ on:
       - sdk/python/**
       - pyproject.toml
       - tests/unit/snapshots/assistant_contract.json
+      # The abstention lines and coverage words the dashboard shares with the app.
+      - tests/fixtures/abstention_lines.json
+      - tests/fixtures/coverage_phrases.json
       # The image's base pins match the source worker's; both carry the license files.
       - source_worker/Dockerfile
       - LICENSE
@@ -20,6 +23,9 @@ on:
       - sdk/python/**
       - pyproject.toml
       - tests/unit/snapshots/assistant_contract.json
+      # The abstention lines and coverage words the dashboard shares with the app.
+      - tests/fixtures/abstention_lines.json
+      - tests/fixtures/coverage_phrases.json
       # The image's base pins match the source worker's; both carry the license files.
       - source_worker/Dockerfile
       - LICENSE
@@ -55,13 +61,16 @@ jobs:
           persist-credentials: false
           # The app depends on the Python SDK by path; the root pyproject carries the
           # lint, type-check and test configuration; the stream fixtures are checked
-          # against the assistant contract snapshot; the image's base pins against the
-          # source worker's.
+          # against the assistant contract snapshot; the source lines against the
+          # dashboard's shared abstention and coverage cases; the image's base pins
+          # against the source worker's.
           sparse-checkout: |
             /chat_app/
             /sdk/python/
             /pyproject.toml
             /tests/unit/snapshots/assistant_contract.json
+            /tests/fixtures/abstention_lines.json
+            /tests/fixtures/coverage_phrases.json
             /source_worker/Dockerfile
           sparse-checkout-cone-mode: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -83,6 +92,11 @@ jobs:
           done
           docker logs chat-app-pg
           exit 1
+      - name: Install Pillow build headers
+        # The lock builds Pillow from source; FreeType draws the charts' text.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libjpeg-dev zlib1g-dev libfreetype-dev
       - name: Build and install the app wheel
         # The tests run against exactly the lock's dependency set. The export names the
         # SDK by its path from chat_app/, so it is installed from there.
@@ -149,6 +163,10 @@ jobs:
           sparse-checkout-cone-mode: false
       - name: Build the image
         run: docker build -f chat_app/Dockerfile -t loom-chat-app:smoke .
+      - name: Check the image's Pillow draws text
+        run: |
+          docker run --rm --entrypoint python loom-chat-app:smoke -IBc \
+            "from PIL import features; raise SystemExit(not features.check('freetype2'))"
       - name: Check a config in the chart's shape, and a refused one
         run: |
           set -euo pipefail

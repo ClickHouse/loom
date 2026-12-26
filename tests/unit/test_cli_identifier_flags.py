@@ -35,6 +35,10 @@ EXCEPTIONS = frozenset(
         ("loom erasure speaker erase", "--keep-title"),
         # Not the person: a member id the preview found from an email that is someone else's.
         ("loom erasure speaker preview", "--leave-out-slack-user-id"),
+        # A switch that names no source: the deployment's own stores, moved away from,
+        # serve again.
+        ("loom deployment move", "--release-source"),
+        ("loom lite", "--release-source"),
         # Not a Loom source: a Notion data source (Notion's `data_source` object, a table of
         # rows), named as the `exclude_data_source` item each adds.
         ("loom knowledge source add", "--exclude-data-source"),

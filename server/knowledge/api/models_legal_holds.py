@@ -90,7 +90,7 @@ class TargetCoverage(BaseModel):
 class WaitingErasure(BaseModel):
     # The erasure, as `erasure.status` takes it.
     erasure_id: str
-    # The reference its requester gave, "" for none.
+    # The reference its waiting rows carry, "" for none.
     reference: str = ""
     # Its documents the hold keeps, not erased yet.
     documents: int

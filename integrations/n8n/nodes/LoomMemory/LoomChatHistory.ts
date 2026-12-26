@@ -7,6 +7,7 @@ import {
   mapChatMessagesToStoredMessages,
   mapStoredMessagesToChatMessages,
 } from "@langchain/core/messages";
+import { remember } from "../client";
 
 type Row = { memory_key: string; value?: unknown; value_truncated?: boolean };
 type WayForward = { route?: string; change?: string; link?: string };
@@ -122,8 +123,8 @@ export class LoomChatHistory extends BaseListChatMessageHistory {
   async addMessage(message: BaseMessage): Promise<void> {
     const stamp = BigInt(Date.now()) * 1_000_000n;
     lastStamp = stamp > lastStamp ? stamp : lastStamp + 1n;
-    const answer = await this.agent.call(
-      "memory.set",
+    const answer = await remember(
+      this.agent,
       {
         memory_key: `${PREFIX}${lastStamp.toString().padStart(20, "0")}-${randomBytes(4).toString("hex")}`,
         value: JSON.stringify(mapChatMessagesToStoredMessages([message])[0]),

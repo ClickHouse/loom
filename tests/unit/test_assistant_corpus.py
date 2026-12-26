@@ -25,7 +25,9 @@ from server.assistant.app import (
     service,
     tools,
 )
+from server.assistant.app.charts import CHART_TOOL
 from server.assistant.domain import context, corpus, corpus_context, instructions
+from server.assistant.domain.answer_set import AnswerSet
 from server.core import ttl_cache
 from server.core.errors import AssistantUpstreamError
 from server.core.read_envelope import LegCoverage, present_coverage
@@ -42,7 +44,7 @@ from server.operations.toolsets import (
 )
 from server.settings import settings
 from server.transport.mcp_context import CONTEXT_FIXED_SETS
-from tests.unit._assistant_script import Turn, run_answer, tool_call
+from tests.unit._assistant_script import Turn, run_answer, tool_call, unlabelled
 from tests.unit.clock_fake import ManualClock
 
 SOURCE = {"type": "source", "namespace": "handbook", "name": "wiki", "kind": "web"}
@@ -136,7 +138,7 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> Seam:
 
     monkeypatch.setattr(runtime, "_afford", affordable)
     monkeypatch.setattr(tools.Tools, "read_op", read_op)
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(namespace_guide, "current_guide", guide)
     return seam
 
@@ -157,7 +159,8 @@ class Replay:
         self.offered.append(descriptors)
         self.system.append(messages[0]["content"] if messages[0]["role"] == "system" else "")
         self.sent.append(list(messages))
-        turn.sent = turn.usage_complete = True
+        turn.mark_sent()
+        turn.usage_complete = True
         turn.usage = Usage(100, 10)
         step = len(self.offered) - 1
         if step < len(self.calls):
@@ -260,7 +263,8 @@ def test_a_corpus_answer_is_offered_the_same_tools_whatever_it_asks(
         _run(monkeypatch, question, replay)
         sent.append(json.dumps(replay.offered[0]))
     assert sent[0] == sent[1]
-    assert _names(json.loads(sent[0])) == _tool_names(corpus.ROSTER)
+    # With a query op among them, the chart tool too.
+    assert _names(json.loads(sent[0])) == _tool_names(corpus.ROSTER) | {CHART_TOOL}
 
 
 @pytest.mark.parametrize("sql", [True, False])
@@ -269,14 +273,16 @@ def test_the_tools_offered_in_and_outside_corpus_mode(
 ) -> None:
     monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: sql)
     withheld = set() if sql else {"loom_insights_query"}
+    # The chart tool comes with a query op.
+    charted = {CHART_TOOL} if sql else set()
     in_corpus = Replay()
     _run(monkeypatch, QUESTION, in_corpus)
-    assert _names(in_corpus.offered[0]) == _tool_names(corpus.ROSTER) - withheld
+    assert _names(in_corpus.offered[0]) == (_tool_names(corpus.ROSTER) - withheld) | charted
     offline.catalogue = {"sources": [REGISTRATION], "truncated": False}
     outside = Replay()
     # Another reader, so the catalogue is read again and not served from the kept one.
     _run(monkeypatch, QUESTION, outside, reader_digest="reader-b")
-    assert _names(outside.offered[0]) == _tool_names(context.ROSTER) - withheld
+    assert _names(outside.offered[0]) == (_tool_names(context.ROSTER) - withheld) | charted
     # `loom_fetch` pages a long document and reads a cited revision in either mode.
     fetch = [
         next(d for d in replay.offered[0] if d["function"]["name"] == "loom_fetch")
@@ -406,6 +412,55 @@ def test_a_failed_request_fails_the_whole_catalogue_read(monkeypatch: pytest.Mon
     assert len(bodies) == 2
     assert read == catalogue.CatalogueRead((), more=False, failed=True, partial=False, size=0)
     assert not catalogue.corpus_of(read)
+
+
+# One document source in each namespace of an answer's set.
+SET_SOURCES = {
+    ns: {"type": "source", "namespace": ns, "name": f"{ns}-wiki", "kind": "web"}
+    for ns in ("handbook", "docs-public", "docs-guides")
+}
+
+
+def test_an_answer_over_a_set_reads_the_catalogue_of_every_namespace_of_it(
+    offline: Seam, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One request names the set, home first, and the answer's catalogue lists a source
+    of each namespace: a namespace of the set alone that holds a corpus puts the answer
+    in corpus mode."""
+    members = tuple(SET_SOURCES)
+    offline.catalogue = {"sources": list(SET_SOURCES.values()), "truncated": False}
+    replay = Replay()
+    state = _run(monkeypatch, QUESTION, replay, members=members, reader_digest="reader-set")
+    ((op, body),) = offline.reads
+    assert (op, body["namespace"], body["namespaces"]) == (
+        "knowledge.catalog",
+        "handbook",
+        ["docs-public", "docs-guides"],
+    )
+    assert state.corpus
+    assert all(card["name"] in replay.system[0] for card in SET_SOURCES.values())
+
+
+def test_two_sets_of_one_reader_never_share_a_kept_catalogue(
+    offline: Seam, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same reader over its home namespace, then over a set that adds a namespace,
+    reads the catalogue twice, the second time with the added namespace's source; the
+    same set again is served from the kept one."""
+    home, public = SET_SOURCES["handbook"], SET_SOURCES["docs-public"]
+    systems = []
+    for members, cards in (
+        (("handbook",), [home]),
+        (("handbook", "docs-public"), [home, public]),
+        (("handbook", "docs-public"), [home, public]),
+    ):
+        offline.catalogue = {"sources": cards, "truncated": False}
+        replay = Replay()
+        _run(monkeypatch, QUESTION, replay, members=members, reader_digest="reader-sets")
+        systems.append(replay.system[0])
+    assert [body["namespaces"] for _, body in offline.reads] == [[], ["docs-public"]]
+    assert public["name"] not in systems[0] and public["name"] in systems[1]
+    assert systems[2] == systems[1]
 
 
 def test_the_host_search_is_the_listed_tool_in_the_answers_namespace(
@@ -914,13 +969,14 @@ def test_an_answer_keeps_its_catalogue_by_its_tickets_reader_and_mirror_admissio
             "answer-token",
             1,
             "viewer",
+            AnswerSet("handbook", ("handbook",)),
             reads_mirrors=reads_mirrors,
             reader_digest=reader,
         )
 
         async def answer() -> None:
             messages = [{"role": "user", "content": QUESTION}]
-            async for _ in runtime.stream(ticket, messages, runtime.Answer()):
+            async for _ in runtime.stream(ticket, messages, runtime.Answer(ticket.answer_set)):
                 pass
 
         asyncio.run(answer())

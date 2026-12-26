@@ -14,6 +14,30 @@ who holds a grant of their own and is active, with `who` replacing fields (`ABSE
 drops one) and `who_error` refusing instead. `/v1/ops.capabilities` answers
 `capabilities`, recording each request in `capabilities_asked`, and `/v1/health/ready`
 answers `health_status`.
+
+The stream's `loom.citations` event echoes what the answer read, as Loom does: the home
+namespace and the namespaces the request's `loom` object named, and the audience it sent,
+lower-cased, and `history_used` reporting every history message the request sent as read,
+with `echo` replacing fields (`ABSENT` drops one) and `coverage`, when set,
+replacing the fixture's coverage. `/v1/identity.members_in` answers whether every person
+is in `members[group]`, with `members_answer`, when set, sent as the answer instead and
+`members_error` refusing instead. `/v1/stewardship.get` answers `stewards[target_kind]`,
+or not found, after `stewardship_delay_s`, with `stewardship_error` refusing instead,
+recording each body and its headers in `stewardship_asked`. `/v1/knowledge.catalog`
+answers `catalogs[person]`, by the person the request acts for ('' for the app itself), or
+no source, with the sources of the namespaces the request names, and `catalog_error`
+refusing instead, recording each body and its headers in `catalog_asked`.
+
+`charts` are sent as `loom.chart` events before the citations event, and `completion`
+replaces fields of the stream's completion (`ABSENT` drops one).
+`/v1/assistant.feedback.submit` records each body and its headers in `feedback_asked`
+and keeps the latest label per run and person acted for in `labels`, each submit taking
+the next of `feedback_delays_s` first while any is left; it answers the next of
+`feedback_errors` instead while any is left, and as a Loom that predates the op, an
+uncoded 404, while `feedback_served` is False.
+
+`ops` names every op called, in order, the chat route as `assistant.ask`: `/v1/whoami`,
+`/v1/health/ready` and the token endpoint are no ops.
 """
 
 from __future__ import annotations
@@ -35,6 +59,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 STREAMS = Path(__file__).parent / "fixtures" / "streams"
+JOURNEYS = Path(__file__).parent / "fixtures" / "journeys"
 APP_SUBJECT = "sa:chat-app"
 ABSENT: Any = object()  # a `who` value that drops the field from the answer
 _POLL_S = 0.05
@@ -60,6 +85,10 @@ def refusal(reason: str, run_id: str) -> tuple[int, dict[str, Any]]:
     return _DUPLICATE["status"], {**_DUPLICATE["detail"], **changed}
 
 
+def _is(event: Any, kind: str) -> bool:
+    return isinstance(event, dict) and event.get("object") == kind
+
+
 def _replaced(value: Any, old: str, new: str) -> Any:
     if isinstance(value, str):
         return value.replace(old, new)
@@ -81,6 +110,7 @@ class FakeLoom:
         self.token_forms: list[dict[str, str]] = []  # each token request's form
         self.redeem_error: tuple[int, dict[str, Any]] | None = None  # status, body
         self.questions: list[str] = []
+        self.messages: list[list[dict[str, Any]]] = []  # each request's messages, in order
         # The request id, the person acted for and the unmapped person of each request.
         self.headers: list[dict[str, str]] = []
         self.who: dict[str, Any] = {}  # fields replacing whoami's answer
@@ -91,10 +121,36 @@ class FakeLoom:
         ]
         self.capabilities: dict[str, Any] = {
             "audit_reads_required": "off",
-            "ops": [{"name": "assistant.ask", "request_fields": ["question", "turn_key"]}],
+            "ops": [
+                {"name": "assistant.ask", "request_fields": ["question", "turn_key", "audience"]}
+            ],
         }
+        self.options: list[dict[str, Any]] = []  # the body's `loom` object of each request
+        self.echo: dict[str, Any] = {}  # fields replacing the citations event's echo
+        self.coverage: dict[str, Any] | None = None  # replaces the fixture's coverage
+        self.members: dict[str, set[str]] = {}  # `group:<id>` -> its members' emails
+        self.members_answer: dict[str, Any] | None = None  # sent instead of the computed one
+        self.members_error: tuple[int, dict[str, Any]] | None = None
+        self.members_asked: list[dict[str, Any]] = []  # each identity.members_in body
         self.capabilities_asked: list[dict[str, Any]] = []  # each request's body
+        self.stewards: dict[str, dict[str, Any]] = {}  # target kind -> stewardship.get answer
+        self.stewardship_delay_s = 0.0
+        self.stewardship_error: tuple[int, dict[str, Any]] | None = None
+        # The body and the headers of each stewardship.get.
+        self.stewardship_asked: list[tuple[dict[str, Any], dict[str, str]]] = []
+        self.catalogs: dict[str, dict[str, Any]] = {}  # person acted for -> the answer
+        self.catalog_error: tuple[int, dict[str, Any]] | None = None
+        # The body and the headers of each knowledge.catalog.
+        self.catalog_asked: list[tuple[dict[str, Any], dict[str, str]]] = []
+        self.ops: list[str] = []  # every op called, in order
         self.health_status = 200
+        self.charts: list[dict[str, Any]] = []  # each a `loom.chart` event's chart
+        self.completion: dict[str, Any] = {}  # fields replacing the completion's
+        self.feedback_served = True
+        self.feedback_errors: list[tuple[int, dict[str, Any]]] = []  # status, detail
+        self.feedback_delays_s: list[float] = []  # how long each next submit takes
+        self.feedback_asked: list[tuple[dict[str, Any], dict[str, str]]] = []
+        self.labels: dict[tuple[str, str], str] = {}  # (run, person) -> latest label
         # question -> an error event sent once the stream started
         self.stream_errors: dict[str, dict[str, Any]] = {}
         # "loom:first" and "loom:[DONE]" as each stream sends them; a test may add its
@@ -150,14 +206,18 @@ class FakeLoom:
 
     async def _chat(self, request: Request) -> Response:
         body = await request.json()
-        key = str((body.get("loom") or {}).get("turn_key") or "")
+        options = dict(body.get("loom") or {})
+        key = str(options.get("turn_key") or "")
         question = str(body["messages"][-1]["content"])
         request_id = request.headers.get("X-Request-Id", "")
         sent = {name: request.headers.get(name, "") for name in _SENT}
         with self._lock:
+            self.ops.append("assistant.ask")
+            self.options.append(options)
             self.requests.append(key)
             self.bearers.append(request.headers.get("Authorization", ""))
             self.questions.append(question)
+            self.messages.append(list(body["messages"]))
             self.headers.append(sent)
         if question in self.errors:
             status, detail = self.errors[question]
@@ -168,7 +228,17 @@ class FakeLoom:
                 self.refused[reason] += 1
             status, detail = refusal(reason, run_id)
             return JSONResponse({"detail": detail}, status, {"X-Request-Id": request_id})
-        events = _replaced(self.events, "<run_id>", run_id)
+        read = len(body["messages"]) - 1
+        events = [
+            self._echoed(e, options, read) for e in _replaced(self.events, "<run_id>", run_id)
+        ]
+        if self.charts:
+            at = next(i for i, e in enumerate(events) if _is(e, "loom.citations"))
+            charts = [
+                {"object": "loom.chart", "id": run_id, "choices": [], "chart": c}
+                for c in self.charts
+            ]
+            events = [*events[:at], *charts, *events[at:]]
         if question in self.stream_errors:
             events = [events[0], {"error": self.stream_errors[question]}]
         answer = self.answers.get(question)
@@ -177,6 +247,81 @@ class FakeLoom:
             media_type="text/event-stream",
             headers={"X-Request-Id": request_id},
         )
+
+    def _echoed(self, event: Any, options: dict[str, Any], read: int) -> Any:
+        if not isinstance(event, dict) or event.get("object") != "loom.citations":
+            return event
+        echo: dict[str, Any] = {
+            "namespaces_read": ["handbook", *(options.get("namespaces") or [])],
+            "namespaces_unread_count": 0,
+            "history_used": {"read": read, "left_out": 0, "cut": 0},
+        }
+        if options.get("audience") is not None:
+            echo["audience"] = str(options["audience"]).strip().lower()
+        echo |= self.echo
+        if self.coverage is not None:
+            echo["coverage"] = self.coverage
+        return {k: v for k, v in (event | echo).items() if v is not ABSENT}
+
+    async def _members_in(self, request: Request) -> Response:
+        body = await request.json()
+        with self._lock:
+            self.ops.append("identity.members_in")
+            self.members_asked.append(body)
+        if self.members_error is not None:
+            status, detail = self.members_error
+            return JSONResponse({"detail": detail}, status)
+        if self.members_answer is not None:
+            return JSONResponse(self.members_answer)
+        members = self.members.get(str(body.get("group")), set())
+        persons = [str(p) for p in body.get("persons") or []]
+        return JSONResponse({"all_members": all(p in members for p in persons), "unresolved": 0})
+
+    async def _stewardship(self, request: Request) -> Response:
+        body = await request.json()
+        with self._lock:
+            self.ops.append("stewardship.get")
+            self.stewardship_asked.append((body, {n: request.headers.get(n, "") for n in _SENT}))
+        if self.stewardship_delay_s:
+            await asyncio.sleep(self.stewardship_delay_s)
+        if self.stewardship_error is not None:
+            status, detail = self.stewardship_error
+            return JSONResponse({"detail": detail}, status)
+        found = self.stewards.get(str(body.get("target_kind")))
+        return JSONResponse(found if found is not None else {"found": False, "reviews": []})
+
+    async def _catalog(self, request: Request) -> Response:
+        body = await request.json()
+        sent = {n: request.headers.get(n, "") for n in _SENT}
+        with self._lock:
+            self.ops.append("knowledge.catalog")
+            self.catalog_asked.append((body, sent))
+        if self.catalog_error is not None:
+            status, detail = self.catalog_error
+            return JSONResponse({"detail": detail}, status)
+        answer = self.catalogs.get(sent["X-Loom-On-Behalf-Of"], {"sources": []})
+        named = {body.get("namespace"), *body.get("namespaces", ())}
+        sources = [c for c in answer.get("sources", ()) if c.get("namespace") in named]
+        return JSONResponse({**answer, "sources": sources})
+
+    async def _feedback(self, request: Request) -> Response:
+        body = await request.json()
+        sent = {n: request.headers.get(n, "") for n in _SENT}
+        with self._lock:
+            self.ops.append("assistant.feedback.submit")
+            self.feedback_asked.append((body, sent))
+            error = self.feedback_errors.pop(0) if self.feedback_errors else None
+            delay_s = self.feedback_delays_s.pop(0) if self.feedback_delays_s else 0.0
+        await asyncio.sleep(delay_s)
+        if not self.feedback_served:
+            return JSONResponse({"detail": "Not Found"}, 404)
+        if error is not None:
+            status, detail = error
+            return JSONResponse({"detail": detail}, status)
+        with self._lock:
+            self.labels[(str(body["run_id"]), sent["X-Loom-On-Behalf-Of"])] = str(body["label"])
+        answer = json.loads((JOURNEYS / "feedback_submit.json").read_text(encoding="utf-8"))
+        return JSONResponse(answer["answer"] | {"run_id": body["run_id"], "label": body["label"]})
 
     async def _whoami(self, request: Request) -> Response:
         asked = {name: request.headers.get(name, "") for name in _SENT}
@@ -212,6 +357,7 @@ class FakeLoom:
     async def _capabilities(self, request: Request) -> Response:
         body = await request.json()
         with self._lock:
+            self.ops.append("ops.capabilities")
             self.capabilities_asked.append(body)
         return JSONResponse(self.capabilities)
 
@@ -245,7 +391,8 @@ class FakeLoom:
                             return
                         await asyncio.sleep(_POLL_S)
                 if event.get("object") == "loom.done":
-                    event["completion"]["request_id"] = request_id
+                    done = event["completion"] | {"request_id": request_id} | self.completion
+                    event["completion"] = {k: v for k, v in done.items() if v is not ABSENT}
                 if answer is not None:
                     for choice in event.get("choices") or []:
                         if (choice.get("delta") or {}).get("content"):
@@ -283,6 +430,10 @@ class FakeLoom:
                 Route("/oauth/token", self._token, methods=["POST"]),
                 Route("/v1/whoami", self._whoami, methods=["GET"]),
                 Route("/v1/ops.capabilities", self._capabilities, methods=["POST"]),
+                Route("/v1/identity.members_in", self._members_in, methods=["POST"]),
+                Route("/v1/stewardship.get", self._stewardship, methods=["POST"]),
+                Route("/v1/knowledge.catalog", self._catalog, methods=["POST"]),
+                Route("/v1/assistant.feedback.submit", self._feedback, methods=["POST"]),
                 Route("/v1/health/ready", self._health, methods=["GET"]),
             ]
         )

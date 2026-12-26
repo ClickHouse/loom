@@ -6,6 +6,7 @@
   from a write to its being searchable. It stops at the read's deadline
   (`outcome=deadline`: LOOM_PG_PROJECTION_WAIT_MS, or what a re-entrant pass has left):
   the op answers 503 PROJECTION_BEHIND, a report that may skip the projection reads on.
+  A proposal queue still missing a row after the wait reports `outcome=unpublished`.
 - `loom.pg.projection_lag_ms`: from a revision's commit transaction's start to its
   delivery clearing its last search target (the document landed, or a claim settled a
   revision no longer served unsent), on Postgres's clock, recorded once that commits

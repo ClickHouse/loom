@@ -12,6 +12,15 @@ The classes are `documents`, `memory`, `code`, `conversations`, `entities`, `tra
 and `other`. Each has a default method, a platform setting, and each scope of it an
 override. The status lists a class's scopes only where the namespace holds its vectors
 or set its method.
+
+A search ranks a document namespace with no `method` row by the documents default, and
+`hnsw` or `ivf` there by the scan: a graph or clusters are built only for a namespace
+set to one. A filtered search reads a namespace's `hnsw` index while its filters keep at
+least `vector_filter_postfilter_min_share` of the namespace's rows, and its scan
+otherwise. A memory search and a write's conflict check candidate read rank a scope
+with no memory `method` row by the memory default, and `hnsw` there by the scan; an
+`exact` memory default also turns the codes-first read of a memory search's main fact
+leg off. No search reads the other classes' defaults.
 """
 
 from __future__ import annotations
@@ -137,23 +146,41 @@ class VectorIvfStatus(BaseModel):
 
 
 class VectorCopyStatus(BaseModel):
-    """The namespace's coded copy of a class's vectors, which searches rescore from once
-    ready."""
+    """The namespace's coded copy of a class's vectors, which its searches read.
 
-    # 'waiting' (the upgrade that writes copies is not on every replica yet), 'queued'
-    # (a build slot is to come), 'backfilling' or 'ready'.
+    It holds every vector of the namespace's live chunks of the serving model."""
+
+    # 'ready': every chunk write stores its vector in the copy first. 'waiting', 'queued'
+    # and 'backfilling' are the states of a copy still being filled, which only an older
+    # server answers during a rolling upgrade.
     state: CopyState
-    # Rows copied and rows to copy, of the serving model. `copied` is an upper bound (a
-    # batch counts every row of the addresses it walked), never shown past `total`.
+    # The namespace's live chunk rows of the serving model, each of which has its copy
+    # row: `copied` equals `total`.
     copied: int = 0
     total: int = 0
-    # Whole percent of copied over total, rounded down; 100 only once ready. The CLI and
-    # the dashboard print this figure.
+    # Whole percent of copied over total, rounded down: 100 once ready. The CLI and the
+    # dashboard print this figure.
     progress: int = Field(default=0, ge=0, le=100)
     started_at: datetime | None = None
     ready_at: datetime | None = None
-    # Why a copy that was ready is filled again: 'copy_rows_missing', or ''.
+    # Why a copy that was ready is filled again; '' from this server, which never fills
+    # a copy again.
     reason: str = ""
+
+
+class ReplicaWarmth(BaseModel):
+    """One ClickHouse replica and whether it holds the scope's graph loaded."""
+
+    # The replica's host name for a platform admin; for anyone else its place, from 1,
+    # among the replicas in host-name order.
+    replica: str
+    # Whether the replica has loaded the graph since it started, with no cache miss since.
+    warm: bool
+    # When the index worker found the graph loaded on the replica; null before that.
+    warmed_at: datetime | None = None
+    # Seconds from the replica's last restart until the index worker found the graph
+    # loaded on it; null when the replica has not restarted since the graph was ready.
+    warmup_seconds: float | None = None
 
 
 class ScopeStatus(BaseModel):
@@ -174,8 +201,8 @@ class ScopeStatus(BaseModel):
     # Where `configured` comes from: the class default, the scope's override, or an
     # override an upgrade wrote.
     source: Literal["default", "override", "upgrade"]
-    # Why `serving` differs from `configured`, or why the index waits, as a word; ''
-    # when nothing does.
+    # Why `serving` differs from `configured`, why the index waits, or why its newest
+    # build failed while what served before still serves, as a word; '' for none.
     reason: str = ""
     # One sentence on `reason`; the CLI and the dashboard print it as it is.
     detail: str = ""
@@ -193,7 +220,8 @@ class ScopeStatus(BaseModel):
     fresh_rows: int | None = None
     # ivf: upkeep of the clusters is under way or due.
     recentre_due: bool = False
-    # Live rows of the scope, and the rows its index holds.
+    # Live rows of the scope, not past their expiry under a retention, and the rows its
+    # index holds.
     rows: int | None = None
     indexed_rows: int | None = None
     # The share, 0 to 1, of the index's rows whose source row is no longer live.
@@ -213,6 +241,10 @@ class ScopeStatus(BaseModel):
     # When the index was first ready, and when its build last verified it.
     built_at: datetime | None = None
     verified_at: datetime | None = None
+    # Each ClickHouse replica and whether it holds the graph loaded, for a graph a search
+    # may read, which searches read only while every replica holds it: the documents
+    # class's whole-namespace scope configured hnsw; empty otherwise.
+    replicas: list[ReplicaWarmth] = Field(default_factory=list)
     # The clusters of a scope configured or serving ivf.
     ivf: VectorIvfStatus | None = None
     # Method -> the sentence a set to it is refused with now, whatever the scope's

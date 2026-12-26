@@ -21,7 +21,7 @@ from server.core.hashing import query_text, valid_unicode
 from server.memory.api.models_search import MemorySearchInput, TermLegStatus, _MemorySearchHit
 from server.memory.app.definitions import source_reasons
 from server.memory.app.read_receipts import note_memory
-from server.memory.app.search import date_window
+from server.memory.app.search import date_window, type_check
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.evidence import EVIDENCE_LIFT_EPS
 from server.memory.app.sensitivity_level import DEFINITION_WORK_CHARS, ON_LOOP_CHARS
@@ -35,7 +35,7 @@ from server.memory.domain.definitions import (
     written_names,
 )
 from server.memory.domain.excerpt import build_excerpt
-from server.memory.domain.search_types import SHARED_AGENT, hit_row, is_computed_row
+from server.memory.domain.search_types import SHARED_AGENT, is_computed_row, named_row
 from server.memory.domain.trust import live_sha256
 from server.memory.store import shared as shared_repo
 from server.memory.store.embeddings import live_vectors
@@ -54,15 +54,16 @@ class TermLeg:
 def leg_on(input: MemorySearchInput) -> bool:
     """Whether the leg runs: not for a page handle or a pass another search merges, nor
     for a field that asks for other content than a definition (a type, a hard tag or
-    category filter, a date window, a body floor, rows placed first). A governed hit is a
-    shared copy, which the date check cannot date."""
+    category filter, a date window, an entity type, a body floor, rows placed first). A
+    governed hit is a shared copy, which neither the date check nor the type check can
+    judge."""
     if input._merged_into_parent:
         return False
     if input.page or input.memory_type is not None:
         return False
     if (input.tags and not input.tags_soft) or (input.category and not input.category_soft):
         return False
-    if date_window.asked(input):
+    if date_window.asked(input) or type_check.asked(input):
         return False
     if input.min_body_chars or input.recent_first or input.anchor_first:
         return False
@@ -274,8 +275,9 @@ async def _read(
             d,
             namespace,
             whole=whole,
-            # a definition whose source was not read, or does not hold its text, is named
-            # by no class here and is fenced as copied text
+            # `source_reasons` names the class of every governed definition, whose source
+            # it read holding its text; `imported` is the fail-closed default for a key it
+            # did not name
             source_class=named.classes.get(d.memory_key, "imported"),
             verified=d.memory_key in named.attested,
         )
@@ -516,7 +518,7 @@ def merge(
     keys = {(namespace, h.memory_key) for h in governed}
 
     def ordinary(rows: list[_MemorySearchHit]) -> list[_MemorySearchHit]:
-        return [h for h in rows if hit_row(h, namespace) not in keys]
+        return [h for h in rows if named_row(h, namespace) not in keys]
 
     computed = [h for h in hits if is_computed_row(h)]
     rest = ordinary([h for h in hits if not is_computed_row(h)])

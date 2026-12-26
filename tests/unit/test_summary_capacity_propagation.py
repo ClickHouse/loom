@@ -86,7 +86,11 @@ async def test_question_widening_preserves_typed_refusal(
         search_input=_input(),
         question="question",
         ranked=[],
-        settings=SimpleNamespace(memory_ask_entity_follow_max=2, memory_ask_entity_follow_top_k=6),
+        settings=SimpleNamespace(
+            memory_ask_entity_follow_max=2,
+            memory_ask_entity_follow_top_k=6,
+            memory_ask_exclude_unverified_external=True,
+        ),
     )
     if isinstance(failure, VectorInputTooLargeError):
         with pytest.raises(VectorInputTooLargeError) as raised:

@@ -22,6 +22,8 @@ from pydantic import BaseModel, TypeAdapter
 
 from server.core import admission, tenant_slots
 from server.core.errors import register_exception_handler
+from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput
+from server.memory.api.models_bulk import MemoryBulkSetInput
 from server.memory.api.models_import import MemoryImportInput
 from server.settings import LITE_DEFAULTS, settings
 from server.tasks.api.ops_task import OPERATIONS as TASK_OPERATIONS
@@ -227,6 +229,13 @@ def _shapes() -> list[tuple[str, bytes, Any]]:
         **scope,
         "entries": [{"value": f"{i:04d}" + "x" * 196} for i in range(200)],
     }
+    # The batch ops at their entry bounds, each entry with its required fields alone.
+    bulk = {**scope, "entries": [{"memory_key": f"k{i}", "value": f"v{i}"} for i in range(1000)]}
+    documents = {
+        "org": "o",
+        "namespace": "n",
+        "entries": [{"source_uri": f"docs://d{i}", "content": f"c{i}"} for i in range(500)],
+    }
 
     class _Empty(BaseModel):
         pass
@@ -251,6 +260,16 @@ def _shapes() -> list[tuple[str, bytes, Any]]:
             MemoryImportInput.model_validate,
         ),
         ("a model list of empty items", items, _Items.model_validate),
+        (
+            "memory.bulk_set of short values",
+            json.dumps(bulk).encode(),
+            MemoryBulkSetInput.model_validate,
+        ),
+        (
+            "knowledge.bulk_add of short values",
+            json.dumps(documents).encode(),
+            KnowledgeBulkAddInput.model_validate,
+        ),
     ]
 
 
@@ -286,7 +305,7 @@ def test_json_inside_a_string_of_the_body_is_reserved_on_top_of_it() -> None:
         assert held == admission.json_reservation(body)
         admission.reserve_inner_json(inner)
         assert _in_use("body_bytes") == held + admission.json_reservation(inner)
-        past = b"[" + b"[]," * 30_000 + b"[]]"  # about 19 MB reserved, past the 4 MiB pool
+        past = b"[" + b"[]," * 30_000 + b"[]]"  # about 27 MB reserved, past the 4 MiB pool
         assert admission.json_reservation(past) > admission.unreserved("body_bytes")
         with pytest.raises(admission.PayloadTooLargeError):
             admission.reserve_inner_json(past)
@@ -306,7 +325,7 @@ async def test_a_body_larger_than_the_whole_pool_gets_413_and_runs_nothing() -> 
 
 async def test_bodies_past_the_pool_get_429_and_the_admitted_fit_in_it() -> None:
     gate = _Gate()
-    body = b"[" + b'"abcdefgh",' * 10_000 + b'"x"]'  # 110 KB of wire, 3.5 MB reserved
+    body = b"[" + b'"abcdefgh",' * 8_000 + b'"x"]'  # 88 KB of wire, 3.8 MB reserved
     reserve = admission.json_reservation(body)
     assert reserve < 4 * MIB < 2 * reserve
     async with _client(_app(gate)) as c:
@@ -334,6 +353,61 @@ async def test_an_upload_reserves_its_peak_in_its_own_pool() -> None:
         assert (await c.post("/parse", content=b"{}")).status_code == 200
         gate.open.set()
         assert (await first).status_code == 200
+
+
+async def test_a_claim_upload_reserves_from_its_own_pool_under_the_worker_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A source worker's original past the plain upload cap is taken, from a pool of its
+    own: a plain upload still finds the whole upload pool free while it runs, and a plain
+    upload of the original's size is refused at the plain cap."""
+    monkeypatch.setattr(settings, "knowledge_source_worker_max_original_bytes", 3 * MIB)
+    claim = {"X-Loom-Source-Claim": "c1"}
+    gate = _Gate()
+    async with _client(_app(gate)) as c:
+        first = asyncio.create_task(
+            c.post(admission.UPLOAD_PATH, content=b"u" * 3 * MIB, headers=claim)
+        )
+        await _until(lambda: gate.entered == 1)
+        assert _in_use("claim_upload_bytes") == admission.UPLOAD_PEAK_FACTOR * 3 * MIB
+        assert _in_use("upload_bytes") == 0
+        plain = asyncio.create_task(c.post(admission.UPLOAD_PATH, content=b"u" * 2 * MIB))
+        await _until(lambda: gate.entered == 2)
+        r = await c.post(admission.UPLOAD_PATH, content=b"u" * MIB, headers=claim)
+        assert r.status_code == 429 and r.json()["detail"]["reason"] == "claim_upload_bytes"
+        # The header sent decides, whatever its value, as it decides the route's mode.
+        empty = {"X-Loom-Source-Claim": ""}
+        r = await c.post(admission.UPLOAD_PATH, content=b"u" * MIB, headers=empty)
+        assert r.status_code == 429 and r.json()["detail"]["reason"] == "claim_upload_bytes"
+        gate.open.set()
+        assert [(await t).status_code for t in (first, plain)] == [200, 200]
+        over = await c.post(admission.UPLOAD_PATH, content=b"u" * (3 * MIB + 1), headers=claim)
+        assert over.status_code == 413
+        # The fixture's plain cap is 2 MiB: the claim's own cap admits nothing else.
+        plain_over = await c.post(admission.UPLOAD_PATH, content=b"u" * 3 * MIB)
+        assert plain_over.status_code == 413
+
+
+def test_bytes_held_beside_the_body_take_their_pool_for_the_block_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when bytes a request holds beside its body (a transcript original its put
+    reads back whole) are not counted in the pool they name, outlive their block, are
+    taken past the pool's room, or are held outside a request."""
+    monkeypatch.setattr(settings, "knowledge_source_worker_max_original_bytes", 3 * MIB)
+    pool = admission.CLAIM_UPLOAD_BYTES
+    size = admission.limit(pool)
+    with admission.holding(pool, size):
+        assert _in_use(pool) == 0
+    with admission.admitted(admission.Admission()):
+        with admission.holding(pool, size - MIB):
+            assert _in_use(pool) == size - MIB
+            with pytest.raises(admission.ServerBusyError), admission.holding(pool, 2 * MIB):
+                pass
+            assert _in_use(pool) == size - MIB
+        assert _in_use(pool) == 0
+        with pytest.raises(admission.PayloadTooLargeError), admission.holding(pool, size + 1):
+            pass
 
 
 async def test_at_most_max_in_flight_uploads_run_at_once(monkeypatch: pytest.MonkeyPatch) -> None:

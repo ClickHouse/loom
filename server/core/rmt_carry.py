@@ -243,13 +243,16 @@ async def _publish(ch: Any, *, force: bool = False) -> bool:
     """This process's acknowledgement, when it changed or is due again; False
     when the write failed (the writes then stop once the last one ages)."""
     global _published
+    from server.core.ch import uncounted_attempts
+
     value = json.dumps(acknowledged(), sort_keys=True)
     now = time.monotonic()  # taken before the send: freshness never overstated
     if not force and _published and _published[0] == value and not _renewal_due():
         return True
     try:
-        # The process's row, not the call's that found it stale: no write deadline.
-        with write_deadline.lifted():
+        # The process's row, not the call's that found it stale: no write deadline, and no
+        # send of that call's write (`ch.write_attempts`).
+        with write_deadline.lifted(), uncounted_attempts():
             await ch.insert(
                 ACK_TABLE,
                 [{"process": process_id(), "fingerprints": value}],

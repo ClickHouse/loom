@@ -610,6 +610,7 @@ async with Agent(org="acme", namespace="agent-nightly-triage", agent="nightly-tr
         "Times out against the storage mock.",
         tags=["failure", "ingest"],
         labels=[],
+        wait_for_verdict=True,  # answers once a search finds the memory
     )
     hits = await a.memory.search("flaky tests in the ingest suite", top_k=5)
     ans = await a.memory.ask("which suites flaked this week?")
@@ -777,6 +778,22 @@ bot's writes from them. For a bot:
   from: its writes may send `derived_from_complete: true` with `derived_from` or `labels`,
   and are then labelled from those alone. Any other writer that sends it is refused 422
   `declares_derivation_required`.
+- A mirrored document a bot reads is recorded under its runs and under the bot itself for
+  `labels_token_run_window_s` (8 hours by default), whatever run, person or audience it
+  read for ([per-item reads](../architecture/labels.md#per-item-reads-and-attribution)).
+  `--isolates-contexts` registers a bot whose host keeps the people and audiences it reads
+  for apart: outside its runs, a write is then attributed only to what the bot read for the
+  same delegating person and audience. Its cost, which `loom bot create` prints: writes
+  are attributed only within the delegating person and audience that read, so declare it
+  only for a bot whose host keeps those contexts apart.
+- A bot's own write drawn from those reads has no person to keep it for: it is stored
+  for the target's readers that every item's list admits, and its answer's `withheld`
+  says so and names the admin routes (`isolates_contexts`, `label_person_writes`). Past
+  `write_label_max_items` items it is stored for the bot alone, `withheld` with `kept_in`
+  ([outcomes](../architecture/labels.md#outcomes)). A delegated write is settled as its
+  person's write: it is kept in that person's own scope unless it asks for `labelled`,
+  the target labels people's writes or every reader of the target is admitted, and past
+  `write_label_max_items` items it is kept whatever it asks.
 - A write labels from the run the request names (`X-Loom-Run-Id`, or the MCP session's
   run) and the runs it continues. When those recorded no read, or the write names no run,
   it labels from what the bot's token read for the same person and audience; when they
@@ -795,30 +812,42 @@ bot's writes from them. For a bot:
 - A namespace whose `working_for` names the bot and that has a default label is read as the
   namespaces its default label names, so a bot's scratch namespace adds nothing of its own
   to a label.
+- In a run for a person, under the person's delegation or acting for them strictly, the bot
+  reads and writes that working namespace at its own role (at most writer) though the
+  person holds no grant there. Its rows are still served only when the person and the
+  audience read every namespace of its default label; otherwise the namespace answers as
+  missing ([labels](../architecture/labels.md#a-bots-runs-for-people)). Register the bot
+  with a role on each label namespace too, and on the working namespace itself. Under a
+  delegation the person must also approve every namespace of the default label in the
+  consent; the working namespace itself needs no approval.
 - While the record cannot be stored, a bot that can write gets 503 `BACKEND_UNAVAILABLE`
   with reason `run_label_unavailable` on each read, and nothing the read found. Retry after
   `Retry-After`; `loom doctor` names the cause. A call that writes is refused only before
   it writes; once it has written, its run is marked incomplete and its reply is served.
+- An answer that holds more items than Loom reads to record its namespaces is refused 422
+  `SCOPE_TOO_LARGE` with reason `answer_too_large`, on every resend: ask for fewer items,
+  with a lower limit or a narrower scope.
 
 ### Declaring what a write came from
 
-A bot's write carries what its run read. When the run read nothing, or the content came
-from elsewhere, the write says so:
+A bot's write carries what its run read. A bot write whose run read nothing declares what
+it came from, and so does one whose content came from elsewhere. One that declares nothing
+after reading nothing is refused 422 `derivation_required` and stores nothing, on every op
+that labels what it stores, stable or not; a bulk entry is refused on its own result. A
+stored write answers `label_checked: true`.
 
-- `labels: []` for content from outside Loom: a web page, a ticket, a build log. A bot's
-  `memory.pin`, `knowledge.upsert`, `working_memory.append` or `working_memory.replace`,
-  or a `memory.import` entry, that declares nothing after reading nothing is refused 422
-  `derivation_required`; a `memory.set` or `working_memory.set`, or an entry of
-  `memory.bulk_set` or `knowledge.bulk_add`, is stored with `label_checked: false`.
+- `labels: []` for content from outside Loom: a web page, a ticket, a build log.
 - `labels: ["<namespace>", ...]` for content from namespaces the run did not record.
 - `derived_from_run: "<run id>"` for a write built from another run's reads, such as a
-  read-only companion bot's.
+  read-only companion bot's. A run of that bot is refused 422 `derivation_unknown` when
+  neither it nor a run it continues recorded a read.
 - `derived_from: ["memory:<namespace>/<key>", "knowledge:<namespace>/<source_uri>", ...]`
   for the memories and documents a memory write was built from (`knowledge.upsert` takes
   its source documents in its own `derived_from`).
 
 The Python SDK's `agent.memory.set`, `agent.memory.pin` and `agent.knowledge.upsert` take
-`labels` and `derived_from_run`; every field is on `agent.client`.
+`labels` and `derived_from_run`; every field is on `agent.client`. The SDKs' `loom_remember`
+and `loom_note` model tools take `labels`.
 
 A write whose label names a namespace is stored apart from the target's other rows and
 served only to a reader of every namespace it names; its answer lists them in
@@ -861,6 +890,15 @@ keys at once, so a call of `memory.bulk_set` or `knowledge.bulk_add` writes the 
 of them and refuses each one past them `labelled_entries_over_limit` on its own result:
 send those again in another call.
 
+What a bot declares is reviewed by a person. A labelled row waits in the Review queue's
+**Labelled outputs** tab for a holder of each namespace's declassify role, who
+declassifies it after a dry run (`governance.declassify`, or `loom compliance declassify`).
+A write declared complete with `derived_from_complete: true` is listed to the target's
+admins under **Declared complete**, and a `labels: []` write under **External content**,
+by writer and day; with `declassify_review` set on the target, each run's Declared
+complete writes wait there until someone marks them reviewed. A bot's token can call
+neither operation: a declassify role is a person's.
+
 ### Ingest writes and derived sources
 
 A source worker's upload (`knowledge.source.worker.put`) is an ingest write: it stores
@@ -872,11 +910,11 @@ labels the upload, and an upload whose label names a namespace is refused (422
 source): a copy is stored in the source's namespace, never apart. An upload is labelled
 only where its copy is about to be written: one answered `unchanged` or `over_cap` reads
 no run record, and one whose write is then refused (`over_budget`, a required suite)
-counts no declaration. A source whose stored options mark it `derived` carries
+counts no declaration. A table or push source assigned with `derived` (a flag on its
+card, set by `knowledge.source.worker_assign` or `--derived true` in the CLI) carries
 content built from Loom reads: each of its uploads sends `labels` (`[]` for one from
 outside Loom) or `derived_from_run`, and one that sends neither is refused 422
-`derivation_required` with `cause: derived_source`, while the turn goes on. No
-registration op sets that option yet.
+`derivation_required` with `cause: derived_source`, while the turn goes on.
 
 ## 5. Read mirrored documents
 

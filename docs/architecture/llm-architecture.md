@@ -721,9 +721,9 @@ tool-use path.
 (`POST <LOOM_OPENAI_BASE_URL>/responses`); the `local` client calls chat completions
 (`server/llm/chat_completions.py`), which every OpenAI-compatible model server speaks.
 Each owns its request and reply; the retries, the bearer and customer headers, the
-learned request shape, the generation span, provider health (`openai:responses`,
-`local:chat`), the cost report and the content capture are one call in
-`server/llm/openai.py`. A Responses request:
+learned request shape, the `llm.<stage>` span and its request spans, provider
+health (`openai:responses`, `local:chat`), the cost report and the content capture are
+one call in `server/llm/openai.py`. A Responses request:
 
 - sends the system prompt as a `developer` message before the user message, not as
   `instructions`: a `json_object` format needs the word "json" in an input message;
@@ -1442,8 +1442,9 @@ counts that model's tokens alone; the primary's billed replies are in the ledger
 reply is reported as it is read, before the call sends again: an assistant answer's tool
 budget settles a charge on the latest send, so each reply settles the send that bought
 it. A call that fails after a billed reply, because its re-send was refused or ran out of
-retries, has already reported that reply. A generation span's cost is the sum of the
-ledger rows of the requests it covers, also on a call that failed. An unlisted model
+retries, has already reported that reply. Each request is a generation span of its own
+whose cost is its ledger row, also on a call that failed, so a call's generation spans
+add up to what the ledger books for it. An unlisted model
 contributes a zero cost estimate and logs one warning. Missing embedding usage also
 leaves the numeric ledger incomplete. These zeros do not establish zero provider spend.
 

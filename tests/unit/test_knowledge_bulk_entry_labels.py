@@ -109,7 +109,9 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     monkeypatch.setattr(
         writes.write_labels.WriteContext,
         "current",
-        classmethod(lambda cls, *a: SimpleNamespace(op=SimpleNamespace(name="knowledge.bulk_add"))),
+        classmethod(
+            lambda cls, *a, **kw: SimpleNamespace(op=SimpleNamespace(name="knowledge.bulk_add"))
+        ),
     )
     monkeypatch.setattr(writes.source_claims, "served_documents", served)
     monkeypatch.setattr(writes.source_claims, "document_pair", no_pair)

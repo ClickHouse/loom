@@ -753,7 +753,9 @@ class RunClient:
         reported using: `found`, `items` (each with `namespace`, `kind`,
         `key`, `state`, `revisions` and `last_served_at`), `truncated` and
         `coverage`. `request_id` lists what one request served instead of a
-        run; send one of the two. `namespaces` are other namespaces whose
+        run: the caller's own receipts, and every reader's in a namespace the
+        caller administers that is not another person's own. Send `run_id` or
+        `request_id`, not both. `namespaces` are other namespaces whose
         receipts of the run are listed too; the caller needs `viewer` on each,
         else the call is refused. `include_content=True` adds to each revision
         the text the run was served where its history retains it (`match`,

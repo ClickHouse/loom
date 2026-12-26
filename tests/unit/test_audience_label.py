@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
+from typing import Any
 
 import pytest
 
@@ -30,7 +31,7 @@ MIRROR = "acl-" + "0" * 24
 PERSONAL = PERSONAL_PREFIX + "ana"
 # The readers of the audiences' reach and of the label settings the stub stands in for.
 _AUDIENCE_READS = reach.audience_reads
-_HIDDEN_NAMES = namespace_labels.hidden_names
+_LABELLED_NAMES = namespace_labels.labelled_names
 
 
 @dataclass
@@ -78,9 +79,9 @@ class _Reach:
         granted = self.public if audience.kind == "public" else self.public | self.everyone
         return names & granted
 
-    async def hidden_names(self, org: str) -> list[str]:
-        self.count("hidden_names")
-        return sorted(self.default_label)
+    async def labelled_names(self, org: str) -> frozenset[str]:
+        self.count("labelled_names")
+        return self.default_label
 
 
 @pytest.fixture
@@ -88,7 +89,7 @@ def stub(monkeypatch: pytest.MonkeyPatch) -> _Reach:
     settings = _Reach()
     monkeypatch.setattr(al, "directory", lambda: settings)
     monkeypatch.setattr(reach, "audience_reads", settings.audience_reads)
-    monkeypatch.setattr(namespace_labels, "hidden_names", settings.hidden_names)
+    monkeypatch.setattr(namespace_labels, "labelled_names", settings.labelled_names)
     return settings
 
 
@@ -123,7 +124,7 @@ async def test_the_narrowest_rule_wins(stub: _Reach) -> None:
     assert labels == {"vault": "restricted:vault", "c~derived": "labelled", MIRROR: "item_access"}
 
 
-@pytest.mark.parametrize("fails", ["restricted_set", "audience_reads", "hidden_names"])
+@pytest.mark.parametrize("fails", ["restricted_set", "audience_reads", "labelled_names"])
 async def test_a_lookup_that_fails_labels_every_namespace_unknown(
     stub: _Reach, monkeypatch: pytest.MonkeyPatch, fails: str
 ) -> None:
@@ -133,13 +134,13 @@ async def test_a_lookup_that_fails_labels_every_namespace_unknown(
     error = {
         "restricted_set": ClassificationUnavailable("unread"),
         "audience_reads": ConnectionError("grants unread"),
-        "hidden_names": LabelStateUnavailable(),
+        "labelled_names": LabelStateUnavailable(),
     }[fails]
 
     async def raises(*args: object) -> None:
         raise error
 
-    targets = {"restricted_set": stub, "audience_reads": reach, "hidden_names": namespace_labels}
+    targets = {"restricted_set": stub, "audience_reads": reach, "labelled_names": namespace_labels}
     target = targets[fails]
     monkeypatch.setattr(target, fails, raises)
     with degradations.scoped():
@@ -158,7 +159,7 @@ async def test_each_answer_served_an_unknown_label_notes_it(
     async def unread(*args: object) -> None:
         raise LabelStateUnavailable()
 
-    monkeypatch.setattr(namespace_labels, "hidden_names", unread)
+    monkeypatch.setattr(namespace_labels, "labelled_names", unread)
     request_work.begin()
     notes = []
     for _ in range(2):
@@ -178,9 +179,37 @@ async def test_a_hundred_namespaces_cost_one_lookup_per_input(stub: _Reach) -> N
         "restricted_set": 1,
         "audience_reads:public": 1,
         "audience_reads:everyone": 1,
-        "hidden_names": 1,
+        "labelled_names": 1,
     }
     assert stub.asked == [frozenset(names)] * 2
+
+
+async def test_one_lookup_derives_the_configured_code_entries_once(
+    stub: _Reach, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each namespace's classification reads the configured code entries, whose
+    derivation parses the configuration and reads every clone directory: a lookup of three
+    namespaces through the wired directory derives them once, not once a namespace."""
+    from server.auth import directory
+    from server.code.domain.index import repos
+    from server.identity.app.directory import IdentityDirectory
+
+    wired = IdentityDirectory()
+    monkeypatch.setattr(directory, "_directory", wired)
+    monkeypatch.setattr(stub, "config_classification", wired.config_classification)
+    derived: list[int] = []
+    parse = repos._configured_from_env
+
+    def configured_from_env(config: Any, errors: dict[str, str]) -> Any:
+        derived.append(1)
+        return parse(config, errors)
+
+    monkeypatch.setattr(repos, "_configured_from_env", configured_from_env)
+
+    labels = await al.audience_labels(ORG, ["team-a", "team-b", "team-c"])
+
+    assert set(labels.values()) == {DEFAULT_LABEL}
+    assert len(derived) == 1
 
 
 async def test_every_input_of_a_label_is_read_from_its_cache_alone(
@@ -191,7 +220,7 @@ async def test_every_input_of_a_label_is_read_from_its_cache_alone(
     directory, which keeps its own snapshot (the stub here), and the default labels from
     the org's cached label settings, which read no namespace's incarnation."""
     monkeypatch.setattr(reach, "audience_reads", _AUDIENCE_READS)
-    monkeypatch.setattr(namespace_labels, "hidden_names", _HIDDEN_NAMES)
+    monkeypatch.setattr(namespace_labels, "labelled_names", _LABELLED_NAMES)
     monkeypatch.setattr("server.auth.directory.directory", lambda: stub)
     stub.repositories = {PUBLIC: frozenset({"site"})}
     stub.org_readable = frozenset({"tools"})
@@ -247,7 +276,7 @@ async def test_a_lookup_ahead_of_the_reads_serves_them_and_notes_nothing(
     async def unread(*args: object) -> None:
         raise LabelStateUnavailable()
 
-    monkeypatch.setattr(namespace_labels, "hidden_names", unread)
+    monkeypatch.setattr(namespace_labels, "labelled_names", unread)
     request_work.begin()
     with degradations.scoped():
         await al.look_up(ORG, ["team"])

@@ -15,6 +15,7 @@ import { Chip, LoadingSkeleton } from "../../components/ui";
 import { Skeleton } from "../../components/Skeleton";
 import {
   edgeSource,
+  nodeLabel,
   relationLabel,
   shorten,
   viaText,
@@ -335,7 +336,7 @@ const GraphNode = memo(function GraphNode({
           fontWeight={selected ? 600 : 400}
           style={{ pointerEvents: "none", paintOrder: "stroke", stroke: "var(--color-surface)", strokeWidth: 3 }}
         >
-          {shorten(n.entity, labelFit(n.labelRoom, scale))}
+          {shorten(nodeLabel(n), labelFit(n.labelRoom, scale))}
         </text>
       )}
       {/* HTML in the picture, so the direction is Click UI's arrow icon, not a text glyph. */}

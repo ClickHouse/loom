@@ -9,7 +9,8 @@
  *   `lg/users/alice/prefs`, tagged `lg:users` and `lg:users/alice` (one tag per
  *   prefix) plus the adapter's own tags.
  * - A JSON object is stored as the memory value; any other value is wrapped as
- *   `{ value }`.
+ *   `{ value }`. A put refused because the agent's run read nothing in Loom and
+ *   it declares nothing goes once more with `labels: []`, as from outside Loom.
  *
  * - `search` with a `query` ranks the bound agent's rows (`score` is the hit's
  *   `similarity`) and then reads their values in one `memory.bulk_get`; without
@@ -53,6 +54,7 @@ import type { Agent, Body } from "../agent.js";
 import { warnKept } from "../per-item.js";
 import { boundProtection, requireAutomaticAllowed, responseRoots, SessionCapture } from "../session-protection.js";
 import type { CallOptions } from "../transport.js";
+import { writeFromOutside } from "./outside.js";
 
 /** A `PutOperation` with the TTL, in minutes, that `BaseStore.put()` cannot carry. */
 export interface LoomPutOperation extends PutOperation {
@@ -307,6 +309,7 @@ export class LoomStore extends BaseStore {
           tags: [...this.tags, ...tagsFor(op.namespace)],
           // index: false keeps the row without ranking it, as in LangGraph's contract.
           memory_type: op.index === false ? "episodic" : "semantic",
+          wait_for_verdict: true, // a search right after the put finds the item
           ...(seconds === undefined ? {} : { ttl_seconds: seconds }),
         },
       };
@@ -355,7 +358,7 @@ export class LoomStore extends BaseStore {
     } else if (step.kind === "delete") {
       await this.agent.call("memory.delete", { memory_key: step.memoryKey }, {}, scope);
     } else if (step.kind === "set") {
-      const answer = await this.agent.call("memory.set", step.body, {}, scope);
+      const answer = await writeFromOutside(step.body, (body) => this.agent.call("memory.set", body, {}, scope));
       // The store reads its rows back under no user.
       warnKept(this, answer, this.agent.namespace, this.agent.client.transport.log, "-");
     } else if (step.kind === "search") {

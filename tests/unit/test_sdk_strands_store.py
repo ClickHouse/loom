@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 import pytest
 from loom import Agent
+from loom.errors import from_response
 from loom.integrations.strands import LoomMemoryStore, MemoryEntry, _content_key
 from loom.memory import MemorySearchHit
 from loom.session_protection import (
@@ -77,7 +78,34 @@ def test_add_is_content_addressed_and_carries_metadata_as_tags() -> None:
     )
     assert mem.sets[1][0] == k1  # same fact, same key — dedup by construction
     assert kw1["memory_type"] == "semantic"
+    assert kw1["wait_for_verdict"] is True  # a search right after the add finds the memory
     assert kw1["tags"] == ["customer", "kind:preference"]  # non-string metadata dropped
+
+
+class _RefusingMemory(_FakeMemory):
+    """Refuses each set that declares no `labels` as a bot's write is refused for declaring
+    nothing when its run read nothing, keeping its arguments."""
+
+    def __init__(self):
+        super().__init__([])
+        self.refused: list[dict] = []
+
+    async def set(self, key, value, **kw):
+        if "labels" not in kw:
+            self.refused.append(kw)
+            undeclared = {"code": "VALIDATION_FAILED", "reason": "derivation_required"}
+            raise from_response({"detail": undeclared}, 422)
+        return await super().set(key, value, **kw)
+
+
+def test_an_add_refused_for_declaring_nothing_goes_once_more_declaring_outside_content() -> None:
+    mem = _RefusingMemory()
+    store = LoomMemoryStore(_FakeAgent(mem), tags=["customer"])
+    asyncio.run(store.add("Alice drinks oat-milk lattes"))
+    [(key, value, kw)] = mem.sets
+    assert key == _content_key("strands", "Alice drinks oat-milk lattes")
+    assert (value, kw["tags"], kw["labels"]) == ("Alice drinks oat-milk lattes", ["customer"], [])
+    assert mem.refused == [{k: v for k, v in kw.items() if k != "labels"}]
 
 
 def test_search_maps_hits_to_memory_entries_and_honours_max_search_results() -> None:

@@ -1,7 +1,7 @@
 """Loom as AG2 memory: a recall policy and Loom's agent verbs as tools.
 
-An AG2 1.3 agent gets context through assembly policies, which run before
-each model call, and acts through tools. ``LoomRecallPolicy`` is a policy: it
+An AG2 agent gets context through assembly policies, which run before each
+model call, and acts through tools. ``LoomRecallPolicy`` is a policy: it
 searches Loom with the latest user message and adds the matching memories to
 the prompt. ``loom_tools`` returns Loom's agent verbs (``loom_remember``,
 ``loom_recall``, ``loom_ask``, ``loom_offload``, ``loom_read_parked``,
@@ -49,7 +49,7 @@ except ImportError as e:  # the framework is an optional extra
 
 from loom.errors import LoomError
 from loom.integrations._session_protection import _CallbackProtection
-from loom.memory import _search_result
+from loom.memory import recall_body, search_result
 from loom.sync import SyncAgent
 from loom.tools import ToolSource, framework_tools
 
@@ -111,19 +111,9 @@ class LoomRecallPolicy:
             query = _latest_user_text(events)
             if not query:
                 return prompts, events
-            body: dict[str, Any] = {
-                "query": query,
-                "top_k": self._top_k,
-                # Read the namespace this policy is bound to, whatever the deployment's default.
-                "namespace_scope": "this",
-                # Pinned: the stored clip with no ranking terms, whatever the namespace's
-                # search defaults, and from a server a release behind too.
-                "bodies": "full",
-                "explain": False,
-            }
-            if self._tags:
-                body["tags"] = self._tags
-            result = _search_result(
+            # Read the namespace this policy is bound to, whatever the deployment's default.
+            body = recall_body(query, top_k=self._top_k, tags=self._tags, namespace_scope="this")
+            result = search_result(
                 await self._agent.automatic_read("memory.search", body, user_id=self._user_id)
             )
             hits = list(result)

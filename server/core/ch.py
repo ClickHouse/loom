@@ -21,14 +21,17 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Set
 from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC
+from importlib.metadata import PackageNotFoundError, version
 from types import FrameType
 from typing import Any, Final, cast
 
 import clickhouse_connect
+from clickhouse_connect import common as driver_common
 from clickhouse_connect.driver.asyncclient import AsyncClient
 from clickhouse_connect.driver.binding import quote_identifier
 from clickhouse_connect.driver.external import ExternalData
+from clickhouse_connect.driver.insert import InsertContext
 
 from server.core import (
     diagnostics,
@@ -54,14 +57,16 @@ from server.core.ch_errors import (
     is_shared_memory_limit,
     is_throw_if_refusal,
     is_transient_network_error,
+    refused_before_it_ran,
 )
 from server.core.ch_names import NamedClient, qualify, split_table
 from server.core.ch_params import encodes
 from server.core.ch_request_cost import note_result_summary, request_query_id
 from server.core.ch_schema_guard import guard_pending_schema
 from server.core.ch_statement_text import capture_statement, statement_digest, statement_shape
-from server.core.ch_target import connection_kwargs
+from server.core.ch_target import ch_secure, connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
+from server.core.datetimes import as_utc_instant
 from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
 from server.core.slots import acquire_slot
 from server.core.sql_comments import LEADING_COMMENTS
@@ -116,7 +121,8 @@ async def _guard_statement(
     return extra
 
 
-_QUERY_TAG_MAX = 120
+# not a setting: room for the longest op name, a kept 64-character request id, two steps
+_QUERY_TAG_MAX = 200
 
 
 def set_query_tag(tag: str) -> None:
@@ -139,11 +145,17 @@ def query_tag(tag: str) -> Iterator[None]:
         query_tag_var.reset(token)
 
 
+def step_tag(step: str) -> str:
+    """The current tag with `step` after it, so the query log tells a step's statements from
+    the rest of its request, and the operation and the request id stay first, where
+    `insights.store.usage_measures` reads them. Past `_QUERY_TAG_MAX` the current tag loses
+    its end rather than `step` its name, which a reader matches whole."""
+    head = current_query_tag()[: max(0, _QUERY_TAG_MAX - len(step) - 1)]
+    return f"{head} {step}".lstrip()
+
+
 def query_step_tag(step: str) -> AbstractContextManager[None]:
-    """`query_tag` with `step` after the current tag, for the block only: the query log
-    tells a step's statements from the rest of its request, and the operation and the
-    request id stay first, where `insights.store.usage_measures` reads them."""
-    return query_tag(f"{current_query_tag()} {step}".lstrip())
+    return query_tag(step_tag(step))
 
 
 # The ClickHouse `quota_key` of the current read: `<org>:<subject>` for a verified
@@ -678,6 +690,147 @@ def _check_attempt() -> None:
         check()
 
 
+_read_attempt_checks: ContextVar[tuple[Callable[[], None], ...]] = ContextVar(
+    "ch_read_attempt_checks", default=()
+)
+
+
+@contextmanager
+def checked_read_attempts(check: Callable[[], None]) -> Iterator[None]:
+    """Check each read attempt, including retries, before sending it to the driver.
+    Outer checks run first. Shared work runs outside the caller's read budget."""
+    token = _read_attempt_checks.set((*_read_attempt_checks.get(), check))
+    try:
+        yield
+    finally:
+        _read_attempt_checks.reset(token)
+
+
+@dataclass
+class WriteAttempts:
+    """The attempts of the inserts and statements of a `write_attempts` block, reads
+    aside: how many the client started, and how many of those are known to have written
+    nothing: an attempt of a guarded insert that ended at the driver's read of the column
+    types, before its batch was sent, or one whose batch, sent once, ClickHouse refused
+    before the statement ran (`_count_refusal`). `around` is the tally of the block
+    around this one."""
+
+    started: int = 0
+    wrote_nothing: int = 0
+    around: WriteAttempts | None = None
+
+    def none_may_land(self) -> bool:
+        """The block started no attempt, or each one it started wrote nothing, so nothing
+        of the block is in force or can still land. An attempt that ended any other way
+        may have written, whatever a later attempt was answered; one that a check of its
+        own ended before the send counts as such an attempt."""
+        return self.started == self.wrote_nothing
+
+
+# The tally of the `write_attempts` block a statement is sent in.
+_write_attempts: ContextVar[WriteAttempts | None] = ContextVar("ch_write_attempts", default=None)
+
+
+@contextmanager
+def write_attempts() -> Iterator[WriteAttempts]:
+    """Count in the tally it yields every attempt the client starts of each insert and
+    statement of the block, reads aside: its first, and each one the client makes again.
+    A send the driver makes again by itself (after a peer close, or a connection that
+    timed out) starts no attempt. Only an attempt of a guarded insert (one carried, or
+    sent under a lease) can count as having written nothing: `WriteAttempts` says which,
+    and `_count_refusal` what reads as refused. An attempt counts as it starts, in this
+    tally and in that of each block around this one, so a tally read while a block
+    inside it is open holds that block's attempts, and so does one read while a task
+    started in `shared_context()` sends. The attempts of an `uncounted_attempts` block
+    are counted in no block around it."""
+    tally = WriteAttempts(around=_write_attempts.get())
+    token = _write_attempts.set(tally)
+    try:
+        yield tally
+    finally:
+        _write_attempts.reset(token)
+
+
+@contextmanager
+def uncounted_attempts() -> Iterator[None]:
+    """The statements of this block are counted in no `write_attempts` block: a write of
+    the process's own that a caller's write sends on its way, its carry acknowledgement,
+    is no send of that caller's rows."""
+    token = _write_attempts.set(None)
+    try:
+        yield
+    finally:
+        _write_attempts.reset(token)
+
+
+def _tallies() -> Iterator[WriteAttempts]:
+    """The tally of the `write_attempts` block a statement is sent in, then that of each
+    block around it."""
+    tally = _write_attempts.get()
+    while tally is not None:
+        yield tally
+        tally = tally.around
+
+
+def _count_attempt(cls: str) -> None:
+    """One attempt of a statement that is not a read starts: counted in each
+    `write_attempts` block around it, before the checks the attempt makes of its own."""
+    if cls != "read":
+        for tally in _tallies():
+            tally.started += 1
+
+
+def _count_nothing_written() -> None:
+    """One attempt of a guarded insert wrote nothing: counted in each `write_attempts`
+    block around it."""
+    for tally in _tallies():
+        tally.wrote_nothing += 1
+
+
+def _driver_release() -> str:
+    """The installed driver's release; none for a driver installed without its metadata."""
+    try:
+        return version("clickhouse-connect")
+    except PackageNotFoundError:
+        return ""
+
+
+# The driver releases whose own resend of a batch is read and run by a test through the
+# real driver: `_GuardedBatch` counts a resend only as those make it. On any other release
+# a resend could go unseen, so no refused batch counts and its write keeps its fences.
+_RESEND_COVERED_DRIVERS = ("1.14.0",)
+_DRIVER_RELEASE = _driver_release()
+
+
+def _count_refusal(answer: BaseException, table: str, resent: int) -> None:
+    """One attempt of a guarded insert into `table` failed with `answer` to its batch,
+    which the driver had sent again `resent` times: counted as having written nothing
+    only when ClickHouse refused it before the statement ran and the driver had not sent
+    the batch again. After a resend, the answer says nothing of the sends before it."""
+    if resent or _DRIVER_RELEASE not in _RESEND_COVERED_DRIVERS:
+        return
+    if refused_before_it_ran(answer, insert_into=qualify(table)):
+        _count_nothing_written()
+
+
+class _GuardedBatch(InsertContext):
+    """The driver's context of a guarded batch, counting in `resent` the sends of it the
+    driver makes again by itself, which the attempt's answer is read against
+    (`_count_refusal`). Before each one the driver sets the context back to its first
+    block (`AsyncClient.data_insert`), on the event loop and before the send leaves, so
+    the count is complete when that send's answer is read there. A count of the bodies
+    built would not be: a thread builds each one."""
+
+    resent = 0
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        # The data, as it is cleared, sets the block back too: no send. As it is set it
+        # would count, so a context takes this class once it holds its data.
+        if name == "current_block" and value == 0 and self.data is not None:
+            self.resent += 1
+        super().__setattr__(name, value)
+
+
 def _leading_keyword(sql: str) -> str:
     m = _LEAD_RE.match(sql or "")
     return (m.group(1) if m else "").upper()
@@ -955,7 +1108,7 @@ def bulk_share() -> Iterator[None]:
 
 def shared_context() -> Context:
     """A copy of the current context without its `best_effort()`, `bulk_share()` or
-    `stops_when_cut()` block, its search's scan slot account (`scan_slots.counting`) or its
+    `stops_when_cut()` block, its read checks, its scan slot account (`scan_slots.counting`) or its
     search leg run (`leg_work.search_leg`), for a task whose work outlives the block or is
     shared beyond it: a load other requests join, a deferred write. Its statements hold
     none of a best-effort claim's slots, are never refused for them and keep no deadline of
@@ -966,6 +1119,7 @@ def shared_context() -> Context:
     ctx.run(_best_effort_var.set, None)
     ctx.run(_bulk_share_var.set, False)
     ctx.run(_stops_when_cut_var.set, False)
+    ctx.run(_read_attempt_checks.set, ())
     ctx.run(scan_slots.ACCOUNT.set, None)
     ctx.run(leg_work.RUN.set, None)
     return ctx
@@ -975,12 +1129,13 @@ def shared_context() -> Context:
 def shared_work() -> Iterator[None]:
     """`shared_context()` for work awaited inline: a fill of a process-wide cache or
     snapshot, whose answer every request reads. Its statements run outside the
-    `best_effort()`, `bulk_share()` and `stops_when_cut()` blocks, the search's scan slot
-    account and its leg run, so a refusal is never kept as everyone's answer, the fill never
+    `best_effort()`, `bulk_share()` and `stops_when_cut()` blocks, read checks, scan slot
+    account and search leg, so a refusal is never kept as everyone's answer, the fill never
     queues behind one request's share or slot, and its cost is charged to no search's leg."""
     token = _best_effort_var.set(None)
     share_token = _bulk_share_var.set(False)
     cut_token = _stops_when_cut_var.set(False)
+    checks_token = _read_attempt_checks.set(())
     account_token = scan_slots.ACCOUNT.set(None)
     leg_token = leg_work.RUN.set(None)
     try:
@@ -988,6 +1143,7 @@ def shared_work() -> Iterator[None]:
     finally:
         leg_work.RUN.reset(leg_token)
         scan_slots.ACCOUNT.reset(account_token)
+        _read_attempt_checks.reset(checks_token)
         _stops_when_cut_var.reset(cut_token)
         _bulk_share_var.reset(share_token)
         _best_effort_var.reset(token)
@@ -1366,24 +1522,8 @@ def _insert_data(
         timed = [i for i, t in enumerate(type_names) if "DateTime" in t]
     for i in timed:
         for values in data:
-            values[i] = _as_utc_instant(values[i])
+            values[i] = as_utc_instant(values[i])
     return data
-
-
-# What a list or tuple must hold before it is rebuilt: a datetime, or a container
-# that may hold one. A vector (a long list of floats) is passed through as it is.
-_NESTED = (datetime, list, tuple, dict)
-
-
-def _as_utc_instant(value: Any) -> Any:
-    if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=UTC)
-    if isinstance(value, list | tuple) and any(isinstance(v, _NESTED) for v in value):
-        marked = [_as_utc_instant(v) for v in value]
-        return marked if isinstance(value, list) else tuple(marked)
-    if isinstance(value, dict):
-        return {_as_utc_instant(k): _as_utc_instant(v) for k, v in value.items()}
-    return value
 
 
 class QueryVector(list[float]):
@@ -1483,6 +1623,17 @@ async def _make_driver(
                     client_settings=client_settings,
                 )
             ),
+        )
+    # A refusal is read from the whole of a server's error text (`refused_before_it_ran`).
+    driver_common.set_setting("max_error_size", 0)
+    # Said for the clients that can send a guarded batch: a coordination channel sends none.
+    if not coordination and _DRIVER_RELEASE not in _RESEND_COVERED_DRIVERS:
+        log.warning(
+            "clickhouse-connect %s is not a release whose resend of a batch is counted "
+            "(%s): a memory write on the ClickHouse authority that ClickHouse refuses keeps "
+            "its fences until they expire",
+            _DRIVER_RELEASE or "of an unknown release",
+            ", ".join(_RESEND_COVERED_DRIVERS),
         )
     driver = await clickhouse_connect.get_async_client(
         **configuration,
@@ -1805,8 +1956,13 @@ class CHClient:
 
     async def _bounded(self, op_name: str, cls: str, fn: Callable[[], Awaitable[Any]]) -> Any:
         """Run `fn` once under the class deadline, counted against the
-        generation it started on."""
+        generation it started on and, unless the statement is a read, in each
+        `write_attempts` block around it."""
         global _POOL_TIMEOUTS_TOTAL
+        if cls == "read":
+            for check in _read_attempt_checks.get():
+                check()
+        _count_attempt(cls)
         gen = int(self._generation)
         self._inflight[gen] = self._inflight.get(gen, 0) + 1
         limit = class_timeout_s(cls)
@@ -2379,10 +2535,14 @@ class CHClient:
         sized = {c: len(rows[i][c]) for i, c in padded}
         placeholders.unpad(rows, padded)
         await codes_state.refuse_on_fresh_widths(table, rows, since=refused_at)
-        placeholders.pad_rows(table, rows)
+        again = placeholders.pad_rows(table, rows)
         # Compare with the lengths the refused attempt sent, not the reading
-        # before it: a background probe may have published the new width mid-insert.
-        if all(codes_state.stored_width(table, c) == n for c, n in sized.items()):
+        # before it: a background probe may have published the new width mid-insert. A
+        # table padded only once its coded width is read (`placeholders.PAD_WHEN_CODED`)
+        # sent its empty vectors unpadded before that reading.
+        if len(again) <= len(padded) and all(
+            codes_state.stored_width(table, c) == n for c, n in sized.items()
+        ):
             raise refused  # the fresh reading does not explain it
         await self._insert_rows(table, rows, settings, required_columns)
 
@@ -2400,9 +2560,15 @@ class CHClient:
         driver's plain INSERT (the first block carries the statement). chDB has no
         request body for `input()` to read, so on Lite the chDB client stages the rows
         and selects them under the same guard (`AsyncChdbClient.fenced_insert`)."""
-        ctx = await self.client.create_insert_context(
-            table, columns, column_type_names=type_names, settings=settings
-        )
+        try:
+            ctx = await self.client.create_insert_context(
+                table, columns, column_type_names=type_names, settings=settings
+            )
+        except Exception:
+            # Handed no types, the driver reads them from the server first. An attempt
+            # that ends there sent no batch, whatever that read was answered.
+            _count_nothing_written()
+            raise
         types = [t.name for t in ctx.column_types]
         condition = _fenced_condition(table, stored, deadline)
         # Only the chDB client has `fenced_insert`.
@@ -2425,7 +2591,12 @@ class CHClient:
 
         ctx.next_block = fenced  # type: ignore[method-assign]
         ctx.data = data
-        return await self.client.data_insert(ctx)
+        ctx.__class__ = _GuardedBatch  # once the data is set: from here a reset is a resend
+        try:
+            return await self.client.data_insert(ctx)
+        except Exception as e:
+            _count_refusal(e, table, cast(_GuardedBatch, ctx).resent)
+            raise
 
     async def _insert_rows(
         self,
@@ -2847,6 +3018,75 @@ class AnalystCHClient(CHClient):
             except Exception as e:
                 self._failed_connects += 1
                 raise BackendUnavailableError(_ANALYST_UNREACHABLE) from e
+
+
+_SHARD_UNREACHABLE = "a content shard's ClickHouse service did not answer; retry shortly"
+
+
+class ContentShardClient(CHClient):
+    """The client of one content shard: its database on a member of its warehouse,
+    `host:port`, reached with the deployment's ClickHouse credentials. Statements keep
+    Loom's settings, guards, query tags and quota key (docs/architecture/content-directory.md)."""
+
+    def __init__(self, host: str, port: int, database: str) -> None:
+        super().__init__()
+        self._shard_connection = {
+            **connection_kwargs(database=database),
+            "host": host,
+            "port": port,
+            "secure": ch_secure(port=port),
+        }
+        self._failed_connects = 0
+
+    async def connect(self) -> None:
+        # No schema or vector probe: a shard's tables are the content set's, not Loom's.
+        limit = int(settings.ch_pool_maxsize)
+        client = await _make_driver(self._shard_connection, connector_limit=limit)
+        await _turn_off_unsafe_condition_cache(client)
+        self._client = client
+        self._connection_config = self._shard_connection
+        self._disconnecting = False
+
+    async def connect_once(self) -> None:
+        """Connect unless connected; a failed connect answers 503, and so does every caller
+        queued behind it."""
+        failed = self._failed_connects
+        async with self._reconnect_lock:
+            if self.connected:
+                return
+            if self._failed_connects != failed:
+                raise BackendUnavailableError(_SHARD_UNREACHABLE)
+            try:
+                await self.connect()
+            except Exception as e:
+                self._failed_connects += 1
+                raise BackendUnavailableError(_SHARD_UNREACHABLE) from e
+
+
+# One client per (member, database) this process reached, which the registry's members and
+# shards bound: a switch of a warehouse's inserting member adds the new member's, and the
+# old member's stays open until shutdown.
+_content_shards: dict[tuple[str, int, str], ContentShardClient] = {}
+
+
+async def content_shard_client(host: str, port: int, database: str) -> ContentShardClient:
+    """The client of `database` on the member at `host:port`, connected on first use."""
+    key = (host, port, database)
+    client = _content_shards.get(key)
+    if client is None:
+        client = _content_shards[key] = ContentShardClient(host, port, database)
+    if not client.connected:
+        await client.connect_once()
+    return client
+
+
+async def disconnect_content_shard_clients() -> None:
+    """Close every content shard client at shutdown."""
+    clients = list(_content_shards.values())
+    _content_shards.clear()
+    for client in clients:
+        if client.connected:
+            await client.disconnect()
 
 
 def describe_cache_clear() -> None:

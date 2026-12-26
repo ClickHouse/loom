@@ -1412,7 +1412,7 @@ async def test_an_admin_revoked_meanwhile_stops_the_persons_later_row(
         return ""
 
     monkeypatch.setattr("server.observability.audit.emit", _emit)
-    with pytest.raises(PreconditionFailedError, match="only admin"):
+    with pytest.raises(PreconditionFailedError, match="whose grant does not expire"):
         await grants_mod.handle_grants_revoke(
             GrantsRevokeInput(org="clickhouse", namespace="code-x", subject="dave")
         )

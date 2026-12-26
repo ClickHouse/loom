@@ -81,7 +81,12 @@ profile's [field profile](mcp-source-worker.md#field-profiles), `keep` paths and
 shows it to the administrator who approves the profile and enforces nothing with it,
 since the worker applies its own. A server one release behind refuses a routes file
 that holds the key, so it is added once every server replica runs a build that reads
-it. `person_authorization` is the operator's statement that the worker's profile
+it. `live_ops: true` marks the entry's digest as a live profile's, whose operations a
+live registration runs ([mapped live operations](#mapped-live-operations)): the entry
+then holds the modes `["live"]` alone and none of `team_access`, `person_authorization`
+and `fields`, no document source reads through it, the approval list leaves it out and
+no account enrolls on it. A server one release behind refuses a routes file that holds
+`live_ops` too, so it is added the same way. `person_authorization` is the operator's statement that the worker's profile
 carries an authorization block, so a person connects their own account
 on it from a browser ([a person's own authorization](#a-persons-own-authorization)); the
 file is refused when a worker entry holds such a profile and no
@@ -121,13 +126,15 @@ a time, ordered by worker and digest. Each entry gives the provisioned modes and
 access, the modes and team access the collection approves within that provision, whether
 the worker has an enrollment key, whether the stored approval is active even when the
 provision no longer allows any of its modes, the field profile the routes file states
-(`fields`, null for none), and the approval generation as exact decimal text, `0` when
-the collection has none. It returns opaque identifiers only,
-never origins, certificates, keys or upstream credentials. The pages also hold the
-collection's active approvals of profiles the routes file no longer provisions, in the
-same order, with no provisioned or approved modes and their stored generation, so the
-administrator can revoke them. The cursor is the last entry shown, and a next page is
-returned exactly when a provisioned profile or such an approval sorts after it.
+(`fields`, null for none), the approval generation as exact decimal text, `0` when
+the collection has none, and `spec`: what the newest qualification report of the
+digest on a source of the collection proves, null for none. It returns opaque
+identifiers only, never origins, certificates, keys or upstream credentials. The pages
+also hold the collection's active approvals of profiles the routes file no longer
+provisions, in the same order, with no provisioned or approved modes and their stored
+generation, so the administrator can revoke them. The cursor is the last entry shown,
+and a next page is returned exactly when a provisioned profile or such an approval
+sorts after it.
 [`knowledge.source.worker_approve`](../reference/operations/knowledge.md#knowledgesourceworker_approve)
 sets the approved modes and team access of one profile, or revokes the approval with an
 empty mode list, and names the generation the administrator read. It applies only to
@@ -135,6 +142,8 @@ that generation and answers the new one. When another change landed first it ans
 `stale`, and the caller reads the list again before retrying. The dashboard's **Worker
 profiles** dialog calls both operations for a collection administrator: it sends the
 generation it read as text, asks before each change and adds no check of its own.
+Approving is a person's decision, so `worker_approve` is served over HTTP, to the
+dashboard, the SDKs and the CLI, never over MCP.
 
 Both answer one `status`. `denied` covers every refusal of the caller, an unprovisioned
 mode or team access, and a collection that an unfinished namespace erasure may reach, so
@@ -251,6 +260,7 @@ calls it and gives it:
 | The mappings                      | A directory of [read mappings](source-mapping.md), one a JSON file. The worker claims only a source whose `profile_digest` is the digest of one of them.                                   |
 | The allow-list                    | The ids of the connections the host allowed for indexing.                                                                                                                                  |
 | The home namespace                | The one namespace whose sources the worker syncs: the host identity's own for an agent's subject, one shared namespace for a service account that is no agent's.                           |
+| The state                         | A `HostState` the job keeps from one run to the next: each mapping's pace on each connection and the mappings that pace leaves out of the claims, which a run reads and updates.           |
 
 Both functions raise `ReaderError` with one of the reader's
 [failure codes](source-mapping.md#failure-codes) and nothing else. Turning the host's own
@@ -270,10 +280,12 @@ called after it:
 An exception that is not `ReaderError` is read as `upstream_unavailable` as well, whether
 a function raises it when it is called or when its answer is awaited, and the worker
 logs its type name and none of its text. So is a `list_tools` that raises `too_large`,
-`protocol` or `denied`: the engine counts those codes on one document, and a tool
-listing reads none. `HostLimits.request_bytes` is the
-channel's request cap: a `put` whose arguments are longer than the cap less 4,096 bytes
-is counted `too_large` and not sent.
+`protocol`, `denied`, `not_found` or `profile_refused`: the engine counts those codes on
+one document, and a tool listing reads none. The host's channel calls tools only, so the
+worker leaves out a mapping with an HTTP request
+([transports and deadlines](source-mapping.md#transports-and-deadlines)).
+`HostLimits.request_bytes` is the channel's request cap: a `put` whose arguments are
+longer than the cap less 4,096 bytes is counted `too_large` and not sent.
 
 The backend refuses a claimed source before a tool is listed or called, and the refusal
 is the turn's last commit. A claim across the org offers a source only in a namespace the
@@ -333,13 +345,16 @@ read service, because the two hold different things:
 | Who starts a request    | Loom dials it, with a signed grant for one read                   | The worker asks Loom for work; nothing dials it                            |
 | Listener                | A Unix socket behind an mTLS proxy                                | None                                                                       |
 | Credential for Loom     | None: it verifies Loom's grants with a public key                 | A service account's token, in a mounted file                               |
-| Upstream credentials    | Each account's connection record, read from a credential backend  | One credential file a profile, for a shared upstream                       |
+| Upstream credentials    | Each account's connection record, read from a credential backend  | One credential file a profile, or the files of its client credentials      |
 | Whose access a read has | The connection of the person the grant names                      | The profile's credential: every reader of the namespace reads every copy   |
 | State                   | None                                                              | None: Loom holds the checkpoint, the status and the turn's lease           |
 | What Loom stores of it  | Opaque worker and connection ids, generations, the profile digest | The worker subject, the reader's name, the profile digest and the item ids |
 
-The sync worker imports none of the read service's modules: no listener, no grant
-verifier and no credential backend client are loaded in its process.
+The sync worker imports none of the read service's modules, its protocol client
+(`mcp_client.py`, `protocol.py`) included, and not the protocol SDK: no listener, no
+grant verifier and no credential backend client are loaded in its process. Its mapped
+readers reach an upstream through `upstream_http.py` and, for a protocol server, the
+minimal session of `upstream_mcp.py`, which import neither.
 
 **The token.** `HttpLoom` reads the service account's token from its file before each
 request and sends it in that request's `Authorization` header to the settings'
@@ -354,29 +369,55 @@ administrator assigned to its subject, in the namespaces its token writes
 its digest, the SHA-256 of its canonical JSON, is what an administrator approves in the
 assignment's `profile_digest`. The worker claims only the digests it holds. `bind`
 answers the reader class registered for the profile's `reader`, built from that profile
-when the process starts; the claim supplies the source's key, its selection and its
-item ids, and no address. So a reader's origin, root and credential file come from the
+when the process starts; the claim supplies the source's key, its selection, its item
+ids and the page step a mapped listing asks a failing page again with
+(`page_size_floor`, `page_retries`; [page size](source-mapping.md#page-size)), and no
+address. So a reader's origin, root and credential file come from the
 approved profile at the worker and never from a row a namespace administrator can
 write. The refusals, each the turn's last commit:
 
 - `mapping_changed`: a `profile_digest` the worker does not hold, or a profile whose
   `reader` is not the assignment's.
 - `tool_not_allowed`: a profile whose `reader` the worker has no class for.
+- `api_version_changed`: the upstream reports another API version than the profile's
+  mapping was reviewed against
+  ([the API version](source-mapping.md#the-api-version)), sent with
+  `observed_api_version` to a server that lists `api_version_hold`, and as
+  `mapping_changed` to any other.
 
-A profile's credential leaves through one place, `Upstream.get`: a GET of a path at the
-profile's `origin`, with the credential file read before each request and sent as a
-bearer token. A path that names another host is refused before a request, and a
-redirect is answered to the reader as it came and followed by nobody, so the credential
-reaches no address but the profile's own origin.
+A profile's credential leaves through one place, `Upstream.token`: the credential file,
+read before each request and sent as a bearer token to the profile's `origin` alone, in
+a GET of a path there (`Upstream.get`) or in a mapped reader's request, which goes to
+the one public address the origin's name resolved to (`upstream_http.PinnedOrigin`). A
+path that names another host is refused before a request, and a redirect is answered to
+the reader as it came and followed by nobody, so the credential reaches no address but
+the profile's own origin.
+
+A profile with a `credential` block names OAuth client credentials instead
+(`client_credentials.py`): the token endpoint's URL, the client's id and the absolute
+path of its secret file or of the private key it signs an assertion with. The block holds
+no secret, so the digest Loom stores covers paths and identifiers only, and a secret
+written in it is refused when the profile loads. The worker mints the token itself and
+holds it in the process's memory alone, in one `TokenSource` per profile that every turn
+shares, until five minutes, or a fifth of its life when that is shorter, before it
+expires; the files are read again at each mint, so a rotation needs no restart. The mint
+is a request like any other the worker sends: to the one public address of the token
+endpoint's name, with no redirect followed, its answer read to a bound and a refusal
+ending the turn with a code alone. Loom receives none of the secret, the key or a token,
+in an op, a log line or an error. An origin that answers `401` is asked once more with a
+token minted again
+([client credentials](../guides/document-worker-as-a-service.md#client-credentials)).
 
 **Pacing.** A turn, here as beside a host, paces its reader's steps, each a page of the
 listing, a fetch, or a removal or move check, to the turn's share of the worker
 connection's upstream budget, which Loom answers with the turn's exchanges
-([remote holders](upstream-budgets.md#remote-holders)). The share counts a step once: a
-step that sends the upstream more than one request, such as a sitemap fetch that reads a
-page's Markdown source and then the page, sends the rest at the reader's own pace. A
-rate limit of the upstream ends the turn, and its last commit carries the upstream's
-answer to Loom as a status and its rate-limit headers alone.
+([remote holders](upstream-budgets.md#remote-holders)). A mapped reader awaits the share
+before each call of a step after its first, a listing level's page or a follow-up, and
+before every call of its removal check, which the turn takes no step for, so the share
+counts every call it sends. Any other step counts once: a sitemap fetch that reads a
+page's Markdown source and then the page sends the rest at the reader's own pace. A rate
+limit of the upstream ends the turn, and its last commit carries the upstream's answer
+to Loom as a status and its rate-limit headers alone.
 
 **Qualification.** A profile may hold a `conformance` block: the capability words its
 reader claims, of the thirteen the
@@ -430,8 +471,68 @@ source's turns go on under the assigned profile until `worker_assign` approves t
 digest ([revisions](source-contract.md#revisions)); the old profile can be unmounted after
 that.
 
-**Stopping.** The worker runs one turn at a time. `SIGTERM` ends it: a request to Loom
-in flight is awaited to its answer and no further op is sent, a wait a rate limit asked
+**Originals.** Once a claim's `server_features` lists `originals`, which a server does
+only once every live process takes them, a put may carry a file the worker read instead of
+its text. The worker first puts the file's name, media type, size and SHA-256 with no
+`upload_id`, and the server answers whether it needs the bytes: `unchanged` for a copy
+read from the same bytes (`stored` when the put names a new title, or new tags at another
+revision: the copy's text is written again under them, with no new extraction), `queued`
+while a transcription of them is open, `extraction_failed` with the code of one that ended
+failed or cancelled and is not submitted again yet (a code a raised bound or the day's
+wait lets through is queued again), `no_extractor` or `too_large` for a file this
+deployment cannot read, `over_cap`, else `upload_required`. Only then does the worker send
+the bytes, as the raw body of `POST /v1/knowledge.upload` with `source=<name>` and the
+claim in the `X-Loom-Source-Claim` header; a lost claim is `409 CLAIM_LOST` there as on
+the turn ops. The request line, which an access log or a proxy records, carries no claim
+and no file name: its `filename` names only the format (`original.pdf`, `original.mp3`,
+`original.transcript.json`), and the file's own name goes in the put's `filename`; the
+upload row keeps such a name whatever the query sends. The server stores the upload where
+the source's copies live, a mirrored source's mirror included, and writes nothing of it
+unless the turn still holds its lease once the body has arrived. A put in that same place
+that names the `upload_id`, which is answered to the uploader alone, reads the upload,
+whichever of the namespace's sources it is for. The put with the `upload_id` then extracts
+a document inside the call (`stored`, `extraction_failed` with the extractor's code,
+`extractor_unavailable`), queues an audio or video file as a source media job whose
+transcript the server writes as the copy under the source's turn lease (`queued`), or
+answers `object_mismatch` for an upload whose size or SHA-256 is not the put's, storing
+nothing. A document whose extraction failed is fetched, uploaded and extracted again at
+each listing that names it, until the file or its row is fixed: no job remembers the
+failure. The copy is labelled from the put's `labels` and `derived_from_run` as a text
+put's is; the probe that asks for the bytes refuses a declaration the put would refuse,
+and a recording's copy is stored with the label computed when its put queued the
+transcription. A source's open transcriptions count toward its `max_documents`, so the
+probe and the put answer `over_cap` before a recording past the cap is transcribed. A put
+may also carry a transcript in Loom's JSON form (`payload_kind` `transcript`). A
+transcript, the worker's or a transcriber's, is written after the namespace's speaker
+suppression and attribution opt-out, and its copy keeps no original: the file holds the
+names and turns those took out. A commit that reports a document gone asks an open
+transcription of it to stop. While the source is paused or its environment tier holds
+it, its open transcriptions wait (`source_busy`) and read and write nothing. A worker
+that does not see the word sends text alone, which every server takes.
+
+**Files in a bucket.** The `table` reader with `body_format: object` sends originals: each
+row names a file in an S3-compatible bucket by its key, media type, size and SHA-256
+([a manifest of bucket objects](../guides/document-worker-as-a-service.md#a-manifest-of-bucket-objects)).
+The worker alone holds the bucket's credential, in a file the profile names by its path;
+the server never contacts a bucket and never receives the credential, only the bytes the
+worker uploads under its claim. The worker reads an object only after a put answered
+`upload_required`, from a bucket and under a prefix the approved profile lists, and
+checks the bytes against the row's size and SHA-256 as they pass, so the server stores
+nothing of a file that is not the row's. A server whose claim names no `originals`, such
+as one a release behind, gets no original: the worker counts each object row
+`withheld_n1` and sends nothing of it.
+
+**Turns at once.** The worker runs `turn_concurrency` lanes (1 to 16, 1 by default),
+each one turn at a time, in one process that shares the client, the profiles and their
+readers. Each lane claims as a single worker does, and the turn lease a claim takes
+holds each source to one turn, so the lanes sync different sources and need nothing of
+the server. Each lane draws its own jitter for each wait, so lanes that ran out of due
+sources together do not claim together. The lanes spend the namespace's rate buckets and
+the worker connection's upstream budget, which split across every turn that draws on
+them, as several processes under one subject would.
+
+**Stopping.** `SIGTERM` ends every lane: a request to Loom in flight is awaited to its
+answer and no further op is sent, a wait a rate limit or a mapped reader's pace asked
 for ends at once, and a turn that is reading its upstream goes on until its next op,
 within the turn's lease. The turn's lease ends by its age and the next claim resumes
 from the committed checkpoint. A settings file with an unknown key, a `loom_origin`
@@ -515,6 +616,76 @@ A live read writes no document, chunk or memory, and Loom keeps no copy of the t
 the answer is sent. This is not a guarantee that nothing is retained anywhere: the
 records above exist, and the worker's credential backend, the upstream server and the
 client that receives the answer each keep what they keep.
+
+## Mapped live operations
+
+A mapped live operation is one read of a live registration that the source worker runs
+from a live profile the operator mounted, as one HTTP request or one tool call
+([live operations](mcp-source-worker.md#live-operations)). The routes file marks the
+profile's digest with `live_ops`, and `WorkerRoutes.live_ops_permits` answers whether an
+organization's registration may run it on a worker.
+
+### Binding a live operation
+
+`WorkerReadChannel.live_op` sends the parameters as the request body,
+`{"params": {...}}` in canonical JSON, and signs a grant for the worker audience that
+binds the request, the organization, namespace and live registration, the live
+profile's digest, the requester, the operation's name, the digest Loom approved it by
+(`server/live/domain/mapped.py`'s `op_sha256`, the SHA-256 of the operation's object in
+canonical JSON, which the worker computes over its profile's copy), the credential mode
+and the SHA-256 of the body. A `connected` or `obo` grant also names the person's own
+account, whose owner, organization and worker are the requester's, the binding's and the
+worker's, and an `obo` grant may name the actor that acts for that person; any other
+grant names neither. The grant lives the channel's grant time less two seconds, so the
+worker's own `timeout` arrives as an answer, and carries no credential, URL or upstream
+argument. A body past 524,288 bytes, or parameters JSON cannot write, is `unsupported`
+and never sent. The call holds one of the channel's live slots, and the caller's
+`require_current` must still hold after the reply, inside the grant's life, else the
+answer is `denied`.
+
+### Live operation statuses
+
+A reply the worker answered with `200` holds one `status`, which the channel accepts
+only whole: a reason that does not fit the status, a parameter outside `param_invalid`,
+a wait outside `rate_limited`, rows outside `ok`, a row whose cells do not match the
+columns, a key it does not know or another request's id is `denied`.
+
+| Status         | Reason            | Meaning                                                                                                                                                                  |
+| -------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ok`           | none              | The rows, at most the operation's `max_rows`, `truncated` when a row or a long cell was left out                                                                         |
+| `cut_off`      | `bytes`           | The upstream's answer passed the operation's `max_result_bytes`, or a tool call's answers passed the read slot's share                                                   |
+| `refused`      | `mapping_changed` | The profile holds the operation under another definition, or the server advertises its tool otherwise; nothing was called                                                |
+| `refused`      | `param_invalid`   | A parameter the schema refuses, named when it is 64 characters or fewer, or a path and query past 2,048 characters once percent-encoded, named by none; nothing was sent |
+| `rate_limited` | none              | The upstream asked for a wait: `retry_after_s` when it named one, its rate headers in `rate`                                                                             |
+| `unavailable`  | `upstream_error`  | The upstream failed, redirected or answered what the operation cannot read                                                                                               |
+
+The worker's own refusals keep the channel's words: `denied` for a grant, profile,
+organization, operation, mode or record it does not serve, and for the upstream's `403`,
+over HTTP or MCP, with the `upstream_access` reason; `reconnect` for a credential that
+must be authorized again; `overloaded` for a full read slot; `timeout` for the deadline.
+
+### What a live operation leaves
+
+The worker keeps, indexes and logs nothing of it: the parameters, rows and credential
+leave only in the reply, and the live operation service writes no log record at any
+level. The channel holds the grant and the reply in memory for the call alone. The
+worker's credential backend keeps the audit trail it is configured to keep for the
+record a `service`, `connected` or `obo` operation reads, and the upstream keeps
+whatever request logs it keeps for the one request or tool call.
+
+### Live operation requirements
+
+| Requirement                                                              | Test                                                                                                                           |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| A body other than the one the grant signs reads nothing                  | `source_worker/tests/test_live_op_route.py::test_a_body_other_than_the_one_the_grant_signs_is_refused_before_anything_is_read` |
+| Only the operation's own tool is called, under the definition it pins    | `source_worker/tests/test_live_op_route.py::test_only_the_mapped_tool_is_called_whatever_another_tool_advertises`              |
+| Every request stays on the profile's origin, one encoded segment a value | `source_worker/tests/test_live_op_route.py::test_a_parameter_is_one_encoded_segment_on_the_profiles_host`                      |
+| No redirect is followed                                                  | `source_worker/tests/test_live_op_route.py::test_a_redirect_is_not_followed`                                                   |
+| A service record serves only its own worker, organization and profile    | `source_worker/tests/test_live_op_route.py::test_a_service_record_for_anything_else_is_denied`                                 |
+| A call leaves no log record and no file                                  | `source_worker/tests/test_live_op_route.py::test_a_call_leaves_no_log_record_and_no_file`                                      |
+| Loom and the worker approve an operation by one digest                   | `tests/unit/test_mcp_worker_live_op.py::test_the_digest_loom_approves_an_operation_by_is_the_workers`                          |
+| The grant signs the body's digest, the operation and its mode            | `tests/unit/test_mcp_worker_live_op.py::test_the_grant_signs_the_bodys_digest_the_operation_and_its_mode`                      |
+| A live profile serves no document source                                 | `tests/unit/test_mcp_worker_routes.py::test_a_live_profile_runs_live_operations_and_serves_no_source`                          |
 
 ## Listing and search
 

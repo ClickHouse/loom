@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import reach as auth_reach
 from server.code.domain import units
 from server.core import read_envelope
 from server.core.read_envelope import Applied, ReplyBudget
@@ -23,6 +24,7 @@ from server.live.domain import jsonrows, receipts
 from server.live.domain.model import Operation
 from server.observability import degradations
 from server.settings import settings
+from tests.fixtures.live.audience import ALONE, GROUP, real_reach
 from tests.fixtures.live.clickhouse import ch_operation
 from tests.fixtures.live.handles import MemoryHandles, RowsEngine, serve
 
@@ -268,6 +270,32 @@ async def test_a_cut_stored_for_its_next_names_every_row_its_leg_read_for_receip
     assert c.handle is None and [leg.rows for leg in out._live_legs] == [c.row_count]
 
 
+async def test_a_cut_for_an_audience_pages_only_for_that_audience(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
+) -> None:
+    """The handle is stored under the audience's principal set, so the `next` of a cut
+    names the audience: sent as it says, it pages the rows, and sent without the audience
+    it answers as an unknown handle."""
+    _serve(monkeypatch, engine, large=_rows(1000, 200))
+    real_reach(monkeypatch)
+    with auth_reach.bound(GROUP):
+        out = await _ask(_call("large"))
+    [c] = out.calls
+    _previewed(c, held)
+    assert c.cut is not None and c.cut.next is not None
+    args = c.cut.next.arguments
+    assert args["audience"] == "group:g"
+    page = LiveQueryInput(org="acme", **args)
+    with auth_reach.bound(GROUP), read_envelope.bind_budget(ReplyBudget(chars=40_000)):
+        paged = await query.handle_live_query(page)
+    assert paged.calls[0].status == "ok" and paged.calls[0].row_count > 0
+    assert isinstance(paged.calls[0].rows, list)
+    assert paged.calls[0].rows[0]["id"] == 1000 + c.row_count
+    with auth_reach.bound(ALONE), read_envelope.bind_budget(ReplyBudget(chars=40_000)):
+        alone = await query.handle_live_query(page)
+    assert (alone.calls[0].status, alone.calls[0].reason) == ("not_found", "handle_not_found")
+
+
 async def test_a_label_equal_to_an_automatic_id_takes_no_other_calls_receipts(
     monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
 ) -> None:
@@ -500,7 +528,7 @@ async def test_over_mcp_each_cut_calls_next_is_measured_as_loom_op_names_it(
     16 cut calls pass the budget by some 500 characters and the transport drops a call
     with no `next`. Every call keeps its `next`, and the text MCP writes fits beside the
     room a page keeps for the mentor's hint."""
-    from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
+    from server.core.read_envelope import PAGE_MARGIN_CHARS
     from server.transport.mcp_op import LOOM_OP_TOOL_NAME
 
     _serve(monkeypatch, engine, large=_rows(1000, 40))
@@ -525,7 +553,7 @@ async def test_over_mcp_the_coverage_line_before_the_json_is_measured(
     within that line of the budget, and the transport cuts the reply again, dropping the
     call with no `next`. The call keeps its `next`, and the text MCP writes fits beside
     the room a page keeps for the mentor's hint."""
-    from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
+    from server.core.read_envelope import PAGE_MARGIN_CHARS
 
     source = "warehouse_orders_by_region_and_day_for_the_finance_team"
     engine.results["large"] = [[1000 + i, "x"] for i in range(5000)]
@@ -540,3 +568,173 @@ async def test_over_mcp_the_coverage_line_before_the_json_is_measured(
     _previewed(c, held)
     assert out.coverage is not None and source in (out.coverage.summary or "")
     assert _text_chars(out, budget) + PAGE_MARGIN_CHARS <= chars
+
+
+# The longest hint the mentor gives (`mentor_rules.HINT_CHARS`), under a code longer than
+# any it names, as MCP adds it to a reply: two keys of the JSON (`mcp_op_result`).
+def _largest_hint() -> dict[str, str]:
+    from server.insights.app.mentor_rules import HINT_CHARS
+
+    return {"hint": ("Page the rest with its next call. " * 8)[:HINT_CHARS], "hint_code": "h" * 40}
+
+
+async def test_over_mcp_a_csv_call_whose_cells_hold_a_fence_marker_counts_the_note(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
+) -> None:
+    """A csv text names no class, so nothing in it is fenced, but a cell that holds a data
+    fence marker, as text a source kept from a fenced read does, makes MCP write the line
+    that says what the markers mean before the JSON (`lean_results.tool_text`). Fails when
+    the reply is measured without that line: the call fills its share to within the room a
+    page keeps, and the line and the longest mentor hint then pass the budget. The measure
+    is the text MCP writes, and that text with the longest hint fits the budget."""
+    from server.memory.domain import prompt_fence
+    from server.transport.lean_results import tool_text
+
+    marker = prompt_fence.fenced_line("text", "kept from a fenced read")
+    assert prompt_fence.has_fence(marker)
+    _serve(monkeypatch, engine, large=[[1000 + i, f"{marker} {i}"] for i in range(2000)])
+    calls = [_call("large", format="csv")]
+    chars = 12_000
+    budget = _over_mcp(calls, chars)
+    request = LiveQueryInput(org="acme", calls=[LiveCallIn(**c) for c in calls])
+    with read_envelope.bind_budget(budget):
+        out = await query.handle_live_query(request)
+    [c] = out.calls
+    _previewed(c, held)
+    sent = budget.as_sent(out.model_dump(mode="json"))
+    assert prompt_fence.fence_untrusted(sent, "0" * 8)[1] == 0, "a csv text is not fenced"
+    text = tool_text(LiveQueryOutput, sent)
+    assert text.startswith(prompt_fence.UNTRUSTED_NOTE)
+    assert query._measure(out, budget) == len(text)
+    assert len(tool_text(LiveQueryOutput, {**sent, **_largest_hint()})) <= chars
+
+
+async def test_over_mcp_a_csv_call_refused_for_a_marked_first_row_serves_it_at_its_least(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
+) -> None:
+    """A csv call whose first row holds a data fence marker is refused under a budget its
+    first row passes, naming the least budget that serves it. Fails when the skeleton
+    that sets that least is measured without the line MCP writes on the markers, which
+    the filled reply counts: sent back at that least, the reply ends one line over and
+    the call is cut to no rows, with a `next` that reads from where it started. At its
+    least the call serves its first row, and the text MCP writes fits beside the room a
+    page keeps."""
+    from server.core.read_envelope import PAGE_MARGIN_CHARS
+    from server.memory.domain import prompt_fence
+
+    marker = prompt_fence.fenced_line("text", "kept from a fenced read")
+    rows = [[1000, f"{marker} " + "x" * 4000], *([1001 + i, "y"] for i in range(50))]
+    _serve(monkeypatch, engine, large=rows)
+    calls = [_call("large", format="csv")]
+
+    async def ask(chars: int) -> tuple[LiveQueryOutput, ReplyBudget]:
+        budget = _over_mcp(calls, chars)
+        request = LiveQueryInput(org="acme", calls=[LiveCallIn(**c) for c in calls])
+        with read_envelope.bind_budget(budget):
+            return await query.handle_live_query(request), budget
+
+    out, _ = await ask(2000)
+    [c] = out.calls
+    assert (c.status, c.reason) == ("refused", "reply_budget_too_small")
+    assert c.rewrite is not None
+    least = c.rewrite["min_reply_chars"]
+    assert len(str(least)) == len("2000"), "the echoed reply_chars keeps its length"
+    out, budget = await ask(least)
+    [c] = out.calls
+    assert c.status == "ok" and c.row_count >= 1, (c.row_count, c.cut)
+    assert _text_chars(out, budget) + PAGE_MARGIN_CHARS <= least
+
+
+@pytest.mark.parametrize("second", ["marker", "fenced"])
+async def test_over_mcp_a_refusal_counts_the_note_a_row_its_least_reaches_needs(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles, second: str
+) -> None:
+    """A call whose first row passes the budget is refused with the least budget that
+    serves it. A reply of that least can hold the second row too, and a marker in it, or
+    a copied cell the fence fences, makes MCP write the line that says what the markers
+    mean. Fails when the least is measured with only the rows the refused budget
+    reached: sent back at that least, the skeleton takes that line and the call is
+    refused again. At its least the call serves its first row, and the text MCP writes
+    fits beside the room a page keeps."""
+    from server.core.read_envelope import PAGE_MARGIN_CHARS
+    from server.memory.domain import prompt_fence
+
+    if second == "marker":
+        marker = prompt_fence.fenced_line("text", "kept from a fenced read")
+        rows = [[1000, "x" * 4000], [1001, marker], *([1002 + i, "y"] for i in range(50))]
+        _serve(monkeypatch, engine, large=rows)
+        calls = [_call("large", format="csv")]
+    else:
+        columns = (("id", "UInt64"), ("title", "String"), ("source_class", "String"))
+        engine.results["copied"] = [
+            [1000, "x" * 4000, "asserted"],
+            [1001, "Words a source wrote", "external"],
+            *([1002 + i, "y", "asserted"] for i in range(50)),
+        ]
+        serve(monkeypatch, engine, [ch_operation("copied", columns=columns, params=())])
+        calls = [_call("copied", format="table")]
+
+    async def ask(chars: int) -> tuple[LiveQueryOutput, ReplyBudget]:
+        budget = _over_mcp(calls, chars)
+        request = LiveQueryInput(org="acme", calls=[LiveCallIn(**c) for c in calls])
+        with read_envelope.bind_budget(budget):
+            return await query.handle_live_query(request), budget
+
+    out, _ = await ask(2000)
+    [c] = out.calls
+    assert (c.status, c.reason) == ("refused", "reply_budget_too_small")
+    assert c.rewrite is not None
+    least = c.rewrite["min_reply_chars"]
+    assert len(str(least)) == len("2000"), "the echoed reply_chars keeps its length"
+    out, budget = await ask(least)
+    [c] = out.calls
+    assert c.status == "ok" and c.row_count >= 1, (c.status, c.rewrite)
+    assert _text_chars(out, budget) + PAGE_MARGIN_CHARS <= least
+
+
+async def test_over_mcp_a_refusal_counts_no_note_when_no_row_its_least_reaches_needs_one(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
+) -> None:
+    """A call whose first row passes the budget is refused with the least budget that
+    serves it. When no row a reply of that least can hold is copied or holds a marker,
+    MCP writes no line on the markers, so the least does not count it: it is
+    `NOTE_LINE_CHARS` short of the least of the same call whose second row is copied.
+    Fails when the least counts that line for rows that need none. At its least the call
+    serves its first row, and the text MCP writes fits beside the room a page keeps."""
+    from server.core.read_envelope import PAGE_MARGIN_CHARS
+    from server.memory.domain import prompt_fence
+
+    columns = (("id", "UInt64"), ("title", "String"), ("source_class", "String"))
+    # The same rows under names of one length, but for the class of the second, which
+    # only "copied" fences.
+    for name, second in (("copied", "external"), ("stated", "derived")):
+        engine.results[name] = [
+            [1000, "x" * 4000, "asserted"],
+            [1001, "Words a source wrote", second],
+            *([1002 + i, "y", "asserted"] for i in range(50)),
+        ]
+    serve(
+        monkeypatch, engine, [ch_operation(n, columns=columns, params=()) for n in engine.results]
+    )
+
+    async def ask(name: str, chars: int) -> tuple[LiveQueryOutput, ReplyBudget]:
+        calls = [_call(name, format="table")]
+        budget = _over_mcp(calls, chars)
+        request = LiveQueryInput(org="acme", calls=[LiveCallIn(**c) for c in calls])
+        with read_envelope.bind_budget(budget):
+            return await query.handle_live_query(request), budget
+
+    leasts = {}
+    for name in ("copied", "stated"):
+        out, _ = await ask(name, 2000)
+        [c] = out.calls
+        assert (c.status, c.reason) == ("refused", "reply_budget_too_small")
+        assert c.rewrite is not None
+        leasts[name] = c.rewrite["min_reply_chars"]
+    assert leasts["copied"] - leasts["stated"] == units.NOTE_LINE_CHARS
+    out, budget = await ask("stated", leasts["stated"])
+    [c] = out.calls
+    assert c.status == "ok" and c.row_count >= 1, (c.status, c.rewrite)
+    sent = budget.as_sent(out.model_dump(mode="json"))
+    assert prompt_fence.fence_untrusted(sent, "0" * 8)[1] == 0, "nothing it serves is fenced"
+    assert _text_chars(out, budget) + PAGE_MARGIN_CHARS <= leasts["stated"]

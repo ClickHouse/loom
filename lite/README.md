@@ -94,7 +94,9 @@ def loom_url():
 def test_a_memory_is_found(loom_url):
     async def found():
         async with Agent(namespace="test", base_url=loom_url) as agent:
-            await agent.memory.set("deploy_window", "Deploys run on Tuesday and Thursday.")
+            await agent.memory.set(  # waits until a search finds it
+                "deploy_window", "Deploys run on Tuesday and Thursday.", wait_for_verdict=True
+            )
             return await agent.memory.search("which days do deploys run")
 
     assert asyncio.run(found())

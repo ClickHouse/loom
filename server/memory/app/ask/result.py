@@ -162,16 +162,23 @@ class MemoryAskResult:
 def answer_class(rows: Iterable[Any], passages: Iterable[Any] = ()) -> str:
     """The class an answer built from `rows` (memory hits), the other claims of the
     definitions among them and the knowledge `passages` is served under: the copied class
-    of the strictest of them (`provenance.copied_of`). Each carries the class its row
-    stores, or none: a chunk, a session summary and a code hit keep none, and a row
-    stored before rows kept a class, or read by a statement that selects none, holds ''.
-    So '' is no class, and counts as copied. One hit carries a computed class instead: a
-    search's derived aggregate names the copied class of the memories it counts, and
-    `derived` for '', their being written in Loom (`search.evidence._derived_evidence_hit`),
-    so it never holds ''."""
+    of the strictest of them (`provenance.copied_of`). A hit and a passage carry the class
+    their row stores, or none: a code hit keeps none, and a row stored before rows kept a
+    class, or read by a statement that selects none, holds ''. So '' is no class, and
+    counts as copied. Another claim carries the class it is served under, `imported` for a
+    head that stores none (`provenance.fenced_class`). Some hits carry a computed class
+    instead. A chunk, session digest, entity summary or observation hit names the copied
+    class of the text it repeats, so its '' is Loom's own text and adds none
+    (`provenance.hit_class`). A search's derived aggregate names the copied class of the
+    memories it counts, and `derived` for '', their being written in Loom
+    (`search.evidence._derived_evidence_hit`), so it never holds ''."""
     listed = list(rows)
-    held = [*listed, *(claim for m in listed for claim in other_claims(m)), *passages]
-    return provenance.copied_of(*(str(getattr(r, "source_class", "") or "") for r in held))
+    held = [*(claim for m in listed for claim in other_claims(m)), *passages]
+    classes = [
+        *(c for r in listed if (c := provenance.hit_class(r)) is not None),
+        *(str(getattr(r, "source_class", "") or "") for r in held),
+    ]
+    return provenance.copied_of(*classes)
 
 
 def _by_keys(memories: list[Any], keys: list[str]) -> list[Any]:

@@ -3,7 +3,7 @@ copy-rule | proposals | review | history | corrections | reports | worklist | ho
 compliance | erasure | sources | live | memory | namespace | instructions | repo-group | docs |
 agent-use | rename-plan | lookup | suites | definitions | ontology | facts | learnings |
 stewardship | tasks | git-hook | session | runs | guardrails | why | pr | catch-up |
-questions | parity`:
+questions | parity | scip-upload`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -48,9 +48,10 @@ SDK_COMMANDS = {
     "covers and what a release lets run (`loom holds --help`).",
     "audit": "Check whether and why one document was deleted, and print a team vocabulary "
     "term's history (`loom audit --help`).",
-    "compliance": "Export an org's evidence pack and verify a pack offline (loom compliance "
-    "--help); the operator's loom compliance verify-chain checks the audit chain with "
-    "database access.",
+    "compliance": "Export an org's evidence pack and verify a pack offline; remove "
+    "namespaces from the labels of a target's labelled rows, or mark a run's Declared "
+    "complete writes reviewed, after a dry run (loom compliance --help); the operator's "
+    "loom compliance verify-chain checks the audit chain with database access.",
     "erasure": "Erase what is filed under a user id or namespaces; preview one person's "
     "words and items across a namespace's sources, with the accounts matched, what could not "
     "be checked, names they may appear under and titles that name them, and erase what the "
@@ -125,6 +126,8 @@ SDK_COMMANDS = {
     "(`loom questions --help`).",
     "parity": "Replay a baseline system's recorded queries under read-only tokens and report "
     "coverage, recall and identifier parity (`loom parity --help`).",
+    "scip-upload": "Send a SCIP index or delta built on this host to a code namespace's "
+    "compiler tier (`loom scip-upload --help`).",
 }
 # The SDK families whose name a server command family shares: `loom --help` lists the
 # server's parser, whose help is the SDK's line, and `main` hands every subcommand but the

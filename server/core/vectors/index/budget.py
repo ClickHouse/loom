@@ -176,19 +176,25 @@ async def limit_bytes(*, ch: _CHClient | None = None) -> int:
 
 
 def loads_graph(state: IndexState) -> bool:
-    """Whether a search may load the state's graph: its index is ready, or has been and
-    is catching up. An index that has been ready keeps its graph while it catches up; a
-    build begun again drops the time it was first ready."""
-    return state.method == vi.HNSW and (state.build == vi.READY or vi.READY_AT in state.ages_ms)
+    """Whether the state's graph takes room in the cache: its index is ready, or has
+    been and is catching up, a build or a move to another method keeps it serving
+    (`IndexState.serving_graph`), or the budget admitted the build's own graphs
+    (`IndexState.admitted`). An index that has been ready keeps its graph while it
+    catches up; a build begun again drops the time it was first ready."""
+    if state.serving_graph() is not None:
+        return True
+    return state.method == vi.HNSW and (
+        state.build == vi.READY or vi.READY_AT in state.ages_ms or state.admitted()
+    )
 
 
 def ready_graphs(spec: IndexSpec, states: Iterable[IndexState]) -> dict[GraphKey, int]:
-    """The loaded bytes of the spec's graphs that a search may load (`loads_graph`), as
-    each build last recorded them."""
+    """The loaded bytes of the spec's graphs that take room in the cache (`loads_graph`),
+    as each build last recorded them (`IndexState.room_bytes`): the graph a search reads,
+    and beside the graph a build keeps serving that build's own graphs once the budget
+    admitted them, since both are loaded until the swap."""
     return {
-        (spec.index_table, s.org, s.namespace): vi.graph_bytes(s.detail.get(vi.GRAPH_BYTES))
-        for s in states
-        if loads_graph(s)
+        (spec.index_table, s.org, s.namespace): s.room_bytes() for s in states if loads_graph(s)
     }
 
 
@@ -250,7 +256,10 @@ class Flights:
 def in_flight(state: IndexState) -> bool:
     """Whether the build holds a slot: it is building a graph that has never been
     ready, or training, filling or checking the clusters of an `ivf` copy. A ready
-    index catching up holds none: it serves while it catches up."""
+    index catching up holds none: it serves while it catches up, and so does the check
+    of a move to a scan or to clusters (`IndexState.move`), which takes one pass."""
+    if state.move() is not None:
+        return False
     if state.method == vi.IVF:
         return state.build in (vi.CLUSTERING, vi.VERIFYING)
     return (
@@ -560,27 +569,6 @@ def levels() -> dict[str, Levels]:
         return {k: v for k, v in _LEVELS.items() if now - v.at < LEVELS_FRESH_SECONDS}
 
 
-# When this process's last pass counted the document namespaces in each state of their
-# coded copy's back-fill, and the counts (`vector_copy_backfill`).
-_copy_counts: tuple[float, dict[str, int]] | None = None
-
-
-def record_copy_counts(counts: Mapping[str, int]) -> None:
-    global _copy_counts
-    with _LEVELS_LOCK:
-        _copy_counts = (time.monotonic(), dict(counts))
-
-
-def copy_counts() -> dict[str, int]:
-    """The namespaces in each state of the copy back-fill, as a pass here counted them
-    lately; none when no pass ran here within `LEVELS_FRESH_SECONDS`."""
-    with _LEVELS_LOCK:
-        held = _copy_counts
-    if held is None or time.monotonic() - held[0] >= LEVELS_FRESH_SECONDS:
-        return {}
-    return dict(held[1])
-
-
 # When this process's last pass counted the fresh tiers of the clustered copies, and the
 # largest by class (`vector_ivf_maintenance`).
 _fresh_rows: tuple[float, dict[str, int]] | None = None
@@ -604,10 +592,9 @@ def fresh_rows() -> dict[str, int]:
 
 def reset_levels() -> None:
     """Tests only."""
-    global _copy_counts, _fresh_rows, _managed
+    global _fresh_rows, _managed
     with _LEVELS_LOCK:
         _LEVELS.clear()
-        _copy_counts = None
         _fresh_rows = None
     with _DISAGREED_LOCK:
         _DISAGREED.clear()

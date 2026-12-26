@@ -11,6 +11,7 @@ import importlib
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -18,9 +19,9 @@ from typing import Any
 import dspy
 import httpx
 import pytest
-from _automatic_fake import automatic_read, automatic_read_sync, recorded
+from _automatic_fake import RECALL_PINS, automatic_read, automatic_read_sync, recorded
 from dspy.utils.dummies import DummyLM
-from loom import Agent, LoomPerItemWarning, per_item
+from loom import Agent, LoomError, LoomPerItemWarning, per_item
 from loom.integrations.dspy import LoomKnowledgeRetriever, LoomMemoryRetriever
 from loom.knowledge import SearchHit
 from loom.memory import MemorySearchHit, MemorySearchResult
@@ -106,7 +107,10 @@ def test_knowledge_passages_carry_the_chunk_and_where_it_came_from() -> None:
     knowledge = _SyncSearch([_chunk("doc://refunds", 2, "Annual plans refund pro rata.", 0.91234)])
     found = LoomKnowledgeRetriever(_sync_agent(knowledge=knowledge), k=3)("refund policy")
     # namespace_scope is always sent: the server's own default is all_mine
-    assert knowledge.calls == [{"query": "refund policy", "top_k": 3, "namespace_scope": "this"}]
+    # The typed client's body, which always names `tags`.
+    assert knowledge.calls == [
+        {"query": "refund policy", "tags": [], "top_k": 3, "namespace_scope": "this"}
+    ]
     assert isinstance(found, dspy.Prediction)
     assert found.passages == ["Annual plans refund pro rata."]
     assert found.sources == ["support/doc://refunds#2"]
@@ -214,10 +218,9 @@ def test_memory_passages_carry_the_key_and_score() -> None:
     )("seat")
     assert memory.calls == [
         {
+            **RECALL_PINS,
             "query": "seat",
             "top_k": 2,
-            "bodies": "full",
-            "explain": False,
             "tags": ["customer"],
             "memory_type": "preference",
             "user_id": "alice",
@@ -412,6 +415,26 @@ def test_the_knowledge_retriever_posts_knowledge_search_through_the_sdk() -> Non
     assert found.sources == ["support/doc://refunds#0"]
 
 
+def test_search_kwargs_are_the_typed_search_s_arguments() -> None:
+    """A datetime is sent as its ISO text and `order="recent"` with its search mode; an
+    answer that did not filter by `contains` raises; a table raises before anything is
+    sent."""
+    until = datetime(2026, 1, 2, tzinfo=UTC)
+    wire = _Wire({"results": []})
+    kwargs = {"until": until, "order": "recent", "contains": "E42"}
+    asyncio.run(LoomKnowledgeRetriever(_real_agent(wire), search_kwargs=kwargs).acall("refunds"))
+    ((_, body, _),) = wire.sent
+    assert (body["until"], body["search_mode"]) == (until.isoformat(), "lexical")
+    ignored = _Wire({"results": [], "ignored_args": ["contains"]})
+    unfiltered = LoomKnowledgeRetriever(_real_agent(ignored), search_kwargs=kwargs)
+    with pytest.raises(LoomError, match="does not filter knowledge.search by contains"):
+        asyncio.run(unfiltered.acall("refunds"))
+    table = LoomKnowledgeRetriever(_real_agent(wire), search_kwargs={"format": "table"})
+    with pytest.raises(ValueError, match="SearchHit cannot hold"):
+        asyncio.run(table.acall("refunds"))
+    assert len(wire.sent) == 1
+
+
 def test_the_memory_retriever_posts_memory_search_through_the_sdk() -> None:
     wire = _Wire({"results": [_MEMORY]})
     retriever = LoomMemoryRetriever(_real_agent(wire), k=2, user_id="alice")
@@ -419,11 +442,11 @@ def test_the_memory_retriever_posts_memory_search_through_the_sdk() -> None:
     ((path, body, headers),) = wire.sent
     assert path == "/v1/memory.search"
     assert (body["include_per_item"], headers["X-Loom-Read"]) == ("own", "automatic")
-    assert {k: body[k] for k in ("query", "top_k", "bodies", "explain", "user_id")} == {
+    # The typed client's wire defaults, whatever the namespace's retrieval defaults.
+    assert {k: body[k] for k in ("query", "top_k", "user_id", *RECALL_PINS)} == {
+        **RECALL_PINS,
         "query": "seat",
         "top_k": 2,
-        "bodies": "full",
-        "explain": False,
         "user_id": "alice",
     }
     assert found.sources == ["support/prefs/seat"]

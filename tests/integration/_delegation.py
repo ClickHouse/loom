@@ -1,8 +1,9 @@
 """A person's consent to a bot, set up on the stores a server uses for the delegation
 integration tests: an org with two people who sign in with a password, two standard
 namespaces and a restricted one, a bot registered with `delegation: consented` (`world`),
-and the steps of the consent flow (`consent_link`, `signed_in`, `decide`). A module that
-uses `world` defines the `served` fixture it runs on, at `ORIGIN`."""
+the steps of the consent flow (`consent_link`, `signed_in`, `decide`), and the bot's
+token requests that follow it (`approved_code`, `redeem`, `exchange`). A module that uses
+`world` defines the `served` fixture it runs on, at `ORIGIN`."""
 
 from __future__ import annotations
 
@@ -259,3 +260,43 @@ async def decide(w: World, page: httpx.Response, decision: str) -> httpx.Respons
 def returned_query(location: str) -> dict[str, list[str]]:
     assert location.startswith(f"{RETURN}?"), location
     return parse_qs(urlsplit(location).query)
+
+
+async def approved_code(w: World, bot: str) -> str:
+    """The code ada's approval of `bot` sends back to it."""
+    w.bot, kept = bot, w.bot
+    try:
+        page = await signed_in(w, await consent_link(w), w.ada)
+    finally:
+        w.bot = kept
+    approved = await decide(w, page, "approve")
+    assert approved.status_code == 303, approved.text[:400]
+    return returned_query(approved.headers["location"])["code"][0]
+
+
+async def redeem(w: World, bot: str, key: str, code: str) -> httpx.Response:
+    """`bot` redeems an approval's `code` with a proof of its `key`."""
+    form = {
+        "grant_type": "authorization_code",
+        "client_id": bot,
+        "code": code,
+        "redirect_uri": RETURN,
+        "code_verifier": VERIFIER,
+        "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+        "client_assertion": key_proof(bot, key),
+    }
+    return await w.client.post("/oauth/token", data=form)
+
+
+async def exchange(w: World, bot: str, key: str, grant: str, **extra: str) -> httpx.Response:
+    """`bot` exchanges its refresh `grant`, with a proof of its `key`, for its next token."""
+    form = {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": bot,
+        "subject_token": grant,
+        "subject_token_type": "urn:ietf:params:oauth:token-type:refresh_token",
+        "actor_token": key_proof(bot, key),
+        "actor_token_type": "urn:ietf:params:oauth:token-type:jwt",
+        **extra,
+    }
+    return await w.client.post("/oauth/token", data=form)

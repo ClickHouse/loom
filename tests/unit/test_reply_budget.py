@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from server.code.api.models_common import _LessonsOut
 from server.code.domain.units import reply_chars
 from server.core.errors import BackendUnavailableError, ReplyBudgetTooSmallError
 from server.core.read_envelope import (
@@ -24,17 +25,18 @@ from server.core.read_envelope import (
 from server.knowledge.api.models_knowledge import KnowledgeListOutput
 from server.knowledge.app.document_reads import list_resume
 from server.memory.api.models_context_offload import ContextFetchOutput
+from server.memory.api.models_decision import DecisionRow
 from server.memory.api.models_search import MemorySearchOutput
 from server.memory.app.context_offload import fetch_resume
+from server.memory.domain import prompt_fence
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
-from server.operations.reply_shape import ReplyShape
+from server.operations.reply_shape import DEFAULT_SHAPE, ReplyShape
 from server.settings import settings
 from server.transport import reply_budget as reply_budgets
 from server.transport.mcp_outcome import _kept_hits
 from server.transport.reply_budget import (
     CLIP_MARKER,
     CUT_NEXT_DROPPED,
-    DEFAULT_SHAPE,
     HTTP_MEASURE,
     LIVE_HANDLE_UNSTORED,
     MIN_MARGIN_CHARS,
@@ -276,7 +278,7 @@ def _counted(measure: Measure) -> tuple[Measure, list[int]]:
         calls.append(measure.whole(payload))
         return calls[-1]
 
-    return Measure(whole=whole, ascii=measure.ascii), calls
+    return dataclasses.replace(measure, whole=whole), calls
 
 
 @pytest.mark.parametrize(("handle", "steps_back"), [("p" * 8, False), ("p" * 4_000, True)])
@@ -318,6 +320,128 @@ async def test_fitting_a_long_range_measures_the_whole_reply_a_fixed_number_of_t
     # The uncut answer, the least reply with its continuation, the cut that keeps the most
     # beside it, whose continuation names a longer offset, and the cut short by that.
     assert len(calls) == 4 and calls[-1] <= 48_000
+
+
+def _fenced_chars(payload: dict[str, Any]) -> int:
+    """The structured content of `payload` as MCP counts it when it sends it fenced."""
+    return reply_chars(prompt_fence.fence_untrusted(payload, "0a1b2c3d")[0])
+
+
+FENCED_MEASURE = Measure(whole=_fenced_chars, ascii=True, fenced=True)
+
+
+def _copied_precedents(n: int) -> list[dict[str, Any]]:
+    """`n` decisions copied from outside Loom, as `decision.precedents` lists them. The
+    fence reads a decision's text by the key that holds the decision
+    (`prompt_fence.UNTRUSTED_FIELDS_UNDER`)."""
+    return [
+        DecisionRow(
+            memory_key=f"decision/export-queue-{i:02d}",
+            namespace="team",
+            source_class="imported",
+            category="deploy",
+            scenario=f"Which queue carries the nightly export of region {i}",
+            reasoning="The shared queue drops a job that runs past its lease.",
+            outcome="The export runs on its own queue with a two hour lease.",
+            alternatives=["Keep the shared queue", "Split the export in two"],
+            decision_maker="Ana",
+            realized_outcome="No export was dropped in the month after.",
+        ).model_dump(mode="json")
+        for i in range(n)
+    ]
+
+
+@pytest.mark.parametrize("path", ["precedents", "found.precedents"])
+def test_an_item_is_measured_with_the_fences_its_lists_key_brings(path: str) -> None:
+    """On a transport that sends its reply fenced, each item of a list measures what it
+    adds to the reply measured whole, for a reply of one, two and three items: the list is
+    fenced under its own key, the last of its path. Fails when an item is fenced with no
+    key above it, which leaves out the text the fence reads by that key (a copied
+    decision's, under `precedents`)."""
+    rows = _copied_precedents(3)
+
+    def sent(n: int) -> int:
+        held: Any = rows[:n]
+        for key in reversed(path.split(".")):
+            held = {key: held}
+        return FENCED_MEASURE.whole(held)
+
+    for count in (1, 2, 3):
+        # A list's first item is sent with no separator before it.
+        shares = [sent(n) - sent(n - 1) + (0 if n > 1 else 2) for n in range(1, count + 1)]
+        assert FENCED_MEASURE.entries(path, rows[:count]) == shares, count
+    assert FENCED_MEASURE.entry(path, rows[1]) == sent(2) - sent(1)
+    # A value with no list above it is fenced by its own fields alone.
+    assert FENCED_MEASURE.item(rows[1]) < sent(2) - sent(1)
+
+
+def test_an_item_under_a_key_that_brings_no_fence_measures_as_it_does_alone() -> None:
+    """A list under a key the fence reads no field by (`results`) measures each copied item
+    that holds no field the fence reads on an answer's own record as the item is fenced
+    alone, and a transport that fences nothing measures it as it is."""
+    hits = [{**hit, "source_class": "imported"} for hit in _hits(3)]
+    alone = [FENCED_MEASURE.item(hit) for hit in hits]
+    assert FENCED_MEASURE.entries("results", hits) == alone
+    assert FENCED_MEASURE.entries("memory.results", hits) == alone
+    assert all(size > reply_chars(hit) + 2 for size, hit in zip(alone, hits, strict=True))
+    assert MCP_MEASURE.entries("results", hits) == [reply_chars(hit) + 2 for hit in hits]
+    assert HTTP_MEASURE.entries("results", hits) == [HTTP_MEASURE.item(hit) for hit in hits]
+
+
+def test_an_item_under_a_key_that_leaves_a_field_unfenced_measures_it_as_written() -> None:
+    """An outline entry's title is its heading, which the fence leaves as written under
+    `sections` (`prompt_fence.UNFENCED_FIELDS_UNDER`): a copied entry measures what the
+    reply sends, less than the entry fenced alone."""
+    entries = [
+        {"title": f"Rollout {i}", "path": f"rollout-{i}", "source_class": "imported"}
+        for i in range(2)
+    ]
+    sent = MCP_MEASURE.entries("sections", entries)
+    assert FENCED_MEASURE.entries("sections", entries) == sent
+    assert all(FENCED_MEASURE.item(e) > size for e, size in zip(entries, sent, strict=True))
+
+
+@pytest.mark.parametrize(
+    ("shape", "paths"),
+    [
+        (OPERATIONS_BY_NAME["decision.precedents"].reply_shape, ("precedents",)),
+        (
+            dataclasses.replace(ITEMS, paired=(("results", "precedents"),)),
+            ("results", "precedents"),
+        ),
+    ],
+    ids=("the fitted list", "a list paired with it"),
+)
+async def test_a_cut_of_items_fenced_by_their_lists_key_parks_its_tail_once(
+    shape: ReplyShape | None, paths: tuple[str, ...]
+) -> None:
+    """A cut of copied decisions, held in the fitted list or in a list paired with it
+    (`ReplyShape.paired`), keeps the prefix its items' measures name: the whole reply is
+    measured to find it over, for its skeleton and for the result, and the tail is parked
+    once. Fails when an item is measured without the fences its list's key brings: the
+    cut then keeps a prefix that does not fit, and steps back an item at a time, parking
+    the tail again at each step."""
+    parked: list[int] = []
+
+    async def park(dropped: list[Any], kept: int) -> NextCall:
+        parked.append(kept)
+        return NextCall(op="decision.precedents", arguments={"page": "p" * 64})
+
+    assert shape is not None
+    measure, calls = _counted(FENCED_MEASURE)
+    lists = {"results": _hits(12, 100), "precedents": _copied_precedents(12)}
+    payload = {path: lists[path] for path in paths}
+    budget = FENCED_MEASURE.whole(payload) // 2
+    fitted = await _fit(
+        payload, budget, shape, measure=measure, park=park, op="decision.precedents"
+    )
+    kept = len(fitted.payload[paths[0]])
+    assert 0 < kept < 12 and calls[-1] <= budget
+    assert all(len(fitted.payload[path]) == kept for path in paths)
+    assert (parked, len(calls)) == ([kept], 3)
+    # The next item is left out for want of room, not by a low estimate.
+    next_item = sum(FENCED_MEASURE.entry(path, payload[path][kept]) for path in paths)
+    assert budget - calls[-1] < next_item
 
 
 _PLAIN = ReplyShape(kind="items", paths=("rows",), narrow=("limit",))
@@ -627,14 +751,20 @@ BESIDE = {
 }
 
 
-async def _answered(name: str, payload: dict[str, Any], chars: int, result: Any = None) -> Any:
+async def _answered(
+    name: str,
+    payload: dict[str, Any],
+    chars: int,
+    result: Any = None,
+    more: dict[str, Any] | None = None,
+    measure: Measure = HTTP_MEASURE,
+) -> Any:
     op = OPERATIONS_BY_NAME[name]
-    more = {"agent": "a"} if name == "memory.list" else {"query": "plan"}
+    if more is None:
+        more = {"agent": "a"} if name == "memory.list" else {"query": "plan"}
     asked = op.input_model.model_validate({"org": "acme", "namespace": "team", **more})
     with bind_budget(ReplyBudget(chars, "call")):
-        return await fit_answer(
-            op, result, payload, input_obj=asked, auth=None, measure=HTTP_MEASURE
-        )
+        return await fit_answer(op, result, payload, input_obj=asked, auth=None, measure=measure)
 
 
 @pytest.mark.parametrize("name", list(BESIDE))
@@ -663,6 +793,119 @@ async def test_private_notes_never_cost_a_reply_a_row(name, monkeypatch):
 
     every = await _answered(name, both, HTTP_MEASURE.whole(both))
     assert every.payload == both and every.kept == {}
+
+
+LESSONS = [
+    {"path": "a.py", "memory_key": f"m{i}", "namespace": "team", "excerpt": "z" * 300}
+    for i in range(3)
+]
+# Per op whose answer carries lessons: its own rows and a call to it.
+WITH_LESSONS = {
+    "code.search": ({"results": _hits(20)}, {"query": "plan"}),
+    "code.grep": ({"matches": _hits(20)}, {"pattern": "plan"}),
+    "code.read": ({"results": _hits(20)}, {"path": "a.py"}),
+    "code.callers": ({"edges": _hits(20)}, {"name": "f"}),
+    "code.callees": ({"edges": _hits(20)}, {"name": "f"}),
+    "code.impact": ({"impacted_symbols": _hits(20)}, {"name": "f"}),
+    "code.enclosing": ({"results": _hits(20)}, {"locations": ["a.py:1"]}),
+    "code.outline": ({"declarations": _hits(20)}, {"path": "a.py"}),
+}
+
+
+# MCP's measure of a reply: its JSON with every non-ASCII character escaped.
+MCP_MEASURE = Measure(whole=reply_chars, ascii=True)
+
+
+async def _with_lessons(
+    name: str, payload: dict[str, Any], chars: int, measure: Measure = HTTP_MEASURE
+) -> Any:
+    return await _answered(name, payload, chars, more=WITH_LESSONS[name][1], measure=measure)
+
+
+@pytest.mark.parametrize("measure", [HTTP_MEASURE, MCP_MEASURE], ids=["http", "mcp"])
+@pytest.mark.parametrize("name", list(WITH_LESSONS))
+async def test_lessons_never_cost_a_reply_a_row_or_fail_it(name, measure, monkeypatch):
+    """A code answer holds the rows it would hold with no lessons, over its budget and
+    within it, is never refused for them, and of the lessons holds the first that fit,
+    adding the others to `lessons_left_out`, as either transport measures its reply."""
+    monkeypatch.setattr(reply_budgets, "PARKERS", {})
+    own, _ = WITH_LESSONS[name]
+    lessons = {"lessons": LESSONS, "lessons_left_out": 2}
+    both = {**own, **lessons}
+    size = measure.whole(own)
+
+    for chars in (1_500, size - 1, size):
+        alone = await _with_lessons(name, own, chars, measure)
+        fitted = await _with_lessons(name, both, chars, measure)
+        assert without(fitted.payload, list(lessons)) == alone.payload, chars
+        assert fitted.kept == {**alone.kept, "lessons": (0, 0, 3)}
+        assert measure.whole(fitted.payload) <= chars
+
+    # Room for the count of every lesson and for no lesson.
+    counted = {**own, "lessons_left_out": 5}
+    none = await _with_lessons(name, both, measure.whole(counted), measure)
+    assert none.payload == counted and none.kept == {"lessons": (0, 0, 3)}
+
+    # Room for one lesson and the count of the others.
+    one = {**own, "lessons": LESSONS[:1], "lessons_left_out": 4}
+    some = await _with_lessons(name, both, measure.whole(one), measure)
+    assert some.payload == one
+    assert some.kept == {"lessons": (0, 1, 3)} and some.cut is None
+
+    # An answer that counts no lesson yet counts those the reply leaves out.
+    uncounted = await _with_lessons(name, {**own, "lessons": LESSONS}, measure.whole(one), measure)
+    assert uncounted.payload == {**own, "lessons": LESSONS[:1], "lessons_left_out": 2}
+
+    every = await _with_lessons(name, both, measure.whole(both), measure)
+    assert every.payload == both and every.kept == {}
+
+
+async def test_a_cut_code_answer_continues_in_its_rows_with_its_lessons_on_each_page(
+    monkeypatch,
+):
+    """An op cut by the default shape names a `next` in its own rows, never in its lessons:
+    following it serves every row once, in order, with no `set_changed`, and each page
+    holds the first lessons that fit the room its rows leave and counts the others."""
+    monkeypatch.setattr(reply_budgets, "PARKERS", {})
+    own, call = WITH_LESSONS["code.grep"]
+    answer = {**own, "lessons": LESSONS, "lessons_left_out": 0}
+    served: list[Any] = []
+    lessons_held: list[int] = []
+    resume: dict[str, Any] = {}
+    for _ in range(len(own["matches"])):
+        page = await _answered("code.grep", answer, 2_700, more={**call, **resume})
+        assert "set_changed" not in page.payload
+        held = page.payload.get("lessons", [])
+        assert held == LESSONS[: len(held)]
+        assert page.payload["lessons_left_out"] == len(LESSONS) - len(held)
+        served += page.payload["matches"]
+        lessons_held.append(len(held))
+        if page.cut is None:
+            break
+        resume = {
+            k: v
+            for k, v in page.payload["cut"]["next"]["arguments"].items()
+            if k.startswith("reply_")
+        }
+    assert served == own["matches"]
+    # The full pages had room for no lesson; the last, with fewer rows, holds one.
+    assert lessons_held == [0, 0, 1]
+
+
+def test_every_op_that_carries_lessons_fits_them_beside_its_rows():
+    """Each op whose answer carries file lessons fits its rows without them and then the
+    lessons its reply has room for, counted in `lessons_left_out`, and is one the test above
+    runs; but a task pack, whose lessons are the items its shape pages."""
+    carrying = {
+        name
+        for name, op in OPERATIONS_BY_NAME.items()
+        if isinstance(op.output_model, type) and issubclass(op.output_model, _LessonsOut)
+    }
+    assert carrying - {"code.context_pack"} == set(WITH_LESSONS)
+    for name in WITH_LESSONS:
+        shape = OPERATIONS_BY_NAME[name].reply_shape
+        assert shape is not None and shape.spare == ("lessons", "lessons_left_out"), name
+        assert shape.spare_left_out == "lessons_left_out", name
 
 
 async def test_the_ledgers_cut_counts_no_private_note(monkeypatch):
@@ -732,6 +975,34 @@ async def test_rows_drop_with_no_continuation():
     assert fitted.payload["row_count"] == len(served)
     assert "next" not in fitted.payload["cut"]
     assert fitted.payload["cut"]["dropped"] == 30 - len(served)
+
+
+@pytest.mark.parametrize(
+    ("op", "other_hits", "documents"),
+    [
+        (
+            "search.query",
+            {"memory": {"results": _hits(3)}, "knowledge": {"results": []}},
+            {"knowledge": {"results": _hits(3)}},
+        ),
+        ("knowledge.search", {"results": [], "live": {"results": _hits(3)}}, {"results": _hits(3)}),
+    ],
+)
+async def test_a_refusal_offers_snippet_chars_only_for_an_answer_with_document_hits(
+    op, other_hits, documents
+):
+    """Fails when a refusal measured as HTTP sends the reply offers `snippet_chars`, which
+    cuts document hits only, for an answer of other hits alone: a caller who follows the hint
+    is refused again."""
+    shape = OPERATIONS_BY_NAME[op].reply_shape
+    assert shape is not None and "snippet_chars" in shape.narrow
+    for payload, offered in (
+        (other_hits, [field for field in shape.narrow if field != "snippet_chars"]),
+        ({**other_hits, **documents}, list(shape.narrow)),
+    ):
+        with pytest.raises(ReplyBudgetTooSmallError) as refused:
+            await _fit(payload, 50, shape, op=op)
+        assert refused.value.extra["narrow"] == offered
 
 
 async def test_one_row_past_a_connection_budget_is_refused_with_no_larger_reply_chars():
@@ -1607,3 +1878,34 @@ def test_live_paths_come_last_in_every_op_shape():
     }
     for name, paths in live.items():
         assert shapes[name].paths[-len(paths) :] == paths, name
+
+
+def test_the_text_block_measure_counts_the_lines_mcp_writes_before_the_json() -> None:
+    """`units.text_block_chars` is the length of the text block MCP writes
+    (`lean_results.tool_text`) for an ASCII answer: the line on the markers when the fence
+    fences a copied item, when the answer holds a marker as read though nothing is fenced,
+    and with `noted`; the coverage sentence's line; neither over HTTP. Fails when the line
+    on the markers is counted only for what the fence fenced."""
+    from server.code.domain.units import text_block_chars
+    from server.core.read_envelope import Coverage
+    from server.live.api.models import LiveQueryOutput
+    from server.transport.lean_results import tool_text
+
+    mcp = ReplyBudget(
+        chars=10_000, bound_by="call", fences_copied_text=True, writes_coverage_line=True
+    )
+    note = len(prompt_fence.UNTRUSTED_NOTE) + 1
+    marker = prompt_fence.fenced_line("text", "kept as read")
+    copied = {"calls": [{"source_class": "imported", "content": "copied words"}]}
+    marked = {"calls": [{"rows": f"id,title\n1,{marker}"}]}
+    plain = {"calls": [{"rows": "id,title\n1,plain"}]}
+    for sent in (copied, marked, plain):
+        assert text_block_chars(sent, mcp) == len(tool_text(LiveQueryOutput, sent)), sent
+    assert text_block_chars(marked, mcp) == reply_chars(marked) + note
+    assert text_block_chars(plain, mcp) == reply_chars(plain)
+    assert text_block_chars(plain, mcp, noted=True) == reply_chars(plain) + note
+    coverage = Coverage(complete=False, summary="Searched live sources; one was cut off.")
+    covered = {**marked, "coverage": coverage.model_dump(mode="json")}
+    assert text_block_chars(covered, mcp, coverage) == len(tool_text(LiveQueryOutput, covered))
+    http = ReplyBudget(chars=10_000, bound_by="call")
+    assert text_block_chars(covered, http, coverage) == reply_chars(covered)

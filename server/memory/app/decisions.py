@@ -137,8 +137,8 @@ def label_fields(payload: dict[str, Any]) -> list[str]:
 
 def blacklist_fields(payload: dict[str, Any]) -> list[str]:
     """Every caller-written field of the decision as the record stores it: what the
-    blacklist reads, the label fields plus `decision_maker` and `run_id`."""
-    extra = [str(payload.get(f) or "") for f in ("decision_maker", "run_id")]
+    blacklist reads, the label fields plus `decision_maker`, `owner` and `run_id`."""
+    extra = [str(payload.get(f) or "") for f in ("decision_maker", "owner", "run_id")]
     return label_fields(payload) + [t for t in extra if t.strip()]
 
 

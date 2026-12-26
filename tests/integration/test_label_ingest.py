@@ -6,28 +6,31 @@ computed; once its token or its run read a namespace, that read labels it in pla
 the implicit declaration, and a child run carries its parent's reads. The cases that
 compute the label in this process write the run records to ClickHouse, so they skip under
 the Postgres authority; the worker's put through a running server stores its copy in the
-source's namespace with no label and audits the implicit declaration. A source whose
-stored options say `derived` refuses an item that declares nothing and goes on with its
-turn: an item that declares `labels: []` is stored, and one whose label names a namespace
-is refused, since a copy is kept in its home alone."""
+source's namespace with no label and audits the implicit declaration, and so does each
+entry of its batch, under the batch's one audit row. A table source whose card says
+`derived` refuses an item that declares nothing and goes on with its turn: an item that
+declares `labels: []` is stored, and one whose label names a namespace is refused, since
+a copy is kept in its home alone; in a batch that refusal ends the batch at its entry."""
 
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 from server.auth import machines, namespace_labels
 from server.core import ch, pg
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerPutInput
+from server.knowledge.app.removal_audit import address_sha256
 from server.memory.app import labels, run_reads
 from server.memory.domain.labels import Claims, principal_of
 from server.observability import run_context
 from tests.integration._resources import unique_org
-from tests.integration._sources import put_source
 from tests.integration.test_source_worker_turn_ch import (
     HOME,
     _assigned,
@@ -42,7 +45,9 @@ PUT = SimpleNamespace(
     name="knowledge.source.worker.put",
     maturity="experimental",
     input_model=KnowledgeSourceWorkerPutInput,
+    stores_content=False,
 )
+PUT_BATCH = "knowledge.source.worker.put_batch"
 
 
 async def _no_machine(name: str, **_: Any) -> None:
@@ -123,35 +128,36 @@ async def test_a_child_run_carries_its_parents_reads(
     assert got.declaration == ""
 
 
-def _audited(ch_client: Any, org: str) -> list[dict[str, Any]]:
-    """The subject of each audit row the org's uploads left in the source's home."""
+def _audited(ch_client: Any, org: str, op: str = PUT.name) -> list[dict[str, Any]]:
+    """The subject of each audit row the org's uploads by `op` left in the source's home."""
     ch_client.command("SYSTEM FLUSH ASYNC INSERT QUEUE loom.audit_log")
     rows = ch_client.query(
         "SELECT subject FROM loom.audit_log WHERE org = {org:String} AND namespace = "
-        "{ns:String} AND event_type = 'knowledge.source.worker.put'",
-        parameters={"org": org, "ns": HOME},
+        "{ns:String} AND event_type = {op:String}",
+        parameters={"org": org, "ns": HOME, "op": op},
     ).result_rows
     return [json.loads(subject) for (subject,) in rows]
 
 
-def _derive(ch_client: Any, org: str) -> None:
-    """Store the options of the org's source `notes` as saying `derived`, over its
-    registry row's other columns. No registration op sets the option yet."""
-    (row,) = ch_client.query(
-        "SELECT * FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND "
-        "namespace = {ns:String} AND name = 'notes'",
-        parameters={"org": org, "ns": HOME},
-    ).named_results()
-    put_source(
-        ch_client,
-        {**row, "options_json": json.dumps({"derived": True}), "version": row["version"] + 1},
+def _batch(base: str, token: str, body: dict[str, Any]) -> httpx.Response:
+    """A put_batch of `body`, under a key of its own."""
+    return httpx.post(
+        f"{base}/v1/{PUT_BATCH}",
+        json=body,
+        headers={"Authorization": f"Bearer {token}", "Idempotency-Key": f"batch-{uuid.uuid4()}"},
+        timeout=60,
     )
+
+
+def _page(document_id: str, **declared: Any) -> dict[str, Any]:
+    text = f"# Harbour rota {document_id}\n\nThe tide bell of {document_id} rings at noon."
+    return _upload(document_id, text, **declared)
 
 
 def test_a_plain_sources_put_is_stored_unlabelled_in_its_home_and_audited_implicit(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
-    """Fails when a worker's upload of a source whose options do not say `derived`, under
+    """Fails when a worker's upload of a source whose card does not say `derived`, under
     a token no run of which recorded a read, is stored outside the source's namespace or
     with a label, or leaves no audit row declaring the implicit `labels: []`. The counter
     of implicit declarations lives in the server's process; the put's unit tests count
@@ -180,13 +186,10 @@ def test_a_plain_sources_put_is_stored_unlabelled_in_its_home_and_audited_implic
 def test_a_derived_sources_turn_refuses_an_undeclared_item_and_goes_on(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
-    """Fails when a source whose stored options say `derived` stores an item that sends
-    neither `labels` nor `derived_from_run`, when that refusal ends the turn, when an item
-    that declares `labels: []` is not stored unlabelled in the source's home and audited
-    `external`, or when an item whose label names a namespace is stored. The registry row
-    is seeded in ClickHouse, so the case skips under the Postgres authority."""
-    if pg.enabled():
-        pytest.skip("the case seeds the source's registry row in ClickHouse")
+    """Fails when a table source assigned as `derived` stores an item that sends neither
+    `labels` nor `derived_from_run`, when that refusal ends the turn, when an item that
+    declares `labels: []` is not stored unlabelled in the source's home and audited
+    `external`, or when an item whose label names a namespace is stored."""
     pages = [{"id": f"page-{n}"} for n in (1, 2, 3)]
     org, worker = _assigned(
         control_plane_url,
@@ -194,10 +197,11 @@ def test_a_derived_sources_turn_refuses_an_undeclared_item_and_goes_on(
         ch_client,
         worker_source_org,
         "ingest-derived",
+        reader="table",
         items=pages,
+        derived=True,
     )
-    _derive(ch_client, org)
-    turn = _claimed(control_plane_url, worker, org)
+    turn = _claimed(control_plane_url, worker, org, reader="table")
     mine = {"org": org, "namespace": HOME, "name": "notes", "claim": turn["claim"]}
 
     def put(document_id: str, **declared: Any) -> Any:
@@ -234,3 +238,74 @@ def test_a_derived_sources_turn_refuses_an_undeclared_item_and_goes_on(
     assert int(copies) == 1
     (audited,) = _audited(ch_client, org)
     assert (audited["declaration"], audited["label_checked"]) == ("external", True)
+
+
+def test_a_plain_sources_batch_is_stored_unlabelled_and_audited_implicit_by_entry(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a worker's batch of a source whose options do not say `derived`, under a
+    token no run of which recorded a read, stores an entry outside the source's namespace
+    or with a label, or when the batch's one audit row does not declare each stored
+    entry's implicit `labels: []` under the hash of its address."""
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "ingest-batch"
+    )
+    turn = _claimed(control_plane_url, worker, org)
+    mine = {"org": org, "namespace": HOME, "name": "notes", "claim": turn["claim"]}
+    batch = _batch(
+        control_plane_url, worker, {**mine, "entries": [_page("page-1"), _page("page-2")]}
+    )
+    assert batch.status_code == 200, batch.text[:300]
+    results = batch.json()["results"]
+    assert [r["status"] for r in results] == ["stored", "stored"], batch.text[:300]
+    for result in results:
+        row = _copy_row(ch_client, org, result["source_uri"])
+        assert (row["namespace"], list(row["input_namespaces"])) == (HOME, [])
+        assert (int(row["label_set_id"]), list(row["reach_removed"])) == (0, [])
+    (audited,) = _audited(ch_client, org, PUT_BATCH)
+    assert (audited["source_id"], audited["stored"]) == (turn["source"]["source_id"], 2)
+    labelled = audited["labels"]
+    assert sorted(labelled) == sorted(address_sha256(r["source_uri"]) for r in results)
+    assert {(f["declaration"], f["label_checked"]) for f in labelled.values()} == {
+        ("implicit", True)
+    }
+
+
+def test_a_derived_sources_batch_ends_at_its_undeclared_entry(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a table source assigned as `derived` stores a batch's entry that sends
+    neither `labels` nor `derived_from_run`, answers it otherwise than its put is refused
+    (VALIDATION_FAILED, `derivation_required`), writes an entry after it, or does not
+    store the entry before it, which declares `labels: []`."""
+    pages = [{"id": f"page-{n}"} for n in (1, 2, 3)]
+    org, worker = _assigned(
+        control_plane_url,
+        mint_test_token,
+        ch_client,
+        worker_source_org,
+        "ingest-batch-derived",
+        reader="table",
+        items=pages,
+        derived=True,
+    )
+    turn = _claimed(control_plane_url, worker, org, reader="table")
+    mine = {"org": org, "namespace": HOME, "name": "notes", "claim": turn["claim"]}
+    entries = [_page("page-1", labels=[]), _page("page-2"), _page("page-3", labels=[])]
+    batch = _batch(control_plane_url, worker, {**mine, "entries": entries})
+    assert batch.status_code == 200, batch.text[:300]
+    results = batch.json()["results"]
+    assert [r["status"] for r in results] == ["stored", "failed", "not_attempted"], batch.text
+    assert (results[1]["error_code"], results[1]["reason"]) == (
+        "VALIDATION_FAILED",
+        "derivation_required",
+    )
+    ((copies,),) = ch_client.query(
+        "SELECT count() FROM loom.documents FINAL WHERE org = {org:String} "
+        "AND superseded_at IS NULL",
+        parameters={"org": org},
+    ).result_rows
+    assert int(copies) == 1
+    (audited,) = _audited(ch_client, org, PUT_BATCH)
+    (declared,) = audited["labels"].values()
+    assert (declared["declaration"], declared["label_checked"]) == ("external", True)

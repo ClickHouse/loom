@@ -362,11 +362,14 @@ async def test_a_write_held_as_a_draft_keeps_its_links(
     if live_revision is not None:
         head = _head("a.md").model_copy(update={"revision": live_revision})
     stamp = {"actor": AGENT}
+    # The verdict is handed the original the body sends, as the write hands it.
+    fresh = writes._fresh_original(body)
     if answer == "draft":
-        assert await writes._verdict("knowledge.add", body, stamp, head, None, links) == "draft"
+        verdict = await writes._verdict("knowledge.add", body, stamp, head, None, links, fresh)
+        assert verdict == "draft"
         return
     with pytest.raises(AuthInsufficientError) as refused:
-        await writes._verdict("knowledge.add", body, stamp, head, None, links)
+        await writes._verdict("knowledge.add", body, stamp, head, None, links, fresh)
     assert refused.value.extra["reason"] == "review_required"
 
 
@@ -387,9 +390,9 @@ async def test_a_batch_holds_each_entry_with_its_links(monkeypatch: pytest.Monke
     from server.knowledge.app.link_targets import LinkPlan, ResolvedSource, ResolvedTarget
     from server.knowledge.domain.document_links import TargetHead
     from server.knowledge.store import document_drafts as store
-    from tests.unit.test_bulk_add_replace import _Store
+    from tests.unit.document_store_fake import DocumentStore
 
-    world = _Store(monkeypatch)
+    world = DocumentStore(monkeypatch)
     uris = ("a.md", "built.md", "kept.md", "ended.md", "same.md", "old.md", "old2.md", "src.md")
     world.documents = {uri: _head(uri) for uri in uris}
     # holds what kept.md sends: `derived_from` stores the text as `derived`
@@ -1119,8 +1122,12 @@ def test_a_draft_that_declared_no_class_is_fenced_as_the_copied_document_it_draf
         Live(True, 3),
         content=True,
     )
-    own = app.draft_out(_row(title="Refunds", change_note="Tidy"), Live(True, 3), content=True)
-    assert (declared_none.source_class, own.source_class) == ("", "direct")
+    own = app.draft_out(
+        _row(source_class="asserted", title="Refunds", change_note="Tidy"),
+        Live(True, 3),
+        content=True,
+    )
+    assert (declared_none.source_class, own.source_class) == ("", "asserted")
     got = KnowledgeGetOutput(
         found=True,
         source_uri="a.md",

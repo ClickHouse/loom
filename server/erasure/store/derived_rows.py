@@ -2,8 +2,11 @@
 (docs/architecture/speaker-erasure.md, "Derived rows"): a document whose `derived_from`
 edge names an item (`loom.document_link_targets`), and a memory whose `derived_from` edge
 in `loom.operator_edges` points at an item's address, stored in the edge's namespace or
-in its derived shadow (a shadow row). Never a row's text and never a run's reads: a row
-that records only its run is not found.
+in its derived shadow (a shadow row), and a shadow row whose label set carries one of the
+person's copies behind a mirror line (`labelled_keys`: a per-item label entry is recorded
+provenance, as an edge is). Never a row's text and never a run's reads: a row that records
+only its run is not found. Beside them, the links a found document declares into a mirror
+whose copies the preview read only up to its bound (`links_into`).
 
 Every statement binds the org; a derived row may sit in any namespace of it, and the
 caller decides which it may list. The extractor's decisions are left out: the decision
@@ -18,7 +21,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, decision_settings, sequential_reads
 from server.core.ch_params import chunks, chunks_multi, pair_widths
 from server.core.naming import shadow_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -34,7 +37,8 @@ REVISIONS_PAGE: Final = 20
 
 @dataclass(frozen=True, slots=True)
 class DocumentLink:
-    """A document built from one of the person's items: its own address and the item's."""
+    """A document's `derived_from` link: its own address and its target's, one of the
+    person's items (`documents_from`) or a document of a mirror (`links_into`)."""
 
     namespace: str
     source_uri: str
@@ -172,6 +176,57 @@ async def documents_from(
     return sorted(set(out), key=lambda d: (d.namespace, d.source_uri, d.item_uri))
 
 
+# Point ranges of the sort key's prefix, a page at a time from `after`.
+_LINKS_INTO = """
+    SELECT DISTINCT namespace, source_uri, target_namespace, target_uri
+    FROM loom.document_links FINAL
+    WHERE org = {org:String} AND kind = 'derived_from' AND tombstoned_at IS NULL
+      AND (namespace, source_uri) IN {docs:Array(Tuple(String, String))}
+      AND target_namespace IN {mirrors:Array(String)}
+      AND (namespace, source_uri, target_namespace, target_uri)
+          > {after:Tuple(String, String, String, String)}
+    ORDER BY namespace, source_uri, target_namespace, target_uri
+    LIMIT {lim:UInt32}
+"""
+
+
+async def links_into(
+    org: str,
+    documents: Sequence[tuple[str, str]],
+    mirrors: Sequence[str],
+    *,
+    limit: int = FOUND_PAGE,
+    ch: _CHClient | None = None,
+) -> list[DocumentLink]:
+    """Every live `derived_from` link one of `documents` ((namespace, address)) declares
+    to a document of one of `mirrors`, read `limit` a page from `loom.document_links`,
+    where the documents asked bound the read, not the mirrors' targets. Sequential reads
+    with the decision settings: a link they miss lists a document built from a copy past
+    a search's bound instead of hiding it."""
+    if not documents or not mirrors:
+        return []
+
+    def link(r: Mapping[str, Any]) -> tuple[str, str, str, str]:
+        return (
+            str(r["namespace"]),
+            str(r["source_uri"]),
+            str(r["target_namespace"]),
+            str(r["target_uri"]),
+        )
+
+    with sequential_reads(), decision_reads():
+        rows = await _paged(
+            ch or _default_client(),
+            _LINKS_INTO,
+            {"org": org, "docs": sorted(set(documents)), "mirrors": sorted(set(mirrors))},
+            "docs",
+            ("", "", "", ""),
+            link,
+            limit,
+        )
+    return [DocumentLink(*link(r)) for r in rows]
+
+
 # `to_key` has a bloom index; a run reflection's edge is not a derivation of the row. In
 # the sort key's order, a page at a time from `after`.
 _MEMORY_EDGES = """
@@ -206,6 +261,65 @@ async def memory_edges(
         {MemoryEdge(str(r["namespace"]), str(r["from_key"]), str(r["to_key"])) for r in rows},
         key=lambda e: (e.namespace, e.memory_key, e.item_uri),
     )
+
+
+# The rows of the shadows asked any stored version of which carries one of the label sets
+# asked, by key and label set, in the sort key's order a page at a time from `after`: the
+# versions history keeps, which no merge drops, and the heads beside them. Neither sort key
+# holds `label_set_id`: each table's `label_set_bloom` index keeps the read to the granules
+# holding the sets asked.
+_LABELLED_AT = (
+    "org = {org:String} AND namespace IN {shadows:Array(String)}"
+    " AND (namespace, label_set_id) IN {sets:Array(Tuple(String, UInt64))}"
+    " AND (namespace, agent, user_id, session_id, memory_key, label_set_id)"
+    " > {after:Tuple(String, String, String, String, String, UInt64)}"
+)
+_LABELLED_KEYS = f"""
+    SELECT DISTINCT namespace, agent, user_id, session_id, memory_key, label_set_id
+    FROM (
+        SELECT namespace, agent, user_id, session_id, memory_key, label_set_id
+        FROM loom.memory_versions WHERE {_LABELLED_AT}
+        UNION ALL
+        SELECT namespace, agent, user_id, session_id, memory_key, label_set_id
+        FROM loom.memory WHERE {_LABELLED_AT}
+    )
+    ORDER BY namespace, agent, user_id, session_id, memory_key, label_set_id
+    LIMIT {{lim:UInt32}}
+"""
+
+
+async def labelled_keys(
+    org: str,
+    sets: Sequence[tuple[str, int]],
+    *,
+    limit: int = FOUND_PAGE,
+    ch: _CHClient | None = None,
+) -> list[tuple[MemoryKey, int]]:
+    """(key, label set id) of every row of a shadow of `sets` ((shadow, label set id))
+    with a stored version that carries that set, in `loom.memory_versions` or as its head,
+    read `limit` a page with sequential consistency: the rows whose label carries an item,
+    found as a `derived_from` edge finds a memory, the same before and after a merge drops
+    a head's older versions. The extractor's decisions are left out."""
+    client = ch or _default_client()
+    out: list[tuple[MemoryKey, int]] = []
+    # Not `_paged`: each part binds its own shadows, and every page is a sequential read
+    # with the decision settings.
+    for part in chunks(sorted(set(sets))):
+        params = {"org": org, "shadows": sorted({s for s, _id in part}), "sets": part}
+        after: tuple[Any, ...] = ("", "", "", "", "", 0)
+        while True:
+            with sequential_reads():
+                rows = await client.query_all(
+                    _LABELLED_KEYS,
+                    params | {"after": after, "lim": limit},
+                    settings=decision_settings(),
+                )
+            found = [(_key_of(r), int(r["label_set_id"])) for r in rows]
+            out += [(k, i) for k, i in found if k[1:4] != (EXTRACTOR_AGENT, "-", "-")]
+            if len(rows) < limit:
+                break
+            after = (*found[-1][0], found[-1][1])
+    return out
 
 
 _MEMORY_HEADS = """
@@ -489,19 +603,7 @@ async def stored_versions(
                     _STORED_VERSIONS.format(at=_AT_KEYS),
                     {"org": org, "keys": wanted, "after": after, "lim": limit},
                 )
-            page = [
-                (
-                    (
-                        str(r["namespace"]),
-                        str(r["agent"]),
-                        str(r["user_id"]),
-                        str(r["session_id"]),
-                        str(r["memory_key"]),
-                    ),
-                    _version(r),
-                )
-                for r in rows
-            ]
+            page = [(_key_of(r), _version(r)) for r in rows]
             if page:
                 yield page
             if len(page) < limit:
@@ -752,6 +854,8 @@ __all__ = [
     "document_key",
     "documents_from",
     "erased_left",
+    "labelled_keys",
+    "links_into",
     "memory_edges",
     "memory_heads",
     "memory_heads_at",

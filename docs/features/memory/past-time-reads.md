@@ -604,9 +604,14 @@ filters (`session_ids`, `source_classes`, `formats`, `block_types`).
 vectors.
 
 **`memory.ask`** writes its answer from the hits of that search alone: no knowledge
-document, typed record, precedent or cached answer is read, and none is written. With
-no hit, or with the text of every hit withheld, it abstains without calling a model.
-`source` is `synthesized`, `retrieval_only` or `abstained`.
+document, typed record, precedent or cached answer is read, and none is written. A hit
+names whether an attestation binds the text of the version it serves (`verified`), and
+while `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` is on the model is not given an
+`external` hit no attestation covers, as an answer from today's memory holds one out; the
+hit stays in `results`. A shared copy at another time names `imported`, so it is never held
+there. With no hit, or with the text of every hit withheld, or held out as above, it
+abstains without calling a model. `source` is `synthesized`, `retrieval_only` or
+`abstained`.
 
 **`search.query`** returns the memory section and, at a record time, its knowledge
 section: the addressed namespace's passages as `knowledge.search` with the same
@@ -1095,7 +1100,8 @@ while True:
 coverage, `--all` follows the cursor to the end, and `--fail-incomplete` exits 3 when
 the answer has a gap. Of the keys drawn from documents read through their own access
 lists, it lists only those you wrote; a line before the coverage sentence counts the
-others you may read, and `--include-per-item` lists them too ([which reads serve
+others you may read (each page counts those of its own window, and `--all` adds the
+pages' counts up), and `--include-per-item` lists them too ([which reads serve
 per-item content](../../architecture/access-lists.md#which-reads-serve-per-item-content)).
 
 `search` and `ask` take `known_as_of`, `as_of` and `stated_dates_only`. The search
@@ -1139,15 +1145,17 @@ no `clock`, the field a read of another time always sets:
 `PastTimeNotAnswered` in Python and TypeScript, `Loom::PastTimeNotAnswered` in Ruby,
 `Error::PastTimeNotAnswered` in Rust, and an error with code `PAST_TIME_NOT_ANSWERED` in
 Go, Java and .NET. A block without `clock` covers today: `search.query` answers one on
-every request. A server that does not read the time fields, such as an older build
-during a rolling upgrade, serves today's row and names the field in `ignored_args`; the
-check keeps that row from being read as the answer for the time asked. The error is
-retryable. `namespace.rollback` and `memory.search_trace`, whose answers have no
-`coverage` block, are not checked, and neither is `tracker.duplicate_check`, whose `as_of`
-is a string that is empty for now. The Java and .NET clients take the two time fields on their
-typed `get` and reach every other op through their generic call. The Python client
-applies the same check to `run.reliance` sent with `include_content`, `keys` or
-`request_id`, and to `run.list` sent with `served_key`.
+every request, and `memory.get`, `memory.get_by_id`, `memory.list`, `memory.history`,
+`memory.record.query` and `memory.record.history` on every read of the present. A server
+that does not read the time fields, such as an older build during a rolling upgrade,
+serves today's row and names the field in `ignored_args`; the check keeps that row from
+being read as the answer for the time asked. The error is retryable. `namespace.rollback`
+and `memory.search_trace`, whose answers have no `coverage` block, are not checked, and
+neither is `tracker.duplicate_check`, whose `as_of` is a string that is empty for now. The
+Java and .NET clients take the two time fields on their typed `get` and reach every other
+op through their generic call. The Python client applies the same check to `run.reliance`
+sent with `include_content`, `keys` or `request_id`, and to `run.list` sent with
+`served_key`.
 
 Search over another time is described in
 [validity time](./writing.md#validity-time-valid_at-and-valid_to); the version list of

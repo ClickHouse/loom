@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.core import lease_writes
+from server.core import lease_writes, request_work
 from server.core.ch import sequential_reads_active
 from server.core.errors import BackendUnavailableError
 from server.memory.api.models_working_memory import (
@@ -371,6 +371,27 @@ def _call(op: str) -> Any:
 
 
 _OPS = ["set", "append", "replace", "delete"]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("op", _OPS)
+async def test_a_block_write_is_accepted_once_its_insert_returns(monkeypatch, op, fails) -> None:
+    """loom.write_trace's acceptance: stamped when the insert returns, never for a send that
+    failed."""
+    ch = StubCH()
+    ch.block_rows.append([_head()])
+    ch.insert_raises = RuntimeError("send failed") if fails else None
+    _patch_ch(monkeypatch, ch)
+    _record_lease(monkeypatch, ch)
+    with request_work.http_owner({}):
+        bag = request_work.begin()
+        if fails:
+            with pytest.raises(BackendUnavailableError):
+                await _call(op)
+        else:
+            await _call(op)
+    assert (bag.accepted_at is None) is fails
+    assert {"working_memory.head", "working_memory.insert"} <= set(bag.span_ms)
 
 
 @pytest.mark.parametrize("op", _OPS)

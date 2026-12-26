@@ -35,15 +35,18 @@ import { ProfileRuleList } from "./ProfileRuleList";
 export const PROFILE_PREVIEWING = "Previewing up to 200 items…";
 export const PROFILE_UNSERVED = "This server does not run source profiles yet.";
 export const PROFILE_UNREAD = "This source's stored link profile could not be read.";
+export const PROFILE_READ_AGAIN = "Read again";
 
 /** The part of a source's inspect answer the section reads; without its `kind` the section
- *  shows only the rule keys every kind holds. */
+ *  leaves out the rule keys only some kinds hold. */
 export type ProfileDetail = Pick<KnowledgeSourceDetail, "name" | "profile" | "degraded"> &
   Partial<Pick<KnowledgeSourceDetail, "kind">>;
 
-/** The rule keys a source of `kind` holds (`ProfileRuleKind.kinds`). */
+/** The rule keys a source of `kind` holds (`ProfileRuleKind.kinds`, `.exceptKinds`). */
 const kindsFor = (kind: string | undefined) =>
-  PROFILE_RULE_KINDS.filter((k) => !k.kinds || (kind !== undefined && k.kinds.includes(kind)));
+  PROFILE_RULE_KINDS.filter((k) =>
+    kind === undefined ? !k.kinds : (k.kinds ?? [kind]).includes(kind) && !k.exceptKinds?.includes(kind),
+  );
 
 const SWITCHES = [
   {
@@ -354,10 +357,15 @@ function fieldClassChoices(defined: readonly string[] | null | undefined, ...pro
 
 /**
  * A source's link profile, for a namespace admin: the edge switches and a list per rule
- * key, edited as a copy of the stored profile the dialog's inspect answer holds. "Dry
- * run" previews the keys that differ from it; "Apply" writes exactly the body the last
- * successful dry run previewed, and the profile is read again after it. The Extractors
- * list offers each of `extractorDefaults` the profile does not name.
+ * key, edited as a copy of the stored profile the dialog's inspect answer holds, and of a
+ * later answer whose profile differs. "Dry run" previews the keys that differ from it;
+ * "Apply" writes exactly the body the last successful dry run previewed, and the profile
+ * is read again after it, with no dry run until that read lands or the dialog passes a
+ * later profile. A read that lands replaces the profile edited only when its profile
+ * differs, so an edit of the same profile is kept. A read that fails is said under the
+ * editor, beside what the apply answered, with a button that reads it again: a dry run
+ * against the profile read before the apply would leave out a change that reverts the
+ * apply. The Extractors list offers each of `extractorDefaults` the profile does not name.
  */
 export function SourceProfileSection({
   org,
@@ -388,10 +396,44 @@ export function SourceProfileSection({
   // The schemes input's text as typed; the draft holds its lines.
   const [schemes, setSchemes] = useState(schemesText(detail.profile));
   const [applies, setApplies] = useState(0);
+  // The last apply whose read settled, by landing or by a dialog answer adopted: behind
+  // `applies` while that read is pending or failed.
+  const [readFor, setReadFor] = useState(0);
+  // The reads asked again after one failed.
+  const [rereads, setRereads] = useState(0);
+  // The apply's read that landed, adopted below as a dialog answer is.
+  const [landed, setLanded] = useState<ProfileDetail | null>(null);
   const [busy, setBusy] = useState<"dry" | "apply" | null>(null);
   const [previewed, setPreviewed] = useState<{ body: string; preview: ProfilePreview } | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [applied, setApplied] = useState<ProfileAnswer | null>(null);
+  // The dialog's profile last adopted: a later answer whose profile differs from it and
+  // from the one edited replaces the one edited.
+  const givenText = canonicalJson(detail.profile ?? null);
+  const [given, setGiven] = useState(givenText);
+  if (givenText !== given) {
+    setGiven(givenText);
+    if (givenText !== canonicalJson(read.profile ?? null)) {
+      setRead(detail);
+      setDraft(detail.profile ?? {});
+      setSchemes(schemesText(detail.profile));
+      setPreviewed(null);
+      // A stored profile read by the dialog settles a pending or failed apply's read.
+      setReadFor(applies);
+      setReadError(null);
+    }
+  }
+  if (landed !== null) {
+    setLanded(null);
+    setRead(landed);
+    // The profile edited may be the same one, a dialog answer adopted while the read was
+    // pending: its edits are kept.
+    if (canonicalJson(landed.profile ?? null) !== canonicalJson(read.profile ?? null)) {
+      setDraft(landed.profile ?? {});
+      setSchemes(schemesText(landed.profile));
+      setPreviewed(null);
+    }
+  }
 
   useAbortableEffect(
     async (signal, live) => {
@@ -400,18 +442,16 @@ export function SourceProfileSection({
       try {
         const fresh = await inspectKnowledgeSource({ org, namespace }, name, { signal });
         if (!live()) return;
-        setRead(fresh);
-        setDraft(fresh.profile ?? {});
-        setSchemes(schemesText(fresh.profile));
+        setLanded(fresh);
+        setReadFor(applies);
         setReadError(null);
       } catch (e) {
         if (live()) setReadError(e);
       }
     },
-    [org, namespace, name, applies],
+    [org, namespace, name, applies, rereads],
   );
 
-  if (readError) return <Alert role="alert" state="danger" text={humanizeError(readError, { read: true })} />;
   const loaded = read.profile;
   if (!loaded) {
     // A server that answers no profile, or one that could not read the stored one.
@@ -422,6 +462,8 @@ export function SourceProfileSection({
   const body = changedKeys(loaded, draft);
   const bodyText = canonicalJson(body);
   const differs = Object.keys(body).length > 0;
+  // A dry run compares with the stored profile: none while the apply's read is pending.
+  const rereading = readFor !== applies;
   const refusals = rowRefusals(error);
   const edit = (next: SourceProfile) => {
     setDraft(next);
@@ -560,8 +602,29 @@ export function SourceProfileSection({
             : "Nothing changed: the profile sent equals the stored one."}
         </p>
       )}
+      {readError !== null && (
+        <div className="space-y-2">
+          <Alert role="alert" state="danger" text={humanizeError(readError, { read: true })} />
+          <Button
+            type="secondary"
+            htmlType="button"
+            disabled={busy !== null}
+            onClick={() => {
+              setReadError(null);
+              setRereads((n) => n + 1);
+            }}
+          >
+            {PROFILE_READ_AGAIN}
+          </Button>
+        </div>
+      )}
       <div className="flex flex-wrap justify-end gap-2">
-        <Button type="secondary" htmlType="button" disabled={!differs || busy !== null} onClick={() => void dryRun()}>
+        <Button
+          type="secondary"
+          htmlType="button"
+          disabled={!differs || busy !== null || rereading}
+          onClick={() => void dryRun()}
+        >
           Dry run
         </Button>
         <Button

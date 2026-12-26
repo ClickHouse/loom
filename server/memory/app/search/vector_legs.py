@@ -12,8 +12,13 @@ from typing import Any
 from server.core.vectors.private_first import best_similarity, each, search_private_first
 from server.identity.app import namespace_visibility
 from server.memory.api.models_search import _MemorySearchHit
-from server.memory.app.search import date_window
-from server.memory.app.search.context import SearchContext, entities_for, entity_groups_for
+from server.memory.app.search import date_window, type_check
+from server.memory.app.search.context import (
+    SearchContext,
+    entities_for,
+    entity_groups_for,
+    entity_names_for,
+)
 from server.memory.app.search.filters import leg_input, read_filters
 from server.memory.app.search.graph import _graph_via_path
 from server.memory.app.search.knobs import (
@@ -49,11 +54,15 @@ def _search_query_for(ctx: SearchContext, ns: str) -> Any:
     from server.memory.app.retrieval import SearchQuery
 
     input = leg_input(ctx.input, ns)
-    # Under `reviewed_only` or a date window a record or a chunk is never served, and one
-    # in the read's window would take the place of a row the check has yet to judge: the
-    # plan holds no record plane (`_plan_retrieval`), and chunk hits leave before the cut
-    # (`cap_chunk_share` at zero), after a long row's own chunks folded onto it.
-    rows_only = bool(getattr(input, "reviewed_only", False)) or date_window.asked(input)
+    # Under `reviewed_only`, a date window or an entity type a record or a chunk is never
+    # served, and one in the read's window would take the place of a row the check has yet
+    # to judge: the plan holds no record plane (`_plan_retrieval`), and chunk hits leave
+    # before the cut (`cap_chunk_share` at zero), after a long row's own chunks folded onto it.
+    rows_only = (
+        bool(getattr(input, "reviewed_only", False))
+        or date_window.asked(input)
+        or type_check.asked(input)
+    )
     return SearchQuery(
         org=input.org,
         namespace=ns,
@@ -64,6 +73,7 @@ def _search_query_for(ctx: SearchContext, ns: str) -> Any:
         key_axis=getattr(input, "key_axis", None),
         entity_filter=entities_for(ctx, ns),
         entity_groups=entity_groups_for(ctx, ns),
+        entity_names=entity_names_for(ctx, ns),
         query_text=input.query,
         search_mode=input.search_mode,
         alpha=input.alpha,
@@ -90,6 +100,9 @@ def _search_query_for(ctx: SearchContext, ns: str) -> Any:
         recency_pool_weight=_recency_pool_weight(input),
         chunk_max_share=0.0 if rows_only else getattr(input, "chunk_max_share", None),
         overlay=ctx.overlays.get(ns),
+        # A pass whose hits join its parent's answer (the quality recipe's retry) leaves
+        # the report to the parent's own fact statements.
+        reports_vector_leg=not getattr(input, "_merged_into_parent", False),
     )
 
 
@@ -273,7 +286,9 @@ def _wire_hit(
     later stages read (`created_at` for the fresh-hit reread, `derived_from`, the provenance
     pair), the row's tags kept privately for the belt, and on the wire only when asked. A
     memory row's hit (plane `fact`) names the class the fence reads its text by
-    (`provenance.fenced_class`); a chunk or a record keeps no class and names none."""
+    (`provenance.fenced_class`); a chunk names the copied class of its text
+    (`provenance.chunk_class`); a record names the class its typed record is read by,
+    which its leg set (`side_legs._record_hits`)."""
     tags = getattr(h, "tags", None)
     stored = str(getattr(h, "source_class", "") or "")
     plane = _plane_fields(h)
@@ -312,12 +327,20 @@ def _wire_hit(
 def _stamp_row_fields[HitT](leg_hit: Any, wire_hit: HitT) -> HitT:
     """What a service-layer hit read of its stored row, kept on the wire hit privately:
     a fact-table leg's `tags` (chunk / summary / record hits read none and stay unstamped;
-    the belt does not judge them), a fact row's identity, a chunk's identity, a record's
-    parent, and whether the hit is a chunk made into its row's hit."""
+    the belt does not judge them), a fact row's identity and the namespace it is in, a
+    chunk's identity, a record's parent, the label columns of a row with no head of its
+    own, whether the hit is a chunk made into its row's hit, and, for a hit whose text
+    repeats other rows, whether one of them is an `external` row nobody attested."""
     if _tagged_row_hit(wire_hit):
         _stamp_row_tags(wire_hit, getattr(leg_hit, "tags", None))
     if (identity := getattr(leg_hit, "identity", None)) is not None:
         wire_hit._row_identity = identity  # type: ignore[attr-defined]
+    if entities := getattr(leg_hit, "entities", None):
+        wire_hit._row_entities = tuple(entities)  # type: ignore[attr-defined]
+    if stored := getattr(leg_hit, "row_namespace", ""):
+        wire_hit._row_namespace = stored  # type: ignore[attr-defined]
+    if (label := getattr(leg_hit, "label", None)) is not None:
+        wire_hit._row_label = label  # type: ignore[attr-defined]
     if digest := getattr(leg_hit, "content_sha256", ""):
         wire_hit._row_content_sha256 = digest  # type: ignore[attr-defined]
     if (chunk := getattr(leg_hit, "chunk", None)) is not None:
@@ -326,4 +349,6 @@ def _stamp_row_fields[HitT](leg_hit: Any, wire_hit: HitT) -> HitT:
         wire_hit._record_parent = parent  # type: ignore[attr-defined]
     if "folded_from_chunk" in (getattr(leg_hit, "score_components", None) or {}):
         wire_hit._chunk_typed = True  # type: ignore[attr-defined]
+    if (repeats := getattr(leg_hit, "repeats_unattested_external", None)) is not None:
+        wire_hit._repeats_unattested_external = repeats  # type: ignore[attr-defined]
     return wire_hit

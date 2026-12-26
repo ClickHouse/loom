@@ -423,7 +423,16 @@ def warn_body_pools(memory: float | None = None) -> bool:
 
 
 async def require_session_protection(ch: Any) -> None:
-    """Persist an on switch before startup can admit clients or start workers."""
+    """Persist an on switch, or the latch of a live mirror, before startup can admit
+    clients or start workers."""
+    from server.knowledge.app.session_admission import latch_at_boot
+
+    await latch_at_boot(ch)
+
+
+async def reassert_session_protection(ch: Any) -> None:
+    """Persist an on switch again on each beat. A live mirror is not read here: the boot
+    set its latch, and a mirror made since set it at its creation."""
     from server.knowledge.app.session_admission import reassert_local_switch
 
     await reassert_local_switch(ch)
@@ -435,7 +444,7 @@ async def refresh_instance_state(ch: Any) -> None:
     from server.insights.app import sql_surface_pg
     from server.workers import leader
 
-    await require_session_protection(ch)
+    await reassert_session_protection(ch)
     await leader.read_holder(ch)
     await sql_surface_pg.refresh(ch)
 
@@ -493,6 +502,25 @@ def operator_orgs() -> set[str]:
     from server.tracker.domain import sources
 
     return repos.operator_orgs() | sources.operator_orgs()
+
+
+async def refuse_moved_away(ch: Any) -> None:
+    """Refuse to serve stores `loom deployment move` moved the deployment away from, or whose
+    every org an absorb into another deployment took (`server.core.moved_away`), before any
+    migration writes to them."""
+    from server.core import moved_away
+
+    refusal = await moved_away.moved_refusal(ch)
+    if refusal is not None:
+        logging.getLogger(__name__).error("%s", refusal)
+        raise RuntimeError(refusal)
+
+
+async def after_connect(ch: Any) -> None:
+    """Once ClickHouse answers: register what `/v1/health/ready` checks, each answering
+    not-ready until its state loads, then refuse stores the deployment moved away from."""
+    register_readiness_checks(ch)
+    await refuse_moved_away(ch)
 
 
 async def require_storage_authority(ch: Any) -> None:
@@ -1490,12 +1518,15 @@ async def probe_providers(ch: Any) -> None:
     report, the vector capabilities and the similarity gates; none while the model work
     gate is closed."""
     from server.core.model_work_gate import get_model_work_gate
+    from server.observability import roots
 
     if get_model_work_gate().closed:
         return
-    await provider_report()
-    await probe_vector_capabilities(ch)
-    await calibrate_similarity_gates()
+    # One unit of boot work, whose model calls belong to no request.
+    with roots.background("provider_probe"):
+        await provider_report()
+        await probe_vector_capabilities(ch)
+        await calibrate_similarity_gates()
 
 
 async def provider_report() -> None:
@@ -1622,9 +1653,13 @@ async def start_cell_gate() -> list[asyncio.Task[None]]:
     loops = [cell.start_refresh_loop()]
     if settings.cell:
         from server.core import cell_router
+        from server.observability import roots
 
         # What the heartbeat's `router` key reports, and what a new org's recording reads.
-        loops.append(cell_router.start_reader())
+        # The reader's task copies this context: its router reads are plumbing and
+        # export no span.
+        with roots.untraced():
+            loops.append(cell_router.start_reader())
     return loops
 
 
@@ -2017,10 +2052,11 @@ async def leave_deployment(ch: Any, *, budget_s: float) -> None:
 
 
 async def _disconnect(ch: Any) -> None:
-    from server.core.ch import disconnect_analyst_client
+    from server.core.ch import disconnect_analyst_client, disconnect_content_shard_clients
 
     await ch.disconnect()
     await disconnect_analyst_client()
+    await disconnect_content_shard_clients()
 
 
 def _clickhouse_floor_check(ch: Any) -> Callable[[], Awaitable[Any]]:

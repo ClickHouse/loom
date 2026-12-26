@@ -67,10 +67,11 @@ except ImportError as e:  # the framework is an optional extra
         "loom.integrations.google_adk needs google-adk: pip install 'clickhouse-loom[google-adk]'"
     ) from e
 
+from loom.integrations._outside import awrite_from_outside
 from loom.integrations._session_protection import _CallbackProtection
 from loom.integrations._stale_signal import stale_signal
-from loom.knowledge import _hit
-from loom.memory import _search_result
+from loom.knowledge import search_body, search_hits
+from loom.memory import recall_body, search_result
 from loom.per_item import warn_left_out
 from loom.session_protection import automatic_roots
 from loom.sync import SyncAgent
@@ -87,16 +88,17 @@ class LoomMemoryService(BaseMemoryService):
     """ADK ``BaseMemoryService`` over a Loom ``Agent``, for one ADK app.
 
     Saved sessions and turns go to ``memory.set_from_messages``, ``add_memory`` to
-    ``memory.set``. ``search_memory`` reads the ADK user's memories first, then
-    fills its remaining slots from the app namespace's knowledge documents. Both
-    searches are reads the client makes on its own (``Agent.automatic_read``),
-    whether ``preload_memory`` runs them or the model does through ``load_memory``:
-    per-item content comes back as the client's ``automatic_per_item`` says
-    (``loom.per_item``), and a document search that left out per-item documents the
-    caller may read warns once per process (``loom.LoomPerItemWarning``). A fact's
-    ``id`` names it for ``delete_memory``. ADK
-    awaits its memory service, so the service takes a ``loom.Agent``. The mapping of
-    each method is in ``docs/features/integrations/frameworks.md`` (Google ADK).
+    ``memory.set``; a ``memory.set`` refused because the agent's run read nothing in
+    Loom and it declares nothing goes once more with ``labels=[]``. ``search_memory``
+    reads the ADK user's memories first, then fills its remaining slots from the app
+    namespace's knowledge documents. Both searches are reads the client makes on its own
+    (``Agent.automatic_read``), whether ``preload_memory`` runs them or the model does
+    through ``load_memory``: per-item content comes back as the client's
+    ``automatic_per_item`` says (``loom.per_item``), and a document search that left out
+    per-item documents the caller may read warns once per process
+    (``loom.LoomPerItemWarning``). A fact's ``id`` names it for ``delete_memory``. ADK
+    awaits its memory service, so the service takes a ``loom.Agent``. The mapping of each
+    method is in ``docs/features/integrations/frameworks.md`` (Google ADK).
     """
 
     def __init__(
@@ -165,11 +167,13 @@ class LoomMemoryService(BaseMemoryService):
                     continue
                 # The user is in the key: Loom files a long value's passages by key alone.
                 digest = _digest(user_id, text)
-                await self._agent.memory.set(
+                await awrite_from_outside(
+                    self._agent.memory.set,
                     f"{self._key_prefix}/{digest}",
                     text,
                     user_id=user_id,
                     valid_at=_iso_time(memory.timestamp),
+                    wait_for_verdict=True,  # a search right after the save finds the memory
                 )
 
     async def search_memory(
@@ -179,22 +183,11 @@ class LoomMemoryService(BaseMemoryService):
             self._check_scope(app_name, user_id)
             if not query.strip():
                 return SearchMemoryResponse()
-            answer = await self._agent.automatic_read(
-                "memory.search",
-                {
-                    "query": query,
-                    "top_k": self._top_k,
-                    # Read the namespace this service writes to, whatever the deployment's
-                    # default.
-                    "namespace_scope": "this",
-                    # Pinned: the stored clip with no ranking terms, whatever the namespace's
-                    # search defaults, and from a server a release behind too.
-                    "bodies": "full",
-                    "explain": False,
-                },
-                user_id=user_id,
+            # Read the namespace this service writes to, whatever the deployment's default.
+            body = recall_body(query, top_k=self._top_k, namespace_scope="this")
+            result = search_result(
+                await self._agent.automatic_read("memory.search", body, user_id=user_id)
             )
-            result = _search_result(answer)
             hits = [] if self._honour_abstain and result.abstain else list(result)
             if self._honour_abstain:
                 # A response that does not abstain can still carry rows below the floor.
@@ -218,16 +211,12 @@ class LoomMemoryService(BaseMemoryService):
                 for hit in hits[: self._top_k]
             ]
             if len(memories) < self._top_k:
-                found = await self._agent.automatic_read(
-                    "knowledge.search",
-                    {
-                        "query": query,
-                        "top_k": min(100, self._top_k - len(memories)),
-                        "namespace_scope": "this",
-                    },
+                sent = search_body(
+                    query, top_k=min(100, self._top_k - len(memories)), namespace_scope="this"
                 )
+                found = await self._agent.automatic_read("knowledge.search", sent)
                 warn_left_out(self, found)
-                documents = [_hit(r) for r in found.get("results", [])]
+                documents = search_hits(sent, found)
                 memories.extend(
                     MemoryEntry(
                         content=types.Content(role="user", parts=[types.Part(text=hit.content)]),

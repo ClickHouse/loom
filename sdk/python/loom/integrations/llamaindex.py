@@ -50,8 +50,8 @@ except ImportError as e:  # the framework is an optional extra
 
 from loom.integrations._session_protection import _CallbackProtection
 from loom.integrations._stale_signal import STALE_FIELDS, stale_signal
-from loom.knowledge import _hit, _typed_hits_only
-from loom.memory import _search_result
+from loom.knowledge import search_body, search_hits
+from loom.memory import recall_body, search_result
 from loom.per_item import warn_left_out
 from loom.session_protection import automatic_roots
 from loom.sync import SyncAgent
@@ -74,8 +74,9 @@ class LoomRetriever(BaseRetriever):
     ``namespace_scope="this"`` searches the agent's namespace; ``all_mine`` adds
     the caller's other namespaces, up to the server's fan-out cap. ``retrieve``
     needs a ``loom.SyncAgent``; ``aretrieve`` takes a ``loom.Agent`` or a
-    ``SyncAgent``. ``search_kwargs`` are further ``knowledge.search`` fields as
-    the wire names them.
+    ``SyncAgent``. ``search_kwargs`` are further keyword arguments of
+    ``KnowledgeClient.search``; ``fields`` and a ``format`` other than ``objects``
+    raise ValueError before a search is sent.
 
     Every search is a read the client makes on its own (``Agent.automatic_read``),
     also when the retriever is handed to the model as a tool: per-item documents
@@ -114,26 +115,20 @@ class LoomRetriever(BaseRetriever):
                 "LoomRetriever.retrieve needs a loom.SyncAgent; with a loom.Agent, call aretrieve"
             )
         with _callback_scope(self._agent, self._protection):
-            answer = self._agent.automatic_read("knowledge.search", self._body(query_bundle))
-            return self._answered(answer)
+            body = search_body(query_bundle.query_str, **self._search_kwargs)
+            return self._answered(body, self._agent.automatic_read("knowledge.search", body))
 
     async def _aretrieve(self, query_bundle: QueryBundle) -> list[NodeWithScore]:
         with _callback_scope(self._agent, self._protection):
             if isinstance(self._agent, SyncAgent):
                 # A SyncAgent blocks; its own loop thread serves the call.
                 return await asyncio.to_thread(self._retrieve, query_bundle)
-            answer = await self._agent.automatic_read("knowledge.search", self._body(query_bundle))
-            return self._answered(answer)
+            body = search_body(query_bundle.query_str, **self._search_kwargs)
+            return self._answered(body, await self._agent.automatic_read("knowledge.search", body))
 
-    def _body(self, query_bundle: QueryBundle) -> dict[str, Any]:
-        # The hits are parsed as `SearchHit`s: a projection or a table is refused unsent.
-        _typed_hits_only(self._search_kwargs)
-        return {**self._search_kwargs, "query": query_bundle.query_str}
-
-    def _answered(self, answer: dict[str, Any]) -> list[NodeWithScore]:
+    def _answered(self, sent: dict[str, Any], answer: dict[str, Any]) -> list[NodeWithScore]:
         warn_left_out(self, answer)
-        hits = [_hit(r) for r in answer.get("results", [])]
-        return _nodes(hits, self._agent.namespace)
+        return _nodes(search_hits(sent, answer), self._agent.namespace)
 
 
 _BOOKKEEPING = ("chunk_idx", "namespace", "tags")
@@ -235,21 +230,11 @@ class LoomMemoryBlock(BaseMemoryBlock[str]):
                 return ""
             # Read the namespace the block writes to, whatever the deployment's default;
             # with no agent_id the search reads every agent's memories there.
-            body: dict[str, Any] = {
-                "query": query,
-                "top_k": self.top_k,
-                "namespace_scope": "this",
-                # Pinned: the stored clip with no ranking terms, whatever the namespace's
-                # search defaults, and from a server a release behind too.
-                "bodies": "full",
-                "explain": False,
-            }
-            if self.tags:
-                body["tags"] = list(self.tags)
+            body = recall_body(query, top_k=self.top_k, tags=self.tags, namespace_scope="this")
             answer = await self._run(
                 self.agent.automatic_read, "memory.search", body, user_id=self.user_id
             )
-            result = _search_result(answer)
+            result = search_result(answer)
             hits = list(result)
             if self.honour_abstain:
                 if result.abstain:

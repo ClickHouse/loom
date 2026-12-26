@@ -32,7 +32,7 @@ from loom_source_worker.conformance.harness import CapabilityResult, Stage, Subj
 from loom_source_worker.conformance.spec import WORDS, Conformance
 from loom_source_worker.conformance.watermark import STEPS
 from loom_source_worker.mapping import load
-from loom_source_worker.readers.mcp_mapped import MappedReader
+from loom_source_worker.readers.mcp_mapped import mcp_reader
 from loom_source_worker.service_backend import ServiceBackend, parse_profile
 from loom_source_worker.sync_types import (
     FacetOut,
@@ -270,7 +270,7 @@ def subject(pair: Path, backend: list[ServiceBackend] | None = None, **changed: 
             assert upstream is not None, "the tests read no upstream live"
             caller = upstream.caller(faults)
             scope = upstream.scope or spec["scope"]
-            return MappedReader(mapping, caller, items=[], scope=scope, now=upstream.now)
+            return mcp_reader(mapping, caller, items=[], scope=scope, now=upstream.now)
 
     elif "scripted" in spec:
         flags = spec["scripted"]

@@ -146,6 +146,15 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
     "loom.signing_keys": ("deployment", "the deployment's token signing keys."),
     "loom.audit_keys": ("deployment", "the deployment's audit note signing keys."),
     "loom.storage_authority": ("deployment", "the deployment's memory authority and epoch."),
+    "loom.deployment_moves": (
+        "deployment",
+        "the deployment moves and absorbs this store took part in.",
+    ),
+    "loom.move_partitions": (
+        "deployment",
+        "the partitions or whole tables a deployment move or an absorb copied here, and an "
+        "absorb's claim and record of its orgs and its abandon mark.",
+    ),
     "loom.worker_status": ("deployment", "each worker pass's outcome and counts."),
     "loom.namespace_write_keys": (
         "dropped",
@@ -213,6 +222,10 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.knowledge_reports", (("namespace", "text"), ("report_id", "text"))),
     Batch("loom.corrections", (("namespace", "text"), ("correction_id", "text"))),
     Batch("loom.label_sets", (("namespace", "text"), ("label_set_id", "bigint"))),
+    Batch(
+        "loom.label_item_sets",
+        (("item_set_id", "bigint"), ("mirror", "text"), ("source_uri", "text")),
+    ),
     Batch(
         "loom.label_removals",
         (
@@ -453,6 +466,22 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
             ("subjects", "text[]"),
         ),
     ),
+    Batch(
+        "loom.run_read_items",
+        (
+            ("run_key", "text"),
+            ("kind", "text"),
+            ("namespace", "text"),
+            ("item", "text"),
+            ("reader_person", "text"),
+            ("delegator", "text"),
+            ("incarnation", "bigint"),
+            ("audience", "text"),
+            ("session_namespace", "text"),
+            ("session_id", "text"),
+            ("subjects", "text[]"),
+        ),
+    ),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.
@@ -481,6 +510,18 @@ PG_ORG_KEPT: dict[str, str] = {
     "loom.governance_outbox": (
         "the governance records of removals, the org's deletion among them, which a restore "
         "replays to take the rows out again; no content."
+    ),
+    # The content directory names the rows the org's content shards hold by id: deleting
+    # it before those rows are gone would leave them unreachable.
+    "loom.content_namespaces": (
+        "a namespace's numeric id and shard, no content; kept while the org's content shard "
+        "rows it names remain."
+    ),
+    "loom.content_orgs": (
+        "the org's numeric id, no content; kept while the org's content shard rows remain."
+    ),
+    "loom.content_shards": (
+        "a dedicated content shard's registry row, no content; kept while its database remains."
     ),
 }
 

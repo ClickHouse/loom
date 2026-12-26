@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from server.code.app.candidates import overrides_of
-from server.code.app.symbol.resolve import walk_ids
+from server.code.app.symbol.resolve import _seed_ids_of
 from server.code.domain.anchor import unnumbered
 from server.code.domain.extract.name_scope import SCRIPT, qualified_name_class
 from server.code.store.index import CodeRepo
@@ -263,47 +263,57 @@ async def _dispatch_seeds(
     method on those bases. A shared name or signature on an unrelated class
     is not evidence of virtual dispatch. Each row carries `via` (overrides |
     inherits). Free functions and seeds without a class scope return []."""
-    out: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    exact_for: set[str] = set()  # qualified names already resolved via an overrides edge
-    for s in seeds:
-        q = str(s.get("qualified_name") or "")
-        path = str(s.get("path") or "")
-        split = _type_and_member(q, path)
-        if split is None or s.get("kind") not in (None, "method", "function"):
-            continue
-        if q in exact_for:
-            continue  # the tree-sitter row of a symbol the compiler row already resolved
-        cls, method = split
-        # 0. exact: `overrides` edges from the compiler index (scip-clang
-        #    relationships). When present they are authoritative and the
-        #    hierarchy walk below is skipped for this seed.
+    methods: dict[str, list[dict[str, Any]]] = {}
+    for seed in seeds:
+        q = str(seed.get("qualified_name") or "")
+        if seed.get("kind") in (None, "method", "function") and _type_and_member(
+            q, str(seed.get("path") or "")
+        ):
+            methods.setdefault(q, []).append(seed)
+
+    out: dict[str, dict[str, Any]] = {}
+    for q, rows in methods.items():
+        # A lookup by name can return several overloads, each with its own base.
+        # Read all their ids before deciding whether the hierarchy walk is needed.
+        ids = _seed_ids_of(rows)
         try:
-            # an overload's lent compiler ids hold the compiler tier's overrides edges
-            ids = walk_ids(s)
             ov = await repo.edges_for_symbols(
                 org, ns, ids, direction="callees", edge_kinds=["overrides"], limit=10 * len(ids)
             )
         except Exception as err:  # noqa: BLE001 — the walk goes on without the exact edges
             degradations.partial("code_index", "override_edges_unread", err)
             ov = []
-        exact = False
-        for e in ov:
-            sid = str(e["to_symbol_id"])
-            if sid not in seen and str(e["to_qualified_name"]) != q:
-                seen.add(sid)
-                out.append(
+        exact = [e for e in ov if str(e["to_qualified_name"]) != q]
+        if exact:
+            for e in exact:
+                sid = str(e["to_symbol_id"])
+                out.setdefault(
+                    sid,
                     {
                         "symbol_id": sid,
                         "qualified_name": str(e["to_qualified_name"]),
                         "path": str(e.get("path") or ""),
                         "via": "overrides",
-                    }
+                    },
                 )
-                exact = True
-        if exact:
-            exact_for.add(q)
             continue
+        for r in await _inherited_methods(repo, org, ns, q, rows):
+            if str(r["qualified_name"]) != q:
+                out.setdefault(str(r["symbol_id"]), {**r, "via": "inherits"})
+    return list(out.values())[:6]
+
+
+async def _inherited_methods(
+    repo: CodeRepo, org: str, ns: str, q: str, rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """A method's bases by hierarchy when none of the supplied ids has an exact edge."""
+    out: list[dict[str, Any]] = []
+    has_overrides = await _namespace_has_override_edges(repo, org, ns)
+    for path in dict.fromkeys(str(r.get("path") or "") for r in rows):
+        split = _type_and_member(q, path)
+        if split is None:
+            continue
+        cls, method = split
         # Once the compiler tier carries `overrides` edges for this namespace, "no
         # overrides edge" is the answer, not a gap: skip the hierarchy walk.
         # The walk remains for namespaces whose producer emits no relationships.
@@ -311,7 +321,6 @@ async def _dispatch_seeds(
         # sql.Scanner) and few of the repository's own, so for the languages whose compiler
         # tier is known to be partial the bounded hierarchy walk (rung 1: the seed's type →
         # `inherits` → `Base::method`, three keyed reads) still runs.
-        has_overrides = await _namespace_has_override_edges(repo, org, ns)
         if has_overrides and not _partial_relationships(path):
             continue
         # The seed class must reach each candidate base through indexed inheritance.
@@ -339,12 +348,8 @@ async def _dispatch_seeds(
             degradations.partial("code_index", "inherited_dispatch_dropped", err)
             bases = []
         for b in bases:
-            for r in await _base_methods(repo, org, ns, b, method, path):
-                sid = str(r["symbol_id"])
-                if sid not in seen and str(r["qualified_name"]) != q:
-                    seen.add(sid)
-                    out.append({**r, "via": "inherits"})
-    return out[:6]
+            out.extend(await _base_methods(repo, org, ns, b, method, path))
+    return out
 
 
 async def _class_ids(repo: CodeRepo, org: str, ns: str, cls: str, path: str) -> list[str]:

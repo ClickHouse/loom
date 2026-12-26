@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.memory.api.models_for_file import MemoryForFileInput
 from server.memory.api.models_kinds import kind_state
 from server.memory.app import after_write, read_receipts
@@ -31,8 +32,11 @@ from server.memory.domain.context_layout import DISPUTE_READ, DISPUTE_UNSHOWN
 from server.memory.domain.decision_schema import FAILURE_TAG
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.read_receipts import MEMORY, receipts
+from server.memory.domain.record_kinds import PRIVATE_TO, private_where
+from server.memory.store.sql import INDEX_SET_CAP
 from tests.unit import receipt_fakes
 from tests.unit import test_dispute_mark as mark_tests
+from tests.unit.clickhouse_local import CLICKHOUSE, bytes_read, ddl, run
 from tests.unit.test_definition_disputes import NINETY, THIRTY
 
 namespace = mark_tests.namespace  # the fixture: a namespace's definitions
@@ -115,6 +119,164 @@ async def test_the_path_is_bound_and_a_stored_reference_is_compared_with_the_who
     # a decision or constraint is read up to the ceiling, every other row up to 600 bytes
     assert ch.params["whole_bytes"] == 1500 * mff.CHARS_PER_TOKEN * 12
     assert "if((memory_type = 'decision' OR hasAny(tags, ['decision', 'constraint']))" in ch.sql
+
+
+_SCOPE = "namespace = {ns:String}"
+
+
+def _stored(key: str, version: int, files: list[str], namespace: str = "n", **more: Any) -> str:
+    """One version of `key` in `loom.memory` that names `files`, with the `more` columns."""
+    row = {
+        **{"org": "o", "namespace": namespace, "agent": "a", "user_id": "-", "session_id": "-"},
+        **{"memory_key": key, "memory_type": "semantic", "value": "v", "files": files},
+        **{"version": version, **more},
+    }
+    return (
+        f"INSERT INTO loom.memory ({', '.join(row)}) VALUES ({', '.join(map(repr, row.values()))})"
+    )
+
+
+def _file_params(path: str) -> dict[str, Any]:
+    """The parameters of the namespace read of `path` with no tag, status or kind filter."""
+    return {
+        "org": "o",
+        "ns": "n",
+        "p": path,
+        "tags": [],
+        "repo_tags": [],
+        "statuses": ["active", "conflicted"],
+        "lim": 50,
+        "whole_bytes": mff._whole_bytes(),
+        "whole_only": 0,
+        "standing_only": 0,
+        "full_values": 0,
+        "include_source_links": 0,
+        **fact_scope.in_line_params(ServeLine()),
+    }
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_file_read_judges_each_key_it_finds_by_its_newest_version() -> None:
+    """The keys read first from `files` take the merged read to each key's newest version: a
+    key whose newer version no longer names the file is not served, one whose newer version
+    names it is, and a tail or an absolute path ending in the path names it too."""
+    setup = [
+        ddl("memory"),
+        _stored("left", 1, ["src/a.py"]),
+        _stored("left", 2, ["src/b.py"]),
+        _stored("came", 1, ["src/b.py"]),
+        _stored("came", 2, ["src/a.py"]),
+        _stored("tail", 1, ["a.py"]),
+        _stored("absolute", 1, ["/work/repo/src/a.py"]),
+        _stored("deeper", 1, ["lib/src/a.py"]),
+        _stored("elsewhere", 1, ["src/a.py"], namespace="m"),
+    ]
+
+    rows = run(
+        setup, mff._namespace_sql(_SCOPE, mff._naming_file(_SCOPE)), _file_params("src/a.py")
+    )
+
+    served = {(r["memory_key"], int(r["version"])) for r in rows}
+    assert served == {("came", 2), ("tail", 1), ("absolute", 1)}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_file_read_reads_a_fraction_of_a_namespace_where_few_rows_name_the_file() -> None:
+    """`FINAL` reads each column the read selects of every granule it merges, so the merged
+    read takes only the keys found from `files`: over a namespace of rows about other files,
+    it reads under a quarter of the bytes the read without them does."""
+    others = (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_type, value, files, version) SELECT 'o', 'n', 'a', '-', '-',"
+        " concat('k', toString(number)), 'semantic', randomPrintableASCII(2000),"
+        " ['src/other.py'], 1 FROM numbers(2000)"
+    )
+    setup = [ddl("memory"), others, _stored("named", 1, ["src/a.py"])]
+    params = _file_params("src/a.py")
+    merged_whole = f"  AND arrayExists(f -> {mff._FILE_MATCH}, files){mff._ORDER}"
+
+    keyed = bytes_read(setup, mff._namespace_sql(_SCOPE, mff._naming_file(_SCOPE)), params)
+    whole = bytes_read(setup, mff._namespace_sql(_SCOPE, merged_whole), params)
+
+    assert keyed * 4 < whole
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_file_read_judges_the_label_scope_on_each_keys_newest_version() -> None:
+    """The keys are read by the namespace names alone, so a removal the request does not
+    hold is judged on each key's newest version: a key whose newer version carries it is not
+    served, and one whose older version alone does is served at its newer one."""
+    params = _file_params("src/a.py")
+    scope = label_scope.LabelScope(targets=("n",), unheld={"n": ("gone",)})
+    names = label_scope.namespaces_sql(scope, params)
+    keys = label_scope.key_sql(scope, params)
+    setup = [
+        ddl("memory"),
+        _stored("hidden", 1, ["src/a.py"]),
+        _stored("hidden", 2, ["src/a.py"], reach_removed=["gone"]),
+        _stored("shown", 1, ["src/a.py"], reach_removed=["gone"]),
+        _stored("shown", 2, ["src/a.py"]),
+    ]
+
+    rows = run(setup, mff._namespace_sql(names, mff._naming_file(keys)), params)
+
+    assert {(r["memory_key"], int(r["version"])) for r in rows} == {("shown", 2)}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_own_and_taken_up_reads_judge_each_keys_newest_version() -> None:
+    """The own read finds its keys without its writer term, and both reads with their
+    private-note term and the taken-up read with its repository term; each judges a key's
+    newest version on its whole condition: a key another writer rewrote is not the caller's
+    own, one whose newer version moved to another repository or became a private note is
+    not served, and one whose newer version stopped being one is."""
+    params = _file_params("src/a.py") | {
+        "nss": ["n", "m"],
+        "actors": ["me"],
+        "any_actor": 0,
+        "repo_tags": ["repo:here"],
+    }
+    scope = " AND ".join(["namespace IN {nss:Array(String)}", *private_where("", params)])
+    private = [f"{PRIVATE_TO}me"]
+    setup = [
+        ddl("memory"),
+        _stored("mine", 1, ["src/a.py"], actor="me"),
+        _stored("theirs", 1, ["src/a.py"], actor="you"),
+        _stored("rewritten", 1, ["src/a.py"], actor="me"),
+        _stored("rewritten", 2, ["src/a.py"], actor="you"),
+        _stored("here", 1, ["src/a.py"], namespace="m", tags=["repo:here"]),
+        _stored("there", 1, ["src/a.py"], namespace="m", tags=["repo:there"]),
+        _stored("moved", 1, ["src/a.py"], namespace="m"),
+        _stored("moved", 2, ["src/a.py"], namespace="m", tags=["repo:there"]),
+        _stored("hidden", 1, ["src/a.py"], namespace="m"),
+        _stored("hidden", 2, ["src/a.py"], namespace="m", tags=private),
+        _stored("shared", 1, ["src/a.py"], namespace="m", tags=private),
+        _stored("shared", 2, ["src/a.py"], namespace="m"),
+    ]
+
+    own = run(setup, mff._own_sql(scope, mff._naming_file(scope)), params)
+    taken_up = run(setup, mff._taken_up_sql(scope, scope), params)
+
+    assert {r["memory_key"] for r in own} == {"mine"}
+    assert {(r["row_namespace"], r["memory_key"]) for r in taken_up} == {
+        ("n", "mine"),
+        ("n", "theirs"),
+        ("n", "rewritten"),
+        ("m", "here"),
+        ("m", "shared"),
+    }
+
+
+def test_the_reads_by_file_cap_the_keys_they_hand_the_primary_index() -> None:
+    """A read by file hands the primary index the keys its pre-read found, at most
+    `INDEX_SET_CAP` of them: past it the set filters the merged read without pruning it."""
+    capped = [
+        mff._namespace_sql(_SCOPE, mff._naming_file(_SCOPE)),
+        mff._own_sql(_SCOPE, mff._naming_file(_SCOPE)),
+        mff._taken_up_sql(_SCOPE, _SCOPE),
+    ]
+
+    assert all(sql.rstrip().endswith(INDEX_SET_CAP) for sql in capped)
 
 
 @pytest.mark.asyncio
@@ -1179,9 +1341,9 @@ def test_an_own_superseded_row_is_left_out_with_the_row_that_supersedes_it() -> 
 
 
 def _chain() -> list[dict[str, Any]]:
-    """a <- b <- c linked by the conflict check, newest last, in the query's order:
-    `a` (pinned) first, so the chain has to be reordered newest first."""
-    a = _row("a", json.dumps("Keep 32."), namespace="me", pinned=1)
+    """a <- b <- c linked by the conflict check, newest last, in the query's order: `a`
+    first, so the chain has to be reordered newest first."""
+    a = _row("a", json.dumps("Keep 32."), namespace="me")
     b = _row("b", json.dumps("Keep 48."), namespace="me")
     c = _row("c", json.dumps("c" * 300), namespace="me")
     for day, row in enumerate([a, b, c], start=20):
@@ -1224,6 +1386,17 @@ def test_two_linked_definitions_are_two_terms() -> None:
     x["conflict_with"], y["conflict_with"] = ["id-2"], ["id-1"]
     rows = mff._supersede_order([x, y])
     assert [r["memory_key"] for r in rows] == ["definition/arr", "definition/mrr"]
+    assert not any(r.get("supersedes_key") for r in rows)
+
+
+def test_a_pinned_rule_is_not_placed_under_a_newer_row_nobody_pinned() -> None:
+    """A new key close to a pinned rule is stored and flagged conflicted with it after its
+    answer; the pin keeps the rule standing, so the new row is not placed above it."""
+    rule = _row("rules/team", json.dumps("Keep 32."), namespace="me", memory_id="id-1", pinned=1)
+    new = _row("rules/bot", json.dumps("Keep 64."), namespace="me", memory_id="id-2")
+    new["updated_at"] = datetime(2026, 9, 21, 12, 0)
+    rows = _conflicting(new, rule)
+    assert [r["memory_key"] for r in rows] == ["rules/team", "rules/bot"]
     assert not any(r.get("supersedes_key") for r in rows)
 
 

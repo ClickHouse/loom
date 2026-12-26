@@ -30,7 +30,7 @@ from typing import Any, Final, Literal, TypeAlias
 
 #: What a read the client makes on its own asks of per-item content.
 AutomaticPerItem: TypeAlias = bool | Literal["own"]
-DEFAULT: Final = "own"
+DEFAULT_AUTOMATIC_PER_ITEM: Final = "own"
 #: The request field every content read takes.
 FIELD: Final = "include_per_item"
 #: The request header that marks a read the client made on its own, and its value.
@@ -48,11 +48,11 @@ class LoomKeptWriteWarning(UserWarning):
     reads, so it does not read the save back."""
 
 
-def checked(value: object) -> AutomaticPerItem | None:
+def as_setting(value: object) -> AutomaticPerItem | None:
     """`value` as a setting of `automatic_per_item`, or None when it is not one."""
     if value is True or value is False:
         return value
-    return DEFAULT if value == DEFAULT else None
+    return DEFAULT_AUTOMATIC_PER_ITEM if value == DEFAULT_AUTOMATIC_PER_ITEM else None
 
 
 def left_out(answer: Mapping[str, Any]) -> int:
@@ -76,7 +76,8 @@ _WARNED_LOCK = threading.Lock()
 def warn_left_out(reader: object, answer: Mapping[str, Any]) -> None:
     """Warn, once per process for each reader class, that `answer` left out per-item
     documents the caller may read (`left_out`), naming the count and the client setting
-    that reads them."""
+    that reads them. The warning names the reader's own line: a reader a framework calls
+    sits at no fixed depth below the application, so a filter matches the category."""
     count = left_out(answer)
     if not count:
         return
@@ -86,11 +87,12 @@ def warn_left_out(reader: object, answer: Mapping[str, Any]) -> None:
             return
         _WARNED.add(kind)
     warnings.warn(
-        f"{kind.__name__} left out {count} documents read through their own access lists, "
-        "which you may read: build the client with automatic_per_item=True to read them, "
+        f"{kind.__name__} left out {count} {'document' if count == 1 else 'documents'} you "
+        "may read: set automatic_per_item=True (on the client, or on Haystack's "
+        "LoomDocumentStore) to read the documents served through their own access lists, "
         "within each collection's limit",
         LoomPerItemWarning,
-        stacklevel=3,
+        stacklevel=2,
     )
 
 

@@ -2,7 +2,8 @@
 callback sends is answered by the fake's own typed search, called with the body's fields
 and the identity given as keyword arguments under the names the wire gives them, and its
 result is sent back as the server sends it. A fake agent class takes it as
-`automatic_read = automatic_read` (or `automatic_read_sync` for a `SyncAgent`)."""
+`automatic_read = automatic_read` (or `automatic_read_sync` for a `SyncAgent`), and as
+`call = automatic_read` for a search sent as a plain `call`."""
 
 from __future__ import annotations
 
@@ -70,3 +71,15 @@ def recorded(
         base_url="http://x", transport=httpx.MockTransport(respond)
     )
     return sent
+
+
+#: The fields every recall body pins beside its own (`loom.memory.recall_body`): the typed
+#: client's wire defaults and the stored clip with no ranking terms.
+RECALL_PINS: dict[str, Any] = {
+    "scope": "private",
+    "search_mode": "rrf",
+    "alpha": 0.5,
+    "auto_touch": True,
+    "bodies": "full",
+    "explain": False,
+}

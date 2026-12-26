@@ -85,7 +85,7 @@ async def test_summary_surfaces_emitted_events(control_plane_url: str, ch_client
     ns = f"cost-fill-{uuid.uuid4().hex[:6]}"
     async with Agent(org="cost-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
         for i in range(5):
-            await a.memory.set(f"k{i}", {"v": i}, memory_type="semantic")
+            await a.memory.set(f"k{i}", {"v": i}, memory_type="semantic", wait_for_verdict=True)
         # Wait for the emitter to flush
         landed = await _wait_for_events(ch_client, ns, expected_min=5)
         assert landed >= 5
@@ -252,7 +252,10 @@ async def test_scan_rows_sum_the_estimated_response_tokens(
     async with Agent(org="cost-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
         for i in range(3):
             await a.memory.set(
-                f"k{i}", {"v": "a value long enough to fill a row " * i}, memory_type="semantic"
+                f"k{i}",
+                {"v": "a value long enough to fill a row " * i},
+                memory_type="semantic",
+                wait_for_verdict=True,
             )
         await _wait_for_events(ch_client, ns, expected_min=3)
         today = _utc_today()

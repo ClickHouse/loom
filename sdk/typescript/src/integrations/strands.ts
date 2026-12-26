@@ -25,6 +25,7 @@ import { LoomError } from "../errors.js";
 import type { MemorySearchInput } from "../generated/ops.js";
 import { warnKept } from "../per-item.js";
 import { trimSlashes } from "../slashes.js";
+import { writeFromOutside } from "./outside.js";
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
@@ -87,7 +88,10 @@ export class LoomMemoryStore {
     this.scope = opts.scope ?? {};
   }
 
-  /** One `memory.set` under a content-derived key, so adding the same fact twice writes one row. */
+  /**
+   * One `memory.set` under a content-derived key, so adding the same fact twice writes one row;
+   * sent once more with `labels: []` when refused because the agent's run read nothing in Loom.
+   */
   async add(content: string, metadata?: Record<string, JsonValue>): Promise<void> {
     const text = content.trim();
     if (!text) return;
@@ -96,11 +100,14 @@ export class LoomMemoryStore {
       const v = metadata?.[k];
       if (typeof v === "string" && v && v.length <= 64) tags.push(`${k}:${v}`);
     }
-    const out = await this.agent.remember(`${this.keyPrefix}/${await sha256Hex20(text)}`, text, {
+    const key = `${this.keyPrefix}/${await sha256Hex20(text)}`;
+    const opts = {
       ...this.scope,
       memory_type: this.memoryType,
+      wait_for_verdict: true, // a search right after the add finds the memory
       ...(tags.length ? { tags } : {}),
-    });
+    };
+    const out = await writeFromOutside(opts, (declared) => this.agent.remember(key, text, declared));
     // `search` reads under the scope's user, and every user's rows under `-`, which names none.
     const { userId } = this.scope;
     const named = userId && userId !== "-" ? userId : undefined;

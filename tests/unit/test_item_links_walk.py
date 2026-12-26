@@ -19,7 +19,7 @@ from server.core.errors import (
     ReplyBudgetTooSmallError,
     ValidationError,
 )
-from server.core.read_envelope import ReplyBudget, bind_budget
+from server.core.read_envelope import PAGE_MARGIN_CHARS, ReplyBudget, bind_budget
 from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
 from server.knowledge.api.ops_knowledge import knowledge_get
 from server.knowledge.app import document_reads, item_links_read, links_read, source_access
@@ -719,7 +719,6 @@ async def test_over_mcp_a_graph_s_continuations_are_measured_as_loom_op_names_th
     of 30 node cuts whose edges keep their attributes and validity leaves its page less
     than the least page and the read is refused. The page is served with the graph, and
     the answer as sent fits the budget with the room a page keeps."""
-    from server.knowledge.domain import fetch_page
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import mcp_outcome
     from server.transport.lean_results import sent_form
@@ -770,7 +769,7 @@ async def test_over_mcp_a_graph_s_continuations_are_measured_as_loom_op_names_th
     cuts = [n["cut"] for n in sent["graph"]["nodes"] if "cut" in n]
     assert len(cuts) == 30 and cuts[0]["next"]["tool"] == LOOM_OP_TOOL_NAME
     assert payload["cut"]["next"]["arguments"]["reply_offset"] == len(payload["content"])
-    assert units.reply_chars(sent) + fetch_page.PAGE_MARGIN_CHARS <= chars
+    assert units.reply_chars(sent) + PAGE_MARGIN_CHARS <= chars
 
 
 @pytest.mark.parametrize("mcp", [False, True], ids=["http", "mcp"])
@@ -781,9 +780,8 @@ def test_the_graph_of_a_read_without_text_gets_what_the_budget_leaves_beside_the
     gets what the budget leaves beside the rest of the answer. Over HTTP that is the rest
     as dumped, every null with it, and no more: HTTP adds no hint. Over MCP the rest is
     measured as the reply sends it, and the room a page leaves is kept besides
-    (`fetch_page.PAGE_MARGIN_CHARS`)."""
+    (`read_envelope.PAGE_MARGIN_CHARS`)."""
     from server.knowledge.api.models_links import Graph
-    from server.knowledge.domain import fetch_page
     from server.transport.lean_results import answer_as_sent, sent_form
     from server.transport.reply_budget import reply_budget
 
@@ -798,7 +796,7 @@ def test_the_graph_of_a_read_without_text_gets_what_the_budget_leaves_beside_the
     else:
         budget = ReplyBudget(chars, "call")
     with bind_budget(budget):
-        room = document_reads._graph_room(out, inp)
+        room = document_reads.graph_room(out, inp)
 
     assert room is not None
     empty = Graph(nodes=[], edges=[]).model_dump(mode="json")
@@ -806,7 +804,7 @@ def test_the_graph_of_a_read_without_text_gets_what_the_budget_leaves_beside_the
     if mcp:
         sent = answer_as_sent(KnowledgeGetOutput, out.model_dump(mode="json"))
         least = units.reply_chars({**sent, "graph": empty}) - units.reply_chars(empty)
-        assert room.chars == chars - least - fetch_page.PAGE_MARGIN_CHARS
+        assert room.chars == chars - least - PAGE_MARGIN_CHARS
     else:  # as a build that measures every answer as dumped leaves it
         assert room.chars == chars - units.reply_chars(dumped) + units.reply_chars(empty)
 
@@ -984,7 +982,7 @@ async def test_a_graph_alone_that_fits_no_link_is_refused(world: LinkWorld) -> N
     out._projection = frozenset({"source_uri"}) | FETCH_ALWAYS
 
     with bind_budget(ReplyBudget(400, "call")):
-        room = document_reads._graph_room(out, inp)
+        room = document_reads.graph_room(out, inp)
         with pytest.raises(ReplyBudgetTooSmallError):
             item_links_read.answer_graph(walk, room, graph_only=True)
 
@@ -1005,7 +1003,7 @@ async def test_the_least_budget_a_graph_refusal_names_serves_the_call_sent_back(
     inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=ISSUE, links={})
     walk = await item_links_read.read_links(inp, world.seed_row(ISSUE), call={})
     with bind_budget(ReplyBudget(400, "connection")):
-        room = document_reads._graph_room(out, inp)
+        room = document_reads.graph_room(out, inp)
         with pytest.raises(ReplyBudgetTooSmallError) as refused:
             item_links_read.answer_graph(walk, room, graph_only=True)
     least = refused.value.extra["min_reply_chars"]
@@ -1016,7 +1014,7 @@ async def test_the_least_budget_a_graph_refusal_names_serves_the_call_sent_back(
     )
     with bind_budget(ReplyBudget(least, "call")):
         graph = item_links_read.answer_graph(
-            walk, document_reads._graph_room(out, retry), graph_only=True
+            walk, document_reads.graph_room(out, retry), graph_only=True
         )
 
     assert graph.edges and graph.cut is not None

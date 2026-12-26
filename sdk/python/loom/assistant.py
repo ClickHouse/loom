@@ -2,7 +2,10 @@
 written, `ask` returns it whole. Both send `POST /v1/assistant/chat/completions` with the
 agent's namespace; the server checks each citation the answer writes against Loom, as
 the caller, when the answer ends. An answer that began is never resent: asking again
-is a new answer, with its own spend.
+is a new answer, with its own spend. `namespaces` names more namespaces for the answer to
+read beside its own, `audience` the reader it is written for: the answer reads only
+what that reader may also read, `live=False` runs no live operation, and `charts=False`
+offers the answer no chart.
 
     async for event in agent.assistant.stream("When are deploys frozen?"):
         if isinstance(event, AssistantText):
@@ -12,6 +15,9 @@ is a new answer, with its own spend.
 
 The answer's `completion` says how it ran: its cost (None when unknown, never 0 for
 unknown), time, usage, ids and the client's outcome.
+
+`feedback` labels an answer's run (`AssistantAnswer.run_id`) once its completion says it
+takes one (`AssistantCompletion.feedback_recorded`).
 """
 
 from __future__ import annotations
@@ -22,6 +28,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
+from loom._not_applied import AUDIENCE_HEADER, missing_fields, not_applied_error
 from loom.errors import LoomError, _set_sdk_class, from_response
 from loom.transport import ASSISTANT_ROUTE, merge_caller_headers
 
@@ -31,26 +38,51 @@ if TYPE_CHECKING:
 # How long one read waits by default: the answer is silent while one tool call runs.
 DEFAULT_READ_TIMEOUT_S = 300.0
 
+# The fields of the request's `loom` object, each with the field of the answer only a
+# server that applied it sends.
+_APPLIED = {"namespaces": "namespaces_read", "audience": "audience", "live": "live"}
+# What the answer's last event echoes of what it read.
+_ECHO = ("namespaces_read", "namespaces_unread_count", "audience", "live")
+FEEDBACK_ROUTE = "/v1/assistant.feedback.submit"
+
 
 @dataclass(frozen=True)
 class AssistantCitation:
-    """One citation the answer wrote: `memory`, `doc`, `help`, `code` or `sql`, its text,
-    whether Loom verified it, why not, the memory key, document source, documentation
-    page or code path it names (`ref`), and a verified help citation's section anchor.
+    """One citation the answer wrote: `memory`, `doc`, `help`, `code`, `sql` or `live`, its
+    text, whether Loom verified it, why not, the memory key, document source, documentation
+    page, code path or live operation it names (`ref`), and a verified help citation's
+    section anchor.
 
     A verified citation also carries what the item of the read it matched holds: its
     `title`, `link`, the `date` to show and which one it is (`date_kind`, `created` or
     `modified`), `modified_at`, `created_at`, when its source last confirmed the copy
     (`synced_at`), its lifecycle `status`, its source's `authority`, whether the read
     covered it whole (`complete`), where the passage sits (`origin`), its `namespace`,
-    the `source` that wrote it and that source's kind (`source_kind`), its `tags` and the
-    passage of it a provider citation points at, else the start of its text (`snippet`); a
+    the `source` that wrote it and that source's kind (`source_kind`), whether it is a
+    discussion (`discussion`, `chat` or `meeting`) and the discussion's `topic`, such as a
+    channel, its `tags` and the passage of it a provider citation points at, else the
+    start of its text (`snippet`); a
     `sql` citation of an `insights.query` read adds the statement's `sql_digest` and the
     document sets it read (`doc_sets`, each a dict: `name`, the set's filters as the op
     applied them, `predicate`, `contains_whole`, `query`, `match`, `tags`, `tags_every`,
     `prefix`, `sources`, `kinds` and `window`, then `documents`, `truncated` and `cut`).
-    Each is empty where the read carried none, and from an older server. A citation stays
-    hashable: the hash leaves out `origin` and `doc_sets`, which hold dicts."""
+    A verified `live` citation carries the call it names: its `operation`, that
+    operation's title when the answer offered it (`operation_title`), the digest of the
+    operation and its bound parameters (`parameter_digest`), when the rows were read
+    (`fetched_at`), how many its reply carried (`row_count`), the live `source` it ran on
+    and whether it answered every row (`complete`).
+    Each is empty where the read carried none, and from an older server.
+
+    A verified citation of a decision carries `decision`, the server's dict: `origin`,
+    `source_title`, `speaker`, `said_at`, `offset_ms`, `recording_file`, the
+    `decision_maker` and `owner` with their `_basis` and `_resolved` fields, `version` and
+    `line`, the one line to show for it; its `title` is the title of the source the
+    decision's quote is from, its `link` the quote's link at the quote's offset, and its
+    `modified_at`, and so its `date` (`date_kind` `modified`), the decision's `said_at`.
+    None for any other citation, and from an older server.
+
+    A citation stays hashable: the hash leaves out `origin`, `doc_sets` and `decision`,
+    which hold dicts."""
 
     kind: str
     text: str
@@ -72,10 +104,18 @@ class AssistantCitation:
     namespace: str = ""
     source: str = ""
     source_kind: str = ""
+    discussion: str = ""
+    topic: str = ""
     tags: tuple[str, ...] = ()
     snippet: str = ""
     sql_digest: str = ""
     doc_sets: tuple[dict[str, Any], ...] = field(default=(), hash=False)
+    operation: str = ""
+    operation_title: str = ""
+    parameter_digest: str = ""
+    fetched_at: str = ""
+    row_count: int | None = None
+    decision: dict[str, Any] | None = field(default=None, hash=False)
 
 
 @dataclass(frozen=True)
@@ -132,7 +172,10 @@ class AssistantCompletion:
     `turn_key_checked` is whether the request's turn key was checked: False when the
     server could not check it and answered anyway, None when the request sent no key or
     the server does not read keys. `effort_applied` is whether a model turn was sent with a
-    reasoning effort (False from an older server)."""
+    reasoning effort (False from an older server). `feedback_recorded` is whether the run
+    takes a label (`AssistantClient.feedback`): None from a server that does not say, which
+    predates answer feedback; `feedback_note_chars` the characters a label's note may hold
+    then, 0 when the run takes none."""
 
     cost_usd: float | None
     cost_status: str
@@ -147,6 +190,8 @@ class AssistantCompletion:
     outcome: str
     turn_key_checked: bool | None = None
     effort_applied: bool = False
+    feedback_recorded: bool | None = None
+    feedback_note_chars: int = 0
 
 
 @dataclass(frozen=True)
@@ -159,6 +204,36 @@ class AssistantHistoryUsed:
     read: int = 0
     left_out: int = 0
     cut: int = 0
+
+
+@dataclass(frozen=True)
+class AssistantChart:
+    """One chart the answer declared over the rows of one of its own query results:
+    its `title` (ending " (lower bound)" when a count it plots is at least the one
+    shown), its `mark` (`bar`, `line`, `point` or `arc`), the result columns on `x` and
+    `y` and the one that splits the rows into series (`color`, None for one series), the
+    digest of the result it plots (`receipt`, as a citation or the query's own result
+    names it), how many rows it plots (`points`), and `spec`, a Vega-Lite v5 spec whose
+    inline values are those rows, unchanged."""
+
+    title: str
+    mark: str
+    x: str
+    y: str
+    color: str | None
+    receipt: str
+    points: int
+    lower_bound: bool
+    spec: dict[str, Any] = field(hash=False)
+
+
+@dataclass(frozen=True)
+class ChartDropped:
+    """A chart the answer declared and left out: its `title` and the `reason`, such as
+    `unknown_receipt`, `missing_column` or `too_many_points`."""
+
+    title: str
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -215,7 +290,19 @@ class AssistantAnswer:
 
     `history_used`: what the answer did with the earlier messages to fit its history
     budget (`AssistantHistoryUsed`); None from a server that predates fitting, which
-    reads no `name` or `speaker` and refuses a history over its context bound."""
+    reads no `name` or `speaker` and refuses a history over its context bound.
+
+    `namespaces_read`: the namespaces it read, its own first, then each one of its set
+    (those named, or its namespace's default answer set) its caller (and its `audience`)
+    may read; `namespaces_unread_count`: how many of the set it left out, never which;
+    `audience`: the audience it was written for, as the server reads it (stripped and
+    lower-cased), or ''; `live`: the `live` option it applied, None when none was sent.
+    Each is empty from an older server.
+
+    `charts`: the charts it declared over its own query results (`AssistantChart`), in
+    the order it declared them; `charts_dropped`: those it left out, each with why
+    (`ChartDropped`). The text is the same either way. Both are empty from an older
+    server and when `charts=False` was sent."""
 
     text: str
     run_id: str
@@ -234,6 +321,12 @@ class AssistantAnswer:
     wrapped_up: bool = False
     not_checked: tuple[AssistantNotChecked, ...] = ()
     history_used: AssistantHistoryUsed | None = None
+    namespaces_read: tuple[str, ...] = ()
+    namespaces_unread_count: int = 0
+    audience: str = ""
+    live: bool | None = None
+    charts: tuple[AssistantChart, ...] = ()
+    charts_dropped: tuple[ChartDropped, ...] = ()
 
     @property
     def verified(self) -> tuple[AssistantCitation, ...]:
@@ -260,8 +353,13 @@ class _Reading:
     wrapped_up: bool = False
     not_checked: tuple[AssistantNotChecked, ...] = ()
     history_used: AssistantHistoryUsed | None = None
+    charts: tuple[AssistantChart, ...] = ()
+    charts_dropped: tuple[ChartDropped, ...] = ()
+    # What the answer echoed of what it read, as the server sent it.
+    echo: dict[str, Any] = field(default_factory=dict)
 
     def answer(self) -> AssistantAnswer:
+        read, unread = self.echo.get("namespaces_read"), self.echo.get("namespaces_unread_count")
         return AssistantAnswer(
             "".join(self.text),
             self.run_id,
@@ -280,6 +378,12 @@ class _Reading:
             self.wrapped_up,
             self.not_checked,
             self.history_used,
+            tuple(str(n) for n in read) if isinstance(read, list) else (),
+            _int(unread),
+            str(self.echo.get("audience") or ""),
+            live if isinstance(live := self.echo.get("live"), bool) else None,
+            self.charts,
+            self.charts_dropped,
         )
 
 
@@ -288,6 +392,7 @@ def _citation(c: dict[str, Any]) -> AssistantCitation:
         return str(c.get(key, ""))
 
     origin, tags, doc_sets = c.get("origin"), c.get("tags"), c.get("doc_sets")
+    rows, decision = c.get("row_count"), c.get("decision")
     return AssistantCitation(
         text("kind"),
         text("text"),
@@ -309,12 +414,20 @@ def _citation(c: dict[str, Any]) -> AssistantCitation:
         namespace=text("namespace"),
         source=text("source"),
         source_kind=text("source_kind"),
+        discussion=text("discussion"),
+        topic=text("topic"),
         tags=tuple(str(t) for t in tags) if isinstance(tags, list) else (),
         snippet=text("snippet"),
         sql_digest=text("sql_digest"),
         doc_sets=tuple(d for d in doc_sets if isinstance(d, dict))
         if isinstance(doc_sets, list)
         else (),
+        operation=text("operation"),
+        operation_title=text("operation_title"),
+        parameter_digest=text("parameter_digest"),
+        fetched_at=str(c.get("fetched_at") or ""),
+        row_count=rows if isinstance(rows, int) and not isinstance(rows, bool) else None,
+        decision=decision if isinstance(decision, dict) else None,
     )
 
 
@@ -366,7 +479,7 @@ def _completion(raw: Any) -> AssistantCompletion | None:
     ):
         cost_usd = float(cost)
     reasoning = usage.get("reasoning")
-    checked = raw.get("turn_key_checked")
+    checked, recorded = raw.get("turn_key_checked"), raw.get("feedback_recorded")
     return AssistantCompletion(
         cost_usd=cost_usd,
         cost_status=str(status) if cost_usd is not None else "unknown",
@@ -387,6 +500,8 @@ def _completion(raw: Any) -> AssistantCompletion | None:
         outcome=str(raw.get("outcome") or ""),
         turn_key_checked=checked if isinstance(checked, bool) else None,
         effort_applied=raw.get("effort_applied") is True,
+        feedback_recorded=recorded if isinstance(recorded, bool) else None,
+        feedback_note_chars=_int(raw.get("feedback_note_chars")),
     )
 
 
@@ -408,6 +523,44 @@ def _history_used(raw: Any) -> AssistantHistoryUsed | None:
     )
 
 
+def _chart(raw: Any) -> AssistantChart | None:
+    """The chart a `loom.chart` event carried; None for one that is malformed."""
+    if not isinstance(raw, dict):
+        return None
+    names = ("title", "mark", "x", "y", "receipt")
+    text = {k: v for k in names if isinstance(v := raw.get(k), str)}
+    color, points, spec = raw.get("color"), raw.get("points"), raw.get("spec")
+    if (
+        len(text) < len(names)
+        or not (color is None or isinstance(color, str))
+        or not isinstance(points, int)
+        or isinstance(points, bool)
+        or not isinstance(spec, dict)
+    ):
+        return None
+    return AssistantChart(
+        text["title"],
+        text["mark"],
+        text["x"],
+        text["y"],
+        color,
+        text["receipt"],
+        points,
+        raw.get("lower_bound") is True,
+        spec,
+    )
+
+
+def _charts_dropped(raw: Any) -> tuple[ChartDropped, ...]:
+    return tuple(
+        ChartDropped(d["title"], d["reason"])
+        for d in (raw if isinstance(raw, list) else [])
+        if isinstance(d, dict)
+        and isinstance(d.get("title"), str)
+        and isinstance(d.get("reason"), str)
+    )
+
+
 def _messages(question: str, history: Sequence[Mapping[str, str]] | None) -> list[dict[str, str]]:
     return [*(dict(m) for m in history or []), {"role": "user", "content": question}]
 
@@ -417,13 +570,22 @@ def _options(
     turn_key: str | None,
     history_budget_chars: int | None,
     effort: str,
+    namespaces: Sequence[str] | None,
+    audience: str | None,
+    live: bool | None,
+    charts: bool | None,
 ) -> dict[str, Any]:
-    """The answer's options the request sets, for its `loom` object."""
+    """The answer's options the request sets, and the audience it is read for, for its
+    `loom` object. Charts are on by default, so only `charts=False` is sent."""
     named = {
         "answer_chars": answer_chars,
         "turn_key": turn_key,
         "history_budget_chars": history_budget_chars,
         "effort": effort or None,
+        "namespaces": None if namespaces is None else list(namespaces),
+        "audience": audience or None,
+        "live": live,
+        "charts": False if charts is False else None,
     }
     return {k: v for k, v in named.items() if v is not None}
 
@@ -437,12 +599,18 @@ class AssistantClient:
         namespace: str | None,
         on_behalf_of: str | None = None,
         extra_headers: Mapping[str, str] | None = None,
+        audience: str | None = None,
     ) -> dict[str, str]:
         own: dict[str, str] = {}
         if ns := namespace or self._agent.namespace:
             own["X-Loom-Namespace"] = ns
         if on_behalf_of:
             own["X-Loom-On-Behalf-Of"] = on_behalf_of
+        if audience:
+            # In the header too: a server a release behind skips the `loom` object's
+            # audience and would answer for the caller alone, but refuses an audience
+            # header before it answers.
+            own[AUDIENCE_HEADER] = audience
         return merge_caller_headers(extra_headers or {}, own)
 
     async def stream(
@@ -455,6 +623,10 @@ class AssistantClient:
         turn_key: str | None = None,
         history_budget_chars: int | None = None,
         effort: Literal["", "low", "medium", "high"] = "",
+        namespaces: Sequence[str] | None = None,
+        audience: str | None = None,
+        live: bool | None = None,
+        charts: bool | None = None,
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
         request_id: str | None = None,
         on_behalf_of: str | None = None,
@@ -476,9 +648,18 @@ class AssistantClient:
         more or less. `turn_key`: the client's key for this question (1 to 128 of A-Z,
         a-z, 0-9, `.`, `_`, `:` and `-`); a second request with it while the answer runs,
         or within the server's window after it completed, raises `AnswerAlreadyStarted`
-        with that answer's `run_id`. A refusal before the answer starts raises its typed
+        with that answer's `run_id`. `namespaces` names more namespaces to read (one the
+        caller cannot read is left out and counted); None reads the namespace's default
+        answer set and [] the namespace alone; `audience` (`group:<id>`, `everyone`,
+        `public` or `user:<person>`) narrows what it reads to what that reader may read
+        too. It goes in the `X-Loom-Audience` header as well as the body, so it must be
+        printable ASCII: for a person whose address is not, send `user:<handle>`.
+        `live=False` runs no live operation, and `charts=False` offers the answer no chart
+        (`AssistantAnswer.charts`). A refusal before the answer starts raises its typed
         error; a failure once it has started (The native assistant failing, the answer
-        limit) raises the same way, after the text written so far.
+        limit) raises the same way, after the text written so far. A server that did not
+        apply `namespaces`, `audience` or `live` raises `NotAppliedError` once the answer
+        ends, in place of the answer.
 
         `request_id` is sent as `X-Request-Id` when it is 1 to 64 letters, digits, `.`,
         `_` or `-`, else a new uuid is. `on_behalf_of` names the person a trusted caller
@@ -493,14 +674,17 @@ class AssistantClient:
         The pieces yielded before a retry still came as `AssistantText`; the answer's
         `text` holds only the text written after the last retry."""
         body: dict[str, Any] = {"stream": True, "messages": _messages(question, history)}
-        if options := _options(answer_chars, turn_key, history_budget_chars, effort):
+        options = _options(
+            answer_chars, turn_key, history_budget_chars, effort, namespaces, audience, live, charts
+        )
+        if options:
             body["loom"] = options
         reading = _Reading()
         complete = False
         async with self._agent.transport.stream(
             ASSISTANT_ROUTE,
             json=body,
-            headers=self._headers(namespace, on_behalf_of, extra_headers),
+            headers=self._headers(namespace, on_behalf_of, extra_headers, audience),
             read_timeout_s=read_timeout_s,
             request_id=request_id,
         ) as resp:
@@ -533,6 +717,10 @@ class AssistantClient:
             raise _cut_off("the stream ended before the answer began", rid)
         if not complete:
             raise _cut_off("the stream ended before completion", rid)
+        if missing := missing_fields(_APPLIED, options, reading.echo):
+            unapplied = not_applied_error(ASSISTANT_ROUTE, missing, stored=False)
+            unapplied.request_id = rid
+            raise unapplied
         yield reading.answer()
 
     async def ask(
@@ -545,6 +733,10 @@ class AssistantClient:
         turn_key: str | None = None,
         history_budget_chars: int | None = None,
         effort: Literal["", "low", "medium", "high"] = "",
+        namespaces: Sequence[str] | None = None,
+        audience: str | None = None,
+        live: bool | None = None,
+        charts: bool | None = None,
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
         request_id: str | None = None,
         on_behalf_of: str | None = None,
@@ -559,6 +751,10 @@ class AssistantClient:
             turn_key=turn_key,
             history_budget_chars=history_budget_chars,
             effort=effort,
+            namespaces=namespaces,
+            audience=audience,
+            live=live,
+            charts=charts,
             read_timeout_s=read_timeout_s,
             request_id=request_id,
             on_behalf_of=on_behalf_of,
@@ -567,6 +763,17 @@ class AssistantClient:
             if isinstance(event, AssistantAnswer):
                 return event
         raise AssertionError("unreachable: stream ends with an answer or raises")
+
+    async def feedback(self, run_id: str, label: str, *, note: str | None = None) -> dict[str, Any]:
+        """Label one answer by its run id: `correct`, `partly_correct`, `wrong`, `unsure`, or
+        `retracted` to withdraw your label. The label is stored under the person the token
+        stands for (or acts for), replaces your earlier label on the run, and answers 404 for
+        a run you cannot read."""
+        body: dict[str, Any] = {"org": self._agent.org, "run_id": run_id, "label": label}
+        if note:
+            body["note"] = note
+        out: dict[str, Any] = await self._agent.transport.post(FEEDBACK_ROUTE, body)
+        return out
 
 
 def _read(event: dict[str, Any], reading: _Reading) -> str:
@@ -588,6 +795,13 @@ def _read(event: dict[str, Any], reading: _Reading) -> str:
         reading.wrapped_up = event.get("wrapped_up") is True
         reading.not_checked = _not_checked(event.get("not_checked"))
         reading.history_used = _history_used(event.get("history_used"))
+        reading.charts_dropped = _charts_dropped(event.get("charts_dropped"))
+        reading.echo = {k: event[k] for k in _ECHO if k in event}
+        return ""
+    if kind == "loom.chart":
+        # One chart per event, in the order the answer declared them.
+        if (chart := _chart(event.get("chart"))) is not None:
+            reading.charts = (*reading.charts, chart)
         return ""
     if kind == "loom.text_retry":
         # The corrected text follows: no earlier piece is part of the answer.
@@ -647,6 +861,7 @@ def _int(value: Any) -> int:
 
 __all__ = [
     "AssistantAnswer",
+    "AssistantChart",
     "AssistantCitation",
     "AssistantClient",
     "AssistantCompletion",
@@ -656,4 +871,5 @@ __all__ = [
     "AssistantText",
     "AssistantTextRetry",
     "AssistantUsage",
+    "ChartDropped",
 ]

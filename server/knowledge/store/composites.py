@@ -42,12 +42,14 @@ register(TABLE, key=("org", "namespace", "name", "digest"), columns=COLUMNS)
 # set, and the audit log keeps all of it
 ROWS_MAX: Final = 1_000
 
+# A version that serves or waits for approval. An instance export counts the names with one.
+LIVE: Final = "state IN ('pending', 'approved')"
 # The pending and approved rows first, so the cap never drops one a change must rewrite.
 _ROWS_SQL: Final = f"""
 SELECT {", ".join(COLUMNS)}
 FROM {TABLE} FINAL
 WHERE org = {{org:String}} AND namespace = {{ns:String}} AND name = {{name:String}}
-ORDER BY state IN ('pending', 'approved') DESC, set_at DESC, digest
+ORDER BY {LIVE} DESC, set_at DESC, digest
 LIMIT {{cap:UInt32}}
 """
 _SERVING_SQL: Final = f"""
@@ -71,7 +73,7 @@ LIMIT {{cap:UInt32}}
 _NAMES_SQL: Final = f"""
 SELECT uniqExact(name) AS names
 FROM {TABLE} FINAL
-WHERE org = {{org:String}} AND namespace = {{ns:String}} AND state IN ('pending', 'approved')
+WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {LIVE}
 """
 
 

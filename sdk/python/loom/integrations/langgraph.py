@@ -39,7 +39,9 @@ Mapping:
   prefix), so a prefix search is one tag filter.
 - ``value`` (a JSON object) is stored as the memory's value; ``index=False``
   becomes ``memory_type="episodic"`` (kept, not ranked); ``ttl`` (minutes)
-  becomes ``ttl_seconds``.
+  becomes ``ttl_seconds``. A ``put`` refused because the agent's run read
+  nothing in Loom and it declares nothing goes once more with ``labels=[]``,
+  as from outside Loom.
 - ``search(query=…)`` ranks with ``memory.search`` (``similarity`` is the
   ``SearchItem.score``) then fetches the values in one ``bulk_get``;
   ``search()`` without a query lists by recency. ``filter`` applies to the
@@ -66,8 +68,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from loom.integrations._outside import awrite_from_outside
 from loom.integrations._session_protection import _CallbackProtection
-from loom.memory import SENTINEL
+from loom.memory import SENTINEL, recall_body
 from loom.per_item import warn_kept
 from loom.session_protection import automatic_roots
 
@@ -505,10 +508,11 @@ class LoomStore(BaseStore):
             "tags": [*self._tags, *tags_for(tuple(op.namespace))],
             # index=False: keep the row but do not rank it (LangGraph's contract)
             "memory_type": "episodic" if op.index is False else "semantic",
+            "wait_for_verdict": True,  # a search right after the put finds the item
         }
         if op.ttl is not None:
             kwargs["ttl_seconds"] = max(1, int(float(op.ttl) * 60))
-        answer = await self._agent.memory.set(mk, dict(op.value), **kwargs)
+        answer = await awrite_from_outside(self._agent.memory.set, mk, dict(op.value), **kwargs)
         # The store reads its rows back under no user.
         warn_kept(self, answer, self._agent.namespace, SENTINEL)
         return None
@@ -520,18 +524,9 @@ class LoomStore(BaseStore):
         want = int(op.offset) + int(op.limit)
         if op.query:
             # Rank the rows bulk_get reads: the bound agent's, in this namespace.
-            body: dict[str, Any] = {
-                "query": op.query,
-                "top_k": min(want * 2, self._cap),
-                "include_tags": False,
-                "namespace_scope": "this",
-                # Pinned as the typed search pins them, whatever the namespace's search
-                # defaults: rank fusion of both legs, and each served row touched.
-                "search_mode": "rrf",
-                "auto_touch": True,
-            }
-            if tags:
-                body["tags"] = tags
+            body = recall_body(
+                op.query, top_k=min(want * 2, self._cap), tags=tags, namespace_scope="this"
+            )
             res = await self._agent.automatic_read(
                 "memory.search", body, agent_id=self._agent.agent
             )

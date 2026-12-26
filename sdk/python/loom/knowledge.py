@@ -106,8 +106,8 @@ class SearchHit:
     # True when a program wrote a passage the hit cites; False when none did, or none is
     # known.
     machine_authored: bool = False
-    # How the writer came by the text: `asserted`, `derived`, `external` or `imported`;
-    # '' for a document stored before its class was kept.
+    # How the writer came by the text: `asserted`, `derived`, `external` or `imported`,
+    # which a document that stores no class also names.
     source_class: str = ""
 
 
@@ -379,6 +379,89 @@ def _date_range(since: datetime | str | None, until: datetime | str | None) -> d
     }
 
 
+def search_body(
+    query: str,
+    *,
+    tags: list[str] | None = None,
+    since_seconds: int | None = None,
+    top_k: int = 5,
+    uri_prefix: list[str] | None = None,
+    tags_every: bool = False,
+    exclude_tags: list[str] | None = None,
+    since: datetime | str | None = None,
+    until: datetime | str | None = None,
+    order: Literal["relevance", "recent"] = "relevance",
+    cursor: str | None = None,
+    match: Literal["any", "all"] = "any",
+    contains: str | None = None,
+    contains_whole: bool = False,
+    include_hidden: bool = False,
+    include_turns: bool = False,
+    coverage: Literal["summary", "full"] | None = None,
+    machine_authored: MachineAuthored = "demote",
+    recheck_permissions: int = 0,
+    **extra: Any,
+) -> dict[str, Any]:
+    """The `knowledge.search` body `KnowledgeClient.search` sends for these arguments, less
+    the scope, which `Agent.automatic_read` fills in when a framework adapter's knowledge
+    reader sends it. `extra` rides as it is; raise ValueError for `fields` or a `format`
+    other than `objects` in it, which the answer's `SearchHit`s cannot hold."""
+    _typed_hits_only(extra)
+    payload: dict[str, Any] = {"query": query, "tags": tags or [], "top_k": top_k}
+    if since_seconds is not None:
+        payload["since_seconds"] = since_seconds
+    if uri_prefix:
+        payload["uri_prefix"] = list(uri_prefix)
+    if tags_every:
+        payload["tags_every"] = True
+    if exclude_tags:
+        payload["exclude_tags"] = list(exclude_tags)
+    payload.update(_date_range(since, until))
+    if order != "relevance":
+        payload["order"] = order
+    if cursor is not None:
+        payload["cursor"] = cursor
+    if match != "any":
+        payload["match"] = match
+    if contains is not None:
+        payload["contains"] = contains
+    if contains_whole:
+        payload["contains_whole"] = True
+    if include_hidden:
+        payload["include_hidden"] = True
+    if include_turns:
+        payload["include_turns"] = True
+    if coverage is not None:
+        payload["coverage"] = coverage
+    if machine_authored != "demote":
+        payload["machine_authored"] = machine_authored
+    if recheck_permissions > 0:
+        payload["recheck_permissions"] = recheck_permissions
+    payload.update(extra)
+    if order == "recent":
+        # The one mode an order by date is served in; the server's default is hybrid.
+        payload.setdefault("search_mode", "lexical")
+    return payload
+
+
+def search_hits(sent: Mapping[str, Any], answer: Mapping[str, Any]) -> list[SearchHit]:
+    """The hits of `answer` to the `knowledge.search` body `sent`. Raise `LoomError` when
+    the server does not know `cursor`, which it answered with the first page again, or
+    `match` or `contains`, which it did not filter its answer by."""
+    ignored = answer.get("ignored_args") or ()
+    if "cursor" in sent and "cursor" in ignored:
+        raise LoomError(
+            "this server does not page knowledge.search: it answered the first page again"
+        )
+    unfiltered = [name for name in ("match", "contains") if name in sent and name in ignored]
+    if unfiltered:
+        raise LoomError(
+            f"this server does not filter knowledge.search by {' or '.join(unfiltered)}: "
+            "its answer holds chunks the request left out"
+        )
+    return [_hit(r) for r in answer.get("results", [])]
+
+
 class KnowledgeClient:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
@@ -549,9 +632,8 @@ class KnowledgeClient:
         `labels` names the namespaces the text came from beyond what the run read,
         `[]` for content from outside Loom; `derived_from_run` names a run whose reads
         it derives from. A bot's upsert that read nothing and sends neither, nor
-        `derived_from`, is refused 422 `derivation_required` once every live replica
-        records runs' reads. A server a release behind ignores them and the SDK raises
-        `NotAppliedError`."""
+        `derived_from`, is refused 422 `derivation_required`. A server a release
+        behind ignores them and the SDK raises `NotAppliedError`."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
@@ -719,8 +801,12 @@ class KnowledgeClient:
         source sync wrote, `rate_limited`, ...); the stored copy is served either way, and
         nothing the source returns is stored. A page's `cut.next` does not read the
         source again. A mirrored copy you can no longer open at its source answers as a
-        missing document. The server refuses `fresh` with `known_as_of` or `revision`.
-        Raises `NotAppliedError` when the server that answered does not know `fresh`.
+        missing document. On an `entity:<kind>/<key>` address, `fresh=True` runs the
+        live operation the entity's kind binds, under your own access, and `fresh.rows`
+        holds the rows it read (`rows_cut` when some were left out); `no_binding` there
+        means the kind binds none, or its source or operation is gone or refuses the key.
+        The server refuses `fresh` with `known_as_of` or `revision`. Raises
+        `NotAppliedError` when the server that answered does not know `fresh`.
 
         `links` also returns the document's links in the answer's `graph`: the linked
         items as `nodes` and each link once as an `edge`, strong links unless
@@ -1531,59 +1617,34 @@ class KnowledgeClient:
         the hits served as last synced are in `coverage["recheck_unavailable"]`. Raise
         ValueError, before anything is sent, for `fields` or a `format` other than
         `objects` in `**extra`, as `search` does."""
-        _typed_hits_only(extra)
-        payload: dict[str, Any] = self._scope()
-        payload.update({"query": query, "tags": tags or [], "top_k": top_k})
-        if since_seconds is not None:
-            payload["since_seconds"] = since_seconds
-        if uri_prefix:
-            payload["uri_prefix"] = list(uri_prefix)
-        if tags_every:
-            payload["tags_every"] = True
-        if exclude_tags:
-            payload["exclude_tags"] = list(exclude_tags)
-        payload.update(_date_range(since, until))
-        if order != "relevance":
-            payload["order"] = order
-        if cursor is not None:
-            payload["cursor"] = cursor
-        if match != "any":
-            payload["match"] = match
-        if contains is not None:
-            payload["contains"] = contains
-        if contains_whole:
-            payload["contains_whole"] = True
-        if include_hidden:
-            payload["include_hidden"] = True
-        if include_turns:
-            payload["include_turns"] = True
-        if coverage is not None:
-            payload["coverage"] = coverage
-        if machine_authored != "demote":
-            payload["machine_authored"] = machine_authored
-        if recheck_permissions > 0:
-            payload["recheck_permissions"] = recheck_permissions
-        payload.update(extra)
-        if order == "recent":
-            # The one mode an order by date is served in; the server's default is hybrid.
-            payload.setdefault("search_mode", "lexical")
+        payload = {
+            **self._scope(),
+            **search_body(
+                query,
+                tags=tags,
+                since_seconds=since_seconds,
+                top_k=top_k,
+                uri_prefix=uri_prefix,
+                tags_every=tags_every,
+                exclude_tags=exclude_tags,
+                since=since,
+                until=until,
+                order=order,
+                cursor=cursor,
+                match=match,
+                contains=contains,
+                contains_whole=contains_whole,
+                include_hidden=include_hidden,
+                include_turns=include_turns,
+                coverage=coverage,
+                machine_authored=machine_authored,
+                recheck_permissions=recheck_permissions,
+                **extra,
+            ),
+        }
         result = await self._agent.transport.post("/v1/knowledge.search", payload)
-        if "cursor" in payload and "cursor" in (result.get("ignored_args") or ()):
-            raise LoomError(
-                "this server does not page knowledge.search: it answered the first page again"
-            )
-        unfiltered = [
-            name
-            for name in ("match", "contains")
-            if name in payload and name in (result.get("ignored_args") or ())
-        ]
-        if unfiltered:
-            raise LoomError(
-                f"this server does not filter knowledge.search by {' or '.join(unfiltered)}: "
-                "its answer holds chunks the request left out"
-            )
         return SearchPage(
-            hits=[_hit(r) for r in result.get("results", [])],
+            hits=search_hits(payload, result),
             next_cursor=result.get("next_cursor"),
             live=result.get("live"),
             coverage=result.get("coverage"),

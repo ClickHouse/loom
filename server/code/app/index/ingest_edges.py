@@ -38,6 +38,7 @@ from server.code.domain.extract.edges_treesitter import (
     Edge,
     HeaderDecls,
     collect_call_names,
+    dedupe_edges,
     extract_edges_and_misses,
 )
 from server.code.domain.extract.lane_units import LANE_UNIT_LANGS, lane_module
@@ -302,6 +303,7 @@ async def _derive_edges(
             lane_context,
             chains,
         )
+        parser_count = len(edges)
         if names.member_sites:
             edges.extend(await _python_read_edges(repo, org, ns, pf, names, lane_context))
         if pf.lang == "shell":
@@ -330,6 +332,9 @@ async def _derive_edges(
             edges.extend(await _java_heritage_edges(repo, org, ns, pf))
         if pf.lang in _LANE_INCLUDE_LANGS and pf.symbols:
             edges.extend(await _simple_lane_edges(repo, org, ns, pf))
+        # A reference such as <Label/> can share a key with Label() on this line.
+        if len(edges) > parser_count:
+            edges = await off_loop(dedupe_edges, edges)
         return edges, misses
 
     try:

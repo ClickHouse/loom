@@ -745,9 +745,12 @@ def _cmd_revoke_token(args: argparse.Namespace) -> int:
         )
     except (AuthorityMismatch, StepOpen):
         raise  # another deployment's shell, or a step not passed: its own one-line refusal
-    except Exception as e:  # a revocation that did not land must say so
+    except Exception as e:  # a revocation that did not land, or a listing, must say so
         if unfinished(e):
             raise  # `_dispatch` prints it
+        if args.list:  # a read: nothing was being recorded
+            print(f"  ✗ could not list the revocations: {type(e).__name__}: {e}", file=sys.stderr)
+            return 1
         left = _left_by(e, "not recorded")
         print(f"  ✗ revocation {left}: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
@@ -851,7 +854,7 @@ def _print_revoked(
 ) -> None:
     """What `revoke-token` wrote, as JSON or one line; `counts` are a revocation
     for good's sessions and tokens, and `kept` says it found one already."""
-    from server.auth.revocation import in_org_of
+    from server.auth.revocation import in_org_of, key_bot, key_org
     from server.settings import settings
 
     held_in = in_org_of(str(row["jti"]))
@@ -880,6 +883,12 @@ def _print_revoked(
         print(
             f" for tokens issued before {issued_before.isoformat()}Z "
             f"({where}; a token minted after that stays valid)",
+            end="",
+        )
+    elif kind == "jti" and not key_org(token_id) and not key_bot(token_id):
+        print(
+            " (a key of no org: the token with this id, or every token whose sub it is, "
+            "in every org)",
             end="",
         )
     elif kind == "subject" and end_user:
@@ -940,7 +949,10 @@ def _add_revoke_token_parser(sub: Any) -> None:
         default=None,
         help="The `jti` claim: retires exactly one token. Every token from "
         "`loom mint-token` (printed with --json / --save) and the admin endpoint "
-        "carries one; a gateway's token may not — use --subject.",
+        "carries one; a gateway's token may not — use --subject. It writes the key as "
+        "given: a person's subject given here names no org, so it retires every token "
+        "whose sub it is, in every org (what `loom instance absorb` asks for a person "
+        "the source revoked that way).",
     )
     which.add_argument(
         "--subject",

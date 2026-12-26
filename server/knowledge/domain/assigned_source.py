@@ -19,7 +19,7 @@ import json
 import unicodedata
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import replace
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal
 from uuid import UUID
 
 from pydantic import (
@@ -63,6 +63,20 @@ MAX_ITEM_ID_BYTES = 2048  # not a setting: the assign op's wire contract
 MAX_ASSIGNED_DOCUMENTS = 200_000  # not a setting: where those reads stay in a turn's budget
 DEFAULT_MAX_DOCUMENTS = 2000  # not a setting: the assign op's wire contract
 _MAX_CONFIG_BYTES = 4096  # not a setting: bounds a stored assignment
+# The readers whose sources hold an owner's data: a table the owner keeps, read by the
+# worker, and documents the owner's own service sends on the worker turn protocol. Only
+# their sources take an owner webhook and the `derived` flag, kept on the source's card.
+TABLE_READER: Final = "table"
+PUSH_READER: Final = "push"
+OWNER_READERS: Final = (TABLE_READER, PUSH_READER)
+# The profile digest every push source is assigned with: the push contract has no spec
+# file, so its version stands for one. A worker that claims push turns lists it.
+PUSH_PROFILE_DIGEST: Final = hashlib.sha256(b"loom push contract 1").hexdigest()
+# The migration that adds a card's `owner_webhook` and `derived`, and before which no
+# webhook takes `source.erasure_notice` and no push source is assigned: an older build
+# would drop both columns on a card write, could not list such a webhook, and would read a
+# push source's incremental turn as a full listing once its last one is old.
+OWNER_WEBHOOK_MIGRATION: Final = 418
 
 
 # The start of every assigned source's addresses.
@@ -355,6 +369,18 @@ def assigned_config(config_json: str) -> AssignedSourceConfig:
         raise AssignedSourceRefused("assigned source unavailable") from None
 
 
+def holds_owner_data(source: KnowledgeSource) -> bool:
+    """Whether `source`, active or retired, is an assigned source of a reader whose copies
+    the owner keeps in its own system (`OWNER_READERS`)."""
+    history = source.worker_history
+    if history is None or not is_assigned(source):
+        return False
+    try:
+        return assigned_config(history.config_json).reader in OWNER_READERS
+    except AssignedSourceRefused:
+        return False
+
+
 def decode_assigned_source(
     source: KnowledgeSource,
 ) -> tuple[AssignedSourceConfig, tuple[AssignedItem, ...]]:
@@ -521,6 +547,7 @@ __all__ = [
     "decode_assigned_source",
     "default_bound_s",
     "encode_assigned_source",
+    "holds_owner_data",
     "is_copy_address",
     "outside_copies_sql",
     "stated_bound_s",

@@ -1,6 +1,38 @@
 [
   {
     "cli": "sdk",
+    "words": ["compliance", "declassify"],
+    "ops": ["governance.declassify"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "compliance",
+      "declassify",
+      "--namespace",
+      "eng",
+      "--run",
+      "run-1",
+      "--drop",
+      "legal",
+      "--dry-run",
+      "--json"
+    ],
+    "answers": {
+      "governance.declassify": {
+        "dry_run": true,
+        "count": 0,
+        "titles": [],
+        "titles_truncated": false,
+        "unreadable": [],
+        "dropped_namespaces": ["legal"],
+        "preview_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "declassified": 0,
+        "moved_to_target": 0
+      }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["compliance", "export"],
     "ops": ["compliance.export"],
     "json": true,
@@ -155,6 +187,40 @@
         "leads_with_unchecked": false,
         "as_of": "2026-11-02T10:00:00Z",
         "search_forms": ["ana@acme.com", "octo"]
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["live", "catalogue", "confirm"],
+    "ops": ["live.catalogue.confirm"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "live",
+      "catalogue",
+      "confirm",
+      "--namespace",
+      "team",
+      "--name",
+      "directory",
+      "--operation",
+      "accounts",
+      "--partition",
+      "eu",
+      "--json"
+    ],
+    "answers": {
+      "live.catalogue.confirm": {
+        "source_name": "directory",
+        "operation": "accounts",
+        "partition": "eu",
+        "accepted_rows": 100,
+        "proposed_rows": 30,
+        "would_retire": 70,
+        "preview_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "confirmed": false,
+        "refresh_requested": false
       }
     }
   },
@@ -438,6 +504,28 @@
   },
   {
     "cli": "sdk",
+    "words": ["namespace", "set"],
+    "ops": ["namespace.get", "namespace.register"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["namespace", "set", "support", "retention_days=30", "--apply", "--json"],
+    "answers": {
+      "namespace.get": {
+        "found": true,
+        "namespace": "support",
+        "owner_email": "alice@example.com",
+        "tags": [],
+        "retention_days": 0
+      },
+      "namespace.register": {
+        "registered": true,
+        "namespace": "support",
+        "updated_at": "2026-11-02T10:00:00Z"
+      }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["parity", "run"],
     "ops": [
       "/v1/whoami",
@@ -621,6 +709,84 @@
   },
   {
     "cli": "server",
+    "words": ["knowledge", "source", "list"],
+    "ops": ["knowledge.source.list"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["knowledge", "source", "list", "--org", "acme", "--namespace", "docs", "--json"],
+    "answers": {
+      "knowledge.source.list": {
+        "sources": [
+          {
+            "name": "handbook",
+            "kind": "notion",
+            "sync": {
+              "first_full_at": "2026-02-01T08:00:00+00:00",
+              "last_full_at": "2026-02-27T08:00:00+00:00"
+            },
+            "progress": {
+              "engine": "native",
+              "scope": "all",
+              "documents_done": 40,
+              "documents_total_estimate": 120,
+              "rate_per_hour": 12,
+              "listing_ended_at": ""
+            },
+            "last_good_pass": [
+              {
+                "engine": "native",
+                "pass_id": "p_0001",
+                "trigger": "schedule",
+                "full": true,
+                "started_at": "2026-02-27T07:00:00+00:00",
+                "ended_at": "2026-02-27T08:00:00+00:00",
+                "listed": 120,
+                "written": 3,
+                "unchanged": 117
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "cli": "server",
+    "words": ["knowledge", "source", "locate"],
+    "ops": ["knowledge.source.locate"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "knowledge",
+      "source",
+      "locate",
+      "https://docs.example.com/d/1",
+      "--org",
+      "acme",
+      "--namespace",
+      "team",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.source.locate": {
+        "entries": [
+          {
+            "entry": "https://docs.example.com/d/1",
+            "matches": [
+              {
+                "source": "handbook",
+                "kind": "notion",
+                "state": "indexed",
+                "address": "notion:page:1"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "cli": "server",
     "words": ["knowledge", "source", "update"],
     "ops": ["knowledge.source.update"],
     "json": true,
@@ -679,7 +845,19 @@
     "ops": ["knowledge.vector_search_set"],
     "json": true,
     "refusal_exit": 1,
-    "example": ["knowledge", "vector-search", "set", "exact", "--org", "acme", "--namespace", "eng", "--class", "memory", "--json"],
+    "example": [
+      "knowledge",
+      "vector-search",
+      "set",
+      "exact",
+      "--org",
+      "acme",
+      "--namespace",
+      "eng",
+      "--class",
+      "memory",
+      "--json"
+    ],
     "answers": {
       "knowledge.vector_search_set": {
         "classes": [
@@ -721,7 +899,18 @@
     "ops": ["knowledge.vector_search_status"],
     "json": true,
     "refusal_exit": 1,
-    "example": ["knowledge", "vector-search", "status", "--org", "acme", "--namespace", "eng", "--class", "memory", "--json"],
+    "example": [
+      "knowledge",
+      "vector-search",
+      "status",
+      "--org",
+      "acme",
+      "--namespace",
+      "eng",
+      "--class",
+      "memory",
+      "--json"
+    ],
     "answers": {
       "knowledge.vector_search_status": {
         "classes": [

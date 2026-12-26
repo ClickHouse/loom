@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import sequential_reads_active
 from server.memory.app import blacklist_sweep as bs
 
 
@@ -47,7 +48,10 @@ async def test_sweep_tombstones_matches_through_the_cascade_and_records_drops(mo
         memory_id="m1",
     )
 
-    async def fake_cascade(org, ids, *, when, namespace, update=None, ch=None, skip=None):
+    async def fake_cascade(
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None, strong=False
+    ):
+        assert strong, "the text judged again is the current one"
         # One call per namespace: a restored namespace keeps the memory ids.
         calls.setdefault("ids", []).extend((namespace, mid) for mid in ids)
         calls["override"] = update(row) if update else {}
@@ -105,7 +109,9 @@ async def test_a_match_the_caller_cannot_read_goes_unannounced(monkeypatch) -> N
     recorded."""
     tombstoned: list[tuple[str, str]] = []
 
-    async def fake_cascade(org, ids, *, when, namespace, update=None, ch=None, skip=None):
+    async def fake_cascade(
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None, strong=False
+    ):
         tombstoned.extend((namespace, mid) for mid in ids)
         return [{"memory_id": mid, "version": 7} for mid in ids]
 
@@ -150,7 +156,9 @@ async def test_matches_the_caller_cannot_read_neither_truncate_nor_crowd_out_its
     leave `truncated` false and take no read match's place."""
     tombstoned: list[str] = []
 
-    async def fake_cascade(org, ids, *, when, namespace, update=None, ch=None, skip=None):
+    async def fake_cascade(
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None, strong=False
+    ):
         tombstoned.extend(ids)
         return [{"memory_id": mid, "version": 7} for mid in ids]
 
@@ -209,7 +217,9 @@ async def test_a_failure_over_matches_the_caller_cannot_read_answers_as_no_match
     async def no_record(*_a: Any, **_kw: Any) -> list[str]:
         raise GovernanceOutboxUnavailable()
 
-    async def cascade(org, ids, *, when, namespace, update=None, ch=None, skip=None):
+    async def cascade(
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None, strong=False
+    ):
         if namespace == "a~derived":
             raise RuntimeError("the store is down")
         return [{"memory_id": mid, "version": 7} for mid in ids]
@@ -227,8 +237,48 @@ async def test_a_failure_over_matches_the_caller_cannot_read_answers_as_no_match
         await _sweep([_SERVED])
 
 
+@pytest.mark.parametrize("pattern_type", ["substring", "regex"])
+async def test_a_row_rewritten_since_the_match_stays(monkeypatch, pattern_type: str) -> None:
+    """Fails when, on ClickHouse alone, a sweep tombstones a row for a text replaced or
+    redacted since the match, or matches with a read a lagging replica may answer."""
+    texts = {"m1": '"the secret"', "m2": '"nothing to hide"', "m3": '"[REDACTED]"'}
+    sequential: list[bool] = []
+
+    class _Matched(_CH):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+            sequential.append(sequential_reads_active())
+            return await super().query_all(sql, params)
+
+    async def fake_cascade(
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None, strong=False
+    ):
+        heads = [SimpleNamespace(memory_id=mid, value_text=texts[mid]) for mid in ids]
+        return [{"memory_id": h.memory_id, "version": 7} for h in heads if not skip(h)]
+
+    async def fake_announce(_changes):
+        return None
+
+    monkeypatch.setattr("server.memory.store.tombstone_cascade_by_ids", fake_cascade)
+    monkeypatch.setattr("server.memory.app.webhooks.announce", fake_announce)
+    monkeypatch.setattr("server.memory.app.drops.record_drop", lambda *_a, **_k: None)
+    ch = _Matched([{"memory_id": mid, "namespace": "a", "served": 1} for mid in texts])
+    res = await bs.sweep_pattern(
+        org="o",
+        namespace="a",
+        pattern_id="p1",
+        pattern="secret",
+        pattern_type=pattern_type,
+        scope="namespace",
+        ch=ch,
+    )
+    assert (res.matched, res.tombstoned, res.error) == (3, 1, "")
+    assert sequential == [True]
+
+
 async def test_sweep_reports_truncation_and_a_failed_regex(monkeypatch) -> None:
-    async def fake_cascade(org, ids, *, when, namespace, update=None, ch=None, skip=None):
+    async def fake_cascade(
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None, strong=False
+    ):
         return [{"memory_id": mid} for mid in ids]
 
     monkeypatch.setattr("server.memory.store.tombstone_cascade_by_ids", fake_cascade)
@@ -245,19 +295,20 @@ async def test_sweep_reports_truncation_and_a_failed_regex(monkeypatch) -> None:
         ch=_CH(rows),
     )
     assert res.matched == 3 and res.tombstoned == 3 and res.truncated is True
-    # a regex ClickHouse's RE2 cannot run is the caller's to fix: the reason names it,
-    # and no query runs
+    # a regex the write path cannot run (not RE2's, or over its size) is the caller's to
+    # fix: the reason names it, and no query runs
     unrunnable = _CH([])
-    bad = await bs.sweep_pattern(
-        org="o",
-        namespace="a",
-        pattern_id="p",
-        pattern="(?<=x)y",
-        pattern_type="regex",
-        scope="namespace",
-        ch=unrunnable,
-    )
-    assert bad.matched == 0 and "not a valid RE2" in bad.error and unrunnable.queries == []
+    for pattern, why in (("(?<=x)y", "not a valid RE2"), ("[a-z]{900}é{900}", "RE2 instructions")):
+        bad = await bs.sweep_pattern(
+            org="o",
+            namespace="a",
+            pattern_id="p",
+            pattern=pattern,
+            pattern_type="regex",
+            scope="namespace",
+            ch=unrunnable,
+        )
+        assert bad.matched == 0 and why in bad.error and unrunnable.queries == []
     # any other failure: the driver's text (the statement, the server's address) stays
     # in the log
     down = await bs.sweep_pattern(
@@ -293,7 +344,9 @@ async def test_the_sweep_records_its_pattern_within_the_body_bound(
     from server.core.store import governance_outbox
     from server.settings import settings
 
-    async def fake_cascade(org, ids, *, when, namespace, update=None, ch=None, skip=None):
+    async def fake_cascade(
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None, strong=False
+    ):
         return [{"memory_id": mid, "version": 7} for mid in ids]
 
     written: list[dict[str, Any]] = []
@@ -468,10 +521,15 @@ async def test_a_parked_head_in_a_capped_shadow_is_judged_by_its_entries(monkeyp
 
     held = "a#1"
 
+    def label(entries: list[str]) -> int:
+        return label_scope.label_identity(entries, 0)
+
     async def parked(org, names, *, after, limit):
         return [
-            pg_memory.ParkedHead("a~derived", 1, "m-read", "a secret", 7, (), (held,)),
-            pg_memory.ParkedHead("a~derived", 2, "m-unread", "a secret", 8, (), (held, "x#1")),
+            pg_memory.ParkedHead("a~derived", 1, "m-read", "a secret", label([held]), (), (held,)),
+            pg_memory.ParkedHead(
+                "a~derived", 2, "m-unread", "a secret", label([held, "x#1"]), (), (held, "x#1")
+            ),
         ]
 
     monkeypatch.setattr(pg_memory, "parked_heads", parked)

@@ -77,6 +77,36 @@ class _NamedNamespace(_CodeIdentity, _KeepsNamedNamespace):
     """The identity block, with `namespace` kept as the request named it."""
 
 
+def _relative_hint(path: str) -> bool:
+    return (
+        len(path) <= 1024
+        and _safe_path(path)
+        and "." not in path.split("/")
+        and "\\" not in path
+        and ":" not in path
+        and path.isprintable()
+        and bool(path.strip())
+    )
+
+
+class _FocusPaths(BaseModel):
+    """Paths supplied by this caller for the current lookup only."""
+
+    focus_paths: list[str] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Prefer up to 20 active paths in close matches, empty by default.",
+        json_schema_extra=MCP_HIDDEN,
+    )
+
+    @model_validator(mode="after")
+    def _relative_focus(self) -> Self:
+        for path in self.focus_paths:
+            if not _relative_hint(path):
+                raise ValueError("expected a repository-relative focus path up to 1024 characters")
+        return self
+
+
 class _ResultLessons(BaseModel):
     """The `lessons` a code answer carries for the files it returns."""
 
@@ -107,11 +137,13 @@ class _LessonsOut(BaseModel):
         return _drop_empty_lessons(handler(self))
 
     # The memories about the answer's top files, best first, capped at
-    # `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt,
+    # `code_result_lessons_tokens`, at what a code.search page left of its `token_budget`
+    # and at the room the reply leaves; each row {path, memory_key, namespace, excerpt,
     # code_state}, with `rev`, `first_written`, `changed_since`, `code_moved`,
     # `dependencies_changed`, `dependencies_changed_more`, `dependencies_note` and
     # `supersedes_key` when set, and `source_class` (`imported` or `external`) for a memory
-    # copied from outside Loom.
+    # copied from outside Loom, `imported` for one that names no class or one Loom does
+    # not know.
     # `code_state` is the worst state of the row's links to code in the file: `fresh`,
     # `moved`, or `changed`, `unresolved` or `missing` when that code differs from what the
     # memory was written against; `unlinked` for a row with no link whose text names a
@@ -136,8 +168,9 @@ class _LessonsOut(BaseModel):
     # `dependencies_note` says both in a sentence;
     # `supersedes_key` the key of the older row it replaces.
     lessons: list[CodeLesson] = Field(default_factory=list)
-    # How many rows about those files the lessons' token cap or a cut left out, with
-    # the rows another row read for the answer supersedes.
+    # How many rows about those files the lessons' token cap, a cut or the reply's room left
+    # out (a task briefing's reply pages its lessons instead), with the rows another row
+    # read for the answer supersedes.
     lessons_left_out: int = 0
 
 

@@ -17,6 +17,7 @@ import re
 from collections.abc import Iterable, Sequence
 from typing import Any
 
+from server.core.pg_registry import folded
 from server.core.principals import SERVICE_ACCOUNT, UNMAPPED, USER
 from server.erasure.domain.scopes import ERASED, MEMORY_ACTS, PERSON_COLUMNS
 from server.knowledge.domain.addresses import key, person_address
@@ -31,6 +32,10 @@ from server.tasks.domain.reminders import REMINDER_KIND
 
 NS_EQ = "namespace = {ns:String}"
 NS_IN = "namespace IN {ns:Array(String)}"
+# A label's item of a mirror namespace (`loom.label_item_sets`): the namespace is the
+# item's mirror. A namespace list rewrites it to `IN` as NS_EQ (`ns_list_predicate`).
+MIRROR_NS_EQ = "mirror = {ns:String}"
+MIRROR_NS_IN = "mirror IN {ns:Array(String)}"
 
 
 def session_pred(*columns: str, namespace_column: str = "namespace") -> str:
@@ -417,8 +422,10 @@ def memory_act(column: str, *, before: bool = False) -> str:
 
 def pg_names_user(principal: str, param: str) -> str:
     """In Postgres, the principal `principal` (SQL text, `kind:subject`) naming the user under
-    one of their spellings (`param`, lower-cased), as `names_user`."""
-    return f"lower(regexp_replace({principal}, '{PRINCIPAL_KINDS}', '')) = ANY({param}::text[])"
+    one of their spellings (`param`, as `pg_spellings` widens them), as `names_user`: folded
+    under "C", whatever the database's locale."""
+    subject = f"regexp_replace({principal}, '{PRINCIPAL_KINDS}', '')"
+    return f"{folded(subject)} = ANY({param}::text[])"
 
 
 # A character ClickHouse's and Postgres's regular expressions both read as itself once a
@@ -560,6 +567,42 @@ SPEAKER_EVENT_SQL = " AND ".join(
 # counts as later, as for an orphan row link: keeping one receipt is safer than deleting
 # a reused namespace's.
 RECEIPT_NS_BEFORE = f"({NS_EQ} AND ts < {{verified_at:DateTime}})"
+# An answer-feedback row that names the user: their label (`labeler` or `user_id`), the
+# answer they asked (`user_id` or `actor`), or an answer whose audience is the user alone.
+# Compared as MISS_ASKER compares them. `labeler` holds a person's folded key, which
+# `names_user` leaves as it is, or the principal of automation, whose kind it strips.
+# Every term compares a derived value, so no skip index serves it.
+FEEDBACK_PERSON = (
+    "(has({spellings:Array(String)}, lowerUTF8(user_id))"
+    f" OR {names_user('labeler')} OR {names_user('actor')}"
+    f" OR has({_USER_AUDIENCES}, lowerUTF8(audience)))"
+)
+# What a census counts of them: the rows stamped up to the second the erasure was recorded
+# in, as for `RECEIPT_READER_UP_TO`; `ts` holds milliseconds, so it is cut to its second.
+FEEDBACK_PERSON_UP_TO = f"({FEEDBACK_PERSON} AND toStartOfSecond(ts) <= {{recorded_at:DateTime}})"
+# The namespaces an answer read (`namespaces_read`, home first). A namespace list rewrites
+# `has` of one to `hasAny` of the list (`ns_list_predicate`).
+READ_NS_HAS = "has(namespaces_read, {ns:String})"
+READ_NS_HAS_ANY = "hasAny(namespaces_read, {ns:Array(String)})"
+# An answer-feedback row belongs to an erased namespace when its answer was asked there or
+# read it: the answer row's `namespaces_read` and `citations` name that namespace and its
+# items, and every label row copies `namespaces_read`.
+FEEDBACK_NS_EQ = f"({NS_EQ} OR {READ_NS_HAS})"
+# A decision stratum row that names the user: their claim, label or adjudication
+# (`labeller`, the folded person), a row written under their user (`user_id`), or one they
+# wrote (`actor`). Compared as FEEDBACK_PERSON compares them.
+STRATA_PERSON = (
+    "(has({spellings:Array(String)}, lowerUTF8(labeller))"
+    " OR has({spellings:Array(String)}, lowerUTF8(user_id))"
+    f" OR {names_user('actor')})"
+)
+# What a census counts of them: the rows stamped up to the second the erasure was recorded
+# in, as for `FEEDBACK_PERSON_UP_TO`: a person who is still labelling keeps adding rows.
+STRATA_PERSON_UP_TO = f"({STRATA_PERSON} AND toStartOfSecond(ts) <= {{recorded_at:DateTime}})"
+# A decision stratum row belongs to an erased namespace when its task is the namespace's
+# or its item is stored there (a mirror's item of a collection's task). A namespace list
+# rewrites both columns (`ns_list_predicate`).
+STRATA_NS_EQ = f"({NS_EQ} OR item_{NS_EQ})"
 # A usage label the user posted: its principal (`actor`, stamped case-folded) is one of
 # `label_actors(spellings)`. An exact match, so `actor_bloom_idx` serves it.
 LABEL_ACTOR = "actor IN {label_actors:Array(String)}"

@@ -5,14 +5,15 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import date, datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal, get_args
 
-from pydantic import BaseModel, Field, StringConstraints, field_validator
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints, field_validator
 
 from server.code.domain.index.remote import OptionalRepoReference
 from server.core.content_tag import CONTENT
 from server.core.field_classes import MAX_GRANT_CLASSES
 from server.core.input_bounds import ClosedModel
+from server.core.label_scope import RemovalRule, is_person_entry, removal_parts
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.per_item_scope import StoredLimit
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
@@ -24,16 +25,32 @@ from server.identity.api.models_attribution import (
     OptOutRemoveField,
     PreviewShaField,
 )
-from server.identity.api.models_grants import FieldClassName
+from server.identity.api.models_grants import FieldClassName, GrantExpiry, GrantReason
+from server.identity.api.models_labels import (
+    DeclassifyReviewField,
+    DeclassifyRoleField,
+    DefaultLabelField,
+    LabelPersonWritesField,
+    LabelPreviewField,
+    LabelSettingsReadField,
+    LabelSettingsWrittenField,
+    WorkingForField,
+)
 from server.identity.domain.clean_up import CleanUpAuto
 from server.identity.domain.facet_grouping import GroupingPolicy
 from server.knowledge.api.models_anchors import DocumentRulesOut
+from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.memory.api.models_common import ChecksHeld
 from server.memory.domain import curator
 from server.memory.domain.classify_endpoints import ClassifyEndpoint
 from server.memory.domain.code_change import CodeChangePolicy
 from server.memory.domain.curator import Mode as CuratorMode
+from server.memory.domain.decision_categories import (
+    CATEGORIES_MAX,
+    CATEGORY_CHARS,
+    CATEGORY_PATTERN,
+)
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.rerank_names import RerankName
 from server.operations.arguments import PerItemInput
@@ -78,6 +95,23 @@ PreferredNamespacesField = Annotated[
         "null keeps them. Readers see only those they can reach.",
     ),
 ]
+# The categories decisions mined from the namespace's conversations take, set by
+# namespace.register and collection.settings_set; a field left out keeps the stored list.
+DecisionCategoriesField = Annotated[
+    list[
+        Annotated[
+            str,
+            StringConstraints(min_length=1, max_length=CATEGORY_CHARS, pattern=CATEGORY_PATTERN),
+        ]
+    ]
+    | None,
+    Field(
+        max_length=CATEGORIES_MAX,
+        description="The categories decisions mined from this namespace's conversations "
+        "take, at most 24 of 1-40 characters `[a-z0-9 _-]`; [] restores the defaults and "
+        "null keeps the stored list.",
+    ),
+]
 DownRankFactorField = Annotated[
     float | None,
     Field(
@@ -86,6 +120,16 @@ DownRankFactorField = Annotated[
         description="The factor, 0 to 1, a search with lifecycle down_rank multiplies this "
         "namespace's archived hits by; null uses the server's "
         "search_archived_down_rank_factor.",
+    ),
+]
+# A namespace's default answer set, set by namespace.register and collection.settings_set;
+# a field left out keeps the stored value.
+AnswerDefaultsField = Annotated[
+    NamedNamespaces | None,
+    Field(
+        description="Namespaces an answer here also reads when its request names none, at "
+        "most assistant_max_namespaces with this one; [] reads this one only and null keeps "
+        "the set.",
     ),
 ]
 
@@ -97,20 +141,6 @@ FacetPersonGroupingField = Annotated[
         description="`deny` refuses facet counts and facets group_by over person-typed "
         "fields in this namespace, while a filter on one person still works; a new "
         "namespace allows them, and null keeps the stored value."
-    ),
-]
-
-# Whether people's writes here are labelled from their runs' reads, set by
-# namespace.register and collection.settings_set: a person's decision, refused on MCP
-# (`person_fields`).
-LabelPersonWritesField = Annotated[
-    bool | None,
-    Field(
-        json_schema_extra=MCP_HIDDEN,
-        description=(
-            "Label people's writes in this namespace or collection from their runs' reads "
-            "too. Default unchanged (off)."
-        ),
     ),
 ]
 
@@ -138,9 +168,10 @@ BulkPerItemField = Annotated[
         json_schema_extra=MCP_HIDDEN,
         description=(
             "Per-item content the bulk reads (memory.list, memory.keys, memory.bulk_get, "
-            "memory.export_evidence) serve from this collection to an agent, bot, token or "
-            "CLI login that asks for it: `any`, `people` or `off`; '' takes the "
-            "deployment's knowledge_bulk_per_item_default. Null keeps the stored value."
+            "memory.export_evidence, namespace.snapshot) serve from this collection to an "
+            "agent, bot, token or CLI login that asks for it: `any`, `people` or `off`; '' "
+            "takes the deployment's knowledge_bulk_per_item_default. Null keeps the stored "
+            "value."
         ),
     ),
 ]
@@ -215,6 +246,13 @@ class NamespaceRegisterInput(BaseModel):
             'Your own subject, "" for none, or a person of the org (a verified email becomes '
             "their handle); send a login account's stored owner back to update its settings."
         )
+    )
+    expected_owner_email: str | None = Field(
+        default=None,
+        description=(
+            "For a settings update, send the owner_email returned by namespace.get. "
+            "If the namespace is missing or its owner changed, the save returns 409."
+        ),
     )
     # Every setting left None (or omitted) keeps the stored value, and a fresh row takes the
     # default named here, so a re-register that sends only what it changes resets nothing.
@@ -406,6 +444,15 @@ class NamespaceRegisterInput(BaseModel):
             "None keeps the stored rule."
         ),
     )
+    writer_proposals: Literal["off", "required"] | None = Field(
+        default=None,
+        description=(
+            "With `required`, writers and agents submit new shared memories as proposals "
+            "for a person who administers the namespace to accept. An admin can still "
+            "write directly on their own call. Only a signed-in admin acting in person "
+            "can change this rule. The default is `off`. Omission keeps the stored rule."
+        ),
+    )
     memory_protection: Literal["off", "people"] | None = Field(
         default=None,
         description=(
@@ -439,6 +486,10 @@ class NamespaceRegisterInput(BaseModel):
     archived_on: ArchivedOnField = None
     preferred_namespaces: PreferredNamespacesField = None
     archived_down_rank_factor: DownRankFactorField = None
+    # Written once every replica runs its migration (503 `OVERLOADED` until then).
+    decision_categories: DecisionCategoriesField = None
+    # Changed once every replica runs its migration (503 `OVERLOADED` until then).
+    assistant_default_namespaces: AnswerDefaultsField = None
     # The attribution opt-out list's change, previewed then confirmed by `preview_sha256`;
     # each written once every replica runs its migration (503 `OVERLOADED` until then).
     attribution_opt_out_add: OptOutAddField = None
@@ -447,11 +498,22 @@ class NamespaceRegisterInput(BaseModel):
     facet_person_grouping: FacetPersonGroupingField = None
     dry_run: DryRunField = False
     preview_sha256: PreviewShaField = None
+    # The label settings (`label_settings`): a person's decision about who reads the
+    # namespace's rows, each refused on MCP (`person_fields`).
+    default_label: DefaultLabelField = None
+    working_for: WorkingForField = None
+    declassify_role: DeclassifyRoleField = None
     label_person_writes: LabelPersonWritesField = None
+    declassify_review: DeclassifyReviewField = None
 
 
 class NamespaceRegisterOutput(BaseModel):
-    registered: bool  # False = no change; record already matched
+    # False when the call wrote nothing: a dry run, or a previewed change sent without
+    # `preview_sha256`.
+    registered: bool
+    # Whether this call created the namespace: false when it wrote a registered
+    # namespace's settings and when it wrote nothing.
+    created: bool = False
     namespace: str
     # When the registry row was written (UTC, whole seconds).
     updated_at: datetime
@@ -466,6 +528,7 @@ class NamespaceRegisterOutput(BaseModel):
     retention_applies_by: datetime | None = None
     # The review rule stored by this write: `off`, or the stored word.
     review_policy: str = "off"
+    writer_proposals: str = "off"
     # The memory protection stored by this write: `off`, or the stored word.
     memory_protection: str = "off"
     # The automatic clean-up stored by this write; '' is off.
@@ -474,6 +537,8 @@ class NamespaceRegisterOutput(BaseModel):
     # `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise.
     document_rules: DocumentRulesOut | None = None
     attribution_preview: AttributionPreviewField = None
+    label_preview: LabelPreviewField = None
+    label_settings: LabelSettingsWrittenField = None
     # Whether people's writes here are labelled from their runs' reads, as this call stores
     # it (a dry run: would store it); None when the call did not name `label_person_writes`.
     label_person_writes: bool | None = None
@@ -513,6 +578,7 @@ class _NamespaceEntry(BaseModel):
     # Whether new shared memory from a writer who is not a person is refused: `off` for
     # a row that never set the rule, else the stored word (`independent`).
     review_policy: str = "off"
+    writer_proposals: str = "off"
     # Whether only a person may change a memory a person pinned or verified: `off` for a
     # row that never set the rule, else the stored word (`people`).
     memory_protection: str = "off"
@@ -660,6 +726,11 @@ class NamespaceGetOutput(AudienceEcho):
     # Whether new shared memory from a writer who is not a person is refused: `off` for
     # a row that never set the rule, else the stored word (`independent`).
     review_policy: str | None = None
+    # Writers submit new shared memories for review when this is `required`.
+    writer_proposals: str | None = None
+    # Whether the caller is an admin making a direct call, exempt from writer proposals.
+    writer_proposals_exempt: bool = False
+    writer_proposals_ready: bool = False
     # Whether only a person may change a memory a person pinned or verified: `off` for a
     # row that never set the rule, else the stored word (`people`).
     memory_protection: str | None = None
@@ -697,6 +768,16 @@ class NamespaceGetOutput(AudienceEcho):
     # The factor a search's lifecycle down_rank multiplies its archived hits by; None
     # when the server's search_archived_down_rank_factor applies.
     archived_down_rank_factor: float | None = None
+    # The categories its mined decisions take; [] when it stores none, which mines into
+    # the defaults.
+    decision_categories: list[str] | None = None
+    # The namespaces an answer here reads when its request names none: whole to an admin
+    # of the namespace outside a narrowed audience, else only those the caller reaches;
+    # None when not found.
+    assistant_default_namespaces: list[str] | None = None
+    # The most namespaces one answer reads, this one included (the server's
+    # assistant_max_namespaces); None when not found.
+    assistant_max_namespaces: int | None = None
     attribution_opt_out: OptOutReadField = None
     # `deny` when facet counts and facets group_by over person-typed fields are refused
     # here (a stored value this build does not know reads as deny), else `allow`; None
@@ -706,11 +787,14 @@ class NamespaceGetOutput(AudienceEcho):
     # (`label_person_writes`); None when not found, or when the label settings could not
     # be read.
     label_person_writes: bool | None = None
-    # A collection's limits on the per-item content a clamped read serves
+    # A collection's limit on the per-item content a clamped recall read serves
     # (`collection.settings_set`): `any`, `people` or `off`, '' for the deployment default
     # (a stored value this build does not know reads as off); None when not found.
     recall_per_item: StoredLimit | None = None
+    # A collection's limit on the per-item content a clamped bulk read serves, as
+    # `recall_per_item`; None when not found.
     bulk_per_item: StoredLimit | None = None
+    label_settings: LabelSettingsReadField = None
     # When the namespace was first registered (UTC).
     created_at: datetime | None = None
     # When the registry row was last written (UTC).
@@ -969,6 +1053,39 @@ class NamespaceMarkSeenOutput(BaseModel):
 UInt32 = Annotated[int, Field(ge=0, lt=2**32)]
 
 
+# not a setting: the largest incarnation both label stores hold, Postgres keeping a removal
+# entry's as a bigint and ClickHouse as a UInt64.
+_INCARNATION_MAX: Final = 2**63 - 1
+
+
+def _stored_incarnation(entry: str) -> str:
+    """`entry` when the label stores hold its incarnation; a person entry names none."""
+    if not is_person_entry(entry) and removal_parts(entry)[1] > _INCARNATION_MAX:
+        raise ValueError(f"an incarnation is at most {_INCARNATION_MAX}")
+    return entry
+
+
+# A label entry: `<namespace>#<incarnation>`, or a person's `user:<subject>` with its bot
+# form `user:<subject>/<bot>`. Bounded as stored: a namespace name, an incarnation of at
+# most `_INCARNATION_MAX`; a person entry is as long as its subject and its bot's.
+_LabelEntry = Annotated[
+    str,
+    StringConstraints(pattern=rf"^(user:\S+|[^#\s]{{1,{NAMESPACE_MAX_LEN}}}#\d{{1,19}})$"),
+    AfterValidator(_stored_incarnation),
+]
+# A removal entry: `<namespace>#<incarnation>:<rule>`.
+_RemovalEntry = Annotated[
+    str,
+    StringConstraints(
+        pattern=(
+            rf"^[^#\s]{{1,{NAMESPACE_MAX_LEN}}}#\d{{1,19}}"
+            rf":({'|'.join(get_args(RemovalRule))})$"
+        ),
+    ),
+    AfterValidator(_stored_incarnation),
+]
+
+
 class _SnapshotMemoryRow(BaseModel):
     """One memory row in a snapshot payload: every persisted loom.memory
     column but org, namespace (the restore target supplies them) and
@@ -1047,6 +1164,13 @@ class _SnapshotMemoryRow(BaseModel):
     expire_reason: Annotated[str, CONTENT] = ""
     files: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
     concepts: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
+    # The row's label (docs/architecture/labels.md): the entries a reader must hold, and
+    # the removal entries of the namespaces its readers lose. A restore stores a row with
+    # entries in the target's derived shadow, as the write that labelled it did. Neither
+    # list has a cap of its own: a derived row's label is the union of its sources', as
+    # long as they make it, and the payload's size bounds both.
+    input_namespaces: list[_LabelEntry] = Field(default_factory=list, fail_fast=True)
+    reach_removed: list[_RemovalEntry] = Field(default_factory=list, fail_fast=True)
 
     @field_validator("memory_id")
     @classmethod
@@ -1090,6 +1214,10 @@ class _SnapshotGrantRow(BaseModel):
     field_classes: list[FieldClassName] = Field(
         default_factory=list, max_length=MAX_GRANT_CLASSES, fail_fast=True
     )
+    # When the grant ends (UTC); None when it never ends. A restore keeps it.
+    expires_at: GrantExpiry = None
+    # Why the grant was given ("" for none). A restore keeps it.
+    reason: GrantReason = ""
 
 
 class _SnapshotAuditRow(BaseModel):
@@ -1183,8 +1311,9 @@ class NamespaceRestoreOutput(BaseModel):
     # how many of its memories an erasure had removed from the target (always 0 under
     # ClickHouse), and when there were any, `skipped_protected`, its memories left out
     # because only a person may change the one the target holds (`memory_protection`), and
-    # `grants_public_reserved`, its grants to the reserved subject `public` left out; on a
-    # replay, the counts its first restore recorded.
+    # `grants_public_reserved`, its grants to the reserved subject `public` left out, and
+    # `grants_expired`, its grants past their expiry left out; on a replay, the counts its
+    # first restore recorded.
     counts: dict[str, int]
 
 

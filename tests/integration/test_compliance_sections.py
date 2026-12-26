@@ -4,11 +4,15 @@ admin and a platform admin, the `credentials` and `bots` files hold the allowlis
 projection of the same listings the same token reads, every file keeps the allowlisted
 fields alone, the `grants` file lists the collection the org admin holds a viewer grant
 on, and the manifest names the caller's reach in its role's fixed sentence; the access
-files of two adjacent one-hour windows are the same bytes. Needs a server that enforces
-auth, as `test_compliance_export.py` does."""
+files of two adjacent one-hour windows are the same bytes; and, on the server in this
+process, the governance file holds a source's tier check, its override's reason for the
+namespace's admin alone. Needs a server that enforces auth, as `test_compliance_export.py`
+does."""
 
 from __future__ import annotations
 
+import json
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -16,7 +20,7 @@ from typing import Any
 import pytest
 
 from server.insights.app.compliance_sections import ALLOWLIST, project
-from server.insights.domain.compliance import MANIFEST_SENTENCES
+from server.insights.domain.compliance import MANIFEST_SENTENCES, Window
 from tests.integration.test_compliance_export import (  # noqa: F401 — fixtures named in signatures
     SHAPE_ORG,
     _export,
@@ -102,3 +106,106 @@ def test_the_access_files_are_the_same_for_adjacent_windows(
     assert earlier_window != later_window
     assert set(earlier) == {f"{s}.jsonl" for s in ACCESS}
     assert earlier == later
+
+
+async def _governance_rows(token: str, org: str) -> list[dict[str, Any]]:
+    """The governance file's rows, as the pack's reader reads them for the caller `token`
+    names."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import verify_token
+    from server.insights.app.compliance_sections import READERS
+
+    window = Window(datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 2, tzinfo=UTC))
+    set_current_auth(verify_token(token))
+    try:
+        return [row async for page in READERS["governance"].pages(org, window) for row in page]
+    finally:
+        set_current_auth(None)
+
+
+async def test_governance_tier_rows_hold_the_override_reason_for_the_namespaces_admin_alone(
+    monkeypatch: pytest.MonkeyPatch, mint_test_token: Any, ch_client: Any
+) -> None:
+    """On a staging deployment in this process, a production source a namespace admin
+    overrode: its row in the governance file holds its tier check, with the override's
+    reason in the pack of the namespace's admin and without it in the pack of an org admin
+    whose write claim leaves the namespace out, so who is no admin of it; a source of a
+    restricted namespace neither caller can list is in neither pack."""
+    from server.auth.jwt import mint_token
+    from server.core import environment_tier
+    from server.settings import settings
+    from tests.integration import _in_process
+    from tests.integration._resources import seed_namespaces, unique_org
+    from tests.integration._sources import CONFIG, put_source
+
+    org, tag = unique_org("evidence-tier"), uuid.uuid4().hex[:6]
+    ns, restricted = f"decks-{tag}", f"vault-{tag}"
+    seed_namespaces(
+        ch_client,
+        [
+            {"org": org, "namespace": n, "owner_email": "owner@example.com", "classification": c}
+            for n, c in ((ns, "standard"), (restricted, "restricted"))
+        ],
+    )
+    reason = f"Release drill {tag}."
+    override = environment_tier.TierOverride(
+        reason=reason,
+        by="human:ana@example.com",
+        at=datetime(2026, 3, 2, 9, tzinfo=UTC),
+        tier="production",
+        deployment_tier="staging",
+    )
+    for namespace, name in ((ns, "decks"), (restricted, f"vault-decks-{tag}")):
+        put_source(
+            ch_client,
+            {
+                "org": org,
+                "namespace": namespace,
+                "name": name,
+                "source_id": str(uuid.uuid4()),
+                "kind": "gdrive",
+                "config_json": json.dumps(CONFIG),
+                "credential_enc": "not-a-sealed-value",
+                "created_by": "ana",
+                "active": True,
+                "tier": "production",
+                "tier_override": environment_tier.override_json(override),
+            },
+        )
+    admin = mint_test_token(
+        org=org,
+        namespaces=[ns],
+        roles=["admin", "writer"],
+        subject="ana@example.com",
+        is_service_account=False,
+    )
+    auditor = mint_token(
+        subject="auditor@example.com",
+        org=org,
+        namespaces=["personal"],
+        roles=["org_admin"],
+        write_namespaces=["personal"],
+        is_service_account=False,
+        ttl_seconds=600,
+    )
+    monkeypatch.setattr(settings, "environment_tier", "staging")
+    async with _in_process.served(monkeypatch):
+        own = await _governance_rows(admin, org)
+        other = await _governance_rows(auditor, org)
+
+    for rows in (own, other):
+        assert f"vault-decks-{tag}" not in json.dumps(rows)
+    (mine,) = [r for r in own if r.get("name") == "decks"]
+    (theirs,) = [r for r in other if r.get("name") == "decks"]
+    for row in (mine, theirs):
+        check = row["tier_check"]
+        assert (row["namespace"], row["tier"]) == (ns, "production"), row
+        assert (check["state"], check["tier"], check["deployment_tier"]) == (
+            "override",
+            "production",
+            "staging",
+        )
+        assert check["override"]["by"] == "human:ana@example.com"
+    assert mine["tier_check"]["override"]["reason"] == reason
+    assert theirs["tier_check"]["override"].get("reason") is None
+    assert reason not in json.dumps(other)

@@ -5,6 +5,7 @@ and without the lexeme fallback, and the long tail of point readers."""
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -41,7 +42,8 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
     repo = _repo(ch)
     scope = _scope(c["scope"])
     prefix = "src/" if c["path_prefix"] else ""
-    tokens = ["__"] if c["token_gate"] == "underscores" else ["quota", "key"]
+    # One lookup per token: the statement's text follows the token count.
+    tokens = ["quota_key", "parse"][: c["tokens"]]
     await repo.lexical_search_chunks(
         ORG,
         NS,
@@ -51,7 +53,24 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
         path_prefix=prefix,
         scope=scope,
     )
+    # The count of what an audience withheld reads the same lookups.
+    await repo.lexical_candidate_counts(
+        ORG, [NS, "other"], MODEL, tokens, path_prefix=prefix, scope=scope
+    )
     await repo.vector_search_chunks(ORG, NS, MODEL, SMALL_VEC, path_prefix=prefix, scope=scope)
+    await repo.vector_search_chunks(
+        ORG, NS, MODEL, SMALL_VEC, path_prefix=prefix, scope=scope, locations_only=True
+    )
+    await repo.lexical_search_chunks(
+        ORG,
+        NS,
+        MODEL,
+        tokens,
+        [1.0] * len(tokens),
+        path_prefix=prefix,
+        scope=scope,
+        locations_only=True,
+    )
     await repo.vector_shortlist_ids(
         ORG, NS, MODEL, SMALL_VEC, n=500, path_prefix=prefix, scope=scope
     )
@@ -177,6 +196,9 @@ async def _edges(ch: RecordingCH, c: dict[str, Any]) -> None:
         per_match=c["per_match"],
     )
     await repo.edges_for_symbols(ORG, NS, ["s1", "s2"], direction="callers", with_revision=True)
+    await repo.edges_for_symbols(
+        ORG, NS, ["s1", "s2"], direction="callees", with_revision=True, with_sites=True
+    )
     # The example read: test call sites, a module's own test files first
     await repo.edges_for_symbols(
         ORG, NS, ["s1"], direction="callers", tests_only=True, first_paths=["tests/test_a.py"]
@@ -231,14 +253,19 @@ async def _prs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.pr_history_search(ORG, NS, ["quota", "key"], [1.2, 0.4], pool=30, before=before)
     await repo.pr_corpus_stats(ORG, NS, ["quota", "key"], before=before)
     await repo.prs_by_number(ORG, NS, [1, 2])
-    await repo.prs_linking_issue(ORG, NS, [1, 2])
+    # the changes that close an issue, read from links, in the ledger
+    await repo.prs_among(ORG, NS, [1, 2])
     await repo.pr_history_for(ORG, NS, paths=["src/a.py"] if c["before"] else None)
     # code.symbol_history's read of the record as it stood at `before`
     await repo.pr_history_for(ORG, NS, paths=["src/a.py"], before=before)
     # code.pr_check reads the whole ledger: the same four reads without the head bound
     await repo.pr_history_search(ORG, NS, ["quota", "key"], [1.2, 0.4], pool=30, within_head=False)
     await repo.pr_corpus_stats(ORG, NS, ["quota", "key"], within_head=False)
-    await repo.prs_linking_issue(ORG, NS, [1, 2], within_head=False)
+    await repo.prs_among(ORG, NS, [1, 2], within_head=False)
+    # the closing links' catch-up: the ledger's generation, versions and stored excerpts
+    await repo.pr_history_generation(ORG, NS)
+    await repo.pr_versions(ORG, NS)
+    await repo.bodies_for(ORG, NS, [1, 2])
     await repo.pr_history_for(ORG, NS, paths=["src/a.py"], within_head=False)
     # Where the indexed head sits in the ledger's clock
     await repo.newest_merge_among(ORG, NS, ["a" * 40])
@@ -388,6 +415,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.call_misses_in_paths(ORG, NS, ["f"], {"src/a.py"})
     await repo.ids_defined_outside(ORG, NS, [("pkg.a::f", "s1")], {"src/a.py"})
     await repo.live_call_misses_for_names(ORG, NS, ["f"])
+    await repo.live_miss_paths_for_names(ORG, NS, ["f"], after="src/a.py", limit=25)
     await repo.live_files_for_path(ORG, NS, "src/a.py")
     # A backfill round's reads: a refused path's file rows, the reuse namespace's vectors
     await repo.live_files_for_paths(ORG, NS, ["src/a.py", "src/b.py"])
@@ -422,6 +450,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         3,
     )
     await repo.symbols_by_name(ORG, NS, "f")
+    await repo.symbols_by_name(ORG, NS, "Type::f", path="src/a.py")
+    await repo.symbols_by_name(ORG, NS, "f", path_prefix="src/")
     await repo.functions_for_paths(ORG, NS, ["src/a.py"], with_extent_only=tests_flag)
     # code.impact pairs a diff's new side on the parser tier's rows alone
     await repo.functions_for_paths(ORG, NS, ["src/a.py"], source_only=True)
@@ -443,6 +473,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.chunk_hashes_for_symbols(
         ORG, NS, ["s1"], rows=[{"symbol_id": "s1", "path": "src/a.py", "start_line": 3}]
     )
+    await repo.chunk_hashes_for_symbols(ORG, NS, ["s1", "s2"])
     await repo.symbol_ids_for_names(ORG, NS, ["f"])
     # The ids a memory link's callees and callers are read by, with the members of a class
     await repo.ids_at_paths(ORG, NS, [("src/a.py", "m::A")], members=tests_flag)
@@ -451,6 +482,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.members_of(ORG, NS, ["m::A"])
     await repo.parser_definitions(ORG, NS, qualified_names=["m::A.run", "m::A::run"])
     await repo.symbols_fuzzy(ORG, NS, "quo")
+    await repo.symbols_fuzzy(ORG, NS, "quo", vote_only=True)
     await repo.symbols_by_ids(ORG, NS, ["s1"])
     # The commit refresh's reached set, path-only
     await repo.symbol_paths_by_ids(ORG, NS, ["s1"])
@@ -796,6 +828,14 @@ async def _written_namespaces(ch: RecordingCH, c: dict[str, Any]) -> None:
     await erasing._written(ORG, [NS, f"{NS}-26-1"])
 
 
+_TWIN = "prefix:2:code-embed"
+
+
+async def _twin_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
+    # Three rows over one live key of a one-server twin reach the copy and the delete.
+    await _repo(ch).purge_twin(ORG, NS, _TWIN, 1, 1.5, stop_at=time.monotonic() + 600)
+
+
 def cases() -> list[Case]:
     return [
         Case(
@@ -813,7 +853,7 @@ def cases() -> list[Case]:
             {
                 "scope": ("none", "globs", "regex"),
                 "path_prefix": (False, True),
-                "token_gate": ("words", "underscores"),
+                "tokens": (2, 1),
             },
         ),
         Case(
@@ -835,4 +875,17 @@ def cases() -> list[Case]:
         Case("code_repo.cross_repo", MODULE, _cross_repo, {}),
         Case("code_repo.agent_use", MODULE, _agent_use, {"scope": ("org", "named")}),
         Case("code_repo.bundle", MODULE, _bundle, {}),
+        Case(
+            "code_repo.twin_purge",
+            MODULE,
+            _twin_purge,
+            {
+                "code_vector_tables": (
+                    f'{{"{_TWIN}": {{"table": "loom.code_chunks_prefix", "dim": 2}}}}',
+                )
+            },
+            rows=rows_by_substring(
+                {"AS live": [{"rows": 3, "live": 1, "engine": "ReplacingMergeTree", "stalled": 0}]}
+            ),
+        ),
     ]

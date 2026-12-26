@@ -82,22 +82,23 @@ namespace the caller cannot read.
   namespaces the caller reads, at most 100 of them, the search's own limit; past it,
   `query.namespaces_unsearched` counts the ones left out. The query is the item's title
   and body, the caller's text and frames, at most 4,000 characters. The search keeps to
-  the families' source kinds and, with an item, to documents created no later than it.
-  It sends no literal pass, no query rewrite, no reranker, no preference and no
-  similarity floor, folds copies, keeps one hit per document and asks for twice the items
-  requested and one, at most `search_top_k_max`. The hits stay in their order when they
-  are items of a requested family in the binding's containers, other than the query item.
-  Each item's `why` is `["search"]` and its `distance` null; its `score` is 1 / (60 + its
+  the families' source kinds and, with an item, to documents created no later than it. It
+  sends no literal pass, no query rewrite, no reranker, no preference and no similarity
+  floor, folds copies, keeps one hit per document and asks for twice the items requested
+  and one, at most `search_top_k_max`. The hits stay in their order when they are items
+  of a requested family in the binding's containers, other than the query item. Each
+  item's `why` is `["search"]` and its `distance` null; its `score` is 1 / (60 + its
   rank), the score of the candidate at that rank of one tracker leg. In the fan-out of a
   repository that links this binding and another tracker, it compares with the other
   tracker's candidates that one leg found, and a candidate several legs found can
-  outscore it. `search_score` is the hit's own score. The one leg is `search`, and
-  `query.store` is `loom`. With an issue number, the record is read beside the search as
-  on any binding: each item's `relation` is what the tracker graph records between the
-  query item and it, and `query.record` is that read's status. A search that fails, that
-  its deadline cuts or that skips the knowledge section, or whose items cannot then be
-  read, answers `legs.search: tracker_unavailable` with `tracker_unavailable: true`,
-  never an empty result.
+  outscore it. `search_score` is the hit's own score. The one leg is `search`, which runs
+  whatever `legs` names (a request with `legs: ["vector"]` is answered from Loom's search
+  too), and `query.store` is `loom`. With an issue number, the record is read beside the
+  search as on any binding: each item's `relation` is what the tracker graph records
+  between the query item and it, and `query.record` is that read's status. A search that
+  fails, that its deadline cuts or that skips the knowledge section, or whose items
+  cannot then be read, answers `legs.search: tracker_unavailable` with
+  `tracker_unavailable: true`, never an empty result.
   `incident` is in no family: a request that names it is answered over the others, and
   `query.not_served` lists `incident`.
 
@@ -163,8 +164,9 @@ The answer carries the spec the binding stores, with every default written out:
 `tracker.source.add` refuses a spec with more read namespaces than
 `knowledge_search_max_namespaces`, a mirror, code store or derived namespace, a kind that is
 no source kind or keeps no numbered items (only `github` item addresses end in a number), an
-address outside its kind's, a relation no read namespace registers, and a relation a read
-namespace registers as a derived rule, each with `BAD_STORE_SPEC`.
+address outside its kind's, a decision relation (such as `supersedes`, which only decision
+lineage writes), a relation no read namespace registers, and a relation a read namespace
+registers as a derived rule, each with `BAD_STORE_SPEC`.
 A namespace the caller does not administer answers 403 `AUTH_INSUFFICIENT`, in the words a
 namespace that does not exist gets. A spec of the wrong shape, such as a template that does
 not end with `{number}`, a namespace named twice, an unknown column or table, or two edge
@@ -196,19 +198,29 @@ read:
 - no edge whose other end the caller cannot read; such an edge is dropped and never
   counted.
 
-A grant, directory, label or relation registry state that cannot be read refuses the
-read. A withhold state that cannot be read does not refuse: the read leaves out what it
-could not judge, and its `degraded` notes say `knowledge: copy_stamps_unread` or
-`knowledge: source_withhold_unread`. Copy stamps that were not read leave out every copy
-in their namespace. Withhold cards that were not read are answered from the namespace's
-last answer up to 600 s old, and a namespace with none leaves out every document with a
-`source:` tag
+A grant, directory, label, field class or relation registry state that cannot be read
+refuses the read. A withhold state that cannot be read does not refuse: the read leaves
+out what it could not judge, and its `degraded` notes say
+`knowledge: copy_stamps_unread` or `knowledge: source_withhold_unread`. Copy stamps that
+were not read leave out every copy in their namespace. Withhold cards that were not read
+are answered from the namespace's last answer up to 600 s old, and a namespace with none
+leaves out every document with a `source:` tag
 ([a source past its deletion bound](../../architecture/document-sources.md#a-source-past-its-deletion-bound)).
 A namespace the directory classifies restricted gives private rows, which a standard
 tracker namespace does not serve.
 Background workers never read a binding on Loom's store: it has no caller. So the link
 candidates and the embedding workers skip it, and the nightly backport report and the
 weekly risk fit leave out a code namespace bound to it.
+
+A read serves no item to a request a
+[field class](../../architecture/sharing.md#field-classes) is hidden from in a read
+namespace it reads, whichever fields the binding maps: its rows are projected in SQL and
+none is masked. Each tracker op then answers as for a tracker that cannot serve, and its
+`degraded` notes say `tracker: field_class_not_granted` and name the namespace and the
+class as far as a note's bound holds them. `knowledge.get`, `knowledge.search` and
+`knowledge.list` serve those items masked, and a grant on the namespace that lists the
+class reads the binding. A class of a read namespace the request does not read refuses
+nothing; declarations or grants that cannot be read refuse the read.
 
 A run's record of its reads counts a reply as served from every read namespace and
 readable shadow the caller's scope reads, with every label a row of it may carry, so a
@@ -327,9 +339,11 @@ under `tracker_source_check_timeout_s` (8 seconds by default), the check's own b
 Each figure stands alone: one whose statement fails, such as one past that bound, is null
 while the others are served, and the answer's degradations name `loom_health_unread`;
 `columns` is null too when `items` is. A caller who reads none of the read namespaces
-gets every family, column and edge type at 0. `health` itself is null when the caller's
-reach over the binding cannot be read, for example with no signed-in caller where auth is
-required, and while `LOOM_TRACKER_LIVE_SERVE` is off, which refuses every tracker read.
+gets every family, column and edge type at 0. A request a field class is hidden from gets
+the figures too: they are counts, and no statement of them selects a value. `health`
+itself is null when the caller's reach over the binding cannot be read, for example with
+no signed-in caller where auth is required, and while `LOOM_TRACKER_LIVE_SERVE` is off,
+which refuses every tracker read.
 `loom tracker-contract-check` has no caller, so it prints the call that reads them in the
 binding's org: `loom call tracker.source.check name=<name> --org <org>`.
 

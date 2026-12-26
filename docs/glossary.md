@@ -214,7 +214,9 @@ no memory and answers with a coverage statement.
 See [past-time reads](features/memory/past-time-reads.md).
 
 **Pinned** — a memory written with `pinned: true` (`memory.set`, or `memory.pin`). A conflicting write against a pinned memory
-is rejected with `409 PINNED_CONFLICT`, whatever agent sends it.
+is rejected with `409 PINNED_CONFLICT`, whatever agent sends it, or, when it is a new key's
+write answered `pending`, stored and marked `conflicted` with it
+([a verdict reached after the answer](features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
 **Plane** — a product area with its own ops and tables: memory, knowledge, conversation,
 graph, code, tracker, runs and tasks, audit.

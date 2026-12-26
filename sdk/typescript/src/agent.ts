@@ -16,7 +16,8 @@
  *
  *     const pack = new Datapack("acme", "support", { baseUrl, apiKey });
  *     const bot = pack.agent("assistant");
- *     await bot.remember("user_seat_pref", "Prefers an aisle seat", { userId: "u1" });
+ *     // waits until a search finds the new key
+ *     await bot.remember("user_seat_pref", "Prefers an aisle seat", { userId: "u1", wait_for_verdict: true });
  *     const hits = await bot.recall("seat preference", { userId: "u1" });
  *     const answer = await bot.ask("which seat should I book?", { userId: "u1" });
  */

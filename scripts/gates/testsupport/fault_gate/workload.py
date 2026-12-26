@@ -1,6 +1,7 @@
 """The fault gate's workload: four orgs that share namespace names, user ids, session ids
-and memory keys, writers and readers at about 20 requests a second each, the preload, the
-erasures and the reads after a quiesce. Every request lands in the ledger with its send
+and memory keys, writers and readers at about 20 requests a second each (a hosted rung's
+orgs and rates instead, rungs.py), the preload, the erasures and the reads after a
+quiesce. Every request lands in the ledger with its send
 and answer times, which the oracle judges.
 
 Every written text carries its own sentinel `fg:<org>:<write id>`. The ledger's times are
@@ -13,7 +14,7 @@ import asyncio
 import json
 import random
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -60,14 +61,14 @@ class Answer:
         return f"{said} ({self.error})" if self.error else said
 
 
-def sign_as_the_servers() -> None:
+def sign_as_the_servers(root: str = schedule.JWT_SECRET) -> None:
     """This process signs as kid `default` under the root the servers verify that kid with
-    (schedule.JWT_SECRET), not under its own settings' secret. The gate calls it once, at
-    its start."""
+    (schedule.JWT_SECRET locally, the cell's at a hosted rung), not under its own settings'
+    secret. The gate calls it once, at its start."""
     from server.auth import keyring
     from server.settings import settings
 
-    settings.jwt_secret = schedule.JWT_SECRET
+    settings.jwt_secret = root
     keyring.sign_with_root_only()
 
 
@@ -101,11 +102,12 @@ class Tokens:
 
 
 class Client:
-    def __init__(self, tokens: Tokens) -> None:
+    def __init__(self, tokens: Tokens, connections: int = 200) -> None:
         self.tokens = tokens
-        self.http = httpx.AsyncClient(
-            timeout=TIMEOUT_S, limits=httpx.Limits(max_connections=200), trust_env=False
-        )
+        # Every connection kept open between requests, so a rung's rate is not spent on
+        # handshakes.
+        limits = httpx.Limits(max_connections=connections, max_keepalive_connections=connections)
+        self.http = httpx.AsyncClient(timeout=TIMEOUT_S, limits=limits, trust_env=False)
 
     async def call(
         self, url: str, op: str, body: Mapping[str, Any], *, org: str, admin: bool = False
@@ -141,6 +143,8 @@ class Ledger:
     reads: list[Read] = field(default_factory=list)
     erasures: list[Erasure] = field(default_factory=list)
     other: list[dict[str, Any]] = field(default_factory=list)
+    # The reads a hosted rung's ledger did not keep (Workload.bounded).
+    reads_not_kept: int = 0
     _next: int = 0
 
     def next_id(self) -> int:
@@ -193,15 +197,52 @@ def _short(body: Any) -> bool:
     )
 
 
-class Workload:
-    """The writers, readers, erasures and admin changes, over servers A, B and C."""
+def _stored_scope(op: schedule.Op) -> tuple[str, str]:
+    """The user and session `op`'s write is stored under. A document's body names neither,
+    so it is stored under '-' for both."""
+    if op.op == "knowledge.upsert":
+        return "-", "-"
+    return op.user_id, op.session_id
 
-    def __init__(self, seed: int, urls: Mapping[str, str], out: Path) -> None:
+
+class Workload:
+    """The writers, readers, erasures and admin changes, over servers A, B and C.
+
+    At a hosted rung (`bounded`) the ledger keeps only the reads the oracle's read checks
+    could fault (`_judgeable`) and counts the rest: a run at a rung's rate sends millions,
+    which would not fit in the gate's memory, and the checks find nothing in the others."""
+
+    def __init__(
+        self,
+        seed: int,
+        urls: Mapping[str, str],
+        out: Path,
+        *,
+        orgs: tuple[str, ...] = schedule.ORGS,
+        rates: Mapping[str, Mapping[str, float]] | None = None,
+        connections: int = 200,
+        bounded: bool = False,
+    ) -> None:
         self.seed = seed
         self.urls = dict(urls)
+        # Servers a call may name that a random pick never takes (a hosted rung's eraser).
+        self.named: dict[str, str] = {}
         self.out = out
+        self.orgs = orgs
+        # Each of the local rung's orgs (schedule.ORGS), whose names the erasure scopes and
+        # the meetings use, and the org of this run standing for it.
+        self.standing = dict(zip(schedule.ORGS, orgs, strict=False))
+        # "write" and "read" -> op -> requests a second over every org; None for the local
+        # rung's shares at WRITES_PER_S and READS_PER_S.
+        self.rates = rates
+        self.bounded = bounded
         self.ledger = Ledger()
-        self.client = Client(Tokens())
+        self.client = Client(Tokens(), connections)
+        # The phase running, and (phase, "sent" | "skipped" | "unanswered", op) -> count:
+        # the requests the loops sent, those the in-flight cap skipped and those that got
+        # no answer.
+        self.phase = ""
+        self.counts: Counter[tuple[str, str, str]] = Counter()
         self.rng = random.Random(seed)
         self.running = False
         self.stopped_orgs: set[str] = set()
@@ -213,11 +254,33 @@ class Workload:
         self._acked: dict[str, list[Write]] = defaultdict(list)
         # Erasure id -> the writes it covers that a search can return, found once.
         self._covered: dict[int, list[Write]] = {}
+        # With `bounded`: each memory key's highest version an acknowledged write stored.
+        self._newest: dict[Ident, int] = {}
 
     # -- requests ---------------------------------------------------------------------------
 
     def url(self, server: str | None = None) -> str:
-        return self.urls[server] if server else self.rng.choice(list(self.urls.values()))
+        if server:
+            return self.named.get(server) or self.urls[server]
+        return self.rng.choice(list(self.urls.values()))
+
+    def org(self, local: str) -> str:
+        """The org of this run that stands for `local`, one of schedule.ORGS."""
+        return self.standing[local]
+
+    def waiting(self, since: float) -> int:
+        """The writes sent at `since` or later still waiting for their answer."""
+        return sum(1 for w in self._in_flight.values() if w.sent >= since)
+
+    def acknowledged_since(self, at: float) -> bool:
+        """Whether a write sent after `at` was acknowledged, looking from the ledger's newest
+        end, since writes join it as they are answered."""
+        for w in reversed(self.ledger.writes):
+            if w.answered < at:
+                return False
+            if w.sent > at and w.acknowledged():
+                return True
+        return False
 
     def _write(self, op: str, org: str, namespace: str, key: str, **kw: Any) -> Write:
         wid = self.ledger.next_id()
@@ -230,23 +293,24 @@ class Workload:
         self.ledger.writes.append(w)
         if w.acknowledged():
             self._acked[w.org].append(w)
+            if self.bounded and w.op in oracle.MEMORY_WRITES and w.stored_at_key():
+                self._newest[w.ident()] = max(w.version, self._newest.get(w.ident(), 0))
 
     async def write(self, op: schedule.Op, server: str | None = None) -> None:
         if self.blocked(op):
             return
+        user_id, session_id = _stored_scope(op)
         if op.op == "memory.bulk_set":
             await self.bulk_set(
                 op.org,
                 op.namespace,
                 [op.key, f"{op.key}-b", f"{op.key}-c"],
-                op.user_id,
-                op.session_id,
+                user_id,
+                session_id,
                 server,
             )
             return
-        w = self._write(
-            op.op, op.org, op.namespace, op.key, user_id=op.user_id, session_id=op.session_id
-        )
+        w = self._write(op.op, op.org, op.namespace, op.key, user_id=user_id, session_id=session_id)
         ident = w.ident()
         body: dict[str, Any] = {"org": op.org}
         value = text(self.rng, w.sentinel)
@@ -260,9 +324,7 @@ class Workload:
             body |= self._ident(op) | {"memory_key": op.key}
             w.sentinel = ""
         elif op.op == "knowledge.upsert":
-            # A document is stored under no user or session, as the body names none.
             w.key = f"https://docs.example.com/{op.org}/{op.namespace}/{op.key}"
-            w.user_id = w.session_id = "-"
             body |= {
                 "namespace": op.namespace,
                 "source_uri": w.key,
@@ -285,6 +347,7 @@ class Workload:
             a = await self.client.call(self.url(server), name, body, org=op.org)
         finally:
             self._in_flight.pop(w.id, None)
+        self._count_unanswered(op.op, a)
         if isinstance(a.body, dict):
             w.version = int(a.body.get("version") or a.body.get("new_version") or 0)
             w.memory_id = str(a.body.get("memory_id") or body.get("memory_id") or "")
@@ -348,6 +411,7 @@ class Workload:
         finally:
             for w in entries:
                 self._in_flight.pop(w.id, None)
+        self._count_unanswered("memory.bulk_set", a)
         out = a.body if isinstance(a.body, dict) else {}
         written = {r.get("memory_key"): r for r in out.get("written") or () if isinstance(r, dict)}
         lists = {
@@ -401,9 +465,38 @@ class Workload:
         r = Read(rid, op.op, op.org, time.time(), 0.0, asked=asked)
         a = await self.client.call(self.url(server), op.op, body, org=op.org)
         r.answered, r.status, r.code = time.time(), a.status, a.code
+        self._count_unanswered(op.op, a)
         if 200 <= a.status < 300:
             r.hits, r.found, r.short = self._hits(op, a.body)
-        self.ledger.reads.append(r)
+        if not self.bounded or self._judgeable(r):
+            self.ledger.reads.append(r)
+        else:
+            self.ledger.reads_not_kept += 1
+
+    def _count_unanswered(self, op: str, a: Answer) -> None:
+        if a.status == 0:
+            self.counts[(self.phase, "unanswered", op)] += 1
+
+    def _judgeable(self, r: Read) -> bool:
+        """Whether a check of oracle.during_reads could fault `r`, judged with what is known
+        once it is answered, which is all those checks read of a read sent earlier: another
+        org's sentinel (I3); its org has an erasure that completed before it was sent (I2);
+        or a version below the highest this key's acknowledged writes stored, a superset of
+        those the monotonic check (I1) fails."""
+        if not 200 <= r.status < 300:
+            return False
+        done = (e for e in self.ledger.erasures if e.t_done is not None and e.t_done < r.sent)
+        if any(e.org == r.org for e in done):
+            return True
+        if any(oracle.sentinel_org(s) != r.org for h in r.hits for s in h.sentinels):
+            return True
+        if r.op in ("memory.get", "memory.history") and r.asked is not None:
+            newest = self._newest.get(r.asked)
+            answered = max((h.version for h in r.hits), default=0)
+            return newest is not None and (not r.found or answered < newest)
+        return not r.short and any(
+            h.version and h.version < self._newest.get(h.ident(), 0) for h in r.hits
+        )
 
     def _hits(self, op: schedule.Op, body: Any) -> tuple[tuple[Hit, ...], bool, bool]:
         if not isinstance(body, dict):
@@ -464,6 +557,7 @@ class Workload:
         from t_stop to t_done)."""
         if op.org in self.stopped_orgs:
             return True
+        user_id, session_id = _stored_scope(op)
         probe = Write(
             0,
             op.op,
@@ -471,8 +565,8 @@ class Workload:
             op.namespace,
             op.key,
             agent=AGENT,
-            user_id=op.user_id,
-            session_id=op.session_id,
+            user_id=user_id,
+            session_id=session_id,
         )
         for e in self.ledger.erasures:
             if not e.holds(probe):
@@ -579,11 +673,9 @@ class Workload:
 
     def start(self) -> None:
         self.running = True
-        for org in schedule.ORGS:
-            self._tasks.append(
-                asyncio.create_task(self._loop(org, "write", WRITES_PER_S, self.write))
-            )
-            self._tasks.append(asyncio.create_task(self._loop(org, "read", READS_PER_S, self.read)))
+        for org in self.orgs:
+            self._tasks.append(asyncio.create_task(self._loop(org, "write", self.write)))
+            self._tasks.append(asyncio.create_task(self._loop(org, "read", self.read)))
         self._tasks.append(asyncio.create_task(self._probe()))
         self._tasks.append(asyncio.create_task(self._churn()))
 
@@ -598,25 +690,44 @@ class Workload:
                 break
             await asyncio.sleep(0.2)
 
+    def rate(self, kind: str) -> float:
+        """Requests a second of `kind` over every org."""
+        if self.rates is None:
+            return WRITES_PER_S if kind == "write" else READS_PER_S
+        return sum(self.rates[kind].values())
+
     async def _loop(
-        self, org: str, kind: str, rate: float, send: Callable[[schedule.Op], Awaitable[None]]
+        self, org: str, kind: str, send: Callable[[schedule.Op], Awaitable[None]]
     ) -> None:
-        period = len(schedule.ORGS) / rate
+        period = len(self.orgs) / self.rate(kind)
+        rates = self.rates[kind] if self.rates is not None else None
         gate = asyncio.Semaphore(IN_FLIGHT)
         pending: set[asyncio.Task[None]] = set()
+        # Each op is due a period after the last was due, so time spent sending does not
+        # lower the rate; a loop more than a period late starts again from now.
+        due = time.monotonic()
 
         async def one(op: schedule.Op) -> None:
             async with gate:
                 await send(op)
 
-        for op in schedule.ops(self.seed, org, kind):
+        ops = schedule.ops(self.seed, org, kind, rates, stands_for=self.stands_for(org))
+        for op in ops:
             if not self.running:
                 break
-            if not gate.locked():
+            if gate.locked():
+                self.counts[(self.phase, "skipped", op.op)] += 1
+            else:
+                self.counts[(self.phase, "sent", op.op)] += 1
                 task = asyncio.create_task(one(op))
                 pending.add(task)
                 task.add_done_callback(pending.discard)
-            await asyncio.sleep(period)
+            due = max(due + period, time.monotonic())
+            await asyncio.sleep(due - time.monotonic())
+
+    def stands_for(self, org: str) -> str:
+        """The org of schedule.ORGS that `org` stands for, or itself."""
+        return next((local for local, o in self.standing.items() if o == org), org)
 
     async def _probe(self) -> None:
         """Every second, a keyed search for a covered sentinel of each completed erasure:
@@ -649,7 +760,7 @@ class Workload:
             if not self.churn:
                 continue
             n += 1
-            org = schedule.ORGS[n % 3]
+            org = self.orgs[n % 3]
             calls = [
                 (
                     "namespace.register",
@@ -691,7 +802,7 @@ class Workload:
         """`memories` through memory.bulk_set, documents until `chunks` chunks, `turns` raw
         turns over the sessions, and two meetings an org."""
         gate = asyncio.Semaphore(8)
-        per_ns = max(1, memories // (len(schedule.ORGS) * len(schedule.NAMESPACES)))
+        per_ns = max(1, memories // (len(self.orgs) * len(schedule.NAMESPACES)))
 
         async def bulk(org: str, ns: str, start: int) -> None:
             async with gate:
@@ -702,7 +813,7 @@ class Workload:
         await asyncio.gather(
             *(
                 bulk(o, ns, s)
-                for o in schedule.ORGS
+                for o in self.orgs
                 for ns in schedule.NAMESPACES
                 for s in range(0, per_ns, 500)
             )
@@ -711,7 +822,7 @@ class Workload:
         n = 0
         while made < chunks:
             batch = []
-            for org in schedule.ORGS:
+            for org in self.orgs:
                 n += 1
                 batch.append(self._doc(org, schedule.NAMESPACES[n % 4], f"doc-{n}", gate))
             made += sum(await asyncio.gather(*batch))
@@ -729,8 +840,8 @@ class Workload:
                         "t",
                     )
                 )
-                for org in schedule.ORGS
-                for i in range(turns // len(schedule.ORGS))
+                for org in self.orgs
+                for i in range(max(1, turns // len(self.orgs)))
             )
         )
         plan = self._meetings()
@@ -751,7 +862,8 @@ class Workload:
                         answered=time.time(),
                     )
                 )
-        return {"memories": per_ns * 16, "chunks": made, "documents": n, "meetings": len(uris)}
+        memories = per_ns * len(self.orgs) * len(schedule.NAMESPACES)
+        return {"memories": memories, "chunks": made, "documents": n, "meetings": len(uris)}
 
     async def _doc(self, org: str, ns: str, key: str, gate: asyncio.Semaphore) -> int:
         async with gate:
@@ -773,7 +885,7 @@ class Workload:
 
     def _meetings(self) -> list[dict[str, Any]]:
         plan = []
-        for org in schedule.ORGS:
+        for org in self.standing.values():
             for n in range(2):
                 ids, lines = [], []
                 for i in range(6):
@@ -797,13 +909,13 @@ class Workload:
     # -- reads after a quiesce --------------------------------------------------------------
 
     async def readback(
-        self, deleted: set[str]
+        self, deleted: set[str], writes: list[Write] | None = None
     ) -> tuple[dict[Ident, ReadBack], dict[tuple[str, str, str], ReadBack]]:
-        """Every memory key the ledger wrote through memory.bulk_get (1,000 a call), and
-        every document through knowledge.get, through server A."""
+        """Every memory key `writes` (default: the ledger's) wrote through memory.bulk_get
+        (1,000 a call), and every document through knowledge.get, through server A."""
         by_scope: dict[tuple[str, str, str, str, str], set[str]] = defaultdict(set)
         docs: set[tuple[str, str, str]] = set()
-        for w in self.ledger.writes:
+        for w in self.ledger.writes if writes is None else writes:
             if w.org in deleted:
                 continue
             if w.op in oracle.MEMORY_WRITES:
@@ -886,7 +998,9 @@ class Workload:
 
     async def visibility(self, faults: Iterable[float], deleted: set[str]) -> list[str]:
         """Search visibility, sampled: 1,000 seeded keys and up to 1,000 writes acknowledged
-        within 60 s of a fault's start or heal, each found by a keyed search within 60 s."""
+        within 60 s of a fault's start or heal, each found by a keyed search within 60 s. A
+        write answered `pending` has longer, by the time the orphan scan takes to reach it,
+        since a fault can lose the step that stores its search document."""
         by_ident: dict[Ident, list[Write]] = defaultdict(list)
         for w in self.ledger.writes:
             if w.op in oracle.MEMORY_WRITES:
@@ -919,15 +1033,18 @@ class Workload:
 
         async def find(w: Write) -> None:
             body = {"org": w.org, "namespace": w.namespace, "query": w.sentinel, "top_k": 10}
-            end = time.monotonic() + 60
-            async with gate:
-                while time.monotonic() < end:
+            bound = 60
+            if w.verdict == "pending":
+                bound += schedule.ORPHAN_GRACE_S + schedule.ORPHAN_SCAN_S
+            end = time.monotonic() + bound
+            while time.monotonic() < end:
+                async with gate:  # for the call alone: a row not found yet holds no turn
                     a = await self.client.call(self.url("A"), "memory.search", body, org=w.org)
-                    if any(w.sentinel in _sentinels(r) for r in _results(a.body)):
-                        return
-                    await asyncio.sleep(5.0)
+                if any(w.sentinel in _sentinels(r) for r in _results(a.body)):
+                    return
+                await asyncio.sleep(5.0)
             missed.append(
-                f"request {w.id} ({w.org}/{w.namespace}/{w.key}) not found by search in 60 s"
+                f"request {w.id} ({w.org}/{w.namespace}/{w.key}) not found by search in {bound} s"
             )
 
         await asyncio.gather(*(find(w) for w in sample + near))

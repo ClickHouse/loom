@@ -8,7 +8,16 @@ const { LoomChatHistory } = require("../dist/nodes/LoomMemory/LoomChatHistory.js
 
 afterEach(() => mock.restoreAll());
 
-function harness({ unserved = 0, cap = 500, kept } = {}) {
+// A write the server refuses for declaring nothing when its token read nothing.
+const UNDECLARED = {
+  code: "VALIDATION_FAILED",
+  message: "Declare what the write came from.",
+  reason: "derivation_required",
+  namespaces: [],
+};
+
+// `refusal`: what each memory.set that sends no `labels` is refused with.
+function harness({ unserved = 0, cap = 500, kept, refusal = null } = {}) {
   const rows = new Map();
   const calls = [];
   const warnings = [];
@@ -21,8 +30,13 @@ function harness({ unserved = 0, cap = 500, kept } = {}) {
     calls.push({ op, body, read: new Headers(options.headers).get("X-Loom-Read") });
     let output = {};
     if (op === "memory.set") {
+      if (refusal && !("labels" in body)) return new Response(JSON.stringify({ detail: refusal }), { status: 422 });
       rows.set(key(body), { ...body, value: JSON.parse(body.value) });
-      output = { memory_id: key(body), ...(kept ? { withheld: kept } : {}) };
+      output = {
+        memory_id: key(body),
+        ...("labels" in body ? { label_checked: true } : {}),
+        ...(kept ? { withheld: kept } : {}),
+      };
     } else if (op === "memory.list") {
       const mine = [...rows.values()].filter(
         (r) =>
@@ -211,6 +225,7 @@ test("the action node returns Loom search results and binds writes to the user",
   const [remembered] = await node.execute.call(context({ operation: "remember", memoryKey: "seat", value: '"aisle"' }));
   assert.ok(remembered[0].json.memory_id);
   assert.equal(calls[0].body.user_id, "alice");
+  assert.equal(calls[0].body.wait_for_verdict, true);
   const [recalled] = await node.execute.call(context({ operation: "recall", query: "seat", limit: 5 }));
   assert.equal(recalled[0].json.entries[0].value, "aisle");
   const [knowledge] = await node.execute.call(context({ operation: "searchKnowledge", query: "seat", limit: 5 }));
@@ -221,6 +236,30 @@ test("the action node returns Loom search results and binds writes to the user",
   }
   assert.equal(node.description.usableAsTool, true);
 });
+
+test("the remember action declares the workflow's text once its token is refused for reading nothing", async () => {
+  const { context, calls } = harness({ refusal: UNDECLARED });
+  const [remembered] = await new Loom().execute.call(
+    context({ operation: "remember", memoryKey: "seat", value: '"aisle"' }),
+  );
+  assert.ok(remembered[0].json.memory_id);
+  const sets = calls.filter((call) => call.op === "memory.set").map((call) => call.body);
+  assert.equal(sets.length, 2);
+  assert.ok(!("labels" in sets[0]));
+  assert.deepEqual(sets[1].labels, []);
+});
+
+// A refusal that names the namespaces the token read, or the setting it rests on, is not
+// answered by declaring the text from outside Loom.
+for (const named of [{ namespaces: ["r1"] }, { setting: "label_person_writes" }]) {
+  test(`a refusal naming its ${Object.keys(named)[0]} is not answered by a declaration`, async () => {
+    const { context, calls } = harness({ refusal: { ...UNDECLARED, ...named } });
+    await assert.rejects(
+      new Loom().execute.call(context({ operation: "remember", memoryKey: "seat", value: '"aisle"' })),
+    );
+    assert.equal(calls.filter((call) => call.op === "memory.set").length, 1);
+  });
+}
 
 test("user whitespace is normalized before history and action requests", async () => {
   const { context, calls } = harness();

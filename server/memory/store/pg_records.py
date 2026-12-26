@@ -18,13 +18,22 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from datetime import datetime
 from typing import Any, NamedTuple
 from uuid import UUID
 
 from server.core import governance_journal, jobs, label_scope, pg
 from server.core.datetimes import as_aware_utc, naive_utc_now_seconds, to_naive_utc
+from server.memory.domain.decision_schema import REF_FIELDS
 from server.memory.domain.record_kinds import KINDS, NON_DECISION_KINDS
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.store.rows import next_version
@@ -43,6 +52,13 @@ _TIME = "$loom_time"
 # entry, with the columns that pair it with the rest of its row.
 _PRIOR_HALF = ("prior_value", "prior_memory_id")
 _PAIRED_BY = ("incoming_record_id", "field_name")
+# A record row's and a conflict row's class ride beside the rows of their entry, one a row
+# in its order (`record_classes`, `conflict_classes`), not in the rows: a publisher joins
+# many jobs' rows in one insert, which refuses rows of different columns, and a build that
+# predates the column decodes rows without it. A row with no class beside it decodes with
+# the one it holds (an older build's restamp row), else ''.
+_CLASS = "source_class"
+_ENTRY_CLASSES = {"records": "record_classes", "conflicts": "conflict_classes"}
 
 
 class Head(NamedTuple):
@@ -100,7 +116,7 @@ def encode_payload(
             entries[rid] = {}
             by_user = memories.setdefault(str(row["namespace"]), {})
             by_user.setdefault(str(row["user_id"]), {})[rid] = entries[rid]
-        entries[rid].setdefault("records", []).append(_encoded(row))
+        _put_classed(entries[rid], "records", row)
     for row in fields:
         _entry(entries, row["record_id"], "field").setdefault("fields", []).append(_encoded(row))
     for row in conflicts:
@@ -108,9 +124,26 @@ def encode_payload(
         prior = {col: row[col] for col in (*_PAIRED_BY, *_PRIOR_HALF)}
         incoming = _entry(entries, row["incoming_record_id"], "conflict")
         held = _entry(entries, row["prior_record_id"], "conflict")
-        incoming.setdefault("conflicts", []).append(_encoded(rest))
+        _put_classed(incoming, "conflicts", rest)
         held.setdefault("priors", []).append(_encoded(prior))
     return {"memories": memories}
+
+
+def _put_classed(entry: dict[str, Any], key: str, row: Mapping[str, Any]) -> None:
+    """`row` under the entry's `key` without its class, which goes in its place beside."""
+    entry.setdefault(key, []).append(_encoded({c: v for c, v in row.items() if c != _CLASS}))
+    entry.setdefault(_ENTRY_CLASSES[key], []).append(str(row.get(_CLASS) or ""))
+
+
+def _classed(entry: Mapping[str, Any], key: str) -> list[dict[str, Any]]:
+    """The rows under the entry's `key`, decoded, each with its class: the one beside it,
+    else the one a row of an older build's restamp holds (its rows are `SELECT *`), else
+    ''."""
+    classes = entry.get(_ENTRY_CLASSES[key], ())
+    rows = [_decoded(r) for r in entry.get(key, ())]
+    for i, row in enumerate(rows):
+        row[_CLASS] = classes[i] if i < len(classes) else str(row.get(_CLASS) or "")
+    return rows
 
 
 def _entry(entries: dict[str, dict[str, Any]], record_id: Any, kind: str) -> dict[str, Any]:
@@ -132,9 +165,9 @@ def decode_payload(
     for by_user in payload.get("memories", {}).values():
         for by_id in by_user.values():
             for entry in by_id.values():
-                records += [_decoded(r) for r in entry.get("records", ())]
+                records += _classed(entry, "records")
                 fields += [_decoded(r) for r in entry.get("fields", ())]
-                halves += [_decoded(r) for r in entry.get("conflicts", ())]
+                halves += _classed(entry, "conflicts")
                 for prior in map(_decoded, entry.get("priors", ())):
                     priors[(str(prior["incoming_record_id"]), str(prior["field_name"]))] = prior
     conflicts = []
@@ -374,7 +407,8 @@ async def writer_head_keys(
 # whoever wrote it (`records_one_a_key`, schemas/pg_migrations/130_record_writer_heads.sql).
 PER_WRITER = frozenset(KINDS[kind].schema for kind in NON_DECISION_KINDS)
 
-# A head's columns, as a write binds them and a read selects them.
+# A head's columns, as a write binds them and a read selects them; `source_class` is ''
+# on a head a build before schemas/pg_migrations/164_record_source_class.sql wrote.
 _HEAD = (
     "org",
     "namespace",
@@ -392,6 +426,7 @@ _HEAD = (
     "created_at",
     "updated_at",
     "version",
+    "source_class",
 )
 _IDS = frozenset({"record_id", "schema_id", "memory_id", "evidence_id"})
 _HEAD_TIMES = ("valid_at", "valid_to", "created_at", "updated_at")
@@ -595,6 +630,55 @@ WHERE m.org = $1 AND m.namespace = $2 AND m.memory_id = ANY($3::uuid[])
 GROUP BY m.memory_id"""
 
 
+def _held_half(half: str, side: str) -> str:
+    """SQL: the conflict half `half` of a job's entry is one of an owner or decision maker
+    ref ($5) whose `side` value holds one of the person keys $6, as
+    `record_rewrites.conflict_holds` selects a row. A record write stores the value as the
+    JSON of the record's ref, its JSON text. Each parse runs once the one before it is
+    known to succeed, so a value of any other form, or a ref `jsonb` cannot hold (a name
+    with a NUL), holds none and raises nothing: the census still counts the row the
+    ClickHouse delete removed if a resend brings it back, and the next run deletes it."""
+    text = f"({half}->>'{side}_value')"
+    ref = f"({text}::jsonb #>> '{{}}')"
+    keys = f"({ref}::jsonb -> 'keys')"
+    return (
+        f"coalesce({half}->>'field_name' = ANY($5::text[]) AND CASE"
+        f" WHEN pg_input_is_valid({text}, 'jsonb') THEN CASE"
+        f" WHEN pg_input_is_valid({ref}, 'jsonb')"
+        f" THEN jsonb_typeof({keys}) = 'array' AND {keys} ?| $6::text[] END END, false)"
+    )
+
+
+# The open record jobs carrying record $3 of namespace $2, which the entry rewrite before it
+# in the transaction locked: out of the record's entry, the conflict halves of an owner or
+# decision maker ref whose value, the record's, holds one of the person keys (`_held_half`):
+# those it holds as the incoming record (`conflicts`, with their classes beside, one a row
+# in its order) and as the prior one (`priors`), so no resend inserts them.
+_DROP_HELD_CONFLICTS = f"""
+UPDATE loom.jobs j SET payload = jsonb_set(j.payload, e.path, e.entry || jsonb_build_object(
+    'conflicts', (SELECT coalesce(jsonb_agg(c.v ORDER BY c.n), '[]'::jsonb)
+        FROM jsonb_array_elements(coalesce(e.entry->'conflicts', '[]'::jsonb))
+            WITH ORDINALITY AS c(v, n)
+        WHERE NOT {_held_half("c.v", "incoming")}),
+    'conflict_classes', (SELECT coalesce(jsonb_agg(k.v ORDER BY k.n), '[]'::jsonb)
+        FROM jsonb_array_elements(coalesce(e.entry->'conflict_classes', '[]'::jsonb))
+            WITH ORDINALITY AS k(v, n)
+        WHERE NOT {_held_half("(e.entry->'conflicts'->(k.n::int - 1))", "incoming")}),
+    'priors', (SELECT coalesce(jsonb_agg(p.v ORDER BY p.n), '[]'::jsonb)
+        FROM jsonb_array_elements(coalesce(e.entry->'priors', '[]'::jsonb))
+            WITH ORDINALITY AS p(v, n)
+        WHERE NOT {_held_half("p.v", "prior")})))
+FROM (
+    SELECT m.job_id, ARRAY['memories', m.namespace, m.user_id, m.memory_id::text] AS path,
+        o.payload #> ARRAY['memories', m.namespace, m.user_id, m.memory_id::text] AS entry
+    FROM loom.job_memories m
+    JOIN loom.jobs o ON o.org = m.org AND o.id = m.job_id
+    WHERE m.org = $1 AND m.namespace = $2 AND m.memory_id = $3::uuid
+      AND o.kind = $4 AND o.state IN ('ready', 'running')
+) e
+WHERE j.org = $1 AND j.id = e.job_id AND e.entry IS NOT NULL"""
+
+
 def _active(row: Mapping[str, Any]) -> bool:
     return row["status"] == "active" and row["tombstoned_at"] is None
 
@@ -638,13 +722,16 @@ async def restamp_heads(
     *,
     scrub: bool,
     whole: bool,
+    conflict_keys: Collection[str] | None = None,
 ) -> HeadRestamp:
     """A record rewrite's Postgres step, before its ClickHouse insert, in one transaction
     under the key's record lock: each head of the key is rewritten from `rows` (the new
     `memory_records` rows, `fields` by record id), kept, deleted or swapped for the row
     made active in its place (its writer's, for a schema of `PER_WRITER`), a row made active
     where the key holds no head becomes its head, and the open `record.publish` jobs
-    carrying a record take its new rows (with `scrub`, no conflicts).
+    carrying a record take its new rows (with `scrub`, no conflicts, or with
+    `conflict_keys` none of an owner or decision maker ref whose value holds one of these
+    person keys, as the erasure form deletes them).
 
     It leaves a record the authority holds at another version than `read_versions` says,
     and a row made active while its head is a record the call does not rewrite: a newer
@@ -681,6 +768,7 @@ async def restamp_heads(
             for row in active.values():
                 await _put_head(conn, row, fields.get(str(row["record_id"]), ()))
             leases: list[float] = []
+            whole_drop = scrub and conflict_keys is None
             for rid, row in sorted(kept.items()):
                 entry = encode_payload([row], fields.get(rid, ()))["memories"]
                 leases += await jobs.rewrite_memory(
@@ -690,8 +778,18 @@ async def restamp_heads(
                     namespace,
                     UUID(rid),
                     entry[namespace][str(row["user_id"])][rid],
-                    drop=("conflicts", "priors") if scrub else (),
+                    drop=("conflicts", "conflict_classes", "priors") if whole_drop else (),
                 )
+                if scrub and conflict_keys is not None:
+                    await conn.execute(
+                        _DROP_HELD_CONFLICTS,
+                        org,
+                        namespace,
+                        UUID(rid),
+                        KIND,
+                        list(REF_FIELDS),
+                        sorted(set(conflict_keys)),
+                    )
     return HeadRestamp(frozenset(left), leases)
 
 
@@ -811,15 +909,16 @@ async def head(
 
 async def key_heads(org: str, keys: Sequence[tuple[str, str, str]]) -> list[dict[str, Any]]:
     """The newest head of each (namespace, schema_name, memory_key) of `keys`, across
-    namespaces: its record id, writer and JSON. A key with none, or one Postgres cannot
-    store, is absent."""
+    namespaces: its record id, writer, JSON and the class it stores (`source_class`, ''
+    for a head an older build wrote). A key with none, or one Postgres cannot store, is
+    absent."""
     wanted = sorted({k for k in keys if not pg.unstorable(list(k))})
     if not wanted or not _storable(org):
         return []
     rows = await pg.fetch(
         "SELECT DISTINCT ON (namespace, schema_name, memory_key) namespace, schema_name, "
-        "memory_key, record_id::text AS rid, identity_agent, user_id, session_id, record_json "
-        "FROM loom.records WHERE org = $1 AND (namespace, schema_name, memory_key) "
+        "memory_key, record_id::text AS rid, identity_agent, user_id, session_id, record_json, "
+        "source_class FROM loom.records WHERE org = $1 AND (namespace, schema_name, memory_key) "
         "IN (SELECT * FROM unnest($2::text[], $3::text[], $4::text[])) "
         "ORDER BY namespace, schema_name, memory_key, version DESC",
         org,
@@ -919,8 +1018,8 @@ async def heads_by_ids(
         return [], {}
     rows = await pg.fetch(
         "SELECT record_id::text AS rid, memory_key, memory_id::text AS mid, record_json, "
-        "valid_at, valid_to, updated_at, version::text AS version FROM loom.records "
-        "WHERE org = $1 AND namespace = $2 AND record_id = ANY($3::uuid[]) "
+        "valid_at, valid_to, updated_at, version::text AS version, source_class "
+        "FROM loom.records WHERE org = $1 AND namespace = $2 AND record_id = ANY($3::uuid[]) "
         "ORDER BY updated_at DESC",
         org,
         namespace,

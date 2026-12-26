@@ -45,7 +45,7 @@ locks; ClickHouse keeps doing what it is good at, scanning vectors and text.
 Postgres stores no vector. ClickHouse's `loom.memory` and `loom.memory_embeddings` are
 projections published from committed revisions.
 
-A copy writer (a lock, a touch, a status mark, a delete's tombstone, an expiry) draws its
+A copy writer (a lock, a touch, a status mark, a `memory.delete`'s tombstone, an expiry) draws its
 version after its read and above that head's (`rows.version_over`), so a head written on
 a replica whose clock is ahead does not overtake it. The sensitivity sweep's relabel goes
 above the head it scanned and only over that head, read strong by its key: one written
@@ -54,9 +54,10 @@ its next pass, or, when its delivery is parked, until the delivery is retried
 ([sensitivity sweep](security.md#sensitivity)). A head that moves after that read refuses
 the commit under Postgres, and a `high` relabel's fence follows its commit, so a refused
 one leaves no fence above that head; on ClickHouse one inserted below the relabel's
-version is overtaken, as for any copy writer. The entity pass and a restore draw their
-version before the read and lift it above the head read, so a write drawing a version
-above theirs outranks them. A value written over a head (`memory.set`, `memory.bulk_set`,
+version is overtaken, as for any copy writer. The entity pass, a restore and a delete by id
+(a blacklist sweep, a resolved conflict, a resolved duplicate) draw their version before the
+read and lift it above the head read, so a write drawing a version above theirs outranks
+them. A value written over a head (`memory.set`, `memory.bulk_set`,
 `memory.update_by_id`) goes above that head as well, since under Postgres the commit
 keeps the newer of the two. The consolidated summaries
 of a deleted source are found and judged on the authority (their heads and their live
@@ -212,66 +213,66 @@ sweeps and claim scans ([storage layout](storage-layout.md#postgres)).
 [Storage layout](storage-layout.md) places every table, of either store, and the wave
 that moves it.
 
-| Table                                   | Key                                                        | Holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| --------------------------------------- | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.authority`                        | singleton                                                  | the recorded authority, its epoch and the deployment id                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `loom.authority_mover_scopes`           | `(org, namespace, source_table, partition_id)`             | each unit's fingerprint (a scope's, or an org's refusals' under namespace `''`) per ClickHouse partition at its last pre-copy, and the partition's part set ([authority migration](authority-migration.md)); truncated at the switch                                                                                                                                                                                                                                                                                                                                                          |
-| `loom.authority_mover_copy`             | one row                                                    | the id of the pre-copy this Postgres holds, which ClickHouse's `loom.authority_copy` marker names ([authority migration](authority-migration.md))                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `loom.scope_generations`                | `(org, scope)`                                             | the last revision number of a namespace, or a policy generation (`scope = '*'`, org `''` for the global one)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `loom.memory_current`                   | `(org, namespace, agent, user_id, session_id, memory_key)` | the head of each key: its `loom.memory` row as JSON, without its default fields and its typed columns' fields, with its identity, `memory_id`, `version`, `seq`, `content_sha256` in typed columns                                                                                                                                                                                                                                                                                                                                                                                            |
-| `loom.memory_deliveries`                | `(org, namespace, seq)`                                    | the targets a revision still owes ClickHouse (bits: 1 memory row, 2 search document, 4 audit row, 8 a deleted decision's record, 16 the old vectors), its lease and fencing token, and the commit time naming its journal row; deleted when the last target lands                                                                                                                                                                                                                                                                                                                             |
-| `loom.memory_unconfirmed`               | `(org, namespace, id)`                                     | on a replicated ClickHouse, the rows ClickHouse acknowledged that no confirm has seen on every replica: a table, a witness row's key and version, and the revision (`seq`, `committed_at`) of a delivery's marker; keys and versions, no values ([confirmed publication](#confirmed-publication))                                                                                                                                                                                                                                                                                             |
-| `loom.content_deliveries`               | `(org, namespace, token)`                                  | a ClickHouse send of evidence, chunks, a user correction, a change request or a search document no delivery owes that may still land: a random token and its lease end, no content ([content deliveries](#content-deliveries))                                                                                                                                                                                                                                                                                                                                                                |
-| `loom.memory_journal`                   | `(org, namespace, seq, committed_at)`                      | each commit's payload (its stored row without its typed columns and its audit row) with its identity in typed columns, partitioned by the hour of the commit; written by the commit and by a partition drop's carry-forward, `delivered_at` set by its late delivery, kept for the journal's horizon, and read by every reader of a revision ([the journal and the vector stage](#the-journal-and-the-vector-stage))                                                                                                                                                                          |
-| `loom.memory_journal_floor`             | `(org, namespace)`                                         | the highest seq of the namespace the journal may lack (its generation when migration 067 ran) and the latest time it may lack a commit or a late delivery of (`through_at`, migration 077's time), raised to a dropped partition's highest seq and the later of its hour end and the horizon's start before it is dropped, with the newest commit time a drop took (`through_committed_at`, migration 081); an authority migration's copy writes it at the namespace's copied heads' count and its newest version's time ([authority migration](authority-migration.md#table-classification)) |
-| `loom.memory_vector_stage`              | `(org, namespace, memory_id, version)`                     | UNLOGGED: the vectors and conflict resolver mark of a writer's search document for one version, written by its commit, until a send publishes them or, when its clear left a marker, the marker goes                                                                                                                                                                                                                                                                                                                                                                                          |
-| `loom.memory_redactions`                | `(org, memory_id, version)`                                | each redaction applied to ClickHouse history, with the redacted version's identity: a row for each version a redaction scrubs in Postgres, and for the redacted version and its later copies, which only ClickHouse's history may hold                                                                                                                                                                                                                                                                                                                                                        |
-| `loom.content_keys`                     | `(org, namespace, key_id)`                                 | the random 32-byte key the sealed rows of a memory or a knowledge source in its namespace are encrypted under, made by Postgres in the transaction that first writes them and stored wrapped under its org's wrap key of generation `wrap`, hash-partitioned by `org` into 64 ([content keys](#content-keys))                                                                                                                                                                                                                                                                                 |
-| `loom.content_key_wraps`                | `(org, generation)`                                        | an org's random 32-byte wrap keys by generation, which its content keys are stored encrypted under: one an org, two during a retirement ([content keys](#content-keys))                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `loom.content_key_retirements`          | `org`                                                      | for each org that has had keys: whether its key deletes owe a retirement of its wrap, the retirement in progress and its cursors, and the generation every wrap up to which is out of the wraps table's file ([content keys](#content-keys))                                                                                                                                                                                                                                                                                                                                                  |
-| `loom.content_key_rewrites`             | `relation`                                                 | for `loom.content_key_wraps` and `loom.answer_keys`, the count of transactions that deleted a row of the table, that count as the last finished rewrite of the table read it before its copy, and since when a rewrite is owed; for `pg_statistic`, the one rewrite migration 154 owes where a key column of the plain layout had statistics ([content keys](#content-keys))                                                                                                                                                                                                                  |
-| `loom.content_seal`                     | singleton                                                  | set once a boot sealed every row stored plain ([content keys](#content-keys))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `loom.answer_keys`                      | `(org, day)`                                               | the random 32-byte key the org's replay answers claimed on that UTC day are sealed under, made by Postgres in the transaction that first stores one, deleted by the expiry sweep once they have all expired and by an erasure's fence ([content keys](#content-keys))                                                                                                                                                                                                                                                                                                                         |
-| `loom.memory_usage_counters`            | `(org, namespace, memory_id)`                              | the usage fold's `evidence_count`, `recall_count` and `last_recalled_at` of a memory, each only raised ([usage counters](#usage-counters))                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `loom.idempotency`                      | `(org, key_hash)`                                          | an op's request digest, its state (`running`, `committed`, `done`), the revisions it committed, its answer, the roles the answer records its handler was admitted at on a namespace, the namespace the answer of a call by a row's id records, a lease and its token                                                                                                                                                                                                                                                                                                                          |
-| `loom.erased_memories`                  | `(org, namespace, memory_id)`                              | deletion evidence: the namespace and id of each memory an erasure removed, when, and when its publishers are quiet; no content, kept `LOOM_PG_ERASURE_EVIDENCE_HOURS`                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `loom.idempotency_fences`               | `org`                                                      | when an erasure last removed the org's replay answers: the bound of its residue census                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `loom.audit_outbox`                     | `(org, namespace, row_hash)`                               | the audit rows an erasure removed before ClickHouse had them, and those a claim deferred because the holder it replaced may still insert them, until the delivery pass publishes them; keys and ids, no values                                                                                                                                                                                                                                                                                                                                                                                |
-| `loom.knowledge_heads`                  | `(org, namespace, source_uri)`                             | the head of each knowledge source: the `loom.documents` row without its text, with the text's size ([knowledge documents](#knowledge-documents)), and the revision and version of the chunks it serves ([knowledge search](#knowledge-search))                                                                                                                                                                                                                                                                                                                                                |
-| `loom.knowledge_deliveries`             | `(org, namespace, source_uri, version)`                    | what a document commit still owes ClickHouse (bits: 1 the document row, always set, 2 the older chunks' retirement; published whole), its row, lease and token                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `loom.knowledge_published`              | `(org, namespace, source_uri, version, published_at)`      | in hourly partitions of `published_at`: the text of each published document version, sealed, kept for the restore horizon ([published copies](#published-copies))                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `loom.erased_documents`                 | `(org, namespace, doc_id)`                                 | deletion evidence: the `doc_id` of every version of each document an erasure removed, ClickHouse's included, and of none it kept under a legal hold, refused at a commit; no content, kept `LOOM_PG_ERASURE_EVIDENCE_HOURS`                                                                                                                                                                                                                                                                                                                                                                   |
-| `loom.knowledge_jobs`                   | `(org, namespace, ingestion_id)`                           | each ingestion job: its complete `loom.knowledge_ingestions` row, the queue's columns, the token that fences its run's reads and saves, the lease that holds it, and when a cancel was asked for ([ingestion jobs](#ingestion-jobs))                                                                                                                                                                                                                                                                                                                                                          |
-| `loom.knowledge_uploads`                | `(org, namespace, upload_id)`                              | each verified upload `knowledge.ingest` names, with the columns of ClickHouse's `loom.knowledge_uploads`: its original is kept from the originals sweep and from another user's erasure until it expires, and the retention sweep deletes the row 7 days after; the first boot under this authority copies the unexpired ClickHouse rows (`server/knowledge/store/pg_uploads.py`)                                                                                                                                                                                                             |
-| `loom.code_coverage_watches`            | `(org, namespace, commit_sha, inbox)`                      | each inbox waiting for every index tier of a code namespace to cover a commit, with the ClickHouse table's columns but its version and deletion flag; the notify pass deletes it 3 days after delivery or 30 days undelivered, and the first boot under this authority copies the undelivered ClickHouse rows (`server/code/store/pg_coverage_watches.py`)                                                                                                                                                                                                                                    |
-| `loom.jobs`                             | `(org, id)`                                                | each job of a queue that runs under this authority: its kind, state, lease, fencing token and payload ([jobs](#jobs))                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `loom.job_users`                        | `(org, user_id, job_id)`                                   | the users whose content a job's payload carries, for erasure                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `loom.job_memories`                     | `(org, namespace, memory_id, job_id)`                      | the memories whose content a job's payload carries and the user of each, for erasure and redaction                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `loom.erasure_ledger`                   | `(org, id)`                                                | the erasures requested of the deployment: each one's scope, purge flag, urgency, request time, completion or abandonment time, the Postgres steps that committed (`pg_steps`, each in its step's transaction) and a user erasure's pinned person hashes (`person_hashes`), written before its first ClickHouse checkpoint, so a restore of either store runs again what it lost (`loom reconcile`); no content, kept `LOOM_ERASURE_LEDGER_DAYS`                                                                                                                                               |
-| `loom.knowledge_datasets`               | `(org, namespace, source_uri, doc_version, dataset_id)`    | each dataset's catalog row at a document version: the snapshot that serves it, its schema and approval ([datasets](#datasets))                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `loom.conversation_threads`             | `(org, namespace, thread_id)`                              | each conversation thread's head: its title, metadata, run, user and times, changed in place, and whether it shows the titler's work; ClickHouse's table of the name is its projection ([storage layout](storage-layout.md#conversation-state))                                                                                                                                                                                                                                                                                                                                                |
-| `loom.threads_backfill`                 | one row                                                    | when the copy of ClickHouse's thread rows into the heads ended, or the walk in progress and the last thread it copied                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `loom.saved_states_backfill`            | one row                                                    | when the copy of the saved state ClickHouse's messages hold into the conversation message heads ended, or the walk in progress and the last thread it copied                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `loom.context_offloads`                 | `(org, namespace, blob_key)`                               | a context offload's head: its metadata, the writer's expiry and the location of its bytes, an object in the document bucket or a `loom.context_blobs` row, never the bytes ([storage layout](storage-layout.md#context-offloads))                                                                                                                                                                                                                                                                                                                                                             |
-| `loom.offloads_backfill`                | one row                                                    | when the boot's copy of ClickHouse's live offloads into heads ended, or the walk in progress and the last key it copied                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `loom.mcp_worker_enrollment_challenges` | `(org, nonce)`                                             | an account enrollment challenge: owner (`subject`, the canonical sign-in subject), worker, profile digest, connection, generation, issue and expiry times, whether it was consumed, and provenance; no credential ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                                                                                                                                                                                                                   |
-| `loom.mcp_worker_accounts`              | `(org, connection_id)`                                     | a source worker account: owner (`subject`), worker, profile digest, generation, resource realm digest, whether it is active, the deadline of a link in flight (`link_until`), and provenance; no credential ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                                                                                                                                                                                                                         |
-| `loom.mcp_worker_approvals`             | `(org, namespace, worker_id, profile_digest)`              | a collection's approval of a worker profile: allowed modes, team access, generation, whether it is active, and provenance ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `loom.mcp_worker_source_readers`        | `(org, namespace, source_id, subject)`                     | a team reader's link to a worker source: the reader (`subject`), selection generation, connection and its generation, link generation, whether it is active, and provenance ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                                                                                                                                                                                                                                                         |
-| `loom.auth_attempts`                    | `(kind, key_sha256, bucket)`                               | the sign-in, sign-up and workload-token attempts of each kind and hashed key per 10 seconds, on the Postgres clock, copied from ClickHouse at the upgrade's boot; deleted once past the longest window the kind counts over ([retention sweeps](#retention-sweeps))                                                                                                                                                                                                                                                                                                                           |
-| `loom.auth_attempt_slots`               | `kind`                                                     | the new keys each attempt kind admitted over its last 16 slots, which bound the rows keys with no attempt in the window write                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `loom.oauth_signin_state`               | `claim_key`                                                | sign-in state spent or moved once (codes, device grants, each session's current refresh token), each key with its expiry, copied from the ClickHouse KeeperMap at the upgrade's boot; deleted once expired ([retention sweeps](#retention-sweeps))                                                                                                                                                                                                                                                                                                                                            |
-| `loom.signing_keys`                     | `kid`                                                      | the token signing keys, each sealed under the sealing root, and the root secret's own record (kid `default`), on the Postgres clock; copied from ClickHouse at the upgrade's boot, which then deletes the rows it copied there ([security](security.md))                                                                                                                                                                                                                                                                                                                                      |
-| `loom.service_accounts`                 | `(org, name)`                                              | service-account tokens: who made each, the namespaces and roles it names, the subjects above it (`lineage`) and whether it reads through its creator's grants, updated in place; copied from ClickHouse at the upgrade's boot, revoked and expired rows too ([security](security.md))                                                                                                                                                                                                                                                                                                         |
-| `loom.machine_identities`               | `(org, name)`                                              | bots and workload trusts with their public keys or trusted issuer, a name held in one org at a time; copied from ClickHouse at the upgrade's boot                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `loom.namespace_invites`                | `(org, namespace, invite_id)`                              | invitations to a namespace: the email each was made for, the role it gives, who made and who accepted it, keyed by the SHA-256 of the link's secret and rewritten in place; copied from ClickHouse at the upgrade's boot; deleted a week past expiry ([retention sweeps](#retention-sweeps))                                                                                                                                                                                                                                                                                                  |
-| `loom.revoked_tokens`                   | `(kind, key)`                                              | token revocations: a token id or subject, an operator's or SCIM's cutoff or an org admin removal, each `kind` one of `subject_or_jti`, `cutoff`, `scim`, `org_admin`, with the key, reason and revoker stored escaped (`pg.escape_text`), updated in place, each write taking the next `revocation_seq`; every process reads the rows past the last seq it read on each refresh, and all of them at boot and hourly; copied from ClickHouse at the upgrade's boot, which checks that every revocation landed; deleted ten days past expiry ([retention sweeps](#retention-sweeps))            |
-| `loom.oauth_state`                      | `(org, record_type, id)`                                   | registered OAuth clients and owed session revocations (org '') and sessions' refresh grants (their session's org), updated in place, each owed revocation taking the next `revocation_seq` as a `loom.revoked_tokens` write does, a grant read by its token's hash on its own index; copied from ClickHouse at the upgrade's boot, which then drops ClickHouse's refresh grants; a client no sign-in used deleted a day after its registration, a used one after 90 days, the rest past expiry ([retention sweeps](#retention-sweeps))                                                        |
-| `loom.revocation_seq`                   | one row                                                    | the seq the last revocation write took (a `loom.revoked_tokens` row or an owed revocation of `loom.oauth_state`), raised in the write's own statement and locked to its commit, so seqs have no gaps and commit in order                                                                                                                                                                                                                                                                                                                                                                      |
-| `loom.scim_users`                       | `(org, id)`                                                | the people the identity provider provisions over SCIM (the userName, the email, the emails list it sent, whether active or deleted) and the subjects a deactivation revoked, the cell token's under org '' with the id `scim.user_id` makes, every text stored escaped (`pg.escape_text`), updated in place; copied from ClickHouse at the upgrade's boot, deactivated and deleted rows too; kept, as ClickHouse keeps them                                                                                                                                                                   |
-| `loom.sso_links`                        | `(org, namespace, email)`                                  | the password accounts carried over to single sign-on: the email each is linked to, who linked it, the domain and issuer that vouched for it, and whether it is linked now, rewritten in place by a link or an unlink in the transaction that moves the org's grant generation; read beside `loom.namespaces` in one statement, and by email across orgs on its own index; copied from ClickHouse at the upgrade's boot, unlinked rows too; kept, as ClickHouse keeps every row                                                                                                                |
-| `loom.upstream_budgets`                 | `(org, credential_id, upstream, method_class)`             | one upstream budget per credential, upstream and method class: its GCRA time, declared, header and learned rates, pause, fair shares and holds, judged on the Postgres clock and written by a compare-and-set on its fencing token; a grant commits synchronously; empty at the switch to this authority, nothing copying the KeeperMap keys ([upstream budgets](upstream-budgets.md))                                                                                                                                                                                                        |
-| `loom.legal_holds`                      | `(org, namespace, hold_no)`                                | the record of the [legal holds](legal-holds.md#a-restore): each hold's newest ClickHouse `loom.legal_holds` row, upserted after its ClickHouse insert, the higher version kept; no request and no deleting path reads it, each pass of the release leg compares versions with it, and `loom reconcile` alone reads its rows, to bring the restored store's holds up to the other's                                                                                                                                                                                                            |
+| Table                                   | Key                                                        | Holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| --------------------------------------- | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.authority`                        | singleton                                                  | the recorded authority, its epoch and the deployment id                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `loom.authority_mover_scopes`           | `(org, namespace, source_table, partition_id)`             | each unit's fingerprint (a scope's, or an org's refusals' under namespace `''`) per ClickHouse partition at its last pre-copy, and the partition's part set ([authority migration](authority-migration.md)); truncated at the switch                                                                                                                                                                                                                                                                                                                                                           |
+| `loom.authority_mover_copy`             | one row                                                    | the id of the pre-copy this Postgres holds, which ClickHouse's `loom.authority_copy` marker names, the epoch of `--apply`'s freeze (`frozen_epoch`), and once it fenced Loom's ClickHouse user, that user, its host lists before the lock and the time every server held it (`fenced_user`, `fenced_hosts`, `fenced_at`) ([authority migration](authority-migration.md))                                                                                                                                                                                                                       |
+| `loom.scope_generations`                | `(org, scope)`                                             | the last revision number of a namespace, or a policy generation (`scope = '*'`, org `''` for the global one)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `loom.memory_current`                   | `(org, namespace, agent, user_id, session_id, memory_key)` | the head of each key: its `loom.memory` row as JSON, without its default fields and its typed columns' fields, with its identity, `memory_id`, `version`, `seq`, `content_sha256` in typed columns                                                                                                                                                                                                                                                                                                                                                                                             |
+| `loom.memory_deliveries`                | `(org, namespace, seq)`                                    | the targets a revision still owes ClickHouse (bits: 1 memory row, 2 search document, 4 audit row, 8 a deleted decision's record, 16 the old vectors), its lease and fencing token, and the commit time naming its journal row; deleted when the last target lands                                                                                                                                                                                                                                                                                                                              |
+| `loom.memory_unconfirmed`               | `(org, namespace, id)`                                     | on a replicated ClickHouse, the rows ClickHouse acknowledged that no confirm has seen on every replica: a table, a witness row's key and version, and the revision (`seq`, `committed_at`) of a delivery's marker; keys and versions, no values ([confirmed publication](#confirmed-publication))                                                                                                                                                                                                                                                                                              |
+| `loom.content_deliveries`               | `(org, namespace, token)`                                  | a ClickHouse send of evidence, chunks, a user correction, a change request or a search document no delivery owes that may still land: a random token and its lease end, no content ([content deliveries](#content-deliveries))                                                                                                                                                                                                                                                                                                                                                                 |
+| `loom.memory_journal`                   | `(org, namespace, seq, committed_at)`                      | each commit's payload (its stored row without its typed columns and its audit row) with its identity in typed columns, partitioned by the hour of the commit; written by the commit and by a partition drop's carry-forward, `delivered_at` set by its late delivery, kept for the journal's horizon, and read by every reader of a revision ([the journal and the vector stage](#the-journal-and-the-vector-stage))                                                                                                                                                                           |
+| `loom.memory_journal_floor`             | `(org, namespace)`                                         | the highest seq of the namespace the journal may lack (its generation when migration 067 ran) and the latest time it may lack a commit or a late delivery of (`through_at`, migration 077's time), raised to a dropped partition's highest seq and the later of its hour end and the horizon's start before it is dropped, with the newest commit time a drop took (`through_committed_at`, migration 081); an authority migration's copy writes it at the namespace's copied heads' count and its newest version's time ([authority migration](authority-migration.md#table-classification))  |
+| `loom.memory_vector_stage`              | `(org, namespace, memory_id, version)`                     | UNLOGGED: the vectors and conflict resolver mark of a writer's search document for one version, written by its commit, until a send publishes them or, when its clear left a marker, the marker goes                                                                                                                                                                                                                                                                                                                                                                                           |
+| `loom.memory_redactions`                | `(org, memory_id, version)`                                | each redaction applied to ClickHouse history, with the redacted version's identity: a row for each version a redaction scrubs in Postgres, and for the redacted version and its later copies, which only ClickHouse's history may hold                                                                                                                                                                                                                                                                                                                                                         |
+| `loom.content_keys`                     | `(org, namespace, key_id)`                                 | the random 32-byte key the sealed rows of a memory or a knowledge source in its namespace are encrypted under, made by Postgres in the transaction that first writes them and stored wrapped under its org's wrap key of generation `wrap`, hash-partitioned by `org` into 64 ([content keys](#content-keys))                                                                                                                                                                                                                                                                                  |
+| `loom.content_key_wraps`                | `(org, generation)`                                        | an org's random 32-byte wrap keys by generation, which its content keys are stored encrypted under: one an org, two during a retirement ([content keys](#content-keys))                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `loom.content_key_retirements`          | `org`                                                      | for each org that has had keys: whether its key deletes owe a retirement of its wrap, the retirement in progress and its cursors, and the generation every wrap up to which is out of the wraps table's file ([content keys](#content-keys))                                                                                                                                                                                                                                                                                                                                                   |
+| `loom.content_key_rewrites`             | `relation`                                                 | for `loom.content_key_wraps` and `loom.answer_keys`, the count of transactions that deleted a row of the table, that count as the last finished rewrite of the table read it before its copy, and since when a rewrite is owed; for `pg_statistic`, the one rewrite migration 154 owes where a key column of the plain layout had statistics ([content keys](#content-keys))                                                                                                                                                                                                                   |
+| `loom.content_seal`                     | singleton                                                  | set once a boot sealed every row stored plain ([content keys](#content-keys))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `loom.answer_keys`                      | `(org, day)`                                               | the random 32-byte key the org's replay answers claimed on that UTC day are sealed under, made by Postgres in the transaction that first stores one, deleted by the expiry sweep once they have all expired and by an erasure's fence ([content keys](#content-keys))                                                                                                                                                                                                                                                                                                                          |
+| `loom.memory_usage_counters`            | `(org, namespace, memory_id)`                              | the usage fold's `evidence_count`, `recall_count` and `last_recalled_at` of a memory, each only raised ([usage counters](#usage-counters))                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `loom.idempotency`                      | `(org, key_hash)`                                          | an op's request digest, its state (`running`, `committed`, `done`), the revisions it committed, its answer, the roles the answer records its handler was admitted at on a namespace, the namespace the answer of a call by a row's id records, a lease and its token                                                                                                                                                                                                                                                                                                                           |
+| `loom.erased_memories`                  | `(org, namespace, memory_id)`                              | deletion evidence: the namespace and id of each memory an erasure removed, when, and when its publishers are quiet; no content, kept `LOOM_PG_ERASURE_EVIDENCE_HOURS`                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `loom.idempotency_fences`               | `org`                                                      | when an erasure last removed the org's replay answers: the bound of its residue census                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `loom.audit_outbox`                     | `(org, namespace, row_hash)`                               | the audit rows an erasure removed before ClickHouse had them, and those a claim deferred because the holder it replaced may still insert them, until the delivery pass publishes them; keys and ids, no values                                                                                                                                                                                                                                                                                                                                                                                 |
+| `loom.knowledge_heads`                  | `(org, namespace, source_uri)`                             | the head of each knowledge source: the `loom.documents` row without its text, with the text's size ([knowledge documents](#knowledge-documents)), and the revision and version of the chunks it serves ([knowledge search](#knowledge-search))                                                                                                                                                                                                                                                                                                                                                 |
+| `loom.knowledge_deliveries`             | `(org, namespace, source_uri, version)`                    | what a document commit still owes ClickHouse (bits: 1 the document row, always set, 2 the older chunks' retirement; published whole), its row, lease and token                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `loom.knowledge_published`              | `(org, namespace, source_uri, version, published_at)`      | in hourly partitions of `published_at`: the text of each published document version, sealed, kept for the restore horizon ([published copies](#published-copies))                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `loom.erased_documents`                 | `(org, namespace, doc_id)`                                 | deletion evidence: the `doc_id` of every version of each document an erasure removed, ClickHouse's included, and of none it kept under a legal hold, refused at a commit; no content, kept `LOOM_PG_ERASURE_EVIDENCE_HOURS`                                                                                                                                                                                                                                                                                                                                                                    |
+| `loom.knowledge_jobs`                   | `(org, namespace, ingestion_id)`                           | each ingestion job: its complete `loom.knowledge_ingestions` row, the queue's columns, the token that fences its run's reads and saves, the lease that holds it, and when a cancel was asked for ([ingestion jobs](#ingestion-jobs))                                                                                                                                                                                                                                                                                                                                                           |
+| `loom.knowledge_uploads`                | `(org, namespace, upload_id)`                              | each verified upload `knowledge.ingest` names, with the columns of ClickHouse's `loom.knowledge_uploads`: its original is kept from the originals sweep and from another user's erasure until it expires, and the retention sweep deletes the row 7 days after; the first boot under this authority copies the unexpired ClickHouse rows (`server/knowledge/store/pg_uploads.py`)                                                                                                                                                                                                              |
+| `loom.code_coverage_watches`            | `(org, namespace, commit_sha, inbox)`                      | each inbox waiting for every index tier of a code namespace to cover a commit, with the ClickHouse table's columns but its version and deletion flag; the notify pass deletes it 3 days after delivery or 30 days undelivered, and the first boot under this authority copies the undelivered ClickHouse rows (`server/code/store/pg_coverage_watches.py`)                                                                                                                                                                                                                                     |
+| `loom.jobs`                             | `(org, id)`                                                | each job of a queue that runs under this authority: its kind, state, lease, fencing token and payload ([jobs](#jobs))                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `loom.job_users`                        | `(org, user_id, job_id)`                                   | the users whose content a job's payload carries, for erasure                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `loom.job_memories`                     | `(org, namespace, memory_id, job_id)`                      | the memories whose content a job's payload carries and the user of each, for erasure and redaction                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `loom.erasure_ledger`                   | `(org, id)`                                                | the erasures requested of this deployment, a saga's row written before its first ClickHouse checkpoint, or one only ClickHouse recorded, which the recovery pass copies in, so that a restore of either store runs again what it lost (`loom reconcile`): its scope, purge flag, urgency, request time, completion or abandonment time, the Postgres steps it committed (`pg_steps`, each in its step's transaction), a user erasure's pinned person hashes (`person_hashes`) and a namespace erasure's request row `detail`, its reach plan, with no content, kept `LOOM_ERASURE_LEDGER_DAYS` |
+| `loom.knowledge_datasets`               | `(org, namespace, source_uri, doc_version, dataset_id)`    | each dataset's catalog row at a document version: the snapshot that serves it, its schema and approval ([datasets](#datasets))                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `loom.conversation_threads`             | `(org, namespace, thread_id)`                              | each conversation thread's head: its title, metadata, run, user and times, changed in place, and whether it shows the titler's work; ClickHouse's table of the name is its projection ([storage layout](storage-layout.md#conversation-state))                                                                                                                                                                                                                                                                                                                                                 |
+| `loom.threads_backfill`                 | one row                                                    | when the copy of ClickHouse's thread rows into the heads ended, or the walk in progress and the last thread it copied                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `loom.saved_states_backfill`            | one row                                                    | when the copy of the saved state ClickHouse's messages hold into the conversation message heads ended, or the walk in progress and the last thread it copied                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `loom.context_offloads`                 | `(org, namespace, blob_key)`                               | a context offload's head: its metadata, the writer's expiry and the location of its bytes, an object in the document bucket or a `loom.context_blobs` row, never the bytes ([storage layout](storage-layout.md#context-offloads))                                                                                                                                                                                                                                                                                                                                                              |
+| `loom.offloads_backfill`                | one row                                                    | when the boot's copy of ClickHouse's live offloads into heads ended, or the walk in progress and the last key it copied                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `loom.mcp_worker_enrollment_challenges` | `(org, nonce)`                                             | an account enrollment challenge: owner (`subject`, the canonical sign-in subject), worker, profile digest, connection, generation, issue and expiry times, whether it was consumed, and provenance; no credential ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                                                                                                                                                                                                                    |
+| `loom.mcp_worker_accounts`              | `(org, connection_id)`                                     | a source worker account: owner (`subject`), worker, profile digest, generation, resource realm digest, whether it is active, the deadline of a link in flight (`link_until`), and provenance; no credential ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                                                                                                                                                                                                                          |
+| `loom.mcp_worker_approvals`             | `(org, namespace, worker_id, profile_digest)`              | a collection's approval of a worker profile: allowed modes, team access, generation, whether it is active, and provenance ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `loom.mcp_worker_source_readers`        | `(org, namespace, source_id, subject)`                     | a team reader's link to a worker source: the reader (`subject`), selection generation, connection and its generation, link generation, whether it is active, and provenance ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                                                                                                                                                                                                                                                          |
+| `loom.auth_attempts`                    | `(kind, key_sha256, bucket)`                               | the sign-in, sign-up and workload-token attempts of each kind and hashed key per 10 seconds, on the Postgres clock, copied from ClickHouse at the upgrade's boot; deleted once past the longest window the kind counts over ([retention sweeps](#retention-sweeps))                                                                                                                                                                                                                                                                                                                            |
+| `loom.auth_attempt_slots`               | `kind`                                                     | the new keys each attempt kind admitted over its last 16 slots, which bound the rows keys with no attempt in the window write                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `loom.oauth_signin_state`               | `claim_key`                                                | sign-in state spent or moved once (codes, device grants, each session's current refresh token), each key with its expiry, copied from the ClickHouse KeeperMap at the upgrade's boot; deleted once expired ([retention sweeps](#retention-sweeps))                                                                                                                                                                                                                                                                                                                                             |
+| `loom.signing_keys`                     | `kid`                                                      | the token signing keys, each sealed under the sealing root, and the root secret's own record (kid `default`), on the Postgres clock; copied from ClickHouse at the upgrade's boot, which then deletes the rows it copied there ([security](security.md))                                                                                                                                                                                                                                                                                                                                       |
+| `loom.service_accounts`                 | `(org, name)`                                              | service-account tokens: who made each, the namespaces and roles it names, the subjects above it (`lineage`) and whether it reads through its creator's grants, updated in place; copied from ClickHouse at the upgrade's boot, revoked and expired rows too ([security](security.md))                                                                                                                                                                                                                                                                                                          |
+| `loom.machine_identities`               | `(org, name)`                                              | bots and workload trusts with their public keys or trusted issuer, a name held in one org at a time; copied from ClickHouse at the upgrade's boot                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `loom.namespace_invites`                | `(org, namespace, invite_id)`                              | invitations to a namespace: the email each was made for, the role it gives, who made and who accepted it, keyed by the SHA-256 of the link's secret and rewritten in place; copied from ClickHouse at the upgrade's boot; deleted a week past expiry ([retention sweeps](#retention-sweeps))                                                                                                                                                                                                                                                                                                   |
+| `loom.revoked_tokens`                   | `(kind, key)`                                              | token revocations: a token id or subject, an operator's or SCIM's cutoff or an org admin removal, each `kind` one of `subject_or_jti`, `cutoff`, `scim`, `org_admin`, with the key, reason and revoker stored escaped (`pg.escape_text`), updated in place, each write taking the next `revocation_seq`; every process reads the rows past the last seq it read on each refresh, and all of them at boot and hourly; copied from ClickHouse at the upgrade's boot, which checks that every revocation landed; deleted ten days past expiry ([retention sweeps](#retention-sweeps))             |
+| `loom.oauth_state`                      | `(org, record_type, id)`                                   | registered OAuth clients and owed session revocations (org '') and sessions' refresh grants (their session's org), updated in place, each owed revocation taking the next `revocation_seq` as a `loom.revoked_tokens` write does, a grant read by its token's hash on its own index; copied from ClickHouse at the upgrade's boot, which then drops ClickHouse's refresh grants; a client no sign-in used deleted a day after its registration, a used one after 90 days, the rest past expiry ([retention sweeps](#retention-sweeps))                                                         |
+| `loom.revocation_seq`                   | one row                                                    | the seq the last revocation write took (a `loom.revoked_tokens` row or an owed revocation of `loom.oauth_state`), raised in the write's own statement and locked to its commit, so seqs have no gaps and commit in order                                                                                                                                                                                                                                                                                                                                                                       |
+| `loom.scim_users`                       | `(org, id)`                                                | the people the identity provider provisions over SCIM (the userName, the email, the emails list it sent, whether active or deleted) and the subjects a deactivation revoked, the cell token's under org '' with the id `scim.user_id` makes, every text stored escaped (`pg.escape_text`), updated in place; copied from ClickHouse at the upgrade's boot, deactivated and deleted rows too; kept, as ClickHouse keeps them                                                                                                                                                                    |
+| `loom.sso_links`                        | `(org, namespace, email)`                                  | the password accounts carried over to single sign-on: the email each is linked to, who linked it, the domain and issuer that vouched for it, and whether it is linked now, rewritten in place by a link or an unlink in the transaction that moves the org's grant generation; read beside `loom.namespaces` in one statement, and by email across orgs on its own index; copied from ClickHouse at the upgrade's boot, unlinked rows too; kept, as ClickHouse keeps every row                                                                                                                 |
+| `loom.upstream_budgets`                 | `(org, credential_id, upstream, method_class)`             | one upstream budget per credential, upstream and method class: its GCRA time, declared, header and learned rates, pause, fair shares and holds, judged on the Postgres clock and written by a compare-and-set on its fencing token; a grant commits synchronously; empty at the switch to this authority, nothing copying the KeeperMap keys ([upstream budgets](upstream-budgets.md))                                                                                                                                                                                                         |
+| `loom.legal_holds`                      | `(org, namespace, hold_no)`                                | the record of the [legal holds](legal-holds.md#a-restore): each hold's newest ClickHouse `loom.legal_holds` row, upserted after its ClickHouse insert, the higher version kept; no request and no deleting path reads it, each pass of the release leg compares versions with it, and `loom reconcile` alone reads its rows, to bring the restored store's holds up to the other's                                                                                                                                                                                                             |
 
 A head is the row `loom.memory FINAL` would serve: a commit replaces it only when its
 version is not older, as `ReplacingMergeTree(version)` decides. Holding the row
@@ -779,14 +780,39 @@ its scope that Postgres holds no row of. A user's scope locks only the namespace
 Postgres rows in, so it reads which of those sources have such a key first and locks each
 namespace that holds one before it deletes the key.
 
+A purge of a source's older versions that keeps rows of the source rotates its key: a purge
+below a floor (`pg_documents.delete_pg_knowledge_by_uris`), a purge of named revisions
+(`document_purge.purge_revisions`) and, after a Postgres restore, the reconcile's delete
+below a head it keeps (`pg_documents.drop_purged`). In the purge's transaction, under the
+namespace's document lock held alone, the rotation (`pg_documents.rotate_keys`) locks the
+source's deliveries and published copies and reads them under the old key, deletes the key,
+inserts a new one under the same `key_id` as a commit makes one, and seals the rows again
+under it, a page of up to 32 MiB stored at a time; the purge marks the org owed a retirement
+last. The rows the purge deleted, which freed pages, the WAL and base backups keep, are
+sealed under a deleted key: they open under none once that retirement passes and the base
+backups and WAL archived before it have expired, as for any deleted key, while the head and
+the rows the purge kept read as before. A purge that keeps no row of a source deletes its
+key, as above.
+
+Readers and the schema do not change for a rotation: a reader selects the key by its id in
+the statement that reads the row, so it reads the old key with the old row or the new key
+with the new one. A commit waits for the document lock and seals under the new key, and a
+settle, which copies a delivery's row into a published copy, waits for the delivery's row
+lock and copies the row sealed again. A delivery claim is the exception: one whose statement
+began before the rotation committed, and that locks the row after it, returns the row sealed
+again beside the old key, which it reads under its statement's snapshot. Its publish then
+opens the row under the key read again in a statement of its own (`pg_delivery._opened`), so
+the claim costs one more read and counts no attempt. A row that opens under neither key
+fails its own publish, as above.
+
 The key is the source's, whoever wrote each version, so a user's erasure leaves it while
 another user's head or owed delivery of the source holds it, as a memory's leaves the rows
 of the memory's other identities and their key: the versions the erased user wrote stay
 readable in freed pages, the WAL and base backups until the source's last row and its key
-go. An ingestion job (`loom.knowledge_jobs`) keeps the title and description its writer gave
-plain until it expires, 30 days after its last update; an erasure deletes the job, and those
-bytes stay in freed pages, the WAL and base backups as a plain row's do, outside the bound
-above.
+go, where a purge of older versions rotates the key (above). An ingestion job
+(`loom.knowledge_jobs`) keeps the title and description its writer gave plain until it
+expires, 30 days after its last update; an erasure deletes the job, and those bytes stay in
+freed pages, the WAL and base backups as a plain row's do, outside the bound above.
 
 A replay answer (`loom.idempotency`) is stored sealed in `response_body` under an answer key
 of its org, one random 32-byte row of `loom.answer_keys` per org and UTC day of the answers'
@@ -816,8 +842,12 @@ seals them before it serves, after those copies (`content_keys.seal_at_boot`): u
 session advisory lock, so processes booting together seal once, it walks each table whose
 writer seals (the memory heads, journal and shared heads, the knowledge heads and
 deliveries, and the replay answers; `server/boot.py` names them) in key order, a page of
-rows a transaction, seals each plain row under its key, rewrites the six tables with
-`VACUUM FULL`, so no plain copy an update left in a freed page stays, and sets the mark.
+rows a transaction, seals each plain row under its key, rewrites the tables with
+`VACUUM FULL`, so no plain copy an update left in a freed page stays, and sets the mark. It
+walks and rewrites each journal partition left out of the journal as it does the journal: a
+drop that stops before its `DROP TABLE` leaves one, detached or with its detach pending,
+which a later drop attaches again when a delivery or a marker points into it
+([the journal](#the-journal-and-the-vector-stage)).
 `VACUUM FULL` keeps a dead row version that an older snapshot can still see, and its own
 snapshot counts every transaction of the server that holds an xid as running, so before it
 the boot waits until no snapshot of a session of the database or a standby (through its
@@ -831,11 +861,11 @@ the row to scrub it again. A page is up to 1,000 rows, and past the first only w
 rows before it store under 32 MiB, as a document's text can be megabytes. Its keys are read
 with each row's stored size alone, which reads no document; only the rows of the page are
 then read whole, to lock and seal those stored plain. A boot cut short walks again and skips
-the sealed rows. A boot whose six tables (the journal through its partitions) and their
-TOAST tables hold no page, as in a new deployment, has no row to seal or rewrite: it sets
-the mark with no walk, wait or rewrite. A boot that finds no mark follows the
-[full stop](rolling-upgrades.md#the-first-release-after-14-needs-a-full-stop) or the
-[authority switch](authority-migration.md), and every booting process that finds no mark
+the sealed rows. A boot whose tables (the journal through its partitions, those left out of
+it included) and their TOAST tables hold no page, as in a new deployment, has no row to
+seal or rewrite: it sets the mark with no walk, wait or rewrite. A boot that finds no mark
+follows the [full stop](rolling-upgrades.md#the-first-release-after-14-needs-a-full-stop) or
+the [authority switch](authority-migration.md), and every booting process that finds no mark
 takes the lock and reads the mark again before it serves, so no request waits on the walk or
 the rewrite. A process tries the lock every second rather than waiting in it: a statement
 waiting for a lock holds a snapshot, which the walk's wait before the rewrite would then
@@ -955,9 +985,10 @@ sequenceDiagram
    organisation's policy generations (`pg_memory.policy_generations`, unless the write's
    admission already holds them), then reads the namespace's rules from its registry
    head in one statement, before the transaction and with no lock held. The
-   [review rule](security.md#the-review-rule) judges a writer who is not a person whose
-   rows the whole namespace would be served, and the
-   [memory protection](security.md#memory-protection) every call but a person's own. The
+   [review rules](security.md#the-review-rule) apply to rows the whole namespace would
+   be served. The independent review rule covers agents and service accounts. The proposal
+   rule also covers people who lack admin access in that namespace. The same read checks
+   [memory protection](security.md#memory-protection) for calls other than a person's own. The
    transaction holds those generations (`check_policy`): a rule changed
    after the read moves one. A write whose admission captured them (`memory.set`) starts
    over from its guards; a commit that took them itself answers 503
@@ -975,8 +1006,8 @@ sequenceDiagram
    generation rows and every lock after them are taken by the commit's one write
    statement (below) and held through the COMMIT after it; a commit of one namespace
    whose statement misses keeps its row while it judges again, without waiting for a
-   head (below). A namespace's first commit inserts its generation row one statement
-   earlier. The namespace and `user_erasure` locks are not waited for: only an erasure
+   head (below). The first commit that judges a namespace inserts its generation row one
+   statement earlier. The namespace and `user_erasure` locks are not waited for: only an erasure
    page takes them exclusively, and while one holds or waits for one of them the commit
    answers 503 POSTGRES_UNAVAILABLE at once (`refusals.RefusalLocked`). No commit takes
    the organization's refusal lock: erasure pages order among themselves on it
@@ -1007,12 +1038,16 @@ sequenceDiagram
      `memory.set` reads its target's and its shadow's) and that of each guard key read
      with no head (`Admission.absent_keys`), so a head created there since makes it miss
      too; a guard key read with a head is held by its row lock alone
-     (`pg_memory._judged_scopes`). A head lock that waited for another commit returns the
-     head that commit wrote, whose seq is past the generation read. When every checked key
-     has a head, the commit then reads the generations again in a statement of its own,
-     the heads held, so a write that waited for a head does not miss for it. When a key
-     has none, nothing holds it, and a newer generation could hide a head created since:
-     the write misses and the commit judges again. When a generation had moved past the
+     (`pg_memory._judged_scopes`). An agent's commit in a namespace with [memory
+     protection](security.md#memory-protection) on also locks the head each key it serves a
+     row at has under its other name, in the namespace or its derived shadow, and judges
+     that name's namespace where the key has none there (`pg_memory._judge`). A head lock
+     that waited for another commit returns the head that commit wrote, whose seq is past
+     the generation read. The commit then reads the generations again in a statement of its
+     own, the heads held, and takes the newer one of each namespace whose every key has a
+     head, so a write that waited for a head does not miss for it. Where a key has none,
+     nothing holds it, and a newer generation could hide a head created since: the write
+     misses and the commit judges again. When a generation had moved past the
      captured one, the rows committed in the gap are read in this transaction and the
      admission's gap check runs on them ([admission](#admission-under-concurrency));
    - each written key's head, locked by the judgement, is rechecked against the row the
@@ -1052,8 +1087,8 @@ sequenceDiagram
    - before that recheck, the rows are admitted over the locked heads
      (`admission.admit`): the pending-content permit, then the namespace's memory
      protection read before the transaction, which refuses an agent's change of a memory a
-     person pinned or verified with 423 `LOCKED`, then its review rule from the same
-     read, which refuses new shared content from a writer who is not a person with 403
+     person pinned or verified with 423 `LOCKED`, then both review rules from the same
+     read, which refuse new shared content from a writer they cover with 403
      `AUTH_INSUFFICIENT`, then the required suite's answer read before the transaction,
      which refuses new served content under a covered key with 409 `CHECKS_REQUIRED` and
      nothing committed;
@@ -1204,17 +1239,56 @@ younger; the lanes embed nothing. The send admits a document only while the head
 under its lock has the document's content and status; one it refuses stays owed, and its
 claim is held back, due again in 0.2 s.
 
-With ClickHouse alone, a fenced send treats any error after it passed its refusal fences (a
-timeout, a late start, a ClickHouse refusal, even a refusal known to precede the send) as
-one that may have started the insert, so it leaves its fences to expire, about 142 s at the
-defaults, and logs the error that left it uncertain. A write that meets a stripe left to
-expire takes another stripe of that scope. A deletion of that scope that meets one waits for
-it as for a write in flight until the stripe has gone unrenewed past its holder's block
-deadline, about a minute at the defaults. From then the deletion releases what it holds, so
-writes are not held back meanwhile; when the stripe expires within its wait it waits for
-that and takes everything again, and otherwise a forget answers 503 with `retry_after_s` and
-an erasure step fails without spending one of the saga's attempts. Under Postgres no send
-takes these fences ([content deliveries](#content-deliveries)).
+With ClickHouse alone, a fenced send other than a memory version write treats any error
+after it passed its refusal fences (a timeout, a late start, a ClickHouse refusal, even a
+refusal known to precede the send) as one that may have started the insert, so it leaves its
+fences to expire, about 142 s at the defaults, and logs the error that left it uncertain.
+
+A memory version write (`write_fence.checked_write`) leaves them to expire in the same way,
+unless no insert of it can still land: it then releases them at once. It counts every
+attempt the client starts of its inserts and statements, reads aside (`ch.write_attempts`),
+and releases when it failed having started no attempt, or with every attempt it started
+known to have written nothing, which only an attempt of a guarded batch can be. One that
+ends at the driver's read of the column types, which the driver makes first for a batch
+handed none, sent no batch, whatever that read was answered. One whose batch the driver sent
+once wrote nothing when ClickHouse refused the batch before the statement ran
+(`ch_errors.refused_before_it_ran`): a read-only user (164 `READONLY`), a sign-in it does
+not accept (516 `AUTHENTICATION_FAILED`), or the missing `INSERT` grant on the table the
+batch is inserted into (a 497 `ACCESS_DENIED` that names that grant), which ClickHouse
+checks before it builds the insert's pipeline. A read-only refusal and a refused sign-in are
+read on the sentence a server gives before the statement, as the missing grant is: the same
+codes raised while a statement runs, in another sentence or with words between the sentence
+and the code's name, keep the fences. Every other attempt keeps the fences, whatever a later
+attempt was answered.
+
+A refusal is read only from the driver's relay of the connected server's own answer, which
+carries the exception code in a header. An error that quotes such an answer, a status with
+no exception code, and an answer the server relays from another server keep the fences. So
+does a 497 that names another grant or another table, or whose wording Loom does not
+recognise, since it may follow the write: a view of the table reads the inserted block under
+the writer's grants once the row is in the table, so a writer who holds `INSERT` and not
+`SELECT` is refused after the row landed. A refusal that answers a send the driver made
+again by itself (after a peer close or a connection that timed out), or a reconnect, says
+nothing of the earlier send, which got no answer. The count sees such a send only as the
+driver release Loom is tested with makes it: on any other release no refused batch counts as
+having written nothing. An attempt that a check of its own ended before the send (the write
+deadline, a block's attempt check, retention stamps too old to send), and one cut by a
+cancellation or by the client's deadline, counts as started and not as having written
+nothing. A refused insert sent without the guard, or a refused statement, never counts as
+having written nothing: the driver can send those again without the count seeing it. The
+process's carry acknowledgement (`loom.carry_acks`), which a write renews first when it
+finds it stale, is not counted: it is no send of the write's rows. The count sees the sends
+of Loom and its driver alone, so nothing between Loom and ClickHouse may send a request
+again by itself ([deployment](../operations/deployment.md#clickhouse-requirements)).
+
+A write that meets a stripe left to expire takes another stripe of that scope. A deletion of
+that scope that meets one waits for it as for a write in flight until the stripe has gone
+unrenewed past its holder's block deadline, about a minute at the defaults. From then the
+deletion releases what it holds, so writes are not held back meanwhile; when the stripe
+expires within its wait it waits for that and takes everything again, and otherwise a forget
+answers 503 with `retry_after_s` and an erasure step fails without spending one of the
+saga's attempts. Under Postgres no send takes these fences
+([content deliveries](#content-deliveries)).
 
 A publication lane's send takes no fence. Its memory rows, search documents and old
 vectors' retirement are a delivery's sends (`refusals.publication(delivered=True)`): each
@@ -1303,6 +1377,13 @@ a line tells:
   deletion released everything, slept until it expired, which `slept_s` counts, and took
   everything again. An earlier send's `fences left to expire` line names `<id>` and why,
   or a process that stopped left it, which logs no line.
+- No `fences left to expire` line follows a memory write that started no attempt, or whose
+  every attempt is known to have written nothing, such as a write by a user without the
+  `INSERT` grant on `loom.memory`, which ClickHouse refuses before the statement runs.
+  That write answers 500 `INTERNAL_ERROR` and holds no fence, so the next write of its key
+  is not held back, and lands once the grant is restored. A write by a user who holds
+  `INSERT` and not `SELECT` on `loom.memory` is refused once its row is in the table: it
+  logs the line, and its fences expire.
 
 A `memory.set` answers at its commit, before its publication, unless it states relations,
 writes a `high` row, or writes a profile section or over one; a revision answers there too.
@@ -1346,10 +1427,19 @@ landed, since the embedding worker fills a stub by the head ClickHouse holds.
 Read-your-writes: `memory.get` and the other point reads answer from Postgres, current
 at the commit. A `memory.search` scores the revisions the lanes have not sent yet from
 Postgres, beside what ClickHouse holds ([search](#search)), so it waits for no lane.
-`memory.list`, `memory.history`, `memory.definitions.disputes`, a `memory.get` or
+`memory.list`, `memory.history`, `memory.proposals` (including counts),
+`memory.definitions.disputes`, a `memory.get` or
 `memory.get_by_id` past-time read and `namespace.rollback`'s plan wait at the barrier
-for the lanes, at most a lane pass and an insert after the write. The graph's fences
-project a write's edges and facts only while the row holds its value (`graph_holders`):
+for the lanes, at most a lane pass and an insert after the write.
+A proposal list or count must also see a rejection or deletion that the lanes stopped
+trying to send. It answers 503 `PROJECTION_BEHIND` when a parked delivery in the
+namespace still owes a memory row. For proposals from copy rules, the barrier covers
+the destination and each shadow the caller can read. It checks parked and due deliveries
+in one snapshot. After waiting it checks both again through the same generation before
+confirming replica markers. Releasing a delivery makes it due for publication. A
+delivery published during the wait can leave a marker that the queue must confirm.
+The graph's fences project a write's edges and facts only while the row holds its
+value (`graph_holders`):
 
 - A fence on named values (`versions_held`, `edge_holders`) reads the heads in
   `memory_current`, current at the last commit, so it waits for no publication and sends
@@ -1730,12 +1820,14 @@ ClickHouse retrieves and ranks; Postgres says what is current
   or the set chunks it was for, noted in `degraded`, as a failed ClickHouse read does.
 - **Refill.** Dropped hits are replaced from the ranked remainder, one round of at most
   a page, without the assembler's per-key, per-session and token caps; the response's
-  `stale_dropped` counts them, so a short page says why. A parked page is checked the
-  same way and reads on past its stale rows, up to four for each hit still missing; the
-  rest is the next page's. Its total stays the parked list's. `memory.for_file` and
-  `memory.stack` (its pinned and recent sections) drop a row the authority no
-  longer serves at the revision ClickHouse returned, with no refill, and count such rows
-  in their `stale_dropped`.
+  `stale_dropped` counts them, so a short page says why. A replaced row
+  (`include_superseded`) whose text its key still holds, in a row the check left, fills no
+  place on this page and stays for a later one, so the check reads one more row of the
+  remainder for each replaced row in it. A parked page is checked the same way and reads on
+  past its stale rows, up to four for each hit still missing; the rest is the next page's.
+  Its total stays the parked list's. `memory.for_file` and `memory.stack` (its pinned and
+  recent sections) drop a row the authority no longer serves at the revision ClickHouse
+  returned, with no refill, and count such rows in their `stale_dropped`.
 - **Usage credit.** The row a usage event or a served row lands on, the newest live copy of
   each read key, is picked from the heads (`pg_memory.newest_live_ids`) through
   `memory_current_by_key`: the live head with the newest `updated_at`, the later commit on
@@ -2280,7 +2372,9 @@ outside its own org. One key such a caller sends in two orgs is a row in each, s
 call runs in each, where the ClickHouse authority finds the row by its hash alone and
 answers 409 `IDEMPOTENT_CONFLICT` for the body that names the other org. For a token
 pinned to an end user the hash holds that user as a sixth part, so the row and its claim
-are that end user's.
+are that end user's. For a call through a party (a trusted caller or an end user's
+issuer, a delegation's bot, an end user's agent) the hash holds the parties as its last
+part, so the row and its claim are those of a call through the same parties.
 
 | The key's row                               | A request with the key gets                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -2444,6 +2538,19 @@ of one of those heads, such as another writer's update of a memory the user chec
 locked or of a document that names the user, waits for that page; a commit of any other
 head does not, nor does a commit of a memory whose earlier versions alone name the user.
 
+Each Postgres statement of a user erasure matches the user's name in a writer, user id or
+people column as ClickHouse-only's lowerUTF8 does, whatever the database's locale.
+Postgres's lower() follows the locale, and under C it keeps `É`, so a statement folds the
+column under `"C"` instead, which lowers ASCII letters alone in any locale. Only a value
+longer in bytes than in characters can keep a capital that fold leaves, so each step first
+reads those values once. It then binds the user's spellings together with the `"C"` fold of
+each such value that lowercases to one of them: for `josé@x.io`, a writer `human:JOSÉ@x.io`
+adds `josÉ@x.io` (`server/erasure/store/pg_spellings.py`). A marker naming the user is
+matched by the spellings as given, under the database's locale, so under C a marker's
+capital beyond ASCII is not matched. The count of what a user erasure leaves
+(`memories_written_left`) groups such writers in its own statement and lowercases them in
+Python instead, so the polled `erasure.status` reads the heads once.
+
 The principal step first reads whose memory each one is, and which memories carry a
 marker naming the user, from the heads, the journal and ClickHouse's history
 (`memory_names`). It scans the journal under no lock, then runs in pages: transactions of
@@ -2561,9 +2668,15 @@ sequential consistency, finds none to copy back, and a completion replaces one.
 `loom erasure-re-verify --resume` writes that checkpoint before the first step of an
 abandoned saga it runs again. Before that checkpoint the run writes the erasure's record and
 takes off the checkpoint each Postgres step `erasure_ledger.pg_steps` does not record, with
-the two that mark nothing (`idempotency.delete`, `namespaces.forget_optout_adder`), so each
-of those runs in that run; a record that cannot be written or a ledger row that cannot be
-read ends the run before any other write.
+those that mark nothing (`idempotency.delete`, a user erasure's
+`namespaces.forget_optout_adder` and a namespace erasure's `label_reached.erase`), so each of
+those runs in that run; a record that cannot be written or a ledger row that cannot be read
+ends the run before any other write.
+`loom reconcile` clears an abandonment likewise, after the checkpoint of each erasure it
+leaves to the recovery worker: after a ClickHouse restore those include one abandoned since
+the point when it was requested in the last 88 days, the last five for a session erasure (a
+day inside the days the recovery worker resumes), and an older one is printed for a new
+request ([backups](../operations/backup-and-recovery.md#restoring-one-store)).
 The recovery pass abandons a saga whose attempts are spent once
 its row has had no checkpoint for 300 seconds, so a run whose step takes longer reads as
 abandoned in either mode until its next checkpoint, as it does after a pass that read
@@ -2709,12 +2822,12 @@ The blacklist sweep waits until ClickHouse holds the memory rows committed in th
 pattern's scope (503 `PROJECTION_BEHIND` past its wait), matches there with a sequential
 read, then pages through the live heads whose memory row ClickHouse keeps refusing (a
 parked delivery) in the deliveries' key order, so a sweep takes longer with the parked
-backlog `GET /v1/health?include=postgres` reports. It judges each head the authority
-holds with the same RE2 match before it tombstones it, and leaves a head whose version is
-above the tombstone's. Its `matched` counts what ClickHouse matched and the parked heads
-it tombstoned. A failed match query is answered in `error`. A failure while tombstoning
-is the call's error until a row may have landed, and after that the sweep answers what
-landed, with `error` set; `blacklist.add` reports either in `sweep_error` with the pattern
+backlog `GET /v1/health?include=postgres` reports. The delete then reads each head from the
+authority and judges it with the same RE2 match, and a head that moves after this read
+refuses the commit. Its `matched` counts what ClickHouse matched and the parked heads it
+tombstoned. A failed match query is answered in `error`. A failure while tombstoning is the
+call's error until a row may have landed, and after that the sweep answers what landed,
+with `error` set; `blacklist.add` reports either in `sweep_error` with the pattern
 kept. A commit whose answer was lost may have landed: its tombstones are in the
 authority, each with its audit row, and the answer does not count them; their
 `memory.tombstoned` events and `memory_drops` count are not sent.
@@ -2969,9 +3082,14 @@ A head keeps every `loom.documents` column but the text columns
 (`document_heads.TEXT_FIELDS`: the text, the description, the hidden spans and the passages
 read or shown of them, the change note) and the text's size (`content_bytes`): keys, names,
 hashes, permissions (`access_json`), metadata, the writer's kind and liveness, so a commit,
-a lock, a permission check and every read of heads alone are served from it. The text has
-one read path, `document_text.text_at` (`server/knowledge/store/document_text.py`), which
-reads a source's text at exactly the version its head names:
+a lock, a permission check and every read of heads alone are served from it. The pages a
+source's write quoted after the text (`unfurl_json`: each page's URL, time and range,
+[quoted pages](document-sources.md#quoted-pages)) are metadata, as the title is: a
+worker's unchanged check binds them to the row's hash without reading the text, a restore
+writes them back, and a deleted document's head and its held tombstone keep them until the
+head is purged. The text has one read path, `document_text.text_at`
+(`server/knowledge/store/document_text.py`), which reads a source's text at exactly the
+version its head names:
 
 - a head read as owed is read from its commit's delivery, in one Postgres statement for
   every such head;
@@ -3030,13 +3148,19 @@ ClickHouse under either authority; then:
    ClickHouse unavailable counts no attempt.
    Before its first send a pass reads the privacy removal records in state `purged` at
    the addresses it claimed. A delivery whose row carries the document id such a record
-   names, or a version older than the moment the record entered `purged`, is not sent:
-   the worker parks it with the `last_error`
+   names, or a version older than the moment the record entered `purged`, is not sent;
+   where the record holds the version of the head its removal read, only a version at or
+   below it is such a version, and a delivery above it under another id is sent. The
+   worker parks a delivery it does not send with the `last_error`
    `not published: a purged privacy removal at its address`.
    A delivery that carries that `last_error` is parked again at every claim, whatever
    the records hold.
    A pass that cannot read the records sends nothing, releases its claims and fails;
    the next pass claims them again.
+   A request's own publication reads no record: a row that carries a stored document's
+   id or text is built from a read of the namespace's own document, which serves no
+   head of such a document while ClickHouse holds no row of its address (below), and a
+   text write stores another id.
    A second copy collapses into the first (`ReplacingMergeTree(version)`), and a
    repeated retirement retires nothing more.
 
@@ -3076,15 +3200,20 @@ list, answers the same and deletes and records nothing, until
 ([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)). A 409
 that repeats after a fresh read of the source is a head not yet published: the caller
 does not retry it. A privacy removal (`document_removals.privacy_remove`) whose call
-holds such a source (one it was given, or the live summary a recording's transcript takes
-with it) is refused with the same 409 before it writes a removal record, a tombstone or
-an audit row for any address of the call; `knowledge.source.set_rules`
+holds such a source (one it was given, or the summary's address of a recording's
+transcript it was given) is refused with the same 409 before it writes a removal record,
+a tombstone or an audit row for any address of the call; `knowledge.source.set_rules`
 answers it for a `document` rule's copy with the rule stored, and a pass, a turn or an
-erasure step that removes for privacy fails where it called. A user or namespace erasure
-deletes such a head; a speaker erasure
-fails its `speaker.rewrite` step while a document it lists has one, and completes once
-the head is published or, for a document whose privacy removal is purged, deleted by the
-reconcile of a Postgres restore. The step fails before it records such a document as
+erasure step that removes for privacy fails where it called. The hold release leg fails
+with the same 409 before it cancels a record, or marks one removed whose document is not
+live, at such a source, and the governance pass's store leg before it cancels a candidate
+it judged on the row it read, or its stale-copy step before it drops a `rule_stale` entry
+without a removal, or its owed thread purges before one is settled with nothing purged, at
+one: those records, entries and owed purges stay as they were. A user or
+namespace erasure deletes such a head; a speaker erasure fails its `speaker.rewrite` step
+while a document it lists has one, and completes once the head is published or, for a
+document whose privacy removal is purged, deleted by the reconcile of a Postgres restore.
+The step fails before it records such a document as
 gone or for
 removal, whether the read answers no row of it, an older deleted row or an older live
 row without the person's turns; a rewrite of an older live row that holds them is
@@ -3100,20 +3229,45 @@ The read of the records is
 sequentially consistent, which on a self-hosted replicated ClickHouse holds only while
 every Loom process reads one replica
 ([read-your-writes](clickhouse.md#read-your-writes)).
-A head is such a document's when it
+Before `knowledge.get` of a namespace's own document or a writer's read answers a head
+still owed above ClickHouse's row, it reads the `purged` records at that head's address.
+A head that carries the document id such a record names, or was committed before the
+record entered `purged` and is not above a version the record holds, is confirmed with a
+sequentially consistent read and, while ClickHouse holds no row of its address, is not
+served and is kept. The row such a head is owed above is the one the read's first
+statement showed or, where a read that must see the caller's own write read the source
+again (below), the one that sequentially consistent read showed. The two reads of the
+facts of a head answer it, so a delete of its source is refused as for a head ClickHouse
+lacks (above); `knowledge.get` and a metadata edit answer no document, and a write is
+refused at its commit. The refusals are a 409 (`conflict` with `expected_revision`) and
+delete and record nothing, and these answers hold until the reconcile of the Postgres
+restore deletes the head. Where ClickHouse holds a row of the address the newer of the
+two answers, so a delete not yet published still reads deleted. A read that cannot read
+the records fails.
+A removal record holds the version of the head its removal read (`removed_version`, 0
+on a record that holds none). A head is such a document's when it
 carries the document id the record names, or when it was committed before the record
-entered `purged` and ClickHouse holds no row of the address at or above its version:
-the record names the id of the text it removed, and a restore can bring back the head
-of an earlier text. A document written between the removal and the purge whose row
-ClickHouse holds keeps that row through the purge, and one written since is committed
-later, so both keep their heads; one written between the two whose delivery ClickHouse
-has not taken is deleted with the head of the purged document. The command names the
-first twenty heads its commit time alone matched and counts the rest, in the dry run
-too. Under a head committed before the purge that stays, the reconcile deletes only the
-deliveries and published copies of older versions, which the purge deleted. The retention
-TTL on `loom.documents` (`LOOM_RETENTION_DOCUMENTS_DAYS`, a namespace's `retention_days`)
-would delete ClickHouse's copy alone and leave the head, so it is not applied under this
-authority, and the boot refuses the setting.
+entered `purged` at a version at or below the one the record holds, whatever ClickHouse
+holds: the record names the id of the text it removed, and a restore can bring back the
+head of an earlier text. A document written at the address above that version was
+written after the removal read the head, and one written since the purge is committed
+later, so both keep their heads, and the reconcile of a ClickHouse restore holds and
+publishes each one whose delivery its publication sends (item 3 above), and handles one
+past the restore horizon as [published copies](#published-copies) says. A head whose
+commit time is its row's version (one the authority copy wrote, or one a reconcile moved
+onto ClickHouse's row) is judged by that version, so a document written since the purge
+at a version at or below the one the record holds is taken for the purged document's.
+For a record that holds no version, a head committed before the record entered `purged`
+is such a document's when ClickHouse holds no row of the address at or above its
+version: a document written between the removal and the purge whose row ClickHouse holds
+keeps its head, and one whose delivery ClickHouse has not taken is deleted with the head
+of the purged document. The command names the first twenty heads its commit time alone
+matched, each at the address of a record that holds no version, and counts the rest, in
+the dry run too. Under a head committed before the purge that stays, the reconcile
+deletes only the deliveries and published copies of older versions, which the purge
+deleted. The retention TTL on `loom.documents` (`LOOM_RETENTION_DOCUMENTS_DAYS`, a
+namespace's `retention_days`) would delete ClickHouse's copy alone and leave the head,
+so it is not applied under this authority, and the boot refuses the setting.
 A namespace's `retention_days` leaves the document's chunks in `loom.chunks` as well, so
 search still finds a document that stays.
 A document whose source URI or writer's id holds text a Postgres key column cannot store
@@ -3127,13 +3281,15 @@ documents it compares. A quote is therefore checked against a commit ClickHouse 
 have yet, and a document whose delete is committed answers `missing` before the delete
 is published.
 
-Neither ClickHouse read uses sequential consistency: every write that made a document
-live committed its head, and the head answers for the caller's own write. A source with
-no head (a commit taken back, an erasure, a document written
-before the namespace had heads, a key Postgres cannot store) can only have moved toward
-deleted, absent or an earlier row. So when a read finds such a source live, it reads
-that source again with sequential consistency; the text read does so in the statement
-that already confirms a head ClickHouse does not show.
+Neither read of `loom.documents` uses sequential consistency: every write that made a
+document live committed its head, and the head answers for the caller's own write. A
+source with no head (a commit taken back, an erasure, a document written before the
+namespace had heads, a key Postgres cannot store) can only have moved toward deleted,
+absent or an earlier row. So when a read finds such a source live, it reads that source
+again with sequential consistency; the text read does so in the statement that already
+confirms a head ClickHouse does not show. For a head still owed above ClickHouse's row
+the text read first reads the `purged` privacy removal records at its address, with
+sequential consistency, as `knowledge.get` does (above).
 
 Every document read that must see the caller's own write reads the same way (`own_write`
 in `server/knowledge/store/documents.py`), inside the op's own sequential scope too: a
@@ -3150,8 +3306,16 @@ chunks and parse record, and a delete its datasets, with sequential consistency,
 Postgres holds no copy of them. Under the ClickHouse authority each of these reads is
 sequentially consistent.
 
-A namespace costs at most four ClickHouse statements and two Postgres reads. A request
-costs at most 16 ClickHouse statements, 8 of them sequential.
+With no head still owed above ClickHouse's row, a namespace costs at most four
+ClickHouse statements and two Postgres reads, and a request at most 16 ClickHouse
+statements, 8 of them sequential. A text read with such a head reads the records up to
+twice: for the heads above the row its first statement showed, and for the heads of the
+sources it read again that are above the row its sequential statement showed. Each of
+the two costs one sequential ClickHouse statement for each slice of addresses (one
+statement for a few hundred heads) and, where a record answers, up to two Postgres
+reads. A head that is matched, gone or at another version is read in the text read's
+sequential statement of `loom.documents`, which is then sent for it even where the read
+found no other source to confirm.
 
 A source with no head that a lagging replica shows absent is not read again and
 answers `missing`, even when it has an earlier live row, and so does one it shows
@@ -3234,10 +3398,10 @@ A privacy removal's purge (`knowledge_document_purge`,
 [decision lineage](decision-lineage.md#purge)) runs the same statements for its
 addresses before any ClickHouse delete (`pg_documents.delete_pg_knowledge_by_uris`): in
 one transaction under the namespace's document lock, below each address's floor, it
-deletes the deleted heads (never a live one), their deliveries, the finished ingestion
-jobs created before the removal (a whole purge only) and the dataset catalog rows, keeps
-every removed `doc_id` in `loom.erased_documents`, so no write built from a purged
-revision commits, then waits out the removed deliveries' leases. It answers the
+deletes the deleted heads (never a live one), their deliveries, the ingestion jobs
+created before the removal, open or finished (a whole purge only) and the dataset catalog
+rows, keeps every removed `doc_id` in `loom.erased_documents`, so no write built from a
+purged revision commits, then waits out the removed deliveries' leases. It answers the
 addresses whose locked head was written since the purge read them, maybe not yet in
 ClickHouse, and the ClickHouse deletes leave those addresses' rows without a revision. A
 deadlock with a concurrent erasure runs the transaction again, three times in all.
@@ -3262,7 +3426,9 @@ fails and leaves its delivery owed; `loom.pg.published_ahead_s` and its two aler
 watch for that ([monitoring](../operations/monitoring.md#retention-sweeps)). A statement on
 the copies that does not prune their partitions (a key drop, an erasure, a purge) locks
 each one with its two indexes, three locks a partition, about 300 by default: under the
-journal's bound above, and no transaction takes both.
+journal's bound above. Only an absorb's copy takes both in one transaction, which also
+reads every other table it carries: about 1,200 locks by default
+([Postgres](../operations/postgres.md)).
 
 The copies are a peak, not a store: each holds what its delivery held for a horizon. At
 the default daily backup interval that is about 49 to 50 hours of publications. A cell's
@@ -3283,7 +3449,8 @@ an erasure's `pg_knowledge.delete` step deletes the scope's copies with its head
 counts them in its residue census; a privacy purge, and the reconcile of a Postgres restore
 for a purged document, delete the copies below their floor; a purge of named revisions
 (`document_purge.purge_revisions`) deletes those revisions' copies and counts them in its
-residue; an org's deletion deletes the org's.
+residue; an org's deletion deletes the org's. A purge that keeps copies of a source seals
+them again under the source's new key ([content keys](#content-keys)).
 
 After a ClickHouse restore (`loom reconcile`,
 [backups](../operations/backup-and-recovery.md)), every head committed after the restore
@@ -3427,7 +3594,8 @@ Every job is Postgres's: no status, cancel, queue or run reads a
 job from ClickHouse, except that `knowledge.ingest_status` and `knowledge.ingest_cancel`
 read `loom.knowledge_ingestions` for an id Postgres does not hold and answer from it only
 for an ended job, one that ended before the deployment moved to this authority. An open row
-there is a job an erasure or the expiry deleted from Postgres, and both answer not found.
+there is a job an erasure, a privacy purge of every version of its address or the expiry
+deleted from Postgres, and both answer not found.
 
 - **Projection.** Once a version commits it is also inserted into
   `loom.knowledge_ingestions`, which reports and `knowledge.inspect` read. The insert is
@@ -3459,10 +3627,13 @@ there is a job an erasure or the expiry deleted from Postgres, and both answer n
   clock; the run renews it while it runs and clears it when it ends, and the queue offers
   no job whose lease is ahead. Each read of the job the run acts on, and each save, names
   that token: one that finds another token stops the run (`LeaseLost`), and one that finds
-  no row stops it as erased (`JobGone`). A run whose lease lapsed while it ran therefore
-  saves nothing more and retires no chunk version of a later taker; between those reads,
-  its chunk and document inserts are guarded by the lease (`lease.held`), as under
-  ClickHouse. A job Postgres does not hold is not run, whatever ClickHouse holds of it.
+  no row stops it as deleted (`JobGone`): an erasure of its scope or a privacy purge of
+  every version of its address deleted the job. A renewal names the token too: one that
+  finds another token or no row ends the run as a lost lease (`LeaseLost`). A run whose
+  lease lapsed while it ran therefore saves nothing more and retires no chunk version of a
+  later taker; between those reads, its chunk and document inserts are guarded by the
+  lease (`lease.held`), as under ClickHouse. A job Postgres does not hold is not run,
+  whatever ClickHouse holds of it.
 - **Cancel.** A cancel sets `cancel_requested_at` on the job, which a run and
   `knowledge.ingest_status` read. No request path or worker reads or writes
   `loom.knowledge_ingest_cancels`: only the erasure steps count and delete its rows until
@@ -3724,8 +3895,8 @@ epoch. A replica refuses to start when:
   [troubleshooting](../operations/troubleshooting.md#a-process-with-loom_cell-unset-is-gated)).
 
 The refusals on a ClickHouse deployment that holds memory name `loom authority migrate`,
-which moves it to the Postgres authority, and a record of `migrating` names its
-`--apply` and `--abort` ([authority migration](authority-migration.md)).
+which moves it to the Postgres authority, and a record of `migrating` names its `--apply`
+and `--abort` ([authority migration](authority-migration.md)).
 
 A process with `LOOM_BOOT_MIGRATE=0` applies no migration of either store and writes no
 record: it checks the record there is. A ClickHouse one serves without the table when

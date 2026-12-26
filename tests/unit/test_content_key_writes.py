@@ -9,6 +9,7 @@ import ast
 import asyncio
 import contextlib
 import contextvars
+import dataclasses
 import inspect
 import os
 import re
@@ -31,7 +32,7 @@ from server.memory.domain import sealed_memory
 from server.memory.domain.sealed_memory import open_row
 from server.memory.store import pg_memory
 from tests.unit.lifespan_calls import lifespan_calls
-from tests.unit.test_memory_verify import _row
+from tests.unit.test_memory_verify import RULE_OFF, _row
 
 ROOT = Path(__file__).resolve().parents[2]
 KEY = os.urandom(32)
@@ -119,7 +120,7 @@ async def test_a_commit_makes_its_keys_after_the_head_locks_and_stores_sealed_ro
     monkeypatch.setattr(pg, "transaction", transaction)
     row = store.build_memory_version_row(_row(), value="the written value")
     await pg_memory.commit_versions(
-        [row], [{}], writer="human:alice", rules={}, protection=frozenset()
+        [row], [{}], writer="human:alice", rules=RULE_OFF, protection=frozenset()
     )
     assert (
         conn.first(pg_memory._JUDGE)
@@ -172,7 +173,8 @@ async def test_a_shared_heads_commit_stores_its_row_sealed(monkeypatch: pytest.M
 
 class _SealSession:
     """The boot seal's session: no mark yet, its lock free, one plain row in each table that
-    holds memory rows, and none in the other tables whose writers seal."""
+    holds memory rows, a journal partition left out of the journal among them, and none in
+    the other tables whose writers seal."""
 
     def __init__(self) -> None:
         self.sent: list[tuple[str, tuple[Any, ...]]] = []
@@ -182,6 +184,11 @@ class _SealSession:
 
     async def fetchval(self, sql: str, *args: Any) -> bool:
         return "pg_try_advisory_lock" in sql
+
+    async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
+        # The journal's hourly partitions, the one left out not attached.
+        assert "'loom.memory_journal'::regclass" in sql
+        return {"now": datetime(2026, 1, 2), "tables": [_LEFT_OUT.table], "attached": []}
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         if sql == content_keys._READ_KEYS:
@@ -206,9 +213,14 @@ async def _no_transaction() -> AsyncIterator[None]:
     yield None
 
 
+# A journal partition left out of the journal, which the boot seals right after it.
+_LEFT_OUT = dataclasses.replace(
+    sealed_memory.JOURNAL, table="memory_journal_2026010203", hourly=False
+)
 _MEMORY_TABLES = (
     sealed_memory.HEADS,
     sealed_memory.JOURNAL,
+    _LEFT_OUT,
     sealed_memory.SHARED_HEADS,
 )
 
@@ -216,8 +228,9 @@ _MEMORY_TABLES = (
 async def test_the_boot_seal_seals_every_table_of_memory_rows_then_rewrites_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The heads, the journal's payload rows and the shared heads; then one `VACUUM FULL`
-    of every table it seals, then the mark."""
+    """The heads, the journal's payload rows, those of a journal partition left out of
+    the journal, and the shared heads; then one `VACUUM FULL` of every table it seals,
+    then the mark."""
     session = _SealSession()
 
     @contextlib.asynccontextmanager
@@ -235,15 +248,18 @@ async def test_the_boot_seal_seals_every_table_of_memory_rows_then_rewrites_them
     journal = content_keys._update(sealed_memory.JOURNAL)
     assert "SET payload = jsonb_set(t.payload, '{row}', s.sealed)" in journal
     statements = [sql for sql, _ in session.sent]
-    tables = ", ".join(f"loom.{t.table}" for t in boot.sealed_tables())
+    sealed = [t.table for t in boot.sealed_tables()]
+    sealed.insert(sealed.index(sealed_memory.JOURNAL.table) + 1, _LEFT_OUT.table)
+    tables = ", ".join(f"loom.{t}" for t in sealed)
     assert statements[-2:] == [
         f"VACUUM FULL {tables}",
         "INSERT INTO loom.content_seal (done_at) VALUES (now()) ON CONFLICT DO NOTHING",
     ]
 
 
-# The statements that delete content keys by name: a memory's and a source's.
-_KEY_DELETES = {"DELETE_CONTENT_KEYS_SQL", "DROP_KEYS"}
+# The statements that delete content keys by name: a memory's, a source's, and a rotated
+# source's.
+_KEY_DELETES = {"DELETE_CONTENT_KEYS_SQL", "DROP_KEYS", "ROTATED_KEYS"}
 _MARK = re.compile(
     r"await (content_keys\.mark_deleted|_mark_keys_deleted)\(conn, org(, saga|, \*sagas)?\)$"
 )
@@ -321,7 +337,7 @@ def test_every_transaction_that_deletes_keys_marks_its_org_last() -> None:
         if found == helpers:
             break
         helpers = found
-    assert helpers == {"_drop_document_keys"}
+    assert helpers == {"_drop_document_keys", "rotate_keys"}
     assert checked == {
         "server/erasure/store/steps_pg.py:_erase_page",
         "server/erasure/store/steps_pg.py:_erase_knowledge_once",
@@ -330,6 +346,7 @@ def test_every_transaction_that_deletes_keys_marks_its_org_last() -> None:
         "server/knowledge/store/pg_documents.py:drop_version",
         "server/knowledge/store/pg_documents.py:_purge_by_uris",
         "server/knowledge/store/pg_documents.py:drop_unbacked",
+        "server/knowledge/store/pg_documents.py:delete_revisions",
     }
 
 
@@ -549,7 +566,7 @@ async def test_a_clickhouse_only_boot_seals_nothing(monkeypatch: pytest.MonkeyPa
 
 class _BootSession:
     """A boot's session that answers `fetchval` from `answers` in turn and records every
-    statement."""
+    statement. It finds no journal partition left out of the journal."""
 
     def __init__(self, *answers: Any) -> None:
         self.answers = list(answers)
@@ -558,6 +575,10 @@ class _BootSession:
     async def fetchval(self, sql: str, *_args: Any) -> Any:
         self.statements.append(sql)
         return self.answers.pop(0)
+
+    async def fetchrow(self, sql: str, *_args: Any) -> dict[str, Any]:
+        self.statements.append(sql)
+        return {"now": datetime(2026, 1, 2), "tables": [], "attached": []}
 
     async def execute(self, sql: str, *_args: Any) -> None:
         self.statements.append(sql)
@@ -579,7 +600,7 @@ async def test_a_boot_after_the_seal_reads_the_mark_and_takes_no_lock(
     conn = _BootSession(True)
     _boot_on(monkeypatch, conn)
     assert await content_keys.seal_at_boot(boot.sealed_tables()) == 0
-    assert conn.statements == [content_keys._SEALED_MARK]
+    assert conn.statements == [content_keys.SEALED_MARK]
 
 
 async def test_a_new_deployments_boot_sets_the_mark_without_a_wait_or_a_rewrite(
@@ -590,8 +611,10 @@ async def test_a_new_deployments_boot_sets_the_mark_without_a_wait_or_a_rewrite(
     conn = _BootSession(False, True, False, True)  # no mark, the lock, no mark, no page
     _boot_on(monkeypatch, conn)
     assert await content_keys.seal_at_boot(boot.sealed_tables()) == 0
-    assert conn.statements[2:] == [
-        content_keys._SEALED_MARK,
+    mark, partitions, *rest = conn.statements[2:]
+    assert mark == content_keys.SEALED_MARK
+    assert "'loom.memory_journal'::regclass" in partitions
+    assert rest == [
         content_keys._NO_PAGES,
         "INSERT INTO loom.content_seal (done_at) VALUES (now()) ON CONFLICT DO NOTHING",
     ]
@@ -626,6 +649,8 @@ _STORED_ROW = {
     "row_namespace": None,
     "handler_checks": None,
     "served_namespaces": None,
+    "served_items": None,
+    "touched_labelled": None,
 }
 
 
@@ -662,7 +687,9 @@ async def test_a_stored_answer_is_sealed_under_its_orgs_key_after_the_claim_lock
     from server.core.seal import unseal_content
 
     body = {"memory_id": "m", "value": "the written value"}
-    await idempotency._pg_store("o", "k", "memory.set", 200, body, {"X-H": "1"}, "", {}, ())
+    await idempotency._pg_store(
+        "o", "k", "memory.set", 200, body, {"X-H": "1"}, "", {}, (), (), False
+    )
     conn = answers["conn"]
     (lock, lock_args), (make, make_args), (read, read_args), (update, args) = conn.sent
     assert "pg_advisory_xact_lock_shared(hashtextextended('loom.idempotency/'" in lock
@@ -687,7 +714,9 @@ async def test_a_claim_with_no_key_stores_nothing(answers: dict[str, Any]) -> No
     from server.core import idempotency
 
     answers["conn"] = conn = _AnswerConn(None)
-    await idempotency._pg_store("o", "k", "memory.set", 200, {"value": "v"}, None, "", {}, ())
+    await idempotency._pg_store(
+        "o", "k", "memory.set", 200, {"value": "v"}, None, "", {}, (), (), False
+    )
     assert [sql for sql, _ in conn.sent][1:] == [
         idempotency._MAKE_ANSWER_KEYS,
         idempotency._READ_ANSWER_KEYS,

@@ -958,8 +958,32 @@ async def test_the_deployment_default_binds_a_collection_that_sets_none(world, m
     _limits(monkeypatch, {"docs": {"recall_per_item": "", "bulk_per_item": ""}})
     monkeypatch.setattr(app.settings, "knowledge_recall_per_item_default", "off")
     with per_item_scope.bound(_clamped("people")):
-        plan = await app.prepare("acme", ["docs"])
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
     assert plan.sources == {} and plan.left_out_sources == {(MIRROR, SID): "docs"}
+
+
+async def test_a_read_that_counts_nothing_drops_a_refused_collection_and_names_no_entry(
+    world, monkeypatch
+):
+    """A plan prepared without the count (`memory.stack`'s, a repository's document
+    search) serves a refused collection's copies to no one and binds none of its sources
+    to count, so its answer is the same as under a limit that admits the caller: no
+    entry. Fails when the clamp leaves sources for such a read to count."""
+    _limits(monkeypatch, {"docs": {"recall_per_item": "off"}})
+    with per_item_scope.bound(_clamped()):
+        plan = await app.prepare("acme", ["docs"])
+        assert plan.sources == plan.discovery_sources == plan.left_out_sources == {}
+        assert await plan.check([candidate()], chunks=True) == []
+        with plan.counting():
+            pass
+        assert per_item_scope.applied_entry() is None
+        per_item_scope.note_left_out()  # another read of the request counts
+        entry = per_item_scope.applied_entry()
+    assert entry is not None and (entry.reason, entry.setting, entry.left_out) == (
+        "left_out",
+        None,
+        0,
+    )
 
 
 async def test_a_clamp_answers_alike_whether_or_not_a_hidden_copy_matched(world, monkeypatch):
@@ -988,13 +1012,19 @@ async def test_a_dashboard_session_is_never_clamped(world, monkeypatch):
     read.assert_not_awaited()
 
 
-async def test_a_failed_limits_read_serves_no_copy(world, monkeypatch):
+async def test_a_failed_limits_read_serves_no_copy_and_names_no_count(world, monkeypatch):
+    """Fails when a read that never learned which collections a limit refuses answers a
+    count of 0, which would read as exact."""
     _limits(monkeypatch, RuntimeError("private row"))
     degradations.begin()
     with per_item_scope.bound(_clamped()):
-        plan = await app.prepare("acme", ["docs"])
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
         assert await plan.check([candidate()], chunks=True) == []
+        with plan.counting():
+            pass
+        entry = per_item_scope.applied_entry()
     assert plan.unread and degradations.current() == ["knowledge: mirror_unread"]
+    assert entry is not None and entry.left_out is None
 
 
 async def test_a_refused_collections_stale_sources_are_dropped(world, monkeypatch):

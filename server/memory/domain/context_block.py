@@ -41,7 +41,7 @@ from typing import Any
 from server.memory.domain import code_change
 from server.memory.domain.memory_kinds import served_by_its_head
 from server.memory.domain.memory_stage import may_be_undecided
-from server.memory.domain.search_types import hit_row
+from server.memory.domain.search_types import hit_row, is_replaced
 from server.memory.domain.transcript_rows import is_hint_key
 
 # Token budget for the verbatim-chunk tail. A module constant, NOT a wire knob —
@@ -291,7 +291,8 @@ def cap_chunk_share(
     pool holds outside the block. On single-hop conversation-QA windows (k=10), chunks
     outnumbered facts, and about a third of the misses with the gold in a
     stored fact row would have shown it in a facts-first top ten. Tier-0 rows and
-    period digests are never displaced or admitted here. Returns
+    period digests are never displaced or admitted here, nor is a replaced row the block
+    left to the row that holds its text (`without_held_values`). Returns
     (block, rows_replaced); the block keeps its rank order."""
     k = max(1, int(top_k))
     allowed = int(k * max(0.0, min(1.0, float(max_share))))
@@ -300,7 +301,9 @@ def cap_chunk_share(
         return final, 0
     in_block = {id(h) for h in final}
     candidates = [
-        h for h in pool if id(h) not in in_block and not is_chunk_hit(h) and not is_period_hit(h)
+        h
+        for h in without_held_values(pool)
+        if id(h) not in in_block and not is_chunk_hit(h) and not is_period_hit(h)
     ]
     if not candidates:
         return final, 0
@@ -376,6 +379,20 @@ def _holds_newest_seat(hit: Any) -> bool:
     return NEWEST_OF_KEY in (getattr(hit, "score_components", None) or {})
 
 
+def without_held_values(ranked: list[Any]) -> list[Any]:
+    """`ranked` without the replaced rows whose text their key still holds: the value is
+    served from the row that holds it, not as history. A chunk names no status, so it does
+    not say what holds."""
+    if not any(is_replaced(h) for h in ranked):
+        return ranked
+    held = {
+        (hit_row(h), h.content_excerpt)
+        for h in ranked
+        if not is_replaced(h) and not is_chunk_hit(h)
+    }
+    return [h for h in ranked if not is_replaced(h) or (hit_row(h), h.content_excerpt) not in held]
+
+
 def cap_rows_per_key(ranked: list[Any], cap: int, *, settled_only: bool = False) -> list[Any]:
     """`ranked` with at most `cap` rows of one (namespace, memory_key), the key's
     best-ranked, each in its place; a cap of 0 caps nothing. A key holds a row per writer
@@ -396,17 +413,19 @@ def cap_rows_per_key(ranked: list[Any], cap: int, *, settled_only: bool = False)
     every row dated after its instant before this step, so the newest row here is the one
     valid then.
 
-    With `settled_only` the caller drops the undecided rows later, so a key's rows that may
-    be undecided are capped apart from its others and take no seat of theirs."""
+    A key's replaced rows are capped apart from those that hold, and take no seat of
+    theirs. So are its rows that may be undecided under `settled_only`, where the caller
+    drops the undecided rows later."""
     if cap <= 0:
         return ranked
-    seats: dict[tuple[str, str, bool], list[int]] = {}
-    newest: dict[tuple[str, str, bool], tuple[str, Any]] = {}
+    seats: dict[tuple[str, str, bool, bool], list[int]] = {}
+    newest: dict[tuple[str, str, bool, bool], tuple[str, Any]] = {}
     out: list[Any] = []
     for h in ranked:
         ident = (
             str(getattr(h, "namespace", "") or ""),
             str(getattr(h, "memory_key", "") or ""),
+            is_replaced(h),
             settled_only and may_be_undecided(h),
         )
         date = hit_date_key(h)
@@ -426,12 +445,13 @@ def cap_rows_per_key(ranked: list[Any], cap: int, *, settled_only: bool = False)
 
 def next_rows(ranked: list[Any], block: list[Any], count: int, namespace: str) -> list[Any]:
     """The first `count` rows of `ranked` that repeat neither the memory (`hit_row`, in a read
-    of `namespace`) nor the text of a row of `block` or of one taken before it."""
+    of `namespace`) nor the text of a row of `block` or of one taken before it. A replaced
+    row of `block` keeps no row out."""
 
     def names(hit: Any) -> set[tuple[str, ...]]:
         return {hit_row(hit, namespace), (_norm(hit.content_excerpt),)}
 
-    seen = {name for hit in block for name in names(hit)}
+    seen = {name for hit in block if not is_replaced(hit) for name in names(hit)}
     out: list[Any] = []
     for h in ranked:
         if len(out) >= count:
@@ -495,20 +515,23 @@ def assemble_context_block(
          A chunk is dropped only when it is a near-duplicate of an admitted item
          (token-set ~contained) with no unique signal, OR it is past budget and
          carries no unique number/date/proper-name (the sole-carrier guard /
-         recall-safe floor — a sole carrier survives past budget).
+         recall-safe floor — a sole carrier survives past budget). A replaced row is
+         charged to the budget alone: nothing is a near-duplicate of it.
       6. Exact-duplicate excerpts collapse (keep the higher-ranked); a row seated as
-         its key's newest (step 7) stays beside the row it repeats. A session's hint
-         note (`hint:<session>`, several claims), whatever its source, is otherwise
-         admitted like a dense row and charges neither its words nor its tokens to the
-         dedup and budget of step 5.
+         its key's newest (step 7) stays beside the row it repeats. A replaced row
+         collapses only with replaced rows, but where its key still holds its text it
+         leaves before any cap. A session's hint note (`hint:<session>`, several
+         claims), whatever its source, is otherwise admitted like a dense row and
+         charges neither its words nor its tokens to the dedup and budget of step 5.
       7. With ``per_key_cap`` > 0, at most that many tier-1 rows share one
-         (namespace, memory_key); the rest of the key's rows yield their slot to the
-         next key in rank order. Above a cap of 1 the key's newest row is one of those
-         kept, in the seat and with the score of the lowest-ranked one when rank alone
-         leaves it out (`cap_rows_per_key`). The row that gave up the seat has left the
-         block, so the dedup and budget of step 5, the collapse of step 6 and the caps
-         of steps 8 and 9 keep a row seated this way (`_holds_newest_seat`); the top_k
-         slice alone bounds it. Tier-0 rows and the timeline section are not counted.
+         (namespace, memory_key), its replaced rows counted apart; the rest of the
+         key's rows yield their slot to the next key in rank order. Above a cap of 1
+         the key's newest row is one of those kept, in the seat and with the score of
+         the lowest-ranked one when rank alone leaves it out (`cap_rows_per_key`). The
+         row that gave up the seat has left the block, so the dedup and budget of step
+         5, the collapse of step 6 and the caps of steps 8 and 9 keep a row seated this
+         way (`_holds_newest_seat`); the top_k slice alone bounds it. Tier-0 rows and
+         the timeline section are not counted.
       8. With ``per_session_cap`` > 0, at most that many tier-1 rows share one
          (namespace, session_id); the rest of the session's rows yield their
          slot to the next session in rank order. The session
@@ -547,6 +570,7 @@ def assemble_context_block(
     if summaries:
         _calibrate_digests(summaries, facts)
     ranked = sorted(_bound_lifts(rest, bound_component_lifts), key=_rank_of, reverse=True)
+    ranked = without_held_values(ranked)
 
     # Per-key cap: the (k+1)-th row of a key steps aside for the next key, and the key's
     # newest row is one of those kept.
@@ -580,20 +604,24 @@ def assemble_context_block(
 
     kept: list[Any] = []
     used = 0
-    seen_exact: set[str] = set()
+    seen_exact: set[tuple[bool, str]] = set()
     admitted_tokensets: list[frozenset[str]] = []
     admitted_signals: set[str] = set()
 
     for h in ranked:
         excerpt = getattr(h, "content_excerpt", "") or ""
-        exact = _norm(excerpt)
+        # Replaced rows collapse apart: `_norm` keeps ASCII letters and digits alone, so two
+        # values of one key can read alike.
+        replaced = is_replaced(h)
+        text = _norm(excerpt)
+        exact = (replaced, text)
         # A key's newest row in its seat is admitted whatever the checks below say; its
         # text, tokens and cost still count for the rows after it.
         seated = _holds_newest_seat(h)
         # A row the caller may drop later counts for no row after it.
         counts = not (settled_only and may_be_undecided(h))
         # An exact-duplicate excerpt collapses (constraint #3 carve-out).
-        if exact and exact in seen_exact and not seated:
+        if text and exact in seen_exact and not seated:
             continue
         # A hint note is admitted without charging its words or tokens to the rows after
         # it; an exact repeat still collapses.
@@ -643,10 +671,13 @@ def assemble_context_block(
         if not counts:
             continue
         used += cost
-        admitted_tokensets.append(tokset)
-        admitted_signals |= sig
-        if exact:
+        if text:
             seen_exact.add(exact)
+        # The value that holds reads much like the one it replaced, and a passage can say
+        # why it changed: neither repeats a replaced row.
+        if not replaced:
+            admitted_tokensets.append(tokset)
+            admitted_signals |= sig
 
     # Tier-0 rows are exact answers — keep them all on top of the curated tail.
     return list(tier0) + kept

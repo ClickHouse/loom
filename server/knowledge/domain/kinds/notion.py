@@ -211,14 +211,32 @@ def in_excluded_data_source(obj: Mapping[str, Any], ex: Exclusions) -> bool:
     )
 
 
+def _creator(obj: Mapping[str, Any]) -> str:
+    """The id of the person or integration that created an object; '' when it names none."""
+    creator = obj.get("created_by")
+    return str(creator.get("id") or "") if isinstance(creator, Mapping) else ""
+
+
 def excluded(obj: Mapping[str, Any], ex: Exclusions) -> bool:
     """Whether an exclusion keeps out a page, data source or database read whole: an
-    excluded data source and what it holds (`in_excluded_data_source`), or a page an
-    excluded person or integration created."""
-    if in_excluded_data_source(obj, ex):
-        return True
-    creator = obj.get("created_by")
-    return isinstance(creator, Mapping) and str(creator.get("id") or "") in ex.creators
+    excluded data source and what it holds (`in_excluded_data_source`), or a page, data
+    source or database an excluded person or integration created."""
+    return in_excluded_data_source(obj, ex) or _creator(obj) in ex.creators
+
+
+def creator_rule(obj: Mapping[str, Any], items: Sequence[Mapping[str, Any]]) -> str:
+    """The rule id under which the source's `items` keep out an object by its creator:
+    `creator:<index>`, the index of the first `exclude_creator` item that names it, never
+    the creator's id; '' when none does."""
+    creator = _creator(obj)
+    return next(
+        (
+            f"creator:{n}"
+            for n, item in enumerate(items)
+            if creator and item.get("type") == "exclude_creator" and item.get("id") == creator
+        ),
+        "",
+    )
 
 
 def split_window(start: str, end: str) -> str | None:
@@ -898,6 +916,7 @@ __all__ = [
     "PageFacets",
     "Traversal",
     "UnsharePass",
+    "creator_rule",
     "document_id",
     "entry",
     "excluded",

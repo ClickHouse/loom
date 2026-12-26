@@ -40,7 +40,7 @@ from server.core.errors import (
     ReplyBudgetTooSmallError,
     ValidationError,
 )
-from server.core.read_envelope import ReplyBudget, bind_budget
+from server.core.read_envelope import PAGE_MARGIN_CHARS, ReplyBudget, bind_budget
 from server.identity.app import (
     history_policy,
     namespace_classification,
@@ -64,7 +64,6 @@ from server.knowledge.app import (
     source_publication,
 )
 from server.knowledge.app.read_receipts import receipted_knowledge_get
-from server.knowledge.domain import fetch_page
 from server.knowledge.domain.catalog_card import card_uri
 from server.knowledge.store import documents
 from server.memory.app import read_receipts as rr
@@ -672,7 +671,7 @@ async def test_a_paged_first_item_fills_the_budget_beside_the_rest(
     deferred."""
     out = await _get(_items(LONG, "docs/1.md", reply_chars=BUDGET), BUDGET)
     size = units.reply_chars(out.model_dump(mode="json"))
-    margin = fetch_page.PAGE_MARGIN_CHARS
+    margin = PAGE_MARGIN_CHARS
     assert BUDGET - 2 * margin < size <= BUDGET - margin
 
 

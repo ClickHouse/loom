@@ -15,8 +15,8 @@ every correctness signal — `epistemic`, `causes`, `abstain`,
 `trace_run_id` stays: the plugin's capture hook labels outcomes with it.
 HTTP and SDK shapes are unchanged; `explain=true` skips all trimming.
 
-A `code.search` answer lists places unless the call asks for source with
-`bodies: "auto"` (`_search_places`). An agent pays for a search reply on
+A `code.search` answer lists places unless the call selects source, paths or a preview with
+`bodies: "auto"`, `"paths"` or `"preview"` (`_search_places`). An agent pays for a search reply on
 every later request of its session, and whole bodies of five results are
 mostly source it does not read: a place says where to read and why.
 """
@@ -717,7 +717,7 @@ def _top_source(rows: list[dict[str, Any]]) -> bool:
 
 def search_as_places(arguments: dict[str, Any] | None) -> bool:
     """A search reply lists places unless the call asks for source."""
-    return (arguments or {}).get("bodies") != "auto"
+    return (arguments or {}).get("bodies") not in ("auto", "preview", "paths")
 
 
 def _places_budget(arguments: dict[str, Any]) -> int:
@@ -727,11 +727,36 @@ def _places_budget(arguments: dict[str, Any]) -> int:
         return settings.code_search_places_token_budget
 
 
+def _lessons_within(out: dict[str, Any], room: int) -> dict[str, tuple[int, int, int]]:
+    """The longest run of `out`'s lessons, best-ranked first, that fits `room` tokens, the
+    others added to `lessons_left_out`; what the reply then carries of them, if any is left
+    out. The read receipts follow a span of the list (`request_work.note_reply_carried`), so
+    a lesson after one that does not fit is left out too."""
+    lessons = out.get("lessons")
+    if not isinstance(lessons, list) or not lessons:
+        return {}
+    kept, spent = 0, 0
+    for lesson in lessons:
+        spent += estimate_json_tokens(lesson)
+        if spent > room:
+            break
+        kept += 1
+    if kept == len(lessons):
+        return {}
+    if kept:
+        out["lessons"] = lessons[:kept]
+    else:
+        out.pop("lessons")
+    out["lessons_left_out"] = int(out.get("lessons_left_out") or 0) + len(lessons) - kept
+    return {"lessons": (0, kept, len(lessons))}
+
+
 def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) -> None:
-    """The reply as places within the budget. Matching lines leave the last places
-    first, then the last places do and `has_more` says so. A call that pages keeps
-    its cursor and every place, because the cursor continues after the op's page.
-    A fresh index is named by its commit alone."""
+    """The reply as places within the budget. Matching lines leave the last places first,
+    then the last places do and `has_more` says so. A call that pages keeps its cursor and
+    every place, because the cursor continues after the op's page. The lessons take what the
+    places leave of a budget the call names (`_lessons_within`). A fresh index is named by
+    its commit alone."""
     rows = [row for row in served or [] if isinstance(row, dict)]
     paging = bool(arguments.get("cursor"))
     if rows:
@@ -755,18 +780,50 @@ def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) 
             places.pop()
             out["has_more"] = True
         out["results"] = places
-        if len(places) < len(rows):
-            # The ledger row counts the places the reply carries, and the read receipts
-            # follow them; the fit narrows them (`request_work.note_reply_carried`).
-            request_work.note_reply_carried("code.search", {"results": (0, len(places), len(rows))})
+        carried = {"results": (0, len(places), len(rows))} if len(places) < len(rows) else {}
+        if arguments.get("token_budget") is not None and budget:
+            carried |= _lessons_within(out, budget - estimate_json_tokens(places))
+        if carried:
+            # The ledger counts the places the reply carries, and the read receipts follow
+            # its places and lessons, as the fit narrows them (`note_reply_carried`).
+            request_work.note_reply_carried("code.search", carried)
     if not paging:
         out.pop("next_cursor", None)
+    _search_summary(out)
+
+
+def _search_summary(out: dict[str, Any]) -> None:
     as_of = out.get("as_of")
-    if isinstance(as_of, dict) and as_of.get("commit") and as_of.keys() <= _FRESH_AS_OF:
+    if (
+        isinstance(as_of, dict)
+        and as_of.get("status") == "fresh"
+        and as_of.get("commit")
+        and as_of.keys() <= _FRESH_AS_OF
+    ):
         out["as_of"] = {"commit": as_of["commit"]}
     for key in ("abstain", "matched_files"):
         if not out.get(key):
             out.pop(key, None)
+
+
+def _search_preview(out: dict[str, Any]) -> None:
+    # The op priced these numbered lines. Matching them again loses indentation.
+    keys = ("path", "start_line", "end_line", "body", "elided", "next")
+    rows = [{k: row[k] for k in keys if row.get(k)} for row in out.get("results", [])]
+    out["results"] = rows
+    _search_summary(out)
+    # Unchanged files can have different indexed commits even on a fresh index.
+    if len(rows) < 2:
+        return
+    hint = rows[0].get("next")
+    if (
+        isinstance(hint, str)
+        and re.fullmatch(r"code\.read expected_commit=[a-f0-9]{40}", hint)
+        and all(row.get("body") and row.get("next") == hint for row in rows)
+    ):
+        out["defaults"] = {"next": hint}
+        for row in rows:
+            del row["next"]
 
 
 def _lean_symbol(out: dict[str, Any]) -> None:
@@ -973,6 +1030,13 @@ def lean_code(
         )
         if note:
             out["search_note"] = note
+        if (arguments or {}).get("bodies") == "paths":
+            out["results"] = [{"path": row["path"]} for row in out.get("results", [])]
+            _search_summary(out)
+            return out
+        if (arguments or {}).get("bodies") == "preview":
+            _search_preview(out)
+            return out
         if search_as_places(arguments):
             _search_places(out, payload.get("results"), arguments or {})
             return out

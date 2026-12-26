@@ -126,6 +126,9 @@ jobs:
           python scripts/codegen/sdk_py_gen.py --check
           python scripts/codegen/sdk_py_client_gen.py --check
           python scripts/codegen/sdk_py_admin_gen.py --check
+      # The SDKs that map refusal reasons read these vectors in their tests.
+      - name: generated sdk/testdata/refusal_vectors.json is current
+        run: python scripts/codegen/refusal_vectors.py --check
       # The SDK's copy of the section split, by which `loom docs stale` hashes a
       # checkout's section as the server does, is the server module byte for byte.
       - name: generated loom/_section_split.py is current
@@ -745,9 +748,11 @@ jobs:
           assistant=(--set assistant.nativeEnabled=true --set env.LOOM_ASSISTANT_PROVIDER=fake)
           # TLS on Loom's port; native tools stay in process. The remote transcriber renders with it.
           tls=(--set tls.secretName=ci --set 'ingress.annotations.alb\.ingress\.kubernetes\.io/backend-protocol=HTTPS' --set workers.enabled=true --set networkPolicy.enabled=true "${on[@]}" "${extractor[@]}" "${remote[@]}")
+          # A test cell's fault proxy sidecars (faultProxy), on the web and workers pods.
+          faults=(--set faultProxy.enabled=true --set faultProxy.image.repository=registry.example.com/loom-fault-proxy --set faultProxy.image.tag=ci --set faultProxy.controlUrl=http://loom-fault-gate:8790 --set faultProxy.tokenSecret.name=ci --set faultProxy.gateServiceAccount=loom-fault-gate)
           # Egress lists for both components, so the per-component policies render too.
           components=(--set-json 'networkPolicy.components.web.httpsCidrs=[{"cidr":"203.0.113.0/24","port":443}]' --set-json 'networkPolicy.components.workers.httpsPods=[{"namespace":"proxy","matchLabels":{"app":"egress-proxy"},"port":3128}]')
-          all=(--set workers.enabled=true --set workers.replicaCount=2 --set autoscaling.enabled=true --set networkPolicy.enabled=true --set alerts.prometheusRule.enabled=true --set mustMatchChange.publish=ci --set cellProbe.port=8777 --set settingsFile.memory_ask_recency_weight=0.3 "${on[@]}" "${extractor[@]}" "${transcriber[@]}" "${assistant[@]}" "${components[@]}")
+          all=(--set workers.enabled=true --set workers.replicaCount=2 --set autoscaling.enabled=true --set networkPolicy.enabled=true --set alerts.prometheusRule.enabled=true --set mustMatchChange.publish=ci --set cellProbe.port=8777 --set settingsFile.memory_ask_recency_weight=0.3 "${on[@]}" "${extractor[@]}" "${transcriber[@]}" "${assistant[@]}" "${components[@]}" "${faults[@]}")
           # The PrometheusRule's schema: the CRD catalog at a pinned commit.
           crd='https://raw.githubusercontent.com/datreeio/CRDs-catalog/c86448cbf1a840ca62d119259864863897c8748a/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 
@@ -964,6 +969,10 @@ jobs:
         run: python3 -m scripts.gates.helm_tls
       - name: private cell probe
         run: python3 -m scripts.gates.helm_cell_probe
+      # A test cell's fault proxy: sidecars on the web and workers pods only, the gate's Role,
+      # nothing of it when off, and its refusals.
+      - name: fault proxy
+        run: python3 -m scripts.gates.helm_fault_proxy
       # The cell overlay: git mirrors cloned on the workers pods only, and settings the build has.
       - name: cell values
         run: python3 -m scripts.gates.helm_cell_values
@@ -1138,8 +1147,9 @@ jobs:
     runs-on: ubuntu-latest
     # A numbered part's files weigh about 32 minutes in tests/shard_weights.json, before
     # the setup, in part 1 the native client steps and in part 2 the governance outbox's
-    # run with originals in the bucket; a part runs up to a quarter over its weight.
-    timeout-minutes: 45
+    # run with originals in the bucket; a part runs up to a quarter over its weight. The
+    # isolation part runs its named files against its servers in turn, about 50 minutes.
+    timeout-minutes: ${{ matrix.part == 'isolation' && 60 || 45 }}
     strategy:
       fail-fast: false
       matrix:
@@ -1185,6 +1195,9 @@ jobs:
       # The read parity test registers a live source on this job's ClickHouse, on the
       # loopback address (tests/integration/test_read_op_parity.py).
       LOOM_LIVE_PRIVATE_HOSTS: "127.0.0.1"
+      # The unfurl tests quote pages a host on the loopback address serves over http
+      # (tests/fixtures/unfurl_host.py).
+      LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS: "127.0.0.1"
       # A pure web replica: tests that exercise a worker call its `run_pass`
       # in-process against their own namespace. A live supervisor's workers
       # have no namespace filter and would drain those tests' rows.
@@ -1258,6 +1271,7 @@ jobs:
           pytest -q
           tests/integration/test_provider_empty_twins_live_ch.py
           tests/integration/test_provider_coordination_live_ch.py
+          tests/integration/test_provider_copy_twin_live_ch.py
           tests/integration/test_provider_cleanup_live_ch.py
           tests/integration/test_provider_index_live_ch.py
           tests/integration/test_provider_inventory_live_ch.py
@@ -1292,10 +1306,70 @@ jobs:
           curl -fsS http://127.0.0.1:8790/healthz >/dev/null || { tail -50 extractor.log; exit 1; }
           echo "LOOM_DOCUMENT_EXTRACTOR_URL=http://127.0.0.1:8790" >> "$GITHUB_ENV"
           echo "LOOM_DOCUMENT_EXTRACTOR_TOKEN=$token" >> "$GITHUB_ENV"
+      # A client that declares no session protection (a coding plugin's hook, a native
+      # framework client, the agent setup page's check script) is refused session content
+      # once the deployment's mirror latch is set (docs/architecture/document-sources.md,
+      # The session rule), and the first mirror or a server with mirrored sources on sets
+      # it. Part 1 runs those clients first, against a server with mirrored sources off,
+      # before anything makes a mirror; its last case makes one and checks the latch. Such
+      # a case or file is marked `undeclared` (tests/integration/_session_protection.py).
+      # A failure of one of these steps skips none of the next (`!cancelled()`).
+      - name: Boot control plane with mirrored sources off
+        if: matrix.part == '1'
+        env:
+          LOOM_INSTANCE_LABEL: "ci:integration-unlatched"
+        run: |
+          LOOM_WEB_WORKERS=3 PORT=7781 nohup sh scripts/serve.sh > server-unlatched.log 2>&1 &
+          for _ in $(seq 1 60); do
+            curl -fsS http://localhost:7781/v1/health && exit 0
+            sleep 1
+          done
+          echo "control plane with mirrored sources off never became healthy"
+          tail -100 server-unlatched.log
+          exit 1
+      - name: Mastra native memory against the control plane
+        if: ${{ !cancelled() && matrix.part == '1' }}
+        env:
+          LOOM_BASE_URL: http://localhost:7781
+        run: |
+          token="$(python -c 'from server.auth import keyring; keyring.sign_with_root_only(); from server.auth.jwt import mint_token; print(mint_token(subject="ci-mastra-memory", org="mastra-memory-ci", namespaces=["native"], roles=["writer"], ttl_seconds=600, is_service_account=True))')"
+          echo "::add-mask::$token"
+          LOOM_API_KEY="$token" LOOM_ORG=mastra-memory-ci LOOM_NAMESPACE=native make test-sdk-mastra-memory-live
+      - name: TypeScript framework stores against the control plane
+        if: ${{ !cancelled() && matrix.part == '1' }}
+        env:
+          LOOM_BASE_URL: http://localhost:7781
+        run: |
+          token="$(python -c 'from server.auth import keyring; keyring.sign_with_root_only(); from server.auth.jwt import mint_token; print(mint_token(subject="ci-store-per-item", org="store-per-item-ci", namespaces=["stores"], roles=["admin"], ttl_seconds=600, is_service_account=True))')"
+          echo "::add-mask::$token"
+          LOOM_API_KEY="$token" LOOM_ORG=store-per-item-ci LOOM_NAMESPACE=stores make test-sdk-stores-live
+      - name: Native Google ADK live tests (Python and TypeScript)
+        if: ${{ !cancelled() && matrix.part == '1' }}
+        env:
+          LOOM_BASE_URL: http://localhost:7781
+        run: python -m tests.integration._google_adk_ci "$RUNNER_TEMP/loom-adk-client"
+      - name: pytest the cases that need a deployment without the latch
+        if: ${{ !cancelled() && matrix.part == '1' }}
+        env:
+          LOOM_BASE_URL: http://localhost:7781
+        run: >-
+          pytest -q -m undeclared tests/integration
+          --ignore=tests/integration/test_mirror_latch_at_creation.py
+          --ignore=tests/integration/test_cross_principal_leakage.py
+          --ignore=tests/integration/test_read_scope_isolation.py
+      # It makes a mirror, which sets the latch: it runs after every case above.
+      - name: pytest the mirror that sets the latch
+        if: ${{ !cancelled() && matrix.part == '1' }}
+        env:
+          LOOM_BASE_URL: http://localhost:7781
+        run: pytest -q tests/integration/test_mirror_latch_at_creation.py
       # The image's launcher with several web processes, so state that must
-      # bind every process (rate limits, budgets, schema caches) is tested.
+      # bind every process (rate limits, budgets, schema caches) is tested. Mirrored
+      # sources are on, as a mirrored assignment needs, so the latch is set from its boot.
       - name: Boot control plane
-        if: matrix.part != 'isolation'
+        if: ${{ !cancelled() && matrix.part != 'isolation' }}
+        env:
+          LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED: "true"
         run: |
           LOOM_WEB_WORKERS=3 nohup sh scripts/serve.sh > server.log 2>&1 &
           for _ in $(seq 1 60); do
@@ -1305,23 +1379,11 @@ jobs:
           echo "control plane never became healthy"
           tail -100 server.log
           exit 1
-      - name: Mastra native memory against the control plane
-        if: matrix.part == '1'
-        run: |
-          token="$(python -c 'from server.auth import keyring; keyring.sign_with_root_only(); from server.auth.jwt import mint_token; print(mint_token(subject="ci-mastra-memory", org="mastra-memory-ci", namespaces=["native"], roles=["writer"], ttl_seconds=600, is_service_account=True))')"
-          echo "::add-mask::$token"
-          LOOM_API_KEY="$token" LOOM_ORG=mastra-memory-ci LOOM_NAMESPACE=native make test-sdk-mastra-memory-live
-      - name: TypeScript framework stores against the control plane
-        if: matrix.part == '1'
-        run: |
-          token="$(python -c 'from server.auth import keyring; keyring.sign_with_root_only(); from server.auth.jwt import mint_token; print(mint_token(subject="ci-store-per-item", org="store-per-item-ci", namespaces=["stores"], roles=["admin"], ttl_seconds=600, is_service_account=True))')"
-          echo "::add-mask::$token"
-          LOOM_API_KEY="$token" LOOM_ORG=store-per-item-ci LOOM_NAMESPACE=stores make test-sdk-stores-live
       # A local S3-compatible store for the document object-store tests
       # (tests/integration/test_document_object_store_live.py).
       - name: Start a local S3-compatible store
         id: s3
-        if: matrix.part != 'isolation'
+        if: ${{ !cancelled() && matrix.part != 'isolation' }}
         run: |
           docker run -d --name loom-ci-s3 -p 127.0.0.1:5000:5000 \
             motoserver/moto@sha256:32d7805d8bd4c81db789c4fff2c36f96a8837cbd8e7a3853116b6516b9490dde
@@ -1334,18 +1396,20 @@ jobs:
       # Split ordinary integration cases over the parts. Signed mirror HTTP cases, the
       # result audience labels and the evidence pack's role cases, which an auth-off server
       # answers for any caller as for a platform admin, run in the authenticated isolation
-      # step below on every pull request, and the two tenant-isolation files in the
-      # tenant-isolation job.
+      # step below on every pull request, the two tenant-isolation files in the
+      # tenant-isolation job, and the cases marked `undeclared`, which need a deployment
+      # without the latch, in part 1's steps above.
       - name: pytest (this part of tests/integration)
-        if: matrix.part != 'isolation'
+        if: ${{ !cancelled() && matrix.part != 'isolation' }}
         env:
           SHARD_PART: ${{ matrix.part }}
           LOOM_TEST_SHARD: ${{ matrix.part }}/8
         run: >-
-          pytest tests/integration -q --durations=20
+          pytest tests/integration -q --durations=20 -m "not undeclared"
           --ignore=tests/integration/test_mirror_checked_search_http.py
           --ignore=tests/integration/test_mirror_checked_list_http.py
           --ignore=tests/integration/test_per_item_reads.py
+          --ignore=tests/integration/test_collection_per_item_limits.py
           --ignore=tests/integration/test_sdk_per_item_recall.py
           --ignore=tests/integration/test_usage_meter_requests.py
           --ignore=tests/integration/test_cross_principal_leakage.py
@@ -1390,12 +1454,9 @@ jobs:
           done
           curl -fsS http://localhost:7780/v1/health >/dev/null || { tail -100 server-bucket.log; exit 1; }
           pytest -q tests/integration/test_governance_outbox.py
-      - name: Native Google ADK live tests (Python and TypeScript)
-        if: matrix.part == '1'
-        run: python -m tests.integration._google_adk_ci "$RUNNER_TEMP/loom-adk-client"
       # The tenant-isolation gates against a server that enforces auth. The numbered
       # parts run them with auth off, where every token is ignored and no refusal is seen.
-      # The three checks of the isolation gates part are independent: a failure in
+      # The checks of the isolation gates part are independent: a failure in
       # one does not skip the next (`!cancelled()`).
       - name: Boot control plane with auth on
         id: auth_on
@@ -1460,6 +1521,17 @@ jobs:
           LOOM_BASE_URL: http://localhost:7778
           RUSTUP_TOOLCHAIN: stable
         run: pytest -q tests/integration/_rust_sdk_ci.py
+      # Its clients declare no session protection (`loom onboard`'s smoke test, a plugin's
+      # hook), so it runs before the next step makes the first mirror on this database.
+      - name: pytest isolation gates whose clients declare nothing (auth on)
+        if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
+        env:
+          LOOM_AUTH_REQUIRED: "true"
+          LOOM_BASE_URL: http://localhost:7778
+        run: >-
+          pytest -q
+          tests/integration/test_onboard_tenant.py
+          tests/integration/test_plugin_run_ledger.py::test_an_answer_in_the_session_is_the_persons_decision_on_the_run
       - name: pytest isolation gates (auth on)
         if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
         env:
@@ -1467,7 +1539,7 @@ jobs:
           LOOM_BASE_URL: http://localhost:7778
           LOOM_CH_ANALYSIS_PROBE_INTERVAL_S: "10"
           # This server's assistant answers with its offline provider (set where it
-          # boots), so the test that asks it a question runs.
+          # boots), so the tests that ask it a question run.
           LOOM_TEST_ASSISTANT_OFFLINE: "1"
         run: >-
           pytest -q
@@ -1477,15 +1549,24 @@ jobs:
           tests/integration/test_assistant_history.py
           tests/integration/test_assistant_refusals.py
           tests/integration/test_assistant_options.py
+          tests/integration/test_assistant_chat_contract.py
           tests/integration/test_assistant_turn_keys.py
+          tests/integration/test_assistant_answer_set.py
+          tests/integration/test_assistant_sink.py
+          tests/integration/test_assistant_live.py
+          tests/integration/test_answer_feedback.py
+          tests/integration/test_answer_defaults.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_write_labels_http.py
+          tests/integration/test_label_shadow_reads.py
+          tests/integration/test_label_lapse.py
+          tests/integration/test_labelled_audit_rows.py
+          tests/integration/test_stewardship_labels.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
           tests/integration/test_token_toolset.py
           tests/integration/test_plugin_context_session.py
           tests/integration/_sdk_handoff_ci.py
-          tests/integration/test_onboard_tenant.py
           tests/integration/test_session_briefs.py
           tests/integration/test_blacklist.py
           tests/integration/test_sensitivity_high_canary.py
@@ -1495,7 +1576,8 @@ jobs:
           tests/integration/test_questions.py
           tests/integration/test_cli_questions.py
           tests/integration/test_plugin_run_ledger.py::test_the_person_is_told_of_their_own_questions_and_the_agent_of_none
-          tests/integration/test_plugin_run_ledger.py::test_an_answer_in_the_session_is_the_persons_decision_on_the_run
+          tests/integration/test_plugin_labels.py
+          tests/integration/test_label_journeys.py
           tests/integration/test_run_retract_credit.py
           tests/integration/test_mcp_session_run_scope.py
           tests/integration/test_read_receipts_narrowed_token.py
@@ -1506,16 +1588,15 @@ jobs:
           tests/integration/test_slack_private_mirror_http.py
           tests/integration/test_recording_attendee_read.py
           tests/integration/test_per_item_reads.py
+          tests/integration/test_collection_per_item_limits.py
           tests/integration/test_sdk_per_item_recall.py
-          tests/integration/test_assigned_mirror_source.py::test_the_probe_is_invisible_to_every_other_principal
-          tests/integration/test_assigned_mirror_source.py::test_a_list_older_than_the_bound_is_withheld_and_counted
-          tests/integration/test_assigned_mirror_source.py::test_a_groups_only_list_admits_nobody
-          tests/integration/test_assigned_mirror_source.py::test_a_widened_list_admits_the_reader_it_adds
           tests/integration/test_permission_bound_cap.py::test_a_namespace_admin_cannot_raise_the_cap
-          tests/integration/test_access_explain.py
           tests/integration/test_result_audience_labels.py
-          tests/integration/test_library_sources_surfaces.py
-          tests/integration/test_discoverability.py
+          tests/integration/test_read_labels.py
+          tests/integration/test_audience_reads.py
+          tests/integration/test_audience_leakage.py
+          tests/integration/test_audience_surfaces.py
+          tests/integration/test_public_grant.py
           tests/integration/test_ops_incidents.py
           tests/integration/test_knowledge_suites.py
           tests/integration/test_knowledge_suite_drafts.py
@@ -1532,6 +1613,7 @@ jobs:
           tests/integration/test_copy_rule_runs_worker.py
           tests/integration/test_instructions.py
           tests/integration/test_new_op_roles.py
+          tests/integration/test_deployment_status_reach.py
           tests/integration/test_cost_summary.py::test_by_model_org_wide_reads_only_the_tokens_namespaces
           tests/integration/test_egress_allowlist.py
           tests/integration/test_cost_measures.py::test_a_token_of_another_namespace_or_org_reads_no_measure_of_team_a
@@ -1541,6 +1623,72 @@ jobs:
           tests/integration/test_compliance_sections.py
           tests/integration/test_compliance_residency.py
           tests/integration/test_compliance_scale.py
+      # A new mirrored assignment needs mirrored sources on, which the server above leaves
+      # off as a deployment does by default: the cases that make one run against a second
+      # auth-on server on the same database with the setting on.
+      - name: Boot control plane with auth and mirrored sources on
+        id: auth_mirrored
+        if: >-
+          matrix.part == 'isolation' && !cancelled() && steps.issuer.outcome == 'success'
+          && steps.extractor.outcome == 'success'
+        env:
+          LOOM_AUTH_REQUIRED: "true"
+          LOOM_INSTANCE_LABEL: "ci:integration-auth-mirrored"
+          LOOM_CH_ANALYSIS_PROBE_INTERVAL_S: "10"
+          LOOM_ASSISTANT_ENABLED: "true"
+          LOOM_ASSISTANT_PROVIDER: fake
+          LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED: "true"
+        run: |
+          LOOM_WEB_WORKERS=3 PORT=7782 nohup sh scripts/serve.sh > server-auth-mirrored.log 2>&1 &
+          for _ in $(seq 1 60); do
+            curl -fsS http://localhost:7782/v1/health && exit 0
+            sleep 1
+          done
+          echo "auth-on control plane with mirrored sources on never became healthy"
+          tail -100 server-auth-mirrored.log
+          exit 1
+      - name: pytest isolation gates with mirrored sources on (auth on)
+        if: >-
+          matrix.part == 'isolation' && !cancelled() && steps.auth_mirrored.outcome == 'success'
+        env:
+          LOOM_AUTH_REQUIRED: "true"
+          LOOM_BASE_URL: http://localhost:7782
+          LOOM_CH_ANALYSIS_PROBE_INTERVAL_S: "10"
+          LOOM_TEST_ASSISTANT_OFFLINE: "1"
+        run: >-
+          pytest -q
+          tests/integration/test_assigned_mirror_source.py::test_the_probe_is_invisible_to_every_other_principal
+          tests/integration/test_assigned_mirror_source.py::test_a_list_older_than_the_bound_is_withheld_and_counted
+          tests/integration/test_assigned_mirror_source.py::test_a_groups_only_list_admits_nobody
+          tests/integration/test_assigned_mirror_source.py::test_a_widened_list_admits_the_reader_it_adds
+          tests/integration/test_table_contract.py::test_a_per_document_row_is_read_only_by_whom_its_fresh_list_names
+          tests/integration/test_worker_manifest_objects.py::test_a_manifest_row_whose_list_is_stale_is_read_from_no_bucket
+          tests/integration/test_access_explain.py
+          tests/integration/test_library_sources_surfaces.py
+          tests/integration/test_discoverability.py
+          tests/integration/test_audience_leakage.py::test_a_mirrored_copy_never_reaches_another_persons_audience
+          tests/integration/test_audience_leakage.py::test_a_mirrored_card_is_absent_for_the_public
+          tests/integration/test_audience_leakage.py::test_a_mirrored_copy_is_not_counted_for_another_persons_audience
+      # LangChain's knowledge retriever over the mirrored copy of the per-item recall cases,
+      # with the SDK's langchain extra in a private target, outside the server's environment.
+      # The import check comes first: without the extra the case would skip, not fail.
+      - name: Install the LangChain client in a private target
+        id: langchain_client
+        if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
+        run: >-
+          uv pip install --python "$PWD/.venv/bin/python"
+          --target "$RUNNER_TEMP/loom-langchain-client" './sdk/python[langchain]'
+      - name: LangChain retriever per-item reads (auth on)
+        if: >-
+          matrix.part == 'isolation' && !cancelled()
+          && steps.langchain_client.outcome == 'success'
+        env:
+          LOOM_AUTH_REQUIRED: "true"
+          LOOM_BASE_URL: http://localhost:7778
+          PYTHONPATH: ${{ runner.temp }}/loom-langchain-client
+        run: |
+          python -c 'import langchain_core.tools.retriever'
+          pytest -q tests/integration/test_sdk_per_item_recall.py::test_a_knowledge_retriever_serves_the_copy_only_when_the_client_asks
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot),
       # and so do the history policy's cases of an update by id, of a cap by agent, of a
@@ -1585,7 +1733,9 @@ jobs:
           name: server-log-${{ matrix.part }}
           path: |
             server.log
+            server-unlatched.log
             server-auth.log
+            server-auth-mirrored.log
             server-policy.log
             server-bucket.log
             extractor.log
@@ -1600,7 +1750,10 @@ jobs:
     name: pytest integration on the oldest ClickHouse release
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # About 2 minutes of setup and 17 to 20 of pytest, of which the vector index read
+    # cases wait about 150 s (tests/integration/test_vector_index_read.py); a slow runner
+    # takes more.
+    timeout-minutes: 30
     # The posture of the integration job's numbered parts on the other release:
     # tests/unit/test_ci_clickhouse_pin.py holds the two envs equal but for the image.
     env:
@@ -1627,6 +1780,7 @@ jobs:
       LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS: "127.0.0.1"
       LOOM_MEMORY_WEBHOOK_REFRESH_SECONDS: "1"
       LOOM_LIVE_PRIVATE_HOSTS: "127.0.0.1"
+      LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS: "127.0.0.1"
       LOOM_BACKGROUND_WORKERS: "off"
       LOOM_INSTANCE_LABEL: "ci:integration"
       LOOM_CODE_ORG: ci
@@ -1639,7 +1793,10 @@ jobs:
       - *integration_install
       - *integration_clickhouse
       - *integration_migrate
+      # Mirrored sources on, as the numbered parts' server runs them.
       - name: Boot control plane
+        env:
+          LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED: "true"
         run: |
           LOOM_WEB_WORKERS=3 nohup sh scripts/serve.sh > server.log 2>&1 &
           for _ in $(seq 1 60); do
@@ -1896,9 +2053,27 @@ jobs:
           echo "control plane never became healthy"
           tail -100 server.log
           exit 1
+      # `loom import` declares no session protection, and the latch case checks the server
+      # under test while its latch is absent: both need a deployment before its first
+      # mirror, which a storage file makes and which sets the latch. Part 1 runs them before
+      # its storage files (tests/integration/_session_protection.py), then makes the first
+      # mirror and checks that it set the Postgres latch first. A failure of one of these
+      # steps skips none of the next (`!cancelled()`).
+      - name: pytest the Postgres cases that need a deployment without the latch
+        if: ${{ matrix.profile == 'storage' && matrix.part == '1' }}
+        run: >-
+          pytest -q
+          tests/integration/test_mirror_latch_pg.py
+          tests/integration/test_okf_sync.py::test_a_copy_deleted_at_the_target_is_refused_and_a_rejected_one_stays_rejected
+          tests/integration/test_okf_sync.py::test_a_chunk_that_quotes_a_copy_deleted_at_the_target_is_left_out_and_fails_no_run
+          tests/integration/test_okf_sync.py::test_the_items_a_call_leaves_out_are_those_that_quote_a_text_their_own_user_deleted
+          tests/integration/test_okf_sync.py::test_an_export_of_a_source_that_holds_a_rejected_row_is_complete_and_drives_the_prune
+      - name: pytest the Postgres mirror that sets the latch
+        if: ${{ !cancelled() && matrix.profile == 'storage' && matrix.part == '1' }}
+        run: pytest -q tests/integration/test_mirror_latch_at_creation.py
       - name: pytest (Postgres authority, memory, knowledge, isolation and the SQL surface)
         id: storage_pytest
-        if: ${{ matrix.profile == 'storage' }}
+        if: ${{ !cancelled() && matrix.profile == 'storage' }}
         env:
           NATIVE_BOT_BOOTSTRAP_RECEIPT: ${{ runner.temp }}/native-bot-bootstrap-receipt.json
           NATIVE_PREPARED_BOT_PROOF: ${{ runner.temp }}/native-prepared-bot-proof.json
@@ -1919,6 +2094,8 @@ jobs:
           tests/integration/test_worker_setup_ops.py
           tests/integration/test_worker_source_controls.py
           tests/integration/test_worker_source_hints.py
+          tests/integration/test_live_mapped_ops.py
+          tests/integration/test_live_alert_prefetch.py
           tests/integration/test_pg_durable_publish.py
           tests/integration/test_pg_pipeline_metrics.py
           tests/integration/test_pg_retention_sweeps.py
@@ -1929,10 +2106,11 @@ jobs:
           tests/integration/test_signing_keys_pg.py
           tests/integration/test_audit_keys_pg.py
           tests/integration/test_service_accounts_pg.py
+          tests/integration/test_erasure_person_fold_pg.py
           tests/integration/test_bot_flags.py
           tests/integration/test_run_reads_pg.py
+          tests/integration/test_run_read_items_pg.py
           tests/integration/test_label_sets_pg.py
-          tests/integration/test_label_shadow_reads.py::test_a_write_from_a_restricted_read_is_served_only_to_readers_of_both
           tests/integration/test_namespace_invites_pg.py
           tests/integration/test_revocations_oauth_state_pg.py
           tests/integration/test_scim_users_pg.py
@@ -1944,6 +2122,7 @@ jobs:
           tests/integration/test_collection_settings_census.py::test_a_registration_postgres_refuses_leaves_label_person_writes_off
           tests/integration/test_org_identity_ch.py::test_under_the_postgres_authority_a_turn_and_a_removal_run_on_its_rows
           tests/integration/test_org_identity_ch.py::test_under_postgres_a_retirement_leaves_an_alias_rewritten_since_its_pick
+          tests/integration/test_mail_guard_probes.py::test_under_the_postgres_authority_each_person_store_is_read_on_its_head
           tests/integration/test_grant_cache_spellings.py
           tests/integration/test_grants_resolve.py
           tests/integration/test_grant_field_classes.py
@@ -1955,6 +2134,7 @@ jobs:
           tests/integration/test_live_postgres.py
           tests/integration/test_audit_verifier.py
           tests/integration/test_bench_drain_rate.py
+          tests/integration/test_bench_documents_ladder_pg.py
           tests/integration/test_pg_lanes.py
           tests/integration/test_usage_cost_live.py
           tests/integration/test_worker_refused_picks.py
@@ -1963,6 +2143,7 @@ jobs:
           tests/integration/test_document_purge.py
           tests/integration/test_document_purge_pg.py
           tests/integration/test_update_metadata_check.py
+          tests/integration/test_older_notes.py
           tests/integration/test_knowledge_guarded_writes.py::test_fifty_guarded_upserts_store_one_under_postgres
           tests/integration/test_decision_lineage.py
           tests/integration/test_decision_lineage_survivors.py
@@ -1971,6 +2152,7 @@ jobs:
           tests/integration/test_decision_related.py
           tests/integration/test_decision_origin.py
           tests/integration/test_decision_time.py
+          tests/integration/test_decision_people_mining_ch.py
           tests/integration/test_store_check.py
           tests/integration/test_kind_reads.py
           tests/integration/test_kind_records.py
@@ -2016,10 +2198,6 @@ jobs:
           tests/integration/test_restored_memory_ids.py
           tests/integration/test_instance_consolidation.py
           tests/integration/test_memory_import.py
-          tests/integration/test_okf_sync.py::test_a_copy_deleted_at_the_target_is_refused_and_a_rejected_one_stays_rejected
-          tests/integration/test_okf_sync.py::test_a_chunk_that_quotes_a_copy_deleted_at_the_target_is_left_out_and_fails_no_run
-          tests/integration/test_okf_sync.py::test_the_items_a_call_leaves_out_are_those_that_quote_a_text_their_own_user_deleted
-          tests/integration/test_okf_sync.py::test_an_export_of_a_source_that_holds_a_rejected_row_is_complete_and_drives_the_prune
           tests/integration/test_memory_get.py
           tests/integration/test_structured_value_strings.py
           tests/integration/test_served_reads.py
@@ -2064,6 +2242,7 @@ jobs:
           tests/integration/test_restore_erases_again.py
           tests/integration/test_copy_refusal_names_rows.py
           tests/integration/test_memory_conflicts.py
+          tests/integration/test_ended_memory_peers.py
           tests/integration/test_restate_flags.py
           tests/integration/test_memory_touch.py
           tests/integration/test_memory_amend.py
@@ -2085,6 +2264,7 @@ jobs:
           tests/integration/test_memory_set_audit_ack.py::test_a_postgres_write_keeps_its_receipt_when_the_audit_emit_fails
           tests/integration/test_memory_clean_up.py::test_a_listed_memory_expires_at_the_version_listed
           tests/integration/test_clean_up_auto.py::test_a_misleading_memory_expires_once_and_an_undo_brings_it_back
+          tests/integration/test_clean_up_auto.py::test_deleted_only_says_which_deleted_rows_a_restore_would_refuse
           tests/integration/test_consolidate_apply.py
           tests/integration/test_memory_valid_at.py
           tests/integration/test_memory_verify.py
@@ -2160,6 +2340,7 @@ jobs:
           tests/integration/test_cell_bot_bootstrap_native.py
           tests/integration/test_capacity_observations_native.py
           tests/integration/test_cell_attach.py
+          tests/integration/test_write_trace.py
           tests/integration/test_authority_migrate.py
           tests/integration/test_partition_layout_live_ch.py
           tests/integration/test_cell_place.py
@@ -2191,8 +2372,11 @@ jobs:
           tests/integration/test_cache_generations_pg.py
           tests/integration/test_pg_mirrors_pg.py
           tests/integration/test_namespaces_head_pg.py
+          tests/integration/test_content_directory_pg.py
           tests/integration/test_namespace_registry_columns.py
           tests/integration/test_namespace_grants_head_pg.py
+          tests/integration/test_grant_expiry.py
+          tests/integration/test_org_admin_administers_access.py
           tests/integration/test_groups_collections_head_pg.py
           tests/integration/test_runtime_overrides_head_pg.py
           tests/integration/test_provider_configuration_head_pg.py
@@ -2236,8 +2420,12 @@ jobs:
           tests/integration/test_conversation_states_pg.py
           tests/integration/test_shared_heads_pg.py
           tests/integration/test_knowledge_sources_pg.py
+          tests/integration/test_absorb_sealed_pg.py
+          tests/integration/test_move_pg.py
+          tests/integration/test_authority_switch_pg.py
           tests/integration/test_conversation_saved_messages_live_ch.py
           tests/integration/test_conversation_unsave_message_live_ch.py
+          tests/integration/test_conversation_embed_repair_live_ch.py
           tests/integration/test_knowledge_source_lists_pg.py
           tests/integration/test_source_sync_pods.py
           tests/integration/test_conversation_saves_pg.py
@@ -2321,6 +2509,7 @@ jobs:
           tests/integration/test_ivf_method.py
           tests/integration/test_erasure_chunk_vectors.py
           tests/integration/test_chunk_ivf_rows.py
+          tests/integration/test_chunk_vector_writes.py
           tests/integration/test_chunk_terms_worker_ch.py
           tests/integration/test_instance_transfers_pg.py
           tests/integration/test_instance_export_shadows_pg.py
@@ -2340,7 +2529,6 @@ jobs:
           tests/integration/test_worker_copy_withhold.py
           tests/integration/test_mirror_reader_evidence.py
           tests/integration/test_mirror_session_latch_native.py
-          tests/integration/test_mirror_latch_pg.py
           tests/integration/test_mirror_search_chunk_keys.py
           tests/integration/test_mirror_title_projection.py
           tests/integration/test_mirror_ask_http.py
@@ -2535,6 +2723,17 @@ jobs:
           echo "auth-on control plane never became healthy"
           tail -100 server-auth.log
           exit 1
+      # Its clients declare no session protection (`loom onboard`'s smoke test, a plugin's
+      # hook), so it runs before the next step makes the first mirror on this database.
+      - name: pytest isolation gates whose clients declare nothing (Postgres authority, auth on)
+        if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
+        env:
+          LOOM_AUTH_REQUIRED: "true"
+          LOOM_BASE_URL: http://localhost:7778
+        run: >-
+          pytest -q
+          tests/integration/test_onboard_tenant.py
+          tests/integration/test_plugin_run_ledger.py::test_an_answer_in_the_session_is_the_persons_decision_on_the_run
       # The isolation part's files that write or read memory; the two tenant-isolation files
       # run in the tenant-isolation job. The run claims file runs here too, because a claim
       # is a `loom.run_claims` row under this authority. The projection failures file writes
@@ -2554,7 +2753,13 @@ jobs:
       # only under auth, and only this authority counts an org's documents against its limit.
       # A completed answer's turn key marker is a sealed row of this authority's idempotency
       # table, so the turn key file runs here too. A plugin session on the read listing writes
-      # memory with a person's agent token, so its file runs here as well.
+      # memory with a person's agent token, so its file runs here as well. Only a server
+      # that enforces auth labels a write, and a parked memory page reads its rows' label
+      # columns from the Postgres heads, so the label shadow file runs here and in the
+      # ClickHouse job's auth-on step.
+      # A person's wrong label on an answer files its review drafts as knowledge reports,
+      # Postgres heads under this authority, with the server's actor in place of the
+      # caller's.
       - name: pytest isolation gates (Postgres authority, auth on)
         if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
         env:
@@ -2572,27 +2777,29 @@ jobs:
           tests/integration/test_plugin_context_session.py
           tests/integration/_sdk_handoff_ci.py
           tests/integration/test_mcp_session_run_scope.py
-          tests/integration/test_onboard_tenant.py
           tests/integration/test_blacklist.py
           tests/integration/test_mirror_checked_search_http.py
           tests/integration/test_mirror_checked_list_http.py
           tests/integration/test_per_item_reads.py
+          tests/integration/test_collection_per_item_limits.py
           tests/integration/test_sdk_per_item_recall.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_sensitivity_high_canary.py
           tests/integration/test_run_presence_leakage.py
           tests/integration/test_pg_authority.py
+          tests/integration/test_answer_feedback.py::test_a_persons_wrong_files_a_draft_on_each_cited_item_still_at_its_version
           tests/integration/test_run_begin_claims.py
+          tests/integration/test_labelled_audit_rows.py
           tests/integration/test_tenant_quota_routes.py
           tests/integration/test_copy_rule_unattended.py::test_a_requested_run_proposes_under_the_postgres_authority
           tests/integration/test_copy_rule_runs_worker.py::test_a_scheduled_pass_proposes_under_the_postgres_authority
           tests/integration/test_copy_rule_runs_worker.py::test_a_pass_stopped_between_a_rules_writes_and_its_run_record_copies_nothing_twice
           tests/integration/test_copy_rule_preview.py::test_a_rule_with_served_to_runs_under_the_postgres_authority
           tests/integration/test_plugin_run_ledger.py::test_the_person_is_told_of_their_own_questions_and_the_agent_of_none
-          tests/integration/test_plugin_run_ledger.py::test_an_answer_in_the_session_is_the_persons_decision_on_the_run
           tests/integration/test_extraction_status_mine.py::test_only_the_queuing_principal_requeues_its_failed_job
           tests/integration/test_extraction_status_mine.py::test_a_held_job_is_reported_over_http_and_mcp
           tests/integration/test_assistant_turn_keys.py
+          tests/integration/test_label_shadow_reads.py
       # Last in each storage part: `loom reconcile` acts on the whole database, the
       # part's storage tests' rows included, so it runs after them in its files' order.
       # Every part runs it, so it reconciles what each storage file leaves behind.
@@ -2655,9 +2862,14 @@ jobs:
       LOOM_LATENCY_BUDGET_MULTIPLIER: "10"
       LOOM_BACKGROUND_WORKERS: "off"
       LOOM_INSTANCE_LABEL: "ci:tenant-isolation"
+      # The leakage file's unfurl case quotes a page a host on the loopback address serves
+      # over http (tests/fixtures/unfurl_host.py).
+      LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS: "127.0.0.1"
       # The assistant on its offline provider, which calls no model.
       LOOM_ASSISTANT_ENABLED: "true"
       LOOM_ASSISTANT_PROVIDER: fake
+      # Mirrored sources on, as the probe cases' mirrored assignments need.
+      LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED: "true"
       # The deployment's default code namespace, which the leakage file's code-scope cases
       # resolve bare code.* calls to.
       LOOM_CODE_ORG: ci
@@ -2819,6 +3031,61 @@ jobs:
       - name: Published build event-view compatibility
         run: python scripts/gates/mixed_version.py --require --base v1.5.0 --schema-from-head
 
+  # The upgrade from the newest release, every move up the deployment ladder, and team
+  # deployments absorbed into a central one of each shape, the same data read back after each
+  # (scripts/gates/deployment_moves.py). The release runs on the ClickHouse its chart pins;
+  # the moves' targets on the resolved release. One job a stage: each starts its own
+  # deployments, and together they outrun one job's limit.
+  deployment-moves:
+    needs: [validate-ref, clickhouse]
+    name: deployment moves (${{ matrix.stage }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: [ladder, lite, consolidate, consolidate-pg]
+    env:
+      LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the release tags
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Install Loom from uv.lock (dev, code extras)
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: |
+          uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      # Only the lite stage opens chDB.
+      - name: Install the newest engine Lite takes
+        if: matrix.stage == 'lite'
+        run: |
+          engine=$(sed -n 's/^ *"\(chdb-core>=[^"]*\)".*/\1/p' lite/pyproject.toml)
+          uv pip install --python "$PWD/.venv/bin/python" "$engine"
+      # The ladder's moves each carry 3000 memories and 200000 agent events.
+      - name: The ${{ matrix.stage }} stage
+        env:
+          STAGE: ${{ matrix.stage }}
+        run: >-
+          python scripts/gates/deployment_moves.py --require --bulk 200000
+          --work "$RUNNER_TEMP/moves" --stage "$STAGE"
+      - name: Upload the logs on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deployment-moves-logs-${{ matrix.stage }}
+          path: ${{ runner.temp }}/moves/*.log
+
   sdk-rust:
     needs: validate-ref
     name: rust sdk (${{ matrix.rust }}, ${{ matrix.mode }}, fmt, tests, clippy, docs, package)
@@ -2965,12 +3232,13 @@ jobs:
           node-version: "22.13.0"
           package-manager-cache: false
       # Build tools run above on the development runtime. The packed SDK, with the locked
-      # Anthropic 1.8 baseline, runs at its floor, as does the 1.11 band below.
+      # Anthropic 1.8 baseline, runs at its floor, as do the Anthropic and OpenAI Agents
+      # bands below.
       - name: Distribution and packed consumers on minimum Node
         working-directory: sdk/typescript
         run: npm run test:dist
-      # Keep the locked 1.8 baseline above and qualify the other supported band
-      # against the same source, native tool runner and package exports.
+      # Keep the locked 1.8 baseline above and qualify the 1.11 and 1.25 bands against the
+      # same source, native tool runner and package exports.
       - name: Claude memory tool with Anthropic 1.11
         working-directory: sdk/typescript
         run: |
@@ -2979,6 +3247,52 @@ jobs:
           ln -s "$GITHUB_WORKSPACE/.github/anthropic-sdk-1.11/node_modules/@anthropic-ai/sdk" node_modules/@anthropic-ai/sdk
           npm run type-check
           npx vitest run src/integrations/claude-memory.test.ts src/integrations/claude-memory-runner.test.ts
+          npx vitest run --config vitest.dist.config.ts test/package/exports.test.ts
+      - name: Claude memory tool with Anthropic 1.25
+        working-directory: sdk/typescript
+        run: |
+          npm ci --prefix ../../.github/anthropic-sdk-1.25 --ignore-scripts --no-audit --no-fund
+          rm -r node_modules/@anthropic-ai/sdk
+          ln -s "$GITHUB_WORKSPACE/.github/anthropic-sdk-1.25/node_modules/@anthropic-ai/sdk" node_modules/@anthropic-ai/sdk
+          npm run type-check
+          npx vitest run src/integrations/claude-memory.test.ts src/integrations/claude-memory-runner.test.ts
+          npx vitest run --config vitest.dist.config.ts test/package/exports.test.ts
+      # The locked dev dependency qualifies the OpenAI Agents SDK peer's 0.22 band; this
+      # qualifies the 0.25 band against the same source and package exports.
+      - name: OpenAI Agents adapter with @openai/agents 0.25
+        working-directory: sdk/typescript
+        run: |
+          npm ci --prefix ../../.github/openai-agents-0.25 --ignore-scripts --no-audit --no-fund
+          rm -r node_modules/@openai/agents
+          ln -s "$GITHUB_WORKSPACE/.github/openai-agents-0.25/node_modules/@openai/agents" node_modules/@openai/agents
+          npm run type-check
+          npx vitest run src/integrations/openai-agents.test.ts
+          npx vitest run --config vitest.dist.config.ts test/package/exports.test.ts
+      # The ADK and Mastra bands' dependencies need Node 22.17 and 22.22, above the floor
+      # the steps above end on, so those bands run last, on the development runtime, against
+      # the same source.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Google ADK memory service with @google/adk 2.7
+        working-directory: sdk/typescript
+        run: |
+          npm ci --prefix ../../.github/google-adk-2.7 --ignore-scripts --no-audit --no-fund
+          rm -r node_modules/@google/adk
+          ln -s "$GITHUB_WORKSPACE/.github/google-adk-2.7/node_modules/@google/adk" node_modules/@google/adk
+          npm run type-check
+          npx vitest run src/integrations/google-adk.test.ts
+      # The locked dev dependency qualifies the @mastra/core peer's 1.83 band; this
+      # qualifies the 1.91 band with the same locked @mastra/memory the guide pins.
+      - name: Mastra adapter with @mastra/core 1.91
+        working-directory: sdk/typescript
+        run: |
+          npm ci --prefix ../../.github/mastra-1.91 --ignore-scripts --no-audit --no-fund
+          rm -r node_modules/@mastra/core
+          ln -s "$GITHUB_WORKSPACE/.github/mastra-1.91/node_modules/@mastra/core" node_modules/@mastra/core
+          npm run type-check
+          npx vitest run src/integrations/mastra.test.ts src/integrations/mastra-memory.test.ts
           npx vitest run --config vitest.dist.config.ts test/package/exports.test.ts
 
   sdk-python-adapters:
@@ -3063,13 +3377,18 @@ jobs:
 
   langflow-extension:
     needs: validate-ref
-    name: Langflow extension wheel (py ${{ matrix.python }})
+    name: Langflow extension wheel (py ${{ matrix.python }}, LFX ${{ matrix.lfx }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Both ends of the allowed range: its lowest LFX and a release of its newest minor.
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.11", "3.12"]
+        include:
+          - python: "3.11"
+            lfx: "1.13.3"
+          - python: "3.12"
+            lfx: "1.14.1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -3088,15 +3407,17 @@ jobs:
           tar -xzf "$RUNNER_TEMP"/langflow-extension-dist/*.tar.gz -C "$RUNNER_TEMP/langflow-sdist"
           uv build "$RUNNER_TEMP"/langflow-sdist/* --wheel --out-dir "$RUNNER_TEMP/langflow-rebuilt-dist"
       - name: Install and discover the extension outside the checkout
+        env:
+          LFX_VERSION: ${{ matrix.lfx }}
         run: |
           uv venv --python "$(command -v python)" "$RUNNER_TEMP/langflow-extension-venv"
           uv pip install --python "$RUNNER_TEMP/langflow-extension-venv/bin/python" \
             "$RUNNER_TEMP"/langflow-sdk-dist/*.whl \
-            "$RUNNER_TEMP"/langflow-rebuilt-dist/*.whl "lfx==1.13.3"
+            "$RUNNER_TEMP"/langflow-rebuilt-dist/*.whl "lfx==$LFX_VERSION"
           uv pip check --python "$RUNNER_TEMP/langflow-extension-venv/bin/python"
           cd "$RUNNER_TEMP"
           env -u PYTHONPATH "$RUNNER_TEMP/langflow-extension-venv/bin/python" -I \
             "$GITHUB_WORKSPACE/scripts/gates/langflow_extension_smoke.py" \
             "$GITHUB_WORKSPACE" "$RUNNER_TEMP/langflow-extension-dist" \
             "$RUNNER_TEMP/langflow-rebuilt-dist" \
-            "$RUNNER_TEMP/langflow-sdk-dist"
+            "$RUNNER_TEMP/langflow-sdk-dist" "$LFX_VERSION"

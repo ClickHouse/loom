@@ -130,7 +130,7 @@ async def test_a_pinned_and_a_recent_entry_name_the_class_of_their_row(
 ) -> None:
     """A pinned or recent entry names the copied class of its row, and a knowledge one its
     document's, so the fence reaches a copied entry's text; `""` for Loom's own text, and
-    `imported` for a row that names no class, as its guidance then reads too. Fails when
+    `imported` for a row that names no class, whose guidance names `unknown`. Fails when
     an entry names none: a restored pin is then served unfenced."""
     pin = _row("auth", "Auth is moving to tokens.", pinned=1, source_class="imported")
     recent = _row("login", "Login takes a passkey.", source_class="asserted")
@@ -141,12 +141,14 @@ async def test_a_pinned_and_a_recent_entry_name_the_class_of_their_row(
         ("login", ""),
         ("deploys", "imported"),  # a row written before rows stored a class
     ]
-    # The guidance of the row that names no class reads `imported`, not `unknown`.
+    # The guidance names the class its row stores, `unknown` for a row that stores none.
     guidance = [e.use_guidance.source_class for e in fill.entries if e.use_guidance]
-    assert guidance == ["imported", "asserted", "imported"]
+    assert guidance == ["imported", "asserted", "unknown"]
+    # A knowledge hit names the class its document is read by, which the entry reads as it
+    # is: `imported` for a document that stores none (`search._provenance`).
     hits = [
         SimpleNamespace(content=f"Rotate keys {n}.", source_uri=f"kb://{n}.md", source_class=c)
-        for n, c in (("yearly", "external"), ("monthly", "asserted"), ("weekly", ""))
+        for n, c in (("yearly", "external"), ("monthly", "asserted"), ("weekly", "imported"))
     ]
     entries = stack._render(stack._StackFill(budget=1000), hits).entries
     assert [(e.source_class, e.use_guidance.source_class) for e in entries if e.use_guidance] == [
@@ -162,9 +164,8 @@ async def test_a_procedure_entry_names_the_class_its_guidance_reads(
 ) -> None:
     """A procedure entry names the copied class its guidance read from the procedure's
     row, so the fence reaches a copied procedure's situation and steps, and `imported` for
-    a row that names none, as its guidance then reads in place of `unknown`. Fails when a
-    procedure entry names no class: a restored procedure is then served as steps to
-    follow, unfenced."""
+    a row that names none, whose guidance names `unknown`. Fails when a procedure entry
+    names no class: a restored procedure is then served as steps to follow, unfenced."""
     from server.memory.api.models_procedure import _ProcedureMatch
     from server.memory.domain.use_guidance import guidance_for_row
 
@@ -195,7 +196,7 @@ async def test_a_procedure_entry_names_the_class_its_guidance_reads(
         ("old", "imported"),
     ]
     guidance = [e.use_guidance.source_class for e in fill.entries if e.use_guidance]
-    assert guidance == ["imported", "asserted", "imported"]
+    assert guidance == ["imported", "asserted", "unknown"]
 
 
 @pytest.mark.asyncio

@@ -16,7 +16,7 @@ is in no version.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Final, overload
@@ -138,24 +138,28 @@ def entries(
     return [e for e in out if resumable(e)]
 
 
-def _measured(shown: Callable[[Entry], Any]) -> Measure:
-    """The characters what `shown` makes of an entry, a model or what it dumps to, adds
-    to a reply, as `units.reply_chars` measures the MCP text block. A fill asks once for
-    each entry and each card's header at most, so nothing is kept."""
-
-    def chars(entry: Entry) -> int:
-        value = shown(entry)
-        dumped = value.model_dump(mode="json") if isinstance(value, BaseModel) else value
-        return entry_cost(units.reply_chars(dumped))
-
-    return chars
-
-
-def measure(budget: ReplyBudget) -> Measure:
-    """The characters an entry adds to a reply sent under `budget`: a card's as dumped,
-    with each live operation's `example` as the reply names it
+def measures(budget: ReplyBudget) -> tuple[Measure, Measure]:
+    """The characters an entry adds to a reply sent under `budget`, and those a card
+    entry's `header` adds, as `units.reply_chars` measures the MCP text block: a card's as
+    dumped, with each live operation's `example` as the reply names it
     (`ReplyBudget.part_as_sent`), which over MCP through `loom_op` is 34 characters longer
-    than its dump. No other entry holds a continuation."""
+    than its dump; no other entry holds a continuation. When the transport fences copied
+    text (`ReplyBudget.fences_copied_text`, MCP), the first entry or header that holds a
+    data fence marker, as a card's description or an upstream item's name can, also
+    brings the line MCP writes to say what the markers mean (`units.note_chars`): a fill
+    measures entries in order and keeps those before the first that does not fit, so a
+    page that holds a marker holds the first measured. A fill asks once for each entry
+    and each card's header at most."""
+    noted = not budget.fences_copied_text
+
+    def chars(value: Any) -> int:
+        nonlocal noted
+        dumped = value.model_dump(mode="json") if isinstance(value, BaseModel) else value
+        cost = entry_cost(units.reply_chars(dumped))
+        if not noted and (note := units.note_chars(dumped, 0)):
+            noted = True
+            cost += note
+        return cost
 
     def sent(entry: Entry) -> Any:
         value = entry.value
@@ -164,12 +168,7 @@ def measure(budget: ReplyBudget) -> Measure:
         key = "repository_sets" if value.type == "repository_set" else "sources"
         return budget.part_as_sent(key, [value.model_dump(mode="json")])[0]
 
-    return _measured(sent)
-
-
-def measure_header() -> Measure:
-    """The characters a card entry's `header` adds to a reply."""
-    return _measured(lambda e: header(e.value))
+    return (lambda e: chars(sent(e))), (lambda e: chars(header(e.value)))
 
 
 @dataclass(slots=True)

@@ -1477,7 +1477,12 @@ def heads(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
     now: dict[str, int] = {}
 
     async def read(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
-        return {k: {"version": now[k[-1]], "status": "active"} for k in keys if k[-1] in now}
+        # A real head carries its label columns: an unlabelled row's, here.
+        return {
+            k: {"version": now[k[-1]], "status": "active", "label_set_id": 0, "reach_removed": []}
+            for k in keys
+            if k[-1] in now
+        }
 
     async def mine(org: str) -> Any:
         return SimpleNamespace(namespaces=[NS])
@@ -1539,6 +1544,57 @@ async def test_a_row_with_no_identity_fails_under_a_narrower_read_scope(
     )
     assert [(i, hit.memory_key) for i, hit in served] == [(5, "chunk")]
     assert failed == 1
+
+
+async def test_parked_rows_the_receipt_names_no_row_of_go_to_the_runs_record(
+    heads: dict[str, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page of parked rows runs no leg, and the receipt names no row of an observation
+    or of a chunk with no parent memory: the page notes each such row of a derived shadow
+    it serves with the label columns its leg read, and leaves a fact row to its receipt
+    item."""
+    from server.core import label_scope, request_work
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        shadows = {f"{NS}~derived": (7, 9)}
+        return label_scope.LabelScope(targets=tuple(sorted(targets)), shadows=shadows)
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+
+    def shadow_row(key: str, source: str, label_set_id: int) -> dict[str, Any]:
+        hit = _MemorySearchHit(
+            memory_key=key,
+            memory_type="semantic",
+            content_excerpt=f"what {key} says",
+            distance=0.2,
+            similarity=0.8,
+            namespace=NS,
+            version=7,
+            source=source,
+        )
+        hit._row_identity = ("writer", "u-1", "-")
+        hit._row_namespace = f"{NS}~derived"
+        hit._row_label = (label_set_id, ("finance#0:default_label",), ())
+        return search_pages.parked_row(hit)
+
+    heads.update(kept=7)
+    rows = [
+        _row("kept"),
+        shadow_row("seen", "observation", 7),
+        shadow_row("chunk:s:0", "chunk", 9),
+    ]
+    with request_work.collect_served() as served:
+        hits, failed = await serve_parked_rows(
+            MemorySearchInput(org=ORG, namespace=NS, query="launch plan"),
+            rows,
+            read_scope=stored_read_scope(request_scope()),
+        )
+    assert [(i, hit.memory_key) for i, hit in hits] == [(0, "kept"), (1, "seen"), (2, "chunk:s:0")]
+    assert failed == 0
+    assert served.label_sets == {(f"{NS}~derived", 7), (f"{NS}~derived", 9)}
+    assert served.removals == {"finance#0"}
+    assert served.namespaces == {NS}
+    assert not served.fallback_shadows and not served.fallback_targets
 
 
 def _parked_clip(key: str, text: str, *, governed: bool = False) -> dict[str, Any]:

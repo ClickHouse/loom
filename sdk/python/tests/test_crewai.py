@@ -18,14 +18,14 @@ from typing import Any
 
 import httpx
 import pytest
-from _automatic_fake import automatic_read_sync
+from _automatic_fake import RECALL_PINS, automatic_read_sync
 from crewai import Agent as CrewAgent
 from crewai import Crew, Task
 from crewai.llms.base_llm import BaseLLM
 from crewai.memory.unified_memory import Memory
 from crewai.tools.memory_tools import RecallMemoryTool, RememberTool
 from loom import Agent, SyncAgent
-from loom.errors import BackendUnavailable
+from loom.errors import BackendUnavailable, from_response
 from loom.integrations.crewai import LoomCrewMemory
 from loom.memory import MemorySearchHit, MemorySearchResult
 from loom.session_protection import (
@@ -102,10 +102,8 @@ def test_recall_searches_loom_and_returns_matches() -> None:
             "search",
             ("seat",),
             {
+                **RECALL_PINS,
                 "top_k": 3,
-                "bodies": "full",
-                "explain": False,
-                "auto_touch": True,
                 "namespace_scope": "this",
                 "tags": ["travel"],
                 "user_id": "alice",
@@ -135,8 +133,33 @@ def test_remember_writes_one_content_keyed_memory() -> None:
     assert fake.calls[0] == (
         "set",
         (first.id, "Alice prefers aisle seats"),
-        {"tags": ["crew", "travel"], "user_id": "alice"},
+        {"tags": ["crew", "travel"], "user_id": "alice", "wait_for_verdict": True},
     )
+
+
+# A bot's write refused for declaring nothing when its run read nothing.
+UNDECLARED = {"code": "VALIDATION_FAILED", "reason": "derivation_required", "namespaces": []}
+
+
+class _RefusingMemory(_FakeMemory):
+    """Refuses each set that declares no `labels` with `UNDECLARED`."""
+
+    def set(self, key: str, value: str, **kw: Any) -> dict[str, Any]:
+        if "labels" not in kw:
+            self.calls.append(("refused", (key, value), kw))
+            raise from_response({"detail": UNDECLARED}, 422)
+        return super().set(key, value, **kw)
+
+
+def test_remember_refused_for_declaring_nothing_goes_once_more_declaring_outside_content() -> None:
+    fake = _RefusingMemory()
+    record = _memory(fake, user_id="alice").remember("Alice prefers aisle seats")
+    assert record is not None
+    kw = {"tags": None, "user_id": "alice", "wait_for_verdict": True}
+    assert fake.calls == [
+        ("refused", (record.id, "Alice prefers aisle seats"), kw),
+        ("set", (record.id, "Alice prefers aisle seats"), {**kw, "labels": []}),
+    ]
 
 
 def test_remember_many_sends_the_texts_for_extraction() -> None:
@@ -216,6 +239,8 @@ def test_a_real_sync_agent_posts_memory_search_as_an_automatic_read() -> None:
     assert request.url.path == "/v1/memory.search"
     assert (body["query"], body["top_k"], body["user_id"]) == ("seat", 2, "alice")
     assert body["namespace_scope"] == "this"
+    # The typed client's wire defaults, whatever the namespace's retrieval defaults.
+    assert {k: body[k] for k in RECALL_PINS} == RECALL_PINS
     # The client's own read: its per-item setting and the mark.
     assert (body["include_per_item"], request.headers["X-Loom-Read"]) == ("own", "automatic")
 

@@ -22,13 +22,16 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any, Final, Literal, NamedTuple
 
+from pydantic import BaseModel
+
 from server.core import github_values
-from server.core.errors import BadConfigError, ValidationError
+from server.core.errors import BadConfigError, NotFoundError, ValidationError
+from server.core.listed_names import quoted_name
 from server.core.principals import READS_AS_LABEL, READS_AS_LABEL_RULE, READS_AS_MAX_LABELS
 from server.knowledge.domain import failures, recording_scope, source_probe_state
 from server.knowledge.domain.access_list import AccessList
@@ -226,6 +229,10 @@ NOTION_WORKSPACE_MIGRATION = 378
 # `unshare_bound_s` option. The option is set only once every live process runs it: an
 # older build runs no pass, so it would never hold the bound the option sets.
 NOTION_UNSHARE_MIGRATION = 384
+# The migration whose build first reads a github repository item's `boards` and the
+# kind's `board_rules` option. Either is written only once every live process runs it: an
+# older build refuses the item field on an update and keeps no proposal or board link.
+GITHUB_BOARDS_MIGRATION = 438
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -235,6 +242,8 @@ _GLOB_RE = re.compile(rf"[a-z0-9_*?-]{{1,{MAX_GLOB_CHARS}}}")
 MAX_IGNORE_ENTRIES = 50  # not a setting: the add and update ops' wire contract
 MAX_IGNORE_CHARS = 256  # not a setting: the add and update ops' wire contract
 IGNORE_LISTS = ("ignore_labels", "ignore_issue_authors", "ignore_comment_authors")
+# A repository item's board numbers: GitHub numbers an owner's boards from 1, in an Int.
+MAX_BOARD_NUMBER = 2**31 - 1  # not a setting: the upstream's integer bound
 
 # A source's items, at most.
 MAX_ITEMS = 300  # not a setting: the add and update ops' wire contract
@@ -254,7 +263,7 @@ ITEM_FIELDS: dict[str, dict[str, frozenset[str]]] = {
         "shared_drive": frozenset({"id"}),
         "filter": frozenset({"name_contains", "kinds", "modified_after", "in"}),
     },
-    "github": {"repository": frozenset({"id", "owner", "name", "pulls", *IGNORE_LISTS})},
+    "github": {"repository": frozenset({"id", "owner", "name", "pulls", "boards", *IGNORE_LISTS})},
     "notion": {
         "page": frozenset({"id"}),
         "database": frozenset({"id"}),
@@ -362,11 +371,15 @@ DOCUMENT_MAPS = frozenset(
         "rolling_purge_below",
         "rolling_expired",
         "summaries_judged",  # a recording source's (`recording_summaries.JUDGED_KEY`)
+        "slack_bot_threads_left_out",  # a chat source's (`source_sync_slack.BOT_THREADS_SEEN`)
     }
 )
 # The sync state's end of a source's first full listing that completed, set once: a source
 # without it is still backfilling (mode advice demotes none such).
 FIRST_FULL_KEY = "first_full_at"
+# The sync state's list of the items a source's turns could not read, by name, which
+# `ops.incidents` names beside the failing source: a GitHub source's repositories.
+NO_ACCESS_KEY = "no_access"
 
 
 # The entity kind a source's identity stream records its users as, unless it names
@@ -489,16 +502,16 @@ class KnowledgeSource:
     # only when set.
     recheck_after_s: int = 0
     # Whether a namespace administrator paused the source's sync (`paused_option`): Loom
-    # starts no turn, probe, backfill or live read of it. A turn already running, a pass
-    # that read the registry before the pause, an act that names the source (an item
-    # update's or rotation's probe, `check`, `push_configure`) and a speaker erasure's
-    # preview, which looks up a person's chat member ids with a Slack source's token,
-    # still call its upstream. Its copies follow their clocks meanwhile: a mirrored
-    # source's are withheld once its last listing is older than
-    # `knowledge_source_acl_stale_seconds`, and a namespace source's follow its card's
-    # `deletion_lag_action` once its last complete listing passes the deletion bound.
-    # Stored under PAUSED in a native row's options only when on; a worker row keeps its
-    # own pause in its registration or assignment, and reads False here.
+    # starts no turn, probe, backfill, live read or source media job run of it (the job
+    # waits). A turn already running, a pass that read the registry before the pause, an act
+    # that names the source (an item update's or rotation's probe, `check`,
+    # `push_configure`) and a speaker erasure's preview, which looks up a person's chat
+    # member ids with a Slack source's token, still call its upstream. Its copies follow
+    # their clocks meanwhile: a mirrored source's are withheld once its last listing is
+    # older than `knowledge_source_acl_stale_seconds`, and a namespace source's follow its
+    # card's `deletion_lag_action` once its last complete listing passes the deletion bound.
+    # Stored under PAUSED in a native row's options only when on; a worker row keeps its own
+    # pause in its registration or assignment, and reads False here.
     paused: bool = False
     # Whether the source's worker reads its upstream's users and groups in identity turns,
     # and the entity kind its users are recorded as; set by a namespace administrator on a
@@ -526,6 +539,19 @@ class KnowledgeSource:
     # The namespace's mirror, which the sync sets before a mirrored source's turn; never
     # stored.
     mirror: str = ""
+    # The source's environment tier ('' inherits the deployment's) and a namespace admin's
+    # override for another tier than the deployment's (`environment_tier.override_json`,
+    # '' none). A writer that encodes a held registration's row again carries both through
+    # `same_registration`.
+    tier: str = ""
+    tier_override: str = ""
+
+
+def source_not_found(namespace: str, name: str) -> NotFoundError:
+    """The 404 every source op answers for a source `namespace` does not hold."""
+    return NotFoundError(
+        f"no document source {shown(name)} in {quoted_name(namespace)}", code="SOURCE_NOT_FOUND"
+    )
 
 
 def normalize_name(name: str) -> str:
@@ -1134,7 +1160,8 @@ def _repository_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
     must name the same repository. Each ignore list is stripped, each entry once whatever
     its case, and stored lower-cased: GitHub compares labels and logins without case.
     `pulls` (its change requests become documents too) is stored only when true, so an
-    item sent with it false and one sent without are the same item."""
+    item sent with it false and one sent without are the same item; `boards` (the numbers
+    of the owner's boards whose items are read) only when it names one, sorted, each once."""
     owner, name, sent = raw.get("owner"), raw.get("name"), raw.get("id")
     if owner is None and name is None and isinstance(sent, str) and sent.count("/") == 1:
         owner, name = sent.split("/")
@@ -1155,7 +1182,19 @@ def _repository_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
         raise BadConfigError(f"{where}.pulls: true or false")
     if pulls:
         item["pulls"] = True
+    if boards := _board_numbers(raw.get("boards", []), f"{where}.boards"):
+        item["boards"] = boards
     return item
+
+
+def _board_numbers(raw: Any, where: str) -> list[int]:
+    """A repository item's board numbers as stored: sorted, each once. The source's own
+    bound (`knowledge_boards_per_source_max`) is checked over every item together."""
+    if not isinstance(raw, list) or not all(
+        type(n) is int and 1 <= n <= MAX_BOARD_NUMBER for n in raw
+    ):
+        raise BadConfigError(f"{where}: a list of board numbers, each 1 to {MAX_BOARD_NUMBER}")
+    return sorted(set(raw))
 
 
 def _ignore_list(raw: Any, where: str) -> list[str]:
@@ -1417,12 +1456,59 @@ def wire_kind(src: KnowledgeSource) -> str:
 # The migration that adds `worker_subject`: an assigned source is written only once
 # every live process runs it.
 ASSIGNED_SOURCE_MIGRATION = 124
+# The migration that adds a source's `tier` and `tier_override`: a source takes a tier
+# only once every live process runs it, since an older build's rewrite of the row drops
+# both and would let a held source sync.
+TIER_MIGRATION: Final = 424
+# The fields that name the source an update addresses, not a change of it.
+SOURCE_KEY_FIELDS: Final = frozenset({"org", "namespace", "name"})
+
+
+def changed_fields(input: BaseModel) -> set[str]:
+    """The fields an update sends beside the source's key. A sent field counts unless its
+    value is the field's default, so `paused: false` counts (its default is None) while
+    `add_items: []` does not."""
+    fields = type(input).model_fields
+    return {
+        f
+        for f in input.model_fields_set - SOURCE_KEY_FIELDS
+        if getattr(input, f) != fields[f].get_default(call_default_factory=True)
+    }
+
+
+def changed_alone(input: BaseModel, own: Collection[str], *, reason: str) -> None:
+    """A 422 with `reason` when `input` changes a field outside `own` (`changed_fields`):
+    `own` is set in a call of its own."""
+    if others := sorted(changed_fields(input) - set(own)):
+        mine = " and ".join(sorted(set(own) & input.model_fields_set))
+        raise ValidationError(
+            f"Not saved: change {mine} alone; send {', '.join(others)} in a separate update.",
+            reason=reason,
+            fields=others,
+        )
+
+
+def same_registration(row: KnowledgeSource, held: KnowledgeSource) -> KnowledgeSource:
+    """`row`, a registration encoded again from what a change sends, as the next version of
+    `held`: the held id, creation, tier and tier override carry on, since no encoder is sent
+    them. An owner erasure whose cutoff covered the registration still covers it, and a
+    source held for its tier stays held. Every writer that encodes a held source's row
+    again writes it through this."""
+    return replace(
+        row,
+        source_id=held.source_id,
+        created_at=held.created_at,
+        created_by=held.created_by,
+        tier=held.tier,
+        tier_override=held.tier_override,
+    )
 
 
 def retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
     """The inactive row a retired source leaves. It holds no credential and no `reads_as`
     mapping, whose principals name people, and a crawl's selected addresses, approval and
-    registrant go with it: retirement needs none."""
+    registrant go with it: retirement needs none. Its tier stays, and its tier override,
+    an admin's reason, goes."""
     row = replace(
         src,
         active=False,
@@ -1431,6 +1517,7 @@ def retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
         pending_delete=pending_delete,
         reads_as={},
         reads_as_unread=False,
+        tier_override="",
     )
     history = src.worker_history
     if history is not None and READS_AS in json_object(history.options_json):
@@ -1487,11 +1574,26 @@ def served(src: KnowledgeSource) -> bool:
     )
 
 
+def takes_unfurl(src: KnowledgeSource) -> bool:
+    """Whether `src` may unfurl links to its listed hosts (`server.knowledge.domain.
+    unfurl`): one this build serves, or one assigned to a worker subject, whose puts
+    unfurl. A sync-written mirrored source unfurls nothing."""
+    return served(src) or is_assigned(src)
+
+
 def governed(src: KnowledgeSource) -> bool:
     """Whether a source takes exclusions and document rules: one this build serves, or a
     mirrored source the sync worker writes into its namespace's mirror (`mirror_synced`).
     Its copies live at `home(src)`."""
     return served(src) or mirror_synced(src)
+
+
+def retention_governed(src: KnowledgeSource) -> bool:
+    """Whether a source takes retention: one this build serves, or one assigned to a worker
+    subject whose copies live in the namespace itself, which also takes the first-run
+    backfill window. A mirrored source takes neither: the governance pass reads the
+    source's namespace."""
+    return served(src) or (is_assigned(src) and src.access == NAMESPACE_ACCESS)
 
 
 def mines(src: KnowledgeSource) -> bool:
@@ -2100,6 +2202,10 @@ SYNC_FIELDS: dict[str, type] = {
     "secrets_masked": int,
     "secrets_held": int,
     "documents_refused": int,
+    # A Slack source's: the threads the last turn left out under its bot thread rule, and
+    # those its memory of left-out threads dropped past its bound.
+    "bot_threads_left_out": int,
+    "bot_threads_forgotten": int,
     # The dependency a held turn waits for, shown while the status names it
     # (`dependency_hold_of`). The failed items by class are counted when read (`sync_of`).
     "dependency_hold": dict,
@@ -2165,6 +2271,13 @@ SYNC_FIELDS: dict[str, type] = {
     # The last machine blocks the last turn's derives ignored, each {address, block,
     # reason}.
     "block_issues": list,
+    # When a full listing last and first completed; a mirrored source's namespace row
+    # copies both from its mirror row.
+    "last_full_at": str,
+    FIRST_FULL_KEY: str,
+    # The links the last turn's writes quoted or skipped, by outcome; absent when they
+    # unfurled none.
+    "unfurl": dict,
 }
 
 
@@ -2220,6 +2333,9 @@ def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
     shown = {k: v for k, t in SYNC_FIELDS.items() if isinstance(v := state.get(k), t)}
     if dependency_hold_of(state) is None:
         shown.pop("dependency_hold", None)
+    if isinstance(stated := shown.pop("unfurl", None), dict):  # outcome -> links, each a count
+        if counts := {str(k): v for k, v in stated.items() if type(v) is int and v > 0}:
+            shown["unfurl"] = counts
     if isinstance(waits := state.get("file_waits"), dict):
         shown["failed_counts"] = failures.failed_counts(waits)
     shown.update(recording_scope.window_shown(state.get("window_cursor")))
@@ -2434,8 +2550,9 @@ def full_request_waits(
 
 # What a namespace's readers see of a mirrored source's sync: never its counts, its
 # reasons or its error text, which describe what the mirror holds. Its upstream hold, a
-# dependency and its times, describes none of it, and nor does a recording source's walk
-# progress: days, users counted and times, never a user or a meeting.
+# dependency and its times, describes none of it, nor do the times a full listing last
+# and first completed, and nor does a recording source's walk progress: days, users
+# counted and times, never a user or a meeting.
 _MIRRORED_SYNC_SHOWN = frozenset(
     {
         "requested_at",
@@ -2444,6 +2561,8 @@ _MIRRORED_SYNC_SHOWN = frozenset(
         "dependency_hold",
         "transcription_codes",
         *recording_scope.SHOWN_KEYS,
+        "last_full_at",
+        FIRST_FULL_KEY,
     }
 )
 # What the extraction leg records about documents that wait. With mining off none
@@ -2525,9 +2644,10 @@ __all__ = [
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_FORMATS",
     "GDRIVE_FORMATS_MIGRATION",
-    "GDRIVE_ROLLING_MIGRATION",
     "GDRIVE_MEDIA_KINDS",
     "GDRIVE_MIME_TYPES",
+    "GDRIVE_ROLLING_MIGRATION",
+    "GITHUB_BOARDS_MIGRATION",
     "GITHUB_SOURCE_MIGRATION",
     "GROUP_EVIDENCE",
     "IDENTITY_KIND",
@@ -2549,6 +2669,7 @@ __all__ = [
     "LINEAR_ISSUES_MIGRATION",
     "LINEAR_ITEM_BOUNDS",
     "LINEAR_LIFECYCLE_MIGRATION",
+    "MAX_BOARD_NUMBER",
     "MAX_DEPTH",
     "MAX_DOCUMENTS_MIGRATION",
     "MAX_FOLDERS",
@@ -2565,6 +2686,7 @@ __all__ = [
     "MAX_WORKSPACES",
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
+    "NO_ACCESS_KEY",
     "NOTION_EXCLUSIONS",
     "NOTION_UNSHARE_MIGRATION",
     "NOTION_WORKSPACE_MIGRATION",
@@ -2599,12 +2721,14 @@ __all__ = [
     "SLACK_NAME_RULES_MIGRATION",
     "SLACK_PRIVATE_MIGRATION",
     "SLACK_SOURCE_MIGRATION",
+    "SOURCE_KEY_FIELDS",
     "SOURCE_PAUSE_MIGRATION",
     "STATE_KEY_PREFIX",
     "SYNC_FIELDS",
     "SYNC_STATE_CONSUMER",
     "SYNC_STATE_COPY",
     "SYNC_WORKER_ACTOR",
+    "TIER_MIGRATION",
     "TRACKER_ID_RE",
     "UPSTREAM_DISABLED",
     "UPSTREAM_DISABLED_MIGRATION",
@@ -2618,6 +2742,8 @@ __all__ = [
     "WorkerSourceHistory",
     "access_rule",
     "backfill_state_at",
+    "changed_alone",
+    "changed_fields",
     "channel_ids",
     "check_filters",
     "check_item_counts",
@@ -2690,12 +2816,14 @@ __all__ = [
     "revoked_clock_cleared",
     "revoked_purge_at",
     "same_address_copies",
+    "same_registration",
     "served",
     "shown",
     "single_item",
     "slack_mirrored",
     "source_id_tag",
     "source_metadata",
+    "source_not_found",
     "source_tag",
     "source_tags",
     "stale_walk_keys",

@@ -35,7 +35,7 @@ from server.auth.single_user import single_user_person
 from server.code.app.repo_scope import repositories_by_id, shown_reference
 from server.code.domain.index.remote import written_ref
 from server.code.domain.index.repos import RegistryUnread, derived_once
-from server.core import ch_params, leases
+from server.core import ch_params, collection_tree, leases
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms
 from server.core.errors import (
@@ -89,6 +89,7 @@ PersonAct = Literal[
     "link_audit",
     "composite",
     "link_confirm",
+    "mailbox_attestation",
 ]
 PersonRefusal = Literal["person_only", "include_hidden_person_only"]
 _PERSON_REFUSALS: Mapping[PersonAct, tuple[PersonRefusal, str]] = {
@@ -102,6 +103,7 @@ _PERSON_REFUSALS: Mapping[PersonAct, tuple[PersonRefusal, str]] = {
     "link_audit": ("person_only", "link_audit_person_only"),
     "composite": ("person_only", "composite_person_only"),
     "link_confirm": ("person_only", "link_confirm_person_only"),
+    "mailbox_attestation": ("person_only", "attestation_person_only"),
 }
 
 
@@ -461,7 +463,7 @@ async def children_without(
     tree = await sharing.tree(org)
     below: list[str] = []
     level, seen = [namespace], {namespace}
-    for _ in range(sharing.MAX_DEPTH):
+    for _ in range(collection_tree.MAX_DEPTH):
         level = sorted(c for ns in level for c in tree.children.get(ns, ()) if c not in seen)
         if not level:
             break
@@ -843,12 +845,14 @@ async def judge(
     the write stores) replaces are judged with `links`' (`link_targets.judged`).
     `replaces_existing` says whether the write's `replaces` names a live document, for a
     batch, which judges its entries' `replaces` apart (`replaced_refusals`) and sends no
-    `links`. A caller's text write that would store a new document at a `catalog://`
-    address is refused first, 422 `card_address` (`document_review.refuse_card_address`).
+    `links`. Refused first (`document_review.refuse_reserved_address`): any act but an
+    exempt route's or a removal at a `code:closing/` address, 422 `closing_address`, and a
+    caller's text write that would store a new document at a `catalog://` address, 422
+    `card_address`, or at an `entity:` address, 422 `entity_address`.
     Every text route judges twice: before it embeds, from the row it read then, and inside
     the source's claim, from the head read there."""
     exists = prior is not None and prior.superseded_at is None
-    document_review.refuse_card_address(route_name, uri, exists=exists)
+    document_review.refuse_reserved_address(route_name, uri, exists=exists)
     owner = text_owner_of(prior, uri=uri, write_tags=write_tags)
     read: dict[str, ReviewRules] | None = None
     if rules is None:

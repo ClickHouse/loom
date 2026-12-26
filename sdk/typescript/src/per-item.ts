@@ -41,7 +41,7 @@ export const PER_ITEM_WARNING = "LoomPerItemWarning";
 export const KEPT_WRITE_WARNING = "LoomKeptWriteWarning";
 
 /** `value` as a setting of `automaticPerItem`, or `undefined` when it is not one. */
-export function checkedAutomaticPerItem(value: unknown): AutomaticPerItem | undefined {
+export function asAutomaticPerItem(value: unknown): AutomaticPerItem | undefined {
   return value === true || value === false || value === "own" ? value : undefined;
 }
 
@@ -91,8 +91,8 @@ export function warnLeftOut(reader: object, answer: unknown, log: Logger): void 
   if (warned.has(kind)) return;
   warned.add(kind);
   const message =
-    `${kind.name} left out ${count} documents read through their own access lists, which you may read: ` +
-    "build the client with automaticPerItem: true to read them, within each collection's limit";
+    `${kind.name} left out ${count} ${count === 1 ? "document" : "documents"} you may read: set automaticPerItem: true ` +
+    "on the client to read the documents served through their own access lists, within each collection's limit";
   emit(message, PER_ITEM_WARNING, log);
 }
 

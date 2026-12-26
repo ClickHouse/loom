@@ -104,6 +104,8 @@ async def test_a_good_user_registers_pending_and_is_listed_without_its_credentia
         "session_id": "-",
         "actor": trust.actor_for(f"admin-{ns}@example.com", is_service_account=True),
         "source_class": "asserted",
+        "tier": "",
+        "tier_override": "",
     }
     assert json.loads(row["limits_json"])["max_series"] == 500
     [described] = json.loads(row["objects_json"])
@@ -221,6 +223,26 @@ async def test_live_source_check_out_of_reach_answers_as_missing(
     )
     assert own.status_code == 200, own.text[:300]
     assert (own.json()["check_state"], own.json()["serving"]) == ("pending", "pending")
+
+
+async def test_live_catalogue_confirm_out_of_reach_answers_as_missing(
+    served: Any, live_user: dict[str, Any], mint_test_token: Any
+) -> None:
+    """B's admin confirming a catalogue partition of A's source is refused as for a source
+    nobody registered there; A's admin reaches the source, whose spec declares no approved
+    catalogue yet."""
+    org, ns_a, ns_b = await _registered(served, mint_test_token, live_user, "live-leak-confirm")
+    op = "live.catalogue.confirm"
+    body = {"org": org, "namespace": ns_a, "source_name": "events", "operation": "accounts"}
+    admin_b = _token(mint_test_token, org, ns_b, "admin")
+    theirs = await _post(served, admin_b, op, body)
+    absent = await _post(served, admin_b, op, {**body, "source_name": "never-registered"})
+    assert theirs.status_code == absent.status_code == 403, theirs.text[:300]
+    for field in ("code", "message"):
+        assert theirs.json()["detail"][field] == absent.json()["detail"][field]
+    own = await _post(served, _token(mint_test_token, org, ns_a, "admin"), op, body)
+    assert own.status_code == 404, own.text[:300]
+    assert "accounts" in own.json()["detail"]["message"]
 
 
 async def test_live_source_list_out_of_reach_answers_as_missing(
@@ -444,4 +466,6 @@ _DEFAULTS: dict[str, Any] = {
     "source_class": "asserted",
     "created_at": _AT,
     "updated_at": _AT,
+    "tier": "",
+    "tier_override": "",
 }

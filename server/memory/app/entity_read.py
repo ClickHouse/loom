@@ -1,5 +1,6 @@
 """The entity records' read API: resolve the entity addresses links name to records,
-describe one record, and list the records joined to one by a verified key
+find the record a read of an address serves and describe it, list the records joined to
+one by a verified key, and give the live call a record's kind binds
 (docs/architecture/entity-identity.md#resolving-a-mention).
 
 Every read binds only the namespaces of the address's kind that the caller may read
@@ -16,31 +17,35 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from itertools import batched
-from typing import Final, Literal
+from typing import Final, Literal, cast
 
 from server.auth.authz import readable_among
 from server.auth.context import current_auth
-from server.auth.machines import fleet_at_cached
 from server.core import keyed_hash, namespace_write_marks
 from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
+from server.core.instances import fleet_at_cached
 from server.identity.app.namespace_ontology import kind_namespaces, load_entity_kinds
 from server.knowledge.app.entity_link_reads import AliasRow, context_facets, entity_alias_rows
 from server.knowledge.domain.addresses import EntityRef, key
 from server.knowledge.domain.item_links import AliasReason
+from server.memory.api.models_entity import RecordState
 from server.memory.app import entity_key
 from server.memory.domain.entity_kinds import (
     DECISION_OWNER,
     ENTITY_PAIRS_MIGRATION,
     EntityRecord,
     EntitySpec,
+    LiveBinding,
+    LiveCall,
     address_of,
+    live_call,
     parse_address,
     tie_break,
     verified_join,
@@ -52,7 +57,7 @@ from server.memory.store.sql import read_your_writes_enabled
 from server.observability import degradations, metrics
 from server.settings import settings
 
-log = logging.getLogger("server.memory.app.entity_read")
+log = logging.getLogger(__name__)
 
 MAX_ADDRESSES: Final = 500  # not a setting: one resolve call's addresses; callers batch
 TARGETS_MAX: Final = 10  # not a setting: the tied records one resolution names
@@ -128,8 +133,9 @@ class AssumedDecision:
 
 def node_state(resolution: Resolution) -> Literal["live", "unresolved"]:
     """The state an entity end shows: `live` when one record or a verified join answers
-    it strongly, `unresolved` otherwise. Every link read takes an entity node's state
-    from here, so the graph and a fetch never show two states for one link."""
+    it strongly, `unresolved` otherwise. Every links read sets an entity node's state
+    from here once the answer's links are served (`item_links_read._with_entities`), so
+    two reads never show two states for one link."""
     return "live" if resolution.strength == "strong" else "unresolved"
 
 
@@ -162,10 +168,16 @@ class RecordView:
     names: tuple[str, ...]
     partition: str
     attributes: Mapping[str, str]
-    state: str
+    state: RecordState
     retired_at: datetime | None
     origin: str
     joined: tuple[str, ...]
+    # When a write first and last recorded the record.
+    first_seen: datetime
+    last_seen: datetime
+    # The live call that reads the record's current state, from its kind's live binding:
+    # served for the caller's own live read to make, never run or looked up here.
+    live: LiveCall | None = None
 
 
 async def readable_namespaces(org: str, namespaces: Iterable[str]) -> list[str]:
@@ -185,8 +197,37 @@ async def _kind_readable(org: str, kinds: Iterable[str]) -> dict[str, list[str]]
     return {k: [ns for ns in names if ns in readable] for k, names in zip(kinds, held, strict=True)}
 
 
-def _parsed(addresses: Iterable[str]) -> dict[str, EntityRef]:
+def _bounded(addresses: Sequence[str]) -> dict[str, EntityRef]:
+    """Each entity address of `addresses` -> its parts, in the order first sent; another
+    address is left out. ValueError past MAX_ADDRESSES."""
+    if len(addresses) > MAX_ADDRESSES:
+        raise ValueError(f"at most {MAX_ADDRESSES} entity addresses per read")
     return {a: ref for a in addresses if (ref := parse_address(a)) is not None}
+
+
+async def _readable_refs(
+    org: str, addresses: Sequence[str]
+) -> tuple[dict[str, EntityRef], dict[str, list[str]]]:
+    """Each entity address of `addresses` -> its parts (`_bounded`), and each of their
+    kinds -> the namespaces holding it the caller may read. ValueError past
+    MAX_ADDRESSES."""
+    parsed = _bounded(addresses)
+    if not parsed:
+        return {}, {}
+    return parsed, await _kind_readable(org, (ref.kind for ref in parsed.values()))
+
+
+async def _picked(
+    org: str, refs: Mapping[str, EntityRef], readable: Mapping[str, Sequence[str]]
+) -> dict[str, EntityRecord]:
+    """Each address of `refs` -> the record a read of it serves among its kind's
+    `readable` namespaces (`_last_changed`); one with none is absent. One key read per kind."""
+    held = await _records(org, readable, _keys(refs.values()))
+    return {
+        a: _last_changed(found)
+        for a, ref in refs.items()
+        if (found := held.get((ref.kind, ref.key)))
+    }
 
 
 async def _records(
@@ -471,9 +512,7 @@ async def _break_ties(
     """(address, owner namespace, owner uri) of each link to a tied address -> the
     record its namespace's tie rule picks, `strong`, or the tie: the tie's context is
     `given`, else the owner's facet the rule names, read once for every tied link."""
-    nss = sorted({ns for a in ties for ns in found[a].by_ns})
-    loaded = await asyncio.gather(*(load_entity_kinds(org, ns) for ns in nss))
-    kinds = dict(zip(nss, loaded, strict=True))
+    kinds = await _specs(org, (ns for a in ties for ns in found[a].by_ns))
     specs: dict[str, EntitySpec] = {}
     for a in ties:
         [ns] = found[a].by_ns
@@ -523,10 +562,8 @@ async def _suggested(
     kinds = sorted({found[a].ref.kind for a in names})
     nss = sorted({ns for k in kinds for ns in readable.get(k, ())})
     settled = [d.suggestion for d in assume if d.suggestion is not None]
-    out = set(
-        await entity_pairs.open_suggestion_forms(
-            org, nss, kinds, names, skip=[(s.namespace, s.kind, s.left, s.right) for s in settled]
-        )
+    out = await entity_pairs.open_suggestion_forms(
+        org, nss, kinds, names, skip=[(s.namespace, s.kind, s.left, s.right) for s in settled]
     )
     for d in assume:
         if d.opens and d.row.namespace in readable.get(d.row.kind, ()):
@@ -596,8 +633,8 @@ async def preview_links(
 
 
 def _counted(answers: list[Resolution]) -> list[Resolution]:
-    for got in answers:
-        metrics.record_entity_resolution(got.outcome)
+    for outcome, n in Counter(got.outcome for got in answers).items():
+        metrics.record_entity_resolution(outcome, n)
     return answers
 
 
@@ -693,26 +730,42 @@ async def resolve(
     """`resolve_links` of addresses no item mentions, each entity address among
     `addresses` -> its resolution, a tie broken on `context` as given (none read);
     another address is absent from the answer. ValueError past MAX_ADDRESSES."""
-    if len(addresses) > MAX_ADDRESSES:
-        raise ValueError(f"resolve takes at most {MAX_ADDRESSES} addresses")
-    wanted = [a for a in dict.fromkeys(addresses) if parse_address(a) is not None]
+    wanted = list(_bounded(addresses))
     got = _counted(await _resolve_links(org, [MentionRef(a) for a in wanted], context or {}))
     return dict(zip(wanted, got, strict=True))
 
 
-async def describe(org: str, address: str, *, namespace: str | None = None) -> RecordView | None:
-    """The record at `address` the caller may read: the one in `namespace` when given,
-    else the one last changed among the namespaces of its kind. None when there is none
-    or it cannot be read, which the caller answers as missing."""
-    ref = parse_address(address)
-    if ref is None:
-        return None
-    held = [ns for ns in await kind_namespaces(org, ref.kind) if namespace in (None, ns)]
-    readable = {ref.kind: await readable_namespaces(org, held)}
-    found = (await _records(org, readable, _keys([ref]))).get((ref.kind, ref.key))
-    if not found:
-        return None
-    r = max(found, key=lambda r: (r.last_seen, r.namespace))
+def _last_changed(found: Iterable[EntityRecord]) -> EntityRecord:
+    """Of the readable records of one address, the one a read serves: the one last
+    changed, by namespace on a tie."""
+    return max(found, key=lambda r: (r.last_seen, r.namespace))
+
+
+@dataclass(frozen=True, slots=True)
+class Served:
+    """The record a read of an address serves, and the live call its kind binds in the
+    record's namespace."""
+
+    record: EntityRecord
+    live: LiveCall | None
+
+
+async def served_records(org: str, addresses: Sequence[str]) -> dict[str, Served]:
+    """Each entity address of `addresses` -> the record a read of it serves the caller:
+    of its records in the namespaces of its kind the caller may read, the one last
+    changed (`_last_changed`), with its live call. An address with no readable record is
+    absent. One key read per kind, and each serving namespace's specs from the namespace
+    cache. ValueError past MAX_ADDRESSES."""
+    parsed, readable = await _readable_refs(org, addresses)
+    picked = await _picked(org, parsed, readable)
+    specs = await _specs(org, (r.namespace for r in picked.values()))
+    return {a: Served(r, _call(specs, r)) for a, r in picked.items()}
+
+
+async def describe_served(org: str, served: Served) -> RecordView:
+    """The record `served` holds as a fetch serves it, with the records joined to it and
+    its kind's live call."""
+    r = served.record
     joined = await _joined(org, [r])
     return RecordView(
         address=r.address,
@@ -722,11 +775,50 @@ async def describe(org: str, address: str, *, namespace: str | None = None) -> R
         names=r.names,
         partition=r.partition,
         attributes=r.attributes,
-        state=r.state,
+        state=cast(RecordState, r.state),
         retired_at=r.retired_at,
         origin=r.origin,
         joined=joined.get((r.namespace, r.key), ()),
+        first_seen=r.first_seen,
+        last_seen=r.last_seen,
+        live=served.live,
     )
+
+
+async def live_calls(org: str, addresses: Sequence[str]) -> dict[str, LiveCall]:
+    """Each entity address of `addresses` -> the live call `served_records` carries for
+    it: that of the record it serves, where the kind of that record's namespace binds
+    one. An address with no readable record, or whose record's kind binds none, is
+    absent. Each kind's specs are read from the namespace cache, and the key read is made
+    only for the addresses of a kind a readable namespace binds a live call to: one per
+    kind. ValueError past MAX_ADDRESSES."""
+    parsed, readable = await _readable_refs(org, addresses)
+    specs = await _specs(org, (ns for names in readable.values() for ns in names))
+    bound = {
+        a: ref
+        for a, ref in parsed.items()
+        if any(_binding(specs[ns], ref.kind) for ns in readable[ref.kind])
+    }
+    picked = await _picked(org, bound, readable)
+    return {a: call for a, r in picked.items() if (call := _call(specs, r)) is not None}
+
+
+async def _specs(org: str, namespaces: Iterable[str]) -> dict[str, Mapping[str, EntitySpec]]:
+    """namespace -> its entity kinds, each from the namespace cache."""
+    nss = sorted(set(namespaces))
+    loaded = await asyncio.gather(*(load_entity_kinds(org, ns) for ns in nss))
+    return dict(zip(nss, loaded, strict=True))
+
+
+def _binding(kinds: Mapping[str, EntitySpec], kind: str) -> LiveBinding | None:
+    spec = kinds.get(kind)
+    return spec.live if spec is not None else None
+
+
+def _call(specs: Mapping[str, Mapping[str, EntitySpec]], r: EntityRecord) -> LiveCall | None:
+    """The live call of `r`, where its kind binds one in its namespace."""
+    binding = _binding(specs[r.namespace], r.kind)
+    return live_call(binding, r.key) if binding is not None else None
 
 
 async def _decided_joins(
@@ -816,9 +908,7 @@ async def joined(org: str, addresses: Sequence[str]) -> dict[str, list[str]]:
     of the same namespace and kind holding one of its match keys or joined to it by a
     `same` decision in force, less those a `different` keeps apart. One hop only; an
     address with no readable record maps to []."""
-    if len(addresses) > MAX_ADDRESSES:
-        raise ValueError(f"joined takes at most {MAX_ADDRESSES} addresses")
-    parsed = _parsed(addresses)
+    parsed = _bounded(addresses)
     if not parsed:
         return {}
     readable = await _kind_readable(org, (ref.kind for ref in parsed.values()))

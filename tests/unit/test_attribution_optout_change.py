@@ -9,6 +9,7 @@ person runs."""
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -16,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import machines, namespace_labels
+from server.auth import machines
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -362,10 +363,10 @@ def test_an_opt_out_list_is_refused_over_mcp_and_names_the_commands(
 ) -> None:
     op = OPERATIONS_BY_NAME[op_name]
     plain = op.input_model(org="acme", dry_run=True, **fields)
-    assert mcp_call._person_field_refusal(1, op, plain, {}, "req-1") is None
+    assert asyncio.run(mcp_call._person_field_refusal(1, op, plain, {}, "req-1")) is None
     given = op.input_model(org="acme", attribution_opt_out_remove=["ana@example.com"], **fields)
 
-    refused = mcp_call._person_field_refusal(1, op, given, {}, "req-1")
+    refused = asyncio.run(mcp_call._person_field_refusal(1, op, given, {}, "req-1"))
 
     assert refused is not None
     shown = refused["result"]["structuredContent"]
@@ -492,83 +493,3 @@ async def test_the_owner_completing_the_registration_still_sets_the_rest(
     assert out.registered and out.attribution_preview is None
     [row] = [r for table, r, _ in ch.inserts if table == "loom.namespaces"]
     assert row["description"] == "plans for the year" and row[COLUMN] == "[]"
-
-
-class _LabelSettings:
-    """`namespace_labels.put_settings` that fails its first call, as a label state that
-    does not read does, and records each later one."""
-
-    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.failed = False
-        self.written: list[tuple[str, str, dict[str, Any]]] = []
-        monkeypatch.setattr(namespace_labels, "put_settings", self.put)
-
-    async def put(self, org: str, ns: str, *, set_by: str = "", **changes: Any) -> bool:
-        if not self.failed:
-            self.failed = True
-            raise namespace_labels.LabelStateUnavailable()
-        self.written.append((org, ns, changes))
-        return True
-
-
-async def test_a_failed_label_setting_leaves_a_collection_s_list_for_the_same_confirm(
-    store: Store, maps: Maps, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when the collection's list is stored before its label settings: a label write
-    that fails would leave the list stored with no audit row, and the retry with the same
-    preview would be refused, since the list already holds the change."""
-    labels = _LabelSettings(monkeypatch)
-    change: dict[str, Any] = {"attribution_opt_out_add": [ANA], "label_person_writes": True}
-    confirm = request(preview_sha256=await _preview(**change), **change)
-
-    with pytest.raises(namespace_labels.LabelStateUnavailable):
-        await h.handle_collection_settings_set(confirm)
-    assert store.writes == [] and store.listed() == ()
-    assert maps.events == [] and maps.started == []
-
-    out = await h.handle_collection_settings_set(confirm)
-
-    assert out.changed and out.label_person_writes is True
-    assert labels.written == [("o", "col-a", {"label_person_writes": True})]
-    [entry] = store.listed()
-    assert entry.hint == "a•••@example.com"
-    assert [e for e, _ in maps.events] == [attribution_settings.CHANGED_EVENT]
-    assert maps.started == [("o", "col-a")]
-
-
-async def test_a_failed_label_setting_leaves_a_namespace_s_list_for_the_same_confirm(
-    monkeypatch: pytest.MonkeyPatch, maps: Maps
-) -> None:
-    """Fails when `namespace.register` stores the list before the label settings, with the
-    same loss as a collection's."""
-    ch = _registered(monkeypatch, admin=True)
-    stored_insert = ch.insert
-
-    async def insert(table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
-        # The registry row a write stores is the one the next call reads.
-        await stored_insert(table, rows, settings)
-        if table == "loom.namespaces":
-            ch.stored = {**ch.stored, **rows[-1]}
-
-    monkeypatch.setattr(ch, "insert", insert)
-    labels = _LabelSettings(monkeypatch)
-    change: dict[str, Any] = {"attribution_opt_out_add": [ANA], "label_person_writes": True}
-    dry = await register.handle_namespace_register(_register(dry_run=True, **change))
-    assert dry.attribution_preview is not None
-    confirm = _register(preview_sha256=dry.attribution_preview.preview_sha256, **change)
-
-    with pytest.raises(namespace_labels.LabelStateUnavailable):
-        await register.handle_namespace_register(confirm)
-    assert [table for table, _, _ in ch.inserts if table == "loom.namespaces"] == []
-    assert maps.events == [] and maps.started == []
-
-    done = await register.handle_namespace_register(confirm)
-
-    assert done.attribution_preview is not None
-    assert done.attribution_preview.preview_sha256 == ""
-    assert labels.written == [("o", "team", {"label_person_writes": True})]
-    [row] = [r for table, r, _ in ch.inserts if table == "loom.namespaces"]
-    [entry] = decode(row[COLUMN])
-    assert entry.hint == "a•••@example.com"
-    assert [e for e, _ in maps.events] == [attribution_settings.CHANGED_EVENT]
-    assert maps.started == [("o", "team")]

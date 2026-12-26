@@ -105,7 +105,7 @@ def test_remember_runs_memory_set() -> None:
     out = _invoke(remember, {"memory_key": "seat", "value": "Alice prefers aisle seats"})
     assert agent.calls[0][:2] == (
         "memory.set",
-        {"memory_key": "seat", "value": "Alice prefers aisle seats"},
+        {"memory_key": "seat", "value": "Alice prefers aisle seats", "wait_for_verdict": True},
     )
     assert json.loads(out) == {**receipt, "stored": True, "verdict": "clear"}
 

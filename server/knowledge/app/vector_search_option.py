@@ -9,23 +9,28 @@ default too. Every refusal comes before any write, and a dry run meets the same 
 - 422 `invalid_scope` for a scope the class does not take, `method_unavailable` for a
   method this release does not serve for the class (`methods.SERVED`);
 - 409 `not_eligible` while the deployment cannot serve a graph or clusters of the
-  namespace (`rules.refusal`), a fact that cannot be read included, and for clusters
-  while the namespace's graph is in place (`methods.Switch.graph_in_place`): nothing
-  would drop its partitions once the row names `ivf`, so a scan is set first;
+  namespace (`rules.refusal`), a fact that cannot be read included;
 - 422 `budget_exceeded` or `org_share_exceeded` when the graph or router a change
   queues would pass the vector index memory budget or the org's share of it, beside the
   loaded bytes of every graph a search may load (`budget.weigh`). At budget 0 every
   graph and router is refused. A build that would wait for a build slot is no refusal:
   it waits `queued`;
-- 503 `rollout_incomplete` until every server reads the method slots, for a write.
+- 503 `rollout_incomplete` until every server reads the method slots, for a write, and
+  for one that queues a graph until every server runs its index's migration
+  (`IndexSpec.migration`): a memory graph holds key rows.
 
 `methods.plan` reads the scope's state now and `methods.switch` writes it: a reset
 first for a graph of the documents class's whole-namespace scope, a `queued` build row
-naming the method and the one reads use until it is built, then the `method` row.
+naming the method and the one reads use until it is built, then the `method` row. A
+move of that scope to `exact`, `codes_first` or `ivf` keeps the method it moves from
+serving, its graph included, until the index worker's check of the move passes
+(`methods.method_from`, reason `moving`); a failed check keeps it serving with the
+reason `recall_check_failed`.
 Setting the configured method again writes nothing, except on a failed build, which is
 queued again. A dry run (`reference.dry_run`) states the change's parts, memory,
 storage, build, rebuild and cold-load times, dead-row rebuild cadence, search time and
-budget shares, with a warning for each figure worth reading first. A cleared override
+budget shares, with a warning for each figure worth reading first; a memory graph's
+figures are those of the rows its build copies. A cleared override
 whose class default is a graph or clusters costs the class's scan, and says so: no
 build reads it yet.
 
@@ -39,10 +44,17 @@ bytes, or the clusters) and whether a search that sets only its query reads it n
 asking the read path's own plan (`vector_index_read.default_search_skip`). Its loaded
 bytes are the figure the namespace's `build` row records as its own, else the block
 model of its parts: a row the release before this one wrote as failed for the index
-cache sums every org's graphs. A graph or clusters that follow the class default are
-no build's, and say so: the class's scan serving, phase `queued`, reason
-`default_not_built`, and no build time, verification, recall or clusters. The class
-also carries its coded copy (`vector_copy`).
+cache sums every org's graphs. For a graph a search may read it lists each ClickHouse
+replica and whether that replica holds the graph loaded (`replicas`, from the build's
+warm-ups: `server/core/vectors/index/warm.py`), and a ready graph some replica has not
+loaded is in phase `warming`; a host name is deployment data, so only a platform admin
+reads it, and anyone else the replica's place in host-name order. A graph or clusters
+that follow the class default are no build's, and say so: the class's scan serving,
+phase `queued`, reason `default_not_built`, and no build time, verification, recall or
+clusters. A whole-namespace scope the upgrade kept on its scan (source `upgrade`,
+`vector_index_upgrade`) that holds the graph minimum's chunks warns `kept_by_upgrade`
+while its class default is a graph or clusters. The class also carries its coded copy
+(`vector_copy`).
 
 A namespace admin's status carries the org's use of the memory budget (`org_budget`)
 and each scope's refusals. A viewer's (`rules.redact`) holds the sizes of the documents
@@ -57,7 +69,7 @@ import logging
 from collections.abc import Awaitable, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Final
 
 from server.auth import authz, machines
@@ -71,18 +83,21 @@ from server.core.logging_config import log_value
 from server.core.naming import is_reserved_name
 from server.core.read_envelope import Applied
 from server.core.schema import preflight, vector_index_ddl
-from server.core.vectors.index import budget, classes, ivf, methods, thresholds
+from server.core.vectors.index import budget, classes, ivf, methods, thresholds, warm
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.build import read_ttl_grace_s
 from server.core.vectors.index.classes import CLASS_TABLES, VECTOR_CLASSES, Method, VectorClass
 from server.embedding import get_embedder
-from server.identity.app.registration import namespace_retention_days
+from server.identity.app import retention_stamp
 from server.knowledge.api.models_vector_search import (
     ClassStatus,
     DryRun,
     DryRunWarning,
     OrgBudget,
+    ReplicaWarmth,
     ScopeStatus,
+    ScopeWarning,
     VectorCopyStatus,
     VectorIvfStatus,
     VectorSearchSetInput,
@@ -90,21 +105,20 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchStatusInput,
     VectorSearchStatusOutput,
 )
-from server.knowledge.app import (
-    vector_copy_backfill,
-    vector_copy_fill,
-    vector_index_read,
-    vector_ivf_build,
-)
+from server.knowledge.app import vector_index_read, vector_ivf_build
+from server.knowledge.app.vector_ivf_maintenance import COUNTED_AT, FRESH_ROWS, OVERSIZED
+from server.knowledge.domain import vector_copy
 from server.knowledge.domain import vector_index as document_index
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_index as repo
+from server.memory.app import vector_index_build as memory_vector_index_build
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import vector_index as memory_index
 from server.memory.domain.vector_index import INDEX_SPECS, state_spec
+from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
 
@@ -173,15 +187,11 @@ async def _weigh(org: str, namespace: str, cls: VectorClass) -> budget.Weight | 
 
 async def _facts(org: str, namespace: str, *, budget_read: bool) -> rules.Facts:
     """The deployment states that decide whether a graph or clusters may be set."""
-    retention = settings.retention_chunks_days > 0 or (
-        await namespace_retention_days(org, namespace) > 0
-    )
     version = await _read("ClickHouse version", preflight.oldest_replica_version(get_client()))
     return rules.Facts(
         namespace_is_reserved=is_reserved_name(namespace),
         clickhouse_version=version,
         clickhouse_refusal="" if version is None else preflight.floor_refusal(version),
-        retention=retention,
         budget_read=budget_read,
     )
 
@@ -189,24 +199,32 @@ async def _facts(org: str, namespace: str, *, budget_read: bool) -> rules.Facts:
 @dataclass(frozen=True)
 class _Documents:
     """What the documents class reads beyond its state rows: the namespace's state, the
-    serving model and its query width, the width the graph table declares, and the live
-    chunk rows."""
+    serving model and its query width, the width the graph table declares, the live
+    chunk rows an index holds (`rows`: under a retention, those not past their expiry,
+    `days` after their time) and those the coded copy holds (`live`: every one until a
+    TTL merge removes it)."""
 
     index: vi.IndexState
     model: str
     width: int
     dims: int
     rows: int
+    live: int
+    days: int
 
 
 async def _documents(org: str, namespace: str) -> _Documents:
     embedder = get_embedder()
     model = embedder.model_name
     dims = await index_state.declared_width(DOCUMENT_INDEX) or settings.embedding_dim
-    rows = await repo.live_chunks(org, namespace, model=model)
+    # A build copies no chunk past its expiry (`server/knowledge/store/vector_index.py`).
+    scope = (org, namespace)
+    days = (await retention_stamp.index_ttl_days(DOCUMENT_INDEX.index_table, {scope}))[scope]
+    live = await repo.live_chunks(org, namespace, model=model)
+    rows = await repo.live_chunks(org, namespace, model=model, days=days) if days else live
     with own_write_reads():
         index = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
-    return _Documents(index, model, embedder.dim, dims, rows)
+    return _Documents(index, model, embedder.dim, dims, rows, live, days)
 
 
 def _stamp_time(value: Any) -> datetime | None:
@@ -237,6 +255,38 @@ def _loaded(index: vi.IndexState, part_rows: list[int], dims: int) -> tuple[int,
     return recorded, budget.OBSERVED if observed else budget.BLOCK_CAPACITY
 
 
+def _when(epoch: object) -> datetime | None:
+    """A replica's clock reading in epoch seconds as a time; None when there is none."""
+    return datetime.fromtimestamp(float(epoch), UTC) if isinstance(epoch, int | float) else None
+
+
+async def _replicas(index: vi.IndexState) -> list[ReplicaWarmth]:
+    """Each replica of the cluster and whether it holds the namespace's graphs loaded, as
+    the build's warm-ups recorded it against the replicas' starts now. With the
+    replicas unread, the replicas the warm-ups recorded, none of them warm, as no search
+    reads the graphs then, and `degraded` says so. A platform admin reads each host name,
+    anyone else its place in host-name order."""
+    reps = await warm.replicas()
+    if reps is None:
+        degradations.partial("knowledge", "vector_replicas_unread")
+    known = {r.replica: r for r in reps or ()}
+    names = sorted(known) if reps is not None else sorted(index.detail.get(vi.WARM) or {})
+    hosts = authz.is_platform_admin(current_auth())
+    out = []
+    for place, name in enumerate(names, start=1):
+        found = warm.entry(index.detail, name) or {}
+        ms = found.get("ms")
+        out.append(
+            ReplicaWarmth(
+                replica=name if hosts else str(place),
+                warm=name in known and warm.warm_on(index.detail, known[name]),
+                warmed_at=_when(found.get("at")),
+                warmup_seconds=ms / 1000 if isinstance(ms, int | float) else None,
+            )
+        )
+    return out
+
+
 async def _not_serving(
     org: str, namespace: str, docs: _Documents, state: methods.MethodState, *, disabled: bool
 ) -> str:
@@ -259,6 +309,22 @@ async def _not_serving(
     return reason
 
 
+async def _copied(
+    org: str, namespace: str, index: vi.IndexState, *, model: str, indexed: int
+) -> int:
+    """The rows a graph build has copied: none until its drop runs, while both tables may
+    still hold an earlier build's rows; the staging table's from its fill until its swap
+    (`vi.STAGING_PHASES`), while the index table holds only the graph that keeps serving
+    or what writers added since the drop; the index table's, `indexed`, from the swap
+    on."""
+    phase = index.detail.get("phase") if index.detail.get(vi.STAGING) else None
+    if phase == vi.PHASE_DROP:
+        return 0
+    if phase in vi.STAGING_PHASES:
+        return await repo.staged_rows(org, namespace, model=model)
+    return indexed
+
+
 async def _graph(
     org: str, namespace: str, docs: _Documents, state: methods.MethodState
 ) -> dict[str, Any]:
@@ -268,7 +334,8 @@ async def _graph(
     by no search. The graph's own width is the one the table declares."""
     index = docs.index
     disabled = budget.switched_off()
-    parts = await repo.parts(org, namespace, model=str(index.detail.get("model") or docs.model))
+    model = str(index.detail.get("model") or docs.model)
+    parts = await repo.parts(org, namespace, model=model)
     # No build reads the class default: a scope that follows it has its graph still to
     # build, which a set alone begins. A graph the build rows describe is none a search
     # reads, so its build's phase, times and recall are not reported.
@@ -277,7 +344,17 @@ async def _graph(
         reason = rules.REASON_DEFAULT_NOT_BUILT
     else:
         reason = await _not_serving(org, namespace, docs, state, disabled=disabled)
+    serving = methods.class_scan("documents") if reason else vi.HNSW
+    if not reason:
+        # A rebuild whose searches still read the graph it is to replace says why it
+        # has not replaced it: held for the budget, with the setting that holds it, or
+        # failed.
+        reason = rules.rebuild_reason(index)
     phase: methods.MethodPhase = "queued" if follows_default else state.phase
+    if reason == rules.REASON_WARMING and index.build == vi.READY:
+        # A ready graph some replica has not loaded: searches read it once every one has.
+        # The graph a rebuild keeps serving keeps the rebuild's phase and progress.
+        phase = "warming"
     built = {} if follows_default else index.detail
     ready = not (disabled or follows_default) and rules.graph_ready(
         index, model=docs.model, width=docs.width
@@ -285,13 +362,18 @@ async def _graph(
     memory_bytes, counted_by = _loaded(index, parts["part_rows"], docs.dims)
     # A row the release before this one wrote as failed for the index cache names none.
     limit = str(index.detail.get(vi.LIMIT) or "") if reason in (vi.QUEUED, vi.HELD) else ""
-    building = phase == "building" and reason not in _NOT_BUILDING
+    progress = None
+    if phase == "building" and reason not in _NOT_BUILDING:
+        copied = await _copied(org, namespace, index, model=model, indexed=parts["n"])
+        progress = rules.progress(copied, docs.rows)
+    # A graph a search may read: ready, or one a build keeps serving.
+    readable = ready or (index.serving_graph() is not None and not (disabled or follows_default))
     return {
-        "serving": methods.class_scan("documents") if reason else vi.HNSW,
+        "serving": serving,
         "phase": phase,
         "reason": reason,
         "detail_facts": {"limit": limit, "recall": built.get("checked_recall")},
-        "progress": rules.progress(parts["n"], docs.rows) if building else None,
+        "progress": progress,
         "recall": _recall(built.get("checked_recall")),
         "indexed_rows": parts["n"],
         "dead_share": int(index.detail.get("dead") or 0) / parts["n"] if parts["n"] else 0.0,
@@ -305,6 +387,7 @@ async def _graph(
         "verified_at": (
             as_aware_utc(index.build_written_at) if ready and index.build_written_at else None
         ),
+        "replicas": await _replicas(index) if readable else [],
     }
 
 
@@ -333,11 +416,13 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
     served = row["detail"] if generation else {}
     upkeep = rows.get(methods.MAINTENANCE_SLOT) or {}
     counted = (upkeep.get("detail") or {}) if generation else {}
-    fresh = served.get("fresh_rows")
-    if "fresh_rows" in counted and (vi.stamp_ms(counted.get("counted_at")) or 0) >= (
+    # The rows of no cluster, under one key on two rows: the `generation` row's count
+    # from its build, or the `maintenance` row's once it counted since that training.
+    fresh = served.get(FRESH_ROWS)
+    if FRESH_ROWS in counted and (vi.stamp_ms(counted.get(COUNTED_AT)) or 0) >= (
         vi.stamp_ms(served.get("trained_at")) or 0
     ):
-        fresh = counted["fresh_rows"]
+        fresh = counted[FRESH_ROWS]
     oldest = (
         (await vector_centroids.generation_span(org, namespace, "documents", ""))[0]
         if generation
@@ -367,7 +452,7 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
         "generation": generation,
         "fresh_rows": int(fresh or 0),
         "recentre_due": bool(upkeep.get("value"))
-        or int(counted.get("oversized") or 0) > 0
+        or int(counted.get(OVERSIZED) or 0) > 0
         or bool(generation and (rows.get(methods.RECENTRE_SLOT) or {}).get("value"))
         or 0 < oldest < generation,
         "partitions": ivf.BAND_PARTITIONS if int(band.get("band") or 0) else None,
@@ -389,30 +474,23 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
 
 
 async def _copy(org: str, namespace: str, *, model: str, rows: int) -> VectorCopyStatus | None:
-    """The namespace's coded copy, by its `copy/documents` row read now: its state for
-    the serving `model` and how far its back-fill has come (`vector_copy_fill.progress`).
-    None for a namespace with no live chunk (`rows`) and no row."""
+    """The namespace's coded copy: `ready`, since it holds every chunk vector of the
+    namespace (`vector_copy_state`), with the namespace's live chunk rows of the serving
+    `model` (`rows`), and when its `copy/documents` row says it began and became ready.
+    None for a derived shadow, which has no copy, and for a namespace with no live chunk."""
+    if not rows or not vector_copy.holds(namespace):
+        return None
     held = await index_state.read_slots(
         DOCUMENT_INDEX, [methods.COPY_SLOT], org=org, namespace=namespace
     )
-    value, detail = (str(held[0]["value"]), held[0]["detail"]) if held else ("", {})
-    if not rows and not value:
-        return None
-    state = vector_copy_backfill.state_of(
-        value, detail, model=model, gate=await vector_copy_backfill.gate_open()
-    )
-    if state not in (vi.READY, vi.BACKFILLING):
-        return VectorCopyStatus(state=state, total=rows)
-    total = int(detail.get("total") or 0)
+    detail = held[0]["detail"] if held and held[0]["detail"].get("model") == model else {}
     return VectorCopyStatus(
-        state=state,
-        # The row's count is an upper bound (`vector_copy_fill`): no more than the total.
-        copied=min(int(detail.get("copied") or 0), total),
-        total=total,
-        progress=vector_copy_fill.progress(value, detail),
+        state="ready",
+        copied=rows,
+        total=rows,
+        progress=100,
         started_at=_stamp_time(detail.get(vi.STARTED_AT)),
-        ready_at=_stamp_time(detail.get(vi.READY_AT)) if state == vi.READY else None,
-        reason=str(detail.get("reason") or "") if state == vi.BACKFILLING else "",
+        ready_at=_stamp_time(detail.get(vi.READY_AT)),
     )
 
 
@@ -432,11 +510,19 @@ async def _scope(
     facts: dict[str, Any] = {}
     if docs is not None:
         fields["rows"] = docs.rows
-        if state.configured == vi.IVF and state.source == "default":
+        # A move to the configured method whose check has not passed: the method it moves
+        # from serves meanwhile, and the target holds no state of its own yet.
+        move = docs.index.move()
+        checking = (
+            move is not None and move.target == state.configured and docs.index.build != vi.READY
+        )
+        if state.configured == vi.IVF and state.source == "default" and not checking:
             # A search reads clusters only for a `method` row that names `ivf`, and no
             # build reads the class default: the scope is scanned, and a generation or
-            # build an earlier `ivf` row left is none of its own. With every index
-            # switched off, no set of `ivf` begins one either.
+            # build an earlier `ivf` row left is none of its own. A move to it whose
+            # check has not passed keeps the method it moves from serving, as
+            # `method_for` says. With every index switched off, no set of `ivf` begins
+            # one either.
             fields.update(
                 serving=methods.class_scan(cls),
                 phase="queued",
@@ -446,10 +532,12 @@ async def _scope(
                     else rules.REASON_DEFAULT_NOT_BUILT
                 ),
             )
-        elif vi.IVF in (state.configured, state.serving):
+        elif state.serving == vi.IVF or (state.configured == vi.IVF and not checking):
             fields.update(await _clusters(org, namespace, docs))
         if state.configured == vi.HNSW:
             fields.update(await _graph(org, namespace, docs, state))
+        if checking:
+            fields.update(_move_check(docs.index))
         facts = fields.pop("detail_facts", {})
     serving = fields.pop("serving", state.serving)
     phase = fields.pop("phase", state.phase)
@@ -474,17 +562,45 @@ async def _scope(
         source=state.source,
         detail=detail,
         refused=refused,
+        warnings=_kept(state, docs),
         **fields,
     )
 
 
+def _kept(state: methods.MethodState, docs: _Documents | None) -> list[ScopeWarning]:
+    """The `kept_by_upgrade` warning of the documents whole-namespace scope (`docs`
+    given) that the upgrade kept on its scan although it holds the graph minimum's
+    chunks and its class default is a graph or clusters; none otherwise. A set of the
+    class default, or of any method, replaces the upgrade's row, and the warning leaves."""
+    default = methods.class_default(state.cls)
+    if docs is None or state.source != "upgrade" or default not in _INDEXED:
+        return []
+    if docs.rows < settings.knowledge_vector_index_min_chunks:
+        return []
+    text = rules.detail(rules.KEPT_BY_UPGRADE, configured=state.configured, default=default)
+    return [ScopeWarning(code=rules.KEPT_BY_UPGRADE, text=text)]
+
+
+def _move_check(index: vi.IndexState) -> dict[str, Any]:
+    """The fields of a move to a scan or to clusters whose check has not passed
+    (`vi.IndexState.move`): the recall its check measured, and once it failed, the
+    reason, with the floor the recall missed."""
+    recall = _recall(index.detail.get("recall"))
+    out: dict[str, Any] = {} if recall is None else {"recall": recall}
+    if index.build == vi.FAILED:
+        out["reason"] = vi.RECALL_CHECK_FAILED
+        out["detail_facts"] = {"recall": recall, "floor": vi.RECALL_FLOOR_METHOD}
+    return out
+
+
 def _exact_tables(cls: VectorClass, default: Method) -> list[str]:
     """The class's tables a `codes_first` default reads exactly: their vector column
-    carries no Quantized codec."""
+    carries no Quantized codec. A class whose vectors are copied is read in its copy
+    (`classes.scanned_columns`)."""
     if default != "codes_first":
         return []
     return sorted(
-        {t for t, col in classes.columns_of(cls) if methods.scan_method(t, col) == "exact"}
+        {t for t, col in classes.scanned_columns(cls) if methods.scan_method(t, col) == "exact"}
     )
 
 
@@ -524,16 +640,13 @@ async def _class(
         out.embedding_dim = (
             int(docs.index.detail.get("width") or docs.dims) if indexed else docs.dims
         )
-        out.vector_copy = await _copy(org, namespace, model=docs.model, rows=docs.rows)
+        out.vector_copy = await _copy(org, namespace, model=docs.model, rows=docs.live)
     if not (listed or held):
         return out
     refused: dict[str, str] = {}
     if reads is not None and cls == "documents":
         facts = await reads.facts()
-        graph = await methods.graph_in_place(org, namespace, cls, spec=DOCUMENT_INDEX)
-        refused = {
-            m: text for m in _INDEXED if (text := rules.refusal(facts, m, graph_in_place=graph))
-        }
+        refused = {m: text for m in _INDEXED if (text := rules.refusal(facts, m))}
     for scope in ["", *sorted(held - {""})]:
         whole = docs if not scope else None
         out.scopes.append(
@@ -665,30 +778,38 @@ async def _dry_run(
     docs: _Documents | None,
 ) -> reference.DryRun:
     """What `change` costs. The documents class (`docs`, its rows) also reads, for a
-    graph, its rows written in the last 7 days, and its own graph's parts when the
-    graph is built again in their place; a class that serves no graph or clusters here
+    graph, its rows written in the last 7 days, its own graph's parts when the graph is
+    built again in their place, and the graph table's TTL merge grace when its rows
+    expire. A memory graph is priced by the rows its build copies, a value row of each
+    head and a key row of each key vector of the build's width
+    (`vector_index_build.graph_rows`); a class that serves no graph or clusters here
     reads none, as its scan costs nothing more. A cleared override whose class default
-    is a graph or clusters costs the class's scan: no build reads the word `default`
-    as either yet (`reference.unbuilt_default`)."""
+    is a graph or clusters costs the class's scan: no build reads the word `default` as
+    either yet (`reference.unbuilt_default`)."""
     cls, method = change.cls, change.method
     unbuilt = change.value == vi.DEFAULT and method in _INDEXED
     if unbuilt:
         method = methods.class_scan(cls)
     dims = docs.dims if docs is not None else get_embedder().dim
-    written = own_parts = table_parts = 0
+    rows = docs.rows if docs is not None else 0
+    written = own_parts = table_parts = grace_s = 0
+    if method == vi.HNSW and cls == "memory":
+        rows = await memory_vector_index_build.graph_rows(org, namespace)
     if method == vi.HNSW and (graph := _graph_table(cls)):
         table_parts = await budget.parts_used(graph.removeprefix("loom."))
         if docs is not None:
             written = await repo.written_7d(org, namespace, model=docs.model)
             if change.current.configured == vi.HNSW:
                 own_parts = int((await repo.parts(org, namespace, model=docs.model))["parts"])
+            if docs.days:
+                grace_s = await read_ttl_grace_s(DOCUMENT_INDEX.index_table)
     elif method == vi.IVF and (copy := CLASS_TABLES[cls][0].copy):
         table_parts = await budget.parts_used(copy.removeprefix("loom."))
     memory = cls == "memory"
     scope = reference.Scope(
         cls=cls,
         scope=change.scope,
-        rows=docs.rows if docs is not None else 0,
+        rows=rows,
         written_7d=written,
         dim=dims,
         quantization=vector_index_ddl.quantization(dims),
@@ -697,6 +818,8 @@ async def _dry_run(
         table_parts=table_parts,
         dead_rows_share=memory_index.DEAD_ROWS_SHARE if memory else document_index.DEAD_ROWS_SHARE,
         dead_rows_seconds=None if memory else document_index.DEAD_ROWS_SECONDS,
+        expiry_days=docs.days if docs is not None else 0,
+        ttl_grace_s=grace_s,
     )
     held = None
     if weight is not None:
@@ -775,7 +898,7 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
     # A cleared override is never refused: no build reads the word `default`.
     if change.value in _INDEXED:
         facts = await reads.facts()
-        refusal = rules.refusal(facts, method, graph_in_place=change.graph_in_place)
+        refusal = rules.refusal(facts, method)
         if refusal:
             raise PreconditionFailedError(refusal, reason="not_eligible")
     docs = await _documents(org, namespace) if cls == "documents" else None
@@ -784,7 +907,12 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
         raise refused
     changed = False
     if not input.dry_run:
-        await machines.require_fleet(get_client(), methods.METHOD_SLOTS_MIGRATION)
+        # A set that queues a build waits for the index's migration too, as the build
+        # does: a memory graph holds key rows, which a process below it does not write.
+        needed = methods.METHOD_SLOTS_MIGRATION
+        if _asks_index(change):
+            needed = max(needed, spec.migration)
+        await machines.require_fleet(get_client(), needed)
         actor = writer_actor() or "-"
         changed = await methods.switch(org, namespace, change, spec=spec, actor=actor)
         if changed:

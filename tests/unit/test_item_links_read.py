@@ -105,7 +105,7 @@ async def test_strong_both_directions_each_once_with_fields(world: LinkWorld) ->
     seed, *others = graph["nodes"]
     assert seed == {
         "address": SEED, "title": "Seed", "kind": "document", "namespace": "pub",
-        "state": "live", "hop": 0, "degree": 2,
+        "source_class": "asserted", "state": "live", "hop": 0, "degree": 2,
     }  # fmt: skip
     assert {n["address"]: (n["title"], n["state"], n["hop"]) for n in others} == {
         "docs/issue.md": ("Issue", "live", 1),
@@ -170,6 +170,26 @@ async def test_each_node_names_its_items_source_class(world: LinkWorld) -> None:
         "docs/copied.md": "external",
         "entity:error_code/62": None,
     }
+
+
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+async def test_a_node_of_an_item_that_names_no_class_is_read_as_copied(
+    world: LinkWorld, stored: str
+) -> None:
+    """Fails when the node of an item that stores no class, or one Loom does not know, names
+    the stored class as it is: the seed of one item's read, a linked item's node, and each
+    seed of a read of several items. Over MCP its title would then reach the model
+    unfenced."""
+    world.heads[("pub", SEED)].source_class = stored
+    world.doc("docs/old.md", source_class=stored)
+    world.link(SEED, SEED, "docs/old.md")
+    read_as = {SEED: "imported", "docs/old.md": "imported"}
+
+    graph = await world.get(SEED)
+    assert {n["address"]: n.get("source_class") for n in graph["nodes"]} == read_as
+
+    several = await world.get_many([SEED, "docs/old.md"])
+    assert {n["address"]: n.get("source_class") for n in several["nodes"]} == read_as
 
 
 async def test_direction_and_relations_select_the_stored_pairs(world: LinkWorld) -> None:
@@ -416,6 +436,23 @@ async def test_an_entity_end_is_unresolved_and_a_deleted_one_gone(world: LinkWor
     )
     assert nodes["docs/old.md"]["state"] == "gone"
     assert nodes["docs/new.md"]["state"] == "revised"
+
+
+async def test_a_board_end_is_an_unresolved_board_and_another_unstored_end_dropped(
+    world: LinkWorld,
+) -> None:
+    """Fails when a board listing's member link is dropped for want of an item at the
+    board's address, or when any other address no item holds is served."""
+    board = "github://acme/projects/7"
+    world.link(SEED, SEED, board, relation="member_of")
+    world.link(SEED, SEED, "github://acme/projects/7/views/1", relation="member_of")
+    world.link(SEED, SEED, "docs/never.md")
+
+    nodes = {n["address"]: n for n in (await world.get(SEED))["nodes"][1:]}
+
+    assert list(nodes) == [board]
+    assert (nodes[board]["state"], nodes[board]["kind"]) == ("unresolved", "board")
+    assert (nodes[board]["title"], nodes[board]["namespace"]) == ("", "")
 
 
 async def test_a_revision_attribute_that_is_not_ascii_digits_names_no_revision(
@@ -967,6 +1004,28 @@ async def test_strong_links_come_first_then_the_newest(world: LinkWorld) -> None
     assert [e["authority"] for p in pages for e in p["edges"]] == ["strong"] * 100 + ["lead"] * 200
 
 
+async def test_hub_order_sorts_strong_then_newest_from_visible_rows(world: LinkWorld) -> None:
+    """Fails when a link's recency is taken from every row of it: the newest assertion of
+    the link to A, made by an item the reader cannot read, would move A ahead of B, and
+    the order would tell the reader that the item exists."""
+    world.reach.add("team")
+    world.doc("docs/a.md")
+    world.doc("docs/b.md")
+    world.doc("docs/hidden.md", ns="team")
+    world.withheld.add(("team", "docs/hidden.md"))
+    world.link(SEED, SEED, "docs/a.md", at=AT)
+    world.link(SEED, SEED, "docs/b.md", at=AT + timedelta(minutes=1))
+    world.link(
+        "docs/hidden.md", SEED, "docs/a.md", ns="team", asserter="person:h",
+        at=AT + timedelta(minutes=2),
+    )  # fmt: skip
+
+    graph = await world.get(SEED)
+
+    assert targets(graph) == ["docs/b.md", "docs/a.md"]
+    assert [e["asserters"] for e in graph["edges"]] == [["stated:text"], ["stated:text"]]
+
+
 async def test_the_order_is_the_same_whatever_the_page_size(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1224,7 +1283,7 @@ async def test_get_names_the_link_options_it_does_not_serve(
     )  # fmt: skip
     out = KnowledgeGetOutput(found=True, source_uri=SEED)
 
-    walk = await item_links_read.read_item_links(inp, [("pub", SEED)], call={})
+    walk = await item_links_read.read_item_links(inp, [("pub", SEED)], call={}, records={})
     item_links_read.note_walk(out, walk, inp)
     out.graph = item_links_read.answer_graph(walk, None)
 

@@ -28,6 +28,7 @@ import {
   type PolicyControlsHandle,
   type RereadOr,
   type ReviewPolicy,
+  type WriterProposals,
 } from "../NamespacePolicyControls";
 import { SqlAccessLine } from "../SqlAccessLine";
 import type { Hold } from "./fields";
@@ -64,7 +65,7 @@ export interface GeneralTabProps {
   /** A code index's namespace: only what applies to read-only source. */
   isRepo: boolean;
   canManage: boolean;
-  canDelete: boolean;
+  admin: boolean;
   saving: boolean;
   /** Every control is locked: the caller cannot manage the namespace, or a save is out. */
   locked: boolean;
@@ -82,6 +83,7 @@ export interface GeneralTabProps {
   /** Saves the patch: the fields the server answered without, whose drafts stay typed. */
   save: (patch: Partial<NamespaceRegisterFields>) => Promise<string[]>;
   register: (patch: Partial<NamespaceRegisterFields>) => Promise<RegisterResult | null>;
+  saveWriterProposals: (value: WriterProposals) => Promise<string | null>;
   saveReviewPolicy: (value: ReviewPolicy) => Promise<string | null>;
   saveMemoryProtection: (value: MemoryProtection) => Promise<string | null>;
   saveDocumentRules: (
@@ -111,7 +113,7 @@ export function GeneralTab({
   ns,
   isRepo,
   canManage,
-  canDelete,
+  admin,
   saving,
   locked,
   lockedReason,
@@ -124,6 +126,7 @@ export function GeneralTab({
   unapplied,
   save,
   register,
+  saveWriterProposals,
   saveReviewPolicy,
   saveMemoryProtection,
   saveDocumentRules,
@@ -369,7 +372,9 @@ export function GeneralTab({
             namespace={ns}
             locked={locked}
             lockedReason={canManage ? null : lockedReason}
+            admin={admin}
             save={save}
+            saveWriterProposals={saveWriterProposals}
             saveReviewPolicy={saveReviewPolicy}
             saveMemoryProtection={saveMemoryProtection}
             rereadOr={rereadOr}
@@ -431,7 +436,7 @@ export function GeneralTab({
             tab="general"
             subject={{ kind: "namespace", org, namespace }}
             info={ns}
-            admin={canDelete}
+            admin={admin}
             locked={locked}
             reread={reread}
             hold={hold}
@@ -453,7 +458,7 @@ export function GeneralTab({
             Delete deactivates the namespace. Existing data stays queryable for forensics. To erase its data, switch to
             it and use Erase data on Holds and erasures → Erasures before you delete it.
           </p>
-          <Unavailable reason={canDelete ? null : lockedReason}>
+          <Unavailable reason={admin ? null : lockedReason}>
             <Button
               type="danger"
               htmlType="button"

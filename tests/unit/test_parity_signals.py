@@ -398,6 +398,11 @@ def test_a_check_of_what_its_op_answers_only_now_reads_the_present(
     check = exposure(op, arguments, pointer)
     row = asyncio.run(signals.run_check(call, served, check, RECORDED))
     assert ("known_as_of" in sent[0], row.as_of) == (timed, RECORDED if timed else "live")
+    # A search reads the namespace it names unless the check widens it, timed or live, as
+    # the server's default for an agent token does only at a past time (a live search of a
+    # collection also reads the collections inside it).
+    scope = arguments.get("namespace_scope", "this") if op == "knowledge.search" else None
+    assert sent[0].get("namespace_scope") == scope
 
 
 def documented_check() -> dict[str, Any]:
@@ -555,7 +560,8 @@ def scripted_answer(token: str, op: str) -> dict[str, Any]:
 def test_a_graph_cut_is_read_on_and_the_answers_own_cut_is_not() -> None:
     """A graph cut at the node cap is read on to its last page, whose figure is whole, every
     page sent for the check's audience and each node counted once; the answer's own
-    `cut.next` reads on through the text, so its figure stays incomplete."""
+    `truncated` and `cut.next` say its text was cut, and the graph names a cut of its own,
+    so a figure under a whole graph is compared after one request."""
     check = signals.parse_check(check_line("links-1"))
     first = scripted_answer("BOT_TOKEN", "knowledge.get")
     body = check_line("links-1")["request"]["arguments"]
@@ -568,7 +574,7 @@ def test_a_graph_cut_is_read_on_and_the_answers_own_cut_is_not() -> None:
     assert sent[1] == {**ITEM, "links": {**body["links"], "cursor": "c1"}}
     assert row.figures["by_relation"]["blocks"]["loom"] == 4
     row, sent = read(check, texts)
-    assert (row.state, len(sent)) == ("incomplete", 1)
+    assert (row.state, len(sent)) == ("compared", 1)
     # The server lists the item on every page, and `doc:runbook-6`, linked from both pages,
     # on each: 6 nodes, then 1 more.
     seed, nodes = first["graph"]["nodes"][0], [node("doc:runbook-6"), node("doc:runbook-10")]

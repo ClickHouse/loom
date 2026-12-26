@@ -214,12 +214,82 @@ async def addresses_of(org: str, names: Collection[str], ch: Any) -> list[str]:
     wanted = sorted(set(names))
     if not wanted:
         return []
+    holders = await _account_holders(org, wanted, ch)
+    return sorted(a for a, owners in holders.items() if owners & set(wanted))
+
+
+async def held_by_accounts(org: str, forms: Collection[str]) -> set[str]:
+    """Those of `forms` (lower-cased) any account of `org` holds as its login handle, in any
+    state, or as its verified email (`_holders`), whoever's account it is: what the
+    personal-mailbox guard of a mail source counts as a person's. One decision statement on
+    the head of the memory authority, read past another replica's write; raises when it
+    cannot be read."""
+    wanted = sorted({f.lower() for f in forms if f})
+    if not wanted:
+        return set()
+    return set(await _account_holders(org, wanted, get_client()))
+
+
+async def released_by_accounts(org: str, forms: Collection[str]) -> set[str]:
+    """Those of `forms` (lower-cased) a released account of `org` keeps from the login a
+    release cleared (`released_aliases`): beside `held_by_accounts`, what the
+    personal-mailbox guard of a mail source counts as a person's. A release keeps the
+    handle and email of an account that has a sign-in email (`account_ties.kept_aliases`),
+    and no other write changes either, so the two reads hold every address such an account
+    held; a handle cleared from an account with no sign-in email is not kept. One decision
+    statement on the head of the memory authority, read past another replica's write;
+    raises when it cannot be read."""
+    wanted = sorted({f.lower() for f in forms if f})
+    if not wanted:
+        return set()
+    if pg.enabled():
+        return await pg_alias_rows.released(org, wanted)
+    # A release adds to the stored list and no write takes from it, so every version of a
+    # row holds those before it: no FINAL.
+    with own_write_reads(), decision_reads():
+        rows = await get_client().query_all(
+            "SELECT DISTINCT arrayJoin(arrayIntersect(released_aliases, {wanted:Array(String)}))"
+            " AS address FROM loom.namespaces"
+            " WHERE org = {org:String} AND hasAny(released_aliases, {wanted:Array(String)})",
+            params={"org": org, "wanted": wanted},
+        )
+    return {str(r["address"]) for r in rows}
+
+
+async def _account_holders(org: str, wanted: list[str], ch: Any) -> dict[str, set[str]]:
+    """The accounts of `org` holding each of `wanted` (`_holders`): one decision statement
+    on the head of the memory authority, on `ch` under ClickHouse-only, read past another
+    replica's write."""
     if pg.enabled():
         accounts = await pg_alias_rows.accounts(None, org, wanted)
     else:
         with own_write_reads(), decision_reads():
             accounts = await _accounts_in_clickhouse(ch, org, wanted)
-    return sorted(a for a, owners in _holders(accounts, wanted).items() if owners & set(wanted))
+    return _holders(accounts, wanted)
+
+
+async def addresses_named(org: str, forms: Collection[str]) -> set[str]:
+    """Those of `forms` (lower-cased) an alias row of `org` holds, in any state (`pending`,
+    `verified`, `removed`), whoever entered it: what the personal-mailbox guard of a mail
+    source counts as a person's. One statement on the head of the memory authority, read
+    past every committed write (`_stored`); raises when it cannot be read."""
+    wanted = {f.lower() for f in forms if f}
+    if not wanted:
+        return set()
+    return {row.address for row in await _stored(org, wanted, ())} & wanted
+
+
+async def stored_addresses(
+    org: str, persons: Collection[str], addresses: Collection[str], ch: Any
+) -> set[str]:
+    """The addresses of the alias rows of `org`, in any state, whose person is one of
+    `persons` or whose address is one of `addresses` (both lower-cased): the rows a user
+    erasure deletes, whose addresses it keeps in the address history first. One statement
+    on the head of the memory authority, on `ch` under ClickHouse-only, read past every
+    committed write (`_stored`); raises when it cannot be read."""
+    if not persons and not addresses:
+        return set()
+    return {row.address for row in await _stored(org, addresses, persons, ch)}
 
 
 async def _held_in_clickhouse(
@@ -296,15 +366,18 @@ async def _read_for_check(
     return [AliasRow.of(r) for r in stored], accounts
 
 
-async def _stored(org: str, addresses: Collection[str], persons: Collection[str]) -> list[AliasRow]:
+async def _stored(
+    org: str, addresses: Collection[str], persons: Collection[str], ch: Any = None
+) -> list[AliasRow]:
     """The claim check's first statement alone: the alias rows of the addresses and of the
-    persons, in every state, read past every write another replica committed."""
+    persons, in every state, read past every write another replica committed, on `ch`
+    (else the server's client) under ClickHouse-only."""
     addrs, names = sorted(addresses), sorted({p.lower() for p in persons})
     if pg.enabled():
         rows = await pg_alias_rows.held(None, org, addrs, names)
     else:
         with sequential_reads(), decision_reads():
-            rows = await _held_in_clickhouse(get_client(), org, addrs, names)
+            rows = await _held_in_clickhouse(ch or get_client(), org, addrs, names)
     return [AliasRow.of(r) for r in rows]
 
 

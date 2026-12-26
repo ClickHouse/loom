@@ -346,6 +346,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{WORKER_PROTOCOL}: no person uploads a source's document; the Documents page "
             "shows the copies as documents of the namespace"
         ),
+        "knowledge.source.worker.put_batch": (
+            f"{WORKER_PROTOCOL}: no person uploads a source's documents; the Documents page "
+            "shows the copies as documents of the namespace"
+        ),
         "knowledge.source.worker.put_identities": (
             f"{WORKER_PROTOCOL}: no person sends a source's users and groups; "
             "knowledge.source.list and knowledge.source.inspect answer the identity clock in "
@@ -358,6 +362,14 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker.stored": (
             f"{WORKER_PROTOCOL}: it answers ids and hashes for the worker to compare; the "
             "Documents page shows the copies as documents"
+        ),
+        "knowledge.suites.decision_label": (
+            f"{NOT_YET_IN_DASHBOARD}: Regression suites → Decision labelling; `loom call` "
+            "claims, labels and adjudicates sampled items meanwhile"
+        ),
+        "knowledge.suites.decision_sample": (
+            f"{NOT_YET_IN_DASHBOARD}: the Review queue's decision sample; `loom call` draws, "
+            "reads and closes a sample meanwhile"
         ),
     },
     {"live.query": AGENT_READ},

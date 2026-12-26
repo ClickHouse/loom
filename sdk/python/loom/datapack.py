@@ -30,8 +30,7 @@ from loom.agent import Agent
 from loom.audience import DEFAULT_MEMBERSHIP_CACHE_S
 from loom.credentials import StoredLogin
 from loom.machine import MachineLogin
-from loom.per_item import DEFAULT as DEFAULT_AUTOMATIC_PER_ITEM
-from loom.per_item import AutomaticPerItem
+from loom.per_item import DEFAULT_AUTOMATIC_PER_ITEM, AutomaticPerItem
 from loom.retry import RetryPolicy
 from loom.session_protection import SessionProtection
 

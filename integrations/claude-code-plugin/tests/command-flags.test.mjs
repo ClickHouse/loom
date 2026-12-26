@@ -1648,9 +1648,15 @@ test("the pointer hook alone reads no row and prints no conventions line; the ro
   const box = sandbox(t, server);
   await begin(box);
   assert.equal(context(await ask(box, { script: "loom-prompt-pack" })), BLOCK);
+  const continuation = {
+    script: "loom-prompt-rows",
+    prompt: "Please continue with the same task and let me know when done.",
+  };
+  assert.deepEqual(await ask(box, continuation), QUIET);
   assert.deepEqual(server.sent("memory.get"), []);
   assert.equal(fs.existsSync(box.row), false);
   assert.equal(context(await ask(box, { script: "loom-prompt-rows" })), renderFlag(row[0]));
+  assert.deepEqual(await ask(box, continuation), QUIET);
   assert.equal(server.sent("memory.get").length, 1);
 });
 

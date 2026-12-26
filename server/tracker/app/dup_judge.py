@@ -93,9 +93,13 @@ def parse_verdicts(text: str, numbers: list[int]) -> tuple[dict[int, str], dict[
     for v in verdicts:
         if not isinstance(v, dict):
             continue
+        raw = v.get("number") or 0
         try:
-            n = int(v.get("number") or 0)
+            n = int(raw)
         except (TypeError, ValueError, OverflowError):  # JSON reads 1e999 as infinity
+            continue
+        # `int` reads `true` as 1 and cuts 1.9 to 1, a number the reply did not name.
+        if isinstance(raw, bool) or (isinstance(raw, float) and n != raw):
             continue
         lab = str(v.get("label") or "").strip().lower()
         reason = clip(str(v.get("reason") or ""), 240)

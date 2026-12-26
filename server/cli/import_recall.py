@@ -9,6 +9,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import math
 import sqlite3
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -276,6 +277,18 @@ def _recall_epoch_to_dt(x: float) -> datetime | None:
         return None
 
 
+def _recall_confidence(value: object) -> float:
+    """A metadata `confidence` as a float; 1.0 for one that is no finite number: text,
+    an integer past a float, or the infinity JSON reads `1e999` as."""
+    if not isinstance(value, (int, float)):
+        return 1.0
+    try:
+        number = float(value)
+    except OverflowError:
+        return 1.0
+    return number if math.isfinite(number) else 1.0
+
+
 def _recall_parse_dt(v: object) -> datetime | None:
     """Best-effort timestamp parse: ISO-8601 strings and unix epochs
     (int/float/numeric-string). Unparseable → None (never raises)."""
@@ -309,7 +322,7 @@ def _recall_parse_metadata(raw: object) -> dict[str, Any]:
         return {}
     try:
         obj = json.loads(raw)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):  # nested past the parser's depth
         log.warning("import-recall: unparseable metadata JSON, dropping: %.80r", raw)
         return {}
     return obj if isinstance(obj, dict) else {}
@@ -411,7 +424,6 @@ def _recall_map_memory_row(
     source_id = row.get(_ic) if _ic else None
     _sc = colmap.get("ts")
     valid_at = _recall_parse_dt(row.get(_sc)) if _sc else None
-    confidence = meta.get("confidence")
     return {
         "memory_key": _recall_memory_key(table, source_id, content),
         "memory_type": loom_type,
@@ -421,13 +433,15 @@ def _recall_map_memory_row(
         ),
         "entities": _recall_entities(meta),
         "valid_at": valid_at,
-        "confidence": (float(confidence) if isinstance(confidence, (int, float)) else 1.0),
+        "confidence": _recall_confidence(meta.get("confidence")),
         "source_trace": _recall_source_trace(table, source_id),
         # Copied from another system: a declared downgrade, never `asserted`.
         "source_class": "imported",
         "source_resource_id": (
             f"{_RECALL_SOURCE}:{table}:{source_id if source_id not in (None, '') else '-'}"
         ),
+        # Judged against the rows imported before it as it is stored, not after its answer.
+        "wait_for_verdict": True,
     }
 
 
@@ -887,6 +901,11 @@ async def _make_writer(
     return _inproc_writer, close
 
 
+# not a setting: how long a write waits, over HTTP for its answer and in process for an
+# append's vector after it; a vector still owed after it is the repair walk's
+_WRITE_WAIT_S = 30.0
+
+
 def _recall_inproc_ops() -> _OpHandlers:
     from server.knowledge.api.models_conversations import (
         ConversationAppendInput,
@@ -897,18 +916,26 @@ def _recall_inproc_ops() -> _OpHandlers:
         handle_conversation_create,
     )
     from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import after_write
     from server.memory.app.write import handle_memory_set
+
+    async def append(p: dict[str, Any]) -> Any:
+        out = await handle_conversation_append(ConversationAppendInput(**p))
+        # The turn's vector follows the answer: wait for it before the next write, so a long
+        # transcript leaves no backlog for the command's exit to cut off.
+        await after_write.drain(timeout_s=_WRITE_WAIT_S)
+        return out
 
     return {
         "memory.set": lambda p: handle_memory_set(MemorySetInput(**p)),
         "conversation.create": lambda p: handle_conversation_create(ConversationCreateInput(**p)),
-        "conversation.append": lambda p: handle_conversation_append(ConversationAppendInput(**p)),
+        "conversation.append": append,
     }
 
 
 async def _recall_make_writer(args: argparse.Namespace) -> tuple[Any, Any]:
     """import-recall's writer: memory.set + conversation.create/append."""
-    return await _make_writer(args, _recall_inproc_ops, timeout_s=30.0)
+    return await _make_writer(args, _recall_inproc_ops, timeout_s=_WRITE_WAIT_S)
 
 
 def _add_recall_import_parser(sub: Any) -> None:

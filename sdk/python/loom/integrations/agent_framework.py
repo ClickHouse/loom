@@ -39,7 +39,7 @@ except ImportError as e:  # the framework is an optional extra
     ) from e
 
 from loom.integrations._session_protection import _CallbackProtection
-from loom.memory import _search_result
+from loom.memory import recall_body, search_result
 from loom.session_protection import require_automatic_allowed
 from loom.sync import SyncAgent
 
@@ -114,22 +114,11 @@ class LoomContextProvider(ContextProvider):
             query = next((text for text in reversed(asked) if text.strip()), "")
             if not query:
                 return
-            answer = await self._agent.automatic_read(
-                "memory.search",
-                {
-                    "query": query,
-                    "top_k": self._top_k,
-                    # Read the namespace this provider writes to, whatever the deployment's
-                    # default.
-                    "namespace_scope": "this",
-                    # Pinned: the stored clip with no ranking terms, whatever the namespace's
-                    # search defaults, and from a server a release behind too.
-                    "bodies": "full",
-                    "explain": False,
-                },
-                user_id=self._user_id,
+            # Read the namespace this provider writes to, whatever the deployment's default.
+            body = recall_body(query, top_k=self._top_k, namespace_scope="this")
+            result = search_result(
+                await self._agent.automatic_read("memory.search", body, user_id=self._user_id)
             )
-            result = _search_result(answer)
             hits = list(result)
             if self._honour_abstain:
                 if result.abstain:

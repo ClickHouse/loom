@@ -94,9 +94,9 @@ describe("Recent conflict badges", () => {
     expect(conflictKeys).not.toHaveBeenCalled();
   });
 
-  it("an admin claim sees the badge even when list_mine failed", async () => {
+  it("an admin claim that reaches every namespace sees the badge even when list_mine failed", async () => {
     vi.mocked(listMine).mockRejectedValue(new Error("403"));
-    seed({ ...viewer, roles: ["ADMIN"] }, null);
+    seed({ ...viewer, roles: ["ADMIN"], namespaces: ["*"], reads_org: true }, null);
     render(<Recent />);
     await screen.findByText("Conflicted");
     expect(conflictKeys).not.toHaveBeenCalled();
