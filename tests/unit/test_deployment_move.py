@@ -32,6 +32,7 @@ from server.cli import authority_switch, move_ch, move_pg
 from server.cli import deployment_move as dm
 from server.cli.move_ch import Column, MoveRefused, Partition, ServerAddress, Table
 from server.core import lite_command, moved_away, org_registry
+from server.core.errors import SchemaPendingError
 from server.core.paths import PG_MIGRATIONS_DIR
 from server.settings import settings
 from tests.unit.schema_ddl import columns, ddl, engine, schema_text, tables
@@ -2667,7 +2668,14 @@ def test_a_boot_refuses_stores_moved_away_from_and_names_where_they_went(
         monkeypatch.setattr(settings, "storage", storage)
         assert f"run {release} to serve" in str(asyncio.run(moved_away.moved_refusal(moved)))
     assert "`clickhouse-loom-lite --move --release-source" in lite
-    for serving in (_Moves(None), _Moves(Exception("Code: 60. Unknown table"))):
+    # A store an earlier build migrated, whose table this boot's migrations create once
+    # this check passed: ClickHouse lacks it, or the client refuses it as pending.
+    pending = SchemaPendingError(
+        "loom.deployment_moves is created by pending migration",
+        table="deployment_moves",
+        migration="436_deployment_moves.sql",
+    )
+    for serving in (_Moves(None), _Moves(Exception("Code: 60. Unknown table")), _Moves(pending)):
         asyncio.run(boot.refuse_moved_away(serving))
     with pytest.raises(Exception, match="Code: 241"):
         asyncio.run(moved_away.moved_refusal(_Moves(Exception("Code: 241. Memory limit"))))

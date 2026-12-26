@@ -15,6 +15,7 @@ from server.core import org_registry
 from server.core.absorbs_here import ABSORB_PREFIX
 from server.core.ch_errors import UNKNOWN_TABLE_CODE, error_code
 from server.core.datetimes import iso_utc_ms
+from server.core.errors import SchemaPendingError
 from server.core.lite_command import lite_flags, lite_move, named
 from server.settings import settings
 
@@ -84,9 +85,13 @@ def refusal(move_id: str, target: str, moved_at: Any, release: str, *, held: boo
 
 async def moved_refusal(ch: Any) -> str | None:
     """Why a process refuses these stores when they were moved away from, else None. A
-    store before the migration that adds the table was never moved."""
+    store before the migration that adds the table was never moved: ClickHouse has no
+    such table, or the client refuses the read first, as a boot reads it before applying
+    its migrations."""
     try:
         row = await ch.query_one(_MOVED)
+    except SchemaPendingError:
+        return None
     except Exception as e:  # only a store without the table is judged here; the rest raise
         if error_code(e) == UNKNOWN_TABLE_CODE:
             return None
