@@ -1,8 +1,8 @@
 /**
  * The notice of a starter's pending terms: one per starter, the namespace's own pending
  * terms alone counted, Accept all after a confirm listing them, one apply that sends
- * `keep_source` and every term as accepted, the outcome handed to the page, each button
- * named by its starter, and a viewer's Accept all unavailable.
+ * `keep_source` and each term still pending as accepted, the outcome handed to the page with
+ * the count written, each button named by its starter, and a viewer's Accept all unavailable.
  */
 import { cleanup, render, screen, waitFor } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -56,6 +56,38 @@ function show(applyReason: string | null = null, entries: OntologyEntry[] = ENTR
   return { onAccepted, onFailed, view };
 }
 
+/** The export holds `exported`; the plan changes each term and the apply writes `written`. */
+function serves(exported: Record<string, unknown>[], written: number) {
+  vi.mocked(exportOntology).mockResolvedValue({
+    document: JSON.stringify({ format: "loom-ontology/1", terms: exported }),
+    format: "json",
+    terms: exported.length,
+    partial: { code_refs_hidden: 0, unreadable: [] },
+  });
+  const rows: PlanRow[] = ["team", "incident"].map((name) => ({
+    kind: "entity_type",
+    name,
+    action: "change",
+    sha256: SHA,
+  }));
+  const plan = {
+    rows,
+    totals: {},
+    plan_sha256: SHA,
+    expect: rows.map(({ kind, name, sha256 }) => ({ kind, name, sha256 })),
+  };
+  vi.mocked(planOntology).mockResolvedValue(plan);
+  vi.mocked(applyOntology).mockResolvedValue({ ...plan, applied: { written, skipped: [], starter: "engineering@1" } });
+  return plan;
+}
+
+/** The statuses of the terms the apply sent, by name. */
+function sentStatuses(): Record<string, unknown> {
+  const sent = vi.mocked(applyOntology).mock.calls[0][1];
+  const terms = JSON.parse(sent.document ?? "").terms as { name: string; status?: string }[];
+  return Object.fromEntries(terms.map((t) => [t.name, t.status]));
+}
+
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
@@ -72,27 +104,7 @@ describe("BulkAcceptNotice", () => {
 
   it("accepts them all in one apply that keeps each term's source", async () => {
     const terms = ["team", "incident"].map((name) => ({ kind: "entity_type", name, status: "pending" }));
-    vi.mocked(exportOntology).mockResolvedValue({
-      document: JSON.stringify({
-        format: "loom-ontology/1",
-        terms: [...terms, { kind: "entity_type", name: "service" }],
-      }),
-      format: "json",
-      terms: 3,
-      partial: { code_refs_hidden: 0, unreadable: [] },
-    });
-    const rows: PlanRow[] = terms.map((t) => ({ kind: "entity_type", name: t.name, action: "change", sha256: SHA }));
-    const plan = {
-      rows,
-      totals: {},
-      plan_sha256: SHA,
-      expect: rows.map(({ kind, name, sha256 }) => ({ kind, name, sha256 })),
-    };
-    vi.mocked(planOntology).mockResolvedValue(plan);
-    vi.mocked(applyOntology).mockResolvedValue({
-      ...plan,
-      applied: { written: 2, skipped: [], starter: "engineering@1" },
-    });
+    const plan = serves([...terms, { kind: "entity_type", name: "service" }], 2);
     const { onAccepted, view } = show();
     expect(screen.getByText("2 terms from engineering@1 are pending.")).toBeInTheDocument();
     expect(await axeViolations(view.container)).toEqual([]);
@@ -109,11 +121,44 @@ describe("BulkAcceptNotice", () => {
       { kind: "entity_type", name: "team" },
       { kind: "entity_type", name: "incident" },
     ]);
-    expect(JSON.parse(sent.document ?? "").terms.map((t: { status: string }) => t.status)).toEqual([
-      "accepted",
-      "accepted",
-    ]);
+    expect(sentStatuses()).toEqual({ team: "accepted", incident: "accepted" });
     expect(expected).toEqual(plan.expect);
+  });
+
+  // Fails when Accept all writes every listed term accepted, which undoes another admin's
+  // reject made after the list was read (the export holds it retired), or counts the stale
+  // notice's terms in the toast.
+  it("leaves a term no longer pending as it stands and counts the terms written", async () => {
+    serves(
+      [
+        { kind: "entity_type", name: "team", status: "pending" },
+        { kind: "entity_type", name: "incident", status: "retired" },
+      ],
+      1,
+    );
+    const { onAccepted } = show();
+    await userEvent.click(screen.getByRole("button", { name: "Accept all 2 terms from engineering@1" }));
+    await waitFor(() => expect(onAccepted).toHaveBeenCalledWith("Accepted 1 term from engineering@1."));
+    expect(sentStatuses()).toEqual({ team: "accepted", incident: "retired" });
+  });
+
+  // An export leaves `status` out of an accepted term.
+  it("says nothing was accepted when no listed term is still pending", async () => {
+    serves(
+      [
+        { kind: "entity_type", name: "team" },
+        { kind: "entity_type", name: "incident", status: "retired" },
+      ],
+      0,
+    );
+    const { onAccepted } = show();
+    await userEvent.click(screen.getByRole("button", { name: "Accept all 2 terms from engineering@1" }));
+    await waitFor(() =>
+      expect(onAccepted).toHaveBeenCalledWith(
+        "Nothing to accept: no term from engineering@1 is still pending in billing.",
+      ),
+    );
+    expect(sentStatuses()).toEqual({ team: undefined, incident: "retired" });
   });
 
   // Fails when the one-term button reads "Accept it", which names neither notice.

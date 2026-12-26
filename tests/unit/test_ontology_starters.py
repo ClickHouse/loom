@@ -4,7 +4,8 @@ term of the starters or the seed, how a ref names a version, the list op, and pl
 apply with `starter`: every term added with the starter as its source, a second plan all
 `same` or `kept`, a namespace's own term kept, `status: pending` writing the own terms
 pending and the two seed relations accepted, a bulk Accept with `keep_source` keeping
-each row's starter, the audit subjects, and the refusals."""
+each row's starter and leaving a term rejected since the list was read as it stands, the
+audit subjects, and the refusals."""
 
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from server.core.errors import ValidationError
 from server.identity.api.models_ontology_files import (
     NamespaceApplyOntologyInput,
     NamespaceApplyOntologyOutput,
+    NamespaceExportOntologyInput,
     NamespaceListOntologyStartersInput,
     NamespacePlanOntologyInput,
     NamespacePlanOntologyOutput,
@@ -236,6 +238,39 @@ async def test_a_bulk_accept_keeps_the_starter_on_every_row(
     assert (summary["source_class"], summary["starter"]) == ("", "customer@1")
     # the renderers say "Accepted 11 terms from customer@1" only when the two counts agree
     assert (summary["written"], summary["accepted"]) == (11, 11)
+
+
+async def test_a_bulk_accept_leaves_a_term_rejected_after_the_list_was_read(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """The dashboard's Accept all: the fresh export's pending terms sent accepted, any other
+    sent as the export holds it, which plans `same` and writes nothing."""
+    plan = await _plan(starter="customer", status="pending")
+    await _apply(starter="customer", status="pending", expect=plan.expect)
+    clock[0] += timedelta(seconds=5)
+    await _register(kind="entity_type", name="deal", status="tombstoned")
+    exported = await ontology_files.handle_namespace_export_ontology(
+        NamespaceExportOntologyInput(org="acme", namespace="eng", format="json")
+    )
+    listed = {(t.kind, t.name) for t in _terms("customer")}
+    terms = [
+        {**t, "status": "accepted"} if t.get("status") == "pending" else t
+        for t in json.loads(exported.document)["terms"]
+        if (t["kind"], t["name"]) in listed
+    ]
+    body = {
+        "document": json.dumps({"format": "loom-ontology/1", "terms": terms}),
+        "format": "json",
+        "only": [{"kind": k, "name": n} for k, n in sorted(listed)],
+        "keep_source": True,
+    }
+    accept = await _plan(**body)
+    assert next(r for r in accept.rows if r.name == "deal").action == "same"
+    out = await _apply(**body, expect=accept.expect)
+    assert out.applied.written == 10
+    stored = _stored(table)
+    assert stored["deal"]["status"] == "tombstoned"
+    assert {r["status"] for n, r in stored.items() if n != "deal"} == {"accepted"}
 
 
 @pytest.mark.parametrize(

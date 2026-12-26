@@ -1077,6 +1077,7 @@ export const DOCS_TEXT = {
   "ui.structure.bulk.confirm_body_one": "{names} is accepted; extraction uses it within a minute.",
   "ui.structure.bulk.accepted": "Accepted {n} terms from {starter}.",
   "ui.structure.bulk.accepted_one": "Accepted 1 term from {starter}.",
+  "ui.structure.bulk.nothing": "Nothing to accept: no term from {starter} is still pending in {namespace}.",
   "ui.structure.bulk.failed": "Could not accept the terms from {starter}.",
   // Where a file or a starter last set a term, on its row, and the latest file applied.
   "ui.structure.source_file": "Applied from {source}",

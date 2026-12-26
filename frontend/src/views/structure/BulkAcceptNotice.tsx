@@ -3,7 +3,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { type OntologyEntry, starterOf } from "../../api/structure";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { Alert, Unavailable } from "../../components/ui";
-import { docsCount } from "../../lib/docsText";
+import { docsCount, docsText } from "../../lib/docsText";
 import { andList } from "../../lib/format";
 import { applyTerms } from "../../lib/ontologyRefusals";
 
@@ -22,10 +22,13 @@ export function pendingByStarter(entries: readonly OntologyEntry[]): Map<string,
  * Above the team vocabulary, one notice per starter whose terms are pending in the
  * namespace: "13 terms from engineering@1 are pending." with "Accept all 13 terms from
  * engineering@1", which names its starter so two notices' buttons differ. After a confirm
- * listing them, it accepts them in one apply that keeps each term's source (`applyTerms`),
- * so every row still reads "From starter engineering@1". A viewer's Accept all is
- * unavailable with the apply op's role reason. The page says the outcome: `onAccepted`
- * with the toast's sentence, `onFailed` with the failure.
+ * listing them, it accepts in one apply that keeps each term's source (`applyTerms`), so
+ * every row still reads "From starter engineering@1". Only a term the fresh export still
+ * holds as pending is accepted: one another admin accepted, rejected or retired after the
+ * list was read plans `same` and stays as they left it, as `loom ontology accept --source`
+ * leaves it. A viewer's Accept all is unavailable with the apply op's role reason. The page
+ * says the outcome: `onAccepted` with the toast's sentence, which counts the terms written,
+ * `onFailed` with the failure.
  */
 export function BulkAcceptNotice({
   scope,
@@ -53,8 +56,13 @@ export function BulkAcceptNotice({
     setBusy(starter);
     try {
       const keys = terms.map(({ kind, name }) => ({ kind, name }));
-      await applyTerms(scope, keys, (t) => ({ ...t, status: "accepted" }));
-      onAccepted(docsCount("ui.structure.bulk.accepted", terms.length, words));
+      const answer = await applyTerms(scope, keys, (t) => (t.status === "pending" ? { ...t, status: "accepted" } : t));
+      const { written } = answer.applied;
+      onAccepted(
+        written === 0
+          ? docsText("ui.structure.bulk.nothing", { starter, namespace: scope.namespace })
+          : docsCount("ui.structure.bulk.accepted", written, words),
+      );
     } catch (err) {
       onFailed(err, starter);
     } finally {
