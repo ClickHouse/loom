@@ -1,12 +1,13 @@
 """A labelled memory key has one current version across a namespace and its derived shadow,
 against a real ClickHouse. A keyed write reads the key under both names, compares against
 the version its caller is served and tombstones the version under the other name; a
-version the caller is not served answers as no version, byte for byte, and is no conflict
-peer; the writer of a row it no longer reads still revises and deletes it; a consolidation
-over both names stores the union of its rows' labels and retires each under its own name;
-a write whose label state cannot be read changes nothing; a labelled row is never
-promoted; two conditional writes under the two names take one lock; a reply names the
-target. A document address is read and deleted the same way across the two names.
+version the caller is not served answers as no version, byte for byte; a write's pinned
+conflict peers are the namespace's own rows and, for a labelled write whose caller is
+served them, the shadow rows of its own label set; the writer of a row it no longer reads still revises and deletes it; a consolidation over
+both names stores the union of its rows' labels and retires each under its own name; a
+write whose label state cannot be read changes nothing; a labelled row is never promoted;
+two conditional writes under the two names take one lock; a reply names the target. A
+document address is read and deleted the same way across the two names.
 
 The handlers run in-process. The test installs the request's label scope (a reader who
 holds the shadow's label set, or one who does not) and gives each write its label as the
@@ -50,7 +51,7 @@ from server.memory.app import consolidate, curation, handlers, labels, promote, 
 from server.memory.app.labels import SUPERSEDED_TRACE
 from server.memory.app.write import handle_memory_set
 from server.memory.domain.labels import LabelSet
-from tests.integration._consolidation import VALUES, MergeModel, merge_answer
+from tests.integration._consolidation import SUMMARY, VALUES, MergeModel, merge_answer
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 
@@ -61,6 +62,7 @@ SHADOW = naming.shadow_of(NS)
 WHO = {"agent": "bot", "user_id": "u1", "session_id": "-"}
 LABELLED = LabelSet(("r1#0",), (), "bot", "agent")
 SECOND = LabelSet(("r2#0",), (), "bot", "agent")
+BOTH = LabelSet((*LABELLED.entries, *SECOND.entries), (), "bot", "agent")
 URI = "docs://plan.md"
 
 
@@ -86,13 +88,18 @@ async def org(ch: Any) -> str:
     return org
 
 
-def _reader(monkeypatch: pytest.MonkeyPatch, *, holds: bool) -> None:
+def _reader(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    holds: bool,
+    sets: tuple[LabelSet, ...] = (LABELLED, SECOND, BOTH),
+) -> None:
     """The request's label scope: the targets it asks for, and their shadows' label sets
-    when it `holds` the labels' namespaces, noted on the running read as the server's
-    loader notes them."""
+    (`sets`) when it `holds` the labels' namespaces, noted on the running read as the
+    server's loader notes them."""
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
-        held = (LABELLED.label_set_id, SECOND.label_set_id)
+        held = tuple(label.label_set_id for label in sets)
         shadows = {naming.shadow_of(t): held for t in targets or ()} if holds else {}
         request_work.note_admitted(shadows, {})
         return label_scope.LabelScope(targets=targets, shadows=shadows)
@@ -281,9 +288,10 @@ async def test_a_consolidation_over_both_names_stores_the_union_of_their_labels(
 ) -> None:
     """Fails when memory.consolidate over a plain row and two rows of other labels stores
     its summary without a merged row's label or under the target, where a reader the
-    label excludes would read text built from the labelled rows; or when a merged row
-    stays live under the name it is stored under. The summary takes the plain row's key,
-    whose version under the target goes with the merge."""
+    label excludes would read text built from the labelled rows; when memory.get serves
+    the summary to a reader of no label, or of one merged row's label alone; or when a merged row stays live under the name it is stored
+    under. The summary takes the plain row's key, whose version under the target goes with
+    the merge."""
     _reader(monkeypatch, holds=True)
     await _set(org, "k1", VALUES["k1"])
     await _set(org, "k2", VALUES["k2"], label=LABELLED)
@@ -291,7 +299,7 @@ async def test_a_consolidation_over_both_names_stores_the_union_of_their_labels(
     input = MemoryConsolidateInput(org=org, namespace=NS, min_age_seconds=0, **WHO)
 
     async def three_candidates() -> bool:
-        rows = await consolidate.candidates(
+        rows, _ = await consolidate.candidates(
             ch,
             input,
             age_cutoff=datetime.now(UTC).replace(tzinfo=None),
@@ -309,10 +317,18 @@ async def test_a_consolidation_over_both_names_stores_the_union_of_their_labels(
     rows = await _versions(ch, org, "k1")
     assert [(r["namespace"], bool(r["gone"])) for r in rows] == [(NS, True), (SHADOW, False)]
     assert sorted(rows[1]["input_namespaces"]) == ["r1#0", "r2#0"]
+    assert rows[1]["label_set_id"] == BOTH.label_set_id
     # Each merged row is retired under the name it is stored under.
     for key in ("k2", "k3"):
         held = [(r["namespace"], bool(r["gone"])) for r in await _versions(ch, org, key)]
         assert held == [(SHADOW, True)], key
+    get = MemoryGetInput(org=org, namespace=NS, memory_key="k1", **WHO)
+    served = await handlers.handle_memory_get(get)
+    assert (served.found, served.value) == (True, SUMMARY)
+    for sets in ((), (LABELLED,), (SECOND,)):
+        _reader(monkeypatch, holds=bool(sets), sets=sets)
+        hidden = await handlers.handle_memory_get(get)
+        assert (hidden.found, hidden.value) == (False, None), sets
 
 
 async def test_conditional_writes_under_both_names_take_one_lock(
@@ -470,9 +486,13 @@ _PEER_TABLES = re.compile(r"FROM loom\.memory(_embeddings)?\b")
 async def test_a_hidden_pinned_peer_is_no_peer(
     ch: Any, org: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a write's conflict check weighs a pinned row its caller is not served:
-    the write would be refused or marked over a row the caller cannot read, and the
-    answer would name it. Each peer statement carries the request's label condition."""
+    """Fails when a write's conflict check weighs a pinned row its caller is not served,
+    even for a write of the row's own label set: the write would be refused or marked over
+    a row the caller cannot read, and the answer would name it. Fails too when it weighs a
+    shadow row of another label set, or leaves out one of its own or a row of the
+    namespace itself. The pinned rows are the writer's and another user's, which a
+    statement of its own reads. Each peer statement carries the request's label condition,
+    narrowed to the write's label set."""
     from server.core.ch import set_query_tag
     from server.memory.app import conflicts
     from server.memory.domain.fact_scope import EVERYWHERE_KEY
@@ -480,38 +500,54 @@ async def test_a_hidden_pinned_peer_is_no_peer(
 
     dim = settings.embedding_dim
     emb = [1.0] + [0.0] * (dim - 1)
-    seed = {"org": org, "ns": SHADOW, "set_id": LABELLED.label_set_id, "dim": dim, "emb": emb}
-    await ch.execute(
-        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
-        " memory_type, value, version, pinned, label_set_id, input_namespaces)"
-        " VALUES ({org:String}, {ns:String}, 'bot', 'u1', '-', 'deploy_window', 'semantic',"
-        " 'deploys run on fridays', 1, 1, {set_id:UInt64}, ['r1'])",
-        seed,
-    )
-    await ch.execute(
-        "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
-        " memory_key, memory_type, scope, content_excerpt, embedding_model, embedding_dim,"
-        " embedding, memory_key_embedding, label_set_id)"
-        " VALUES ({org:String}, {ns:String}, 'bot', 'u1', '-', 'deploy_window', 'semantic',"
-        " 'private', 'deploys run on fridays', 'fake', {dim:UInt16}, {emb:Array(Float32)},"
-        " arrayWithConstant({dim:UInt16}, 0), {set_id:UInt64})",
-        seed,
-    )
-    params = {
-        "org": org,
-        "ns": NS,
-        "mt": "semantic",
-        "self_key": "deploy_day",
-        "emb": emb,
-        "max_dist": 0.5,
-        "dim": dim,
-    }
+    for user, key, label in (
+        ("u1", "deploy_window", LABELLED),
+        ("u2", "deploy_freeze", LABELLED),
+        ("u1", "deploy_owner", None),
+    ):
+        seed = {
+            "org": org,
+            "ns": SHADOW if label else NS,
+            "user": user,
+            "key": key,
+            "set_id": label.label_set_id if label else 0,
+            "entries": list(label.entries) if label else [],
+            "dim": dim,
+            "emb": emb,
+        }
+        await ch.execute(
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+            " memory_type, value, version, pinned, label_set_id, input_namespaces)"
+            " VALUES ({org:String}, {ns:String}, 'bot', {user:String}, '-', {key:String},"
+            " 'semantic', 'deploys run on fridays', 1, 1, {set_id:UInt64},"
+            " {entries:Array(String)})",
+            seed,
+        )
+        await ch.execute(
+            "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
+            " memory_key, memory_type, scope, content_excerpt, embedding_model, embedding_dim,"
+            " embedding, memory_key_embedding, label_set_id)"
+            " VALUES ({org:String}, {ns:String}, 'bot', {user:String}, '-', {key:String},"
+            " 'semantic', 'private', 'deploys run on fridays', 'fake', {dim:UInt16},"
+            " {emb:Array(Float32)}, arrayWithConstant({dim:UInt16}, 0), {set_id:UInt64})",
+            seed,
+        )
 
-    async def peers(tag: str) -> tuple[list[str], list[str]]:
+    async def peers(tag: str, label_set_id: int) -> tuple[list[str], list[str]]:
+        """The keys a write of the label set meets, and the statements over the rows and
+        their vectors that read them, as ClickHouse logged them."""
         set_query_tag(tag)
         try:
-            rows = await conflicts.nearest_peer_rows(
-                ch, params, write_scope=EVERYWHERE_KEY, pinned=True
+            rows = await conflicts.peer_rows(
+                org=org,
+                namespace=NS,
+                memory_type="semantic",
+                memory_key="deploy_day",
+                embedding=emb,
+                max_distance=0.5,
+                user_id="u1",
+                write_scope=EVERYWHERE_KEY,
+                label_set_id=label_set_id,
             )
         finally:
             set_query_tag("")
@@ -521,19 +557,27 @@ async def test_a_hidden_pinned_peer_is_no_peer(
             " AND (log_comment = {tag:String} OR startsWith(log_comment, {tag_sp:String}))",
             params={"tag": tag, "tag_sp": f"{tag} "},
         )
-        return [str(r["memory_key"]) for r in rows], [str(q["query"]) for q in logged]
+        sql = [str(q["query"]) for q in logged]
+        met = sorted(str(r["memory_key"]) for r in rows)
+        return met, [q for q in sql if _PEER_TABLES.search(q)]
 
-    _reader(monkeypatch, holds=True)
-    held, held_sql = await peers(f"it.one_version.{org}.held")
-    _reader(monkeypatch, holds=False)
-    hidden, hidden_sql = await peers(f"it.one_version.{org}.hidden")
-    assert (held, hidden) == (["deploy_window"], [])
-    # The statements over the rows and their vectors, as ClickHouse logged them.
-    held_sql = [q for q in held_sql if _PEER_TABLES.search(q)]
-    hidden_sql = [q for q in hidden_sql if _PEER_TABLES.search(q)]
-    term = f"(namespace = '{SHADOW}') AND (label_set_id IN"
-    assert held_sql and all(term in q for q in held_sql)
-    assert hidden_sql and all(f"'{SHADOW}'" not in q for q in hidden_sql)
+    own, other = LABELLED.label_set_id, SECOND.label_set_id
+    for written, holds in ((s, h) for s in (own, other, 0) for h in (True, False)):
+        case = f"set {written}, holds {holds}"
+        # The write's label set and whether its caller holds the labels decide the shadow's.
+        labelled = ["deploy_freeze", "deploy_window"] if (written, holds) == (own, True) else []
+        expected = sorted([*labelled, "deploy_owner"])
+        _reader(monkeypatch, holds=holds)
+        met, sql = await peers(f"it.one_version.{org}.{written}.{holds}", written)
+        assert met == expected, case
+        assert sql, case
+        if written and holds:
+            term = f"(namespace = '{SHADOW}') AND (label_set_id IN"
+            assert all(term in q and str(written) in q for q in sql), case
+            unread = other if written == own else own
+            assert not any(str(unread) in q for q in sql), case
+        else:
+            assert not any(f"'{SHADOW}'" in q for q in sql), case
 
 
 async def _document(ch: Any, org: str, namespace: str, version: int, content: str) -> None:
