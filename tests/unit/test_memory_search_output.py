@@ -481,6 +481,143 @@ def _stale_key(monkeypatch: pytest.MonkeyPatch, key: str) -> list[str]:
     return seen
 
 
+def _session_hit(fact: SearchHit, source: str, session: str, score: float) -> SearchHit:
+    key = f"chunk:{session}:0" if source == "chunk" else f"summary:{session}"
+    return replace(
+        fact,
+        source=source,
+        identity=None,
+        memory_key=key,
+        distance=1 - score,
+        rank_score=score,
+        content_excerpt=f"Current account records are in {session}.",
+    )
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("source", ["chunk", "summary"])
+@pytest.mark.parametrize("paging", [False, True])
+@pytest.mark.parametrize("size", [1, 2])
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_a_lost_name_leaves_its_place_to_conversation_evidence(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+    paging: bool,
+    size: int,
+    postgres: bool,
+) -> None:
+    key = "accounts/review"
+    _hold(world, **{key: (HERE,)})
+    (fact,) = world.hits_by_ns["ns"]
+    hit = _session_hit(fact, source, "session", 0.91)
+    world.hits_by_ns["ns"] = [
+        hit,
+        replace(fact, status="active", content_sha256="a" * 64, distance=0.38, rank_score=0.62),
+    ]
+    if postgres:
+        _stale_key(monkeypatch, key)
+    world.heads[key] = {"version": 2, "content_sha256": "b" * 64}
+    out = await handler.handle_memory_search_op(
+        _asked(
+            query=key, top_k=size, paging=paging, key_match_mode="always", retrieval_budget="deep"
+        )
+    )
+    assert _keys(out) == [hit.memory_key]
+    assert out.results[0].session_id == "session"
+    assert not out.next_page
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize(
+    ("source", "limit"), [("chunk", {"chunk_cap_share": 0.5}), ("summary", {"summary_cap": 1})]
+)
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_a_lost_name_still_honours_the_conversation_limit(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+    limit: dict[str, float],
+    postgres: bool,
+) -> None:
+    key = "accounts/review"
+    _hold(world, **{key: (HERE,), "guide": (HERE,)})
+    fact, guide = world.hits_by_ns["ns"]
+    first = _session_hit(fact, source, "first", 0.91)
+    second = _session_hit(fact, source, "second", 0.89)
+    world.hits_by_ns["ns"] = [
+        first,
+        second,
+        replace(fact, status="active", content_sha256="a" * 64, distance=0.38, rank_score=0.62),
+        replace(guide, status="active", distance=0.58, rank_score=0.42),
+    ]
+    if postgres:
+        _stale_key(monkeypatch, key)
+    world.heads[key] = {"version": 2, "content_sha256": "b" * 64}
+    out = await handler.handle_memory_search_op(
+        _asked(
+            query=key,
+            top_k=2,
+            paging=True,
+            key_match_mode="always",
+            retrieval_budget="deep",
+            **limit,
+        )
+    )
+    assert _keys(out) == [first.memory_key, "guide"]
+    assert out.next_page
+    after = await handler.handle_memory_search_op(_asked(page=out.next_page, top_k=2))
+    assert _keys(after) == [second.memory_key]
+    assert not after.next_page
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("source", ["fact", "chunk", "summary"])
+@pytest.mark.parametrize("places", [0, 3])
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_a_rejected_name_leaves_clean_evidence_ahead_of_a_demoted_guide(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+    places: int,
+    postgres: bool,
+) -> None:
+    monkeypatch.setattr(settings, "memory_search_code_changed_places", places)
+    key = "accounts/review"
+    _hold(world, **{key: (HERE,), "guide": (HERE,), "clean": (HERE,)})
+    named, guide, clean = world.hits_by_ns["ns"]
+    if source != "fact":
+        clean = _session_hit(clean, source, "second", 0.75)
+    world.hits_by_ns["ns"] = [
+        replace(guide, status="active", content_sha256="d" * 64, distance=0.03, rank_score=0.97),
+        replace(clean, status="active", distance=0.25, rank_score=0.75),
+        replace(named, status="active", content_sha256="a" * 64, distance=0.38, rank_score=0.62),
+    ]
+    if postgres:
+        _stale_key(monkeypatch, key)
+    world.heads.update(
+        {
+            key: {"version": 2, "content_sha256": "b" * 64},
+            "guide": {"tags": [HERE, "noise"], "version": 2, "content_sha256": "d" * 64},
+        }
+    )
+    out = await handler.handle_memory_search_op(
+        _asked(
+            query=key,
+            paging=True,
+            top_k=1,
+            key_match_mode="always",
+            retrieval_budget="deep",
+            demote_tags=["noise"],
+        )
+    )
+    assert _keys(out) == [clean.memory_key]
+    assert out.next_page
+    after = await handler.handle_memory_search_op(_asked(page=out.next_page, top_k=1))
+    assert _keys(after) == ["guide"]
+    assert not after.next_page
+
+
 @pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("explicit", [False, True])
 async def test_a_stale_name_leaves_room_for_a_result_the_unified_answer_can_serve(
@@ -1358,11 +1495,19 @@ def _verified_path(world: SimpleNamespace, key: str) -> str:
 @pytest.mark.parametrize("score", [0.12, 0.95])
 @pytest.mark.parametrize("setting", ["exclude_tags", "demote_tags"])
 @pytest.mark.parametrize("changed", [False, True])
-@pytest.mark.parametrize("rejected", [False, True])
+@pytest.mark.parametrize("rejected", ["", "digest", "postgres"])
 async def test_a_replacement_also_checks_the_current_tags(
-    world: SimpleNamespace, k: int, score: float, setting: str, changed: bool, rejected: bool
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    k: int,
+    score: float,
+    setting: str,
+    changed: bool,
+    rejected: str,
 ) -> None:
     key = "accounts/review"
+    if rejected == "postgres":
+        _stale_key(monkeypatch, key)
     _hold(world, **{"guide": (HERE,), "other": (HERE,), key: (HERE,)})
     guide, other, named = world.hits_by_ns["ns"]
     world.hits_by_ns["ns"] = [
@@ -1384,7 +1529,7 @@ async def test_a_replacement_also_checks_the_current_tags(
                 "content_sha256": ("e" if changed else "d") * 64,
             },
             "other": {"content_sha256": "b" * 64},
-            key: {"version": 2, "content_sha256": ("c" if rejected else "a") * 64},
+            key: {"version": 2, "content_sha256": ("c" if rejected == "digest" else "a") * 64},
         }
     )
     expected = ["other"] if rejected else [key, "other"]

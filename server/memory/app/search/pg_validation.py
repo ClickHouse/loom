@@ -23,6 +23,7 @@ from server.core import pg, unconfirmed
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
 from server.memory.app.pg_admission import ProjectionBehindError, wait_confirmed, wait_searchable
+from server.memory.app.search.knobs import fill_places
 from server.memory.app.search.telemetry import record_page
 from server.memory.app.set_chunks import set_chunk_identities
 from server.memory.domain.context_block import is_named_match, without_held_values
@@ -347,9 +348,19 @@ async def validate(ctx: SearchContext) -> list[Any]:
     tail = ctx.page_tail[: len(page) + extra]
     checked = page + tail
     stale = await stale_flags(ctx.input.org, ctx.input.namespace, checked)
-    if named and len(tail) < len(ctx.page_tail) and len(checked) - sum(stale) < len(page):
-        # The first ordinary replacements can be as stale as the named rows.
-        # Only a short window pays for a second batch.
+    lost = sum(is_named_match(h) and s for h, s in zip(page, stale[: len(page)], strict=True))
+    session_cap = int(ctx.actual_work.get("diversify_session_cap") or 0) if lost else 0
+    limited = lost and (
+        session_cap
+        or getattr(ctx.input, "summary_cap", None)
+        or getattr(ctx.input, "chunk_cap_share", None)
+    )
+    if (
+        named
+        and len(tail) < len(ctx.page_tail)
+        and (len(checked) - sum(stale) < len(page) or limited)
+    ):
+        # The first substitutes can be stale or exceed a limit of this page.
         remaining = ctx.page_tail[len(tail) :]
         stale.extend(await stale_flags(ctx.input.org, ctx.input.namespace, remaining))
         checked.extend(remaining)
@@ -360,9 +371,12 @@ async def validate(ctx: SearchContext) -> list[Any]:
     rest = [h for h in ctx.page_tail if id(h) not in gone_ids]
     # A stale row holds nothing: what a key holds is read from the rows left.
     fills = {id(h) for h in without_held_values([*kept, *rest])}
-    added = [h for h in tail if id(h) in fills][: len(page) - len(kept)]
-    if named:
-        lost = sum(id(h) in gone_ids and is_named_match(h) for h in page)
+    eligible = [h for h in tail if id(h) in fills]
+    count = len(page) - len(kept)
+    added = eligible[:count]
+    if lost:
+        ctx.name_rejected = True
+        added = fill_places(ctx.input, kept, eligible, count, session_cap=session_cap)
         # A replacement that is itself a name already gets the same checks.
         ctx.named_replacements = {id(h) for h in added[:lost] if not is_named_match(h)}
     kept += added

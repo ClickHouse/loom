@@ -662,12 +662,10 @@ async def _current_hits(
     return checked
 
 
-async def _select_served_hits(
-    ctx: SearchContext, run: _SearchRun, final_hits: list[_MemorySearchHit]
-) -> tuple[list[_MemorySearchHit], bool, list[_MemorySearchHit]]:
-    """Select and authorize the served rows while their retrieval excerpts are intact. Also
-    whether a check left out a row of the window, and the rows that settled ones took the
-    place of (`settled_first`)."""
+async def _serving_window(
+    ctx: SearchContext, final_hits: list[_MemorySearchHit]
+) -> list[_MemorySearchHit]:
+    """Apply the requested tiers and body length before checking current versions."""
     input = ctx.input
     _decorate_hits(final_hits, input=input)
     recent, stale_recent = await _prepend_recent(
@@ -677,7 +675,31 @@ async def _select_served_hits(
         recent, input, ctx.stale_versions, work=ctx.actual_work
     )
     ctx.stale_dropped += stale_recent + stale_anchor
-    window = _apply_min_body_chars(anchored, input)
+    return _apply_min_body_chars(anchored, input)
+
+
+def _defer_demoted_replacements(
+    ctx: SearchContext, hits: list[_MemorySearchHit]
+) -> tuple[list[_MemorySearchHit], list[_MemorySearchHit]]:
+    """A substitute can acquire a demotion after ranking. Give the next
+    candidate its place before applying the session and digest limits."""
+    if not ctx.named_replacements:
+        return hits, []
+    deferred = [h for h in hits if id(h) in ctx.named_replacements and tag_demoted(ctx.input, h)]
+    if not deferred:
+        return hits, []
+    held = {id(h) for h in deferred}
+    return [h for h in hits if id(h) not in held], deferred
+
+
+async def _select_served_hits(
+    ctx: SearchContext, run: _SearchRun, final_hits: list[_MemorySearchHit]
+) -> tuple[list[_MemorySearchHit], bool, list[_MemorySearchHit]]:
+    """Select and authorize the served rows while their retrieval excerpts are intact. Also
+    whether a check left out a row of the window, and the rows that settled ones took the
+    place of (`settled_first`)."""
+    input = ctx.input
+    window = await _serving_window(ctx, final_hits)
     # After the verdict, which read relevance, and the tiers and body floor, which cut
     # rows: a memory whose code or upstream changed is served lower, never left out. Every
     # pass reads its rows' upstream notes, which their guidance below reads, and marks
@@ -703,7 +725,7 @@ async def _select_served_hits(
         else await settled_first.rising(ctx, run, window, caller)
     )
     hits = await _current_hits(
-        input, settled_first.beside(window, rows), caller, replacing_name=bool(replacements)
+        input, settled_first.beside(window, rows), caller, replacing_name=ctx.name_rejected
     )
     kept = {id(h) for h in hits}
     dropped = any(id(h) not in kept for h in window)
@@ -721,6 +743,8 @@ async def _select_served_hits(
         if ctx.chronological_intent:
             code_change.spend_marks(hits)
         else:
+            hits, deferred = _defer_demoted_replacements(ctx, hits)
+            vacancies += len(deferred)
             if named:
                 rows = await settled_first.rising(ctx, run, hits, caller, vacancies=vacancies)
                 if rows:
@@ -731,7 +755,7 @@ async def _select_served_hits(
                     vacancies += more
                     dropped = dropped or more > 0
             hits, rows = settled_first.put_back(ctx, hits, rows, vacancies=vacancies)
-            hits = move_stale(hits, input)
+            hits = move_stale([*hits, *deferred], input)
             if rows:
                 hits, cut = settled_first.cut_back(ctx, hits, capacity, rows)
             if input.demote_tags:

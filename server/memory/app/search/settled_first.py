@@ -24,7 +24,7 @@ from server.memory.app.embedder_calibration import effective_abstain_threshold
 from server.memory.app.search import pg_validation
 from server.memory.app.search.assemble import _diversify_session_cap
 from server.memory.app.search.evidence import _decorate_hits
-from server.memory.app.search.knobs import _noise_floor, can_promote, tag_demoted
+from server.memory.app.search.knobs import _noise_floor, can_promote, fill_places, tag_demoted
 from server.memory.app.search.telemetry import record_page
 from server.memory.app.search.tiers import _apply_min_body_chars
 from server.memory.app.search.verdict import _flag_below_threshold
@@ -151,7 +151,7 @@ async def rising(
     ranked = [
         h
         for h in _apply_min_body_chars(ctx.page_tail, input)
-        if tagged_row_hit(h)
+        if (vacancies or tagged_row_hit(h))
         and eligible(h)
         and not is_replaced(h)
         and (
@@ -207,7 +207,21 @@ def put_back(
         # are gone. Prefer current rows, then fill any remaining places.
         eligible.sort(key=code_change.marked_down)
         places = max(named, settings.memory_search_code_changed_places)
-        rows = _next(ctx, own, eligible, vacancies + places)
+        fill = (
+            fill_places(
+                input,
+                own,
+                eligible,
+                vacancies,
+                session_cap=_diversify_session_cap(input, ctx.query_shape),
+            )
+            if vacancies
+            else []
+        )
+        # Only a vacancy admits a transcript or digest. A move past a
+        # marked memory still takes another memory.
+        movable = [h for h in eligible if tagged_row_hit(h)]
+        rows = fill + _next(ctx, [*own, *fill], movable, places)
         hits = beside(own, rows)
         taken = {id(h) for h in rows}
     move = bool(input._ranks_settled and settings.memory_search_code_changed_places)
