@@ -353,7 +353,10 @@ read them there:
 
 `dated_at` holds a document's date: its source date when it has one, else its write
 time. A value in the metadata that is no time, or one outside the range, never fails an
-insert. No sort key, partition key, TTL or skip index names the columns. A part written
+insert. No sort key, partition key or TTL names the columns. One bloom filter skip index,
+`source_link_bloom` (migration 440), names `source_link`, so `knowledge.source.locate`
+finds the documents that store a link without reading every granule of the namespace
+([check a link](document-sources.md#check-a-link)). A part written
 before the columns existed computes them on read until a merge writes them
 ([rolling upgrades](rolling-upgrades.md#the-rules), the rule on a document's source
 link and source date).
@@ -4151,7 +4154,8 @@ every ClickHouse statement built in its block
 (`tests/unit/test_cell_scim_precondition.py`; under the Postgres authority, which both
 commands require, its reads are Postgres statements), a mirror's per-row permission check
 and its admission of the access lists a catalogue count is kept by (`ReadPlan.admits`),
-the source retirement listing, a document source's reads of its stored copies, the
+the source retirement listing, a document source's reads of its stored copies, every read
+of an admin's link check (`knowledge.source.locate`), its mirror copy stream included, the
 tracker feed's checks of a bound repository's rows and its retirement pages, the reads
 of a namespace's withhold cards, their sources and clocks, and of the tags of the
 addresses a read holds while a native source is withheld, every statement a task sends
@@ -4196,7 +4200,7 @@ Other reads keep the cache, except the fact leg's statement, the canonical rows 
 (`dedup.canonical_rows_by_ids`) and the read that names a replaced fact's successor
 (`dedup.superseded_successors`), which turn it off for a reason of their own
 ([the fact leg's head test](#the-fact-legs-head-test)). A sequential read is not a decision
-read, so the mirror candidate stream, whose every candidate still passes the permission
+read, so mirror search's candidate stream, whose every candidate still passes the permission
 check, keeps what the cache skips. Two registry reads keep it too: the repository counts of
 a quota report and the join policy the retirement row of an operator entry keeps. Of the
 reads of legal holds that only fill an answer, those with a statement of their own keep it

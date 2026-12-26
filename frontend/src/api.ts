@@ -1270,6 +1270,12 @@ export async function countNewAgents(
 
 export interface ConflictRow {
   memory_id: string;
+  claim_order?: {
+    effective_ns: string;
+    asserted_ns: string;
+    dated_day?: string;
+    restored?: Record<string, string>;
+  } | null;
   memory_key: string;
   memory_type: string;
   value: unknown;

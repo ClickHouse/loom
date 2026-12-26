@@ -277,6 +277,7 @@ module ClickHouse
         "knowledge.source.list" => OpSpec.new("knowledge.source.list", "knowledge", "source_list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace unresolved include_per_item].freeze, %w[org namespace].freeze),
         "knowledge.source.list_org" => OpSpec.new("knowledge.source.list_org", "knowledge", "source_list_org", true, false, "org_admin", "experimental", %w[org rows page_size cursor states kinds].freeze, %w[org].freeze, false),
         "knowledge.source.live" => OpSpec.new("knowledge.source.live", "knowledge", "source_live", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace name resource_id include_per_item].freeze, %w[org namespace name resource_id].freeze),
+        "knowledge.source.locate" => OpSpec.new("knowledge.source.locate", "knowledge", "source_locate", true, false, "admin", "experimental", %w[org namespace entries source].freeze, %w[org namespace entries].freeze, false),
         "knowledge.source.parse_links" => OpSpec.new("knowledge.source.parse_links", "knowledge", "source_parse_links", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace links].freeze, %w[org namespace links].freeze),
         "knowledge.source.push_configure" => OpSpec.new("knowledge.source.push_configure", "knowledge", "source_push_configure", false, false, "admin", "experimental", %w[org namespace name enabled scheme agent user_id session_id].freeze, %w[org namespace name].freeze, false),
         "knowledge.source.push_confirm" => OpSpec.new("knowledge.source.push_confirm", "knowledge", "source_push_confirm", false, false, "admin", "experimental", %w[org namespace name generation challenge_fingerprint signing_secret].freeze, %w[org namespace name generation].freeze, false),
@@ -2930,6 +2931,13 @@ module ClickHouse
         # Required: org, namespace, name, resource_id.
         def source_live(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.live", body, fields, request_options)
+        end
+
+        # `knowledge.source.locate` (admin, Idempotency-Key, no replay, experimental).
+        # Where Loom stands on links or stored addresses: every document each names, with its
+        # Required: org, namespace, entries.
+        def source_locate(body = nil, request_options: nil, **fields)
+          call_op("knowledge.source.locate", body, fields, request_options)
         end
 
         # `knowledge.source.parse_links` (viewer, read-only, experimental).

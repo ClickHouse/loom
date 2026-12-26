@@ -122,6 +122,7 @@ from .grants import ENABLED_ROLES
 from .html_text import to_markdown
 from .table_contract import (
     ACCESS_COLUMNS,
+    OBJECT_COLUMNS,
     access_of,
     answered_ms,
     declared_refusal,
@@ -215,16 +216,6 @@ SAMPLE_BYTES = 1024**3
 SAMPLE_BATCH_ROWS = 32
 # How each way an object differs from its row reads in `table-check`'s detail line.
 _DIFFERS = {"size": "size differs", "sha256": "sha256 differs", "encoding": "served encoded"}
-# The columns of an object row, which a text profile maps none of.
-OBJECT_COLUMNS = (
-    "object_uri",
-    "media_type",
-    "size_bytes",
-    "content_sha256",
-    "recording_link",
-    "started_at",
-    "participants",
-)
 
 # The last millisecond a `DateTime64(3)` holds, 2299-12-31 23:59:59.999: a walk starts
 # below it.

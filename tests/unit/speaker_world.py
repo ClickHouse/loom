@@ -577,14 +577,16 @@ class World:
             keys: Sequence[str],
             *,
             except_states: Collection[str] = (),
+            except_flag: str = "",
             **kw: Any,
         ) -> set[str]:
+            def wanted(v: dict[str, Any]) -> bool:
+                return v.get("state") not in except_states and not v.get(except_flag)
+
             return {
                 k
                 for (e, kd, _n, k), v in w.item_store.items()
-                if (e, kd) == (preview_id, kind)
-                and k in keys
-                and not (except_states and json.loads(v or "{}").get("state") in except_states)
+                if (e, kd) == (preview_id, kind) and k in keys and wanted(json.loads(v or "{}"))
             }
 
         async def count(org: str, erasure_id: str, kind: str, **kw: Any) -> int:

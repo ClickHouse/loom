@@ -209,6 +209,35 @@ async def email_hashes_held(
     return {str(r["h"]) for r in rows}
 
 
+async def entries_holding(
+    org: str,
+    namespace: str,
+    address_sha256s: Sequence[str],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The namespace's active entries that hold any of the documents at
+    `address_sha256s`, oldest first, at most `limit`: each with the hashes its
+    `added_sha256` holds (`whole_hits`, the document kept out whole) and those its
+    `unit_sha256` holds (`unit_hits`, the person's turns kept out of it). Never a hash of
+    the person."""
+    if not address_sha256s:
+        return []
+    with sequential_reads():
+        return await (ch or _default_client()).query_all(
+            "SELECT entry_id, created_at,"
+            " arrayFilter(h -> has(added_sha256, h), {at:Array(String)}) AS whole_hits,"
+            " arrayFilter(h -> has(unit_sha256, h), {at:Array(String)}) AS unit_hits"
+            f" FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} AND state = 'active'"
+            " AND (hasAny(added_sha256, {at:Array(String)})"
+            " OR hasAny(unit_sha256, {at:Array(String)}))"
+            " ORDER BY created_at, entry_id LIMIT {cap:UInt32}",
+            {"org": org, "ns": namespace, "at": sorted(set(address_sha256s)), "cap": limit},
+        )
+
+
 async def active_count(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
     with sequential_reads():
         row = await (ch or _default_client()).query_one(

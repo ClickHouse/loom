@@ -159,8 +159,8 @@ def closing_refs(body: str, *, repository: str) -> list[ClosingRef]:
 
 
 def closing_numbers(body: str, *, repository: str) -> list[int]:
-    """The numbers of `repository`'s issues `body` closes, sorted: what the ledger's
-    `linked_issues` column holds and whose titles join the change's lexemes."""
+    """The numbers of `repository`'s issues `body` closes, sorted: the issues whose titles
+    join the change's lexemes."""
     return sorted(
         {r.number for r in closing_refs(body, repository=repository) if r.same_repository}
     )
