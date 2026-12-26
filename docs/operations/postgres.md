@@ -372,10 +372,10 @@ more load, and what to do depends on which cell it is:
   and attach later cells for the orgs they place themselves. This deployment has no close
   step for the first cell.
 
-Attaching a cell does not move load: the orgs a cell holds, and their growth, stay on it,
-since a placement never changes and this release has no move of an org between cells. An
-open cell below its `placements_max` also keeps its share of created orgs by room: a cell
-at 30,000 of 50,000 beside a new one at 0 of 50,000 takes them again once the ratios meet.
+Attaching a cell does not move load: the orgs a cell holds, and their growth, stay on it
+until you move one ([move an org between cells](cell-move.md)). An open cell below its
+`placements_max` also keeps its share of created orgs by room: a cell at 30,000 of
+50,000 beside a new one at 0 of 50,000 takes them again once the ratios meet.
 
 This applies under the Postgres authority with a router. A ClickHouse-only deployment
 has no cells and no Postgres budget; its limits are in
@@ -773,6 +773,49 @@ in that table's file, and `LoomContentKeyRetireBehind` fires once the work stays
 Every replica must run a build that records the authority. A deployment of the
 Postgres authority does not roll back to a build without it: such a build reads no
 record and writes `loom.memory` directly ([rolling upgrades](../architecture/rolling-upgrades.md)).
+
+## Leaving a Postgres major
+
+A cell's Postgres stays on the major it runs: Loom has no in-place major upgrade. A later
+cell leaves its major by moving its orgs to a cell on the new major, then retiring:
+
+1. Attach a later cell whose Postgres runs the new major and whose ClickHouse runs the same
+   version as the old cell's ([attaching a cell](cell-attach.md)).
+2. Close the old cell, so it places no new org: `loom cell limit --cell c1 --closed`.
+3. Move its orgs to the new cell one at a time ([move an org between cells](cell-move.md)).
+   A move to a newer major copies in the text format `pg_dump` writes and reads each unit
+   back before it records it. A cell takes part in one move at a time, so a cell of many
+   orgs drains in as many moves, each a precopy while the org is served and a window bounded
+   by `--max-window`: start well before the major's end of support. A configured org moves
+   as in [a configured org of a later cell](cell-move.md#a-configured-org-of-a-later-cell);
+   a deleted org stays.
+4. Retire the old cell, then delete its Postgres service and its document bucket or prefix
+   ([retire a cell](cell-move.md#retire-a-cell)).
+
+The first cell keeps the shared host and its configured orgs, and the router's directory
+holds every placement: neither moves this way, and each leaves a major in an outage you
+schedule, with a dump taken by the new major's `pg_dump` and restored with its `pg_restore`.
+
+- **The first cell.** Move its other orgs out first, as above: the outage grows with what it
+  still holds. Stop every process of the cell, dump its database, restore the dump into a
+  service on the new major as [restoring one
+  store](backup-and-recovery.md#restoring-one-store) describes for a logical restore, point
+  `LOOM_PG_DSN` at it, check it with `loom doctor` and start the cell. Its orgs are
+  unreachable from the stop to the start.
+- **The directory.** Stop every router and control client, dump `loom_router`, restore it on
+  the new major and finish as [restore the directory
+  offline](cell-control.md#restore-the-directory-offline) does, before pointing
+  `LOOM_ROUTER_PG_DSN` at it. No org of any cell is reachable through the router until the
+  routers serve again, and `org.update` answers 409 `DIRECTORY_RECONCILING` for a cell's
+  orgs until that cell has read its feed again.
+
+Measured on one host, with Postgres 18 in a container of 4 CPUs whose data sat in memory and
+`--jobs 4`: a cell database of 158 MB (150,000 memories) dumped in 2.1 s and restored in
+1.3 s, about 20 s per GB together, and a directory of 133 MB (200,000 orgs) in 0.4 s and
+0.5 s, about 6 s per GB. A service on disks takes longer. Time a dump and restore of a
+restored copy of your own (`scripts/ops/backup_drill.sh --postgres` does it for a cell: [the
+backup drill](backup-and-recovery.md#the-portable-dump)), and schedule each outage from it,
+with the time to stop and start the cell or the routers.
 
 ## Backup
 

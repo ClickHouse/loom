@@ -536,6 +536,8 @@ def _add_registration_pair(
     one configuration; refused when the router would refuse it."""
     current, nxt = _own_rows(rows, {}, every)
     body.update(current_fp=current, next_fp=nxt)
+    if reason := fingerprints.pending_org_change(current, nxt):
+        raise Refused(reason)
     if reason := fingerprints.later_pair_refusal({**body, "cell": cell_name}):
         raise Refused(reason)
 

@@ -4561,8 +4561,8 @@
   "options: -h, --help show this help message and exit"
  ],
  "loom cell": [
-  "usage: loom cell [-h] {scim-token,each,automation,credential,limit,which,remove,place,move,prepare,attach,restore,update} ...",
-  "positional arguments: {scim-token,each,automation,credential,limit,which,remove,place,move,prepare,attach,restore,update} scim-token Generate a cell's SCIM token offline. each Run a supported admin command in every cell. automation Prove and register distinct automation and recovery bot keys. credential Make a router credential, or rotate a cell's. limit Close, reopen or bound a cell to new orgs. which Print the lookup's cell and host for an org (the first cell if not placed). remove Remove the directory row of a cell attaching with no placement. place Place an org in this cell and record its tenancy. move Move an org's rows from another cell into this one. prepare Register this cell in the router's directory and write its rows. attach Attach a prepared cell: place its orgs, serve. restore Repair a stopped cell's metadata before reconciliation. update Reserve configuration, finish or revert its rollout, or refresh verified addresses.",
+  "usage: loom cell [-h] {scim-token,each,automation,credential,limit,which,remove,place,move,retire,prepare,attach,restore,update} ...",
+  "positional arguments: {scim-token,each,automation,credential,limit,which,remove,place,move,retire,prepare,attach,restore,update} scim-token Generate a cell's SCIM token offline. each Run a supported admin command in every cell. automation Prove and register distinct automation and recovery bot keys. credential Make a router credential, or rotate a cell's. limit Close, reopen or bound a cell to new orgs. which Print the lookup's cell and host for an org (the first cell if not placed). remove Remove the directory row of a cell attaching with no placement. place Place an org in this cell and record its tenancy. move Move an org's rows from another cell into this one. retire Take an emptied later cell out of service (run with its configuration). prepare Register this cell in the router's directory and write its rows. attach Attach a prepared cell: place its orgs, serve. restore Repair a stopped cell's metadata before reconciliation. update Reserve configuration, finish or revert its rollout, or refresh verified addresses.",
   "options: -h, --help show this help message and exit"
  ],
  "loom cell scim-token": [
@@ -4640,6 +4640,10 @@
  "loom cell move recover": [
   "usage: loom cell move recover [-h] --org ORG --to TO --source-env SOURCE_ENV [--router ROUTER]",
   "options: -h, --help show this help message and exit --org ORG The org to move --to TO This cell's name (LOOM_CELL) --source-env SOURCE_ENV The env file of the cell that holds the org (the user's own, mode 0600) --router ROUTER The router's URL (default: LOOM_CELL_ROUTER_URL)"
+ ],
+ "loom cell retire": [
+  "usage: loom cell retire [-h] --cell CELL [--router ROUTER]",
+  "options: -h, --help show this help message and exit --cell CELL The cell to retire (its LOOM_CELL) --router ROUTER The router's URL (default: LOOM_CELL_ROUTER_URL)"
  ],
  "loom cell prepare": [
   "usage: loom cell prepare [-h] --cell CELL --host HOST --credential-sha256 SHA256 [--probe-url PROBE_URL] [--upstream-url UPSTREAM_URL] [--wait WAIT] [--router ROUTER]",

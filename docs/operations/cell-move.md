@@ -13,8 +13,17 @@ that exits 4 had an unknown outcome: run the same command again.
 
 - Every live process of both cells runs a build that reads a move's states; `plan` names any
   that does not.
-- C2 runs the same ClickHouse version as C1 and the same Postgres major or a newer one.
+- C2 runs the same ClickHouse version as C1 and the same Postgres major or a newer one. On a
+  newer major the copy runs in Postgres's text format, the one `pg_dump` writes, and checks
+  each unit by reading it back; a table whose rows read back differently stops `precopy`
+  (exit 5), naming the table, before any window.
 - C2 is serving, open and has room under its quota.
+- Each end-user issuer whose `orgs` match the org is in C2's
+  `LOOM_JWT_END_USER_ISSUERS_JSON` too, with the same keys and an entry that matches the
+  org: its tokens go by their `org` claim to the org's cell, so from the flip C2 verifies
+  them. `plan` names an issuer C2 lacks.
+- The org is not a configured org of the first cell, which keeps them. A later cell's
+  configured org moves as [below](#a-configured-org-of-a-later-cell).
 - Plan the backups: removal waits for a backup of each of C2's stores that started an hour
   or more after the flip.
 
@@ -60,6 +69,61 @@ that exits 4 had an unknown outcome: run the same command again.
 `loom cell move status --org acme` prints the org's moves and C2's copied units at any
 point. Before the flip, `loom cell move abort` ends the move and deletes C2's copy.
 
+## A configured org of a later cell
+
+An org a later cell's configuration names (its `LOOM_OIDC_JIT_ORG`, its open sign-up org,
+its `LOOM_CODE_ORG` or an org its operator code or tracker entries name) moves once C1's
+configuration no longer names it, since after the flip C1's updates would refuse an org
+placed on C2. `plan` and `precopy` accept it and name the step; the drain, the seal and the
+flip refuse while C1's current or pending configuration names it.
+
+1. `plan` and `precopy` as above.
+2. Drop the org from C1's configuration, then finish the update. Its placement and its row
+   stay, so C1 serves it as any other org until the flip:
+
+   ```bash
+   loom cell update --cell c1 --config c1-without-acme.yaml
+   loom cell update --cell c1 --finish
+   ```
+
+3. `apply` as above.
+4. Name the org in C2's configuration, then finish the update:
+
+   ```bash
+   loom cell update --cell c2 --config c2-with-acme.yaml
+   loom cell update --cell c2 --finish
+   ```
+
+From C1's finish until C2's, no cell's configuration names the org, so its role is off for
+the two updates and the apply, not the precopy:
+
+- as `LOOM_OIDC_JIT_ORG`, a person signing in through the identity provider is not added to
+  it;
+- as the open sign-up org, a sign-up does not land in it;
+- as `LOOM_CODE_ORG`, or named by an operator code or tracker entry, the workers those
+  settings drive write nothing into it.
+
+A first cell keeps its configured orgs: move its other orgs out instead.
+
+## Retire a cell
+
+Once every org a later cell held has moved away or been deleted, take the cell out of
+service with its own configuration (`LOOM_CELL=c1`, its stores and the router operator
+credential):
+
+```bash
+loom cell limit --cell c1 --closed
+loom cell retire --cell c1
+```
+
+`retire` reads what c1 still holds and refuses, naming what clears it, while an org is
+counted on c1 or placed on it and not deleted, a move names c1, c1's configuration names an
+org, or rows or bucket objects of an org it held are left: a moved org's go with its
+`loom cell move remove`, a deleted org's with its deletion. It prints the moved and deleted
+orgs it counted. Then delete c1's Postgres service, and its document bucket or its prefix in
+a shared one; keep its ClickHouse service until the moved orgs' audit rows there reach their
+retention. A retired cell's name is not registered again, and a first cell is never retired.
+
 ## When a cell is restored
 
 A restore of either cell while a move names it stops the move: `loom cell restore` seals the
@@ -84,8 +148,8 @@ to lose with `--accept-loss acme`.
 
 ## What `loom doctor` reports
 
-- `cell_move_sealed`: an org's row has stayed sealed past an `apply` window. Read `loom cell
-  move status`, then run `apply`, `abort` or `recover`.
+- `cell_move_sealed`: an org's row has stayed sealed past an `apply` window. Read
+  `loom cell move status`, then run `apply`, `abort` or `recover`.
 - `cell_move_removal`: a move flipped days ago and C1 still holds the copy. Record the
   backups and run `remove`.
 - `cell_move_constraints`: a constraint of a move no row names is left on the cell's tables. Run

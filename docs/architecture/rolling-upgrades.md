@@ -11364,8 +11364,8 @@ in ClickHouse as before.
      replica that matches neither value of the cell's own row answers 503 to every
      request but its health probes. The operator adds `org` to every entry and reserves
      N's fingerprint as the cell's next value (`loom cell update --config`) before the
-     rollout (a later cell, whose configured orgs are fixed, keeps the org named by an
-     operator entry instead), removes `LOOM_TRACKER_ORG` and finishes the update after
+     rollout (an attaching later cell, whose configured orgs are fixed, keeps the org named
+     by an operator entry instead), removes `LOOM_TRACKER_ORG` and finishes the update after
      it, and adds entries of other orgs only once no N-1 replica runs
      ([upgrades](../operations/upgrades.md#tracker-bindings-per-org)). A rollback needs
      `LOOM_TRACKER_ORG` set again, N-1's fingerprint reserved the same way before it, and

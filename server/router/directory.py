@@ -828,6 +828,8 @@ def _rerun_refusal(held: Mapping[str, Any], reg: Registration) -> str:
             "replica's LOOM_ROUTER_UPSTREAM_URL to it"
         )
     if not reg.is_first:
+        if reason := fingerprints.pending_org_change(held["current_fp"], held["next_fp"]):
+            return f"cell {cell!r}: {reason}"
         if fingerprints.later_pair_refusal(held):
             return (
                 "the later cell has no readable registered fingerprint pair; "
@@ -1671,14 +1673,17 @@ def _later_configuration_refusal(
     pending: dict[str, Any] | None,
 ) -> str:
     """A later cell's pair keeps registration's bound, so a prepare rerun's body can
-    carry it, and the configured-org set it registered; checked before the placements
-    read, as `loom cell update` checks it first. A first cell has neither."""
+    carry it, and, while the cell is attaching, the configured-org set it registered;
+    checked before the placements read, as `loom cell update` checks it first. A first
+    cell has neither."""
     if row.is_first:
         return ""
     if json_exceeds((current, pending), MAX_PAIR_BYTES):
         return f"a later cell's configuration pair exceeds {MAX_PAIR_BYTES // 1024} KiB"
     held = (expected.values["current_fp"], expected.values["next_fp"])
-    return fingerprints.org_change_refusal([*held, current, pending])
+    return fingerprints.org_change_refusal(
+        [*held, current, pending], serving=row.state == "serving"
+    )
 
 
 def _reserved(pair: list[dict[str, Any]]) -> set[str]:
@@ -1691,6 +1696,25 @@ def _refuse_placed_elsewhere(cell_name: str, placed: list[Any]) -> None:
     elsewhere = next((row for row in placed if row["cell"] != cell_name), None)
     if elsewhere is not None:
         raise OperatorRefused(f"org {elsewhere['org']!r} is placed in cell {elsewhere['cell']!r}")
+
+
+async def _refuse_moving_out(conn: Any, cell_name: str, newly: set[str]) -> None:
+    """Refuse a configuration that newly names an org an unfinished move takes out of this
+    cell: the move's flip places it elsewhere, and the cell's later updates would then
+    refuse it as placed in another cell."""
+    if not newly:
+        return
+    moving = await conn.fetchval(
+        "SELECT min(org) FROM loom_router.moves WHERE org = ANY($1::text[]) "
+        "AND from_cell = $2 AND state IN ('open', 'flipping', 'flipped')",
+        sorted(newly),
+        cell_name,
+    )
+    if moving is not None:
+        raise OperatorRefused(
+            f"org {moving!r} is moving out of cell {cell_name!r}: name it in the target "
+            "cell's configuration once the move flipped"
+        )
 
 
 async def _refuse_retired(conn: Any, newly: set[str]) -> None:
@@ -1774,6 +1798,7 @@ async def update_configuration(
         placed, variants = await _spellings(conn, named)
         _refuse_placed_elsewhere(cell_name, placed)
         await _refuse_retired(conn, desired_orgs - prior_orgs)
+        await _refuse_moving_out(conn, cell_name, desired_orgs - prior_orgs)
         held = {row["org"] for row in placed}
         new = sorted((desired_orgs | prior_orgs) - held)
         if set(new) & prior_orgs:
@@ -1836,7 +1861,17 @@ def _refuse_new_placements(
 ) -> None:
     """Refuse a configuration update whose new placements the cell may not take now, whose
     new configured orgs break the name rule (`taken`: the reserved names), or whose new
-    configured orgs spell a placed org another way (`variants`)."""
+    configured orgs spell a placed org another way (`variants`). A later cell's
+    configuration places nothing: it names only orgs already placed on it."""
+    if not row.is_first:
+        if variant := variants.get(new[0]):
+            raise OperatorRefused(
+                f"configured org {new[0]!r} is another spelling of org {variant!r}"
+            )
+        raise OperatorRefused(
+            f"org {new[0]!r} is placed on no cell: a later cell's configuration names only "
+            "orgs placed on it"
+        )
     if reason := refusal(row):
         raise OperatorRefused(reason)
     if reason := _quota_refusal(row, len(new)):
@@ -2177,6 +2212,85 @@ async def remove(cell_name: str, *, expected: Control) -> Cell:
         return row
 
     return await _attach_change(cell_name, expected, change_locked)
+
+
+def retire_refusal(cell_name: str, row: Mapping[str, Any]) -> str:
+    """Why a cell may not be retired, judged on its row alone ('' when it may): only a
+    serving later cell, closed, with no org counted on it and no configured org; each reason
+    names what clears it. `retire` also reads the moves and placements that name the cell,
+    and `loom cell retire` judges the row it read the same way first. `row` holds
+    `is_first`, `state`, `closed`, `placed`, `current_fp` and `next_fp`."""
+    if row["is_first"]:
+        return (
+            f"cell {cell_name!r} is the first cell: it keeps the shared host and its "
+            "configured orgs, and is never retired"
+        )
+    if row["state"] == RETIRED:
+        return f"cell {cell_name!r} is retired already"
+    if row["state"] != "serving":
+        return (
+            f"cell {cell_name!r} is {row['state']}: only a serving cell retires (one attaching "
+            "with no placement is removed with `loom cell remove`)"
+        )
+    if not row["closed"]:
+        return (
+            f"cell {cell_name!r} takes new orgs: run `loom cell limit --cell {cell_name} --closed`"
+        )
+    if row["placed"]:
+        return (
+            f"cell {cell_name!r} counts {row['placed']} org(s) placed on it: move each out "
+            "(`loom cell move`) or delete it"
+        )
+    values = [v for v in (row["current_fp"], row["next_fp"]) if isinstance(v, dict)]
+    if named := sorted(_reserved(values)):
+        return (
+            f"cell {cell_name!r}'s configuration names org(s) {', '.join(named[:3])}: run "
+            f"`loom cell update --cell {cell_name} --config` without them, then `--finish`"
+        )
+    return ""
+
+
+async def retire(cell_name: str, *, expected: Control) -> Cell:
+    """`POST /cells/v1/operator/cells/<cell>/retire` (`loom cell retire`): take an emptied
+    later cell out of service, audited: its row reads `retired`, so its hosts and issuers
+    leave the routing table, no placement, move or attach names it again and its
+    fingerprints reserve nothing. Refused unless `retire_refusal` passes, no unfinished
+    move names the cell, and every placement left on it is a deleted org's. The router
+    cannot read the cell's stores: `loom cell retire` reads them first (each org it ever
+    held moved away or deleted, none of their rows or objects left), and a direct call
+    skips that read."""
+
+    async def change(conn: Any, row: Cell) -> dict[str, Any]:
+        if reason := retire_refusal(cell_name, vars(row)):
+            raise OperatorRefused(reason)
+        move = await conn.fetchval(
+            "SELECT move_id FROM loom_router.move_cells WHERE cell = $1", cell_name
+        )
+        if move is not None:
+            raise OperatorRefused(
+                f"move {move} names cell {cell_name!r}: end it (`loom cell move remove`, or "
+                "`abort` before its flip) first"
+            )
+        live = await conn.fetchval(
+            "SELECT min(p.org) FROM loom_router.placements p "
+            "LEFT JOIN loom_router.org_directory d ON d.org = p.org "
+            "WHERE p.cell = $1 AND d.state IS DISTINCT FROM $2",
+            cell_name,
+            org_names.DELETED,
+        )
+        if live is not None:
+            raise OperatorRefused(
+                f"org {quoted_name(live)} is placed on cell {cell_name!r} and not deleted: "
+                "move it out or delete it"
+            )
+        await conn.execute(
+            "UPDATE loom_router.cells SET state = $2, updated_at = now() WHERE cell = $1",
+            cell_name,
+            RETIRED,
+        )
+        return {"state": RETIRED, "host": row.host, "deployment_id": row.deployment_id}
+
+    return await _operator_change(cell_name, "retire", change, expected)
 
 
 async def lookup(org: str) -> tuple[str, str] | None:

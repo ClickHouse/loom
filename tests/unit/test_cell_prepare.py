@@ -489,6 +489,20 @@ def test_an_unreadable_own_next_value_is_refused_without_a_hint() -> None:
     assert "drop --probe-url" not in str(refused.value)
 
 
+def test_a_rerun_while_an_update_changes_configured_orgs_names_the_update() -> None:
+    """A serving later cell's pending update leaves its own row with two configured-org
+    sets, which no registration carries: the rerun names the update to finish or revert,
+    and passes once its row names one set again."""
+    held = cell.as_value({**FIELDS, "configured_orgs": ["acme", "beta"]})
+    dropped = cell.as_value({**FIELDS, "configured_orgs": ["acme"]})
+    every = [held["fields"]]
+    with pytest.raises(cell_prepare.Refused, match="finish or revert the pending"):
+        cell_prepare._add_registration_pair({}, _rows(current=held, next=dropped), every, "eu-2")
+    body: dict[str, Any] = {"deployment_id": "dep-1", "bucket": "", "bucket_prefix": "", "host": ""}
+    cell_prepare._add_registration_pair(body, _rows(current=dropped), [dropped["fields"]], "eu-2")
+    assert (body["current_fp"], body["next_fp"]) == (dropped, None)
+
+
 async def test_the_beats_pair_each_live_instance_with_its_postgres_cell_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

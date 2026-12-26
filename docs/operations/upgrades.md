@@ -913,9 +913,9 @@ involved. Upgrade in this order:
    the former tracker org, as with self-service sources alone. Run the new release's
    `loom doctor` with the new configuration. When it reports a changed fingerprint,
    reserve it as the cell's next value with that release's `loom cell update --config`
-   ([update a cell's configuration](cell-update.md)): a replica whose fingerprint
-   matches neither of the cell's values answers 503 to every request but its health
-   probes. A later cell's configured orgs are fixed at registration, so there keep the
+   ([update a cell's configuration](cell-update.md)): a replica whose fingerprint matches
+   neither of the cell's values answers 503 to every request but its health probes. An
+   attaching later cell's configured orgs are fixed at registration, so there keep the
    former tracker org named by an operator namespace entry, which may read that org's
    self-service source by its name.
 3. Roll out the release. Until `LOOM_TRACKER_ORG` is removed, every replica of the new
