@@ -1395,7 +1395,9 @@ nothing. A set whose own insert failed moves it too, since the insert may have l
 before its answer was lost; an entry whose row was not stored only adds a predicate. A
 write stores them once it is judged, right before its row: a `memory.set` or `memory.pin`
 after its review, quota, precondition, blacklist and conflict check, a `knowledge.upsert`
-once the write is judged and prepared, so a refused write leaves none.
+once the write is judged and prepared, so a write refused by then leaves none. A write only
+its commit refuses (a required suite, a deleted value) leaves them: a set no row carries
+serves nothing, and an entry only adds a predicate.
 
 Everything else the write decides runs on the target: its key lock, blacklist, conflict
 check, dedupe, policies and checks. The conflict check and dedupe weigh a write against
@@ -1434,8 +1436,9 @@ write the review would hold as a draft is refused 403 `review_required`, since n
 of the target reads a draft stored apart. A labelled `memory.set` the review rule would
 hold as a proposal, or that sends `proposed`, is refused 403 `review_required` for the
 same reason, and every other labelled write the rule covers is refused so at its commit: a
-shadow has no rules of its own, and its rows answer to the target's review rule and
-[memory protection](security.md#memory-protection). A document at the address the caller is
+shadow has no rules of its own, and its rows answer to the target's review rule, its
+[memory protection](security.md#memory-protection) and its
+[required suites](regression-suites.md#every-write-of-a-memory-row). A document at the address the caller is
 not served is written over as none, and the reply's `chunks_superseded` counts none of its
 chunks.
 No index is built, and no method, cluster or copy kept, for a shadow: `state.write_build`,
