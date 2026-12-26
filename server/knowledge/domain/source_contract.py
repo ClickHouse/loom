@@ -50,7 +50,8 @@ _OUTCOMES: tuple[Outcome, ...] = get_args(Outcome)
 REPORT_RESULTS_MAX = 64  # not a setting: thirteen words, a few fixtures each
 REPORT_TEXT_MAX = 200  # not a setting: a reason, fixture or API version in a stored report
 REASON_MAX = 80  # not a setting: a word's reason in its state, a failed rule's name included
-_DIGEST = re.compile(r"[0-9a-f]{64}")
+# A spec digest: the SHA-256 of a spec, as 64 lowercase hex characters.
+DIGEST_RE = re.compile(r"[0-9a-f]{64}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,7 +123,7 @@ def parse_report(raw: object) -> QualificationReport | None:
     api_version, ran_at = _text(raw.get("api_version")), _aware(raw.get("ran_at"))
     if (
         type(digest) is not str
-        or not _DIGEST.fullmatch(digest)
+        or not DIGEST_RE.fullmatch(digest)
         or stage is None
         or api_version is None
         or ran_at is None

@@ -1890,14 +1890,22 @@ def _ask(
     refused: Callable[[argparse.Namespace, str, dict[str, Any]], list[str]] | None = None,
     unserved: str = "",
 ) -> dict[str, Any] | int:
-    """The answer of `op` called with `body`, or the exit code once its refusal is
-    printed. A refusal prints one line, or what `refused` makes of that line and the
-    refusal's detail, and a 401 to a call sent without a token is followed by
-    `not_signed_in`. A refusal with `SESSION_PROTECTION_REQUIRED` of a call that declared
-    no session protection is followed by `UNDECLARED_HINT`. A server that does not serve
-    `op` prints `unserved` and exits 2 when one is given, and otherwise adds
-    `UNSERVED_LINE` after the refusal. A `refused` that makes no line prints none: its
-    command says what the refusal means."""
+    """The answer of `op` called with `body`, or the exit code once `_refuse` printed
+    why there is none."""
+    sent = _send(args, op, body, timeout=timeout)
+    if isinstance(sent, int):
+        return sent
+    status, out, token = sent
+    if status == 200:
+        return out
+    return _refuse(args, op, status, out, token, refused=refused, unserved=unserved)
+
+
+def _send(
+    args: argparse.Namespace, op: str, body: dict[str, Any], *, timeout: float | None = None
+) -> tuple[int, dict[str, Any], str] | int:
+    """`op` called with `body`: the HTTP status, 0 when no Loom answer came, the answer
+    and the token it was sent with; 2 for a run with no principal, once it is told so."""
     principal = _principal(args)
     if principal is None:
         return 2
@@ -1908,11 +1916,30 @@ def _ask(
         status, out = post_op(args.server_url, op, request, token)
     else:
         status, out = post_op(args.server_url, op, request, token, timeout)
+    return status, out, token
+
+
+def _refuse(
+    args: argparse.Namespace,
+    op: str,
+    status: int,
+    out: dict[str, Any],
+    token: str,
+    *,
+    refused: Callable[[argparse.Namespace, str, dict[str, Any]], list[str]] | None = None,
+    unserved: str = "",
+) -> int:
+    """Print why `op`, sent with `token`, answered `status` and not 200, and return the
+    exit code. A refusal prints one line, or what `refused` makes of that line and the
+    refusal's detail, and a 401 to a call sent without a token is followed by
+    `not_signed_in`. A refusal with `SESSION_PROTECTION_REQUIRED` of a call that declared
+    no session protection is followed by `UNDECLARED_HINT`. A server that does not serve
+    `op` prints `unserved` and exits 2 when one is given, and otherwise adds
+    `UNSERVED_LINE` after the refusal. A `refused` that makes no line prints none: its
+    command says what the refusal means."""
     if status == 0:
         print(f"{op} → no Loom answer: {out.get('detail', '')}", file=sys.stderr)
         return 1
-    if status == 200:
-        return out
     detail = out.get("detail")
     routeless = no_route(status, detail)
     if unserved and routeless:

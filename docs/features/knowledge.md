@@ -4107,9 +4107,9 @@ with `SOURCE_PAUSED` and reads "Paused: resume it first."
 **Qualifying a source's spec.** `--qualify` asks the worker of a source assigned to a
 worker subject to qualify the source's spec at its next claim
 ([qualification](../architecture/source-contract.md#qualification)). The command then
-reads `knowledge.source.inspect` every 10 seconds, up to `--wait` seconds (600 by
-default, at most 3600), and once the report lands it prints each declared capability
-word as `proven <day>`, `failed: <rule>`, `not proven: <reason>` or
+reads `knowledge.source.inspect` every 10 seconds, and once more when `--wait` seconds
+have passed (600 by default, at most 3600), and once the report lands it prints each
+declared capability word as `proven <day>`, `failed: <rule>`, `not proven: <reason>` or
 `declared, not proven yet`, then the link pattern's fixture check:
 
 ```bash
@@ -4128,10 +4128,12 @@ list_changes: failed: cursor_gap
 facets: declared, not proven yet
 ```
 
-The `waiting` line goes to standard error. `--wait 0` returns once the request is
-recorded, and Ctrl-C, or a read of the source that fails, stops the wait; either way the
-request stays recorded and `loom knowledge source inspect` shows the report when it
-lands. A report that fails a word is a result, not a refusal. A native kind's words are
+The `waiting` line goes to standard error. A read of the source that gets no answer, a
+429 or a 5xx, as while the server restarts, prints its line once and the wait goes on.
+`--wait 0` returns once the request is recorded, and Ctrl-C, or a read the server refuses
+otherwise, stops the wait; either way the request stays recorded and
+`loom knowledge source inspect` shows the report when it lands. A report that fails a
+word is a result, not a refusal. A native kind's words are
 proven by the release's conformance run, so for one the command prints them from the
 first read and asks for nothing. With `--json` it prints the last answer of each op it
 called, under the op's name.

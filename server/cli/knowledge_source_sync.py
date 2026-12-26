@@ -3,22 +3,23 @@ health lines `loom knowledge source list` prints on standard error.
 
 `--qualify` asks the worker of a source assigned to a worker subject to qualify its spec,
 or with `--profile-digest` a revision of it mounted beside the assigned one, then reads
-`knowledge.source.inspect` every `QUALIFY_POLL_S` seconds until the report lands and
-prints each declared capability word proven or failed, the link pattern's fixture check
-and, for a revision, whether `assign --profile-digest` would approve it. A native kind,
-whose words its release proves, is answered from the first read and nothing is asked.
-`--retry` re-queues the items given up with the failure classes it names and prints how
-many. The server, the token and every refusal are `server.cli.knowledge_source._ask`'s."""
+`knowledge.source.inspect` every `QUALIFY_POLL_S` seconds, and once more at the end of
+the wait, until the report lands and prints each declared capability word proven or
+failed, the link pattern's fixture check and, for a revision, whether `assign
+--profile-digest` would approve it. A native kind, whose words its release proves, is
+answered from the first read and nothing is asked. `--retry` re-queues the items given up
+with the failure classes it names and prints how many. The server, the token and every
+refusal are `server.cli.knowledge_source`'s: `_ask`, or `_send` and `_refuse` for a read
+of the wait."""
 
 from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any, Final
+from typing import Any, Final, get_args
 
 from server.cli._client import (
     _shown,
@@ -34,23 +35,35 @@ from server.cli.knowledge_source import (
     _ask,
     _control_refusal,
     _minute,
+    _refuse,
+    _send,
     _show_sync_request,
     age_words,
 )
+from server.knowledge.domain.failures import FailureClass
+from server.knowledge.domain.source_contract import DIGEST_RE, WORDS
 
-# not a setting: at most one inspect read per 10 s while a person waits, 360 in the
-# longest wait.
+# not a setting: one inspect read per 10 s while a person waits and one at the end of the
+# wait, 360 at most in the longest wait.
 QUALIFY_POLL_S: Final = 10
 QUALIFY_WAIT_DEFAULT_S: Final = 600
 QUALIFY_WAIT_MAX_S: Final = 3600
+# not a setting: a read of the wait is given the time left to its end, at least 5 s so
+# the read at the end can answer and at most `post_op`'s own 90 s, after which a read
+# that hangs is tried again at the next check.
+QUALIFY_READ_MIN_S: Final = 5.0
+QUALIFY_READ_MAX_S: Final = 90.0
 # The failure classes a given-up item is counted under, in the order lines name them.
-RETRY_CLASSES: Final = ("item", "dependency")
+RETRY_CLASSES: Final = get_args(FailureClass)
 INSPECT: Final = "knowledge.source.inspect"
 SYNC_NOW: Final = "knowledge.source.sync_now"
 NATIVE_PROVEN: Final = (
     "A native kind's words are proven by the release's conformance run; nothing was requested."
 )
-_DIGEST: Final = re.compile(r"[0-9a-f]{64}")
+# Printed once, after the line of the first read of the wait that may pass later.
+READ_AGAIN: Final = (
+    "still waiting; reads that fail like this one are tried again until the wait ends"
+)
 _FAILED: Final = "failed:"
 # The inspect answer of a server that serves no contract, which still takes the request.
 _MISSING: Final = object()
@@ -82,7 +95,7 @@ def wait_seconds(text: str) -> int:
 
 def digest_hex(text: str) -> str:
     """`--profile-digest`: a SHA-256 as 64 lowercase hex characters."""
-    if not _DIGEST.fullmatch(text):
+    if not DIGEST_RE.fullmatch(text):
         raise argparse.ArgumentTypeError(
             "takes the 64 lowercase hex characters of a profile digest"
         )
@@ -137,11 +150,15 @@ def qualify(args: argparse.Namespace) -> int:
         return first
     contract = first.get("contract", _MISSING)
     if contract is None:
+        if args.json:
+            _print_json({INSPECT: first})
         print(
             f"{INSPECT} answered no contract for {_shown(args.name)}: its card could not be "
             "read; nothing was requested",
             file=sys.stderr,
         )
+        if not args.json:
+            print_notes(first)
         return 1
     if isinstance(contract, Mapping) and contract.get("engine") == "native":
         if args.json:
@@ -160,6 +177,8 @@ def qualify(args: argparse.Namespace) -> int:
     sent = [field for field in ("qualify", "profile_digest") if field in body]
     asked = _ask(args, SYNC_NOW, body, refused=_control_refusal)
     if isinstance(asked, int):
+        if args.json:
+            _print_json({INSPECT: first})
         return asked
     missed = unapplied(asked, sent)
     if not args.json:
@@ -185,9 +204,11 @@ def _wait(
     report_of: Callable[[Mapping[str, Any]], object],
     lines_of: Callable[[Mapping[str, Any]], list[str]],
 ) -> int:
-    """Read the source every `QUALIFY_POLL_S` seconds until `report_of` its contract names
-    a report other than the one it named before the request, then print `lines_of` the
-    contract. A read that fails stops the wait as Ctrl-C does."""
+    """Read the source every `QUALIFY_POLL_S` seconds, and once more at the end of the
+    wait, until `report_of` its contract names a report other than the one it named
+    before the request, then print `lines_of` the contract. The first failed read that
+    `_passes` at a later check prints its line and the wait goes on; any other refusal
+    stops it as Ctrl-C does."""
     wait = QUALIFY_WAIT_DEFAULT_S if args.wait is None else args.wait
     held = first.get("contract")
     before = report_of(held) if isinstance(held, Mapping) else None
@@ -199,13 +220,24 @@ def _wait(
     )
     stopped = f"stopped waiting; the request stays recorded; {_later(args)}"
     deadline = time.monotonic() + wait
+    told = False
     try:
         while (left := deadline - time.monotonic()) > 0:
             time.sleep(min(QUALIFY_POLL_S, left))
-            got = _ask(args, INSPECT, {"name": args.name})
-            if isinstance(got, int):
-                # The read failed, its line printed; the request is recorded all the same.
+            sent = _send(args, INSPECT, {"name": args.name}, timeout=_read_timeout(deadline))
+            if isinstance(sent, int):
                 return _gave_up(args, asked, last, stopped)
+            status, got, token = sent
+            if status != 200:
+                if not _passes(status):
+                    # A retry cannot pass it; the request is recorded all the same.
+                    _refuse(args, INSPECT, status, got, token)
+                    return _gave_up(args, asked, last, stopped)
+                if not told:
+                    _refuse(args, INSPECT, status, got, token)
+                    print(READ_AGAIN, file=sys.stderr)
+                    told = True
+                continue
             last = got
             now = got.get("contract")
             if isinstance(now, Mapping) and report_of(now) not in (None, before):
@@ -222,6 +254,17 @@ def _wait(
         f"recorded; {_later(args)}"
     )
     return _gave_up(args, asked, last, ended)
+
+
+def _passes(status: int) -> bool:
+    """Whether a read that failed with `status` may pass at the next check: no Loom
+    answer, a 429 or a 5xx, as while a replica restarts."""
+    return status in (0, 429) or status >= 500
+
+
+def _read_timeout(deadline: float) -> float:
+    """A read's timeout: the time left to `deadline`, within the `QUALIFY_READ_*` bounds."""
+    return min(max(deadline - time.monotonic(), QUALIFY_READ_MIN_S), QUALIFY_READ_MAX_S)
 
 
 def _gave_up(
@@ -314,8 +357,6 @@ def _words(view: Mapping[str, Any]) -> Mapping[str, Any]:
 def _declared(words: Mapping[str, Any]) -> list[str]:
     """The declared words in the contract's order, then, sorted, any word a newer server
     names that this build does not know."""
-    from server.knowledge.domain.source_contract import WORDS
-
     named = {w for w, view in words.items() if isinstance(view, Mapping) and view.get("declared")}
     return [w for w in WORDS if w in named] + sorted(named.difference(WORDS))
 

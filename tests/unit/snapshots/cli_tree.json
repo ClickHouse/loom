@@ -75843,7 +75843,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "With --capacity: fail when a vector scope's row of knowledge.vector_search_report, read from the stores, of --capacity-org (of every org without it) is past its method's threshold, or the vector method watch has not completed a pass in 15 minutes; warn when one is past its report share.",
+       "help": "With --capacity: fail when a vector scope of --capacity-org (of every org without it) is past its method's threshold in its knowledge.vector_search_report row, read from the stores, or the vector method watch has not completed a pass in 15 minutes; warn when one is past its report share.",
        "metavar": null
       },
       {
