@@ -319,7 +319,10 @@ def catalog(
             continue
         carried = sum(w in name_l or w in purpose_l for w in words)
         hits.append((-carried, -score, op.name, _row(op, purpose)))
-    hits.sort(key=lambda h: h[:3])
+    # A bare "alias" asks about entity names. An email address or an action
+    # in the query lets the person.alias_* operations rank by their names.
+    first = "entity.history" if words == ["alias"] else ""
+    hits.sort(key=lambda h: (h[2] != first, *h[:3]))
     rows = [h[3] for h in hits[:limit]]
     return {"ops": rows, "matched": len(hits), "truncated": len(hits) > len(rows)}
 
