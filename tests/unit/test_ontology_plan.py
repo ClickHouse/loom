@@ -273,6 +273,51 @@ def test_write_order_puts_a_parent_type_before_its_new_subtype():
     assert _order([], file) == ["add:z_parent", "add:a_child"]
 
 
+def test_write_order_puts_no_parent_type_before_a_retired_subtype():
+    # A retire's check takes a parent type the plan adds as held, so a retired add sorts
+    # by its name alone.
+    file = [term("a_child", parent_type="z_parent", status="retired"), term("z_parent")]
+    assert _order([], file) == ["add:a_child", "add:z_parent"]
+
+
+def test_write_order_retires_a_type_before_the_parent_type_it_names_takes_its_names():
+    # `svc` is retired under `service`, which takes `svc` as an alias: the retire frees it
+    # before the add.
+    file = [term("svc", parent_type="service", status="retired"), term("service", aliases=["svc"])]
+    assert _order([term("svc")], file) == ["change:svc", "add:service"]
+    # Every retire goes before every add, whatever the names: `old` sorts before `svc` and
+    # names `service`, which takes `svc`.
+    loom = [term("old"), term("svc")]
+    file = [
+        term("old", parent_type="service", status="retired"),
+        term("svc", parent_type="legacy", status="retired"),
+        term("legacy"),
+        term("service", aliases=["svc"]),
+    ]
+    assert _order(loom, file) == ["change:old", "change:svc", "add:legacy", "add:service"]
+
+
+def test_write_order_puts_a_retired_add_with_the_adds():
+    # An add frees no name, retired or not.
+    loom = [term("b", description="old")]
+    file = [term("a_old", status="retired"), term("b", description="new")]
+    assert _order(loom, file) == ["change:b", "add:a_old"]
+
+
+def test_write_order_hides_a_seed_relation_the_namespace_stores_no_row_of_first():
+    # The plan reads stored rows alone, so the hide is an add, yet the unstored seed
+    # relation holds `references` and `related_to` until it, and the terms that take them
+    # sort before it: attributes and entity types sort before relation verbs.
+    hide = TermEntry("relation_verb", "references", "hide", "seed", "accepted", None, {})
+    file = [hide, term("references", kind="attribute"), term("link", aliases=["related_to"])]
+    planned = op.plan(None, {}, keyed(*file), op.Options())
+    assert [(p.action, *p.key) for p in op.write_order(planned)] == [
+        ("add", "relation_verb", "references"),
+        ("add", "attribute", "references"),
+        ("add", "entity_type", "link"),
+    ]
+
+
 def test_write_order_retires_subtypes_before_their_parent():
     loom = [term("a_parent"), term("b_child", parent_type="a_parent")]
     file = [
