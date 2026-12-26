@@ -6549,8 +6549,9 @@ for the next refresh like a successful one, and the second failure in a row make
 catalogue `stale`.
 
 A run that read the whole catalogue is a snapshot: each partition it applies is written in
-full, and a record of the catalogue in that partition whose key the snapshot no longer holds
-anywhere is retired. A retired record keeps resolving for
+full, and a record of the catalogue whose key the snapshot no longer holds anywhere is retired
+unless its partition is [held](#a-held-partition), in a partition no accepted run counted too,
+such as one a failed write left records in. A retired record keeps resolving for
 `knowledge_entity_catalog_history_days` (180) days, so an old mention still finds it, and a
 key the operation returns again is live again. After that its aliases and its rows are
 deleted ([retired records](../architecture/entity-identity.md#retired-records)).

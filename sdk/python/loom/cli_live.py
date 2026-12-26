@@ -12,9 +12,9 @@ Signs in with the `loom login` session (pip install clickhouse-loom). `loom live
 registers, checks, rotates and removes a live source and stores and approves its spec, and
 `loom live catalogue confirm` confirms a held partition of one of its entity catalogues, as
 a namespace admin; `loom live source list` and `loom live query` need a reader of the
-namespace. A
-credential is read from a file, standard input or an environment variable, never from an
-argument. Each command prints the server's own words for a refusal and the fix it names.
+namespace. A credential is read from a file, standard input or an environment variable,
+never from an argument. Each command prints the server's own words for a refusal and the
+fix it names.
 """
 
 from __future__ import annotations

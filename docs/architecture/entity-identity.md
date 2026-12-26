@@ -250,17 +250,19 @@ refused by reason (`foreign_origin` included) and what was dropped.
 
 ### Retired records
 
-A catalogue's write names the partitions it applies. Under the kind's lease, once its rows are
-written, it reads the origin's live records in key order, 50,000 at a time (key and partition,
-with decision settings), and retires each one stored in an applied partition whose key
-the snapshot no longer holds in any of its partitions: a new version of its row with
-`state = 'retired'` and `retired_at`. Its version comes from the application's clock, as
-every live version does, and passes the live row's, so it replaces the row under `FINAL`
-whatever ClickHouse's clock says. A key that moved to another partition stays live, and a
-held partition's records are left as they are, however many the other partitions gain. A
-retired record stays readable for
-`LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS` days (default 180), so an old mention still
-resolves, and a record the snapshot returns again is written live with its first sighting.
+A catalogue's write names the partitions the removal guard holds and writes the rows of the
+others. Under the kind's lease, once its rows are written, it reads the origin's live records in
+key order, 50,000 at a time (key and partition, with decision settings), and retires each one
+stored outside the held partitions whose key the snapshot no longer holds in any of its
+partitions: a new version of its row with `state = 'retired'` and `retired_at`. Its version
+comes from the application's clock, as every live version does, and passes the live row's, so it
+replaces the row under `FINAL` whatever ClickHouse's clock says. A key that moved to another
+partition stays live, and a held partition's records are left as they are, however many the
+other partitions gain. A partition the catalogue's state does not count is never held, so the
+records a write cut part way left in a partition the next snapshot does not return retire too.
+A retired record stays readable for `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS` days (default
+180), so an old mention still resolves, and a record the snapshot returns again is written live
+with its first sighting.
 
 A catalogue no approved spec declares any more is marked removed and its live records retire at
 once, in pages under the kind's lease, with the removal time as their `retired_at`, so no record

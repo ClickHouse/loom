@@ -4,13 +4,14 @@
 `apply_run` then, under the catalogue's state lease, reads the state row, judges each
 partition's count against it with the removal guard (`entity_catalog.guard`), refuses a
 run that would leave the row more than `PARTITIONS_MAX` partitions, writes the accepted
-partitions through `put_records`, which retires their records the snapshot no longer
-holds, and writes the state row. `put_records` stores the records in chunks, so a
-commit that fails part way may leave some of them written and the state row as it was;
-the next accepted run writes the rest. A held partition's records stay current until a
-namespace admin confirms it (`confirm`) or enough agreeing runs do. `record_failure`
-writes a failed run's state under the same lease, or nothing while another holder keeps
-it: a write without the lease could put back an older copy.
+partitions through `put_records`, which retires the records the snapshot no longer holds
+outside the held partitions, and writes the state row. `put_records` stores the records
+in chunks, so a commit that fails part way may leave some of them written and the state
+row as it was; the next accepted run writes the rest and retires those it no longer
+returns, in a partition the state row never counted too. A held partition's records stay
+current until a namespace admin confirms it (`confirm`) or enough agreeing runs do.
+`record_failure` writes a failed run's state under the same lease, or nothing while
+another holder keeps it: a write without the lease could put back an older copy.
 
 Retired records keep resolving for `knowledge_entity_catalog_history_days`; `expire` and
 `purge_removed` then remove them, each bounded by `REMOVE_BATCH` records and `REMOVE_S`.
@@ -102,13 +103,13 @@ async def apply_run(ref: CatalogueRef, projected: Projected) -> CatalogState:
     """Commit a run's `projected` records: the removal guard judges each partition's count
     against the state read under the state lease, so a confirmation that landed during
     the run counts; the accepted partitions' records go through `put_records`, which
-    retires those the snapshot no longer holds, and the state the run leaves is written.
-    OverloadedError while the state lease stays busy, or when the state row is one this
-    build cannot read (nothing is written: a first run's state would accept every
-    partition), and ValidationError (`too_many_partitions`) when the state row would hold
-    more than PARTITIONS_MAX partitions, the run's with those the guard holds, each before
-    any write; whatever `put_records` raises, after which part of the records may be
-    written."""
+    retires the records the snapshot no longer holds outside the held partitions, and the
+    state the run leaves is written. OverloadedError while the state lease stays busy, or
+    when the state row is one this build cannot read (nothing is written: a first run's
+    state would accept every partition), and ValidationError (`too_many_partitions`) when
+    the state row would hold more than PARTITIONS_MAX partitions, the run's with those the
+    guard holds, each before any write; whatever `put_records` raises, after which part of
+    the records may be written."""
     async with _state_lease(ref.org, ref.namespace, ref.key) as held:
         if not held:
             raise OverloadedError("the catalogue's state is busy", retry_after_s=int(STATE_WAIT_S))
@@ -132,7 +133,7 @@ async def apply_run(ref: CatalogueRef, projected: Projected) -> CatalogState:
             ref.decl.entity_kind,
             ref.origin,
             projected.records,
-            partitions=outcome.accepted,
+            held=outcome.held.keys(),
             actor=ENTITY_CATALOG_ACTOR,
             source_class=source_class_for(default="imported"),
         )
