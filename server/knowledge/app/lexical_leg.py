@@ -420,9 +420,10 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
 
     A key that holds several rows is one hit: the ranking keeps one row of a key, with
     the best of its scores, and the row read returns one row of it. The group
-    statement returns rows, so a key repeated among a group's nearest chunk rows fills
-    its places once and the page is shorter by the repeats; a group ranked on the copy
-    reads spare rows for its repeats (`lexical.nearest`)."""
+    statement ranks the group's copy rows and reads spare rows for a key whose copy row
+    was written twice (`lexical.nearest`); a readable shadow's chunks, ranked on their
+    own vectors, return rows, so a key repeated among them fills its places once and
+    the page is shorter by the repeats."""
     # served: hidden_text.served
     scope, common, held = await search._held_where(q, ch)
     where = search._leaving_out(scope, common, held)

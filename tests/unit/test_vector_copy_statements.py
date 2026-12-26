@@ -376,9 +376,7 @@ def test_a_key_the_copy_ranks_twice_takes_one_place_of_a_tie_group(shadowed: boo
     nss = ["kb", shadow] if shadowed else ["kb"]
     params = {"org": "acme", "nss": nss, "model": "m-1", "q": [0.3], "toks": ["a"]}
     ch = _Reads(rows=rows)
-    got = asyncio.run(
-        lexical.tie_group(ch, ["org = {org:String}"], params, bits=7, places=2)
-    )
+    got = asyncio.run(lexical.tie_group(ch, ["org = {org:String}"], params, bits=7, places=2))
     assert [(r["source_uri"], r["distance"]) for r in got] == [("doc://a", 0.1), ("doc://b", 0.2)]
     bound = {"chunk_ivf" if "FROM loom.chunk_ivf" in sql else "chunks": p for sql, p, _ in ch.calls}
     assert bound["chunk_ivf"]["places"] == 2 + CANDIDATE_SPARE_KEYS

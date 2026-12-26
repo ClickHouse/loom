@@ -457,7 +457,7 @@ async def test_the_scan_is_named_as_it_reads(monkeypatch: pytest.MonkeyPatch, co
 
     _hits, report = await _search(_q(), ch)
 
-    sql, _params, _settings = ch.of("scan")
+    sql, _params, _settings = ch.of("ranked")
     method = SCAN if codes else "exact"
     assert ("vector_search_use_quantized_codes" in sql) == (method == "codes_first")
     assert report.ranked == {"docs": method}
@@ -472,7 +472,7 @@ async def test_a_namespace_with_no_method_row_takes_the_class_default(clock: Man
 
     _hits, report = await _search(_q(), ch)
 
-    assert ch.kinds() == ["scan"] and report.ranked == {"docs": SCAN}
+    assert ch.kinds() == SCANNED and report.ranked == {"docs": SCAN}
     assert report.vector_index_skipped() == []
 
 
@@ -805,7 +805,7 @@ async def test_a_filter_that_keeps_too_few_rows_is_scanned(
 
     _hits, report = await _search(_q(**{name: value}), ch)
 
-    assert ch.kinds() == ["count", "scan"]
+    assert ch.kinds() in (["count", *SCANNED], ["count", *KEYED_SCAN])
     sql, params, settings = ch.of("count")
     assert "FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String}" in sql
     assert "hidden = 0" in sql and (params["org"], params["ns"]) == (ORG, "docs")
@@ -827,17 +827,18 @@ async def test_a_filter_count_is_kept_for_the_searches_that_send_the_same_filter
         await _search(_q(tags=tags), _CH(scan=[_scanned("doc://a", 0.4)], matches=10))
     ch = _CH(scan=[_scanned("doc://a", 0.4)], matches=10)
     await _search(_q(tags=["draft"]), ch)
-    assert ch.kinds() == ["scan"]
+    assert ch.kinds() == KEYED_SCAN
     ch = _CH(scan=[_scanned("doc://a", 0.4)], matches=10)
     await _search(_q(tags=["other"]), ch)
-    assert ch.kinds() == ["count", "scan"]
+    assert ch.kinds() == ["count", *KEYED_SCAN]
 
 
 def _filtered_index(live: int) -> _CH:
     """A namespace of 1,000 index rows whose filter keeps half of them, of which the
-    `live` nearest pass the keyed read."""
+    `live` nearest pass the keyed read, and the scan's one row, which no graph read
+    returns."""
     near = [_candidate(f"doc://{n:04d}", n / 10_000) for n in range(1000)]
-    keep = [("docs", f"doc://{n:04d}", 0, 1) for n in range(live)]
+    keep = [("docs", f"doc://{n:04d}", 0, 1) for n in range(live)] + [("docs", "doc://s", 0, 1)]
     return _CH(candidates=near, live=keep, scan=[_scanned("doc://s", 0.5)], matches=500)
 
 
@@ -897,7 +898,7 @@ async def test_a_short_filtered_page_is_refilled_once_then_scanned(clock: Manual
         800,
         1000,
     ]
-    assert ch.kinds()[-1] == "scan" and [h.source_uri for h in hits] == ["doc://s"]
+    assert ch.kinds()[-2:] == SCANNED and [h.source_uri for h in hits] == ["doc://s"]
     assert report.ranked == {"docs": SCAN} and report.vector_index_skipped() == [
         ("docs", "filtered")
     ]
@@ -949,7 +950,7 @@ async def test_a_page_label_removals_leave_short_is_scanned_as_permission(
         asked,
         1000,
     ]
-    assert ch.kinds()[-1] == "scan" and [h.source_uri for h in hits] == ["doc://s"]
+    assert ch.kinds()[-2:] == SCANNED and [h.source_uri for h in hits] == ["doc://s"]
     assert report.ranked == {"docs": SCAN} and report.vector_index_skipped() == [
         ("docs", "permission")
     ]
@@ -965,7 +966,7 @@ async def test_a_refill_that_fills_the_page_serves_it(clock: ManualClock) -> Non
 
     hits, report = await _search(_q(tags=["policy"]), ch)
 
-    assert ch.kinds().count("candidates") == 2 and "scan" not in ch.kinds()
+    assert ch.kinds().count("candidates") == 2 and "ranked" not in ch.kinds()
     assert [h.source_uri for h in hits] == [f"doc://{n:04d}" for n in range(900, 910)]
     assert report.ranked == {"docs": "hnsw"} and report.vector_index_skipped() == []
     # The refill reads only the 200 keys the first read did not.
@@ -998,7 +999,7 @@ async def test_a_refill_reads_every_key_it_adds_before_it_serves_the_page(
 
     hits, report = await _search(_q(tags=["policy"]), ch)
 
-    assert ch.kinds().count("candidates") == 2 and "scan" not in ch.kinds()
+    assert ch.kinds().count("candidates") == 2 and "ranked" not in ch.kinds()
     assert [h.source_uri for h in hits] == [
         *(f"doc://new{n}" for n in range(5)),
         "doc://late",
@@ -1020,7 +1021,7 @@ async def test_a_refill_past_the_rescoring_bound_falls_to_the_scan_at_once(
     hits, report = await _search(_q(tags=["policy"]), ch)
 
     assert [params["c"] for kind, _sql, params, _s in ch.calls if kind == "candidates"] == [800]
-    assert ch.kinds()[-1] == "scan" and [h.source_uri for h in hits] == ["doc://s"]
+    assert ch.kinds()[-2:] == SCANNED and [h.source_uri for h in hits] == ["doc://s"]
     assert report.ranked == {"docs": SCAN} and report.vector_index_skipped() == [
         ("docs", "filtered")
     ]
@@ -1435,7 +1436,7 @@ async def test_a_clustered_namespace_is_read_through_its_copy(clock: ManualClock
     assert "ORDER BY distance ASC LIMIT {c:UInt32}" in sql
     assert "cid IN" not in sql and "cids" not in params
     assert ch.clustered_limits == [vi.SEARCH_READ_SECONDS]
-    assert params["nss"] == ["kb"] and "scan" not in ch.kinds()
+    assert params["nss"] == ["kb"] and "ranked" not in ch.kinds()
     assert report.applied() == []
 
 

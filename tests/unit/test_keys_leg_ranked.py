@@ -22,6 +22,7 @@ from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import knowledge_search, lexical_leg, search_legs
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery, _common_where, keys_search
+from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
 from server.knowledge.store import lexical
 from server.observability import degradations
 from server.settings import settings
@@ -194,7 +195,7 @@ async def test_a_group_past_the_window_is_ordered_by_one_group_statement() -> No
     page = await lexical_leg.keys_page(_q(top_k=4), ch=ch)
     assert ch.sent() == ["ranking", "group", "rows"] and page.shortlisted
     _kind, sql, params = ch.calls[1]
-    assert (params["matched_n"], params["places"]) == (1, 3)
+    assert (params["matched_n"], params["places"]) == (1, 3 + CANDIDATE_SPARE_KEYS)
     # The group's copy rows are ranked, among the keys of the chunks the group selects.
     assert sql.startswith(
         "SELECT namespace, source_uri, chunk_idx, doc_version, "
@@ -303,12 +304,13 @@ async def test_the_group_statement_sizes_its_short_list_from_the_leg_s_page(
         float(re.findall(r"vector_search_index_fetch_multiplier = ([0-9.]+),", sql)[0])
         for sql in sent
     ]
-    # A page under nine rows keeps the read's own floor of 90 rows.
+    # A page of four rows asks 40 rows of its four places, and the spare rows of a
+    # ranking of the copy take its short list past the read's own floor of 90 rows.
     assert [int(m * p) for m, p in zip(multipliers, (3, 20, 1, 4), strict=True)] == [
         200,
         200,
         1000,
-        90,
+        40,
     ]
     assert all(sql.endswith("vector_search_use_quantized_codes = 1") for sql in sent)
 

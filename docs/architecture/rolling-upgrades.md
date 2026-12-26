@@ -16072,7 +16072,7 @@ in ClickHouse as before.
      table, and a `ready` row kept over the emptied table would have N, once upgraded to
      again, read the namespace from a copy that lacks its rows. With them gone, N
      copies every namespace again and trains its clusters again. A build that runs
-     migration 441 writes every copy row with no gate (rule 879).
+     migration 441 writes every copy row with no gate (rule 881).
 
 695. **A build reads a speaker scope's namespaces as its parser does, and a later build
      that changes a scope below the parts the list checks bumps its version** (no
@@ -16922,7 +16922,7 @@ in ClickHouse as before.
      empties the copy and deletes those rows with its `generation` rows (rule 694),
      so the upgrade that follows copies every namespace again; one below 363 empties
      the trained centroids (rule 698). A build that runs migration 441 has no back-fill
-     and finds every copy complete (rule 879).
+     and finds every copy complete (rule 881).
 
 723. **Search filters by links** (no migration; wire change; `search_pages.store_page`).
      N's `search.query` and `knowledge.search` take `linked_to` and `not_linked`. N-1
@@ -21362,9 +21362,54 @@ in ClickHouse as before.
      build may stop storing the vector in `loom.chunks` only behind a migration of its
      own that `machines.fleet_at` says every live replica runs: a build that reads
      `chunks.embedding`, N-1 here, would otherwise rank an empty vector or reuse it in a
-     write. Rule 879 is that migration.
+     write. Rule 881 is that migration.
 
-879. **A document chunk's vector is stored in `loom.chunk_ivf` alone once every replica
+879. **An assistant answer reads a declared namespace set, and answers under an audience
+     once every process reads an audience-bound token** (no migration, nothing stored;
+     `reach.AUDIENCE_MIGRATION`). N's `assistant.ask` takes `namespaces`, and its chat
+     route reads the body's `loom` object (`namespaces`, `audience`) and the
+     `X-Loom-Audience` header; each answer echoes `namespaces_read`,
+     `namespaces_unread_count` and, when one was sent, `audience`. N answers under a
+     narrowed audience only once the request's reach records it (`Reach.recorded`: every
+     live process runs migration 347), and before that answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, a retry after 30 s), since the answer token carries
+     the audience in its `aud_principal` claim. N-1 names `namespaces` in `ignored_args`
+     on `assistant.ask`, and `loom.namespaces` and `loom.audience` in the chat route's
+     `ignored_args`, and answers over the home namespace alone with no echo. It refuses an
+     audience that narrows, sent in the `audience` field or a token claim, and on the chat
+     route any `X-Loom-Audience` header, 403 `AUTH_INSUFFICIENT`
+     (`reason: "assistant_audience_unsupported"`), and its `ops.capabilities` answers
+     `assistant_audience: "unsupported"`, where N's answers `enforced`; a build older than
+     rule 660 ignores the audience and echoes none. So the Python and TypeScript SDKs send
+     an audience in both the `loom` object and the header: N reads the two as one, and
+     N-1 refuses the answer before it writes any text, so no text written for the caller
+     alone reaches a host that posts it to the audience. While both builds serve, one
+     request is answered over its set on N and over its home namespace on N-1, and an
+     audience is answered on N and refused on N-1. A client checks the echo: the SDKs
+     raise `NotAppliedError` when `namespaces` or `audience` was sent and its echo
+     (`namespaces_read`, `audience`) is absent, and a client that met N-1's refusal asks
+     again once `ops.capabilities` reads `assistant_audience: "enforced"`. N's answer
+     token never leaves the process that minted it (its tool calls are in-process), so no
+     N-1 process verifies one. A rollback needs no step.
+     `tests/unit/test_assistant_answer_set_app.py`,
+     `tests/unit/test_sdk_assistant_client.py` and `sdk/typescript/src/assistant.test.ts`
+     check N's side and its readers against both shapes; the mixed-version gate checks
+     that N-1's chat route answers a request naming `loom.namespaces` without
+     `namespaces_read`, that the Python SDK raises `NotAppliedError` there, and that N-1
+     refuses an audience the Python SDK sends before the answer starts
+     (`answer_sets_across`).
+
+880. **A link is checked from stored state, with an index both builds keep**
+     (`knowledge.source.locate`, migration `440_documents_source_link_index.sql`): the
+     migration adds a bloom filter skip index on `loom.documents.source_link`, a metadata
+     change N-1 neither reads nor writes around. Inserts and merges on either build write
+     it into every new part, and a part written before it is read whole by the link
+     lookup until a merge rewrites it. The op is new and writes nothing: N-1 answers it
+     404, which the dashboard shows as a server that does not check links yet, and the
+     command line prints as a refusal. Nothing waits for the fleet; the mixed-version
+     gate checks that N answers it and that N-1 answers it 404.
+
+881. **A document chunk's vector is stored in `loom.chunk_ivf` alone once every replica
      reads it there** (`441_chunk_vectors_in_copy.sql`, no statement;
      `vector_copy.VECTORS_IN_COPY_MIGRATION`): the runner applies the migration only
      once every namespace that holds chunk vectors has a `ready` copy of their model
@@ -21414,51 +21459,6 @@ in ClickHouse as before.
      `tests/integration/test_provider_copy_twin_live_ch.py` the rebuild's copy twin and
      its chunks without the copied vectors; the mixed-version gate checks that N stores
      the vector in both tables while N-1 serves and in the copy alone once it stops.
-
-879. **An assistant answer reads a declared namespace set, and answers under an audience
-     once every process reads an audience-bound token** (no migration, nothing stored;
-     `reach.AUDIENCE_MIGRATION`). N's `assistant.ask` takes `namespaces`, and its chat
-     route reads the body's `loom` object (`namespaces`, `audience`) and the
-     `X-Loom-Audience` header; each answer echoes `namespaces_read`,
-     `namespaces_unread_count` and, when one was sent, `audience`. N answers under a
-     narrowed audience only once the request's reach records it (`Reach.recorded`: every
-     live process runs migration 347), and before that answers 503 `OVERLOADED`
-     (`reason: "rollout_incomplete"`, a retry after 30 s), since the answer token carries
-     the audience in its `aud_principal` claim. N-1 names `namespaces` in `ignored_args`
-     on `assistant.ask`, and `loom.namespaces` and `loom.audience` in the chat route's
-     `ignored_args`, and answers over the home namespace alone with no echo. It refuses an
-     audience that narrows, sent in the `audience` field or a token claim, and on the chat
-     route any `X-Loom-Audience` header, 403 `AUTH_INSUFFICIENT`
-     (`reason: "assistant_audience_unsupported"`), and its `ops.capabilities` answers
-     `assistant_audience: "unsupported"`, where N's answers `enforced`; a build older than
-     rule 660 ignores the audience and echoes none. So the Python and TypeScript SDKs send
-     an audience in both the `loom` object and the header: N reads the two as one, and
-     N-1 refuses the answer before it writes any text, so no text written for the caller
-     alone reaches a host that posts it to the audience. While both builds serve, one
-     request is answered over its set on N and over its home namespace on N-1, and an
-     audience is answered on N and refused on N-1. A client checks the echo: the SDKs
-     raise `NotAppliedError` when `namespaces` or `audience` was sent and its echo
-     (`namespaces_read`, `audience`) is absent, and a client that met N-1's refusal asks
-     again once `ops.capabilities` reads `assistant_audience: "enforced"`. N's answer
-     token never leaves the process that minted it (its tool calls are in-process), so no
-     N-1 process verifies one. A rollback needs no step.
-     `tests/unit/test_assistant_answer_set_app.py`,
-     `tests/unit/test_sdk_assistant_client.py` and `sdk/typescript/src/assistant.test.ts`
-     check N's side and its readers against both shapes; the mixed-version gate checks
-     that N-1's chat route answers a request naming `loom.namespaces` without
-     `namespaces_read`, that the Python SDK raises `NotAppliedError` there, and that N-1
-     refuses an audience the Python SDK sends before the answer starts
-     (`answer_sets_across`).
-
-880. **A link is checked from stored state, with an index both builds keep**
-     (`knowledge.source.locate`, migration `440_documents_source_link_index.sql`): the
-     migration adds a bloom filter skip index on `loom.documents.source_link`, a metadata
-     change N-1 neither reads nor writes around. Inserts and merges on either build write
-     it into every new part, and a part written before it is read whole by the link
-     lookup until a merge rewrites it. The op is new and writes nothing: N-1 answers it
-     404, which the dashboard shows as a server that does not check links yet, and the
-     command line prints as a refusal. Nothing waits for the fleet; the mixed-version
-     gate checks that N answers it and that N-1 answers it 404.
 
 ## What checks them
 

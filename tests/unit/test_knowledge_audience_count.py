@@ -511,14 +511,20 @@ async def test_a_full_pool_sends_no_cut_read_and_serves_the_page(
 
     monkeypatch.setattr(coverage_tally, "pool_has_room", no_room)
     hit = {**_hit("k", "a"), "distance": 0.1}
-    ch = RecordingCH(strict=False).on("FROM loom.chunk_ivf", [hit]).on("FROM loom.chunks", [hit])
+    ch = (
+        RecordingCH(strict=False)
+        .on("SELECT count() AS n", [{"n": 1}])
+        .on("FROM loom.chunk_ivf", [hit])
+        .on("FROM loom.chunks", [hit])
+    )
     degradations.begin()
     with coverage_tally.collect() as tally:
         q = dataclasses.replace(_query(audience_withheld=("s",), **over), top_k=125)
         page = await search.hybrid_search(q, ch=ch)
     assert [(h.namespace, h.source_uri) for h in page] == [("k", "a")]
-    # The page's copy ranking and the read of its ranked rows.
-    assert [statement.params["nss"] for statement in ch.calls] == [["k"], ["k"]]
+    # The page's copy ranking and the read of its ranked rows, after the count of the keys
+    # it ranks under a filter on a column the copy lacks.
+    assert [statement.params["nss"] for statement in ch.calls] == [["k"]] * (3 if over else 2)
     assert rooms == [slots] and tally.audience_uncounted
 
 

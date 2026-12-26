@@ -44,25 +44,25 @@ included, so a wrong or stale index row can cost recall or a fallback and cannot
 row. A filter is never put on the graph's own statement, which would turn the index
 off.
 
-**The read.** The candidate statement returns the nearest index rows of a group of
-graph namespaces with their exact distances, each flagged when its version is retired.
-The process drops the flagged rows and a key's second row and reads the nearest keys
-from `loom.chunks` under the leg's scope: the page and some spare keys, divided by the
-share of rows the plan expects the filters to keep, and once more the rest of the
-candidates when that leaves the page short. Each row takes its distance from the
-candidate statement, and in the rewrite leg its distance from the query from its copy
-row, read beside (`_hit_rows`). The page is whole when it is full, or when the index
-returned fewer rows than asked for and every unflagged key was read. When a full page of live rows is among the nearest candidates,
-every live chunk nearer than the last of them is among those candidates too: an index
-row whose chunk is gone costs a spare key or a fallback, never a miss. A filtered read
-whose page is short asks the graph once more at the ceiling, where the rows its group
-rescores there stay under the bound, and reads every key of that answer the first read
-did not, so no chunk the first read found is served ahead of a nearer one the refill
-returned; still short, or with no such refill, its namespaces take their scan, named
-`filtered` (`permission` when only label removals filter it). Fewer rows than asked
-for, and fewer than the builds counted when they vouched for the indexes, are no page:
-the index table loses rows only by a partition drop, so such an index is empty or being
-filled again, and the scan answers.
+**The read.** The candidate statement returns the nearest index rows of a group of graph
+namespaces with their exact distances, each flagged when its version is retired. The
+process drops the flagged rows and a key's second row and reads the nearest keys from
+`loom.chunks` under the leg's scope: the page and some spare keys, divided by the share
+of rows the plan expects the filters to keep, and once more the rest of the candidates
+when that leaves the page short. Each row takes its distance from the candidate
+statement, and in the rewrite leg its distance from the query from its copy row, read
+beside (`_hit_rows`). The page is whole when it is full, or when the index returned
+fewer rows than asked for and every unflagged key was read. When a full page of live
+rows is among the nearest candidates, every live chunk nearer than the last of them is
+among those candidates too: an index row whose chunk is gone costs a spare key or a
+fallback, never a miss. A filtered read whose page is short asks the graph once more at
+the ceiling, where the rows its group rescores there stay under the bound, and reads
+every key of that answer the first read did not, so no chunk the first read found is
+served ahead of a nearer one the refill returned; still short, or with no such refill,
+its namespaces take their scan, named `filtered` (`permission` when only label removals
+filter it). Fewer rows than asked for, and fewer than the builds counted when they
+vouched for the indexes, are no page: the index table loses rows only by a partition
+drop, so such an index is empty or being filled again, and the scan answers.
 
 **A namespace is read through its clusters** when its `method` row says `ivf` and the
 request carries no filter, asks for no brute force, hidden chunks or past record time,
@@ -581,9 +581,7 @@ async def plan(
             # The probed clusters are the query's nearest whatever the reader may see in
             # them: rows the label condition leaves out make the page short.
             out = held | {ns for ns in clusters if scope is not None and scope.leaves_out(ns)}
-            legs.update(
-                (leg.namespace, leg) for leg in _clustered(q, clusters, out, scan)
-            )
+            legs.update((leg.namespace, leg) for leg in _clustered(q, clusters, out, scan))
         if copied:
             ready = {ns: rows for ns, rows in copied.items() if ns not in held}
             legs.update((leg.namespace, leg) for leg in _through_copy(q, legs, ready, scans))

@@ -17,6 +17,7 @@ import pytest
 from server.knowledge.app import lexical_leg
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery, lexical_search
 from server.knowledge.domain import ranked_page
+from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
 from server.knowledge.store import lexical
 
 Key = tuple[str, str, int, int]
@@ -253,7 +254,7 @@ async def test_a_group_that_overflows_the_window_issues_one_group_statement() ->
     page = await lexical_leg.rank(_q(top_k=4), ch=ch)
     assert ch.sent() == ["ranking", "group", "rows"] and page.shortlisted
     _kind, sql, params = ch.calls[1]
-    assert params["bits"] == _bits(5.0) and params["places"] == 3
+    assert params["bits"] == _bits(5.0) and params["places"] == 3 + CANDIDATE_SPARE_KEYS
     # The group's copy rows are ranked, among the keys of the chunks the group selects.
     assert sql.startswith(
         "SELECT namespace, source_uri, chunk_idx, doc_version, "
@@ -335,16 +336,17 @@ async def test_a_key_that_holds_several_rows_is_one_hit() -> None:
 
 
 async def test_a_key_repeated_in_an_overflowing_group_fills_its_places_once() -> None:
-    """Twelve keys of one score, two rows each, and a page of five: the group runs past
-    the ranked keys, and the statement that orders it returns rows. Fails when the page
-    repeats a key or holds a key that is not among the group's nearest."""
+    """Twelve keys of one score, two copy rows each, and a page of five: the group runs
+    past the ranked keys, and the statement that orders it returns rows. Fails when the
+    page repeats a key, holds a key that is not among the group's nearest, or comes back
+    short by the repeats: the statement reads spare rows, and each key keeps one."""
     rows = [(_key(i), 5.0, i / 100) for i in range(12) for _ in range(2)]
     ch = Chunks(rows)
     page = await lexical_leg.rank(_q(top_k=5), ch=ch)
     assert ch.sent() == ["ranking", "group", "rows"] and page.shortlisted
-    assert ch.ONE_A_KEY not in ch.calls[1][1] and ch.calls[1][2]["places"] == 5
-    # The five nearest rows are three keys.
-    assert _page(page.hits) == [(_key(i), 5.0, i / 100) for i in range(3)]
+    assert ch.ONE_A_KEY not in ch.calls[1][1]
+    assert ch.calls[1][2]["places"] == 5 + CANDIDATE_SPARE_KEYS
+    assert _page(page.hits) == [(_key(i), 5.0, i / 100) for i in range(5)]
 
 
 async def test_a_key_ranked_above_an_overflowing_group_keeps_its_score() -> None:
@@ -358,8 +360,8 @@ async def test_a_key_ranked_above_an_overflowing_group_keeps_its_score() -> None
     ch = Chunks(rows)
     page = await lexical_leg.rank(_q(top_k=4), ch=ch)
     assert ch.sent() == ["ranking", "group", "rows"] and page.shortlisted
-    # The key's second row is one of the three the group statement returns.
-    assert ch.calls[1][2]["places"] == 3
+    # The key's second row is the nearest the group statement returns.
+    assert ch.calls[1][2]["places"] == 3 + CANDIDATE_SPARE_KEYS
     assert _page(page.hits) == [(above, 9.0, 0.9), (_key(1), 5.0, 0.01), (_key(2), 5.0, 0.02)]
 
 
