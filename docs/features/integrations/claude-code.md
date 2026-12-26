@@ -621,7 +621,8 @@ A forked session's run begins with the run of the session it was made from as
 (a parent run it does not find, or a chain too long), the begin is sent again without it.
 
 The report of a `loom: save` says which of the memories it kept are in your own memories
-alone, as the write's answer names them (`withheld.kept_in`). Its list of what the save kept
+alone, as the write's answer names them (`withheld.kept_in`), and the answer to
+`loom: save "<sentence>"` says so after the key it kept. Its list of what the save kept
 reads per-item rows as `automatic_per_item` says, so with `false` it counts those memories
 apart from the ones it lists. A save the server extracts later has no such answer: with
 `false`, its report counts only the memories its list returns, and where the list returns

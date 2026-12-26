@@ -44,7 +44,16 @@ import {
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { sessionRunId } from "./run-hook.mjs";
 import { msOf, plain } from "./run-intent.mjs";
-import { NOTICE_LINE_MAX, appendNotice, failedLine, forgetBriefs, noticeBytes, noticesPath } from "./save-report.mjs";
+import {
+  NOTICE_LINE_MAX,
+  appendNotice,
+  asideKeys,
+  asideOfKept,
+  failedLine,
+  forgetBriefs,
+  noticeBytes,
+  noticesPath,
+} from "./save-report.mjs";
 import { briefBody, briefBranch, briefEnabled, resolveBriefKey, spokenAge } from "./session-brief.mjs";
 import { briefHandOff, memoryHandOff, newWindowId, workTags } from "./session-handoff.mjs";
 import { boundWorkName, setSessionWork } from "./session-lineage.mjs";
@@ -175,7 +184,8 @@ function headOf(text) {
   return chars.length > HEAD_CHARS ? `${chars.slice(0, HEAD_CHARS).join("")}…` : text;
 }
 
-/** The person's line for a verbatim save's memory.set answer `res`. */
+/** The person's line for a verbatim save's memory.set answer `res`; one the
+ *  server kept in the person's own memories alone (`withheld.kept_in`) says so. */
 function verbatimLine(res, text, key) {
   const outcome = outcomeOf(res);
   if (outcome === "refused") return `Loom: not kept: ${reasonOf(res)}.`;
@@ -186,7 +196,8 @@ function verbatimLine(res, text, key) {
   if (res.body.noop) return `Loom already holds this as ${res.body.merged_into_key || kept}; nothing new was kept.`;
   const review =
     res.body.status === "proposed" || (res.body.advisories ?? []).some((a) => String(a).startsWith("review_required:"));
-  return `Loom kept: "${headOf(text)}" (${kept})${review ? "; it waits for review" : ""}. Not meant? Ask the agent to delete ${kept}.`;
+  const aside = asideKeys(res.body).length ? ` ${asideOfKept(1, 1)}` : "";
+  return `Loom kept: "${headOf(text)}" (${kept})${review ? "; it waits for review" : ""}.${aside} Not meant? Ask the agent to delete ${kept}.`;
 }
 
 /**

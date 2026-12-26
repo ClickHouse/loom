@@ -212,7 +212,7 @@ const DREW = "content not every reader here may see";
 
 /** The sentence after a kept line, `aside` of whose `n` rows went to the person's
  *  own memories alone; "" for none. */
-function asideOfKept(aside, n) {
+export function asideOfKept(aside, n) {
   if (!aside) return "";
   if (aside >= n) {
     return n === 1
