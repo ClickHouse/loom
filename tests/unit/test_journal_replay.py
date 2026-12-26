@@ -1425,19 +1425,24 @@ def test_a_redaction_of_the_restored_live_head_is_listed_with_no_postgres_author
 ) -> None:
     """With no Postgres authority the restored store holds the key's only head: a version
     the restore made the head again (the write that replaced it was lost) is one a
-    redaction refuses and no other store holds redacted. A dry run and an apply list it,
-    run no redaction, and leave the recovery target not met."""
+    redaction refuses and no other store holds redacted. A dry run and an apply list it
+    and leave the recovery target not met: a dry run reads the head itself and runs no
+    redaction, and an apply reads the head once, through the redaction replay, which
+    refuses it."""
+    from server.code.app.index import repo_registry
     from server.memory.app import restore_reconcile
 
     looked_up = _live_head_at(monkeypatch, 3)
     replay_redaction = AsyncMock(return_value="covered")
     monkeypatch.setattr(restore_reconcile, "replay_redaction", replay_redaction)
+    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
     redact = outbox_row(AT, body={"ids": ["m-1"], "version": 3}, kind="memory.redact")
     run = _run(_journal(ring, [redact]), apply=apply)
     assert _replayed(run, apply=apply) == [("memory.redact", "re-issue")]
     assert run.report.restrictive[0].detail == journal_replay.REDACTED_HEAD
-    assert looked_up == [("acme", "m-1", 3)]
-    replay_redaction.assert_not_called()
+    assert looked_up == ([] if apply else [("acme", "m-1", 3)])
+    assert replay_redaction.await_count == int(apply)
+    assert run.counts()["redactions"] == 0
     assert run.exit_code(0) == 3
 
 
