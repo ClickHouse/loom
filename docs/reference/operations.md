@@ -1042,7 +1042,7 @@ Fields for every `namespace` op: [operations/namespace.md](operations/namespace.
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`namespace.apply_ontology`](operations/namespace.md#namespaceapply_ontology) | Apply a loom-ontology/1 file as planned now, or as a plan's optional `expect` previewed. | admin | idempotent | no | yes |
+| [`namespace.apply_ontology`](operations/namespace.md#namespaceapply_ontology) | Apply a loom-ontology/1 file or a starter vocabulary as planned now, or as a plan previewed. | admin | idempotent | no | yes |
 | [`namespace.audit`](operations/namespace.md#namespaceaudit) | Usage report for one namespace: is it being used as a memory, or as an object store? | viewer | read | yes |  |
 | [`namespace.browse`](operations/namespace.md#namespacebrowse) | Discover the namespaces in the org a person can join or ask for: public ones and repositories, each with the caller's standing. | viewer | read | yes |  |
 | [`namespace.cancel_request`](operations/namespace.md#namespacecancel_request) | Withdraw the caller's own pending elevation request. | viewer | idempotent | no | yes |
@@ -1063,10 +1063,10 @@ Fields for every `namespace` op: [operations/namespace.md](operations/namespace.
 | [`namespace.list_categories`](operations/namespace.md#namespacelist_categories) | Enumerate registered categories with item counts. | viewer | read | no |  |
 | [`namespace.list_mine`](operations/namespace.md#namespacelist_mine) | List namespaces the caller is a member of (own + granted). | viewer | read | yes |  |
 | [`namespace.list_ontology`](operations/namespace.md#namespacelist_ontology) | List the namespace's vocabulary: its own terms and the seed relations, each at the status every reader reads it with its layer state and warnings, by kind and then name; with `names`, those with one… | viewer | read | no |  |
-| [`namespace.list_ontology_starters`](operations/namespace.md#namespacelist_ontology_starters) | List the starter vocabularies that plan_ontology and apply_ontology take as starter, with their terms. | viewer | read | no |  |
+| [`namespace.list_ontology_starters`](operations/namespace.md#namespacelist_ontology_starters) | List the starter vocabularies plan_ontology and apply_ontology take, with their terms. | viewer | read | no |  |
 | [`namespace.mark_seen`](operations/namespace.md#namespacemark_seen) | Record a visit to a namespace, clearing its new mark. | viewer | idempotent | no |  |
 | [`namespace.ontology_verbs`](operations/namespace.md#namespaceontology_verbs) | Verbs stored in this namespace's facts that its vocabulary does not hold, with their counts. | viewer | read | no |  |
-| [`namespace.plan_ontology`](operations/namespace.md#namespaceplan_ontology) | Preview what applying a loom-ontology/1 file changes in this namespace; writes nothing. | viewer | read | no |  |
+| [`namespace.plan_ontology`](operations/namespace.md#namespaceplan_ontology) | Preview what a loom-ontology/1 file or a starter vocabulary would change; writes nothing. | viewer | read | no |  |
 | [`namespace.register`](operations/namespace.md#namespaceregister) | Create a shared memory workspace within an org; on a new name the caller (a delegated token: its creator) becomes admin. | viewer | idempotent | yes | yes |
 | [`namespace.register_category`](operations/namespace.md#namespaceregister_category) | Register a category in a namespace. | writer | write | no | yes |
 | [`namespace.register_ontology`](operations/namespace.md#namespaceregister_ontology) | Register an entity type or relation verb for a namespace. | admin | idempotent | yes | yes |

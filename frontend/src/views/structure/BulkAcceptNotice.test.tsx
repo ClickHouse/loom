@@ -1,8 +1,8 @@
 /**
  * The notice of a starter's pending terms: one per starter, the namespace's own pending
  * terms alone counted, Accept all after a confirm listing them, one apply that sends
- * `keep_source` and every term as accepted, the outcome handed to the page, and a viewer's
- * Accept all unavailable.
+ * `keep_source` and every term as accepted, the outcome handed to the page, a one-term
+ * button named by its starter, and a viewer's Accept all unavailable.
  */
 import { cleanup, render, screen, waitFor } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -41,13 +41,13 @@ const ENTRIES = [
   entry("caused_by", { kind: "relation_verb", origin: "seed" }),
 ];
 
-function show(applyReason: string | null = null) {
+function show(applyReason: string | null = null, entries: OntologyEntry[] = ENTRIES) {
   const onAccepted = vi.fn();
   const onFailed = vi.fn();
   const view = render(
     <BulkAcceptNotice
       scope={scope}
-      entries={ENTRIES}
+      entries={entries}
       applyReason={applyReason}
       onAccepted={onAccepted}
       onFailed={onFailed}
@@ -114,6 +114,19 @@ describe("BulkAcceptNotice", () => {
       "accepted",
     ]);
     expect(expected).toEqual(plan.expect);
+  });
+
+  // Fails when the one-term button reads "Accept it", which names neither notice.
+  it("names the starter on the button of a notice with one term", async () => {
+    show(null, [entry("team"), entry("account", { source: "starter:customer@1" })]);
+    expect(screen.getByText("1 term from engineering@1 is pending.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Accept 1 term from customer@1" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Accept 1 term from engineering@1" }));
+    expect(confirmAction).toHaveBeenCalledWith({
+      title: "Accept 1 term from engineering@1?",
+      message: "team is accepted; extraction uses it within a minute.",
+      confirmLabel: "Accept 1 term from engineering@1",
+    });
   });
 
   it("hands a failure to the page with its starter", async () => {

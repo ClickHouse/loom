@@ -136,14 +136,14 @@ class OntologyFileInput(PerItemInput, AudienceInput):
 
 
 class NamespacePlanOntologyInput(ReplyChars, OntologyFileInput):
-    """Preview what applying a loom-ontology/1 file changes in this namespace; writes nothing."""
+    """Preview what a loom-ontology/1 file or a starter vocabulary would change; writes nothing."""
 
 
 class NamespaceApplyOntologyInput(OntologyFileInput):
-    """Apply a loom-ontology/1 file as planned now, or as a plan's optional `expect` previewed.
+    """Apply a loom-ontology/1 file or a starter vocabulary as planned now, or as a plan previewed.
 
-    A plan's expect makes the apply write what that plan previewed: a term written whose
-    sha256 moved since, or a write the plan did not list, is a conflict
+    An optional expect from a plan makes the apply write what that plan previewed: a term
+    written whose sha256 moved since, or a write the plan did not list, is a conflict
     changed_since_preview and nothing is written. Left out, the apply writes what the
     server plans now, with no such check."""
 
@@ -253,8 +253,7 @@ class NamespaceApplyOntologyOutput(NamespacePlanOntologyOutput):
 
 
 class NamespaceListOntologyStartersInput(ReplyResume):
-    """List the starter vocabularies that plan_ontology and apply_ontology take as starter,
-    with their terms."""
+    """List the starter vocabularies plan_ontology and apply_ontology take, with their terms."""
 
     org: str = ""
 

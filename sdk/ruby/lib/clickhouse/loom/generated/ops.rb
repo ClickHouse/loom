@@ -4176,7 +4176,7 @@ module ClickHouse
       # The `namespace.*` operations.
       class NamespaceOps < OpGroup
         # `namespace.apply_ontology` (admin, Idempotency-Key, experimental).
-        # Apply a loom-ontology/1 file as planned now, or as a plan's optional `expect` previewed.
+        # Apply a loom-ontology/1 file or a starter vocabulary as planned now, or as a plan previewed.
         # Required: org, namespace.
         def apply_ontology(body = nil, request_options: nil, **fields)
           call_op("namespace.apply_ontology", body, fields, request_options)
@@ -4310,7 +4310,7 @@ module ClickHouse
         end
 
         # `namespace.list_ontology_starters` (viewer, read-only, experimental).
-        # List the starter vocabularies that plan_ontology and apply_ontology take as starter,
+        # List the starter vocabularies plan_ontology and apply_ontology take, with their terms.
         def list_ontology_starters(body = nil, request_options: nil, **fields)
           call_op("namespace.list_ontology_starters", body, fields, request_options)
         end
@@ -4329,7 +4329,7 @@ module ClickHouse
         end
 
         # `namespace.plan_ontology` (viewer, read-only, experimental).
-        # Preview what applying a loom-ontology/1 file changes in this namespace; writes nothing.
+        # Preview what a loom-ontology/1 file or a starter vocabulary would change; writes nothing.
         # Required: org, namespace.
         def plan_ontology(body = nil, request_options: nil, **fields)
           call_op("namespace.plan_ontology", body, fields, request_options)

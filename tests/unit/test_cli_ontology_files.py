@@ -836,13 +836,26 @@ def test_a_starter_s_apply_says_when_extraction_uses_its_terms_or_how_to_accept_
     server.plan = _starter_plan(ADD, _row("relation_verb", "caused_by", "add", fields=follow))
     server.applied = {**server.plan, "applied": {"written": 2, "skipped": []}}
     code, out, _ = _run(capsys, "apply", "--starter", "engineering", "--pending", "--apply")
+    accept = (
+        "`loom ontology accept --source starter:engineering@1 --apply --org acme --namespace "
+        "billing`.\n"
+    )
     assert (code, out) == (
         0,
-        "Added 2 terms from engineering@1. 1 of them is pending; accept them with `loom "
-        "ontology accept --source starter:engineering@1 --apply --org acme --namespace "
-        "billing`.\n",
+        f"Added 2 terms from engineering@1. 1 of them is pending; accept it with {accept}",
     )
     assert server.bodies(PLAN)[-1]["status"] == "pending"
+    # the pronoun follows the count: one term written, or several pending
+    server.plan = _starter_plan(ADD)
+    server.applied = {**server.plan, "applied": {"written": 1, "skipped": []}}
+    assert _run(capsys, "apply", "--starter", "engineering", "--pending", "--apply")[1] == (
+        f"Added 1 term from engineering@1. It is pending; accept it with {accept}"
+    )
+    server.plan = _starter_plan(ADD, _row("entity_type", "team", "add"))
+    server.applied = {**server.plan, "applied": {"written": 2, "skipped": []}}
+    assert _run(capsys, "apply", "--starter", "engineering", "--pending", "--apply")[1] == (
+        f"Added 2 terms from engineering@1. 2 of them are pending; accept them with {accept}"
+    )
     server.applied = {**server.plan, "applied": {"written": 0, "skipped": []}}
     assert _run(capsys, "apply", "--starter", "engineering", "--apply")[1] == (
         "Nothing to add: billing holds every term of engineering@1.\n"

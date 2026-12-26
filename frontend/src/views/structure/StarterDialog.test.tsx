@@ -1,11 +1,13 @@
 /**
  * Settings → Structure → More → Add starter vocabulary: the starters listed with their
  * words, the picked one planned, a refused term unticked and locked so "Add 11 terms"
- * stays available, the ticks sent as `only` with Add as, a re-plan on Add as, the newer
- * version line, also over rows a bulk Accept kept, the list's loading, failure and absent
- * states, a viewer's preview, and the status line's sentence.
+ * stays available, the ticks sent as `only` with Add as, a re-plan on Add as that leaves
+ * the focus on its radio, only the latest plan's answer shown, a term the apply refuses
+ * put back in the table, a busy apply and a busy vocabulary said, the newer version line,
+ * also over rows a bulk Accept kept, the list's loading, failure and absent states, a
+ * viewer's preview, and the status line's sentence.
  */
-import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -27,6 +29,7 @@ vi.mock("../../api/structure", async (importOriginal) => ({
   planOntology: vi.fn(),
   applyOntology: vi.fn(),
 }));
+vi.mock("../../lib/wait", () => ({ wait: vi.fn(() => Promise.resolve()) }));
 
 const scope = { org: "acme", namespace: "billing" };
 const SHA = "a".repeat(64);
@@ -174,6 +177,103 @@ describe("StarterDialog", () => {
       ),
     );
     expect(vi.mocked(applyOntology).mock.calls[0][1].status).toBe("pending");
+  });
+
+  // Fails when Add as moves the focus to the summary, out of the radio group.
+  it("moves the focus to the summary for a picked starter and leaves it on Add as", async () => {
+    vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
+    vi.mocked(planOntology).mockResolvedValue(plan([row("service", "add")]));
+    show();
+    await pick(/^Engineering/);
+    await waitFor(() => expect(screen.getByText("Add 1 · Refused 0 · 0 same")).toHaveFocus());
+    const pending = screen.getByRole("radio", { name: "Pending (accept each first)" });
+    await userEvent.click(pending);
+    await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(pending).toHaveFocus();
+  });
+
+  // Fails when an earlier plan answering last replaces the table, so Add sends one starter
+  // with another's terms and digests.
+  it("shows only the answer to the latest plan when an earlier one answers last", async () => {
+    vi.mocked(listStarters).mockResolvedValue([ENGINEERING, CUSTOMER]);
+    let answerEngineering: (p: OntologyPlan) => void = () => {};
+    const customer = plan([row("account", "add")], { version: "customer@1" });
+    vi.mocked(planOntology)
+      .mockReturnValueOnce(new Promise((resolve) => (answerEngineering = resolve)))
+      .mockResolvedValueOnce(customer);
+    vi.mocked(applyOntology).mockResolvedValue({ ...customer, applied: { written: 1, skipped: [] } });
+    const { onApplied } = show();
+    await userEvent.click(await screen.findByRole("radio", { name: /^Engineering/ }));
+    await userEvent.click(screen.getByRole("radio", { name: /^Customer/ }));
+    await screen.findByRole("checkbox", { name: "Add account" });
+    await act(async () => answerEngineering(plan([row("service", "add"), row("team", "add")])));
+    expect(screen.queryByRole("checkbox", { name: "Add service" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Add 1 term" }));
+    await waitFor(() => expect(onApplied).toHaveBeenCalled());
+    const [, sent, expected] = vi.mocked(applyOntology).mock.calls[0];
+    expect(sent).toEqual({
+      starter: "customer@1",
+      status: "accepted",
+      only: [{ kind: "entity_type", name: "account" }],
+    });
+    expect(expected).toEqual(customer.expect);
+  });
+
+  // Fails when a term refused only at Add shows the server's words, which name controls
+  // the dialog has not, or leaves the row ticked so the next Add meets the same refusal.
+  it("puts a term the apply refuses back in the table, unticked and locked", async () => {
+    vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
+    const planned = plan([row("service", "add"), row("incident", "add")]);
+    vi.mocked(planOntology).mockResolvedValue(planned);
+    const now = { ...REFUSED, sha256: "b".repeat(64) };
+    vi.mocked(applyOntology)
+      .mockRejectedValueOnce(new ApiError({ status: 422, detail: { reason: "plan_refused", rows: [now] } }))
+      .mockResolvedValueOnce({ ...planned, applied: { written: 1, skipped: [] } });
+    const { onClose } = show();
+    await pick(/^Engineering/);
+    await userEvent.click(screen.getByRole("button", { name: "Add 2 terms" }));
+    await waitFor(() => expect(screen.getByText("Add 1 · Refused 1 · 0 same")).toHaveFocus());
+    const refused = screen.getByRole("checkbox", { name: "Add incident" });
+    expect(refused).not.toBeChecked();
+    expect(refused).toBeDisabled();
+    expect(screen.getByText("Not applied: its alias outage is taken.")).toBeInTheDocument();
+    expect(screen.queryByText("Could not add the starter vocabulary.")).toBeNull();
+    expect(screen.getByRole("button", { name: "1 refused: show it" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Add 1 term" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    const [, sent, expected] = vi.mocked(applyOntology).mock.calls[1];
+    expect(sent.only).toEqual([{ kind: "entity_type", name: "service" }]);
+    expect(expected).toEqual([
+      { kind: "entity_type", name: "service", sha256: SHA },
+      { kind: "entity_type", name: "incident", sha256: "b".repeat(64) },
+    ]);
+  });
+
+  it("says when the server is busy, and sends a lease-busy apply once more before saying so", async () => {
+    vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
+    vi.mocked(planOntology).mockResolvedValue(plan([row("service", "add")]));
+    vi.mocked(applyOntology)
+      .mockRejectedValueOnce(new ApiError({ status: 429, code: "RATE_LIMITED", detail: { retry_after_s: 3 } }))
+      .mockRejectedValue(new ApiError({ status: 503, code: "OVERLOADED", detail: {} }));
+    show();
+    await pick(/^Engineering/);
+    const add = screen.getByRole("button", { name: "Add 1 term" });
+    await userEvent.click(add);
+    expect(
+      await screen.findByText(
+        "Too many vocabulary changes in billing right now; try again in 3 s. Nothing was changed.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Could not add the starter vocabulary.")).toBeInTheDocument();
+    expect(add).toHaveFocus();
+    await userEvent.click(add);
+    expect(
+      await screen.findByText(
+        "Another change to billing's vocabulary is being saved; try again shortly. Nothing was changed.",
+      ),
+    ).toBeInTheDocument();
+    expect(applyOntology).toHaveBeenCalledTimes(3);
   });
 
   it("says a newer version is available from the listed sources, rows a bulk Accept kept included", () => {

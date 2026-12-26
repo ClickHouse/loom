@@ -29,6 +29,22 @@ export function ticked(plan: OntologyPlan, off: ReadonlySet<string>): OntologyPl
   return { ...plan, rows };
 }
 
+/** The plan with the rows a refused apply planned now in place of the preview's, by term,
+ *  and Loom's digest of each now in `expect`, so the next apply writes a moved term once
+ *  it is resolved, and every row the refusal did not name stays as previewed. */
+export function withRefusedRows(plan: OntologyPlan, rows: readonly PlanRow[]): OntologyPlan {
+  const now = new Map(rows.map((r) => [termKey(r), r]));
+  const listed = new Set(plan.rows.map(termKey));
+  return {
+    ...plan,
+    rows: [...plan.rows.map((r) => now.get(termKey(r)) ?? r), ...rows.filter((r) => !listed.has(termKey(r)))],
+    expect: [
+      ...plan.expect.filter((e) => !now.has(termKey(e))),
+      ...rows.map(({ kind, name, sha256 }) => ({ kind, name, sha256 })),
+    ],
+  };
+}
+
 /** The rows a page of the table draws. */
 const PAGE = 100;
 /** The actions the chips list, in this order; rows an apply leaves as they are come last. */

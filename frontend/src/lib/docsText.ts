@@ -1060,7 +1060,7 @@ export const DOCS_TEXT = {
   "ui.structure.bulk.pending": "{n} terms from {starter} are pending.",
   "ui.structure.bulk.pending_one": "1 term from {starter} is pending.",
   "ui.structure.bulk.accept": "Accept all {n}",
-  "ui.structure.bulk.accept_one": "Accept it",
+  "ui.structure.bulk.accept_one": "Accept 1 term from {starter}",
   "ui.structure.bulk.confirm_title": "Accept {n} terms from {starter}?",
   "ui.structure.bulk.confirm_title_one": "Accept 1 term from {starter}?",
   "ui.structure.bulk.confirm_body": "{names} are accepted in one change; extraction uses them within a minute.",

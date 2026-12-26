@@ -117,8 +117,8 @@ place of FILE, the latest version without @VERSION, and prints the version it pl
 adds the terms the namespace does not hold and keeps every term it holds, so it takes no
 --base, --prune, --source or --commit, and each term it adds records the starter as its
 source (`starter:engineering@1`). With --pending its own terms are added pending, while
-its two seed relations, caused_by and member_of, are added accepted: a pending one would
-turn the seed relation off for links.
+a starter's seed relations (engineering's caused_by and member_of) are added accepted: a
+pending one would turn the seed relation off for links.
 
 `applied` prints the version of each file the namespace last applied (`SOURCE  COMMIT
 AT  BY`), --source one; nothing recorded prints so and exits 0, and a list that could not
@@ -2557,8 +2557,13 @@ def _starter_sentence(args: argparse.Namespace, agent: Any, answer: Mapping[str,
         argv = ["loom", "ontology", "accept", "--source", f"{_STARTER_SOURCE}{version}", "--apply"]
         where = ["--namespace", agent.namespace]
         command = cli_output.printed_command(argv, cli_output.session_words(args), where)
-        are = "is" if pending == 1 else "are"
-        return f"{said} {pending} of them {are} pending; accept them with `{command}`."
+        if written == 1:
+            which = "It is pending; accept it"
+        elif pending == 1:
+            which = "1 of them is pending; accept it"
+        else:
+            which = f"{pending} of them are pending; accept them"
+        return f"{said} {which} with `{command}`."
     return f"{said} {_STARTER_REACH}"
 
 

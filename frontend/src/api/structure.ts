@@ -371,6 +371,12 @@ export interface OntologyEntry extends Partial<RelationFields> {
   source?: string;
 }
 
+const STARTER_SOURCE = "starter:";
+
+/** The starter a term's `source` names, `name@version`; null for a source no starter wrote. */
+export const starterOf = (source: string | undefined): string | null =>
+  source?.startsWith(STARTER_SOURCE) ? source.slice(STARTER_SOURCE.length) : null;
+
 /** The spellings Loom's decision relations hold, their names and inverses, read off a listing's
  *  reserved seed entries: links read each one as the decision relation's, whatever namespace
  *  relation lists it. */

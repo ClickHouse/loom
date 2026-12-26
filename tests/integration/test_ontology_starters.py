@@ -87,9 +87,7 @@ def test_a_pending_starter_writes_its_seed_relations_accepted_and_a_bulk_accept_
     accept = space.ok(PLAN, **body)
     done = space.ok(APPLY, **body, expect=accept["expect"])
     assert (done["applied"]["written"], done["applied"]["starter"]) == (13, "engineering@1")
-    assert {(e["status"], e["source"]) for e in space.own().values()} == {
-        ("accepted", ENGINEERING)
-    }
+    assert {(e["status"], e["source"]) for e in space.own().values()} == {("accepted", ENGINEERING)}
     # No starter term has usage notes, so none reaches agents.
     pack = space.ok("context.pack", agent="a", query="Which service caused the incident?")
     assert "vocabulary" not in pack["section_meta"]

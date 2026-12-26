@@ -1,20 +1,18 @@
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
-import type { OntologyEntry } from "../../api/structure";
+import { type OntologyEntry, starterOf } from "../../api/structure";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { Alert, Unavailable } from "../../components/ui";
 import { docsCount } from "../../lib/docsText";
 import { andList } from "../../lib/format";
 import { applyTerms } from "../../lib/ontologyRefusals";
 
-const SOURCE_PREFIX = "starter:";
-
 /** The namespace's own pending terms by the starter they came from, `name@version`. */
 export function pendingByStarter(entries: readonly OntologyEntry[]): Map<string, OntologyEntry[]> {
   const by = new Map<string, OntologyEntry[]>();
   for (const e of entries) {
-    if (e.status !== "pending" || e.origin !== "namespace" || !e.source?.startsWith(SOURCE_PREFIX)) continue;
-    const starter = e.source.slice(SOURCE_PREFIX.length);
+    const starter = starterOf(e.source);
+    if (e.status !== "pending" || e.origin !== "namespace" || starter === null) continue;
     by.set(starter, [...(by.get(starter) ?? []), e]);
   }
   return by;
@@ -48,7 +46,7 @@ export function BulkAcceptNotice({
     const ok = await confirmAction({
       title: docsCount("ui.structure.bulk.confirm_title", terms.length, words),
       message: docsCount("ui.structure.bulk.confirm_body", terms.length, { names: andList(terms.map((t) => t.name)) }),
-      confirmLabel: docsCount("ui.structure.bulk.accept", terms.length),
+      confirmLabel: docsCount("ui.structure.bulk.accept", terms.length, words),
     });
     if (!ok) return;
     setBusy(starter);
@@ -76,7 +74,7 @@ export function BulkAcceptNotice({
                 if (busy === null) void accept(starter, terms);
               }}
             >
-              {docsCount("ui.structure.bulk.accept", terms.length)}
+              {docsCount("ui.structure.bulk.accept", terms.length, { starter })}
             </Button>
           </Unavailable>
         </div>

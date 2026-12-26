@@ -42098,7 +42098,7 @@ class MentorGuideOutput(TypedDict, total=False):
 
 
 class NamespaceApplyOntologyInput(TypedDict, total=False):
-    "Apply a loom-ontology/1 file as planned now, or as a plan's optional `expect` previewed."
+    "Apply a loom-ontology/1 file or a starter vocabulary as planned now, or as a plan previewed."
 
     audience: NotRequired[Optional[str]]
     org: Required[str]
@@ -42134,7 +42134,7 @@ class ExpectRow(TypedDict, total=False):
 
 
 class NamespaceApplyOntologyBody(TypedDict, total=False):
-    "Apply a loom-ontology/1 file as planned now, or as a plan's optional `expect` previewed."
+    "Apply a loom-ontology/1 file or a starter vocabulary as planned now, or as a plan previewed."
 
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
@@ -43253,7 +43253,7 @@ class ExtractionOffer(TypedDict, total=False):
 
 
 class NamespaceListOntologyStartersInput(TypedDict, total=False):
-    "List the starter vocabularies that plan_ontology and apply_ontology take as starter,"
+    "List the starter vocabularies plan_ontology and apply_ontology take, with their terms."
 
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -43263,7 +43263,7 @@ class NamespaceListOntologyStartersInput(TypedDict, total=False):
 
 
 class NamespaceListOntologyStartersBody(TypedDict, total=False):
-    "List the starter vocabularies that plan_ontology and apply_ontology take as starter,"
+    "List the starter vocabularies plan_ontology and apply_ontology take, with their terms."
 
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -43357,7 +43357,7 @@ class OntologyVerb(TypedDict, total=False):
 
 
 class NamespacePlanOntologyInput(TypedDict, total=False):
-    "Preview what applying a loom-ontology/1 file changes in this namespace; writes nothing."
+    "Preview what a loom-ontology/1 file or a starter vocabulary would change; writes nothing."
 
     audience: NotRequired[Optional[str]]
     org: Required[str]
@@ -43382,7 +43382,7 @@ class NamespacePlanOntologyInput(TypedDict, total=False):
 
 
 class NamespacePlanOntologyBody(TypedDict, total=False):
-    "Preview what applying a loom-ontology/1 file changes in this namespace; writes nothing."
+    "Preview what a loom-ontology/1 file or a starter vocabulary would change; writes nothing."
 
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
