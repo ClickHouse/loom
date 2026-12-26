@@ -406,13 +406,12 @@ def owed_in(state: Mapping[str, Any]) -> dict[str, Any]:
 
 def checkpoint_progress(state: IndexState) -> tuple[int, int] | None:
     """How far the owed step has got, from the namespace's state rows (`all_state`): the
-    lookups its checkpoint saved and those it listed. A retry runs the step at the record's
-    revision, or at the indexed head for a record without one. None when the scan record
-    holds no checkpoint of that step: none, another step's, or an earlier build's."""
+    lookups its checkpoint saved and those it listed, for the step at `owed_head`. None
+    when the scan record holds no checkpoint of that step: none, another step's, or an
+    earlier build's."""
     resume = _checkpoint(state)
     owed = owed_in(state)
-    head = owed_revision(state) or state_value(state, "git_head")
-    if not (resume and owed and resume[0] == _step_name(head, owed)):
+    if not (resume and owed and resume[0] == _step_name(owed_head(state), owed)):
         return None
     return len(resume[1]), int(resume[2])
 
@@ -430,6 +429,13 @@ def _checkpoint(state: Mapping[str, Any]) -> list[Any] | None:
 def owed_revision(state: Mapping[str, Any]) -> str:
     """The revision that wrote the paths. An empty value means the indexed head."""
     return str(_owed_detail(state).get("sha") or "")
+
+
+def owed_head(state: IndexState) -> str:
+    """The revision a retry of the owed step runs at: the record's, or the indexed head for
+    a record without one, so a retry matches the commit walk even after the mirror moved
+    on. "" before the first index."""
+    return owed_revision(state) or state_value(state, "git_head")
 
 
 def _owed_detail(state: Mapping[str, Any]) -> dict[str, Any]:

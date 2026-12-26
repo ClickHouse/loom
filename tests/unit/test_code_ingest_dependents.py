@@ -2678,6 +2678,21 @@ def test_a_step_whose_lookups_keep_changing_saves_more_each_retry_and_completes(
     assert lists == [targets[7000:8000], targets[9000:]], "the last retry's two, as they are"
 
 
+def test_target_batches_end_at_the_limit_or_at_a_target_its_hash_chooses() -> None:
+    """The batches hold every target once, in order, and none is empty: a batch ends after
+    1000 targets, or at a target whose hash ends it."""
+    from server.code.app.index.dependent_pages import _ends_batch
+
+    plain = [t for t in (f"t{i:05}" for i in range(10_000)) if not _ends_batch(t)][:2500]
+    batches = target_batches(plain)
+    assert [len(batch) for batch in batches] == [1000, 1000, 500]
+    assert [t for batch in batches for t in batch] == plain
+    end = next(t for t in (f"e{i:05}" for i in range(10_000)) if _ends_batch(t))
+    targets = [*plain[:9], end, *plain[9:20]]
+    assert target_batches(targets) == [tuple(targets[:10]), tuple(targets[10:])]
+    assert target_batches([end]) == [(end,)] and target_batches([]) == []
+
+
 def test_an_ambiguous_target_added_between_retries_changes_only_its_own_batch(
     monkeypatch,
 ) -> None:

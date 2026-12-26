@@ -171,9 +171,7 @@ async def first_pages(
         ("readers", readers),
         ("misses", names),
     ):
-        # The ambiguous targets come from the live name table, which a compiler tier keeps
-        # writing while a step waits for room. The other kinds come from the step's own
-        # files and names.
+        # Ambiguous targets come from the live name table, which changes while a step waits.
         if kind == "ambiguous":
             batches = target_batches(targets)
         else:
@@ -198,8 +196,9 @@ def target_batches(targets: list[str]) -> list[tuple[str, ...]]:
     """`targets` in batches of up to `TARGETS_PER_READ`, each ending at the limit or at a
     target whose hash is a multiple of `_BATCH_END`. Where a batch ends depends on the
     targets in it, not on how many come before, so a target added or removed changes its
-    own batch, and the next only while batches end at the limit. A step's retry then
-    finds the other batches it saved as they were (`dependents._admit_scans`)."""
+    own batch, and the next only when the target ended its batch or while batches end at
+    the limit. A step's retry then finds the other batches it saved as they were
+    (`dependents._admit_scans`)."""
     batches: list[tuple[str, ...]] = []
     batch: list[str] = []
     for target in targets:

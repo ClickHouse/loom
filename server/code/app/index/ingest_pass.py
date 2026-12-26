@@ -804,15 +804,6 @@ _RETIRE_SCAN_KEY = "retire_scan_after"
 _RETIRE_DONE_KEY = "retire_scan_done_at"
 
 
-def _owed_head(state: dict[str, Any], head: str) -> str:
-    """A retry must use the same revision as the commit walk, even if the
-    mirror has moved on. An unversioned record belongs to the indexed head."""
-    from server.code.app.index.dependents import owed_revision
-    from server.code.domain.index.compiler_tiers import state_value
-
-    return owed_revision(state) or state_value(state, "git_head") or head
-
-
 async def _retry_owed(
     repo: Any,
     cfg: Any,
@@ -927,7 +918,7 @@ async def _retire_refused(
     and before the dependents step left that record with no refused path to find, so the
     record is settled first, ahead of the scan."""
     try:
-        from server.code.app.index.dependents import owed_in
+        from server.code.app.index.dependents import owed_head, owed_in
         from server.code.app.index.reconcile import owe_dependents
         from server.code.domain.index.compiler_tiers import state_value
 
@@ -952,7 +943,7 @@ async def _retire_refused(
             if await _retire_spent(budget, keep, after, result, cfg, f"retire@0/{len(owed)}"):
                 return
             if not await _settle_retired_dependents(
-                repo, cfg, _owed_head(state, head), owed, result, budget, keep, after
+                repo, cfg, owed_head(state) or head, owed, result, budget, keep, after
             ):
                 return
             owed = {}
@@ -1097,7 +1088,7 @@ async def _maybe_reconcile(
         detail = _reconcile_detail(prev)
         if time.time() - float(detail.get("at") or 0) < settings.code_reconcile_interval_seconds:
             return
-        from server.code.app.index.dependents import owed_in
+        from server.code.app.index.dependents import owed_head, owed_in
         from server.code.app.index.reconcile import (
             find_stale_paths,
             heal,
@@ -1112,7 +1103,7 @@ async def _maybe_reconcile(
             # The drain leg freed what room it could before the walk (`_drain_leg`). No new
             # writes before the retry: they could change the target groups and make the
             # saved checkpoint unusable.
-            await _retry_owed(repo, cfg, _owed_head(prev, head), owed, result, budget)
+            await _retry_owed(repo, cfg, owed_head(prev) or head, owed, result, budget)
             return
         found = await find_stale_paths(
             repo,
