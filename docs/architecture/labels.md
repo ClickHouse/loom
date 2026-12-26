@@ -2140,13 +2140,18 @@ readers of that read, `context.pack` included. A block has one head across the t
 - **Delete.** `working_memory.delete` tombstones the block under both names. With no
   head served it still removes a hidden one and answers `deleted: false`, as for a missing
   block.
-- **Postgres.** A write locks the block's row under the target first, so writes under
-  either name queue on one row, then stores the row under its name and deletes the
-  other name's row in the same transaction; a label set the union makes commits with the
-  row. The boot copy from ClickHouse carries the label columns, and leaves out a shadow's
-  blocks while an erasure of its namespace is unfinished, as it does the namespace's. A
-  block's key is checked against the index bound under the name it is stored under, so
-  a labelled write of a key that fits only under the namespace is refused 422.
+- **Postgres.** A write locks the block's row under the target first, inserting a
+  placeholder that never commits when the block has no row there, so writes under either
+  name queue on one row. It then stores the row under its name and deletes the other
+  name's row in the same transaction; `tests/unit/test_working_memory_heads_model.py`
+  checks this for three concurrent writers. A label set the union makes commits with the
+  row. It is announced once the commit lands, or when the commit may have landed unheard:
+  its answer lost, or the task cancelled from its COMMIT on (`pg.may_have_committed`). A
+  cancel that comes during the announcement takes effect once it has ended. The boot copy
+  from ClickHouse carries the label columns, and leaves out a shadow's blocks while an
+  erasure of its namespace is unfinished, as it does the namespace's. A block's key is
+  checked against the index bound under the name it is stored under, so a labelled write
+  of a key that fits only under the namespace is refused 422.
 
 A label that holds a person's entry makes the block that person's, as for a memory write,
 so a user erasure of the person removes it. A block is read by its exact identity, so the

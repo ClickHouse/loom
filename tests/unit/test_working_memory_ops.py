@@ -86,7 +86,7 @@ async def test_working_memory_set_inserts_table_row_identity(monkeypatch) -> Non
     ch = StubCH()
     _patch_ch(monkeypatch, ch)
 
-    out = await wm_handlers.handle_working_memory_set(_set_input(char_limit=512), label=UNLABELLED)
+    out = await wm_handlers._set(_set_input(char_limit=512), label=UNLABELLED)
 
     assert out.block_key == "scratchpad"
     assert out.char_limit == 512
@@ -118,7 +118,7 @@ async def test_working_memory_append_preserves_existing_char_limit(monkeypatch) 
     )
     _patch_ch(monkeypatch, ch)
 
-    out = await wm_handlers.handle_working_memory_append(
+    out = await wm_handlers._append(
         WorkingMemoryAppendInput(
             org="o",
             namespace="n",
@@ -180,7 +180,7 @@ async def test_working_memory_append_missing_block_creates_it(monkeypatch) -> No
     ch.block_rows.append([])
     _patch_ch(monkeypatch, ch)
 
-    await wm_handlers.handle_working_memory_append(
+    await wm_handlers._append(
         WorkingMemoryAppendInput(
             org="o",
             namespace="n",
@@ -217,7 +217,7 @@ async def test_working_memory_replace_missing_substring_returns_422(monkeypatch)
     _patch_ch(monkeypatch, ch)
 
     with pytest.raises(HTTPException) as excinfo:
-        await wm_handlers.handle_working_memory_replace(
+        await wm_handlers._replace(
             WorkingMemoryReplaceInput(
                 org="o",
                 namespace="n",
@@ -358,13 +358,13 @@ def _record_lease(monkeypatch: pytest.MonkeyPatch, ch: StubCH) -> None:
 
 def _call(op: str) -> Any:
     if op == "set":
-        return wm_handlers.handle_working_memory_set(_set_input(content="new"), label=UNLABELLED)
+        return wm_handlers._set(_set_input(content="new"), label=UNLABELLED)
     if op == "append":
-        return wm_handlers.handle_working_memory_append(
+        return wm_handlers._append(
             WorkingMemoryAppendInput(**_IDENTITY, addition="more"), label=UNLABELLED
         )
     if op == "replace":
-        return wm_handlers.handle_working_memory_replace(
+        return wm_handlers._replace(
             WorkingMemoryReplaceInput(**_IDENTITY, old="old", new="new"), label=UNLABELLED
         )
     return wm_handlers.handle_working_memory_delete(WorkingMemoryDeleteInput(**_IDENTITY))
@@ -501,11 +501,11 @@ async def test_a_failed_check_sends_nothing_inside_the_lease(monkeypatch, op) ->
 
     with pytest.raises(HTTPException) as refused:
         if op == "replace":
-            await wm_handlers.handle_working_memory_replace(
+            await wm_handlers._replace(
                 WorkingMemoryReplaceInput(**_IDENTITY, old="absent", new="new"), label=UNLABELLED
             )
         else:
-            await wm_handlers.handle_working_memory_append(
+            await wm_handlers._append(
                 WorkingMemoryAppendInput(**_IDENTITY, addition="y" * DEFAULT_CHAR_LIMIT),
                 label=UNLABELLED,
             )

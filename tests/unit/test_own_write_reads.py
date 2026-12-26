@@ -128,7 +128,7 @@ def test_append_builds_its_write_from_the_consistent_head(monkeypatch: pytest.Mo
     ch = _Lagging()
     monkeypatch.setattr(wm, "get_client", lambda: ch)
     asyncio.run(
-        wm.handle_working_memory_append(
+        wm._append(
             WorkingMemoryAppendInput(
                 org="o", namespace="n", agent="a", block_key="b", addition="second"
             ),

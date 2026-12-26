@@ -92,7 +92,7 @@ async def _stored(**identity: str) -> dict[str, Any] | None:
 
 async def test_a_written_block_reads_back_field_by_field(dsn: str) -> None:
     before = datetime.now(UTC) - timedelta(seconds=1)
-    out = await wm.handle_working_memory_set(
+    out = await wm._set(
         _input(WorkingMemorySetInput, content="first", char_limit=100), label=NO_LABEL
     )
     row = await _stored()
@@ -102,9 +102,7 @@ async def test_a_written_block_reads_back_field_by_field(dsn: str) -> None:
     assert (row["content"], row["char_limit"], row["version"]) == ("first", 100, out.version)
     assert before <= row["created_at"] == row["updated_at"]
 
-    out = await wm.handle_working_memory_append(
-        _input(WorkingMemoryAppendInput, addition="second"), label=NO_LABEL
-    )
+    out = await wm._append(_input(WorkingMemoryAppendInput, addition="second"), label=NO_LABEL)
     after = await _stored()
     assert after is not None
     assert (after["content"], after["char_limit"]) == ("first\nsecond", 100)
@@ -118,12 +116,7 @@ async def test_a_written_block_reads_back_field_by_field(dsn: str) -> None:
 async def test_concurrent_appends_to_a_new_block_keep_every_piece(dsn: str) -> None:
     pieces = [f"piece-{i:02d}" for i in range(16)]
     outs = await asyncio.gather(
-        *(
-            wm.handle_working_memory_append(
-                _input(WorkingMemoryAppendInput, addition=p), label=NO_LABEL
-            )
-            for p in pieces
-        )
+        *(wm._append(_input(WorkingMemoryAppendInput, addition=p), label=NO_LABEL) for p in pieces)
     )
     row = await _stored()
     assert row is not None
@@ -145,9 +138,7 @@ async def _wait_for_lock_waiter(conn: Any) -> None:
 
 
 async def test_a_write_queued_behind_a_delete_starts_the_block_again(dsn: str) -> None:
-    await wm.handle_working_memory_set(
-        _input(WorkingMemorySetInput, content="old text"), label=NO_LABEL
-    )
+    await wm._set(_input(WorkingMemorySetInput, content="old text"), label=NO_LABEL)
     async with pg.dedicated() as conn:
         tx = conn.transaction()
         await tx.start()
@@ -156,9 +147,7 @@ async def test_a_write_queued_behind_a_delete_starts_the_block_again(dsn: str) -
             pg_working_memory._DELETE, *pg_working_memory._identity_args(IDENTITY, ["n"]), "notes"
         )
         append = asyncio.create_task(
-            wm.handle_working_memory_append(
-                _input(WorkingMemoryAppendInput, addition="new"), label=NO_LABEL
-            )
+            wm._append(_input(WorkingMemoryAppendInput, addition="new"), label=NO_LABEL)
         )
         await _wait_for_lock_waiter(conn)
         await tx.commit()
@@ -171,7 +160,7 @@ async def test_a_write_queued_behind_a_delete_starts_the_block_again(dsn: str) -
 async def test_a_write_updates_its_row_in_place(dsn: str) -> None:
     """No index holds a column a write changes, so each update is a HOT update: the
     indexes take no new entry per write."""
-    await wm.handle_working_memory_set(_input(WorkingMemorySetInput, content="one"), label=NO_LABEL)
+    await wm._set(_input(WorkingMemorySetInput, content="one"), label=NO_LABEL)
     row = {"namespace": "n", "content": "two", "char_limit": 10, "version": 2**62}
     row |= label_scope.head_defaults()
     async with pg.dedicated() as conn, conn.transaction():
@@ -227,17 +216,13 @@ async def test_the_run_and_session_reads_use_their_indexes(
 
 
 async def test_an_erasure_page_refuses_the_users_writes(dsn: str) -> None:
-    await wm.handle_working_memory_set(
-        _input(WorkingMemorySetInput, content="mine"), label=NO_LABEL
-    )
+    await wm._set(_input(WorkingMemorySetInput, content="mine"), label=NO_LABEL)
     async with pg.dedicated() as conn, conn.transaction():
         await current_policy().lock_erasure(conn, "o", "u")
         with pytest.raises(RefusalLocked):
-            await wm.handle_working_memory_append(
-                _input(WorkingMemoryAppendInput, addition="more"), label=NO_LABEL
-            )
+            await wm._append(_input(WorkingMemoryAppendInput, addition="more"), label=NO_LABEL)
         # Another user's write goes on.
-        await wm.handle_working_memory_set(
+        await wm._set(
             _input(WorkingMemorySetInput, content="theirs", identity={"user_id": "v"}),
             label=NO_LABEL,
         )
@@ -252,7 +237,7 @@ async def test_the_erasure_steps_delete_their_scope_in_pages(
     for ns in ("n", "m", "kept"):
         for user in ("u", "v"):
             for session in ("s1", "s2", "s3"):
-                await wm.handle_working_memory_set(
+                await wm._set(
                     _input(
                         WorkingMemorySetInput,
                         content=f"{ns} {user} {session}",
@@ -341,7 +326,7 @@ async def test_the_boot_copy_inserts_its_rows_with_their_labels_and_resumes_from
         },
     ]
     # Copied at version 1, the block reads as stored, not as the write's placeholder.
-    await wm.handle_working_memory_append(
+    await wm._append(
         WorkingMemoryAppendInput(**IDENTITY, block_key="zero", addition="more"), label=NO_LABEL
     )
     got = await wm.handle_working_memory_get(WorkingMemoryGetInput(**IDENTITY, block_key="zero"))
