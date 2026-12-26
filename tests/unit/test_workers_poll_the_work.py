@@ -599,7 +599,7 @@ def ee_env(monkeypatch: pytest.MonkeyPatch):
         return {"memory": len(items), "memory_embeddings": len(items)}
 
     async def _extract(v):
-        return ["alice"]
+        return ee.Named(["alice"], {})
 
     monkeypatch.setattr(memory_repo, "find_unentitied_memories", _find)
     monkeypatch.setattr(memory_repo, "apply_entities_batch", _batch)

@@ -1,0 +1,322 @@
+"""The entity extractor types entities in a namespace that accepts an entity type: its
+calls offer the types (`ontology_offer.offer`) and ask for one per entity, an answer
+naming an accepted type by name or alias stores a type row at `typed_at` 1970-01-01, so a
+writer's typing wins, and only for a head that still holds the value read. A namespace with
+no type keeps the untyped prompts byte for byte. CH-free: the reads, the write and the
+model are fakes."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from datetime import datetime
+from typing import Any
+
+import pytest
+
+from server.identity.domain import ontology_layers as layers
+from server.identity.domain.ontology_offer import OfferedType
+from server.memory import store as memory_repo
+from server.memory.store import entity_type_rows
+from server.memory.workers import entity_extractor as ee
+from tests.unit.test_ontology_layers import _row as _term
+from tests.unit.test_workers_poll_the_work import _CH, _item, _mem_row, sha256_value
+
+TYPED, PLAIN = "typed", "plain"
+EPOCH = datetime(1970, 1, 1)
+
+
+def _type(name: str, status: str = "accepted", **fields: Any) -> dict[str, Any]:
+    return _term(name, status, kind="entity_type", **fields)
+
+
+VOCABULARY = [
+    _type("service", aliases=["svc"]),
+    _type("database"),
+    _type("team"),
+    _type("queue", "pending"),
+]
+
+
+def _row(i: int, value: str, namespace: str = TYPED) -> dict[str, Any]:
+    return {
+        "org": "dev",
+        "namespace": namespace,
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "-",
+        "memory_key": f"k{i}",
+        "memory_type": "semantic",
+        "value": value,
+        "version": 1,
+        "memory_id": f"00000000-0000-0000-0000-{i:012}",
+        "content_sha256": hashlib.sha256(value.encode()).hexdigest(),
+        "redacted_at": None,
+        "label_set_id": 0,
+        "reach_removed": [],
+    }
+
+
+class _Model:
+    """Answers each value with `answers[value]`, in a batched call or a call of its own."""
+
+    def __init__(self, answers: dict[str, list[Any]]) -> None:
+        self.answers = answers
+        self.calls: list[tuple[str, str]] = []
+
+    async def complete(self, system: str, user: str, **kw: Any) -> Any:
+        self.calls.append((system, user))
+        if ee._EXTRACT_PROMPT in system:
+            text = json.dumps(self.answers[user])
+        else:
+            text = json.dumps({i: self.answers[v] for i, v in json.loads(user).items()})
+        return type("Out", (), {"text": text})()
+
+
+@pytest.fixture
+def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    from server.identity.app import namespace_ontology
+
+    state: dict[str, Any] = {
+        "rows": [],
+        "applied": [],
+        "type_rows": [],
+        "held": {},
+        "held_reads": [],
+        "vocabulary": {TYPED: VOCABULARY, PLAIN: []},
+    }
+
+    async def find(**kw: Any) -> list[dict[str, Any]]:
+        return state["rows"]
+
+    async def apply(items: Any, *, type_rows: Any = (), **kw: Any) -> dict[str, int]:
+        state["applied"].extend(dict(it) for it in items)
+        state["type_rows"].extend(type_rows)
+        return {"memory": len(items)}
+
+    async def under_cap(pairs: Any) -> dict[Any, bool]:
+        return dict.fromkeys(pairs, False)
+
+    async def snapshot(org: str, namespace: str) -> layers.OntologySnapshot:
+        return layers.derive(layers.build_base(), state["vocabulary"][namespace])
+
+    async def typed_names(ch: Any, **kw: Any) -> entity_type_rows.TypedNames:
+        state["held_reads"].append(kw)
+        if isinstance(state["held"], Exception):
+            raise state["held"]
+        return entity_type_rows.TypedNames(state["held"], {})
+
+    monkeypatch.setattr(memory_repo, "find_unentitied_memories", find)
+    monkeypatch.setattr(memory_repo, "apply_entities_batch", apply)
+    monkeypatch.setattr(ee, "namespaces_over_cap", under_cap)
+    monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
+    monkeypatch.setattr(ee, "_heal_due", lambda: False)
+    monkeypatch.setattr(ee, "_parse_fail_streaks", {})
+    monkeypatch.setattr(namespace_ontology, "snapshot_or_none", snapshot)
+    monkeypatch.setattr(entity_type_rows, "typed_names", typed_names)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: object())
+    return state
+
+
+def _model(monkeypatch: pytest.MonkeyPatch, answers: dict[str, list[Any]]) -> _Model:
+    model = _Model(answers)
+    monkeypatch.setattr("server.llm.client.get_llm_client", lambda: model)
+    return model
+
+
+def _typed(state: dict[str, Any]) -> list[tuple[str, str, str]]:
+    return [(t["memory_key"], t["entity"], t["entity_type"]) for t in state["type_rows"]]
+
+
+def test_a_namespace_without_types_keeps_its_prompts_byte_for_byte() -> None:
+    def digest(text: str) -> str:
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    assert ee._batch_prompt(()) is ee._BATCH_PROMPT
+    assert digest(ee._BATCH_PROMPT) == (
+        "ce07841074ecff61ea42c5de6c79528a142371c4cdbd83103cc5c4f1ecf3815c"
+    )
+    assert digest(ee._EXTRACT_PROMPT) == (
+        "2ab524b518b97b0de64575aca469dc36a50fd884c9cc371431218496ad153763"
+    )
+
+
+def test_a_typed_call_lists_each_offered_type() -> None:
+    types = [
+        OfferedType("api", "Serves calls.", ("rest",), "service"),
+        OfferedType("team", "", (), ""),
+    ]
+    assert ee._batch_prompt(types) == (
+        ee._BATCH_PROMPT_TYPED
+        + "  - api (a kind of service; also: rest): Serves calls.\n  - team\n"
+    )
+
+
+def test_an_answer_gives_names_alone_or_with_a_type() -> None:
+    reply = json.dumps(
+        {
+            "1": [
+                {"name": "Billing API", "type": " service "},
+                "Kafka",
+                {"name": "kafka", "type": "queue"},
+                {"name": "web-01", "type": 3},
+                {"name": "ops", "type": ""},
+            ],
+            "2": ["alice"],
+            "3": [{"type": "team"}],
+            "4": [["nested"]],
+        }
+    )
+    assert ee._parse_batch(reply, 4) == [
+        # a name's first spelling keeps its place and its type, if it gave one
+        ee.Named(["billing api", "kafka", "web-01", "ops"], {"billing api": "service"}),
+        ee.Named(["alice"], {}),
+        # an entity without a name is no answer: the value is sent again on its own
+        None,
+        None,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_typed_namespaces_answers_store_the_accepted_types_by_name_or_alias(
+    monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any]
+) -> None:
+    one, two = "The billing svc runs on web-01.", "Kafka feeds orders."
+    plain = "Alice owns the billing svc."
+    wired["rows"] = [_row(1, one), _row(2, two), _row(3, plain, PLAIN), _row(4, plain, PLAIN)]
+    model = _model(
+        monkeypatch,
+        {
+            one: [
+                {"name": "billing svc", "type": "SVC"},
+                {"name": "web-01", "type": "database"},
+                {"name": "alice", "type": ""},
+                {"name": "orders", "type": "queue"},  # pending
+                {"name": "x", "type": "bogus"},  # no such type
+            ],
+            two: ["kafka"],  # a typed call answered with names alone
+            plain: ["alice"],
+        },
+    )
+    result = await ee.run_pass()
+    typed, untyped = sorted(model.calls, key=lambda c: ee._BATCH_PROMPT in c[0])
+    assert ee._BATCH_PROMPT_TYPED in typed[0] and ee._BATCH_PROMPT not in typed[0]
+    assert "  - database\n  - service (also: svc)\n  - team\n" in typed[0]
+    assert ee._BATCH_PROMPT in untyped[0] and "The entity types:" not in untyped[0]
+    assert _typed(wired) == [("k1", "billing svc", "service"), ("k1", "web-01", "database")]
+    [first] = [t for t in wired["type_rows"] if t["entity"] == "billing svc"]
+    assert first == {
+        "org": "dev",
+        "namespace": TYPED,
+        "memory_id": "00000000-0000-0000-0000-000000000001",
+        "user_id": "u",
+        "content_sha256": hashlib.sha256(one.encode()).hexdigest(),
+        "agent": "a",
+        "session_id": "-",
+        "memory_key": "k1",
+        "entity": "billing svc",
+        "entity_type": "service",
+        "typed_at": EPOCH,
+    }
+    # Each row keeps every entity, typed or not; one read of the held types per namespace.
+    assert {a["memory_key"]: a["entities"] for a in wired["applied"]} == {
+        "k1": ["billing svc", "web-01", "alice", "order", "x"],
+        "k2": ["kafka"],
+        "k3": ["alice"],
+        "k4": ["alice"],
+    }
+    [read] = wired["held_reads"]
+    assert (read["namespace"], read["names"]) == (TYPED, {"billing svc", "web-01"})
+    assert read["values"] == {(wired["rows"][0]["memory_id"], wired["rows"][0]["content_sha256"])}
+    assert result.failures == []
+
+
+@pytest.mark.asyncio
+async def test_an_entity_already_typed_in_the_value_gets_no_row_of_the_extractors(
+    monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any]
+) -> None:
+    value = "The billing svc runs on web-01."
+    row = _row(1, value)
+    wired["rows"] = [row, _row(2, "No hash here.") | {"content_sha256": ""}]
+    wired["held"] = {(row["memory_id"], row["content_sha256"]): {"billing svc"}}
+    answer = [{"name": "billing svc", "type": "team"}, {"name": "web-01", "type": "database"}]
+    _model(monkeypatch, {value: answer, "No hash here.": answer})
+    await ee.run_pass()
+    # the writer's type stands; a value with no content hash takes no type row
+    assert _typed(wired) == [("k1", "web-01", "database")]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_of_the_held_types_types_nothing_and_keeps_the_entities(
+    monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any]
+) -> None:
+    value = "The billing svc runs on web-01."
+    wired["rows"] = [_row(1, value)]
+    wired["held"] = RuntimeError("TIMEOUT")
+    _model(monkeypatch, {value: [{"name": "web-01", "type": "database"}]})
+    result = await ee.run_pass()
+    assert wired["type_rows"] == [] and wired["applied"][0]["entities"] == ["web-01"]
+    assert result.failures == []
+
+
+@pytest.mark.asyncio
+async def test_a_value_sent_alone_in_a_typed_namespace_is_asked_for_types(
+    monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any]
+) -> None:
+    value = "web-01 is up."
+    wired["rows"] = [_row(1, value)]
+    model = _model(monkeypatch, {value: [{"name": "web-01", "type": "database"}]})
+    await ee.run_pass()
+    [(system, user)] = model.calls
+    assert ee._BATCH_PROMPT_TYPED in system and json.loads(user) == {"1": value}
+    assert _typed(wired) == [("k1", "web-01", "database")]
+
+
+@pytest.mark.asyncio
+async def test_past_the_offer_a_call_lists_the_types_its_values_name_and_stores_any_accepted(
+    monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any]
+) -> None:
+    wired["vocabulary"][TYPED] = [_type(f"type_{i:02}") for i in range(25)]
+    value = "type_24 serves orders."
+    wired["rows"] = [_row(1, value)]
+    model = _model(
+        monkeypatch,
+        {value: [{"name": "orders", "type": "type_24"}, {"name": "ledger", "type": "type_23"}]},
+    )
+    await ee.run_pass()
+    [(system, _user)] = model.calls
+    listed = system.split("The entity types:\n")[1].split()
+    assert listed[:2] == ["-", "type_24"] and "type_23" not in listed
+    # a type the call did not list is stored too: the namespace accepts it
+    assert _typed(wired) == [("k1", "ledger", "type_23"), ("k1", "order", "type_24")]
+
+
+def test_type_rows_go_only_to_the_heads_that_still_hold_the_value() -> None:
+    """A head whose value changed since the read takes neither the entities nor the types;
+    the types follow the new version, inside the commit's callback."""
+    read = sha256_value({"a": 1})
+    ch = _CH(
+        answers=[
+            [
+                _mem_row("k1") | {"version": 3, "content_sha256": read},
+                _mem_row("k2") | {"version": 3, "content_sha256": sha256_value({"a": 2})},
+            ]
+        ]
+    )
+    items = [_item("k1", ["alice"], content_sha256=read), _item("k2", ["bob"], content_sha256=read)]
+    types = [
+        *entity_type_rows.type_rows(
+            items[0] | {"memory_id": _mem_row("k1")["memory_id"]},
+            {"alice": "person"},
+            typed_at=EPOCH,
+        ),
+        *entity_type_rows.type_rows(
+            items[1] | {"memory_id": _mem_row("k2")["memory_id"]}, {"bob": "person"}, typed_at=EPOCH
+        ),
+    ]
+    written = asyncio.run(memory_repo.apply_entities_batch(items, type_rows=types, ch=ch))
+    assert written == {"memory": 1, "memory_embeddings": 0, "entity_type_rows": 1}
+    tables = [table for table, _ in ch.inserts]
+    assert tables == ["loom.memory", "loom.entity_type_rows"]
+    assert ch.inserts[1][1] == [types[0]]

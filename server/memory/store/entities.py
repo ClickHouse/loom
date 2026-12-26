@@ -17,6 +17,7 @@ from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.repair_walk import KeySlice
 from server.memory.domain.temporal_sql import HOLDS_VALUE_SQL
+from server.memory.store import entity_type_rows
 from server.memory.store.embeddings import retire_copies_under_unembedded_heads
 from server.memory.store.inserts import insert_embedding_rows
 from server.memory.store.key_slices import slice_where
@@ -111,17 +112,17 @@ async def read_unentitied_rows(
     keys: list[dict[str, Any]], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """Phase two: type, value, label columns, writer (`actor`, whom the extraction's model
-    call is for) and run (which the call's spend books to) for the keys phase one found,
-    under FINAL with the sort key in PREWHERE, the emptiness and liveness re-checked after
-    the merge so a row entitied or tombstoned since the keys were read is not extracted
-    again."""
+    call is for), run (which the call's spend books to) and row id (which a type row the
+    extraction writes names) for the keys phase one found, under FINAL with the sort key in
+    PREWHERE, the emptiness and liveness re-checked after the merge so a row entitied or
+    tombstoned since the keys were read is not extracted again."""
     if not keys:
         return []
     ch = ch or _default_client()
     rows = await ch.query_all(
         f"""
         SELECT org, namespace, agent, user_id, session_id, memory_key,
-               memory_type, value, actor, run_id, version,
+               memory_type, value, actor, run_id, version, toString(memory_id) AS memory_id,
                toStringCutToZero(content_sha256) AS content_sha256,
                redacted_at, created_at, label_set_id, reach_removed
         FROM loom.memory FINAL
@@ -238,7 +239,10 @@ def _still_extracted(row: MemoryRow, read: Extracted) -> bool:
 
 
 async def apply_entities_batch(
-    items: Sequence[Mapping[str, Any]], *, ch: _CHClient | None = None
+    items: Sequence[Mapping[str, Any]],
+    *,
+    type_rows: Sequence[Mapping[str, Any]] = (),
+    ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """Set `entities` on both tables by re-emitting version rows, never a mutation (a
     two-table mutation loop is non-atomic). Each item carries the identity columns and
@@ -246,9 +250,10 @@ async def apply_entities_batch(
 
     Each head that still holds that text takes them (`_still_extracted`), at the version
     drawn before the read or above the head when that is newer, and its search documents
-    follow under the commit's lease (`_copy_mirrors`). Under Postgres a head written or
-    erased since the read refuses the commit, which is read again without it. Returns the
-    rows written per table."""
+    and the `type_rows` (`loom.entity_type_rows`) of its id and value follow under the
+    commit's lease (`_after_versions`), so a type goes only to a head that still holds the
+    value it was read from. Under Postgres a head written or erased since the read refuses
+    the commit, which is read again without it. Returns the rows written per table."""
     wanted = {
         identity_key(it): Extracted(int(it["version"]), it["content_sha256"], list(it["entities"]))
         for it in items
@@ -268,19 +273,43 @@ async def apply_entities_batch(
             )
             for k, row in existing.items()
         ]
+        typed = [t for t in type_rows if _holds(existing.get(identity_key(t)), t)]
         try:
             copied = await insert_versions_over_heads(
                 rows,
                 list(existing.values()),
                 ch=ch,
-                then=functools.partial(_copy_mirrors, wanted, existing, ch),
+                then=functools.partial(_after_versions, wanted, existing, typed, ch),
             )
-            return {"memory": len(rows), "memory_embeddings": copied}
+            written = {"memory": len(rows), "memory_embeddings": copied}
+            return written | ({"entity_type_rows": len(typed)} if typed else {})
         except (AdmissionContendedError, MemoryErased):
             # The next read leaves out the heads written or erased since this one.
             if attempt == settings.pg_admission_rounds:
                 raise
     return {"memory": 0, "memory_embeddings": 0}
+
+
+def _holds(head: MemoryRow | None, type_row: Mapping[str, Any]) -> bool:
+    """Whether the head written holds the row id and value a type row names."""
+    return head is not None and (head.memory_id, head.content_sha256) == (
+        type_row["memory_id"],
+        type_row["content_sha256"],
+    )
+
+
+async def _after_versions(
+    wanted: Mapping[IdentityKey, Extracted],
+    existing: Mapping[IdentityKey, MemoryRow],
+    type_rows: Sequence[Mapping[str, Any]],
+    ch: _CHClient,
+) -> int:
+    """What follows the heads' new versions: their search documents (`_copy_mirrors`),
+    whose count it returns, then the type rows of their values."""
+    copied = await _copy_mirrors(wanted, existing, ch)
+    if type_rows:
+        await entity_type_rows.insert_rows(ch, [dict(t) for t in type_rows])
+    return copied
 
 
 async def _copy_mirrors(

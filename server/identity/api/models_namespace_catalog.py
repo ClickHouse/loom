@@ -361,8 +361,8 @@ class NamespaceRegisterOntologyInput(PerItemInput, AudienceInput):
         default=None, max_length=RELATION_ATTRIBUTES_CEILING
     )
     # Other spellings of the name. On a relation verb, upstream spellings stored under it.
-    # On an entity type, spellings that trigger delivery to agents (not used by
-    # extraction). Not on an attribute. At most 16.
+    # On an entity type, spellings that resolve to it in writes, type filters and
+    # extraction, and trigger delivery. Not on an attribute. At most 16.
     aliases: list[_Spelling] | None = Field(default=None, max_length=ALIASES_MAX)
     # entity_type only: the entity kind's identity spec (key pattern, match keys, name
     # fields, context, tie rule). Omitted keeps the stored spec; null clears it.
@@ -471,7 +471,7 @@ class TermWarning(BaseModel):
 class ExtractionOffer(BaseModel):
     # The accepted entity types extraction chooses from.
     types_accepted: int
-    # How many of them extraction offers per input, the first by name.
+    # How many of them extraction offers per input, those the input names first.
     offered_per_input: int
 
 
@@ -632,8 +632,8 @@ class NamespaceListOntologyOutput(AudienceEcho):
     # `kind`, a `status` other than accepted, or `origin` seed, which read only some of
     # them.
     delivery: VocabularyDelivery | None = None
-    # How many accepted entity types extraction chooses from, and how many it offers per
-    # input.
+    # How many accepted entity types extraction chooses from, 20 per input, those the
+    # input names first.
     extraction: ExtractionOffer | None = None
     # Problems with the vocabulary as a whole: types_over_offer when more entity types are
     # accepted than extraction offers per input.
@@ -687,7 +687,8 @@ class _NamespaceValidateFinding(FindingContract):
     severity: _ValidateSeverity
     count: int
     # Up to `sample_limit` rows; keys vary per check (memory_key on each check of
-    # memories; `ontology_warnings` names a vocabulary term's kind and name).
+    # memories; `ontology_warnings` names a vocabulary term's kind and name;
+    # `types_over_offer` gives the accepted and offered entity type counts).
     samples: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # One sentence: what the check means and what to do about a hit.
     detail: str
@@ -710,9 +711,9 @@ class NamespaceValidateOutput(AudienceEcho):
     # One entry per check that ran, including checks whose count is 0.
     findings: list[_NamespaceValidateFinding]
     # Rules that could not run (checks, the evidence read), then rules that do not apply
-    # here (`event_stale` where no reference can mark, `ontology_warnings` on a report
-    # scoped to `keys`), as "name: reason". Only those that could not run are in
-    # `coverage.rules_skipped` and make the report incomplete.
+    # here (`event_stale` where no reference can mark, `ontology_warnings` and
+    # `types_over_offer` on a report scoped to `keys`), as "name: reason". Only those that
+    # could not run are in `coverage.rules_skipped` and make the report incomplete.
     skipped: list[str] = Field(default_factory=list)
     # How many keys the report was scoped to (0 = whole
     # namespace), so a caller can tell a per-task report from a full one.
