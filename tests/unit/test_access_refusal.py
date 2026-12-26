@@ -691,8 +691,7 @@ def test_a_read_of_one_users_rows_under_an_audience_says_why_on_both_transports(
 ) -> None:
     """Fails when a transport drops the reason of the read scope's refusal: a read that
     names an audience and a `user_id` is refused 403 `audience_user_rows`
-    (`gates.read_scope`), and HTTP answered the code and the message alone where MCP
-    answered the reason with them."""
+    (`gates.read_scope`)."""
     import server.code.app.member_writes as member_writes
     from server.auth import reach, sharing
 
