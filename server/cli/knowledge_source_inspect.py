@@ -53,7 +53,8 @@ SETTLE_UNMINED = (
 STUCK_STEP = (
     "Loom retries this page every turn. If the code host reports an outage, wait for it to "
     "end, then run: {command}. Raising knowledge_page_retries only gives the page more "
-    "time at the smallest size in each turn."
+    "time at the smallest size in each turn, which is knowledge_page_size_floor: lowering "
+    "that lets a page stuck above size 1 be asked smaller."
 )
 # How the list of a github source's repositories words the status of one whose listing is
 # stuck at a page: the wire's `no_access` there is an outage of the code host, not a refusal.
