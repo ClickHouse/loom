@@ -18,9 +18,10 @@ from server.code.store.index.symbols import FUNCTION_KINDS
 from server.core.read_envelope import PAGE_MARGIN_CHARS, current_budget
 from server.observability import degradations
 
-# Bound both the raw rows of both tiers and the whole serialized file list.
-_MAX_ROWS = 8192
-_MAX_BYTES = 2 << 20
+# Bound both the raw rows of both tiers and the whole serialized file list. Past either, the
+# listing answers its paths without declarations.
+_MAX_ROWS = 8192  # not a setting: the outline rows of both tiers one listing reads
+_MAX_BYTES = 2 << 20  # not a setting: the reply a listing with declarations may reach
 _KINDS = FUNCTION_KINDS + TYPE_KINDS
 _FIELDS = ("kind", "qualified_name", "name", "start_line", "end_line", "tier")
 _COMMIT = re.compile("(?!0{40})[0-9a-f]{40}")

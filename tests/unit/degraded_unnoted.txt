@@ -604,6 +604,7 @@ server/memory/app/curator_requests.py::_unmet::1                                
 server/memory/app/decision.py::_link_causes::1                                         write  # a caused or influenced edge of decision.record: the record stands and edges_written counts the edges written
 server/memory/app/decision.py::_write_decision::1                                      write
 server/memory/app/decision.py::handle_decision_outcome::1                              write
+server/memory/app/decision_backfill.py::maker_leg::1                                   logged_only_nonanswer  # the lineage pass's backfill of mined decision makers: a failure is noted on the pass and ends its share, and the next pass goes on from the cursor
 server/memory/app/decision_cascade.py::_fingerprints::1                                logged_only_nonanswer  # the lineage worker's pass: an unread fingerprint sweeps every namespace of the org
 server/memory/app/decision_cascade.py::_namespaces::1                                  logged_only_nonanswer  # the lineage worker's discovery: the namespaces found before stand
 server/memory/app/decision_cascade.py::_review_leg::1                                  logged_only_nonanswer  # the lineage worker's review leg: unread review orgs leave the ring's orgs alone, noted on the pass
