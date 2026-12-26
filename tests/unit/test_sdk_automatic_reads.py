@@ -27,7 +27,7 @@ from loom.knowledge import search_body, search_hits
 from loom.memory import recall_body
 from loom.ops import OPS
 
-from scripts.codegen.op_reach_census import _sdk_index
+from scripts.codegen.op_reach_census import sdk_index
 from scripts.codegen.sdk_py_client_gen import split_op
 from server.core.per_item_scope import CensusClass
 from server.operations.content import CENSUS
@@ -116,7 +116,7 @@ def _typed_reads() -> dict[tuple[str, str], frozenset[str]]:
     typed: dict[tuple[str, str], set[str]] = {}
     for op in CONTENT_READS:
         typed.setdefault(split_op(op), set()).add(op)
-    classes, attrs = _sdk_index(ROOT)
+    classes, attrs = sdk_index(ROOT)
     for attr, cls in attrs.items():
         for method, ops in classes.get(cls, {}).items():
             if ops & CONTENT_READS:
