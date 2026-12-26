@@ -695,9 +695,33 @@ for (const width of [1400, 375]) {
       await expect(excluded).toContainText("Old draft");
       expect(await violations(page)).toEqual([]);
 
-      await tabTo(page, dialog.getByRole("button", { name: "Exclude Roadmap", exact: true }));
-      await page.keyboard.press("Enter");
+      const opener = dialog.getByRole("button", { name: "Exclude Roadmap", exact: true });
       const confirm = page.getByRole("dialog", { name: "Exclude this document from decks?", exact: true });
+      await tabTo(page, opener);
+      await page.evaluate(() => {
+        function escapeOnFocus(event: FocusEvent) {
+          const button = event.target;
+          if (
+            !(button instanceof HTMLButtonElement) ||
+            button.textContent !== "Cancel" ||
+            button.closest('[role="dialog"]')?.querySelector("h2")?.textContent !== "Exclude this document from decks?"
+          ) {
+            return;
+          }
+          document.removeEventListener("focusin", escapeOnFocus);
+          document.documentElement.dataset.confirmEscapeSent = "true";
+          button.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        }
+        document.addEventListener("focusin", escapeOnFocus);
+      });
+      await page.keyboard.press("Enter");
+      await expect(page.locator("html")).toHaveAttribute("data-confirm-escape-sent", "true");
+      await expect(confirm).toHaveCount(0);
+      await expect(dialog).toBeVisible();
+      await expect(opener).toBeFocused();
+      expect(state.excludeBodies).toEqual([]);
+
+      await page.keyboard.press("Enter");
       await expect(confirm).toContainText(
         "Roadmap leaves search now and later syncs skip it. The source itself is not changed. You can let it back in from the source's details.",
       );
