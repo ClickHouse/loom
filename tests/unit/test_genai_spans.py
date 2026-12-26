@@ -938,16 +938,23 @@ async def test_a_failed_call_fails_the_attempt_with_no_reported_usage(
 
 
 @pytest.mark.parametrize(("reported", "stated"), [(0, None), (40, 40)])
+@pytest.mark.parametrize("record", ["usage", "accounting"])
 @pytest.mark.asyncio
-async def test_a_streamed_turns_reasoning_count_of_zero_is_no_count(
-    monkeypatch: pytest.MonkeyPatch, reported: int, stated: int | None
+async def test_a_reasoning_count_of_zero_is_no_count(
+    monkeypatch: pytest.MonkeyPatch, record: str, reported: int, stated: int | None
 ) -> None:
-    """As on a one-shot call's usage: a turn that reports 0 reasoning tokens states none,
-    and is not marked unknown either."""
+    """A request that reports 0 reasoning tokens states none, whether a one-shot reply's
+    usage or a streamed turn's accounting carries the count, and is not marked unknown
+    either."""
     exporter = _recording_tracer(monkeypatch)
     with genai.provider_call(provider="vertex", model="m") as call:
         await call.send(_answer(None))
-        call.record_accounting(usage_status="reported", price_model="m", reasoning_tokens=reported)
+        if record == "usage":
+            call.record_usage(10, 50, priced=False, reasoning_tokens=reported)
+        else:
+            call.record_accounting(
+                usage_status="reported", price_model="m", reasoning_tokens=reported
+            )
     _, (attempt,) = _call_and_attempts(exporter)
     assert attempt.attributes.get("gen_ai.usage.reasoning.output_tokens") == stated
     assert "loom.llm.reasoning_tokens_unknown" not in attempt.attributes

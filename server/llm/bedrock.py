@@ -48,7 +48,7 @@ def _record(gen: ProviderCall, result: LLMResult, system: str, user: str) -> Non
 
         read, written = result.cached_input_tokens, result.cache_write_input_tokens
         price = named_price("bedrock", result.model)
-        report_llm(
+        cost = report_llm(
             price,
             result.tokens_in - read - written,
             result.tokens_out,
@@ -61,7 +61,7 @@ def _record(gen: ProviderCall, result: LLMResult, system: str, user: str) -> Non
             priced=is_priced(price),
             cached_input_tokens=read,
             cache_write_5m_tokens=written,
-            price_model=price,
+            cost_usd=cost,
         )
         gen.record_content(system=system, user=user, output=result.text)
     except Exception:  # noqa: BLE001 — telemetry must not fail a completion

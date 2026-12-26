@@ -72,13 +72,12 @@ class Reply:
     @property
     def usage(self) -> Usage:
         """Its tokens as the ledger prices them: the prompt count includes the cached
-        share, which bills at a discount. A reasoning count of 0 is no count
-        (traits.note_reply)."""
+        share, which bills at a discount."""
         return Usage(
             self.tokens_in - self.cached_in,
             self.tokens_out,
             cache_read=self.cached_in,
-            reasoning=self.hidden or None,
+            reasoning=self.hidden,
         )
 
 
@@ -434,16 +433,16 @@ class OpenAILLMClient:
                         # Without what it refused, at a first send's cap.
                         payload = wire.payload(model, call)
                     else:
-                        reply = self._read(url, r, billed)
+                        reply = self._read(url, r, gen, billed)
                         again = _resend_cut(wire, model, call.max_tokens, reply, payload)
                         if again is None:
                             return reply
                         payload = again
                     r = await gen.send(_post(client, url, headers, payload))
-                return self._read(url, r, billed)
+                return self._read(url, r, gen, billed)
         raise RuntimeError("LLM retry loop exited without result")
 
-    def _read(self, url: str, r: httpx.Response, billed: Billed) -> Reply:
+    def _read(self, url: str, r: httpx.Response, gen: ProviderCall, billed: Billed) -> Reply:
         """The reply of an answer that is neither an HTTP error nor a failed response. Every
         reply read is billed and teaches the model's reserve, so it is added to `billed`,
         which records it on its request's span, and noted (`traits.note_reply`) here."""
@@ -453,7 +452,7 @@ class OpenAILLMClient:
             _raise_for_failed(data, url, self._source)
         except httpx.HTTPStatusError as e:
             # The request that brought it failed, and its span ends before a retry's wait.
-            billed.gen.fail(e)
+            gen.fail(e)
             raise
         reply = self._wire.reply(data)
         billed.add(reply.usage)

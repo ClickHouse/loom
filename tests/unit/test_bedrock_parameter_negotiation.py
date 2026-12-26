@@ -122,6 +122,7 @@ async def test_rejected_temperature_is_negotiated_and_remembered(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_negotiated_parameter_is_a_failed_request_before_the_billed_one(monkeypatch):
+    from server.observability import cost_accumulator
     from tests.fixtures.span_capture import capture
 
     model = "claude-haiku-4-5"
@@ -148,7 +149,11 @@ async def test_a_negotiated_parameter_is_a_failed_request_before_the_billed_one(
     monkeypatch.setattr(bedrock, "_signed", _signed)
     try:
         async with client:
-            with capture(monkeypatch) as cap, customer.system():
+            with (
+                capture(monkeypatch) as cap,
+                customer.system(),
+                cost_accumulator.isolated_op() as ledger,
+            ):
                 await BedrockLLMClient(model).complete("", "question", temperature=0)
     finally:
         traits.reset_for_tests()
@@ -162,7 +167,9 @@ async def test_a_negotiated_parameter_is_a_failed_request_before_the_billed_one(
     assert refused.attributes["error.type"] == "400"
     assert not [k for k in refused.attributes if k.startswith("gen_ai.usage.")]
     assert "error.type" not in billed.attributes
-    assert billed.attributes["gen_ai.usage.cost"] > 0
+    # The span carries what the ledger booked for the request.
+    assert ledger.cost_usd > 0
+    assert billed.attributes["gen_ai.usage.cost"] == pytest.approx(ledger.cost_usd)
 
 
 @pytest.mark.asyncio

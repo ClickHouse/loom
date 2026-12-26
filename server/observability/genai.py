@@ -54,6 +54,8 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, Final, ParamSpec, TypeVar
 
+from opentelemetry import trace
+
 from server.observability import invocation
 from server.observability.capture_consent import LEVELS, global_default
 from server.settings import settings
@@ -663,7 +665,7 @@ class _Attempt:
             if reasoning_tokens is None:
                 self.span.set_attribute("loom.llm.reasoning_tokens_unknown", True)
             elif reasoning_tokens > 0:
-                # A count of 0 is no count, as on a one-shot call's usage.
+                # A count of 0 is no count: a reply parser reads an absent count as 0.
                 self.span.set_attribute(K_REASONING, int(reasoning_tokens))
             if estimated_cost is not None:
                 self.span.set_attribute("loom.llm.cost_estimated", True)
@@ -774,11 +776,13 @@ class _Attempt:
                     )
             w5, w1 = max(0, int(cache_write_5m_tokens)), max(0, int(cache_write_1h_tokens))
             if w5 + w1:
-                # Also part of `input_tokens`; Langfuse subtracts it from the
-                # uncached share as it does a cache read.
+                # Also part of `input_tokens`. Langfuse 4.31.0 and later take it and
+                # the reasoning share below out of the input and output; Langfuse 3
+                # maps neither and counts both twice in its token total.
                 self.span.set_attribute(K_CACHE_WRITE, w5 + w1)
-            if reasoning_tokens is not None:
-                # Part of `output_tokens`; Langfuse takes it out of the output share.
+            if reasoning_tokens is not None and reasoning_tokens > 0:
+                # Part of `output_tokens`; a count of 0 is no count, as in
+                # `record_accounting`.
                 self.span.set_attribute(K_REASONING, int(reasoning_tokens))
             if priced and cost_usd is not None:
                 self.span.set_attribute(K_COST, float(cost_usd))
@@ -836,14 +840,15 @@ class ProviderCall:
     and one `_Attempt` per request sent. Usage, accounting and content land on the open
     attempt; with tracing off or under private work nothing is recorded."""
 
-    __slots__ = ("_span", "_model", "_name", "_attrs", "_attempt", "_attempts")
+    __slots__ = ("_span", "_model", "_request_name", "_request_attrs", "_attempt", "_attempts")
 
-    def __init__(self, span: Any, model: str, name: str, attrs: dict[str, Any]) -> None:
+    def __init__(
+        self, span: Any, model: str, request_name: str, request_attrs: dict[str, Any]
+    ) -> None:
         self._span = span
         self._model = model
-        self._name = name
-        # What every attempt carries from its start; `loom.llm.attempt` is added per attempt.
-        self._attrs = attrs
+        self._request_name = request_name
+        self._request_attrs = request_attrs
         self._attempt: _Attempt | None = None
         self._attempts = 0
 
@@ -861,14 +866,17 @@ class ProviderCall:
         if self._span is None:
             return await request
         self._end_attempt()
-        token = _attach(self._open_attempt(None).span)
+        span = self._open_attempt(None).span
         try:
-            result = await request
+            with (
+                trace.use_span(span, record_exception=False, set_status_on_exception=False)
+                if span is not None
+                else contextlib.nullcontext()
+            ):
+                result = await request
         except Exception as e:
             self._fail_attempt(_error_type(e))
             raise
-        finally:
-            _detach(token)
         status = getattr(result, "status_code", None)
         if isinstance(status, int) and not isinstance(status, bool) and status >= 400:
             self._fail_attempt(str(status))
@@ -955,10 +963,10 @@ class ProviderCall:
             # current context: a call opened with `attach=False` is not current where
             # its attempts start.
             span = _trace.get_tracer("loom.genai").start_span(
-                self._name,
+                self._request_name,
                 context=_trace.set_span_in_context(self._span),
                 kind=_trace.SpanKind.CLIENT,
-                attributes={**self._attrs, "loom.llm.attempt": self._attempts},
+                attributes={**self._request_attrs, "loom.llm.attempt": self._attempts},
                 start_time=start_ns,
             )
             stamp_identity(span)
@@ -991,25 +999,6 @@ class ProviderCall:
         self._end_attempt()
         with contextlib.suppress(Exception):
             self._span.set_attribute("loom.llm.attempts", self._attempts)
-
-
-def _attach(span: Any) -> Any:
-    if span is None:
-        return None
-    try:
-        from opentelemetry import context, trace
-
-        return context.attach(trace.set_span_in_context(span))
-    except Exception:  # noqa: BLE001 — telemetry must not fail a completion
-        return None
-
-
-def _detach(token: Any) -> None:
-    if token is not None:
-        with contextlib.suppress(Exception):
-            from opentelemetry import context
-
-            context.detach(token)
 
 
 @contextlib.contextmanager

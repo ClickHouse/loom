@@ -132,8 +132,7 @@ def _usage(data: dict[str, Any], asked_one_hour: bool) -> Usage:
         cache_read=max(0, int(usage.get("cache_read_input_tokens", 0) or 0)),
         cache_write_5m=cache_write_5m,
         cache_write_1h=cache_write_1h,
-        # A thinking count of 0 is no count (traits.note_reply).
-        reasoning=_thinking_tokens(data) or None,
+        reasoning=_thinking_tokens(data),
     )
 
 

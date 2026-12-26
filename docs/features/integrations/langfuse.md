@@ -56,10 +56,14 @@ spans and each model call beneath it, and the session id; see
 A model call is a plain `llm.<stage>` span with one `GENERATION` observation per request
 it sent, so a retried call shows a generation for each try. Cost appears only on a
 generation the provider billed; a failed request's generation carries its error and no
-cost. Langfuse takes the prompt-cache shares
+cost. Langfuse 4.31.0 and later take the prompt-cache shares
 (`gen_ai.usage.cache_read.input_tokens`, `cache_write.input_tokens`) out of the input
 and the reasoning share (`gen_ai.usage.reasoning.output_tokens`) out of the output, so
-its token total counts each token once. An embedding call that reached the provider
+their token total counts each token once. An earlier release keeps a share it does not
+map as a usage type of its own and counts it twice in the token total:
+`cache_write.input_tokens` before 4.31.0, Langfuse 3 included, and
+`reasoning.output_tokens` before 4.7.0. The cost is Loom's `gen_ai.usage.cost` on every
+release. An embedding call that reached the provider
 is an `EMBEDDING`; an embedding served from Loom's own cache is a plain span. Every span
 a request opens once its caller is resolved carries the request's user id, session id,
 `org:` and `namespace:` tags and trace name, because Langfuse 4 reads them per
