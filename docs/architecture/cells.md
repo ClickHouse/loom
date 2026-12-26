@@ -2675,16 +2675,21 @@ org created before owner claims: a platform admin issues one with
   `emailed` false, and the caller reissues again at it. An org admin of the org, or a
   platform admin, reads the address with `org.owner.get`, which with no router answers none
   for an org in use with no row and 404 for a name in no use. Only an org admin changes it,
-  with `org.owner.set` on a token of the org its principal uses itself (`authz.org_reach`):
-  a platform admin of another org and a `*`, scoped or delegated token are refused, as is a
-  third-party client's session. The org's cell serves both, and the router takes the change
-  only from the cell the org is placed on (404 for another) and only for an active or
-  suspended org. No audit row holds the address, since `loom.audit_log` outlives the org:
-  `org.create`'s and `org.update`'s record whether one was named, `org.owner.set`'s whether
-  it changed, and the router's `org_owner_set` the version. The deletion's tombstone blanks
-  it. The cell's copy in `loom.orgs` has no address, so a directory restore that rewound a
-  change of it carries nothing back. Under the Postgres authority with no router there is no
-  directory, and both ops answer 503 `ORG_REGISTRY_UNAVAILABLE`.
+  with `org.owner.set` on a token of the org that its principal uses itself and that holds
+  org_admin among its own roles (`authz.holds_org_admin`): a platform admin's token, of the
+  org or of another, and a `*`, scoped or delegated token are refused, as is a third-party
+  client's session. With no router the change gives an org in use with no row its row first,
+  as the host's `loom org admin add` does. The address is stored as given, with no
+  confirmation mail: the dashboard shows it to every admin of the org. The org's cell serves
+  both ops, and the router takes the change only from the cell the org is placed on (404 for
+  another) and only for an active or suspended org. No audit row holds the address, since
+  `loom.audit_log` outlives the org: `org.create`'s and `org.update`'s record whether one
+  was named, `org.owner.set`'s whether it changed, and the router's `org_owner_set` the
+  version. The deletion's tombstone blanks it. The cell's copy in `loom.orgs` has no
+  address, so the carry of a row a directory restore rewound blanks it, since the restored
+  address may be one the org's admins replaced: the org has none until an admin sets it
+  again. Under the Postgres authority with no router there is no directory, and both ops
+  answer 503 `ORG_REGISTRY_UNAVAILABLE`.
 
 ### Self-service sign-up
 

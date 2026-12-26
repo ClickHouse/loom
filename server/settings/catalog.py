@@ -12658,6 +12658,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "mail": the request read its admins' mail limits and sent any email they allowed, a
     # mail server's round trip. grants.invite's figure, not a measured p99.
     "namespace.join": {"mail": 3000},
+    # "mail": the call mailed the owner claim to `owner_email`, a mail server's round trip.
+    # grants.invite's figure, not a measured p99.
+    "org.create": {"mail": 3000},
+    "org.update": {"mail": 3000},
     # "review_counts": `include_review_counts`, which counts the open document drafts and
     # the open marks of the namespaces the caller publishes in, one grouped read each,
     # side by side. The drafts count first reads the namespaces' copy stamps, their

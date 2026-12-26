@@ -1262,6 +1262,8 @@ async def test_a_carry_with_the_claim_columns_writes_them_and_keeps_a_recorded_r
 
     await org_directory_sync.sync(FIRST)
     await _create("acme")
+    # The restored address may be one the org's admins replaced since: the carry drops it.
+    await first_cell.execute("UPDATE loom_router.org_directory SET owner_email = 'old@x.test'")
     credential = hashlib.sha256(TOKENS[FIRST].encode()).hexdigest()
     expires = (await first_cell.fetchval("SELECT now() + interval '1 hour'")).isoformat()
     claim = {"owner_claim_sha256": "ab" * 32, "owner_claim_expires_at": expires}
@@ -1274,7 +1276,7 @@ async def test_a_carry_with_the_claim_columns_writes_them_and_keeps_a_recorded_r
     held = await first_cell.fetchrow("SELECT * FROM loom_router.org_directory")
     assert (held["version"], held["owner_claim_version"]) == (6, 2)
     assert bytes(held["owner_claim_sha256"]) == bytes.fromhex("ab" * 32)
-    assert held["claimed_at"] is None
+    assert held["claimed_at"] is None and held["owner_email"] == ""
     # A redeem the directory recorded stays, whatever the copy says.
     await first_cell.execute("UPDATE loom_router.org_directory SET claimed_at = now()")
     row = org_routes._carried(

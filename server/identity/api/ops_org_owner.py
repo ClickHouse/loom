@@ -24,7 +24,7 @@ OPERATIONS: list[Operation] = [
         maturity="experimental",
         idempotent=True,
     ),
-    # Its own token only (`authz.org_reach`): a platform admin of another org is refused.
+    # An org admin's own token (`authz.holds_org_admin`): a platform admin's is refused.
     Operation(
         name="org.owner.set",
         input_model=OrgOwnerSetInput,

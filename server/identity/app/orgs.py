@@ -44,6 +44,7 @@ from server.identity.app import mail, org_admin_changes
 from server.identity.store import org_replica
 from server.memory.app.provenance import writer_actor
 from server.observability import audit
+from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
 
 
@@ -116,6 +117,7 @@ def _owner_email(given: str) -> str:
 
 async def _mail(row: dict[str, Any], claim: str, email: str) -> bool:
     """Whether the mail server took `claim`'s mail to `email`."""
+    note_budget_shape("mail")  # a mail server's round trip, priced apart from the op's
     return await mail.send_owner_claim(
         email,
         org=row["org"],
@@ -127,11 +129,12 @@ async def _mail(row: dict[str, Any], claim: str, email: str) -> bool:
 
 async def handle_create(inp: OrgCreateInput) -> OrgClaimed:
     """Create an active org with a one-time owner claim, under a router on the open cell
-    with the most room. The same name and display name answer the org created before, at
-    any age, with the same claim while it is unredeemed and unexpired; anything else that
-    holds the name answers 409 `ORG_EXISTS`. With no router, an org already in use that has
-    no row gets one. The placement rule is docs/architecture/cells.md, "Where new orgs go".
-    With `owner_email` the claim is mailed there instead of answered."""
+    with the most room. The same name, display name and owner address answer the org created
+    before, at any age, with the same claim while it is unredeemed and unexpired; anything
+    else that holds the name answers 409 `ORG_EXISTS`. With `owner_email` the claim is never
+    answered: it is mailed there, and a replay mails it again. With no router, an org
+    already in use that has no row gets one. The placement rule is
+    docs/architecture/cells.md, "Where new orgs go"."""
     actor = _admin()
     shown = inp.display_name or inp.name
     reason = org_names.chosen_refusal(inp.name, frozenset())
@@ -175,7 +178,7 @@ async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
             "an update makes one change: display_name, reissue_owner_claim, add_org_admin, "
             "remove_org_admin or state"
         )
-    if inp.owner_email and not inp.reissue_owner_claim:
+    if inp.owner_email.strip() and not inp.reissue_owner_claim:
         raise ValidationError("owner_email goes with reissue_owner_claim")
     if inp.state is not None:
         _, token_org = current_caller()

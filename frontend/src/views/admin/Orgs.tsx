@@ -612,6 +612,7 @@ function CreateDialog({
           <TextField
             id="org-create-owner"
             label="Owner's email (optional)"
+            type="email"
             value={ownerEmail}
             onChange={setOwnerEmail}
             maxLength={320}

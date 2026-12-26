@@ -25,10 +25,8 @@ class OrgOwnerSetInput(BaseModel):
 class OrgOwner(BaseModel):
     org: str = Field(description="The org.")
     owner_email: str = Field(
-        description="The org's owner address: the email org.create named or a self-service "
-        "sign-up verified, which the org's owner claim was bound to, or the one an org admin "
-        "set since. Empty when the org has none, as an org created without one, made by "
-        "the deployment's configuration or in use with no directory row."
+        description="The org's owner address: the email org.create named or a sign-up "
+        "verified, or one an org admin set since; empty when the org has none."
     )
 
 

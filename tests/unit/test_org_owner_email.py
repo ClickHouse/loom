@@ -30,9 +30,10 @@ from server.identity.api.models_org import OrgCreateInput, OrgUpdateInput
 from server.identity.api.models_org_owner import OrgOwnerGetInput, OrgOwnerSetInput
 from server.identity.app import mail, org_owner
 from server.identity.app import orgs as handlers
+from server.observability.budget_shape import current_budget_shape
 from server.operations.base import Role
 from tests.unit.principals import acting_as, principal
-from tests.unit.test_configured_org_directory import _Tables, tables
+from tests.unit.test_configured_org_directory import _InUse, _Tables, tables
 from tests.unit.test_org_owner_claims import (
     ADMIN,
     _Accounts,
@@ -95,7 +96,7 @@ async def test_an_owner_email_create_mails_its_bound_claim_once_and_answers_none
     with acting_as(ADMIN):
         made = await handlers.handle_create(OrgCreateInput(name="acme", owner_email=" Ann@X.com"))
     assert made.owner_claim == "" and made.claim_url == "https://loom.example/org/claim"
-    assert made.emailed
+    assert made.emailed and current_budget_shape() == "mail"
     [sent] = mailer.sent
     assert (sent["to"], sent["org"], sent["url"]) == ("ann@x.com", "acme", made.claim_url)
     assert sent["until"].isoformat() == made.owner_claim_expires_at
@@ -112,11 +113,14 @@ async def test_a_reissue_with_owner_email_binds_and_mails_its_claim_and_keeps_th
 ) -> None:
     with acting_as(ADMIN):
         made = await handlers.handle_create(OrgCreateInput(name="acme"))
+        assert current_budget_shape() == ""
         reissued = await handlers.handle_update(
             OrgUpdateInput(
                 name="acme", version=1, reissue_owner_claim=True, owner_email="bob@x.com"
             )
         )
+    # The mail server's round trip is priced as the op's "mail" shape.
+    assert current_budget_shape() == "mail"
     assert made.owner_claim and not made.emailed
     assert reissued.owner_claim == "" and reissued.emailed
     assert reissued.owner_claim_version == 2
@@ -159,6 +163,11 @@ async def test_an_owner_email_is_refused_before_any_write_without_mail_or_an_add
                     name="acme", version=1, reissue_owner_claim=True, owner_email="a@x.com"
                 )
             )
+        # A blank address is none, as a create reads it.
+        renamed = await handlers.handle_update(
+            OrgUpdateInput(name="acme", version=1, display_name="A", owner_email="  ")
+        )
+    assert renamed.display_name == "A"
     assert directory.rows["acme"]["owner_claim_version"] == 1
 
 
@@ -332,6 +341,7 @@ async def test_org_owner_set_changes_the_address_through_the_router_from_the_org
         "another org",
         "every org",
         "a platform admin of another org",
+        "a platform admin of the org itself",
         "third-party session",
         "scoped",
         "delegated",
@@ -344,6 +354,9 @@ async def test_only_an_org_admin_of_the_org_signed_in_itself_sets_its_owner_addr
         "another org": _org_admin(org="globex"),
         "every org": _org_admin(org="*"),
         "a platform admin of another org": principal(Role.PLATFORM_ADMIN, org="ops"),
+        "a platform admin of the org itself": principal(
+            Role.PLATFORM_ADMIN, org="acme", service_account=False
+        ),
         "third-party session": _org_admin(session_id="client-session"),
         "scoped": _org_admin(ns_roles=(("ann", "admin"),)),
         "delegated": _org_admin(creator="owner@example.com", parents=("parent-token",)),
@@ -429,20 +442,31 @@ async def test_with_no_router_the_row_keeps_the_address_until_its_tombstone(
     assert (await local_orgs.mark_deleted("acme"))["owner_email"] == ""
 
 
-async def test_with_no_router_an_org_in_use_with_no_row_has_no_owner_address(
+async def test_with_no_router_an_org_in_use_with_no_row_has_no_owner_address_until_set(
     tables: _Tables, mailer: _Mailer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An org in use before it had a row reads as having no address; a name in no use is
-    missing."""
-    in_use = AsyncMock(return_value=True)
-    monkeypatch.setattr(local_orgs, "in_use", in_use)
+    """An org in use before it had a row reads as having no address, and its admin's change
+    gives it its row first; a name in no use is missing to both."""
+    monkeypatch.setattr(local_orgs, "directory", lambda: _InUse("acme"))
     with acting_as(ADMIN):
         got = await org_owner.handle_get(OrgOwnerGetInput(org="acme"))
         assert (got.org, got.owner_email) == ("acme", "")
-        in_use.return_value = False
         with pytest.raises(NotFoundError):
             await org_owner.handle_get(OrgOwnerGetInput(org="no-such-org"))
     assert tables.inserts[local_orgs.TABLE] == []
+    with acting_as(_org_admin()):
+        changed = await org_owner.handle_set(OrgOwnerSetInput(org="acme", owner_email="a@x.com"))
+        got = await org_owner.handle_get(OrgOwnerGetInput(org="acme"))
+    assert changed.changed and got.owner_email == "a@x.com"
+    first, second = tables.inserts[local_orgs.TABLE]
+    assert (first["origin"], first["owner_email"], second["owner_email"]) == (
+        "backfill",
+        "",
+        "a@x.com",
+    )
+    with acting_as(_org_admin(org="no-such-org")), pytest.raises(NotFoundError):
+        await org_owner.handle_set(OrgOwnerSetInput(org="no-such-org", owner_email="a@x.com"))
+    assert len(tables.inserts[local_orgs.TABLE]) == 2
 
 
 async def test_through_the_router_an_org_with_no_row_is_missing(

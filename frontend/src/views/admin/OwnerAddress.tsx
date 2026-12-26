@@ -79,7 +79,14 @@ export function OwnerAddress({ org }: { org: string }) {
             </p>
           )}
           <div className="mt-3 flex flex-wrap items-end gap-3">
-            <TextField id="owner-address" label="New owner address" value={draft} onChange={setDraft} maxLength={320} />
+            <TextField
+              id="owner-address"
+              label="New owner address"
+              type="email"
+              value={draft}
+              onChange={setDraft}
+              maxLength={320}
+            />
             <Button type="primary" htmlType="button" disabled={busy || draft.trim() === ""} onClick={() => void save()}>
               Save address
             </Button>

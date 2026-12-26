@@ -802,8 +802,10 @@ async def carry(cell_name: str, presented: str, org: str, row: dict[str, Any]) -
     version and drops its live claim: the restore may have rewound a redeem, and a platform
     admin reissues. A copy with a state carries a suspension, a reactivation or a deletion
     the restore rewound; one with none keeps the directory's state, and a deleting or
-    deleted row takes no state but a later one. A carried deletion that ended frees the
-    slot again, as the deleted post did before the restore."""
+    deleted row takes no state but a later one. A carried deletion that ended frees the slot
+    again, as the deleted post did before the restore. The copy holds no owner address, so
+    the carried row has none: the restored one may be an address the org's admins replaced,
+    and an org admin sets it again."""
     async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [org])
         await calling_cell(conn, cell_name, presented)
@@ -847,7 +849,7 @@ async def carry(cell_name: str, presented: str, org: str, row: dict[str, Any]) -
             "deleted_at = CASE WHEN $11 = 'deleted' THEN now() ELSE d.deleted_at END, "
             "display_name = excluded.display_name, "
             "legacy_name = excluded.legacy_name, origin = excluded.origin, "
-            "version = excluded.version, updated_at = now(), "
+            "version = excluded.version, updated_at = now(), owner_email = '', "
             "owner_claim_sha256 = excluded.owner_claim_sha256, "
             "owner_claim_expires_at = excluded.owner_claim_expires_at, "
             "owner_claim_version = coalesce($9::integer, d.owner_claim_version), "

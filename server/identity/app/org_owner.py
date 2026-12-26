@@ -56,13 +56,14 @@ async def handle_get(input: OrgOwnerGetInput) -> OrgOwner:
 
 def _setter(org: str) -> str:
     """The caller's actor, where it may change the owner address of `org`: an org admin of
-    `org` on a token its principal uses itself (`authz.org_reach`), never a token of another
+    `org` on a token its principal uses itself, with org_admin among its own roles
+    (`authz.holds_org_admin`), never a platform admin's token of the org, a token of another
     org, of `*`, a scoped or delegated token, or a third-party client's session."""
     one_org(org)
     auth = current_auth()
     if not settings.auth_actually_required() or auth is None:
         raise AuthInsufficientError("an org's owner address needs a server with sign-in on")
-    if not authz.org_reach(auth, org):
+    if not authz.holds_org_admin(auth, org):
         raise AuthInsufficientError(
             f"changing the owner address of org {quoted_name(org)} needs an org admin of it "
             "signed in itself"
@@ -72,11 +73,15 @@ def _setter(org: str) -> str:
 
 
 async def handle_set(input: OrgOwnerSetInput) -> OrgOwnerSet:
-    """Set the org's owner address. A repeat with the address already set writes nothing."""
+    """Set the org's owner address. A repeat with the address already set writes nothing.
+    With no router an org in use with no directory row gets one first, as the host's `loom
+    org admin add` gives it; a name in no use answers 404."""
     actor = _setter(input.org)
     email = input.owner_email.strip().lower()
     if not valid_signup_email(email):
         raise ValidationError("owner_email is one plain email address")
+    if org_admins.local():
+        await local_orgs.register(input.org, actor)
     await org_here(input.org)
     row = await org_claims.org_directory().set_owner(input.org, email, actor)
     return OrgOwnerSet(org=input.org, owner_email=row["owner_email"], changed=row["changed"])
