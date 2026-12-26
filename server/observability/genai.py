@@ -136,6 +136,8 @@ _KNOWN_STAGES: frozenset[str] = frozenset(
         "structured_profile",
         # The sampled retrieval judge: the query and the excerpts it returned.
         "retrieval_judge",
+        # The sampled online answer judge: one call per criterion of a finished answer.
+        "answer_judge",
         "code_answer",
         "ask_synthesize",
         "ask_synthesize_cheap",

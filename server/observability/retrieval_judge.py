@@ -192,41 +192,44 @@ def _sampled(trace_id: str) -> bool:
     return high < int(rate * (1 << 64))
 
 
+def excerpt_text(hit: Any) -> str:
+    """A hit's text as a judge reads it, uncut; "" for a hit without text. Newer field
+    names are tolerated, and a code unit leads with its location."""
+    get = hit.get if isinstance(hit, dict) else lambda k, d=None: getattr(hit, k, d)
+    text = ""
+    # Memory hits: value/content/excerpt. Code units (code.search): body,
+    # else description/signature when the body was elided under budget.
+    # Without these the judge would see every code.search as "no results".
+    for field in (
+        "value",
+        "content",
+        "content_excerpt",
+        "excerpt",
+        "text",
+        "body",
+        "description",
+        "signature",
+    ):
+        v = get(field)
+        if isinstance(v, str) and v.strip():
+            text = v
+            break
+    # A code unit whose body was elided under budget still has an identity
+    # (path, span, symbol). Lead with the location so it can
+    # grade reachability even when the text is thin.
+    path = get("path")
+    if isinstance(path, str) and path:
+        where = f"{path}:{get('start_line') or 0}-{get('end_line') or 0}"
+        sym = str(get("symbol") or "")
+        head = f"{where} {sym}".strip()
+        text = f"{head}\n{text}" if text else head
+    return text
+
+
 def _excerpts(hits: list[Any], limit: int) -> list[str]:
-    """Bounded excerpt text from search hits, newest field names tolerated."""
-    out: list[str] = []
-    for h in hits[:limit]:
-        get = h.get if isinstance(h, dict) else lambda k, d=None, _h=h: getattr(_h, k, d)
-        text = ""
-        # Memory hits: value/content/excerpt. Code units (code.search): body,
-        # else description/signature when the body was elided under budget.
-        # Without these the judge would see every code.search as "no results".
-        for field in (
-            "value",
-            "content",
-            "content_excerpt",
-            "excerpt",
-            "text",
-            "body",
-            "description",
-            "signature",
-        ):
-            v = get(field)
-            if isinstance(v, str) and v.strip():
-                text = v
-                break
-        # A code unit whose body was elided under budget still has an identity
-        # (path, span, symbol). Lead with the location so it can
-        # grade reachability even when the text is thin.
-        path = get("path")
-        if isinstance(path, str) and path:
-            where = f"{path}:{get('start_line') or 0}-{get('end_line') or 0}"
-            sym = str(get("symbol") or "")
-            head = f"{where} {sym}".strip()
-            text = f"{head}\n{text}" if text else head
-        if text:
-            out.append(text[:600])
-    return out
+    """Bounded excerpt text from the first `limit` search hits, those without text
+    left out."""
+    return [text[:600] for h in hits[:limit] if (text := excerpt_text(h))]
 
 
 def _stored_in(hit: Any) -> str:
@@ -490,6 +493,7 @@ __all__ = [
     "SCORE_JUDGE_VERDICT",
     "SCORE_RELEVANCE",
     "enabled",
+    "excerpt_text",
     "status",
     "stop",
     "submit",

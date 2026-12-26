@@ -1820,9 +1820,18 @@ class _RunWorld:
         return None
 
     async def write_versions_by_ids(
-        self, org: str, ids: list[str], update: Any, *, namespace: str, ch: Any = None
+        self,
+        org: str,
+        ids: list[str],
+        update: Any,
+        *,
+        namespace: str,
+        ch: Any = None,
+        skip: Any,
+        strong: bool,
     ) -> int:
-        self.revised.append(list(ids))
+        ids = [mid for mid in ids if not skip(self.heads[mid])]
+        self.revised.append(ids)
         for mid in ids:
             changed = dict(update(self.heads[mid]))
             self.versions[self.heads[mid].memory_key] = changed.pop("version")

@@ -549,9 +549,9 @@ class _OntologyEntry(BaseModel):
     # Digest of this namespace's own entry for the term, or 'absent' when it sets nothing;
     # send it as if_match_sha256 to save only over what you read.
     sha256: str = "absent"
-    # True: Loom writes this relation from decision lineage. A namespace cannot give it
-    # relation fields, and no source profile, extractor, block, push or agent finding
-    # asserts it.
+    # True: a relation reserved for decision lineage, which only Loom's lineage writer may
+    # assert. A namespace cannot give it relation fields, and no source profile,
+    # extractor, block, push or agent finding asserts it.
     reserved: bool = False
     # True: this namespace holds a live relation of its own (with relation fields or a
     # derived rule) that shares a spelling with a decision relation, and links read that

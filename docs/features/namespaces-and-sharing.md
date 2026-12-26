@@ -552,7 +552,8 @@ it sends nothing and exits 2:
 
 ```bash
 loom call grants.create org=acme namespace=col-handbook subject=public role=viewer dry_run=true
-loom call grants.create org=acme namespace=col-handbook subject=public role=viewer preview_sha256=<hash>
+loom call grants.create org=acme namespace=col-handbook subject=public role=viewer \
+  preview_sha256=e2f38382e34b4c13c91cdcb1b1d7a90acf4776fee10db0365760dc5d6f340fdc  # the dry run's preview_sha256
 ```
 
 `grants.revoke` of `public` stays callable everywhere, since it only narrows; its dry run

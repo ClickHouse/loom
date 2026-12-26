@@ -48,7 +48,11 @@ from server.identity.app import admin_account_routes as account_routes
 from server.insights.api import models_cell_admin
 from server.insights.app import admin_models
 from server.insights.app.admin_routes import admin_router, org_admin_router
-from server.knowledge.api.models_sources import KnowledgeSourceCrawlSubject
+from server.knowledge.api.models_sources import (
+    MAILBOXES_MAX,
+    KnowledgeSourceCrawlSubject,
+    KnowledgeSourceMailboxAttestation,
+)
 from server.memory.api.models_apply import ApplyRowRef
 from server.memory.api.models_bulk import _BulkSetEntry
 from server.memory.api.models_crud import MemorySetInput
@@ -401,6 +405,18 @@ _REFUSED = [
         collection="subjects",
         items={0},
         built=len(_UNKNOWN) + _required(KnowledgeSourceCrawlSubject),
+    ),
+    _Refused(
+        "knowledge.source.update",
+        {
+            "org": "o",
+            "namespace": "n",
+            "name": "s",
+            "mailbox_attestations": [_UNKNOWN] * MAILBOXES_MAX,
+        },
+        collection="mailbox_attestations",
+        items={0},
+        built=len(_UNKNOWN) + _required(KnowledgeSourceMailboxAttestation),
     ),
     _Refused(
         "knowledge.source.set_rules",

@@ -80,8 +80,9 @@ async def main() -> int:
         key = f"starter-{uuid.uuid4().hex[:8]}"
         doc_uri = f"loom-starter://{uuid.uuid4().hex[:8]}"
         try:
-            # 1. memory round-trip
-            await agent.memory.set(key, {"hello": "loom"}, memory_type="semantic")
+            # 1. memory round-trip. A bot's token that read nothing declares what its
+            # write came from: `labels=[]` says from outside Loom.
+            await agent.memory.set(key, {"hello": "loom"}, memory_type="semantic", labels=[])
             entry = await agent.memory.get(key)
             if entry is None:
                 print("✗ memory.get returned nothing for the key just written", file=sys.stderr)

@@ -1,7 +1,7 @@
 from collections.abc import Generator
 from typing import Any
 
-from client import request, text, user
+from client import text, user, write
 from dify_plugin import Tool
 from dify_plugin.entities.tool import ToolInvokeMessage
 from loom import LoomError
@@ -11,7 +11,7 @@ class RememberTool(Tool):
     def _invoke(self, tool_parameters: dict[str, Any]) -> Generator[ToolInvokeMessage, None, None]:
         user_id = user(tool_parameters)
         try:
-            result = request(
+            result = write(
                 self.runtime.credentials,
                 "memory.set",
                 {
