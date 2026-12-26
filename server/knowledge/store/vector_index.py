@@ -13,26 +13,40 @@ build fills the staging table the same way, and its merges build no graph either
 (`exclude_materialize_skip_indexes_on_merge`): the build asks for the graphs once, with
 `MATERIALIZE INDEX` on its own partition, so no build mutation runs on the table
 searches read.
+
+Every row carries its chunk's `created_at` and the namespace's retention stamps, and
+both tables take the TTL of `loom.chunks`, so a row expires with its chunk: a write's
+rows take the chunk rows' time and `ch.insert` stamps them, a copy within a namespace
+copies both, and a revision copy gives its rows the time and stamps it gives the chunks.
+In a namespace whose rows expire, neither the build nor a restore's fill copies a chunk
+past its expiry, and the build counts the rows a TTL merge left past it.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any, Final, Protocol
 
 from server.core import pg
 from server.core.ch import statement_timeout
 from server.core.ch_class_settings import traffic_class_settings
+from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
+from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.vectors.index import pg_state, staging
 from server.core.vectors.index import warm as warm_replicas
 from server.core.vectors.index.domain import (
     COUNT_NAMES,
     FILL_SECONDS,
     FILL_TIME_LIMIT_SECONDS,
+    FILTER_COUNT_SECONDS,
     METHOD,
     RESCORED_ROWS_PER_GRAPH,
     SEARCH_READ_MARGIN_SECONDS,
+    UNEXPIRED_SQL,
+    count_columns,
+    expiry_params,
 )
 from server.knowledge.domain.live_chunks import live_chunk_sql, live_copy_sql
 from server.knowledge.domain.vector_copy import TABLE as COPY_TABLE
@@ -68,7 +82,12 @@ INDEX_INSERT_SETTINGS: dict[str, Any] = {
     "materialize_skip_indexes_on_insert": 0,
 }
 
-_INDEX_COLUMNS = f"({', '.join(INDEX_COLUMNS)})"
+# The columns a statement that copies chunk rows writes: the index columns, `created_at`
+# last, and the retention stamps. A copy within one (org, namespace) copies the chunks'
+# time and stamps; a revision copy gives its rows the time and the target's stamps it
+# gives the copied chunks (`chunks.copy_revision`), in place of the last four (`_GIVEN`).
+_COPIED = ", ".join((*INDEX_COLUMNS, *STAMP_COLUMNS))
+_GIVEN = "{created_at:DateTime}, {rd:UInt16}, {ord:UInt16}, {wd:UInt16}"
 # Rows of another model, or of another width than the index's, get no index row: a
 # partition holds one model, and a part that holds a vector of another width cannot be
 # merged into a part with a graph. A hidden chunk gets none either: the candidate read
@@ -78,37 +97,41 @@ _INDEXABLE = f"{_OF_MODEL} AND hidden = 0"
 # Every statement that writes index rows inside ClickHouse picks their chunk rows on
 # `loom.chunks` and takes each one's vector from its copy row (`vector_copy.keyed_copy_sql`):
 # a chunk stores none of its own once its copy holds it. These are the chunk columns the
-# pick reads, and what an index row takes of them.
+# pick reads, and what an index row takes of them. A copy within one (org, namespace)
+# also picks the chunks' time and stamps, which its rows copy (`_TAKEN`).
 _PICKED = (
     "org, namespace, embedding_model, embedding_dim, source_uri, chunk_idx, doc_version, "
     "agent, user_id, session_id"
 )
+_PICKED_STAMPED = f"{_PICKED}, created_at, {', '.join(STAMP_COLUMNS)}"
 _TAKEN = (
     "k.org, k.namespace, k.embedding_model, k.source_uri, k.chunk_idx, k.doc_version, "
-    "k.agent, k.user_id, k.session_id, c.embedding"
+    "k.agent, k.user_id, k.session_id, c.embedding, k.created_at, "
+    + ", ".join(f"k.{column}" for column in STAMP_COLUMNS)
 )
 
 
 def _from_copy(
     columns: str, pick: str, addresses: str, *, table: str = "loom.chunk_vectors"
 ) -> str:
-    """The insert into `table`, the index table unless named, of the rows `columns` names,
-    of the chunks of `{ns:String}` that `pick` selects, their vectors from the copy rows
-    at `addresses`."""
-    return f"INSERT INTO {table} {_INDEX_COLUMNS} " + keyed_copy_sql(
+    """The insert into `table`, the index table unless named, of the rows `columns` names
+    (`_COPIED`), of the chunks of `{ns:String}` that `pick` selects, their vectors from
+    the copy rows at `addresses`."""
+    return f"INSERT INTO {table} ({_COPIED}) " + keyed_copy_sql(
         columns, pick, namespace="{ns:String}", addresses=addresses
     )
 
 
 # The index rows of the chunks `chunks.copy_revision` copies, under the key the copy
-# gives them. One row per key: a key is in a partition once. The copy gives every live
-# ingestion of the revision the same version, so a chunk two of them hold (two writes
-# of the source that raced, until the overtaken one is retired) is one key: its row is
-# the newer ingestion's, the one that stays live where the chunks came from.
+# gives them, with the time and the target's stamps it gives the chunks: the two rows
+# expire together. One row per key: a key is in a partition once. The copy gives every
+# live ingestion of the revision the same version, so a chunk two of them hold (two
+# writes of the source that raced, until the overtaken one is retired) is one key: its
+# row is the newer ingestion's, the one that stays live where the chunks came from.
 def _copy_revision(indexable: str) -> str:
     return _from_copy(
         "k.org, {to_ns:String}, k.embedding_model, k.source_uri, k.chunk_idx, {to_v:UInt64}, "
-        "k.agent, k.user_id, k.session_id, c.embedding",
+        f"k.agent, k.user_id, k.session_id, c.embedding, {_GIVEN}",
         f"SELECT {_PICKED} FROM loom.chunks "
         "WHERE org = {org:String} AND source_uri = {uri:String} AND namespace = {ns:String} "
         f"AND {SERVED_SQL} AND {indexable} "
@@ -127,36 +150,45 @@ COPY_REVISION_SHOWN = _copy_revision(f"{_OF_MODEL} AND has({{shown:Array(UInt32)
 COPY_REVISIONS = _from_copy(
     "k.org, k.namespace, k.embedding_model, k.source_uri, k.chunk_idx, "
     "{to_vs:Array(UInt64)}[indexOf({uris:Array(String)}, k.source_uri)], "
-    "k.agent, k.user_id, k.session_id, c.embedding",
+    f"k.agent, k.user_id, k.session_id, c.embedding, {_GIVEN}",
     f"SELECT {_PICKED} FROM loom.chunks WHERE org = {{org:String}} AND namespace = {{ns:String}} "
     f"AND {MOVED_SQL} AND {_INDEXABLE} "
     "ORDER BY source_uri, chunk_idx, doc_version DESC LIMIT 1 BY source_uri, chunk_idx",
     "c.source_uri IN {uris:Array(String)}",
 )
 
-# The index rows of a document's ingestions that hold none yet: a version retired
-# before its namespace took the method has no row, and one written under it kept its
-# row when it was retired. A chunk an erasure stamped is not copied.
-FILL_VERSIONS = _from_copy(
-    _TAKEN,
-    f"SELECT {_PICKED} FROM loom.chunks "
-    "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
-    "AND doc_version IN {vs:Array(UInt64)} AND doc_superseded_at IS NULL "
-    f"AND {_INDEXABLE} AND (chunk_idx, doc_version) NOT IN ("
-    "SELECT chunk_idx, doc_version FROM loom.chunk_vectors "
-    "WHERE org = {org:String} AND namespace = {ns:String} "
-    "AND embedding_model = {model:String} AND source_uri = {uri:String}) "
-    "LIMIT 1 BY chunk_idx, doc_version",
-    "c.source_uri = {uri:String}",
-)
+
+def _fill_versions(expiring: bool) -> str:
+    """The index rows of a document's ingestions that hold none yet: a version retired
+    before its namespace took the method has no row, and one written under it kept its
+    row when it was retired. A chunk an erasure stamped is not copied, and with
+    `expiring` neither is one past its expiry, whose row would expire on arrival."""
+    unexpired = f" AND {UNEXPIRED_SQL}" if expiring else ""
+    return _from_copy(
+        _TAKEN,
+        f"SELECT {_PICKED_STAMPED} FROM loom.chunks "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
+        "AND doc_version IN {vs:Array(UInt64)} AND doc_superseded_at IS NULL "
+        f"AND {_INDEXABLE}{unexpired} AND (chunk_idx, doc_version) NOT IN ("
+        "SELECT chunk_idx, doc_version FROM loom.chunk_vectors "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND embedding_model = {model:String} AND source_uri = {uri:String}) "
+        "LIMIT 1 BY chunk_idx, doc_version",
+        "c.source_uri = {uri:String}",
+    )
+
+
+FILL_VERSIONS = _fill_versions(False)
+FILL_VERSIONS_UNEXPIRED = _fill_versions(True)
 
 # --- The index build (`server/core/vectors/index/build.py`) ---
 #
 # It issues three kinds of statement on `loom.chunk_vectors`: the catch-up's `INSERT`,
 # the `REPLACE PARTITION` that moves the staging table's parts in, and the erasure
 # step's `DROP PARTITION ID`. On the staging table it adds `MATERIALIZE INDEX`. The swap
-# and the mutation are core's (`server/core/vectors/index/staging.py`). No row leaves
-# either table one by one, and no statement asks for a merge.
+# and the mutation are core's (`server/core/vectors/index/staging.py`). No statement
+# removes a row one by one, only a TTL merge of expired rows does, and no statement asks
+# for a merge.
 
 _INDEX = DOCUMENT_INDEX.index_table
 _STAGING = DOCUMENT_INDEX.staging_table
@@ -172,55 +204,70 @@ BATCH_END = (
 )
 
 
-def _missing_rows(table: str) -> str:
+def _missing_rows(table: str, expiring: bool) -> str:
     """The live chunks of a range of addresses that hold no row in `table`: live chunks
-    only, of the index's model and width only. One row per key: a key is in a partition
-    once."""
+    only, of the index's model and width only, and with `expiring` only those not past
+    their expiry, whose row would expire on arrival. One row per key: a key is in a
+    partition once."""
+    unexpired = f" AND {UNEXPIRED_SQL}" if expiring else ""
     return (
         f"FROM loom.chunks WHERE org = {{org:String}} AND namespace = {{ns:String}} "
-        f"AND {_INDEXABLE} AND {_LIVE} AND {_RANGE} AND ({_KEY}) NOT IN (SELECT {_KEY} "
-        f"FROM {table} WHERE {_OF_INDEX} AND {_RANGE}) LIMIT 1 BY {_KEY}"
+        f"AND {_INDEXABLE} AND {_LIVE} AND {_RANGE}{unexpired} AND ({_KEY}) NOT IN ("
+        f"SELECT {_KEY} FROM {table} WHERE {_OF_INDEX} AND {_RANGE}) LIMIT 1 BY {_KEY}"
     )
 
 
-def _fill(table: str) -> str:
+def _fill(table: str, expiring: bool) -> str:
     """The fill: the rows of at most `rows` of those chunks, copied into `table` inside
-    ClickHouse. The limit bounds one statement by rows, whatever a single address holds.
-    Run again, it copies the next rows, and nothing once the range lacks none. The copy
-    is read at the range's addresses, which its `source_bloom` index prunes by in a
-    clustered copy too."""
+    ClickHouse with their time and stamps. The limit bounds one statement by rows,
+    whatever a single address holds. Run again, it copies the next rows, and nothing
+    once the range lacks none. The copy is read at the range's addresses, which its
+    `source_bloom` index prunes by in a clustered copy too."""
     return _from_copy(
         _TAKEN,
-        f"SELECT {_PICKED} {_missing_rows(table)} LIMIT {{rows:UInt32}}",
+        f"SELECT {_PICKED_STAMPED} {_missing_rows(table, expiring)} LIMIT {{rows:UInt32}}",
         f"c.source_uri IN (SELECT source_uri FROM loom.chunks WHERE {_OF_INDEX} AND {_RANGE})",
         table=table,
     )
 
 
-MISSING = f"SELECT count() AS n FROM (SELECT {_KEY} {_missing_rows(_INDEX)})"
-FILL = _fill(_INDEX)
-MISSING_STAGING = f"SELECT count() AS n FROM (SELECT {_KEY} {_missing_rows(_STAGING)})"
-FILL_STAGING = _fill(_STAGING)
+def _missing(table: str, expiring: bool) -> str:
+    return f"SELECT count() AS n FROM (SELECT {_KEY} {_missing_rows(table, expiring)})"
+
+
+MISSING = _missing(_INDEX, False)
+FILL = _fill(_INDEX, False)
+MISSING_STAGING = _missing(_STAGING, False)
+FILL_STAGING = _fill(_STAGING, False)
 # The fill statement stops at `FILL_SECONDS`, before the drop's wait from its start ends.
 FILL_SETTINGS: dict[str, Any] = {**INDEX_INSERT_SETTINGS, "max_execution_time": FILL_SECONDS}
 
 
-def _counts(span: str) -> str:
-    """The index rows of a range of addresses, their distinct keys, and their dead
-    rows: those whose chunk is no longer live (retired, deleted or moved out)."""
+def _counts(span: str, expiring: bool) -> str:
+    """The index rows of a range of addresses, their distinct keys, their dead rows:
+    those whose chunk is no longer live (retired, deleted or moved out), and with
+    `expiring` the rows `{grace}` seconds past their expiry, the time a TTL merge may
+    take to remove them, which are never dead (`COUNT_NAMES`)."""
+    dead = (
+        f"({_KEY}) NOT IN (SELECT {_KEY} FROM loom.chunks WHERE {_OF_INDEX} AND {_LIVE} AND {span})"
+    )
     return (
-        f"SELECT count() AS n, uniqExact({_KEY}) AS keys, countIf(({_KEY}) NOT IN ("
-        f"SELECT {_KEY} FROM loom.chunks WHERE {_OF_INDEX} AND {_LIVE} AND {span})) AS dead "
+        f"SELECT count() AS n, uniqExact({_KEY}) AS keys, {count_columns(dead, expiring)} "
         f"FROM loom.chunk_vectors WHERE {_OF_INDEX} AND {span}"
     )
 
 
 # A walk counts the index one batch of addresses at a time, so no statement reads the
-# whole partition. A key names its address, so the ranges' sums are the index's.
-COUNTS = _counts(_RANGE)
-# Past the last address that holds a chunk the range has no end: the rows of documents
-# whose chunks are gone lie there too.
-COUNTS_TAIL = _counts("source_uri > {after:String}")
+# whole partition. A key names its address, so the ranges' sums are the index's. Past
+# the last address that holds a chunk the range has no end: the rows of documents whose
+# chunks are gone lie there too. By whether the range has an end and whether the
+# namespace's rows expire.
+_COUNTS: Final = {
+    (tail, expiring): _counts("source_uri > {after:String}" if tail else _RANGE, expiring)
+    for tail in (False, True)
+    for expiring in (False, True)
+}
+COUNTS, COUNTS_TAIL = _COUNTS[False, False], _COUNTS[True, False]
 COUNTS_SETTINGS: dict[str, Any] = {"max_execution_time": FILL_TIME_LIMIT_SECONDS}
 
 
@@ -245,8 +292,9 @@ PARTS = (
     "AND partition_id IN {ids:Array(String)}"
 )
 # The namespace's live visible chunk rows of the serving model: what an index of it
-# would hold.
+# would hold. In a namespace whose rows expire, those not past their expiry.
 LIVE_CHUNKS = f"SELECT count() AS n FROM loom.chunks WHERE {_OF_INDEX} AND {_LIVE} AND hidden = 0"
+LIVE_UNEXPIRED_CHUNKS = f"{LIVE_CHUNKS} AND {UNEXPIRED_SQL}"
 # Its chunk rows of the model written in the last 7 days, live or not: each counted as
 # superseding an older version, the write rate a dry run weighs a graph's dead rows by.
 WRITTEN_7D = (
@@ -302,9 +350,6 @@ FILTER_MATCHES = (
     "SELECT count() AS n FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "
     "AND embedding_model = {model:String} AND embedding_dim > 0 AND hidden = 0 AND "
 )
-# The time a filter count may take, in ClickHouse; past it the count stops where it is.
-# not a setting: a planning budget, which a stopped count only makes more careful.
-FILTER_MATCH_SECONDS: Final = 0.25
 # The build's own reads search for a vector the index stores, named by its key. The
 # statement takes the vector itself, as a scalar subquery ClickHouse evaluates before
 # it reads the graph, so no vector passes through the process. The subquery is an
@@ -368,16 +413,25 @@ EXACT_NEIGHBOURS_STAGING = (
 LOAD_PROBE_STAGING = f"SELECT hostName() AS replica, count() AS n FROM ({_CANDIDATES_STAGED})"
 
 # The build's statements that read or fill the index table, and those of its staging
-# table (`_reads`).
+# table, and the same in a namespace whose rows expire: a walk's read of missing rows
+# and its fill leave out the chunks past their expiry (`_reads`).
 _INDEX_READS: Final = staging.BuildReads(_INDEX, MISSING, FILL, PARTITION_IDS, SAMPLE_ONE)
 _STAGING_READS: Final = staging.BuildReads(
     _STAGING, MISSING_STAGING, FILL_STAGING, PARTITION_IDS_STAGING, SAMPLE_ONE_STAGING
 )
+_WALK_READS: Final = staging.WalkReads(
+    {False: _INDEX_READS, True: _STAGING_READS},
+    {
+        staged: reads._replace(missing=_missing(reads.table, True), fill=_fill(reads.table, True))
+        for staged, reads in ((False, _INDEX_READS), (True, _STAGING_READS))
+    },
+)
 
 
-def _reads(staged: bool) -> staging.BuildReads:
-    """The build's statements on the staging table with `staged`, else the index table's."""
-    return _STAGING_READS if staged else _INDEX_READS
+def _reads(staged: bool, days: int = 0) -> staging.BuildReads:
+    """The build's statements on the staging table with `staged`, else the index table's,
+    in a namespace whose rows expire `days` after their `created_at` (0: never)."""
+    return _WALK_READS.of(staged, days)
 
 
 # The namespaces that hold a row of the index table, read from the table's partition
@@ -410,16 +464,20 @@ async def copy_revision_rows(
     to_version: int,
     model: str,
     dim: int,
+    stamp: tuple[int, int, int],
+    created_at: datetime,
     shown: Sequence[int] | None = None,
     ch: _CHClient | None = None,
 ) -> None:
     """The index rows of the chunks `chunks.copy_revision` copies into `to_namespace` at
-    `to_version`, inside ClickHouse: no vector passes through the process. `shown`: the
-    chunks a re-flagged copy leaves visible, in place of the copied rows' own flag."""
+    `to_version`, inside ClickHouse: no vector passes through the process. They take
+    the target's retention `stamp` and the copies' `created_at`. `shown`: the chunks a
+    re-flagged copy leaves visible, in place of the copied rows' own flag."""
     flagged = {} if shown is None else {"shown": list(shown)}
     await (ch or _default_client()).execute(
         COPY_REVISION if shown is None else COPY_REVISION_SHOWN,
         params=flagged
+        | _given(stamp, created_at)
         | {
             "org": org,
             "ns": namespace,
@@ -442,17 +500,24 @@ async def copy_revisions_rows(
     *,
     model: str,
     dim: int,
+    stamp: tuple[int, int, int],
+    created_at: datetime,
     ch: _CHClient | None = None,
 ) -> None:
     """The index rows of the chunks `chunks.copy_revisions` copies, inside ClickHouse: one
-    statement for every list of moves one set of parameters carries."""
+    statement for every list of moves one set of parameters carries. They take the
+    namespace's retention `stamp` and the copies' `created_at`."""
     client = ch or _default_client()
+    scope = _given(stamp, created_at) | {"org": org, "ns": namespace, "model": model, "dim": dim}
     for part in moves_parts(moves):
         await client.execute(
-            COPY_REVISIONS,
-            params=moves_params(part) | {"org": org, "ns": namespace, "model": model, "dim": dim},
-            settings=INDEX_INSERT_SETTINGS,
+            COPY_REVISIONS, params=moves_params(part) | scope, settings=INDEX_INSERT_SETTINGS
         )
+
+
+def _given(stamp: tuple[int, int, int], created_at: datetime) -> dict[str, Any]:
+    """The parameters of the time and stamps a revision copy gives its rows (`_GIVEN`)."""
+    return {"created_at": created_at, "rd": stamp[0], "ord": stamp[1], "wd": stamp[2]}
 
 
 async def fill_versions(
@@ -463,22 +528,26 @@ async def fill_versions(
     *,
     model: str,
     dim: int,
+    days: int = 0,
     ch: _CHClient | None = None,
 ) -> None:
     """The index rows of these ingestions of a document that hold none yet, inside
-    ClickHouse. Run again, it inserts nothing."""
+    ClickHouse; in a namespace whose rows expire `days` after their `created_at`, of
+    the chunks not past it. Run again, it inserts nothing."""
     if not versions:
         return
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "uri": source_uri,
+        "vs": list(versions),
+        "model": model,
+        "dim": dim,
+        **expiry_params(days),
+    }
     await (ch or _default_client()).execute(
-        FILL_VERSIONS,
-        params={
-            "org": org,
-            "ns": namespace,
-            "uri": source_uri,
-            "vs": list(versions),
-            "model": model,
-            "dim": dim,
-        },
+        FILL_VERSIONS_UNEXPIRED if days else FILL_VERSIONS,
+        params=params,
         settings=INDEX_INSERT_SETTINGS,
     )
 
@@ -496,7 +565,7 @@ async def batch_end(
 
 
 def _range_params(
-    org: str, namespace: str, model: str, dim: int, after: str, upto: str
+    org: str, namespace: str, model: str, dim: int, after: str, upto: str, days: int
 ) -> dict[str, Any]:
     return {
         "org": org,
@@ -505,6 +574,7 @@ def _range_params(
         "dim": dim,
         "after": after,
         "upto": upto,
+        **expiry_params(days),
     }
 
 
@@ -517,12 +587,15 @@ async def missing(
     after: str,
     upto: str,
     staged: bool = False,
+    days: int = 0,
     ch: _CHClient | None = None,
 ) -> int:
     """The live chunks of a range of addresses that hold no index row, or no row of the
-    staging table with `staged`."""
+    staging table with `staged`; in a namespace whose rows expire `days` after their
+    `created_at`, those not past it."""
     row = await (ch or _default_client()).query_one(
-        _reads(staged).missing, _range_params(org, namespace, model, dim, after, upto)
+        _reads(staged, days).missing,
+        _range_params(org, namespace, model, dim, after, upto, days),
     )
     return int((row or {}).get("n") or 0)
 
@@ -537,16 +610,18 @@ async def fill(
     upto: str,
     rows: int,
     staged: bool = False,
+    days: int = 0,
     ch: _CHClient | None = None,
 ) -> None:
     """Copy the index rows of at most `rows` of those chunks into the index table, or
     the staging table with `staged`, inside ClickHouse: no vector passes through the
     process, and the part is written without its graph. The statement runs at the
     `background` traffic class's priority, below every read a request makes."""
+    params = _range_params(org, namespace, model, dim, after, upto, days)
     with statement_timeout(FILL_SECONDS):
         await (ch or _default_client()).execute(
-            _reads(staged).fill,
-            params={**_range_params(org, namespace, model, dim, after, upto), "rows": rows},
+            _reads(staged, days).fill,
+            params={**params, "rows": rows},
             settings={**traffic_class_settings("background"), **FILL_SETTINGS},
         )
 
@@ -558,17 +633,26 @@ async def counts(
     model: str,
     after: str,
     upto: str | None,
+    days: int = 0,
+    grace_s: int = 0,
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """The index rows of the addresses after `after` up to `upto`, or of every address
-    after `after` for None: how many (`n`), their distinct keys (`keys`) and the dead
-    rows among them (`dead`)."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "model": model, "after": after}
+    after `after` for None: how many (`n`), their distinct keys (`keys`), the dead rows
+    among them (`dead`) and, in a namespace whose rows expire `days` after their
+    `created_at`, those past it by `grace_s` too (`expired`)."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "model": model,
+        "after": after,
+        **expiry_params(days, grace_s),
+    }
+    if upto is not None:
+        params["upto"] = upto
     with statement_timeout(FILL_TIME_LIMIT_SECONDS):
         rows = await (ch or _default_client()).query_all(
-            COUNTS_TAIL if upto is None else COUNTS,
-            params=params if upto is None else {**params, "upto": upto},
-            settings=COUNTS_SETTINGS,
+            _COUNTS[upto is None, days > 0], params=params, settings=COUNTS_SETTINGS
         )
     return {name: int(rows[0][name]) for name in COUNT_NAMES}
 
@@ -619,10 +703,14 @@ async def staged_rows(org: str, namespace: str, *, model: str, ch: _CHClient | N
     return int((await staging.parts(DOCUMENT_INDEX, ids, ch=ch))["n"])
 
 
-async def live_chunks(org: str, namespace: str, *, model: str, ch: _CHClient | None = None) -> int:
-    """The namespace's live chunk rows of `model`."""
+async def live_chunks(
+    org: str, namespace: str, *, model: str, days: int = 0, ch: _CHClient | None = None
+) -> int:
+    """The namespace's live chunk rows of `model`; in a namespace whose rows expire `days`
+    after their `created_at`, those not past it."""
+    params = {"org": org, "ns": namespace, "model": model, **expiry_params(days)}
     row = await (ch or _default_client()).query_one(
-        LIVE_CHUNKS, {"org": org, "ns": namespace, "model": model}
+        LIVE_UNEXPIRED_CHUNKS if days else LIVE_CHUNKS, params
     )
     return int((row or {}).get("n") or 0)
 
@@ -751,10 +839,10 @@ async def filter_matches(
     ch: _SearchReader | None = None,
 ) -> int:
     """How many chunk rows of the namespace the request's `filters` keep, with their
-    `params`, as far as the count got in `FILTER_MATCH_SECONDS`. The statement binds the
+    `params`, as far as the count got in `FILTER_COUNT_SECONDS`. The statement binds the
     names its rows are read in as `nss` too, which a facet term reads
     (`docset.facet_sql`)."""
-    stop = {"max_execution_time": FILTER_MATCH_SECONDS, "timeout_overflow_mode": "break"}
+    stop = {"max_execution_time": FILTER_COUNT_SECONDS, "timeout_overflow_mode": "break"}
     with statement_timeout(1):
         rows = await (ch or _default_client()).query_all(
             FILTER_MATCHES + " AND ".join(filters),
@@ -877,3 +965,71 @@ async def orphans(*, ch: _CHClient | None = None) -> list[tuple[str, str]]:
     methods, _now_ms = await pg_state.read_slots((METHOD,))
     held = {(r["org"], r["namespace"]) for r in methods}
     return sorted(key for r in indexed if (key := (str(r["org"]), str(r["namespace"]))) not in held)
+
+
+# --- The upgrade (`server/knowledge/app/vector_index_upgrade.py`) ---
+
+# When the migration ledger first recorded the staging table's migration, in epoch
+# seconds; NULL until it is applied. A namespace with a chunk written before it is one
+# from before the staging build.
+STAGING_APPLIED_AT: Final = (
+    "SELECT toUnixTimestamp(minOrNull(applied_at)) AS at FROM loom._migrations "
+    f"WHERE startsWith(filename, '{DOCUMENT_INDEX.staging_migration:03d}_')"
+)
+# The orgs that hold a chunk, but those listed: the primary key skips the granules of
+# the orgs listed.
+UNLISTED_ORGS: Final = (
+    "SELECT DISTINCT org FROM loom.chunks WHERE org NOT IN {listed:Array(String)} ORDER BY org"
+)
+# The org's namespaces with a chunk written before `cutoff` (epoch seconds), through the
+# partitions of the months before it alone. Mirrors, code stores and derived shadows are
+# none of them: no method is set for one.
+NAMESPACES_BEFORE: Final = (
+    "SELECT DISTINCT namespace FROM loom.chunks "
+    "WHERE org = {org:String} AND created_at < toDateTime({cutoff:UInt32}) "
+    f"AND {not_reserved_sql()} ORDER BY namespace"
+)
+# How many of the listed namespaces hold at least `min` live chunks of the model, each
+# counted as `LIVE_CHUNKS` counts one namespace's.
+COUNT_PAST: Final = (
+    "SELECT count() AS n FROM (SELECT namespace FROM loom.chunks "
+    "WHERE org = {org:String} AND namespace IN {ns:Array(String)} "
+    "AND embedding_model = {model:String} "
+    f"AND {live_chunk_sql(namespaces='ns', model='model')} AND hidden = 0 "
+    "GROUP BY namespace HAVING count() >= {min:UInt64})"
+)
+
+
+async def staging_applied_at(*, ch: _CHClient | None = None) -> int | None:
+    """When the migration ledger first recorded the staging table's migration, in epoch
+    seconds; None until it is applied."""
+    row = await (ch or _default_client()).query_one(STAGING_APPLIED_AT)
+    at = (row or {}).get("at")
+    return None if at is None else int(at)
+
+
+async def unlisted_orgs(listed: Sequence[str], *, ch: _CHClient | None = None) -> list[str]:
+    """The orgs that hold a chunk, but those `listed`."""
+    rows = await (ch or _default_client()).query_all(UNLISTED_ORGS, {"listed": list(listed)})
+    return [str(r["org"]) for r in rows]
+
+
+async def namespaces_before(org: str, cutoff: int, *, ch: _CHClient | None = None) -> list[str]:
+    """The org's namespaces, but mirrors, code stores and derived shadows, with a chunk
+    written before `cutoff` (epoch seconds)."""
+    rows = await (ch or _default_client()).query_all(
+        NAMESPACES_BEFORE, {"org": org, "cutoff": cutoff}
+    )
+    return [str(r["namespace"]) for r in rows]
+
+
+async def count_past(
+    org: str, namespaces: Sequence[str], *, model: str, rows: int, ch: _CHClient | None = None
+) -> int:
+    """How many of `namespaces` hold at least `rows` live chunks of `model`."""
+    if not namespaces:
+        return 0
+    row = await (ch or _default_client()).query_one(
+        COUNT_PAST, {"org": org, "ns": list(namespaces), "model": model, "min": rows}
+    )
+    return int((row or {}).get("n") or 0)

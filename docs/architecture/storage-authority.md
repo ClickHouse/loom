@@ -45,7 +45,7 @@ locks; ClickHouse keeps doing what it is good at, scanning vectors and text.
 Postgres stores no vector. ClickHouse's `loom.memory` and `loom.memory_embeddings` are
 projections published from committed revisions.
 
-A copy writer (a lock, a touch, a status mark, a delete's tombstone, an expiry) draws its
+A copy writer (a lock, a touch, a status mark, a `memory.delete`'s tombstone, an expiry) draws its
 version after its read and above that head's (`rows.version_over`), so a head written on
 a replica whose clock is ahead does not overtake it. The sensitivity sweep's relabel goes
 above the head it scanned and only over that head, read strong by its key: one written
@@ -54,9 +54,10 @@ its next pass, or, when its delivery is parked, until the delivery is retried
 ([sensitivity sweep](security.md#sensitivity)). A head that moves after that read refuses
 the commit under Postgres, and a `high` relabel's fence follows its commit, so a refused
 one leaves no fence above that head; on ClickHouse one inserted below the relabel's
-version is overtaken, as for any copy writer. The entity pass and a restore draw their
-version before the read and lift it above the head read, so a write drawing a version
-above theirs outranks them. A value written over a head (`memory.set`, `memory.bulk_set`,
+version is overtaken, as for any copy writer. The entity pass, a restore and a delete by id
+(a blacklist sweep, a resolved conflict, a resolved duplicate) draw their version before the
+read and lift it above the head read, so a write drawing a version above theirs outranks
+them. A value written over a head (`memory.set`, `memory.bulk_set`,
 `memory.update_by_id`) goes above that head as well, since under Postgres the commit
 keeps the newer of the two. The consolidated summaries
 of a deleted source are found and judged on the authority (their heads and their live
@@ -2533,6 +2534,19 @@ of one of those heads, such as another writer's update of a memory the user chec
 locked or of a document that names the user, waits for that page; a commit of any other
 head does not, nor does a commit of a memory whose earlier versions alone name the user.
 
+Each Postgres statement of a user erasure matches the user's name in a writer, user id or
+people column as ClickHouse-only's lowerUTF8 does, whatever the database's locale.
+Postgres's lower() follows the locale, and under C it keeps `É`, so a statement folds the
+column under `"C"` instead, which lowers ASCII letters alone in any locale. Only a value
+longer in bytes than in characters can keep a capital that fold leaves, so each step first
+reads those values once. It then binds the user's spellings together with the `"C"` fold of
+each such value that lowercases to one of them: for `josé@x.io`, a writer `human:JOSÉ@x.io`
+adds `josÉ@x.io` (`server/erasure/store/pg_spellings.py`). A marker naming the user is
+matched by the spellings as given, under the database's locale, so under C a marker's
+capital beyond ASCII is not matched. The count of what a user erasure leaves
+(`memories_written_left`) groups such writers in its own statement and lowercases them in
+Python instead, so the polled `erasure.status` reads the heads once.
+
 The principal step first reads whose memory each one is, and which memories carry a
 marker naming the user, from the heads, the journal and ClickHouse's history
 (`memory_names`). It scans the journal under no lock, then runs in pages: transactions of
@@ -2799,12 +2813,12 @@ The blacklist sweep waits until ClickHouse holds the memory rows committed in th
 pattern's scope (503 `PROJECTION_BEHIND` past its wait), matches there with a sequential
 read, then pages through the live heads whose memory row ClickHouse keeps refusing (a
 parked delivery) in the deliveries' key order, so a sweep takes longer with the parked
-backlog `GET /v1/health?include=postgres` reports. It judges each head the authority
-holds with the same RE2 match before it tombstones it, and leaves a head whose version is
-above the tombstone's. Its `matched` counts what ClickHouse matched and the parked heads
-it tombstoned. A failed match query is answered in `error`. A failure while tombstoning
-is the call's error until a row may have landed, and after that the sweep answers what
-landed, with `error` set; `blacklist.add` reports either in `sweep_error` with the pattern
+backlog `GET /v1/health?include=postgres` reports. The delete then reads each head from the
+authority and judges it with the same RE2 match, and a head that moves after this read
+refuses the commit. Its `matched` counts what ClickHouse matched and the parked heads it
+tombstoned. A failed match query is answered in `error`. A failure while tombstoning is the
+call's error until a row may have landed, and after that the sweep answers what landed,
+with `error` set; `blacklist.add` reports either in `sweep_error` with the pattern
 kept. A commit whose answer was lost may have landed: its tombstones are in the
 authority, each with its audit row, and the answer does not count them; their
 `memory.tombstoned` events and `memory_drops` count are not sent.

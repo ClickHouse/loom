@@ -272,6 +272,33 @@ this filter, so the choice shows rows only for a search:
   memory, says "Reviews could not be checked, so no memory is shown." and offers **Retry**.
   A search that failed offers **Retry** too.
 
+The **Entity type** filter of Memories keeps the memories naming an entity of an accepted
+type or a subtype ([memories of one entity type](memory/search-and-ask.md#memories-of-one-entity-type)).
+Its options are the namespace's accepted types in tree order, a subtype named as a kind
+of its parent ("microservice, a kind of service"), read when it is first opened; with
+none accepted it says so and links to **Structure**. The type stays in the address, so a
+reload keeps it, and a namespace switch clears it. The bar holds it on a page of 1,140 px
+or more; a narrower one holds it in the row the **Filters** button opens. Like
+**Verified by another person**, the search applies it:
+
+- **No search typed.** The list shows no row and reads "Search to see memories naming an
+  entity of type" and the type.
+- **A search.** The list holds the ranked hits that pass, with no keyword matches and no
+  pages. When the type was checked on the ranked results alone the page says fewer
+  results may show, and when some hits could not be checked it says they were left out.
+- **Nothing passes.** "No memory here names an entity of type" and the type, with **Clear
+  filter**.
+- **A type no longer accepted.** A line under the filter says so; pick another or clear it.
+  A pending type's line says an admin accepts it in **Settings → Structure**. A search that
+  left the namespace out, as only another namespace it read accepts the type, says the
+  type is not accepted here in place of the empty list's words.
+- **Not applied.** A server a release behind names the field in `ignored_args`: the page
+  shows none of its hits, says "This server did not apply the Entity type filter; try
+  again after its upgrade." and offers **Retry**.
+
+**Another time** is unavailable while a type is picked, and the past list shows the
+filter off: a search at another time takes no type.
+
 A Memories search whose answer is missing a part shows "Part of this answer is missing:"
 over one line for each cause, above the hits it did find. Recall, the Documents page's **Find a
 passage** and the [Ask AI panel](#ask-ai)'s **Worklist** card show the same notice. The
@@ -3708,19 +3735,27 @@ subject the token acts for, shows the server's reason.
 For example, choose **Schedule a review or see who last checked an item** to
 open **Owners & review dates**. Choose **Revisit a pair allowed to coexist**
 to open **Exceptions** under **Conflicts**. Choose **Check a proposed fix and
-its evidence** to open **Corrections** under **Reports**. Access depends on
-your role in the selected namespace.
+its evidence** to open **Corrections** under **Reports**. The guide explains which
+actions your role allows. A viewer can read a proposal. An admin decides whether
+to share it with the team. Writers can file reports and read their own reports.
+Admins can investigate reports from anyone in the namespace.
 
 **To decide** holds pending decisions. **Browse** includes history and scheduled
 checks. The address carries the open tab (`?tab=proposals`), so a link, a reload
 and Back reopen it in its group.
 
 **To decide** shows a queue's tab while something waits in it, with how many, and the
-page opens on the first of them. A queue where nothing waits has no tab unless it is
-open or the address names it (`/admin/review_queue?tab=upstream`), and when nothing
-waits in any queue the page shows links to the available **Browse** tabs below
-"Nothing waits for a decision in team." Conflicts,
-Duplicates, Definitions and Reports also show history. Meetings and chat lists
+page opens on the first of them. A queue where nothing waits has no tab unless
+it is open or the address names it (`/admin/review_queue?tab=upstream`).
+
+When the visible lists are empty, the page offers links to **Browse**. If your
+role hides some totals, the empty message applies only to the queues you can
+see. If a count fails, open the list named in the notice. **Reports** and
+**Corrections** share a tab, but either count can fail on its own. A refresh
+can open a queue when work arrives on an empty page. A list you already
+opened stays open.
+
+Conflicts, Duplicates, Definitions and Reports also show history. Meetings and chat lists
 decisions marked wrong. While a queue has history to browse and nothing to decide,
 its tab appears under **Browse** without a count for a role that reads it. A tab that
 held something to decide while it was open stays under **To decide** after its last
@@ -4067,6 +4102,29 @@ related reports, each named by its kind and item, and what a maintainer decided.
 percent-encoded, lists the reports about one memory or document. A report that does not
 exist, or that is not the caller's to read, shows one notice and no dialog.
 
+**Answers**, offered to an admin of the namespace beside List and By revision, lists the
+namespace's labelled assistant answers ([answer
+feedback](../architecture/assistant.md#review-drafts-and-answer-reports)). Its name
+counts the answer reports that wait ("Answers (2 waiting)"): a person's thumbs-down with
+a note that no admin closed, which the tab's count and the sidebar badge count too. When
+the first count of a visit opens the Review queue on Reports, the first queue with
+something waiting, and only answer reports wait there, Reports opens on Answers.
+**Waiting** lists the answers that hold an answer report,
+over the whole retention; **All answers** lists the labelled answers of the last 30 days
+and filters them by label and by the labeler's kind. Each answer shows when it was
+answered, its run id, the label it counts, a Waiting badge, every labeler's latest label
+with its note (or "Note hidden: the answer read a namespace you can't read.") and the
+memories and documents it cited in namespaces the admin reads. After a person's `wrong`,
+which opens a review draft on each cited item, an item offers **Open its reports**, the
+Reports tab of the namespace that holds it filtered to its key; otherwise it offers
+**Report a problem…**. **Close** on a waiting label settles it; it is unavailable, with
+the reason, on a label whose note is hidden, since only an admin who reads the note may
+close it, and a refused close says "Not closed".
+`/admin/review_queue?tab=reports&reports_view=answers&answer_run=<run id>` opens one
+answer, under All answers with no filter, as the Ask AI worklist card's link does. A
+server that does not serve the answer labels shows "Answer labels are not available until
+the upgrade finishes".
+
 A person files a report with **Report a problem…**, which sits in a memory's **More**
 menu beside **This misled** and **Mark as wrong…**, under a document's preview on the
 Documents page, on each hit of its **Find a
@@ -4167,24 +4225,28 @@ A row opens the correction in place of the list, and **Back to corrections** ret
 it. `/admin/review_queue?tab=corrections&correction=<id>` opens one correction, and so does
 an address that carries `correction` and no `tab`. `for_report=<report id>` lists the
 corrections of one report, under a chip that names the report and removes the filter.
-The page shows:
+**Investigation** tells you whether the work is open, closed or cancelled.
+**Proposed changes** shows the current decision on a plan. A closed
+investigation can still have changes awaiting review. The report links to
+the correction and shows the decision when someone publishes or rejects the plan.
 
-- the id, the state, the result, the opener, the attempt, when it was opened and last
-  changed, **Reason**, **Cancelled by** and **Run** where the correction has them, and on
-  a stopped one "Interrupted: no write for longer than its idle limit" with that limit;
-- the inputs, each with the revision read when the correction was opened and **Changed
-  since** as under a stage, and the limits it was opened with;
-- each stage in the order recorded: its name, outcome and reason, and its cost in US
-  dollars with its tokens and model, marked **reported** when the host measured it and
-  **metered** when the server did;
-- under a stage, the references it inspected, each with its revision, **Changed since**
-  when the record was written again and "Changed since: not known" when the server
-  cannot tell; a reference the host did not read shows a gap in place of a revision,
-  **Not read: no access** or **Not read: missing**;
-- under a stage, the sources the host read under its own credentials, each with its
-  label, its address as text and its state followed by "not verified", and the references
-  the host named as the stage's outputs;
-- under the stages, the change plan of a correction that has one, described below.
+The correction shows the attempt, who opened it, when it changed and any
+result, reason, cancellation or linked run. An interrupted investigation
+shows its idle limit.
+
+- **Inputs** lists the revisions read when the investigation opened. **Changed
+  since** marks an input that has been written again.
+- If there is a change plan, review it after the inputs. The investigation
+  limits and stages follow it.
+- Each stage shows its outcome and reason, token use, model and cost in US
+  dollars. **Reported** means the host measured the cost. **Metered** means
+  the server measured it.
+- Each reference a stage inspected shows its revision. **Changed since**
+  marks a later write. **Changed since: not known** means the server cannot
+  tell whether the reference changed. **Not read: no access** and **Not
+  read: missing** explain a missing revision.
+- Each stage lists sources read with the host's credentials and the references
+  it produced. A source shows its label, address and state with “not verified”.
 
 Everything the server sends is drawn as plain text, with one exception: a reference that
 names a run or a report, and the correction's own run, is a link to that run or report
@@ -4206,9 +4268,8 @@ nothing and closes on the correction as it is. A refused cancel is one alert in 
 and the dialog keeps the reason that was typed. After a cancel the correction and the
 list are read again.
 
-A correction with a change plan shows the plan under its stages. Accepting a plan
-publishes its text to every reader of the rows it changes, so the page shows what the
-accept covers. The plan's head holds its state with how many of its
+Accepting a plan publishes its text to every reader of the affected rows.
+Check what the plan covers before you accept. The plan's head holds its state with how many of its
 changes are published, who decided it, on a rejected plan the rejecter's reason, and the
 first 12 characters of the plan's hash, which is what an accept approves. Each item
 shows, in the plan's order:
@@ -4783,8 +4844,13 @@ Where a person reaches each operation of this page that is not served the same w
 everywhere: the dashboard, the command line and MCP. HTTP and the five SDKs serve every
 operation.
 
+- `assistant.feedback.close` ([reference](../reference/operations/assistant.md#assistantfeedbackclose)):
+  in the dashboard, Review queue → Reports → Answers → Close;
+  `loom call assistant.feedback.close run_id=<run id> labeler=<labeler>`. Not served over
+  MCP: only a person settles a label
+  ([answer feedback](../architecture/assistant.md#review-drafts-and-answer-reports)).
 - `assistant.feedback.list` ([reference](../reference/operations/assistant.md#assistantfeedbacklist)):
-  the dashboard's client can list a namespace's answer labels, and no page shows them yet;
+  in the dashboard, Review queue → Reports → Answers;
   `loom call assistant.feedback.list namespace=<ns> include_notes=true`. Not served over
   MCP: an admin reads answer labels outside the chat
   ([answer feedback](../architecture/assistant.md#answer-feedback)).

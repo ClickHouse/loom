@@ -504,6 +504,80 @@ that fails also raises [LoomWorkerFailing](#loomworkerfailing); one whose passes
 or never end, raises only this alert: look for a pass held at its deadline or a process
 that stopped running it.
 
+## LoomTraceOrphans
+
+A process exported trace roots in the last hour that no request, worker pass or registered
+origin opened, for 15 minutes. Each entry point opens one root span and names its origin in
+`loom.root` (an HTTP op, an MCP tool call, a chat answer, a worker pass, a live leg, a CLI
+command or one unit of background work); any other root is an orphan, whose spans show
+apart from the work that caused them. The count is per process: each process counts the
+roots it exported and the rule fires per `instance`. A server process shows the same count
+as `trace_orphans` on its `/v1/health`. Workers in a child process
+(`LOOM_WORKERS_PROCESS=child`, the default) answer no `/v1/health`: their count shows only
+as that process's `loom.health.problems` and `loom.trace.orphan_roots` series. Work that
+can touch private sources runs untraced and is never counted.
+
+First step: in the backend the configured trace exporter sends to, filter the last hour's
+spans on `loom.trace.orphan = true` and group them by span name and instrumentation scope.
+With the ClickHouse traces table, for example:
+
+```sql
+SELECT SpanName, ScopeName, count()
+FROM default.otel_traces
+WHERE SpanAttributes['loom.trace.orphan'] = 'true' AND Timestamp > now() - INTERVAL 1 HOUR
+GROUP BY 1, 2
+ORDER BY 3 DESC
+```
+
+The fix is in code: the span name and scope name what opened the orphan, which needs a root
+of its own or to run untraced. File an issue naming the span. Raise
+`alerts.prometheusRule.traceOrphansThreshold` to silence a known orphan while its fix
+waits; the alert clears an hour after the last one.
+
+## LoomStuckWork
+
+The oldest work of one kind in a process has run `stuckWorkBudgetFactor` (2) times its
+budget, for `stuckWorkFor` (10 minutes). The alert's `kind` label names which:
+
+- a `request` is an HTTP op or an MCP tool call, aged by its Loom time (its wall time less
+  its waits on model providers, live upstreams and gates) against the largest budget its op
+  holds a call of its consumer to, its base budget or a shape's;
+- an `answer` is an assistant answer, from admission until its slot is given back, against
+  `LOOM_ASSISTANT_ANSWER_TTL_S`;
+- a `live_leg` is one leg of a live read, against the deadline of the read that runs it.
+
+Each process exports the `loom.inflight.*` gauges for its own work, so this query, with the
+alert's `kind`, names the process and the transport whose ratio fired:
+
+```promql
+max by (instance, loom_transport) (loom_inflight_oldest_budget_ratio{kind="request"})
+```
+
+The work is still running, so no ledger row names it yet. The first metrics export that
+reads an entry at twice its budget logs one warning, `work in flight at N times its budget`,
+with `kind`, `op` (`-` for an answer or a leg), `request` (the request id), `age_s` and
+`budget_s` (in seconds), and no tenant, argument or content; a process that exports no
+metrics logs none. At the chart's defaults the alert fires about ten minutes after that
+line.
+
+First step, by kind:
+
+- `answer`: the answer runs past the time-to-live that ends its model run, so its response
+  or its close has not ended. It holds one of its namespace's answer slots in that process,
+  and askers there read `OVERLOADED` once every slot is held
+  ([failures](../architecture/assistant.md#failures-and-next-steps)). The warning's request
+  id is the answer's, and its `assistant.ask` ledger row appears once the slot is given
+  back.
+- `request`: the warning names the op and the request id while the call runs, and the
+  ledger row of that request id appears when it ends. A request that never ends is a hang:
+  report it in an issue with the warning and a stack dump of the process taken before it
+  restarts. A restart ends it.
+- `live_leg`: the read that ran the leg returned it as `cut_off: deadline` and cancelled
+  it, but the leg has not ended: its engine's runner does not stop when cancelled. The
+  `live.leg` audit rows of the warning's request id name the registration and its engine;
+  report it in an issue with the warning. An upstream that answers with errors is
+  [`LoomLiveLegFailing`](#loomlivelegfailing).
+
 ## LoomAuditVerifyBehind
 
 Audit rows older than four hours are not verified yet, for 30 minutes. The runbook is in
@@ -922,8 +996,8 @@ Causes and remedies:
 ## LoomCodeTiersFailing
 
 Many entries of one code-index tier fail for a cause the operator owns or may own, across
-several orgs: a host, the egress path, a git proxy credential or an indexer image. The
-ratio and floors are the chart's `codeTier*` values
+several orgs: a host, the egress path, a git proxy credential, an indexer image or the
+dependents drain's pace. The ratio and floors are the chart's `codeTier*` values
 ([when a tier fails](code-index-operations.md#when-a-tier-fails)).
 
 First step: the code plane dashboard's failing-tiers tile splits the entries by kind and

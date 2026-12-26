@@ -14,6 +14,9 @@ Three surfaces are pinned:
 
 from __future__ import annotations
 
+import asyncio
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any
 
@@ -21,6 +24,7 @@ import pytest
 
 from server.memory import store as memory_repo
 from server.memory.store import lifecycle
+from server.memory.store.rows import next_version
 from tests.unit.memory_store import heads_from
 
 
@@ -123,12 +127,53 @@ async def test_cascade_writes_tombstoned_version_and_mirrors_embeddings(
     assert cascade_spy["mirror_versions"] == [ov["version"] for ov in cascade_spy["overrides"]]
 
 
+async def test_a_write_drawn_while_the_rows_are_read_or_judged_outranks_the_tombstones(
+    cascade_spy: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a cascade draws its version once it has read a row, or once `skip_on` is
+    free to judge it: a memory rewritten meanwhile would be deleted under the tombstone of
+    its old text."""
+    written: list[int] = []
+    read_heads = lifecycle.heads_by_ids_for_write
+    free = threading.Event()
+
+    async def read(*args: Any, **kw: Any) -> Any:
+        heads = await read_heads(*args, **kw)
+        written.append(next_version())  # a write of a row this read has passed
+        asyncio.get_running_loop().call_soon(let_go)
+        return heads
+
+    def let_go() -> None:
+        written.append(next_version())  # one that lands while the judge is not free
+        free.set()
+
+    def skip(_head: Any) -> bool:
+        written.append(next_version())  # one that lands as the row is judged
+        return False
+
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", read)
+    with ThreadPoolExecutor(max_workers=1) as judge:
+        judge.submit(free.wait, 10)
+        tombstoned = await memory_repo.tombstone_cascade_by_ids(
+            "o",
+            ["m1", "m2"],
+            when=datetime(2026, 9, 12),
+            ch=object(),
+            namespace="ns",
+            skip=skip,
+            skip_on=judge,
+        )
+    assert [t["memory_id"] for t in tombstoned] == ["m1", "m2"]
+    assert len(written) == 4
+    assert max(t["version"] for t in tombstoned) < min(written)
+
+
 @pytest.mark.asyncio
 async def test_a_cascade_draws_one_tombstone_version_and_goes_above_a_newer_head(
     cascade_spy: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The tombstones of a call share one version, drawn once every row is read; a head
-    read above it (written on a replica whose clock is ahead) is tombstoned just above it."""
+    """The tombstones of a call share one version, drawn before the read; a head read above
+    it (written since, or on a replica whose clock is ahead) is tombstoned just above it."""
     draws: list[int] = []
 
     def draw() -> int:
@@ -136,7 +181,7 @@ async def test_a_cascade_draws_one_tombstone_version_and_goes_above_a_newer_head
         return draws[-1]
 
     async def read(mid: str, **_: Any) -> memory_repo.MemoryRow:
-        assert draws == []  # drawn once every row is read, so a write before it sorts below
+        assert draws == [100]  # drawn before the read, so a write drawn during it stays
         row = _row(mid, f"k-{mid}")
         if mid == "newer":
             return row.model_copy(update={"version": 500})

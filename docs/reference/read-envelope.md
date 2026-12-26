@@ -13,16 +13,16 @@ reply budget, and how `render_next` renders a continuation for each transport.
 
 ## Envelope fields
 
-| Field                     | Type                    | Meaning                                                                                                                                                |
-| ------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `coverage`                | object or null          | What the read covered and what it may leave out ([coverage](#coverage)).                                                                               |
-| `applied`                 | list of objects         | Request options served differently from how they were asked.                                                                                           |
-| `truncated`               | boolean                 | The answer was shortened.                                                                                                                              |
-| `cut`                     | object or null          | Where the reply was cut, what it left out and the call that reads the rest.                                                                            |
-| `ignored_args`            | list of strings or null | Request fields this server does not read.                                                                                                              |
-| `namespaces_unread_count` | integer or null         | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike. Never the names. |
-| `set_changed`             | boolean or null         | The set a continuation reads changed since its first page.                                                                                             |
-| `audience`                | string, absent if none  | The audience a content read was served for, as sent.                                                                                                   |
+| Field                     | Type                    | Meaning                                                                                                                                                                                                                                                                    |
+| ------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `coverage`                | object or null          | What the read covered and what it may leave out ([coverage](#coverage)).                                                                                                                                                                                                   |
+| `applied`                 | list of objects         | Request options served differently from how they were asked.                                                                                                                                                                                                               |
+| `truncated`               | boolean                 | The answer was shortened.                                                                                                                                                                                                                                                  |
+| `cut`                     | object or null          | Where the reply was cut, what it left out and the call that reads the rest.                                                                                                                                                                                                |
+| `ignored_args`            | list of strings or null | Request fields this server does not read.                                                                                                                                                                                                                                  |
+| `namespaces_unread_count` | integer or null         | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike. Never the names. On `knowledge.get` with `links`: the caller's namespaces past the fan-out cap, whose links the graph does not read. |
+| `set_changed`             | boolean or null         | The set a continuation reads changed since its first page.                                                                                                                                                                                                                 |
+| `audience`                | string, absent if none  | The audience a content read was served for, as sent.                                                                                                                                                                                                                       |
 
 An `applied` entry:
 
@@ -724,7 +724,7 @@ to run the search again, as is a `memory.search` page that answers `page_expired
 
 A `memory.search` reply cut by its budget parks the hits it left out, each with its text,
 its identity and its version, as a page of the same kind as its ranked tail, under the
-filters its hits were kept by (`reviewed_only`, `since` and `until`, the hard tag filter),
+filters its hits were kept by (`reviewed_only`, `since` and `until`, `entity_type`, the hard tag filter),
 and names the call that reads it in `cut.next`: the call with that `page`. The page is read
 with the checks of any `memory.search` page and runs no search, and a page cut again parks
 its own dropped hits under the same filters, so every page of a reviewed-only search checks

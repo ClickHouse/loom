@@ -577,6 +577,9 @@ memory tables of a Postgres-mode deployment, whose merged parts mix ages, it mov
 The memory window reaches `memory_versions` too, as `created_at + N days` with no warm
 tier, so a key's version history leaves with the key
 ([retention and erasure](../features/memory/retention-and-erasure.md#configured-retention)).
+The windows of `memory_embeddings` and `chunks` reach their vector index tables and those
+tables' staging tables the same way, with no warm tier, so a graph never moves to the warm
+volume ([the index build](#the-index-row-is-written-first)).
 `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` gives `memory_usage_events` one window for every
 namespace, with no stamps and no warm tier, and its readers count credits by it
 ([the usage ledger](../features/memory/retention-and-erasure.md#the-usage-ledger)).
@@ -1055,7 +1058,8 @@ Two tables declare a `vector_similarity` index: `chunk_vectors`, the index table
 document vectors, and `memory_vectors`, the one for memory search documents
 ([the memory vector index](#the-memory-vector-index)). This section describes
 `chunk_vectors`; the memory index follows its layout. A row is a chunk's key, its
-identity columns and a copy of its vector from `chunks`. A write inserts a chunk's row
+identity columns, its `created_at` and retention stamps, and a copy of its vector from
+`chunks`. A write inserts a chunk's row
 there when the namespace's document vector search method is `hnsw`
 ([the index row is written first](#the-index-row-is-written-first)), and the index
 build copies the chunks that were there before.
@@ -1345,11 +1349,27 @@ and a restore copy the rows of the chunks they make live. A build fills and chec
 staging table of the same columns, keys and index, `chunk_vectors_staging`, which no
 search reads; on the index table, which searches read, it issues the catch-up's and the
 audit's `INSERT`, `REPLACE PARTITION` from the staging table and `DROP PARTITION ID`,
-and nothing else: no row delete, no mutation and no `OPTIMIZE`. A pass reads the state
-table once, one row per
-namespace with every age computed by ClickHouse from its own clock. With no namespace
-whose method is `hnsw` that read is the whole pass, and once an hour a read of the
-table's partition metadata.
+and nothing else: no row delete, no mutation and no `OPTIMIZE`. Rows leave the index
+table one by one only by the TTL of `chunks`, which both tables share: an index row
+carries its chunk's `created_at`, a revision copy gives the chunk and its index row one
+time, and in a namespace whose chunks expire neither the build nor a restore's fill
+copies a chunk past its expiry, and the build builds the index again when its audit
+counts rows more than twice `merge_with_ttl_timeout` past it, the old graph serving
+until the new one moves in. ClickHouse picks a partition's TTL merge at most every
+`merge_with_ttl_timeout`, and on the index table that merge builds the merged part's
+graph, which can take as long again: a row that waits less may be in a merge that runs.
+A part `REPLACE PARTITION` moves keeps the TTL it was written under, and the rows that
+expired while its build ran wait for its TTL merge: the audit begins no such build
+until the parts are twice `merge_with_ttl_timeout` and an audit period old, or it would
+begin one after every build that runs longer than that. A `MATERIALIZE TTL` on
+these tables records each part's expiry and rewrites no part
+(`materialize_ttl_recalculate_only`), so it builds no graph again. The staging table's
+merges leave the graph out, so its TTL drops only a part whose every row expired
+(`ttl_only_drop_parts`): the rows that expire during a build move in with their part,
+and the index table's TTL merge removes them. A pass reads the state table once, one row
+per namespace with every age computed by ClickHouse from its own clock. With no
+namespace whose method is `hnsw` that read is the whole pass, and once an hour a read of
+the table's partition metadata.
 
 The worker runs one index engine that any source table can use
 (`server/core/vectors/index/`). The engine takes an `IndexSpec`: a plane's index and
@@ -1369,12 +1389,17 @@ the newest, another model than the serving one or another width than the declare
 index's, when a process below the state table's migration beat since the build was last
 vouched for, when a key is in the partition twice, and when dead rows pass their bound.
 A reset whose drop is still to come belongs to an erasure: the build waits for the
-erasure's second `reset`. No build moves while a process below the staging tables'
-migration (`IndexSpec.staging_migration`) is live: such a process builds in the index
-table itself. A ready index is still vouched for meanwhile, and its audit begins no
-build: a worn index is built again at its first audit after the gate. A purge request
-waits for the gate unaudited: each pass vouches for the index, finds the request again
-and skips the audit, and the first pass after the gate begins the build. The steps,
+erasure's second `reset`. No build moves while a process below the staging table's
+migration (`IndexSpec.staging_migration`) is live. For documents that is the migration
+that creates the staging table, and such a process builds in the index table itself. A
+ready index is still vouched for meanwhile, and its audit begins no build: a worn index
+is built again at its first audit after the gate. A purge request waits for the gate
+unaudited: each pass vouches for the index, finds the request again and skips the
+audit, and the first pass after the gate begins the build. For memory the staging
+table's migration is the key leg's, which adds `leg` to it and is the state table's
+migration too: such a process builds through the staging table without `leg`, and the
+build waits and vouches for nothing, as it does while any process below the state
+table's migration is live. The steps,
 each resumed from the `build` row by whichever process runs the next pass, each logged
 at info when the row first names it:
 
@@ -1888,8 +1913,9 @@ among those candidates too, so an index row whose chunk was retired or deleted c
 spare key or a fallback and never a silent miss. A candidate statement that returns
 fewer rows than it was asked for, and fewer than the builds counted when they last
 vouched for the indexes (`rows` in each `build` row's `detail`), is no page:
-`chunk_vectors` loses rows only by a partition drop or a build's swap, so such an index
-is empty or being built again. A filtered read whose page is short asks the graph once more at the
+`chunk_vectors` loses rows only by a partition drop, a build's swap or a TTL merge of
+rows past their expiry, so such an index is empty, being built again or lost rows the
+next pass records. A filtered read whose page is short asks the graph once more at the
 ceiling, when the rows its namespaces rescore there stay under the rescoring bound, and
 reads every key of that answer the first read did not, so no chunk the first read found
 is served ahead of a nearer one only the refill returned; still short, or with no such
@@ -1965,7 +1991,7 @@ label removals narrow, by its scan, named `filtered`: it names neither `permissi
 | a filtered read's candidates           | 10 times        | `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER`                          |
 | spare keys the keyed read takes        | 10              | `CANDIDATE_SPARE_KEYS`                                         |
 | the candidate statement's time limit   | 1 s, 0.1 to 5 s | `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS`, `SEARCH_READ_MAX_SECONDS` |
-| the filter count's time limit          | 0.25 s          | `FILTER_MATCH_SECONDS`                                         |
+| the filter count's time limit          | 0.25 s          | `FILTER_COUNT_SECONDS`                                         |
 | how long a failed index is left alone  | 30 s            | `INDEX_SKIP_SECONDS`                                           |
 
 The spare keys are provisional, as the rescoring bound is.
@@ -2045,18 +2071,41 @@ and serves only each row's newest version.
 ### The memory vector index
 
 `memory_vectors` is the index table of `memory_embeddings`, with its state in
-`memory_vector_state` (`server/memory/domain/vector_index.py`). It is built and verified,
-and no search reads it yet. It shares the document index's build, its state slots and
-its checks (`server/core/vectors/index/`); what differs is below.
+`memory_vector_state` (`server/memory/domain/vector_index.py`). It shares the document
+index's build, its state slots and its checks (`server/core/vectors/index/`); what
+differs is below. Memory search reads it for a scope whose method is `hnsw`
+([vector methods of memory scopes](memory-architecture.md#vector-methods-of-memory-scopes)).
 
 **One partition per `(org, namespace, embedding_model, scope)`.** A search reads either a
-namespace's own rows or its shared rows, so each scope has its own graph. A row is
-the 6-tuple `(scope, agent, user_id, session_id, memory_key, version)`, its `created_at`
-and a copy of its vector. Every version is its own row, so the table needs no `FINAL`.
+namespace's own rows or its shared rows, so each scope has its own graph. One build
+of the namespace fills both, under the namespace's `build` row. A row is the 7-tuple
+`(scope, agent, user_id, session_id, memory_key, version, leg)`, its `created_at` and a
+copy of a vector: the version's value vector (`leg` `value`), or its key vector (`key`).
+Every version is its own row, so the table needs no `FINAL`.
+
+**Two legs.** A version whose key vector has the build's width gets a key row beside its
+value row, so the graph holds both vectors the fact statement scores a memory by, and
+its build checks recall on each. The graph folds a key's two rows into one candidate at
+the nearer of their distances, and the keyed read orders the candidates by the value
+distance, as the scan does: a key row adds a row to a page only where the read missed
+that memory's value row, never one the scan's order leaves out. The cost: key rows
+double a graph's rows and the vector bytes its fill reads and writes, and take up to
+half of each read's candidates. So a read asks for twice the candidates a read of value
+rows would, clamped to `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`, and a statement of more
+rows than half the ceiling, which a read of half key rows could not fill, is scanned
+(`page_size`: a pool above 125 at the defaults). Writes send key rows once every live
+process runs migration 450 (`instances.fleet_at_cached`,
+[rolling upgrades](rolling-upgrades.md)), which is also the index's migration: no build
+begins while a process below it is live, so a build's walk always copies both legs. The
+recall check samples both legs, at least ten rows of each the staging table holds,
+scores each one against the exact scan of its own source column, and passes a graph
+only when each leg reaches the floor; the `build` row keeps each leg's recall under
+`checked_recall_legs`.
 
 **The row predicate.** A row goes in for a `memory_embeddings` version that has no
 tombstone, a status an unfiltered search serves, a type it reads, and the model and the
-width the namespace's `build` row names. A stub (no vector yet) gets none. The index
+width the namespace's `build` row names. A stub (no vector yet) gets none, and a version
+with no key vector of that width gets no key row. The index
 rows of a batch are inserted before the batch itself, in blocks of at most 100
 partitions, at the three statements that insert search documents, from the state of
 each org read before the write takes any lock
@@ -2066,7 +2115,7 @@ write before any search document goes in.
 **Dead rows and their bound.** An index row that is not the servable head of its key is
 dead: a revised version, the version under a tombstone, a key the store no longer
 holds. The audit counts them one batch of keys at a time. The index is built again from
-an empty partition when it holds more dead rows than live ones, or a key twice. There
+an empty partition when it holds more dead rows than live ones, or a row twice. There
 is no age bound: a dead row is the vector of a version `memory_embeddings` still holds,
 so it holds nothing its source does not. A namespace rebuilds after about as many
 indexed revisions as it holds heads.
@@ -2105,14 +2154,18 @@ copy follows each (`tests/unit/test_memory_vector_delete_sites.py`):
   window, the same namespace overrides and no warm tier, so the graphs stay on the hot
   volume, and another on `memory_vectors_staging`: a part keeps the TTL facts it was
   written under when the build moves it into the index table, and a TTL merge selects a
-  part by them. An index row carries its source row's retention stamps. Under the Postgres
-  authority neither table has a TTL.
+  part by them. The staging table's TTL drops only whole parts, as the documents' does.
+  An index row carries its source row's retention stamps. Under the Postgres authority
+  neither table has a TTL.
 
 A tombstone keeps the row's version and its vector in `memory_embeddings`, so it needs
 no change in the index: the audit counts the copy dead.
 
-**Which namespaces get an index.** A namespace whose `method` row says `hnsw`; the
-worker `memory_vector_index` writes no such row. Its build takes a build slot and
+**Which namespaces get an index.** A namespace whose `method` row says `hnsw`, which
+`knowledge.vector_search_set` writes for the `memory` class; the worker
+`memory_vector_index` writes no such row. Migration 450 writes `default` over each one
+written in the worker's name by a build of the memory index that chose its own
+namespaces ([upgrades](../operations/upgrades.md#memory-search-reads-its-graphs)). Its build takes a build slot and
 counts against the same memory budget as the document index's, since both index tables
 share ClickHouse's index cache, and the partitions are bounded by what that budget
 holds. A budget of `0` turns both indexes off and drops every partition. An operator
@@ -2164,11 +2217,11 @@ that went on would leave a live chunk out of the copy. A chunk statement that fa
 after its copy statement leaves copy rows with no live chunk, as it leaves index rows.
 
 **The vector is stored in the copy.** Every chunk write takes its copy rows, with no
-gate: migration 441 applies only once every namespace's copy is complete
-(`prechecks.copy_backfill_complete`), and the build before it, which serves beside it
-during a rolling upgrade, writes and erases the copy too. Once every live replica of
+gate: before it applies migration 441, the runner copies the rows each namespace's copy
+lacks (`prechecks.copy_backfill_complete`), and the build before it, which serves beside
+it during a rolling upgrade, writes and erases the copy too. Once every live replica of
 every deployment runs migration 441 (`chunk_writes.vectors_dropped`, read through
-`machines.fleet_at_cached` at every write), a chunk row of a
+`instances.fleet_at_cached` at every write), a chunk row of a
 namespace whose vector is in the copy (`vector_copy.drops_vector`: every namespace but
 an access mirror and a derived shadow) stores an empty `embedding` beside its
 `embedding_dim`, and a copy of chunks takes the vectors of its copy and index rows from
@@ -2510,12 +2563,13 @@ namespaces. Such an erasure goes on, at the first hold of a run of its step, onl
 the holds of its own saga, which the row names (`members_by`, a digest of the saga and
 the rows it erases): another writer's mean may hold a vector of the erasure's that the
 TTL took since, and a writer that moves a cluster such a re-centre covers drops the
-name. A namespace where its own re-centre ended (`recentred_by`) and none of its rows is
-left is not moved again: they went in the hold that ended it. So no centroid keeps the
-vector of a row an erasure reaches; a user whose documents the documents' own retention
-took as well leaves nothing for an erasure to find. The means are read a statement per
-batch of clusters holding at most 1,000,000 rows by the generation's counts, whose sort
-key leads to those clusters' granules alone. Each re-centre is counted in
+name. A namespace where its own re-centre ended (`recentred_by`), where no other writer
+moved a cluster since and none of its rows is left, is not moved again: no centroid
+holds one. So no centroid keeps the vector of a row an erasure reaches; a user whose
+documents the documents' own retention took as well leaves nothing for an erasure to
+find. The means are read a statement per batch of clusters holding at most 1,000,000
+rows by the generation's counts, whose sort key leads to those clusters' granules alone.
+Each re-centre is counted in
 `loom.vector_ivf.recentres`. A namespace erasure with no legal hold deletes the
 namespace's rows, every generation of its centroids and its `generation` and
 `maintenance` rows under the lease, then the clusters it read from its `recentre` row,
@@ -3089,13 +3143,13 @@ Loom deletes memory by writing a tombstone version (`tombstoned_at` set, every o
 carried). It is visible to the next `FINAL` read, keeps prior versions in `memory_versions`.
 Only a removal that recorded no permanent refusal has a restore window: an automatic
 retirement, or a version withdrawn by `memory.delete_version` with `withdraw_version`.
-Physical removal
-is for erasure, documents removed for privacy and the decisions mined from them, stale
-vector caches, runner state, the supersession rows `knowledge.restore` removes, the retired
-chunk versions of imported documents, an instance transfer's stored bundle and older
-versions, the audit chain's markers of removed receipts once expiry covers their windows,
-the lineage links `assert_lineage_links` erases, and the entity records a catalogue retired
-longer ago than `knowledge_entity_catalog_history_days`.
+Physical removal is for erasure, documents removed for privacy and the decisions mined from
+them, stale vector caches, runner state, the supersession rows `knowledge.restore` removes,
+the retired chunk versions of imported documents, an instance transfer's stored bundle and
+older versions, the audit chain's markers of removed receipts once expiry covers their
+windows, the lineage links `assert_lineage_links` erases, the entity records a catalogue
+retired longer ago than `knowledge_entity_catalog_history_days`, and the triples of one
+adapter, with their memory links, that `facts.expire_by_adapter` expires.
 
 - **`knowledge.restore`** runs a lightweight `DELETE FROM loom.chunk_supersessions` for the
   rows one delete wrote: the document's `source_uri`, the ingestions of its revision and
@@ -3394,6 +3448,15 @@ longer ago than `knowledge_entity_catalog_history_days`.
   mutation on either table waits and names a failing one's reason in its outcome; it
   never kills one.
 
+- **An adapter's expired triples** (`facts.expire_by_adapter`,
+  `server/memory/app/facts.py`) leave by one `ALTER TABLE loom.entity_triples DELETE` and
+  one `ALTER TABLE loom.entity_triple_memories DELETE`, each scoped to the org, the
+  namespace and the adapter the caller names, and to the rows at or below the
+  `max_confidence` it names. A count reads both tables first, and each delete is sent only when its table
+  holds such a row, inside the removal's governance journal entry, and is not waited for.
+  A mutation is no insert, so the op then raises the namespace's graph-write mark itself:
+  without it, a walk remembered before the delete would serve the expired triples.
+
 - **The `entity_communities` pass** removes a namespace's rows of
   `loom.entity_communities` with a lightweight `DELETE FROM` when its tested read finds
   no pair a live row names (`server/memory/app/entity_communities.py`): a pass with no
@@ -3685,6 +3748,13 @@ longer ago than `knowledge_entity_catalog_history_days`.
   version could restore it after a concurrent erasure; this mutation changes no payload or
   version and cannot create a row. The request returns when the mutation is accepted, and
   a retry asked again while its mutation is unfinished in `system.mutations` submits none.
+- **A pattern's hit count** (`blacklist_guard.note_hit`) is an
+  `ALTER TABLE loom.blacklist UPDATE hit_count = hit_count + …, last_hit_at = …` of the
+  pattern that refused a write, by its `pattern_id`, journaled (`governed_write`) and not
+  waited for (`mutations_sync = 0`). Each process writes a pattern's count at most once
+  every 30 seconds, adds the refusals in between to the next write, and writes what is
+  left at shutdown (`flush_hits`), so a client retrying a refused write does not queue a
+  mutation per refusal. A write that fails is dropped: counting never fails the refusal.
 - **A table moved to Postgres** is emptied once, by the first boot under the Postgres
   authority (`server/core/mode_steps.py`): once the step's copy of the rows still owed
   has committed, its clear submits `ALTER TABLE … DELETE WHERE 1` with
@@ -3740,6 +3810,12 @@ longer ago than `knowledge_entity_catalog_history_days`.
   mutation. Under the Postgres authority the budgets are `loom.upstream_budgets` rows
   and no request reaches the KeeperMap; under either authority an org's deletion drops
   the org's keys ([upstream budgets](upstream-budgets.md)).
+- **Leases** (`server.core.leases`) held as keys of the KeeperMap table
+  `loom._migration_lock`, as every lease is under the ClickHouse authority, are taken by
+  a strict-mode `INSERT`. The takeover of an expired key and a renewal are strict-mode
+  `ALTER … UPDATE`s conditioned on the holder, and the release of one key or of a wave
+  is a strict-mode `ALTER … DELETE` of the caller's own keys. All are Keeper key
+  operations, not MergeTree mutations ([leases](storage-layout.md#leases)).
 - **Grant change and account claims** are leases (`server.core.leases`): keys of
   `loom._migration_lock`, or `loom.leases` rows under the Postgres authority. A grant
   change holds the grant's claim from its read to its write, so a concurrent change of
@@ -3768,6 +3844,14 @@ longer ago than `knowledge_entity_catalog_history_days`.
   delete. One strict-mode Keeper delete per table; a key written meanwhile fails it and the
   next sweep retries. In Postgres mode the same pass deletes the `loom.leases` rows an hour
   past their expiry ([leases](storage-layout.md#leases)).
+- **Retired process registrations.** At most once an hour in the leading process, the
+  workers leader's sweep of stopped processes deletes the participants of
+  `loom._provider_participants` retired more than a day ago
+  (`provider_participants.prune_retired`). It reads up to 1,000
+  whose newest row is a certified retirement that old, reads their newest rows again,
+  and sends one `ALTER TABLE … DELETE` by participant id, not waited for, of every
+  version of each still at that retirement. A retired id never registers again, so no
+  later row of it is lost, and the table holds no content.
 - **Cell probe nonce.** `loom cell prepare` writes a nonce under the `cell-probe` key
   of `loom._migration_lock` for the router to read back through the cell's probe
   listener, then drops that key while it still holds that nonce, as a lease is released:
@@ -3782,7 +3866,8 @@ longer ago than `knowledge_entity_catalog_history_days`.
   again, and the orgs' rows that pass attached to it here go first, with
   `ALTER TABLE … DELETE IN PARTITION ID … WHERE org IN …` and `mutations_sync = 2`; an org
   the source no longer holds at a later pass loses every row earlier passes copied of it,
-  table by table, with `ALTER TABLE … DELETE WHERE org IN …`. Those rows are the absorb's
+  table by table, with `ALTER TABLE … DELETE WHERE org IN …`, and so does every org the
+  absorb's record names when `--abandon` ends it. Those rows are the absorb's
   own copy: its first pass refuses orgs with any row here in a table it copies, the SLI
   roll-up's included (`held_rows`), and their accounts, grants and sign-in links land
   last, in the last pass with the source stopped. Once the Postgres copy committed,

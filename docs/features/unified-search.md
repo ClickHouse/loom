@@ -63,19 +63,19 @@ absent) and is not listed in `coverage`. `live` is asked for by its own argument
 
 `coverage` lists one leg per corpus searched, in that order ([read envelope](../reference/read-envelope.md#legs)):
 
-| State         | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `searched`    | The section answered; `hits` counts the hits it serves.                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `partial`     | A namespace limit left readable namespaces unread, named in `namespaces`: `fanout_limit` for the fan-out (below), or `scope_ceiling` on the memory leg. The live leg when some of its sources served hits and others did not; each source's own leg says why.                                                                                                                                                                                                                                         |
-| `cut_off`     | `deadline` when the search's deadline cancelled the section, or a live source's leg missed the live deadline; `timeout` when its own bound did, such as the tracker search's.                                                                                                                                                                                                                                                                                                                         |
-| `unavailable` | The section failed, or a live source failed or its hits failed their check before the answer; `reason` is the error code, such as `BACKEND_UNAVAILABLE` or `INTERNAL_ERROR`, or the live source's reason.                                                                                                                                                                                                                                                                                             |
-| `skipped`     | The section cannot answer the request: `filtered_out` under `reviewed_only` or a literal filter the section cannot apply ([literal filters](#literal-filters)), `identity` for conversations and the tracker under a token scoped below the namespace, `no_query` for conversations without words or a `contains`, `not_permitted` for live sources the caller may not search, `not_configured` for live sources when the caller has none connected and reads no live source with a search operation. |
+| State         | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `searched`    | The section answered; `hits` counts the hits it serves.                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `partial`     | A namespace limit left readable namespaces unread, named in `namespaces`: `fanout_limit` for the fan-out (below), or `scope_ceiling` on the memory leg. The live leg when some of its sources served hits and others did not; each source's own leg says why.                                                                                                                                                                                                                                                        |
+| `cut_off`     | `deadline` when the search's deadline cancelled the section, or a live source's leg missed the live deadline; `timeout` when its own bound did, such as the tracker search's.                                                                                                                                                                                                                                                                                                                                        |
+| `unavailable` | The section failed, or a live source failed or its hits failed their check before the answer; `reason` is the error code, such as `BACKEND_UNAVAILABLE` or `INTERNAL_ERROR`, or the live source's reason.                                                                                                                                                                                                                                                                                                            |
+| `skipped`     | The section cannot answer the request: `filtered_out` under `reviewed_only`, `entity_type` or a literal filter the section cannot apply ([literal filters](#literal-filters)), `identity` for conversations and the tracker under a token scoped below the namespace, `no_query` for conversations without words or a `contains`, `not_permitted` for live sources the caller may not search, `not_configured` for live sources when the caller has none connected and reads no live source with a search operation. |
 
 The answer is `complete` when every leg it lists was searched or skipped for a reason the request gave, every
 source it lists is current, no source is named in `connect_to_read` or `source_withheld` and no copy was withheld; a
 trim never makes it incomplete. The `tracker` leg is listed
-only to a caller who may read a tracker namespace, except under `reviewed_only`, a literal filter or a token scoped
-below the namespace: no tracker discovery runs then, and the leg is listed skipped either way.
+only to a caller who may read a tracker namespace, except under `reviewed_only`, `entity_type`, a literal filter or a
+token scoped below the namespace: no tracker discovery runs then, and the leg is listed skipped either way.
 
 The knowledge leg also says how its keyword ranking scored (`lexical`: `exhaustive`, `pruned` or `capped`, the last
 leaving it `partial` with `lexical_capped`). `coverage.sources` lists the active sources of the namespaces the
@@ -135,6 +135,7 @@ that answered, and their matches stay.
 | `live`               | Default false. Add ephemeral hits from the asker's connected sources and the namespaces' live sources on a first-page search without tags, excluded tags or a date window.                                                                                                                                               |
 | `live_deadline_ms`   | Milliseconds the live section may take, 1–600,000; unset uses `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S` ([below](#live-connected-sources)).                                                                                                                                                                                 |
 | `reviewed_only`      | Default false. Keep only the memory rows a person other than their writer verified; the other sections are not searched ([below](#reviewed-rows-only)).                                                                                                                                                                  |
+| `entity_type`        | Keep only the memory rows naming an entity of this accepted type or a subtype; the other sections are not searched ([below](#memories-of-one-entity-type)).                                                                                                                                                              |
 | `include_superseded` | Default false. Also serve the facts a later write replaced, each labelled as replaced ([below](#replaced-facts)).                                                                                                                                                                                                        |
 | `snippet_chars`      | 40–4,000: cut each document hit's text to a window around the match ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                               |
 | `fields`             | Only these hit fields; each hit keeps what addresses it ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                                           |
@@ -1018,9 +1019,12 @@ alone filters nothing and skips no section. The counts are the answer's top-leve
 `facet_counts`, over every readable item that passes the filters and exact-text
 predicates, whatever the ranking; a count that left items out, could not be read or ran
 past the call's budget is the coverage leg `facet_counts`, beside the section's hits. A
-facet that `knowledge.search` would refuse fails the call with the same 422 and reason
-before any section runs, and a time field beside either is refused with 422
-`facet_past_time`. A count over a person field where a namespace the search reads turned
+facet condition, or a field to count, that `knowledge.search` would refuse fails the call
+with the same 422 and reason before any section runs, and a time field beside either is
+refused with 422 `facet_past_time`. With `facet_counts` alone, a read of the knowledge
+scope or of its declared fields that fails, or a scope past a read's bound, lists the
+knowledge section `unavailable` instead, and the other sections serve. A count over a
+person field where a namespace the search reads turned
 [person grouping](namespaces-and-sharing.md#person-grouping) off is such a refusal,
 `person_grouping_denied`, naming the field and the namespaces that deny it. `fields`
 naming `facets` serves each knowledge hit's facet values. The coding and tasks tiers'
@@ -1068,6 +1072,42 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
   -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
   -d '{"org": "acme", "namespace": "team-a", "query": "when can we deploy?", "reviewed_only": true}'
 ```
+
+### Memories of one entity type
+
+`entity_type` makes `loom_search` and `search.query` answer only the memory rows naming an
+entity of that accepted type or a subtype ([the rule](./memory/search-and-ask.md#memories-of-one-entity-type)).
+The memory leg runs with the field over the namespaces it reads, the scoped repository's
+decisions among them (a repository whose vocabulary has no such type adds none). The
+other corpora hold no typed entities, so their legs do not run, as under `reviewed_only`:
+`knowledge`, `profile` and `conversations` answer `{"results": [], "skipped":
+"entity_type"}` and the tracker, live and catalogue sections are not searched. With
+`reviewed_only` beside it, they name `reviewed_only`.
+
+The memory section carries `type_check`, the repository pass's included: a repository
+whose vocabulary has no such type is in `skipped`, and a pass whose check could not
+decide makes it `partial`, whether or not a decision joins. Over MCP the text names the corpora left
+unsearched, `Not searched (entity_type filters memories only): knowledge, profile,
+conversations, tracker`, and adds a line for each namespace the type was checked on
+ranked results in or not searched in, and one when hits could not be type-checked. The
+field is listed on the `core`, `tracker`, `tasks`, `readonly` and `all` listings and a
+union of one of them with `context`, and served but not listed on `coding`, `atomic`,
+`context` alone and a union with `coding` or `atomic`.
+
+Later pages differ by what they continue. The page the memory section's `cut.next` names,
+which repeats `entity_type`, serves the memory search's parked tail with the `type_check`
+of that search's own pass: not of the taken-up or private-note reads beside it, nor of
+the repository pass, which runs on the first page alone, and less any namespace its
+reader no longer reads. A page of the hits a reply budget cut from the answer serves the
+typed rows its first call kept and carries no `type_check`: the first answer's check
+names where they were searched. Over MCP a page call that sends no type reads the check's
+lines as `The search's entity_type ...`.
+
+A refusal of the memory leg is the call's answer, a 422 or a 503 (the type resolves in
+no namespace read, `entity_type_scope`, `ontology_unread`, `entity_types_unread`); a time
+field is refused beside the field. A search under the field records no
+[knowledge gap](../architecture/knowledge-gaps.md). A server that does not know the
+field answers every section untyped and names it in `ignored_args`.
 
 ### Replaced facts
 

@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from server.identity.app import namespace_ontology
-from server.identity.domain.ontology_layers import OntologyEntry
+from server.identity.domain.ontology_offer import OfferedType
 from server.identity.domain.type_tree import TypeEntry, build
 from server.identity.store import ontology as ontology_store
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
@@ -508,22 +508,24 @@ async def test_the_ontology_read_cuts_a_types_description_on_a_character(
     )
     monkeypatch.setattr(ontology_store, "_default_client", lambda: ch)
     namespace_ontology._ontology_cache.clear()
-    # 160 characters of two bytes each, none split; a verb's description is unused; by
-    # kind, then name; a tombstoned entry is not read.
-    assert await namespace_ontology.load_ontology("o-cut", "n") == (
-        OntologyEntry("entity_type", "person", "a human", ""),
-        OntologyEntry("entity_type", "team", "é" * 160, ""),
-        OntologyEntry("relation_verb", "own_by", "", ""),
+    # 160 characters of two bytes each, none split; a verb is offered by name; each kind
+    # by name; a tombstoned entry is not read.
+    offerable = (await namespace_ontology.load_snapshot("o-cut", "n")).offerable
+    assert offerable.types == (
+        OfferedType("person", "a human", (), ""),
+        OfferedType("team", "é" * 160, (), ""),
     )
+    assert offerable.verbs == ("own_by",)
 
 
 @pytest.mark.asyncio
 async def test_a_type_set_holds_the_entities_its_types_type_at_most_most_a_namespace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Every entity a row of the namespace gives one of the set's types, once; none of
-    another namespace, another org or another type. Past `most` the read stops; past its
-    row cap it fails (code 158), as `type_filter.entity_set` reads it."""
+    """Every entity a row of the namespace gives one of the set's types, once, in one array
+    a namespace; none of another namespace, another org or another type. Past `most` a
+    namespace's read stops; past its row cap the read fails (code 158), as
+    `type_filter.entity_set` reads it."""
     ch = KeptCH(tmp_path, "SET enable_quantized_codec = 1", ddl("entity_type_rows"))
     await ch.insert(
         "loom.entity_type_rows",
@@ -537,13 +539,18 @@ async def test_a_type_set_holds_the_entities_its_types_type_at_most_most_a_names
         ],
     )
 
-    async def entities(most: int) -> list[tuple[str, str]]:
-        sql, params = entity_type_rows.type_set_sql("o", {"n": {"service", "api"}}, most=most)
+    async def entities(most: int, **more: set[str]) -> list[tuple[str, str]]:
+        sets = {"n": {"service", "api"}, **more}
+        sql, params = entity_type_rows.type_set_sql("o", sets, most=most)
         rows = await ch.query_all(sql, params=params)
-        return sorted((r["namespace"], r["entity"]) for r in rows)
+        assert len(rows) == len({r["namespace"] for r in rows})
+        return sorted((r["namespace"], e) for r in rows for e in r["entities"])
 
     assert await entities(10) == [("n", "checkout"), ("n", "ledger")]
     assert len(await entities(1)) == 1
+    both = await entities(10, elsewhere={"service"})
+    assert both == [("elsewhere", "search"), ("n", "checkout"), ("n", "ledger")]
+    assert sorted(ns for ns, _ in await entities(1, elsewhere={"service"})) == ["elsewhere", "n"]
     monkeypatch.setattr(entity_type_rows, "TYPE_SET_ROWS_MAX", 2)
     with pytest.raises(Exception, match="Code: 158"):
         await entities(10)
@@ -606,3 +613,55 @@ async def test_each_entity_counts_under_its_rows_latest_typings(tmp_path: Path) 
     rows = await ch.query_all(sql, params=params)
     counts = {r["entity_type"]: int(r["n"]) for r in rows}
     assert counts in ({"person": 2, "service": 1}, {"person": 1, "service": 1, "team": 1})
+
+
+def _search_scope(**identity: Any) -> entity_type_rows.Scope:
+    """The type-row clauses of a private search by `identity` (agent, user, session)."""
+    fields = {"agent": "*", "user_id": None, "session_id": None, "session_ids": None}
+    return entity_type_rows.scope_where(SimpleNamespace(**{**fields, **identity}))
+
+
+@pytest.mark.asyncio
+async def test_a_searchs_type_set_and_vote_read_the_type_rows_of_its_writers_alone(
+    tmp_path: Path,
+) -> None:
+    """Fails when a search counts the type rows of a writer it does not read: another
+    agent's, user's or session's typing of a name would admit a row of its own."""
+    other_agent = (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        f"memory_type, value, version, memory_id, content_sha256) VALUES ('o', 'n', 'b', 'u', "
+        f"'-', 'k/{B}', 'semantic', 'v', 1, '{B}', '{SHA[B]}')"
+    )
+    ch = KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        ddl("memory"),
+        ddl("entity_type_rows"),
+        _memory(A, SHA[A]),
+        other_agent,
+    )
+    await ch.insert(
+        "loom.entity_type_rows",
+        [_row("acme", "customer", A), {**_row("globex", "customer", B), "agent": "b"}],
+    )
+
+    async def typed_set(scope: entity_type_rows.Scope) -> list[str]:
+        sql, params = entity_type_rows.type_set_sql("o", {"n": {"customer"}}, most=10, scope=scope)
+        return sorted(e for r in await ch.query_all(sql, params=params) for e in r["entities"])
+
+    async def voted(scope: entity_type_rows.Scope) -> dict[str, str]:
+        return await entity_type_rows.entity_types(
+            ch,
+            org="o",
+            namespace="n",
+            entities=["acme", "globex"],
+            accepted=("customer",),
+            scope=scope,
+        )
+
+    assert await typed_set(_search_scope()) == ["acme", "globex"]
+    assert await typed_set(_search_scope(agent="a")) == ["acme"]
+    assert await typed_set(_search_scope(agent="a", user_id="someone-else")) == []
+    assert await voted(_search_scope()) == {"acme": "customer", "globex": "customer"}
+    assert await voted(_search_scope(agent="b")) == {"globex": "customer"}
+    assert await voted(_search_scope(session_ids=["s1"])) == {}

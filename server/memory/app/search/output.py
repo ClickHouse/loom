@@ -26,6 +26,7 @@ from server.memory.app.search import (
     settled_first,
     taken_up,
     term_leg,
+    type_check,
 )
 from server.memory.app.search.context import SearchContext, entities_for
 from server.memory.app.search.evidence import _decorate_hits
@@ -162,15 +163,15 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         raise ValidationError(
             "since and until cannot change between pages: send the first page's or none"
         )
+    type_check.refuse_another_type(input.entity_type, payload.get("entity_type"))
     if _tag_filter_changed(parked_tag_filter(input), payload):
         # The parked tail holds the rows the first page's hard tag filter kept alone.
         raise ValidationError(
             "tags, tags_every and exclude_tags cannot change between pages: "
             "send the first page's or none"
         )
-    # The ranking's notes, and the note of a failed head read for the tail.
-    _degradations.restore(payload.get("degraded"))
     readable = await _readable_namespaces(input.org, input.namespace, payload)
+    _degradations.restore(_readable_notes(payload, readable))
     # Count authorized first-page hits as well as the tail when access changed.
     first_page = payload.get("first_page_scope") or []
     parked_rows = first_page + (payload.get("hits") or [])
@@ -197,6 +198,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     total = len(parked_rows) - withheld if withheld else int(payload.get("candidates_total") or 0)
     unit_counts = await _shape_page_hits(hits, input)
     verdict = _page_verdict(hits, nxt, offset)
+    checked = type_check.parked(payload.get("type_check"), readable)
     out = MemorySearchOutput(
         results=hits,
         embedding_model=_embedder_name(),
@@ -217,10 +219,16 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         abstain_reason=verdict.abstain_reason,
         retrieval_risk=verdict.retrieval_risk,
         score_explanation=verdict.score_explanation,
+        type_check=checked,
     )
+    # Kept apart from `type_check`, as a first page keeps it (`_build_search_output`).
+    out._pass_type_check = None if checked is None else checked.model_copy(deep=True)
     # The page's own filters, which the call that reads it need not send again.
     out._page_filters = PageFilters(
-        bool(payload.get("reviewed_only")), payload.get("date_window"), payload.get("tag_filter")
+        bool(payload.get("reviewed_only")),
+        payload.get("date_window"),
+        payload.get("tag_filter"),
+        payload.get("entity_type"),
     )
     out._reply_cut = bool(payload.get("reply_cut"))
     # A note of a namespace the caller no longer reads is among the withheld rows.
@@ -483,6 +491,23 @@ async def _review_window(
         await enforce_reviewed_only([h for h in hits if not h.governed], input, {})
 
 
+def _parked_notes(payload: dict[str, Any]) -> list[str]:
+    """The notes a page parked: the ranking's, and the note of a failed head read for the
+    tail."""
+    stored = payload.get("degraded")
+    return [str(note) for note in stored] if isinstance(stored, list) else []
+
+
+def _readable_notes(payload: dict[str, Any], readable: Collection[str]) -> list[str]:
+    """The notes a page parked (`_parked_notes`) less one that names a namespace outside
+    `readable`, those the reader still reads, as `type_check` leaves one out."""
+    return [
+        note
+        for note in _parked_notes(payload)
+        if not (ns := taken_up.dropped_namespace(note)) or ns in readable
+    ]
+
+
 async def _readable_namespaces(org: str, namespace: str, payload: dict[str, Any]) -> set[str]:
     """The namespaces of a parked page the caller may still read: the
     addressed one, and the others while they are in the caller's fan-out now.
@@ -493,9 +518,13 @@ async def _readable_namespaces(org: str, namespace: str, payload: dict[str, Any]
     # anchor rows) count as the addressed one.
     authorized = {"", namespace}
     named = {str(h.get("namespace", "")) for h in payload.get("hits") or []}
+    checked = payload.get("type_check") or {}
     named |= {
         *(payload.get("namespaces_searched") or []),
         *(payload.get("namespaces_skipped") or []),
+        *checked.get("ranked_only", ()),
+        *checked.get("skipped", ()),
+        *(taken_up.dropped_namespace(note) for note in _parked_notes(payload)),
     }
     if named <= authorized:
         return authorized
@@ -802,7 +831,7 @@ def _build_search_output(
             abstain_code,
         ),
         recipe=getattr(input, "recipe", "") or "",
-        score_explanation=f"{_score_explanation(input)}; plan={search_plan.explain()}",
+        score_explanation=_explained(ctx),
         retrieval_confidence=calibration.confidence,
         retrieval_risk=cast(
             Literal["low", "medium", "high", "abstain"],
@@ -817,13 +846,24 @@ def _build_search_output(
         retrieval_cost_estimate=run.retrieval_cost_estimate,
         retrieval_work=_actual_work_payload(actual_work, search_budget, clock=_clock),
         term_leg=ctx.term_leg_status,
+        type_check=None if ctx.type_scope is None else ctx.type_scope.answer(),
     )
+    if ctx.type_scope is not None:
+        # A copy of its own, which the reads beside the pass do not add to.
+        _output._pass_type_check = ctx.type_scope.answer()
     if getattr(input, "render", "") == "reader":
         # in memory.ask's order, not `kinds_first`'s
         _output._reader_rows = tuple(ctx.reader_order or final_hits)
         _render_reader_block(_output, input)
     _output.set_expansion_phrases = len(ctx.set_expansion_phrases)
     return _output
+
+
+def _explained(ctx: SearchContext) -> str:
+    """The answer's `score_explanation`: the request's scoring, its plan and, under
+    `entity_type`, how the type was applied (`TypeScope.explain`)."""
+    said = f"{_score_explanation(ctx.input)}; plan={ctx.search_plan.explain()}"
+    return said if ctx.type_scope is None else f"{said}; {ctx.type_scope.explain()}"
 
 
 def _render_reader_block(out: MemorySearchOutput, input: MemorySearchInput) -> None:
@@ -851,6 +891,7 @@ async def finish_beside(ctx: SearchContext, output: MemorySearchOutput) -> None:
     """Join the reads of other namespaces the pass made beside its own, whose hits `output`
     answers apart from its results: the taken-up ones and the caller's private notes."""
     await gather_or_cancel(taken_up.finish(ctx, output), private.finish(ctx, output))
+    private.name_home(output)
 
 
 async def _finish_search_output(
@@ -899,6 +940,8 @@ async def _finish_search_output(
                 reviewed_only=input.reviewed_only,
                 date_window=date_window.parked_window(input),
                 tag_filter=parked_tag_filter(input),
+                entity_type=input.entity_type,
+                type_check=_output._pass_type_check,
                 counted_notes=_output._counted_notes,
             )
             _blob_key = await _pages.store_page(
@@ -953,6 +996,7 @@ _HARD_FILTERS = (
     "reviewed_only",
     "since",
     "until",
+    "entity_type",
 )
 
 

@@ -10,6 +10,9 @@ shows is read apart from the budget (`facts.served_types`).
 
 An unanchored `facts.list` has no name to start from: it reads the entities the type rows
 give the set (`entity_set`), up to `TYPE_SET_MAX`, and refuses a broader type.
+
+A search reads several namespaces, each with its own tree: `resolve_each` resolves the type
+in every one and skips a namespace where it names no accepted type (`search.type_check`).
 """
 
 from __future__ import annotations
@@ -18,10 +21,12 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
+from server.core.background import gather_or_cancel
 from server.core.ch import get_client, query_step_tag
 from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.listed_names import quoted_name
+from server.identity.domain.ontology_layers import OntologySnapshot
 from server.identity.domain.type_tree import TypeTree
 from server.memory.store import entity_type_rows
 from server.observability import degradations
@@ -77,6 +82,48 @@ class TypeFilter:
     def admits(self, label: str | None) -> bool:
         """Whether a served label lies in the set; an unlabelled end never does."""
         return label is not None and label in self.names
+
+
+@dataclass(frozen=True, slots=True)
+class SearchTypeFilter:
+    """A search's type in each namespace it reads (`resolve_each`)."""
+
+    filters: Mapping[str, TypeFilter]  # each namespace where it names an accepted type
+    accepted: Mapping[str, frozenset[str]]  # those namespaces' accepted types, as the vote reads
+    skipped: tuple[str, ...]  # the namespaces where it is unknown or pending: not searched
+
+
+async def filter_snapshot(org: str, namespace: str) -> OntologySnapshot:
+    """The namespace's ontology snapshot for a read with a type filter, which never answers
+    unfiltered: one that cannot be read refuses the read (503 `ontology_unread`)."""
+    from server.identity.app.namespace_ontology import load_snapshot
+
+    try:
+        return await load_snapshot(org, namespace)
+    except Exception as e:
+        raise OntologyUnread() from e
+
+
+async def resolve_each(org: str, namespaces: Sequence[str], spelling: str) -> SearchTypeFilter:
+    """`spelling` resolved in the snapshot of each of `namespaces`, read concurrently (503
+    `ontology_unread` when one cannot be). A namespace where it names no accepted type is
+    skipped; when it names one in none, the first namespace's refusal is raised (`resolve`),
+    so a search led by its addressed namespace answers in that namespace's words."""
+    snapshots = await gather_or_cancel(*(filter_snapshot(org, ns) for ns in namespaces))
+    filters: dict[str, TypeFilter] = {}
+    accepted: dict[str, frozenset[str]] = {}
+    refusals: list[ValidationError] = []
+    for ns, snap in zip(namespaces, snapshots, strict=True):
+        try:
+            filters[ns] = resolve(snap.types, ns, spelling)
+        except ValidationError as e:
+            refusals.append(e)
+            continue
+        accepted[ns] = frozenset(snap.types.accepted)
+    if refusals and not filters:
+        raise refusals[0]
+    skipped = tuple(ns for ns in namespaces if ns not in filters)
+    return SearchTypeFilter(filters, accepted, skipped)
 
 
 def resolve(types: TypeTree, namespace: str, spelling: str) -> TypeFilter:
@@ -231,9 +278,10 @@ async def entity_set(ch: Any, org: str, namespace: str, f: TypeFilter) -> frozen
         if error_code(e) == TOO_MANY_ROWS_CODE:
             raise _set_unread(f, namespace) from e
         raise EntityTypesUnread() from e
-    if len(rows) > TYPE_SET_MAX:
+    held = [str(e) for r in rows for e in r["entities"]]
+    if len(held) > TYPE_SET_MAX:
         return None
-    return frozenset(str(r["entity"]) for r in rows)
+    return frozenset(held)
 
 
 async def type_counts(org: str, namespace: str, accepted: Collection[str]) -> dict[str, int] | None:

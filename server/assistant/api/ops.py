@@ -5,6 +5,8 @@ from __future__ import annotations
 from server.assistant.api.models import (
     AssistantAskInput,
     AssistantAskOutput,
+    AssistantFeedbackCloseInput,
+    AssistantFeedbackCloseOutput,
     AssistantFeedbackListInput,
     AssistantFeedbackListOutput,
     AssistantFeedbackSubmitInput,
@@ -12,6 +14,7 @@ from server.assistant.api.models import (
 )
 from server.assistant.app.ask import handle_assistant_ask
 from server.assistant.app.feedback import (
+    handle_assistant_feedback_close,
     handle_assistant_feedback_list,
     handle_assistant_feedback_submit,
 )
@@ -20,7 +23,8 @@ from server.operations.base import Operation, Role
 
 assistant_ask = Operation(
     name="assistant.ask",
-    maturity="experimental",
+    maturity="stable",
+    contract=1,
     input_model=AssistantAskInput,
     output_model=AssistantAskOutput,
     handler=handle_assistant_ask,
@@ -37,7 +41,8 @@ assistant_ask = Operation(
 
 assistant_feedback_submit = Operation(
     name="assistant.feedback.submit",
-    maturity="experimental",
+    maturity="stable",
+    contract=1,
     input_model=AssistantFeedbackSubmitInput,
     output_model=AssistantFeedbackSubmitOutput,
     handler=handle_assistant_feedback_submit,
@@ -67,4 +72,24 @@ assistant_feedback_list = Operation(
     replays=False,
 )
 
-OPERATIONS: list[Operation] = [assistant_ask, assistant_feedback_submit, assistant_feedback_list]
+assistant_feedback_close = Operation(
+    name="assistant.feedback.close",
+    maturity="experimental",
+    input_model=AssistantFeedbackCloseInput,
+    output_model=AssistantFeedbackCloseOutput,
+    handler=handle_assistant_feedback_close,
+    # A second close answers closed: false.
+    idempotent=True,
+    required_role=Role.ADMIN,
+    # The closed label row is the record; the audit log outlives an erasure of its labeler.
+    audit=False,
+    # The handler authorizes admin on the answer's home namespace, then the note's reach.
+    row_scoped=True,
+)
+
+OPERATIONS: list[Operation] = [
+    assistant_ask,
+    assistant_feedback_submit,
+    assistant_feedback_list,
+    assistant_feedback_close,
+]

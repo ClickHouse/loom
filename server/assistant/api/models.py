@@ -1,6 +1,7 @@
 """Wire models of `assistant.ask`, one question to the Loom assistant answered whole, of
-`assistant.feedback.submit`, a label on an answer's run, and of `assistant.feedback.list`,
-the labelled answers of a namespace."""
+`assistant.feedback.submit`, a label on an answer's run, of `assistant.feedback.list`, the
+labelled answers of a namespace, and of `assistant.feedback.close`, an admin settling a
+label that waits as an answer report."""
 
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from server.assistant.domain.fitting import Speaker, default_speaker
 from server.assistant.domain.limits import (
     MAX_HISTORY,
     MAX_MESSAGE_CHARS,
+    MAX_NAME_CHARS,
     TURN_KEY_MAX,
     TURN_KEY_PATTERN,
 )
@@ -35,6 +37,17 @@ from server.operations.arguments import PerItemInput
 
 # What one request carries: the chat route holds its messages to the same bounds.
 
+# A message's speaker label, which a chat route message carries as well.
+MessageSpeaker = Annotated[
+    Speaker | None,
+    Field(
+        description=(
+            "Who said it, an untrusted label: asker (the default for user), person, bot, "
+            "or assistant (the default and only value for assistant)."
+        )
+    ),
+]
+
 
 class AssistantMessage(BaseModel):
     role: Literal["user", "assistant"] = Field(
@@ -47,19 +60,14 @@ class AssistantMessage(BaseModel):
     )
     name: str = Field(
         default="",
-        max_length=64,
+        max_length=MAX_NAME_CHARS,
         description=(
-            "A display name for who said it, at most 64 characters: an untrusted label the "
-            "model sees inside the history fence, never identity or authority; '' for none."
+            f"A display name for who said it, at most {MAX_NAME_CHARS} characters: an untrusted "
+            "label the model sees inside the history fence, never identity or authority; '' "
+            "for none."
         ),
     )
-    speaker: Speaker | None = Field(
-        default=None,
-        description=(
-            "Who said it, an untrusted label: asker (the default for user), person, bot, "
-            "or assistant (the default and only value for assistant)."
-        ),
-    )
+    speaker: MessageSpeaker = None
 
     @model_validator(mode="after")
     def _speaker_fits_role(self) -> Self:
@@ -447,10 +455,7 @@ class AssistantCompletion(BaseModel):
     )
     feedback_recorded: bool = Field(
         default=False,
-        description=(
-            "Whether the answer's record was stored, so assistant.feedback.submit can label "
-            "its run."
-        ),
+        description="Whether the answer's record was stored, so its run takes a label.",
     )
     feedback_note_chars: int = Field(
         default=0,
@@ -677,6 +682,12 @@ class AssistantFeedbackSubmitOutput(BaseModel):
     labeler_kind: LabelerKind
     # When the server stored the label.
     recorded_at: datetime
+    # Review drafts (knowledge reports on the items the answer cited) this submit filed or
+    # found, whatever their state, on the items still at their cited version in a
+    # namespace the labeler reads; 0 for any label but a person's wrong.
+    drafts_opened: int = 0
+    # True when the label waits for the home namespace's admins as an answer report.
+    answer_report: bool = False
 
 
 class AssistantFeedbackListInput(PerItemInput, AudienceInput):
@@ -686,7 +697,7 @@ class AssistantFeedbackListInput(PerItemInput, AudienceInput):
         None,
         description=(
             "Answers finished at or after this time; default 30 days before `until`, or "
-            "answer_feedback_retention_days before it when `run_id` is set."
+            "answer_feedback_retention_days before it when `run_id` or `open_only` is set."
         ),
     )
     until: datetime | None = Field(
@@ -715,6 +726,13 @@ class AssistantFeedbackListInput(PerItemInput, AudienceInput):
             "otherwise its label comes with note_withheld."
         ),
     )
+    open_only: bool = Field(
+        False,
+        description=(
+            "Only answers with a waiting answer report; `since` then defaults to the "
+            "retention window."
+        ),
+    )
     limit: int = Field(50, ge=1, le=MAX_LIST_LIMIT, description="Answers per page, at most 200.")
     cursor: str = Field(
         "", max_length=512, description="next_cursor of the previous page; empty for the first."
@@ -727,7 +745,8 @@ class AnswerLabelItem(BaseModel):
     # judge's fingerprint.
     labeler: str
     labeler_kind: EffectiveKind
-    # When the label was stored.
+    # When the label was stored. A judge label carries its answer's record time instead,
+    # which the erasure census counts it by.
     recorded_at: datetime
     # The online judge's fingerprint in force when the label was stored; '' for none.
     fingerprint: str = ""
@@ -739,6 +758,9 @@ class AnswerLabelItem(BaseModel):
     note_withheld: bool = False
     # True once an admin closed the label; a newer label from the same labeler reopens it.
     closed: bool = False
+    # True when this label waits for the home namespace's admins as an answer report: a
+    # person's label other than correct, with a note, not closed.
+    waiting: bool = False
 
 
 class EffectiveLabel(BaseModel):
@@ -779,3 +801,20 @@ class AssistantFeedbackListOutput(AudienceEcho):
     items: list[AnswerFeedbackItem] = Field(default_factory=list)
     # Pass as `cursor` for the next page; '' on the last.
     next_cursor: str = ""
+
+
+class AssistantFeedbackCloseInput(BaseModel):
+    org: str
+    run_id: str = Field(..., pattern=RUN_ID_PATTERN, description="The answer's run id.")
+    labeler: str = Field(
+        ...,
+        min_length=1,
+        max_length=320,
+        description="The labeler of the label to close, as the list and the worklist name it.",
+    )
+
+
+class AssistantFeedbackCloseOutput(BaseModel):
+    # False when that labeler's label on the run is not a waiting answer report: not a
+    # person's wrong, partly_correct or unsure with a note, or already closed.
+    closed: bool

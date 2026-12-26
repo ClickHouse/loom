@@ -49,6 +49,7 @@ from server.transport.reply_shaping import list_form, shaped
 
 if TYPE_CHECKING:
     from server.core.idempotency import Scope
+    from server.memory.api.models_loom_search import MemoryFilter
     from server.transport.mcp_call import _AdmittedCall
 
 log = logging.getLogger("server.transport.mcp")
@@ -227,11 +228,11 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     in the structured block and as a leading text block, is measured with the answer. The
     reading rule is due or not once for every render of the fit, and only the answer sent
     marks the session as having it."""
-    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.api.models_loom_search import SearchInput, memory_filter
 
     full = result.model_dump()
     asked = call.input_obj
-    reviewed_only = isinstance(asked, SearchInput) and asked.reviewed_only
+    narrowed = memory_filter(asked) if isinstance(asked, SearchInput) else None
     ignored = search_ignored_block(call.op, call.arguments)
     if ignored:
         _note(call.op, ignored["ignored_args"])
@@ -250,7 +251,7 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
         payload: dict[str, Any], cut: mcp_tools.SearchCut | None = None
     ) -> tuple[str, dict[str, Any]]:
         return _search_blocks(
-            call, payload, ignored, instructions=rule_due, reviewed_only=reviewed_only, cut=cut
+            call, payload, ignored, instructions=rule_due, narrowed=narrowed, cut=cut
         )
 
     shown = full  # what the text `sent` rendered last was rendered from
@@ -309,7 +310,7 @@ def _search_blocks(
     ignored: dict[str, Any],
     *,
     instructions: bool,
-    reviewed_only: bool,
+    narrowed: MemoryFilter | None,
     cut: mcp_tools.SearchCut | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """The text and the structured block of a `loom_search` answer for `payload`, with
@@ -320,7 +321,7 @@ def _search_blocks(
         call.arguments,
         call.rl_ns,
         instructions=instructions,
-        reviewed_only=reviewed_only,
+        narrowed=narrowed,
         reads_by_address=call.reads_by_address(),
         cut=cut,
     )

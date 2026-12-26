@@ -5,12 +5,18 @@
 #   visibility  thread | private | dm | owner | home (a person's Home view)
 #   template    one node per item: text (a paragraph), lines (one block a line) or context
 #               (small print), escaped so it writes no mention or link, though the platform
-#               may read style marks in it; or markdown (the operator's own text, its links
-#               kept: it fills {welcome} alone); a node whose text fills in empty is left out
-#   buttons     optional, after the nodes: each names its text, the action a click asks for,
-#               the value the click carries and optionally its style (danger); a button
-#               whose value fills in empty is left out
-#   words       optional fixed texts a var takes, by name
+#               may read style marks in it; markdown (the operator's own text, its links
+#               kept: it fills {welcome} alone); a table (one row per line, cells split by
+#               tabs, the header first); or an image with its alt text and title ({image:
+#               "{file}", alt: "{alt}", title: "{title}"}); a node whose text, or an image
+#               whose file, fills in empty is left out
+#   buttons     after the nodes, and the whole entry when it has no template: each names its
+#               text, the action a click asks for, the value the click carries and
+#               optionally its style (danger), its name in words when the text is a symbol
+#               (label) and what the platform asks before it sends the click (confirm:
+#               title, text, ok, cancel); a button whose value fills in empty is left out
+#   words       optional fixed texts a var takes, by name; a dialog's title, submit, choice,
+#               note and option words
 #   example     a value for each {var} the template names, and no other key
 #   composed    true for the answer, which the composer builds from the answer and the
 #               texts of the entries marked "Part of an answer", with no template; its
@@ -566,3 +572,147 @@
   example:
     welcome: "Ask me about your organisation's sources. I answer with dated citations."
     note: "I can't tell who you are, so I can't answer. For help: #help."
+- id: chart_image
+  trigger: An answer's chart, drawn and uploaded, right after the answer where it went
+  visibility: thread
+  template:
+    - { image: "{file}", alt: "{alt}", title: "{title}" }
+  example:
+    file: "F0123ABCDEF"
+    alt: "Bar chart of count by month, 12 points."
+    title: "Escalations per month"
+- id: chart_rows
+  trigger: An answer's chart while charts.enabled is off, as its rows
+  visibility: thread
+  template:
+    - text: "{title}"
+    - table: "{rows}"
+    - context: "{more}"
+  example:
+    title: "Escalations per month"
+    rows: "month\tcount\n2026-01\t12\n2026-02\t7"
+    more: "…and 4 more rows."
+- id: chart_failed
+  trigger: An answer's chart that could not be drawn, as its rows
+  visibility: thread
+  template:
+    - text: "The chart could not be drawn; here are its numbers."
+    - text: "{title}"
+    - table: "{rows}"
+    - context: "{more}"
+  example:
+    title: "Escalations per month"
+    rows: "month\tcount\n2026-01\t12\n2026-02\t7"
+    more: "…and 4 more rows."
+- id: chart_upload_failed
+  trigger: An answer's chart that was drawn but could not be uploaded or posted, as its rows
+  visibility: thread
+  template:
+    - text: "The chart could not be posted; here are its numbers."
+    - text: "{title}"
+    - table: "{rows}"
+    - context: "{more}"
+  example:
+    title: "Escalations per month"
+    rows: "month\tcount\n2026-01\t12\n2026-02\t7"
+    more: "…and 4 more rows."
+- id: chart_more_rows
+  trigger: "Part of a chart's rows: past the first 20, how many more there are"
+  visibility: thread
+  template:
+    - text: "…and {n} more rows."
+  example: { n: "4" }
+- id: chart_dropped
+  trigger: "Part of an answer: each chart Loom left out of it, with why in words"
+  visibility: thread
+  template:
+    - context: "A chart was left out: {reason}."
+  words:
+    unknown_receipt: "it named a query this answer did not run"
+    missing_column: "it named a column the query did not return"
+    non_numeric: "its values were not numbers"
+    too_many_points: "it had more points than one chart may plot"
+    too_many_series: "it had more series than one chart may draw"
+    too_many_charts: "the answer already had its most charts"
+    rows_cut: "the query's rows were cut, so it would have missed some"
+    other: "it could not be drawn"
+  example: { reason: "it had more points than one chart may plot" }
+- id: answer_actions
+  trigger: "Part of an answer: its buttons, the thumbs only under feedback.enabled when Loom did not say the answer takes no feedback"
+  visibility: thread
+  buttons:
+    - { text: "👍", label: "Helpful", action: fb_up, value: "{up}" }
+    - { text: "👎", label: "Not helpful", action: fb_down, value: "{down}" }
+    - text: "Delete"
+      action: delete
+      value: "{delete}"
+      style: danger
+      confirm:
+        title: "Delete this answer?"
+        text: "This deletes the answer and its charts for everyone in this conversation."
+        ok: "Delete"
+        cancel: "Cancel"
+  example:
+    up: '{"t":"4f1c0d2e","r":"run-1"}'
+    down: '{"t":"4f1c0d2e","r":"run-1","n":2000}'
+    delete: '{"t":"4f1c0d2e","r":"run-1"}'
+- id: feedback_dialog
+  trigger: A thumbs-down on an answer, for the voter alone; the note shows when the answer's note bound is above 0, and who maintains its sources when read within a second
+  visibility: private
+  template:
+    - context: "{owner}"
+    - context: "{help}"
+  words:
+    title: "Feedback"
+    choice: "What was wrong?"
+    wrong: "Wrong"
+    partly_correct: "Partly correct"
+    note: "What should it have said? (optional)"
+    submit: "Send"
+  example: { owner: "Maintained by owner@example.com.", help: "For help: #help." }
+- id: feedback_refused
+  trigger: A vote from a person the app cannot map to Loom
+  visibility: private
+  template:
+    - text: "I can't record feedback from your account.{help}"
+  example: { help: " For help: #help." }
+- id: feedback_thanks
+  trigger: The voter's first recorded thumbs-up or dialog on an answer, to them alone
+  visibility: private
+  template:
+    - text: "Thanks; your feedback was recorded."
+- id: feedback_failed
+  trigger: Loom refused or failed a vote
+  visibility: private
+  template:
+    - text: "I couldn't record your feedback; try again in a minute."
+- id: feedback_note_too_long
+  trigger: Loom refused a note longer than its bound, lowered since the answer
+  visibility: private
+  template:
+    - text: "I couldn't record your feedback: the note is longer than the {limit} characters allowed now. Shorten it and choose 👎 again."
+  example: { limit: "200" }
+- id: delete_refused
+  trigger: Someone other than the asker or a workspace admin clicked an answer's Delete
+  visibility: private
+  template:
+    - text: "Only the asker or a workspace admin can delete this answer."
+- id: delete_failed
+  trigger: The workspace admin check or a delete of an answer failed
+  visibility: private
+  template:
+    - text: "I couldn't delete this answer; try again in a minute."
+- id: chart_alt
+  trigger: "Part of a chart image: its alt text, as the dashboard names the same chart"
+  visibility: thread
+  template:
+    - text: "{mark} chart of {y} by {x}{by}, {n} {points}."
+  words:
+    bar: "Bar"
+    line: "Line"
+    point: "Point"
+    arc: "Pie"
+    by: ", by "
+    one: "point"
+    many: "points"
+  example: { mark: "Bar", y: "count", x: "month", by: "", n: "12", points: "points" }

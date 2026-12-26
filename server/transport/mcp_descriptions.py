@@ -156,7 +156,7 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "Only documents from these sources, by name; the other sections are skipped."
     ),
     ("loom_search", "kinds"): (
-        "Only documents from sources of these kinds; with sources, both must hold."
+        "Only documents of these source or key kinds; with sources, both must hold."
     ),
     ("loom_search", "sections"): "The corpora to search, each named once; unset searches all.",
     ("loom_search", "exclude"): (
@@ -530,7 +530,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "stands for). Hits carry `section` (heading breadcrumb), `score`, the "
         "`revision` the passage was written as and, for an ingested file, its "
         "`locator`; `formats` and `block_types` narrow them. `brute_force: true` "
-        "ranks exactly where a namespace has a vector index."
+        "ranks every namespace by the exact scan."
     ),
     "knowledge.upsert": (
         "WHAT: Add-or-replace a document by `source_uri`. Same shape "
@@ -1714,7 +1714,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "every chunk in order (windows by section), noting each window, and "
         "folding the notes into one cited answer. Not a search: use it when "
         "loom_search returns slices and the task needs the whole.\n"
-        "With `datasets` (up to 4, as knowledge.query names them) it also "
+        "With `datasets` (up to 4, as knowledge.query names them; a facets dataset "
+        "is refused) it also "
         "calculates over every row, cited as [knowledge.query#1], or abstains "
         "`ambiguous`, `needs_clarification` or `invalid_plan`, with `clarification` "
         "saying what to ask, which dataset to approve, or why no plan held.\n"

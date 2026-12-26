@@ -930,9 +930,10 @@ async def test_the_duplicate_list_refuses_a_request_a_field_class_is_hidden_from
 ) -> None:
     """Fails when the duplicate list, with `include_chunk_clusters` or without it, reads
     a document or a chunk or names a title for a request a field class of the namespace
-    is hidden from: an admin under an audience, an agent of a bot, or a person whose call
-    runs through a bot; or when it refuses the admin alone; or when the refusal names a
-    value or a party of the request."""
+    is hidden from: an admin under an audience, an agent of a bot, a person whose call
+    runs through a bot, or a person or a bot on a call a trusted caller carries; or when
+    it refuses the admin alone; or when the refusal names a value or a party of the
+    request."""
     from server.auth import reach
     from server.core.errors import AuthInsufficientError
     from server.core.field_classes import Declaration
@@ -983,7 +984,6 @@ async def test_the_duplicate_list_refuses_a_request_a_field_class_is_hidden_from
                 with pytest.raises(AuthInsufficientError) as refused:
                     await handle_knowledge_dedup_list(sent)
             assert refused.value.extra["reason"] == "field_class_not_granted"
-            assert not any(
-                word in refused.value.message for word in ("ACME-7", "helper", "group:g", "u1")
-            )
+            named = ("ACME-7", "helper", "group:g", "u1", "gateway")
+            assert not any(word in refused.value.message for word in named)
     assert reads == []

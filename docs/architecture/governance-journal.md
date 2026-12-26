@@ -699,8 +699,12 @@ lists the others for the operator
 ([the operator's steps](../operations/backup-and-recovery.md#replaying-the-governance-journal)).
 A record is selected when it was committed at or after its table group's replay start, the
 group's backup point less the write margin; a record that reaches every group (an erasure)
-from the earliest. Every restrictive record after the anchor is opened before anything is
-applied, so a fault found late cannot leave a run half done. The outbox rows the journal
+from the earliest. A table that joined a second group (`backup_groups.MOVES`, such as the
+namespaces' label settings) takes the earlier of its two groups' starts, since the restore
+took it from either path by the layouts they name, which `--point` does not carry
+([backup layouts](../operations/backup-and-recovery.md#backup-layouts)). Every restrictive
+record after the anchor is opened before anything is applied, so a fault found late cannot
+leave a run half done. The outbox rows the journal
 lacks are read whether or not the outbox's store was restored, appended, and replayed after
 the journal's own records: restored, they are changes the drainer had not appended when
 the backup was taken; not, those it had not appended when the workers stopped, and nothing

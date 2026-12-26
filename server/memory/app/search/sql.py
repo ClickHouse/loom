@@ -13,8 +13,10 @@ from server.memory.domain.search_sql import (
     agent_filter,
     agent_or_shared_predicate,
     attested_copy_sql,
+    entity_type_where,
     hard_tag_where,
 )
+from server.memory.domain.search_types import TypeNames
 from server.memory.domain.temporal_sql import served_status_sql
 
 # A memory key's parts as the key-match arm stems them: split at `_` and at the six ASCII
@@ -63,11 +65,14 @@ def _attested_where(input: Any, alias: str = "e") -> list[str]:
     return [attested_copy_sql(alias)]
 
 
-def _anchor_pool_where(input: Any, params: dict[str, Any], label: LabelScope) -> list[str]:
+def _anchor_pool_where(
+    input: Any, params: dict[str, Any], label: LabelScope, etype: TypeNames | None = None
+) -> list[str]:
     """Identity predicates of the entity/temporal anchor pool: the fact leg's identity (the
     namespace condition of `label`, the request's label scope), the query's embedding
-    model, the served statuses, the agent (own rows plus shared), the run and the request's
-    hard tag filter; the caller binds `model` and adds the anchor terms.
+    model, the served statuses, the agent (own rows plus shared), the run, the request's
+    hard tag filter and, under `entity_type`, the namespace's entity names `etype`
+    (`SearchQuery.entity_names`); the caller binds `model` and adds the anchor terms.
 
     Without them the pool would read past what every other leg serves: another run's trace on
     the strength of the entities it carried, a superseded version or an unapproved proposal,
@@ -88,8 +93,9 @@ def _anchor_pool_where(input: Any, params: dict[str, Any], label: LabelScope) ->
     if run_id:
         parts.append("e.run_id = {run_id:String}")
         params["run_id"] = run_id
-    # The hard tag filter the fact leg carries, on this leg too.
+    # The hard tag filter and entity names the fact leg carries, on this leg too.
     parts += hard_tag_where(input, params)
+    parts += entity_type_where(etype, params)
     return (
         parts
         + _attested_where(input)
@@ -301,7 +307,9 @@ def key_match_component_sql(where_sql: str, names: str) -> str:
     touches no vector or text column: the wide FINAL pass that costs 289 of the full
     statement's 304 MiB on a 30k-row namespace is not issued.
     Used when the gate says only a pooled row can be affected (`pool_key`), so a row the pool
-    missed would not have been served.
+    missed would not have been served. The inner read selects the namespace condition's
+    label columns at `/*label_columns*/`, which the caller fills (`label_scope.fill`): a scope
+    with nothing to leave out selects none.
     """
     return f"""
         WITH{_key_stats(names)}
@@ -312,14 +320,15 @@ def key_match_component_sql(where_sql: str, names: str) -> str:
         FROM (
             SELECT memory_key, org, namespace, agent, scope, run_id, embedding_model,
                    embedding_dim, tombstoned_at, status, tags,
-                   -- the namespace condition's label columns (`label_scope`)
-                   label_set_id, reach_removed,
                    -- read-scope and as-of columns (`_read_scope_where`)
                    user_id, session_id, created_at, valid_at, temporal_anchor, invalid_at,
                    -- liveness window (`_live_window_where`)
                    expires_at, valid_to,
                    -- `reviewed_only` narrowing (`_attested_where`)
                    verified,
+                   -- `entity_type` narrowing (`_key_match_where`), then the namespace
+                   -- condition's label columns while it reads them
+                   entities/*label_columns*/,
                    arrayMap(t -> stem(t, 'en'),
                             {KEY_PARTS}) AS key_stems,
                    arrayCount(t -> has({{stems:Array(String)}}, t), key_stems) AS matched,
@@ -383,10 +392,13 @@ def replaced_facts_sql(where_sql: str, names: str) -> str:
     """
 
 
-def _key_match_where(input: Any, params: dict[str, Any], label: LabelScope) -> list[str]:
+def _key_match_where(
+    input: Any, params: dict[str, Any], label: LabelScope, etype: TypeNames | None = None
+) -> list[str]:
     """The key-match arm's identity predicates: the fact leg's identity (the namespace
     condition of `label`, the request's label scope), the served statuses, the agent (own
-    rows plus shared), the run and the request's hard tag filter."""
+    rows plus shared), the run, the request's hard tag filter and the entity names `etype`
+    (`_anchor_pool_where`)."""
     where = [
         "e.org = {org:String}",
         label_scope.namespaces_sql(label, params, alias="e"),
@@ -404,6 +416,7 @@ def _key_match_where(input: Any, params: dict[str, Any], label: LabelScope) -> l
         where.append("e.run_id = {run_id:String}")
         params["run_id"] = str(input.run_id)
     where += hard_tag_where(input, params)
+    where += entity_type_where(etype, params)
     return (
         where
         + _attested_where(input)
@@ -412,11 +425,13 @@ def _key_match_where(input: Any, params: dict[str, Any], label: LabelScope) -> l
     )
 
 
-def _digest_descent_where(input: Any, params: dict[str, Any], label: LabelScope) -> list[str]:
+def _digest_descent_where(
+    input: Any, params: dict[str, Any], label: LabelScope, etype: TypeNames | None = None
+) -> list[str]:
     """The descent's predicates over one session's facts: identity (the namespace condition
     of `label`, the request's label scope), the served statuses, the agent (own plus
-    shared), the run and the request's hard tag filter. `params` gains the bound values it
-    adds."""
+    shared), the run, the request's hard tag filter and the entity names `etype`
+    (`_anchor_pool_where`). `params` gains the bound values it adds."""
     where = [
         "org = {org:String}",
         label_scope.namespaces_sql(label, params),
@@ -439,6 +454,7 @@ def _digest_descent_where(input: Any, params: dict[str, Any], label: LabelScope)
         where.append("run_id = {run_id:String}")
         params["run_id"] = str(input.run_id)
     where += hard_tag_where(input, params, alias="")
+    where += entity_type_where(etype, params, alias="")
     return (
         where
         + _attested_where(input, alias="")

@@ -158,3 +158,11 @@ RENDERER_OMISSIONS = counter("loom.chat_app.renderer_omissions", ("kind",))
 # person may not use the app), unavailable (the replica is not ready) or failed (Loom or
 # the platform did not answer).
 HOME_VIEWS = counter("loom.chat_app.home_views", ("result",))
+# Votes on answers, recorded in Loom or kept as a fallback row, by value: correct,
+# unsure, wrong or partly_correct. No label names a voter, a run or a note.
+ANSWER_FEEDBACK = counter("loom.chat_app.answer_feedback", ("value",))
+# Clicks on an answer's Delete, by result: deleted, refused or failed.
+DELETIONS = counter("loom.chat_app.deletions", ("result",))
+# Charts posted as their rows, by reason: off, spec, series, values, render, timeout or
+# upload.
+CHART_FALLBACKS = counter("loom.chat_app.chart_fallbacks", ("reason",))

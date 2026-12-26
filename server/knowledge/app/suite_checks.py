@@ -14,13 +14,15 @@ recorded for documents. A case whose pinned evidence drifted is left out of the
 deciding set's counts as `results` leaves it out (`server/knowledge/app/suite_pins.py`):
 when a key is covered, one more read of the suites finds the pins of the covering
 revisions, and when a case drifted the counts statement reads the deciding set's case
-ids too. Nothing here checks a role: the caller's op does."""
+ids too. A derived shadow has no suite of its own: `for_keys` and `for_documents` answer
+for it as for its target. Nothing here checks a role: the caller's op does."""
 
 from __future__ import annotations
 
 from collections.abc import Collection
 from dataclasses import dataclass, field
 
+from server.core.naming import target_of
 from server.core.repo_base import _CHClient
 from server.knowledge.app import suite_pins, suite_stores
 from server.knowledge.domain import suite_state, suites
@@ -94,6 +96,7 @@ async def _checks(
     for that kind are counted."""
     if not contents:
         return {}
+    namespace = target_of(namespace)
     heads = await suite_stores.selections(org, namespace, ch=ch)
     covered = suites.coverage_of(heads, kind)
     revisions = {str(h["suite"]): int(h["revision"]) for h in heads}

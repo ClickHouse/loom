@@ -29,6 +29,7 @@ from server.memory.api.models_common import (
     without_unscoped_fields,
 )
 from server.memory.api.models_crud import CodeLink
+from server.memory.api.models_facts import TypeName
 from server.memory.api.models_identity import IdentityEntry
 from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_replaced import NamesReplacedOptional
@@ -525,6 +526,12 @@ class MemorySearchFields(BaseModel):
     # Keep only rows dated at or before this time, by the date `since` compares; one
     # earlier than `since` is refused (DATE_RANGE_EMPTY). Unset = no upper bound.
     until: AwareDatetime | None = None
+    # Only memories whose entities include an entity of this type or a subtype; a name or
+    # an alias. An entity named only as a relation end does not count. Chunks, digests,
+    # summaries, computed rows and promoted shared rows are not served, and a namespace
+    # where the type is unknown or pending is not searched (`type_check`). Not combinable
+    # with a time field, `recent_first`, `anchor_first` or `scope` "shared".
+    entity_type: TypeName | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
     # Internal: 1 inside a pass memory.search re-entered itself (the iterative retry, a
     # read-your-writes re-read after the first pass); such a pass never re-enters again.
     _pass_depth: int = 0
@@ -772,6 +779,10 @@ class _MemorySearchHit(
     # never on the wire: the code annotation reads that memory's links, and a `memory.get`
     # hint in `next` names them so it reads this row. None = not read.
     _row_identity: tuple[str, str, str] | None = None
+    # The stored memory's entities as the fact leg read them, private and never on the
+    # wire: the type check judges the row by them without reading them again
+    # (`type_check._entities`). () = not read, or the row names none.
+    _row_entities: tuple[str, ...] = ()
     # The namespace the stored memory is in as the leg read it, private and never on the
     # wire: a labelled row's derived shadow, which `namespace` names by its target. Every
     # read of the row by its key (its head, its receipt, the run's record) takes it. '' =
@@ -855,6 +866,9 @@ class _MemorySearchHit(
     # (`date_window.enforce_date_window`). Never on the wire and not parked: a page's tail
     # holds only rows that passed.
     _in_window: bool = False
+    # Under `entity_type`: the type check found an entity of the type among this row's
+    # (`type_check.enforce_entity_type`). Never on the wire and not parked, as `_in_window`.
+    _typed: bool = False
 
     memory_key: str
     memory_type: MemoryType
@@ -1113,6 +1127,19 @@ class _MemorySearchHit(
     entity_via: Annotated[str | None, CONTENT] = None
 
 
+class TypeCheck(BaseModel):
+    """How a search's `entity_type` was applied."""
+
+    # The namespaces whose legs read memories of every type, as the type's entities were
+    # not bound (more than 10,000 of them, or more type rows than one read takes): the
+    # type was checked on the ranked hits alone, so fewer may show.
+    ranked_only: list[str] = Field(default_factory=list)
+    # The namespaces not searched because the type is unknown or pending there.
+    skipped: list[str] = Field(default_factory=list)
+    # True when some hits could not be type-checked and were left out.
+    partial: bool = False
+
+
 class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     @model_serializer(mode="wrap")
     def _omit_unset_disclosures(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -1139,6 +1166,11 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # search): a reply budget's cut of the page parks its dropped rows under them. Private,
     # never on the wire.
     _page_filters: PageFilters | None = None
+    # How the search's own pass applied `entity_type`, as its pages answer it, a reply
+    # budget's cut included: the reads beside the pass add to `type_check` afterwards
+    # (`finish_beside`), and none of their rows is on a later page. None without a type.
+    # Private, never on the wire.
+    _pass_type_check: TypeCheck | None = None
     # A page of the hits a reply budget cut from an earlier answer, whose call recorded them
     # as served (False for a search or a page of its ranked tail). Private, never on the wire.
     _reply_cut: bool = False
@@ -1335,6 +1367,10 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     fallback_budget_exhausted: bool = False
     # Wall-clock milliseconds spent in the fallback cascade.
     fallback_elapsed_ms: int = 0
+    # How entity_type was applied: namespaces where it was checked on ranked hits alone,
+    # namespaces not searched because the type is unknown or pending there, and whether
+    # some hits could not be checked and were left out. Set only with entity_type.
+    type_check: TypeCheck | None = Field(default=None, exclude_if=lambda value: value is None)
     # Planner diagnostics: pre-execution shape estimate + best-effort actual work.
     retrieval_plan: str = ""
     # Pre-execution work estimate: budget_class, llm_calls, embedding_calls,

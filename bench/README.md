@@ -110,12 +110,15 @@ built from it is right.
   known truth, or the LongMemEval judge's with `--harness longmemeval`, for
   `--judge-calibration`. `--mode snapshot` measures one judge fingerprint
   against people's labels and writes the trust snapshot `--trust-snapshot`
-  reads.
-- **`claim_verifier.py`** — judges answers claim by claim: a blind verifier
-  decides each claim with `loom_search`, `loom_fetch` and `loom_query` alone,
-  and each decision stands only on an excerpt of a result it read. `run`
-  (paid) writes the judgments, `gate` compares two arms, `toolset` prints the
-  digest a judge spec pins
+  reads. `--mode thresholds` chooses the claim verifier's abstention
+  thresholds on labelled answers at a recorded risk level.
+- **`claim_verifier.py`** — judges answers claim by claim: a grounding checker,
+  when the spec names one, verifies the claims it supports first, and a blind
+  verifier decides the rest with `loom_search`, `loom_fetch` and `loom_query`
+  alone, each decision standing only on an excerpt of a result it read. Below
+  its threshold the verifier passes a claim to a second model family, which
+  may leave it undecided. `run` (paid) writes the judgments, `gate` compares
+  two arms, `toolset` prints the digest a judge spec pins
   ([methodology](../docs/benchmarks/methodology.md#claim-verifier)).
 - **`memoryagentbench.py`** — MemoryAgentBench: accurate retrieval,
   test-time learning, long-range understanding and conflict resolution under
@@ -451,6 +454,12 @@ External harnesses with loom plugged in live in their own folders:
   outside the decision rule. `--check` regenerates the report byte for byte and fails on
   any difference. Synthetic records in `fixtures/goal_report/`
   ([method](../docs/benchmarks/methodology.md#the-measured-goal-report)).
+- **`link_quality.py`** — the link extraction path, run with a labelled fixture's own
+  reference rules against its labelled links, with no model and no server: precision and
+  recall per extractor with Wilson 95% intervals, written to
+  `docs/benchmarks/link-quality.md` (`--write-doc`), which a unit test keeps current
+  (`--check-doc`). Synthetic set in `fixtures/link_quality/`
+  ([method](../docs/benchmarks/methodology.md#link-extraction-quality)).
 
 ## Workload
 
@@ -711,14 +720,17 @@ Latency, throughput and storage at scale.
   behind, the spend cap or a server with auth off withholds the run. Spends: replayed
   assistant answers call the server's model, so `--spend-cap-usd` is required
   ([results](../docs/benchmarks/results.md#load-mix)).
-- **`graph_read_cost.py`** — what the graph reads cost: writes four namespaces
+- **`graph_read_cost.py`** — what the graph reads cost: writes five namespaces
   straight into ClickHouse with the row builders the write path uses (a hub entity in
   100,000 of 1,000,000 co-occurrence pairs; 10,000,000 relations; both at a tenth of
   the size; a tenth of the rows tombstoned and a tenth revised, every fact linked to
-  the row that states it), then sends `facts.list`, `facts.related`, `facts.traverse`,
-  `facts.path` and a graph-mode `memory.search` 50 times each through a server and
-  reports `read_rows` and `read_bytes` a call (`system.query_log`) and the request's
-  p50 and p95. `python -m bench.graph_read_cost --base-url <url> --org <org>` with
+  the row that states it; 2,000,000 type rows over 500,000 entities of 40 accepted
+  types in three levels), then sends `facts.list`, `facts.related`, `facts.traverse`,
+  `facts.path` and a graph-mode `memory.search` 50 times each through a server, and on
+  the typed fixture `memory.search` with no type, by a type whose names the legs bind
+  and by one checked on the ranked hits, and reports `read_rows` and `read_bytes` a call
+  (`system.query_log`) and the request's p50 and p95, with a line for each statement
+  the type adds. `python -m bench.graph_read_cost --base-url <url> --org <org>` with
   `--build`, `--run` or `--erase`; `--fixture` keeps a command to the named fixtures,
   and with `--baseline` a read over its bar exits 1. Free: the server runs the fake
   providers, and `--build` refuses a ClickHouse that holds another organization's
@@ -816,8 +828,9 @@ already-loaded namespace; they do not seed.
 
 ## Datasets
 
-`datasets/synthetic_memory_qa.json` and the fixtures in `bench/fixtures/` are
-committed: synthetic data, or questions and labels drawn from public repositories.
+`datasets/synthetic_memory_qa.json`, the decision stratum in `datasets/decision_strata/`
+and the fixtures in `bench/fixtures/` are committed: synthetic data, or questions and
+labels drawn from public repositories.
 Third-party corpora go in the gitignored `bench/datasets/`; where each comes from and its
 licence are in [docs/benchmarks/running.md](../docs/benchmarks/running.md#datasets). The
 non-commercial ones (LoCoMo, PerLTQA) are for research runs only.
@@ -840,10 +853,12 @@ nothing about real retrieval. See [docs/benchmarks/running.md](../docs/benchmark
 `decision_strata.py` scores decision mining per origin (meeting, chat, email, issue,
 document) against gold decisions matched by quote position, with no judge: decision
 precision and recall, decision-maker, owner and due attribution, and lineage across the
-items that state one decision, each with its Wilson interval. `check` runs free on
-`fixtures/decision_strata/` (`make bench-decision-strata-check`); `run` uploads the meeting
-and document items, and is dry unless `--paid --max-spend-usd`; `gate --write` commits the
-result and writes the origins that passed into `server/core/decision_origins.py`
+items that state one decision, each with its Wilson interval. `check` runs free on the
+public stratum in `datasets/decision_strata/` (`make bench-decision-strata-check`), whose
+README holds its invented organisation and how a person verifies its gold;
+`fixtures/decision_strata/` is the small example set the unit tests run. `run` uploads the
+meeting and document items, and is dry unless `--paid --max-spend-usd`; `gate --write`
+commits the result and writes the origins that passed into `server/core/decision_origins.py`
 ([method](../docs/benchmarks/methodology.md#decision-strata),
 [commands](../docs/benchmarks/running.md#decision-strata)).
 

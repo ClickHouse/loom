@@ -792,10 +792,10 @@ def test_roster_sizes_derive_from_the_registry():
 # ending a fact.
 CODING_CEILING_END = 10_786
 COMPACT_CEILING_END = 4_052
-CODING_CEILING = 10_782
+CODING_CEILING = 10_784
 COMPACT_CEILING = 4_034
-CORE_CEILING = 5_790
-CORE_CODE_CEILING = 9_257
+CORE_CEILING = 5_804
+CORE_CODE_CEILING = 9_272
 
 # The `context` listing: `loom_search`, `loom_fetch` and `loom_query`, each with its fixed
 # set of options and its WHAT / WHEN / WHEN NOT / RETURNS / LIMITS / EXAMPLE text, and
@@ -863,6 +863,33 @@ def test_a_listing_with_context_stays_within_its_budget(toolset: str, code: bool
     assert _tok(tools["loom_fetch"]) <= CONTEXT_FETCH_END
     assert _tok(tools["loom_query"]) <= CONTEXT_QUERY_END
     assert _tok(tools["loom_op"]) <= CONTEXT_OP_END
+
+
+@pytest.mark.parametrize("code", [False, True])
+@pytest.mark.parametrize(
+    ("toolset", "listed"),
+    [
+        ("core", True),
+        ("tracker", True),
+        ("tasks", True),
+        ("readonly", True),
+        ("all", True),
+        ("core+context", True),
+        ("coding", False),
+        ("atomic", False),
+        ("core+coding", False),
+        ("context", False),
+        ("coding+context", False),
+    ],
+)
+def test_loom_search_lists_entity_type_where_the_listing_has_room(
+    toolset: str, listed: bool, code: bool
+):
+    """`entity_type` is a field of `loom_search` on the tiers with room for it; the coding
+    and atomic tiers, `context` alone and a union with coding or atomic leave it out. That
+    every tier serves it when sent is `test_loom_search_mcp_render.py`'s."""
+    search = next(t for t in _listing(toolset, code) if t["name"] == "loom_search")
+    assert ("entity_type" in search["inputSchema"]["properties"]) is listed
 
 
 @pytest.mark.parametrize("profile", [None, "compact", "plugin"])
@@ -972,6 +999,11 @@ def test_listing_budget_chars_over_four():
     # only the agent can tell that a question is about what held before, and the field lets
     # it say so. The listings with a `context` part leave it out: `context` and
     # `core+context` have no room for it.
+    # `loom_search`'s `entity_type` (26 tokens), on every listing here, the tracker, tasks,
+    # readonly and all ones: an agent asked about one kind of entity reads only the memories
+    # naming one. The `recipe`, `live_deadline_ms` and `explain` descriptions are short
+    # enough to leave it room under the ceilings. The coding and atomic listings,
+    # `context` alone and a union with coding or atomic leave it out.
     assert _tok({"tools": _listing("core", True)}) <= CORE_CODE_CEILING
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
@@ -983,9 +1015,6 @@ def test_listing_budget_chars_over_four():
     # tokens each where listed): a capped reply with its note must reach the model inline.
     # `vocabulary` among `loom_context_pack`'s `only_sections` (4 tokens here).
     # `knowledge.cut.next` in `loom_search`'s paging rule (6 tokens).
-    # Its `valid_at`, `valid_to` and `clear_valid_to` and the sentence on ending a fact
-    # (104 tokens) are there too: an agent ends a fact when its successor takes effect, and
-    # reopens one it ended by mistake.
     assert _tok({"tools": _listing("core", False)}) <= CORE_CEILING
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
@@ -1531,7 +1560,7 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # memory.update's `valid_at`, `valid_to` and `clear_valid_to` and the sentence on ending
     # a fact (104 tokens): an agent ends a fact when its successor takes effect, and reopens
     # one it ended by mistake.
-    assert _tok({"tools": union}) <= 13_561
+    assert _tok({"tools": union}) <= 13_563
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 

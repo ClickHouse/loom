@@ -282,12 +282,14 @@ async def test_a_failed_copy_of_a_batch_logs_each_of_its_namespaces(
 
 async def test_a_move_copies_its_copy_rows_first(install: Any) -> None:
     """A move's copy statement precedes the chunks'. It reads the chunk rows the chunk
-    copy reads, under the target's stamps."""
+    copy reads, under the target's stamps and the chunk copies' time, so a copy row
+    expires with its chunk."""
     ch = install(_CH())
     assert await chunk_writes.copy_revision("o", "src", "doc://a", **MOVE)  # type: ignore[arg-type]
 
     assert ch.writes() == [COPY, "loom.chunks"]
     [(sql, params, settings)] = ch.statements(COPY)
+    [(_, chunk_params, _)] = ch.statements("loom.chunks")
     assert sql == vector_copy_repo.COPY_REVISION
     assert params == {
         "org": "o",
@@ -297,10 +299,12 @@ async def test_a_move_copies_its_copy_rows_first(install: Any) -> None:
         "v": 9,
         "to_ns": "dst",
         "to_v": 11,
+        "created_at": chunk_params["created_at"],
         "rd": 0,
         "ord": 0,
         "wd": 0,
     }
+    assert isinstance(params["created_at"], datetime)
     assert settings == {"async_insert": 0, "wait_for_async_insert": 1}
 
 
@@ -349,6 +353,8 @@ async def test_a_tag_rewrite_copies_its_copy_rows_first(install: Any) -> None:
     assert sql == vector_copy_repo.COPY_REVISIONS
     assert params["uris"] == ["doc://a", "doc://b"] and params["to_vs"] == [11, 12]
     assert (params["org"], params["ns"]) == ("o", "docs")
+    [(_, chunk_params, _)] = ch.statements("loom.chunks")
+    assert params["created_at"] == chunk_params["created_at"]
 
 
 def test_the_copy_statements_pick_the_rows_the_chunk_copy_picks() -> None:
@@ -481,6 +487,6 @@ async def test_the_gate_reads_the_fleet_through_its_cache_at_every_write(
         asked.append(migration)
         return answers.pop(0)
 
-    monkeypatch.setattr(chunk_writes.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(chunk_writes.instances, "fleet_at_cached", fleet_at_cached)
     assert [await _REAL_VECTORS_DROPPED() for _ in range(3)] == [False, True, False]
     assert asked == [vector_copy.VECTORS_IN_COPY_MIGRATION] * 3

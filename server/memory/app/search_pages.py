@@ -65,7 +65,7 @@ if TYPE_CHECKING:
     from pydantic import BaseModel
 
     from server.auth.jwt import AuthInfo
-    from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+    from server.memory.api.models_search import MemorySearchInput, TypeCheck, _MemorySearchHit
 
 PAGE_PREFIX = "page/"
 # The `memory.search` ranked tail. A search a reply budget cut parks its dropped hits as
@@ -260,6 +260,8 @@ def encode_page(
     reviewed_only: bool = False,
     date_window: list[str | None] | None = None,
     tag_filter: list[Any] | None = None,
+    entity_type: str | None = None,
+    type_check: TypeCheck | None = None,
     reply_cut: bool = False,
     counted_notes: Sequence[str] = (),
     op: str = "",
@@ -271,12 +273,16 @@ def encode_page(
     the `since` and `until` the tail was kept inside (`parked_window`), written only when
     the search named one. `tag_filter`: the hard tag filter the tail was kept by, as
     `[tags, match, exclude]`, null without one; the key is on every page, so a page
-    without it was parked by a build that stored no filter. `reply_cut`: the tail is the
-    hits a reply budget cut from an answer whose call recorded them as served
-    (`served_reads.search_keys`); the key is written only then. `counted_notes`: the
-    private notes `candidates_total` counts (`MemorySearchOutput._counted_notes`), written
-    only when there are any. `op`: the op other than `memory.search` whose answer the hits
-    were cut from, which alone serves the page (`read_op_page`); written only then.
+    without it was parked by a build that stored no filter. `entity_type`: the type the
+    tail was kept by, as the search spelled it, written only when it named one.
+    `type_check`: how that type applied where the tail's rows were searched, which each
+    page answers again; written only with a type. `reply_cut`: the tail is the hits a
+    reply budget cut from an answer whose call recorded them as served
+    (`served_reads.search_keys`); the key is written only then.
+    `counted_notes`: the private notes `candidates_total` counts
+    (`MemorySearchOutput._counted_notes`), written only when there are any. `op`: the op
+    other than `memory.search` whose answer the hits were cut from, which alone serves the
+    page (`read_op_page`); written only then.
     `extra`: what that op keeps beside the hits, each under its own key."""
     hits = [parked_row(h) for h in tail]
     page: dict[str, Any] = {
@@ -299,6 +305,10 @@ def encode_page(
     if date_window is not None:
         page["date_window"] = date_window
     page["tag_filter"] = tag_filter
+    if entity_type is not None:
+        page["entity_type"] = entity_type
+    if type_check is not None:
+        page["type_check"] = type_check.model_dump(mode="json")
     if reply_cut:
         page["reply_cut"] = True
     if counted_notes:
@@ -325,6 +335,7 @@ async def park_cut_hits(
     filters: PageFilters,
     degraded: Sequence[str],
     counted_notes: Sequence[str],
+    type_check: TypeCheck | None,
 ) -> NextCall:
     """Park the hits a reply budget's cut dropped from a `memory.search` answer to `input`,
     after the `first_page` it kept, as a page of their own under the input's identity, with
@@ -347,6 +358,8 @@ async def park_cut_hits(
         reviewed_only=filters.reviewed_only,
         date_window=filters.date_window,
         tag_filter=filters.tag_filter,
+        entity_type=filters.entity_type,
+        type_check=type_check,
         reply_cut=True,
         counted_notes=counted_notes,
     )
@@ -368,9 +381,11 @@ def memory_search_parker(
     handler's answer, the caller and the input the handler ran on. Its parker parks the hits
     a cut drops, read from the answer's models by position (`park_cut_hits`), under the
     filters the answer's rows were kept by: a page's own (`_page_filters`), which its call
-    need not send again, else the search's. It names no page with nothing dropped (the
-    answer names the rest of its list in `next_page`), for an answer at another time, whose
-    rows a page read today cannot serve, and for items that are not the answer cut."""
+    need not send again, else the search's, with the type check of the pass that ranked
+    them (`_pass_type_check`), as a page of the ranked tail holds it. It names no page with
+    nothing dropped (the answer names the rest of its list in `next_page`), for an answer
+    at another time, whose rows a page read today cannot serve, and for items that are not
+    the answer cut."""
 
     async def park(dropped: list[Any], kept: int) -> NextCall | None:
         # The search modules import this one for their pages.
@@ -384,7 +399,10 @@ def memory_search_parker(
         if kept + len(dropped) != len(result.results):
             return None
         filters = result._page_filters or PageFilters(
-            input.reviewed_only, date_window.parked_window(input), output.parked_tag_filter(input)
+            input.reviewed_only,
+            date_window.parked_window(input),
+            output.parked_tag_filter(input),
+            input.entity_type,
         )
         return await park_cut_hits(
             dropped=result.results[kept:],
@@ -396,6 +414,7 @@ def memory_search_parker(
             filters=filters,
             degraded=degradations.current(),
             counted_notes=result._counted_notes,
+            type_check=result._pass_type_check,
         )
 
     return park

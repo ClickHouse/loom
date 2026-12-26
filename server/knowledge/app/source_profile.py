@@ -35,7 +35,7 @@ from itertools import batched
 from typing import TYPE_CHECKING, Any, Final
 
 from server.auth import field_access, machines
-from server.core import grant_cache
+from server.core import grant_cache, instances
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import get_client, query_step_tag, sequential_reads
 from server.core.datetimes import utc_now
@@ -162,7 +162,9 @@ _FROM, _TO = "profile:from", "profile:to"
 _STORED_AS: Final = frozenset({"signature_stripped", "range_unchecked", extraction.READ_IN_PART})
 # The sources, by profile digest, whose extractors this build does not run were logged.
 _UNLOADABLE_LOGGED = LogOnce()
-# Each profile's compiled facet patterns and path lookups by the digest of its facet
+# The facet rule digests whose patterns this build cannot compile were logged.
+_FACETS_UNLOADABLE_LOGGED = LogOnce()
+# Each profile's compiled facet patterns and map lookups by the digest of its facet
 # rules of every kind (`facets_digest`); equal profiles share one entry.
 _FACET_COMPILED: TtlCache[str, Mapping[str, Any]] = TtlCache(
     3600, name="knowledge.facets.compiled", maxsize=512
@@ -190,8 +192,9 @@ _KNOWN: TtlCache[tuple[str, str, str, str], int] = TtlCache(
     300, name="knowledge.extractors.known", maxsize=4096
 )
 
-# Each source's stored profile by (org, registration namespace, name).
-type ProfileMemo = dict[tuple[str, str, str], StoredProfile]
+# Each source's stored profile by (org, registration namespace, name), with the source id
+# whose rows it was read from.
+type ProfileMemo = dict[tuple[str, str, str], tuple[str, StoredProfile]]
 # The profiles read once a sync pass or a worker's turn (`pass_profiles`).
 _PASS: ContextVar[ProfileMemo | None] = ContextVar("source_profiles", default=None)
 
@@ -206,6 +209,17 @@ def pass_profiles(memo: ProfileMemo) -> Iterator[None]:
         yield
     finally:
         _PASS.reset(token)
+
+
+@contextlib.contextmanager
+def profiles_kept() -> Iterator[None]:
+    """The block's profile reads kept in the bound memo (`pass_profiles`), or in a fresh
+    one when none is bound."""
+    if _PASS.get() is not None:
+        yield
+        return
+    with pass_profiles({}):
+        yield
 
 
 # ---- reading ----
@@ -259,14 +273,18 @@ async def for_sources(
     of the source's own id (`_of`). That id is the one `ids` gives, else the one the name
     is registered under now, read for the keys that hold rows alone. One statement per
     namespace, memoised in the bound memo (`pass_profiles`); a key with no rows of its id
-    reads the defaults. ProfileUnreadable for a row that does not decode, so nothing is
-    derived under it; a failed read raises as the store raised it, so a retry may pass."""
+    reads the defaults. A memoised profile serves a key whose id `ids` does not give or
+    gives as the one it was read for. ProfileUnreadable for a row that does not decode,
+    so nothing is derived under it; a failed read raises as the store raised it, so a
+    retry may pass."""
     memo = _PASS.get()
+    given = ids or {}
     found: dict[tuple[str, str], StoredProfile] = {}
     missing: dict[str, list[str]] = {}
     for ns, name in sorted(set(keys)):
-        if memo is not None and (org, ns, name) in memo:
-            found[(ns, name)] = memo[(org, ns, name)]
+        held_id, stored = (memo or {}).get((org, ns, name), ("", None))
+        if stored is not None and given.get((ns, name), held_id) == held_id:
+            found[(ns, name)] = stored
         else:
             missing.setdefault(ns, []).append(name)
     if not missing:
@@ -280,9 +298,10 @@ async def for_sources(
         if unknown := [k for k, rows in held.items() if rows and k not in owners]:
             owners.update(await _registered(org, unknown))
     for k, rows in held.items():
-        found[k] = profiles.decode(_of(rows, owners.get(k, "")))
+        owner = owners.get(k, "")
+        found[k] = profiles.decode(_of(rows, owner))
         if memo is not None:
-            memo[(org, *k)] = found[k]
+            memo[(org, *k)] = (owner, found[k])
     return found
 
 
@@ -306,7 +325,7 @@ async def kind_gate(kind: str) -> bool | None:
     spec = kinds.spec(kind)
     if spec is None or not spec.links_gate:
         return True
-    return await machines.fleet_state_cached(spec.links_gate)
+    return await instances.fleet_state_cached(spec.links_gate)
 
 
 async def kind_gates(source_kinds: Iterable[str]) -> dict[str, bool | None]:
@@ -403,18 +422,20 @@ async def _stored(src: KnowledgeSource) -> tuple[list[dict[str, Any]], StoredPro
     try:
         return rows, profiles.decode(_of(rows, src.source_id))
     except profiles.ProfileUnreadable as e:
-        raise unreadable_refusal(e) from e
+        raise unreadable_refusal(e.row) from e
 
 
-def unreadable_refusal(e: profiles.ProfileUnreadable) -> PreconditionFailedError:
+def unreadable_refusal(row: str) -> PreconditionFailedError:
     """The 409 `profile_unreadable`, naming the row, of a change to a source whose stored
     profile row this build cannot decode: a later release wrote it, and only a server of
-    that release reads it."""
+    that release reads it. `row` is `ProfileUnreadable.row`, a rule id or the `trust`
+    kind, never the row's value or the decode error's text, so the refusal is given the
+    id alone and not the exception."""
     return PreconditionFailedError(
-        f"this server cannot read the stored profile row {e.row}; change the source "
+        f"this server cannot read the stored profile row {row}; change the source "
         "from a server of the release that wrote it",
         reason="profile_unreadable",
-        row=e.row,
+        row=row,
     )
 
 
@@ -532,7 +553,8 @@ async def validate_all(
     if index is not None and p.links:
         validate(p, index)
     await validate_extractors(p, specs, index, own=own)
-    validate_facets(p, unread=unread, before=before)
+    # In a worker thread, as the extractors compile: each pattern costs milliseconds.
+    await asyncio.to_thread(validate_facets, p, unread=unread, before=before)
     validate_blocks(p, index)
     validate_boilerplate(p)
     validate_worker_rules(p, specs, kind)
@@ -1155,7 +1177,9 @@ def compiled_extractors(p: SourceProfile, *, keys: bool = False) -> Loaded:
     comes from `reference_rules.compiled_json`, the one cache of compiled rules, so its
     bound holds every rule a replica keeps compiled: nothing here outlives the derive or
     preview that asked, and a profile shares each rule with every other that runs it,
-    whatever their trust policies. A rule that cache no longer holds compiles again, so
+    whatever their trust policies. The container rule comes from
+    `extraction.container_of`, whose own cache keeps 64 programs at `PATTERN_MEM_MAX`
+    each beside it. A rule either cache no longer holds compiles again, so
     the derive, the preview and a write call this in a worker thread (both caches are
     thread-safe) and pass the result to the matcher (`DeriveInput.extractors`,
     `.container`). A stored rule this build cannot compile (a later build's, or one an
@@ -1208,33 +1232,46 @@ async def source_extractors(
     return loaded
 
 
-def compiled_facets(stored: StoredProfile, *, source: str = "") -> Mapping[str, Any]:
-    """Each facet rule's pattern compiled and each path map's lookup built
-    (`facets.path_lookup`), by rule id, cached by the digest of the facet rules
-    (`facets_digest`). Read on the event loop and passed to the derive
-    (`DeriveInput.facet_compiled`): the cache is not thread-safe. A stored pattern this
-    build cannot compile is left out, and the rule's values are counted
-    `pattern_unloadable` on each item; logged once per digest, by rule id and never the
-    pattern."""
-    p = stored.profile
-    if not (digest := profiles.facets_digest(p)):
-        return {}
-    if (hit := _FACET_COMPILED.get(digest)) is not None:
-        return hit
+def _compile_facets(p: SourceProfile) -> tuple[dict[str, Any], list[str]]:
+    """Each facet rule's map lookup built (`facets.lookup`) and pattern compiled, by rule
+    id, and the ids of the stored patterns this build cannot compile, left out."""
     out: dict[str, Any] = {}
     skipped: list[str] = []
     for r in p.facets:
-        if isinstance(r.rule, facets.PathMapRule):
-            out[r.id] = facets.path_lookup(r.rule)
+        if (built := facets.lookup(r)) is not None:
+            out[r.id] = built
         elif (pattern := facets.patterned(r)) is not None:
             try:
                 out[r.id] = compile_caller_regex(pattern)
             except ValidationError:
                 skipped.append(r.id)
-    if skipped:
+    return out, skipped
+
+
+async def compiled_facets(
+    stored: StoredProfile, *, org: str, namespace: str, name: str
+) -> Mapping[str, Any]:
+    """Each facet rule's pattern compiled and each map rule's lookup built
+    (`_compile_facets`), by rule id, for the derive or preview of source `name`,
+    registered in `namespace` (`DeriveInput.facet_compiled`). Cached by the digest of the
+    facet rules (`facets_digest`), read and filled on the event loop, since the cache is
+    not thread-safe; a miss compiles in a worker thread, as `compiled_extractors` does,
+    since a profile's patterns cost milliseconds each. A stored pattern this build cannot
+    compile is left out, and the rule's values are counted `pattern_unloadable` on each
+    item; logged once per digest, with the org and source that first met it, by rule id
+    and never the pattern."""
+    p = stored.profile
+    if not (digest := profiles.facets_digest(p)):
+        return {}
+    if (hit := _FACET_COMPILED.get(digest)) is not None:
+        return hit
+    out, skipped = await asyncio.to_thread(_compile_facets, p)
+    if skipped and _FACETS_UNLOADABLE_LOGGED.first(digest):
         log.warning(
-            "source profile facet patterns not loaded: source=%s digest=%s rules=%s",
-            source,
+            "source profile facet patterns not loaded: org=%s source=%s/%s digest=%s rules=%s",
+            org,
+            namespace,
+            name,
             digest,
             ",".join(skipped),
         )
@@ -1669,11 +1706,11 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
             else {}
         )
         ext = item_links_write.Extracting(
-            extractors,
+            loaded,
             known,
-            loaded.unloaded_ids,
-            loaded.container,
-            compiled_facets(after.applied, source=src.source_id),
+            await compiled_facets(
+                after.applied, org=src.org, namespace=src.namespace, name=src.name
+            ),
         )
         async with contextlib.aclosing(_texts(src, namespace, checked)) as chunks:
             async for rows, served in chunks:
@@ -2091,7 +2128,8 @@ def _facets(o: Owned) -> tuple[list[PreviewFacet], dict[str, int], int]:
     added: list[PreviewFacet] = []
     kept: list[PreviewFacet] = []
     for v in res.values:
-        held = facets.FacetKey(v.field, v.value) in o.facets_held
+        live = o.facets_live.get(facets.FacetKey(v.field, v.value))
+        held = live is not None and not live.removed
         (kept if held else added).append(
             PreviewFacet(
                 field=v.field,

@@ -39,6 +39,16 @@ or needs another database, vector store or cache.
 | Langflow                       | Loom                                            | `integrations/langflow` custom component                  | Langflow `Component`                                                     |
 | DSPy                           | `LoomKnowledgeRetriever`, `LoomMemoryRetriever` | Python, `loom.integrations.dspy`                          | a retriever callable returning `dspy.Prediction`, `dspy.Tool`            |
 
+A bot's write that declares nothing after its run read nothing in Loom is refused 422
+`derivation_required` ([labels](../../architecture/labels.md#writer-rules)). An adapter
+cannot tell where the framework's text came from, but a run that read nothing in Loom took
+none of it from Loom, so the adapters that write `memory.set` (CrewAI's `remember`,
+AutoGen's `add`, Google ADK's `add_memory`, Agno's `LoomMemoryDb`, LangGraph's `put` and
+Strands' `add`, in Python; LangGraph.js's `put`, Mastra's `LoomMemoryStorage` and Strands'
+`add`, in TypeScript) send such a refused write once more with `labels: []`. A refusal
+that names a namespace the run read, or the target's `label_person_writes` setting,
+raises.
+
 Any other framework that can call an HTTP endpoint or an MCP server uses Loom directly:
 see [agent integration](../../guides/agent-integration.md) and
 [MCP clients](./mcp-clients.md).
@@ -1762,7 +1772,10 @@ for Langflow 1.13.3 through 1.14.x. The hosted package check tests installation 
 discovery, not a live flow.
 
 The component constructs a `SyncAgent` and calls `memory.set`, `memory.search`, or
-`knowledge.search`; the user input is `user_id` on the memory write and search.
+`knowledge.search`; the user input is `user_id` on the memory write and search. A save
+the server refuses because the token read nothing in Loom and the save declares nothing
+(422 `derivation_required`) goes once more with `labels: []`, the flow's text being from
+outside Loom.
 Knowledge search is namespace-scoped. Data stays in your Loom deployment; the
 component adds no store.
 

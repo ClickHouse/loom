@@ -24,6 +24,7 @@ from server.memory.domain import protection as p
 from server.memory.domain.decision_schema import PROPOSED_TAG
 from server.memory.domain.record_kinds import SET_ASIDE_TAGS
 from server.memory.domain.review_policy import NamespaceRules
+from server.memory.domain.suite_gate import SuiteAnswer, pairs
 from server.memory.store import protection_gate, review_gate
 from server.memory.store.rows import (
     MemoryRow,
@@ -149,14 +150,18 @@ def test_a_row_is_judged_against_the_memory_its_key_holds_under_either_name(
     """A key has one current version across its namespace and the derived shadow."""
     head = _head(namespace=holds, **held)
 
+    def beside(row: dict[str, Any], rule: p.Protection) -> list[Any]:
+        # No required suite covers the key.
+        return admission.other_names([row], {}, rule, SuiteAnswer(frozenset(pairs([row]))))
+
     def judge(row: dict[str, Any], *heads: MemoryRow) -> None:
         current = {identity_key(h): h for h in (head, *heads)}
         p.enforce_protection([row], current, protection=TEAM_RULE)
 
     for changes in ({"value": OTHER}, {}):  # the same text too: the memory leaves its place
         row = _next(head, namespace=stores, **label, **changes)
-        assert admission.other_names([row], {}, TEAM_RULE) == [identity_key(head)]
-        assert not admission.other_names([row], {}, p.NONE)
+        assert beside(row, TEAM_RULE) == [identity_key(head)]
+        assert not beside(row, p.NONE)
         with pytest.raises(p.MemoryProtectedError) as refused:
             judge(row)
         change = refused.value.change
@@ -166,7 +171,7 @@ def test_a_row_is_judged_against_the_memory_its_key_holds_under_either_name(
     # A row that takes no memory's place changes none: what its key serves stays.
     for retired in ({"tombstoned_at": NOW}, {"status": "superseded"}, {"status": "proposed"}):
         row = _next(head, namespace=stores, value=OTHER, **retired)
-        assert not admission.other_names([row], {}, TEAM_RULE)
+        assert not beside(row, TEAM_RULE)
         judge(row)
     # A newer served version under the row's own name is the current one, and not protected.
     own = _head(namespace=stores, version=5)

@@ -1315,6 +1315,7 @@ def test_the_memory_leg_limits_are_the_ones_the_sites_bind(
         resolved_dates=[],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
     )
     asyncio.run(_run_anchor_pool(anchored))
     assert pool.sent[0]["limit"] == _limit("anchor_pool")

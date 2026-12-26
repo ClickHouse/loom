@@ -60,7 +60,7 @@ from server.auth.oauth_store import (
     token_id,
 )
 from server.auth.route_models import OAuthErrorBody, TokenExchangeAnswer
-from server.core import admission, pg, shielded
+from server.core import admission, instances, pg, shielded
 from server.core.errors import (
     BackendUnavailableError,
     GrantBusyError,
@@ -2592,7 +2592,7 @@ async def _delegation_admitted() -> None:
     is proved yet, so any caller could raise the count."""
     from server.auth import consent
 
-    if not await machines.fleet_at_cached(consent.DELEGATION_MIGRATION):
+    if not await instances.fleet_at_cached(consent.DELEGATION_MIGRATION):
         raise OAuthError(
             "temporarily_unavailable",
             503,
@@ -2668,7 +2668,7 @@ async def _delegation_exchange_grant(
     since = int(time.time())  # before the bot or the consent is read: see _machine_tokens
     await _delegation_admitted()
     # Before either assertion is spent, so the bot resends both while they are fresh.
-    if member and not await machines.fleet_at_cached(consent.ADMIN_CONSENT_MIGRATION):
+    if member and not await instances.fleet_at_cached(consent.ADMIN_CONSENT_MIGRATION):
         raise OAuthError(
             "temporarily_unavailable",
             503,

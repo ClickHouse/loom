@@ -75,9 +75,8 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Any, Final, Literal, Protocol
 
-from server.auth import machines
 from server.clients import slack
-from server.core import leases
+from server.core import instances, leases
 from server.core.datetimes import utc_now
 from server.knowledge.app import archive_import, archive_parts, screening
 from server.knowledge.app import source_sync as sync
@@ -274,7 +273,7 @@ def _monotonic() -> float:
 async def leg_open() -> bool:
     """Whether every live process runs the job table's migration, kept 30 s per process; a
     fleet that cannot be read keeps the leg closed. The leg waits for it, refusing nothing."""
-    return await machines.fleet_at_cached(ARCHIVE_IMPORT_MIGRATION)
+    return await instances.fleet_at_cached(ARCHIVE_IMPORT_MIGRATION)
 
 
 async def run_leg(turn: ArchiveTurn) -> None:

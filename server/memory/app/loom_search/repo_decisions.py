@@ -15,9 +15,15 @@ import logging
 import math
 from typing import Any, Literal
 
-from server.core.errors import VectorInputTooLargeError
+from server.core.errors import ValidationError, VectorInputTooLargeError
 from server.core.shielded import to_its_end
-from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
+from server.memory.api.models_search import (
+    MemorySearchInput,
+    MemorySearchOutput,
+    TypeCheck,
+    _MemorySearchHit,
+)
+from server.memory.app.search import type_check
 from server.memory.app.search.scoring import key_item, one_per_key, per_key_fetch
 from server.memory.domain import code_change
 from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
@@ -26,14 +32,21 @@ from server.settings import settings
 
 log = logging.getLogger("loom.loom_search")
 
+# The refusals of an `entity_type` the repository's vocabulary names no accepted type by.
+_TYPE_UNKNOWN = ("entity_type_unknown", "entity_type_pending")
+
 
 async def search_repo_decisions(
-    mem_input: MemorySearchInput, repo_namespace: str
+    mem_input: MemorySearchInput, repo_namespace: str, checked: TypeCheck | None = None
 ) -> tuple[MemorySearchOutput, MemorySearchInput] | Literal["dropped"] | None:
     """The decision memories in `repo_namespace` that match `mem_input`'s
     query, with the input the search settled on; None when there is nothing to
-    add or the search abstains, `dropped` on ordinary backend failures. Typed input
-    refusals propagate. The token read scope is pinned as for the base search."""
+    add, the search abstains or the repository's vocabulary names no accepted type by
+    `entity_type`, `dropped` on ordinary backend failures. Typed input
+    refusals propagate. The token read scope is pinned as for the base search.
+    Under `entity_type`, `checked` gains how the pass applied it, whatever it answers:
+    the repository in `skipped` when its vocabulary names no accepted type by it, else
+    the pass's own `type_check`."""
     from server.memory.app.search import handle_memory_search
 
     # The base search already reads its own namespace.
@@ -60,8 +73,10 @@ async def search_repo_decisions(
         tags_every=mem_input.tags_every,
         exclude_tags=mem_input.exclude_tags,
         # The scoped repository's decisions pass the same tag filter, review check, date
-        # window and excluded keys as the home rows, and replaced ones are served alike.
+        # window, type check and excluded keys as the home rows, and replaced ones are
+        # served alike.
         reviewed_only=mem_input.reviewed_only,
+        entity_type=mem_input.entity_type,
         include_superseded=mem_input.include_superseded,
         since=mem_input.since,
         until=mem_input.until,
@@ -101,11 +116,17 @@ async def search_repo_decisions(
     except VectorInputTooLargeError:
         raise
     except Exception as e:  # noqa: BLE001 — an additive leg never fails the caller
+        if isinstance(e, ValidationError) and e.extra.get("reason") in _TYPE_UNKNOWN:
+            if checked is not None:
+                checked.skipped.append(repo_namespace)
+            return None  # a type the repository does not hold finds nothing there
         degradations.partial("loom_search", "repo_decisions_dropped", e)
         log.info(
             "repo decisions search on %s/%s did not answer: %s", mem_input.org, repo_namespace, e
         )
         return "dropped"
+    if checked is not None and out.type_check is not None:
+        type_check.add(checked, out.type_check)
     # Only decision rows: no computed row, digest or entity summary from this pass.
     decisions = [h for h in out.results if h.memory_type == "decision" and h.source == "fact"]
     # The floor served a replaced decision under it last: back behind the one that replaced
@@ -179,7 +200,8 @@ async def memory_with_repo_decisions(
     decisions, merged into the one section. Base failures and typed input
     refusals from either read propagate. A shared row the body budget cut names
     search.query with a larger budget (`_larger_budget_next`): the leg is what
-    every page of loom_search runs."""
+    every page of loom_search runs. Under `entity_type` the section's `type_check` holds
+    the repository pass's too, whether or not a decision joins."""
     from server.memory.app.search import handle_memory_search
     from server.memory.app.search.guidance import flag_replaced
     from server.memory.app.search.request import apply_explain_default
@@ -188,7 +210,8 @@ async def memory_with_repo_decisions(
     mem_input._larger_budget_next = SEARCH_QUERY_LARGER_BUDGET_NEXT
     if not repo_namespace:
         return await handle_memory_search(mem_input)
-    extra = asyncio.create_task(search_repo_decisions(mem_input, repo_namespace))
+    checked = TypeCheck() if type_check.asked(mem_input) else None
+    extra = asyncio.create_task(search_repo_decisions(mem_input, repo_namespace, checked))
 
     async def stopped() -> None:
         await asyncio.gather(extra, return_exceptions=True)
@@ -203,6 +226,8 @@ async def memory_with_repo_decisions(
             pass  # Preserve the base read's first failure after its sibling stops.
         raise
     found = await extra
+    if checked is not None and base.type_check is not None:
+        type_check.add(base.type_check, checked)
     if not isinstance(found, tuple):
         base._looked.repo_dropped = found == "dropped"
         return base

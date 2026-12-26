@@ -93,6 +93,7 @@ from server.core.vectors.index.domain import (
     IndexSpec,
     IndexState,
     build_targets,
+    by_upgrade,
     index_state,
     keeps_old_graph,
     slot_value,
@@ -210,6 +211,9 @@ class StateSql(NamedTuple):
     # The namespace's `method` row, newer than the one it holds. Its writer writes a
     # `reset` of the namespace before a row that says `hnsw`.
     write_method: str
+    # One `method` row for each listed namespace of the org that holds none, with the
+    # bound value and detail.
+    write_unset_methods: str
     # One row for each namespace. Only an erasure's own request (it carries `drop`) is
     # written over a drop that is still to come: that erasure writes a later reset, and
     # its resume finds the namespace by the row left here.
@@ -294,6 +298,13 @@ def sql(spec: IndexSpec) -> StateSql:
             f"{{actor:String}}, {NEXT_VERSION} "
             f"FROM (SELECT max(written_at) AS newest FROM {t} FINAL "
             f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{METHOD}')"
+        ),
+        write_unset_methods=(
+            f"INSERT INTO {t} {_STATE_COLUMNS} "
+            f"SELECT {{org:String}}, ns, '{METHOD}', {{value:String}}, {{detail:String}}, "
+            "{actor:String}, now64(3) FROM (SELECT arrayJoin({ns:Array(String)}) AS ns) "
+            f"WHERE ns NOT IN (SELECT namespace FROM {t} FINAL WHERE org = {{org:String}} "
+            f"AND namespace IN {{ns:Array(String)}} AND slot = '{METHOD}')"
         ),
         write_reset=(
             f"INSERT INTO {t} {_STATE_COLUMNS} "
@@ -575,6 +586,40 @@ async def write_method(
     )
 
 
+async def write_unset_methods(
+    spec: IndexSpec,
+    org: str,
+    namespaces: Sequence[str],
+    value: str,
+    *,
+    detail: str,
+    actor: str,
+    ch: _CHClient | None = None,
+) -> None:
+    """A `method` row saying `value` with `detail` for each of `namespaces` that holds
+    none: a namespace whose method was ever set keeps it, a set that lands first
+    included. The statement reads the held rows itself, with sequential consistency. None
+    for a derived shadow (`_refuse_shadow`)."""
+    for namespace in namespaces:
+        _refuse_shadow(namespace)
+    if not namespaces:
+        return
+    if in_postgres(spec):
+        await pg_state.write_unset_methods(org, namespaces, value, detail=detail, actor=actor)
+        return
+    await (ch or _default_client()).execute(
+        sql(spec).write_unset_methods,
+        params={
+            "org": org,
+            "ns": list(namespaces),
+            "value": value,
+            "detail": detail,
+            "actor": actor,
+        },
+        settings=STATE_WRITE_SETTINGS,
+    )
+
+
 async def read_slots(
     spec: IndexSpec,
     slots: Sequence[str],
@@ -713,25 +758,30 @@ class SlotVectors(NamedTuple):
 
 class SlotValues(dict[tuple[str, str], str]):
     """The value of each `(namespace, slot)` of an org's state as this release reads it
-    (`slot_value`), and the `(namespace, slot)` of each `build` row whose build keeps the
+    (`slot_value`), the `(namespace, slot)` of each `build` row whose build keeps the
     graph it replaces serving (`serving_graphs`, `domain.keeps_old_graph`, which parses the
-    detail of no other slot's row)."""
+    detail of no other slot's row), and of each `method` row the upgrade wrote
+    (`by_upgrade`, `domain.by_upgrade`)."""
 
     def __init__(
         self,
         values: Mapping[tuple[str, str], str] | None = None,
         serving_graphs: Iterable[tuple[str, str]] = (),
+        by_upgrade: Iterable[tuple[str, str]] = (),
     ) -> None:
         super().__init__(values or {})
         self.serving_graphs = frozenset(serving_graphs)
+        self.by_upgrade = frozenset(by_upgrade)
 
     @classmethod
     def of_rows(cls, rows: Sequence[Mapping[str, Any]]) -> SlotValues:
         """The values of an org's state rows, as `read_state` returns them."""
         keys = [(str(r.get("namespace") or ""), str(r.get("slot") or "")) for r in rows]
+        keyed = list(zip(keys, rows, strict=True))
         return cls(
             dict(zip(keys, map(slot_value, rows), strict=True)),
-            (key for key, row in zip(keys, rows, strict=True) if keeps_old_graph(row)),
+            (key for key, row in keyed if keeps_old_graph(row)),
+            (key for key, row in keyed if by_upgrade(row)),
         )
 
 

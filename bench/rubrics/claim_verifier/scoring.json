@@ -1,4 +1,14 @@
 {
   "version": 1,
-  "label_rule": "all_operative_verified"
+  "label_rule": "all_operative_verified",
+  "alpha": null,
+  "delta": 0.1,
+  "abstain_thresholds": {},
+  "checker": {
+    "support_min": 0.9,
+    "window_chars": 1000,
+    "window_overlap": 200,
+    "batch_pairs": 32
+  },
+  "holdout": null
 }

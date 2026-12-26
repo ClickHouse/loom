@@ -104,7 +104,7 @@ async def write_labelled(
     row that holds a restated or merged fact, and a write alone the row it merges into.
     `batch`: the other options of the batch path (`handle_memory_bulk_set`) for the
     entries it writes. Every result carries `label_checked` and `input_namespaces`."""
-    ctx = labels.WriteContext.current(input.org, input.namespace, op)
+    ctx = labels.WriteContext.current(input.org, input.namespace, op, dry_run=dry_run)
     keys = [e.memory_key for e in input.entries]
     identity = Identity(
         org=input.org,

@@ -10,6 +10,7 @@ import {
   postDefaultNamespace,
   setSavedNamespace,
 } from "../api";
+import { VIEW_LOADERS } from "../views/registry";
 import { sameIdentity } from "./boot";
 import type { ReviewWork } from "../api/reviewWork";
 import { invalidateReviewWork, sharedReviewWork } from "./sharedReads";
@@ -58,38 +59,8 @@ export type View =
   | "admin:transfers"
   | "admin:deployment";
 
-export const ALL_VIEWS: View[] = [
-  "memories",
-  "clean-up",
-  "recall",
-  "copy-rules",
-  "profile",
-  "knowledge",
-  "skills",
-  "sharing",
-  "sessions",
-  "runs",
-  "graph",
-  "browse",
-  "code",
-  "tasks",
-  "setup",
-  "connected-accounts",
-  "worker-connect",
-  "admin:review_queue",
-  "admin:health",
-  "admin:guardrails",
-  "admin:policies",
-  "admin:legal_holds",
-  "admin:suites",
-  "admin:activity",
-  "admin:usage",
-  "admin:users",
-  "admin:orgs",
-  "admin:settings",
-  "admin:transfers",
-  "admin:deployment",
-];
+// The registry `satisfies Record<View, …>`, so its keys are the views, each once.
+export const ALL_VIEWS = Object.keys(VIEW_LOADERS) as View[];
 
 /** A page's URL reads like its label. The view ids stay (they are the stable keys in
  *  code, tests and the ledger); a view without an entry here uses its id as its path. */
@@ -168,12 +139,16 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // `agent`, and a navigation keeps the keys its destination owns. `filed=me` turns the
   // Reports tab's Filed by me filter on as it opens, as a sent removal request's toast asks.
   // The Link audits tab carries the extractor picked (`audit_source`, `audit_extractor`).
+  // `reports_view=answers` is the Reports tab's Answers view (the root address's `view`
+  // names a page), and `answer_run` the answer it is filtered to: Runs owns `run`.
   "admin:review_queue": [
     "tab",
     "key",
     "source_uri",
     "report",
     "filed",
+    "reports_view",
+    "answer_run",
     "correction",
     "for_report",
     ...STEWARDSHIP_ITEM_KEYS,
@@ -187,8 +162,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
   // the memory in the drawer, the document in the preview, the thread and the run in
   // their replays. Memories also carries the Status a link sets (`stage=proposed` is
-  // Undecided) and its tag filter (`tag`).
-  memories: ["memory", "stage", "tag"],
+  // Undecided), its tag filter (`tag`) and its Entity type (`entity_type`).
+  memories: ["memory", "stage", "tag", "entity_type"],
   // The memory a worklist link opens Clean up at, by its key and its id, which the page
   // drops once it has found the row or read the whole list. Not `key`: the Review queue owns
   // that one, and a navigation keeps the keys its destination owns.
@@ -461,6 +436,10 @@ export const SWITCH_CLEARS = [
   "run",
   // The namespace of the open run, when it is not the page's.
   "run_namespace",
+  // The answer the Reports tab's Answers view is filtered to, and that view: another
+  // namespace's Reports opens as its own counts say.
+  "answer_run",
+  "reports_view",
   "suite",
   "agent",
   "served_key",
@@ -468,8 +447,9 @@ export const SWITCH_CLEARS = [
   "request",
   ...STEWARDSHIP_ITEM_KEYS,
   "candidate",
-  // A disputed name is one namespace's.
+  // A disputed name is one namespace's, and so is an accepted entity type.
   "term",
+  "entity_type",
   // The Library's open Checks list one namespace's findings, and how a connection of a
   // worker account ended is about one namespace's collection. Its Sources panel stays open
   // across a switch and lists the new namespace's sources.

@@ -18,6 +18,7 @@ import { memoryReadLimits } from "../lib/readScope";
 import { LABELLED_KIND, readReviewWork, reviewBadge, reviewBadgeLabel, settles } from "../api/reviewWork";
 import { runsBadgeLabel } from "../api/runsNeedYou";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
+import { pollWhileVisible } from "../lib/hooks";
 import { sharedBudgetStatus, sharedHealth, sharedUpstreamProbe } from "../lib/sharedReads";
 import { administersOrg, canAdministerOrgs, hasPlatformAdminClaim, isNamespaceAdmin } from "../lib/role";
 import { useNamespaceRoleRead, type NamespaceRoleRead } from "../lib/namespaceRole";
@@ -399,7 +400,7 @@ export function Sidebar() {
   const wholeNamespace = !readScope;
 
   // How many of the viewer's runs need them, across the namespaces they read.
-  useRunsBadge();
+  useRunsBadge(wholeNamespace && whoami ? identity : null, myNamespaces);
   const runsNeedYou = useStore((s) => s.runsNeedYou);
   const rail = railGroups(review, badges, runsNeedYou);
   const policiesOn = useStore((s) => s.policiesOn);
@@ -444,7 +445,7 @@ export function Sidebar() {
     if (!identity || !pollsBadges) return;
     let cancelled = false;
     const fetch_ = async () => {
-      const tasks: Promise<void>[] = [];
+      const tasks: Promise<unknown>[] = [];
       const next: AdminBadges = { overCap: false, newAgents: 0 };
       // What the badges show now, which a count not read on this tick keeps.
       const before = useStore.getState().adminBadges;
@@ -462,12 +463,9 @@ export function Sidebar() {
       const fifth = fresh || onFifth;
       if (memoryHere && wholeNamespace && settlesAny && fifth) {
         tasks.push(
-          readReviewCounts(identity).then(
-            () => {
-              counted = true;
-            },
-            () => {},
-          ),
+          readReviewCounts(identity).then(() => {
+            counted = true;
+          }),
         );
       }
       // The labelled outputs waiting for the caller's review, for a caller whose whoami says
@@ -488,13 +486,9 @@ export function Sidebar() {
       const drawer = roleHere === "admin" && memoryHere;
       if (drawer && canCall("cost.budget_status", roleHere, whoami)) {
         tasks.push(
-          sharedBudgetStatus(identity)
-            .then((s) => {
-              next.overCap = !!s.over_cap;
-            })
-            .catch(() => {
-              /* hide */
-            }),
+          sharedBudgetStatus(identity).then((s) => {
+            next.overCap = !!s.over_cap;
+          }),
         );
       }
       // The deployment's policy mode, which lists Policies in the drawer, read apart from
@@ -518,13 +512,9 @@ export function Sidebar() {
       if (drawer && wholeNamespace && canCall("agents.connected", roleHere, whoami) && onFifth) {
         tasks.push(
           // namespace in the body: a scoped token is refused without one
-          countNewAgents(identity)
-            .then((count) => {
-              next.newAgents = count;
-            })
-            .catch(() => {
-              /* hide */
-            }),
+          countNewAgents(identity).then((count) => {
+            next.newAgents = count;
+          }),
         );
       } else {
         next.newAgents = before?.newAgents ?? 0;
@@ -532,12 +522,7 @@ export function Sidebar() {
       // Whether the namespace holds a watched edge (`knownUpstreamEdges`), which spares the
       // counts of what rests on a memory where it holds none, on the agents badge's ticks.
       if (memoryHere && wholeNamespace && canCall("memory.health", roleHere, whoami) && onFifth) {
-        tasks.push(
-          sharedUpstreamProbe(identity).then(
-            () => {},
-            () => {},
-          ),
-        );
+        tasks.push(sharedUpstreamProbe(identity));
       }
       agentsTick.current += 1;
       // One answer once every read settles: a failed read hides its badge.
@@ -552,27 +537,10 @@ export function Sidebar() {
       if (wholeNamespace) writeSession(badgeKey, shown);
     };
     void fetch_();
-    // 60 s and only while the tab is visible (hidden tabs read nothing).
-    let missed = false;
-    const tick = (): void => {
-      if (document.hidden) {
-        missed = true;
-        return;
-      }
-      void fetch_();
-    };
-    const onVisible = (): void => {
-      if (!document.hidden && missed) {
-        missed = false;
-        void fetch_();
-      }
-    };
-    const id = setInterval(tick, 60_000);
-    document.addEventListener("visibilitychange", onVisible);
+    const stop = pollWhileVisible(() => void fetch_(), 60_000);
     return () => {
       cancelled = true;
-      clearInterval(id);
-      document.removeEventListener("visibilitychange", onVisible);
+      stop();
     };
   }, [identity, pollsBadges, roleHere, whoami, badgeKey, decisions, wholeNamespace, memoryHere]);
 

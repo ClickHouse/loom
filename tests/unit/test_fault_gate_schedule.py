@@ -399,7 +399,7 @@ def test_a_rung_with_no_row_or_no_timed_budget_is_refused() -> None:
 def test_the_hosted_timeline_fits_its_budgets_and_rebuilds_the_standby_first() -> None:
     phases = schedule.hosted(7, 30.0, 30)
     assert phases == schedule.hosted(7, 30.0, 30)
-    assert schedule.total_budget_min(phases) == 125 + 2 * 30
+    assert schedule.total_budget_min(phases) == 127 + 2 * 30
     (f1b,) = [p for p in phases if p.name == "F1b"]
     names = [s.name for s in f1b.steps]
     order = ["stop_loom", "wait_two_terms", "read_replay_point", "wait_sync_standby", "reconcile"]

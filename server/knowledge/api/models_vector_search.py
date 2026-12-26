@@ -17,10 +17,10 @@ A search ranks a document namespace with no `method` row by the documents defaul
 `hnsw` or `ivf` there by the scan: a graph or clusters are built only for a namespace
 set to one. A filtered search reads a namespace's `hnsw` index while its filters keep at
 least `vector_filter_postfilter_min_share` of the namespace's rows, and its scan
-otherwise. An `exact` memory default turns the codes-first read of a memory search's
-main fact leg off, and the memory default sets the method of a write's conflict check
-candidate read in a namespace with no `method` row. No search reads the other classes'
-defaults.
+otherwise. A memory search and a write's conflict check candidate read rank a scope
+with no memory `method` row by the memory default, and `hnsw` there by the scan; an
+`exact` memory default also turns the codes-first read of a memory search's main fact
+leg off. No search reads the other classes' defaults.
 """
 
 from __future__ import annotations
@@ -220,7 +220,8 @@ class ScopeStatus(BaseModel):
     fresh_rows: int | None = None
     # ivf: upkeep of the clusters is under way or due.
     recentre_due: bool = False
-    # Live rows of the scope, and the rows its index holds.
+    # Live rows of the scope, not past their expiry under a retention, and the rows its
+    # index holds.
     rows: int | None = None
     indexed_rows: int | None = None
     # The share, 0 to 1, of the index's rows whose source row is no longer live.

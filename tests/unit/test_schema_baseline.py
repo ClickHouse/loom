@@ -93,6 +93,10 @@ TRANSIENT_TABLES = {
         "answer labels and notes, kept for the retention an admin sets"
         " (answer_feedback_retention_days)"
     ),
+    "decision_strata": (
+        "a measurement task's sample and labels (references, never an item's words), kept"
+        " for the task's fixed lifetime"
+    ),
     "memory_suggestions": (
         "advisory suggestions; every state ages out by retain_until, and a refusal stays in"
         " memory_suggestion_rejections"
@@ -552,6 +556,10 @@ def test_the_journal_files() -> None:
         "445_person_decision_versions_gate.sql",
         "446_idempotency_touched_labelled.sql",
         "447_entity_type_writes.sql",
+        "448_vector_index_retention.sql",
+        "449_decision_revision_gate.sql",
+        "450_memory_vector_key_leg.sql",
+        "451_decision_strata.sql",
     ]
 
 

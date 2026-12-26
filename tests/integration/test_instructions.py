@@ -63,6 +63,7 @@ class _Repo:
             "memory_key": key,
             "value": f"Run the formatter before each commit ({key}).",
             "tags": [self.tag],
+            "labels": [],  # what a test remembers is from outside Loom
             **fields,
         }
         if namespace not in self._writers:

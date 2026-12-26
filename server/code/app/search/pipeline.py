@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.api.models_search import CodeDeliveredRange
+from server.code.app.read import PreviewReader
 from server.code.app.search import delivery
 from server.code.app.search.calibrate import _calibrate
 from server.code.app.search.fusion import _fuse
@@ -92,10 +93,12 @@ async def search(
     risk_prefetch: Any = None,
     # The request's budget, started by the handler; else one from `deadline_ms`
     budget: code_deadline.Budget | None = None,
+    preview_reader: PreviewReader | None = None,
 ) -> CodeSearchResult:
     # A model override selects its own ORDER BY range within the namespace.
     model = embedding_model or _model_name(embedder)
     result = CodeSearchResult(
+        preview_reader=preview_reader,
         path_prefix=path_prefix,
         budget=budget or code_deadline.start(resolve_deadline_ms(deadline_ms)),
     )
@@ -152,6 +155,7 @@ async def search(
         extra_terms=extra_terms,
         pr_leg_before=pr_leg_before,
         llm_legs=llm_legs,
+        location_mode=bodies if rerank_endpoint == "none" and not track_path else "",
     )
     fused, fusion_kind = _fuse(st)
     if not fused:
@@ -215,12 +219,8 @@ async def search(
                 delivered_ranges if delivered_ranges and delivery.eligible(asked, report) else None
             ),
         )
-        if (
-            bodies == "preview"
-            and sort_by == "score"
-            and not min_fan_in
-            and not (focus_paths or delivered_ranges or user_recent_dirs or exclude_unit_ids)
-        ):
+        plain = not (focus_paths or delivered_ranges or user_recent_dirs or exclude_unit_ids)
+        if bodies == "preview" and sort_by == "score" and not min_fan_in and plain:
             result.preview_terms = preview_terms(st, asked, report)
         section_tokens = await _serve_page(
             repo,

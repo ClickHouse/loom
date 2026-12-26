@@ -1074,7 +1074,7 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     await sources.documents_at(
         ORG,
         NS,
-        [f"source-doc:{item.source_id}:" + c * 64 for c in "ab"],
+        [f"source-doc:{item.source_id}:" + digit * 64 for digit in "ab"],
         ch=ch,
     )
     # The copy age scan: every org's active assigned sources, from the start and from a

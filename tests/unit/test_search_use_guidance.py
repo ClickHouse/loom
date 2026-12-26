@@ -432,6 +432,7 @@ async def test_key_match_superseded_hit_survives_a_handle_only_continuation(
         embedder=SimpleNamespace(model_name="m"),
         endpoint=None,
         query_shape="",
+        type_scope=None,
     )
     await _run_key_match_pool(ctx)
     (hit,) = ctx.all_hits
