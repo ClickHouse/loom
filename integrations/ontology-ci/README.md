@@ -43,11 +43,9 @@ against a local git origin, a stub gh, the CLI from this repository and a stub L
      namespace whose vocabulary it is. Export the namespace's vocabulary to start the file:
      `loom ontology export --namespace billing -o ontology.yaml`.
    - `ONTOLOGY_PRUNE: "true"` to retire the terms the file drops (off by default).
-3. Add the repository variables `LOOM_BASE_URL`, the server (the jobs refuse to run
-   without it), and `LOOM_SCOPE_KEY`, a name for the namespace such as `acme/billing`: it
-   names the apply's concurrency group, so applies to the namespace from this repository
-   run one at a time. A repository holds one copy of the template, so one vocabulary file:
-   a second copy would share this variable's concurrency group, the plan comment and the
+3. Add the repository variable `LOOM_BASE_URL`, the server (the jobs refuse to run without
+   it). A repository holds one copy of the template, so one vocabulary file: a second copy
+   would share the apply's concurrency group `ontology-apply`, the plan comment and the
    check's name with the first.
 4. Add a repository secret `LOOM_VIEWER_TOKEN`, a viewer token of the namespace:
 
@@ -70,7 +68,9 @@ against a local git origin, a stub gh, the CLI from this repository and a stub L
 
 6. To block merges on the plan, add the `loom-ontology plan` check to the default branch's
    protection rule. Branch protection matches a check by its name alone, so the job's name
-   is one no other workflow's job uses.
+   is one no other workflow's job uses. A merge queue waits for the check on each merge
+   group's commit: the `merge_group` trigger reports it there as skipped, which passes,
+   since the pull request's own plan gated the change.
 
 A Loom server the GitHub-hosted runners cannot reach needs a self-hosted runner with
 Python 3.11 or later, bash 4.4 or later (the jobs read the flags with `mapfile -d ''`), git

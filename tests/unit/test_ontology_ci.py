@@ -101,10 +101,12 @@ def test_actions_pinned_to_sha() -> None:
 def test_triggers() -> None:
     """Every pull request event plans, a title-only edit too, with no paths or branches
     filter: branch protection reads a skipped latest run as passing, and a required check
-    that never runs waits forever."""
+    that never runs waits forever. A merge queue's merge group runs the workflow, so the
+    required check reports on its commit, and both jobs skip there."""
     assert "pull_request_target" not in TEXT
-    assert set(ON) == {"pull_request", "push", "workflow_dispatch"}
+    assert set(ON) == {"pull_request", "merge_group", "push", "workflow_dispatch"}
     assert ON["pull_request"] == {"types": ["opened", "synchronize", "reopened", "edited"]}
+    assert ON["merge_group"] is None  # every merge group event: checks_requested
     assert ON["push"] == {"branches": ["main"]}
     assert set(ON["workflow_dispatch"]["inputs"]) == {"take_file", "keep_loom"}
     assert JOBS["plan"]["if"] == "github.event_name == 'pull_request'"
@@ -155,14 +157,15 @@ def test_tokens_reach_one_step_each() -> None:
 
 
 def test_concurrency_groups() -> None:
+    """A pull request's newest event cancels its older plan; a run with no pull request,
+    such as a merge group's, has a group of its own, so no other run cancels its skipped
+    required check. Applies wait one at a time in one group: a group spans one repository,
+    which holds one copy of the template."""
     assert JOBS["plan"]["concurrency"] == {
-        "group": "ontology-pr-${{ github.event.number }}",
+        "group": "ontology-pr-${{ github.event.number || github.run_id }}",
         "cancel-in-progress": True,
     }
-    assert JOBS["apply"]["concurrency"] == {
-        "group": "ontology-apply-${{ vars.LOOM_SCOPE_KEY }}",
-        "cancel-in-progress": False,
-    }
+    assert JOBS["apply"]["concurrency"] == {"group": "ontology-apply", "cancel-in-progress": False}
 
 
 def test_event_values_through_env() -> None:
@@ -202,6 +205,29 @@ def test_prune_only_with_base() -> None:
             if "--prune" in line:
                 assert line == 'if [ "$ONTOLOGY_PRUNE" = true ]; then base+=(--prune); fi'
                 assert lines[i - 1] == 'base=(--base "$out/base.yaml")'
+
+
+def reads(script: str) -> list[str]:
+    """The code lines, comments dropped, of a step's file check and `applied` call (from
+    `rc=0` to `arc=$rc`) and of its git and GitHub reads (from `frc=0` to `rc=$frc`)."""
+    lines = [line.strip() for line in script.splitlines()]
+    code = [line for line in lines if line and not line.startswith("#")]
+
+    def between(first: str, last: str) -> list[str]:
+        start = code.index(first)
+        return code[start : code.index(last, start) + 1]
+
+    return between("rc=0", "arc=$rc") + between("frc=0", "rc=$frc")
+
+
+def test_plan_reads_as_apply_reads() -> None:
+    """The plan resolves what the apply after the merge will only while both steps read the
+    same way. The one difference is where the commit range ends: the plan's at the merge
+    commit's first parent, the default branch, the apply's at the pushed commit."""
+    plan = reads(step_named("plan", "plan")["run"])
+    apply = reads(step_named("apply", "apply")["run"])
+    assert sum("HEAD^1" in line for line in plan) == 1
+    assert [line.replace("HEAD^1", "$GITHUB_SHA") for line in plan] == apply
 
 
 def test_checkouts() -> None:
@@ -454,6 +480,8 @@ def test_values_reach_the_comment_as_text(scope: None) -> None:
     assert render.code(hostile) == "```@\u2060team \\| ``x`` <b>bold</b>⏎next```"
     assert render.code("`x`") == "`` `x` ``"
     assert render.code("a" * 100) == "`" + "a" * 79 + "…`"
+    # A list holding one empty string, such as a file's `aliases: [""]`, is empty too.
+    assert [render.code(empty) for empty in (None, "", [], [""])] == ["—"] * 4
     assert render.text(hostile) == ("@\u2060team \\| \\`\\`x\\`\\` \\<b\\>bold\\<\\/b\\>⏎next")
     row = plan_row(
         "x",
@@ -1794,6 +1822,28 @@ def test_two_conflicts_resolve_with_the_printed_dispatch(lab: Lab) -> None:
     ]
     assert lab.loom.described() == {"customer": "An account that pays.", "deal": "A signed sale."}
     assert lab.loom.files[SOURCE]["commit"] == head
+
+
+def test_a_run_blocked_again_edits_its_comment(lab: Lab) -> None:
+    """A dispatch that resolves one of two conflicts blocks again: the pull request keeps
+    one comment, edited to list the conflict left."""
+    applied_once(lab, {"customer": "A paying account.", "deal": "A sale."})
+    lab.loom.set("customer", "A paying account; billed monthly.")
+    lab.loom.set("deal", "A sale we closed.")
+    pr = lab.open_pr(
+        {FILE: ontology({"customer": "An account that pays.", "deal": "A signed sale."})}
+    )
+    lab.merge(pr)
+    assert lab.apply().code == 1
+    [blocked] = lab.comments(pr)
+    assert "| Conflict | `customer` (entity type) |" in blocked
+    run = lab.apply(take_file="entity_type/customer")
+    assert run.code == 1, run.output
+    [comment] = lab.comments(pr)
+    assert comment.startswith(render.APPLY_MARKER + "\n**Loom ontology apply for `billing`: ")
+    assert "| Conflict | `deal` (entity type) |" in comment
+    assert "| Conflict | `customer` (entity type) |" not in comment
+    assert lab.read_gh()["calls"][-1][:3] == ["api", "--method", "PATCH"]
 
 
 def test_a_failed_comment_edit_after_a_written_apply_only_warns(lab: Lab) -> None:

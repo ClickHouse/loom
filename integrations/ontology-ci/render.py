@@ -132,15 +132,17 @@ def cut(value: str, limit: int) -> str:
 
 
 def code(value: Any) -> str:
-    """`value` in a code span safe in a table cell; an empty value as a dash."""
-    if value is None or value == "" or value == []:
-        return "—"
-    if isinstance(value, str):
+    """`value` in a code span safe in a table cell; an empty value, `[""]` too, as a dash."""
+    if value is None:
+        raw = ""
+    elif isinstance(value, str):
         raw = value
     elif isinstance(value, list):
         raw = ", ".join(str(item) for item in value)
     else:
         raw = json.dumps(value, sort_keys=True, ensure_ascii=False)
+    if not raw:
+        return "—"
     # GFM splits a table row at `|` before it reads code spans.
     shown = cut(one_line(raw), VALUE_CHARS).replace("|", "\\|").replace("@", "@\u2060")
     fence = "`" * (max((len(run) for run in re.findall("`+", shown)), default=0) + 1)

@@ -20,6 +20,9 @@ on:
     # paths or branches filter: a required check that never runs waits forever, so the job
     # says why it plans nothing.
     types: [opened, synchronize, reopened, edited]
+  # A merge queue waits for a required check on its merge group's commit. The plan job
+  # skips there, which passes it: the pull request's own plan gated the change.
+  merge_group:
   push:
     branches: [main] # set to your default branch
   workflow_dispatch:
@@ -60,9 +63,10 @@ jobs:
     name: loom-ontology plan
     if: github.event_name == 'pull_request'
     # The newest event names the head and the body to plan, so an edit that cancels a
-    # synchronize run still plans the new head.
+    # synchronize run still plans the new head. A run with no pull request, a merge group's
+    # among them, skips in a group of its own, which no other run can cancel.
     concurrency:
-      group: ontology-pr-${{ github.event.number }}
+      group: ontology-pr-${{ github.event.number || github.run_id }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -241,11 +245,12 @@ jobs:
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       github.ref_name == github.event.repository.default_branch
     environment: loom-ontology
-    # One run at a time per namespace, in push order. GitHub keeps one pending run per group
-    # and cancels the older one, so a run applies the resolutions of every commit since
-    # the one Loom holds.
+    # One run at a time, in push order. A group spans one repository, which holds one copy
+    # of the template, so a constant name serializes every apply of its namespace. GitHub
+    # keeps one pending run per group and cancels the older one, so a run applies the
+    # resolutions of every commit since the one Loom holds.
     concurrency:
-      group: ontology-apply-${{ vars.LOOM_SCOPE_KEY }}
+      group: ontology-apply
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
