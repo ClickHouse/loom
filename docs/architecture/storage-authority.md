@@ -3871,7 +3871,7 @@ A ClickHouse-authority server opens no Postgres connection. Two tests hold this:
   Postgres statement on one of these paths fails its request.
 - `tests/unit/test_pg_down_no_fallback.py` refuses every Postgres connection: each op of
   its `BODIES` answers 503 `POSTGRES_UNAVAILABLE` and writes ClickHouse nothing but a
-  lease. Every other memory and knowledge op is exempt with its reason. The four ops of a
+  lease. Every other memory and knowledge op is exempt with its reason. The five ops of a
   source worker's turn that refuse a caller that is no worker are sent as that caller,
   which each refuses before any row, and as a worker, where each answers 503 the same way.
   The worker's poll is sent both ways too: no worker is answered `none`, and a worker 503.
