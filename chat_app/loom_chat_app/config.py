@@ -54,6 +54,7 @@ ConfigCode = Literal[
     "audience_map_duplicate",
     "owner_contact_required",
     "personal_namespace",
+    "marks_not_distinct",
 ]
 
 DEFAULT_PATH = Path("/etc/loom-chat-app/config.yaml")
@@ -323,6 +324,21 @@ class MarksConfig(_Strict):
     done: str = Field(default="white_check_mark", pattern=_MARK)
     failed: str = Field(default="x", pattern=_MARK)
     limited: str = Field(default="hourglass", pattern=_MARK)
+
+    @model_validator(mode="after")
+    def _distinct(self) -> MarksConfig:
+        # An end mark replaces the start mark, and a replay's end mark the failed one
+        # before it: with one name for both, removing the replaced mark leaves none.
+        seen: set[str] = set()
+        for key in ("start", "done", "failed"):
+            if (name := getattr(self, key)) in seen:
+                raise PydanticCustomError(
+                    "marks_not_distinct",
+                    "start, done and failed name three different marks",
+                    {"config_key": key},
+                )
+            seen.add(name)
+        return self
 
 
 class UiConfig(_Strict):

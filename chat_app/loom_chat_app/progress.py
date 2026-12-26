@@ -9,12 +9,13 @@ app, and no status is set.
 
 Each signal is recorded in the turn's `marks.open` before or as it is placed, so two
 callers never place two of one, and a turn picked again reuses what an earlier attempt
-placed. Every exit clears them (`settle`): the progress message is deleted, the status set
-idle, and the start mark replaced by the end mark, `done` or `failed`. A clear the
-platform refused stays recorded, and `settle_leftovers`, a loop of every replica, retries
-it with a growing backoff, up to `SETTLE_MAX_ATTEMPTS`. A drain or a lost lease clears
-nothing: the turn's next holder owns the signals. The adapter never waits out a rate limit
-on a signal's call; how long one may wait is decided here.
+placed, unless an admission pass sent the answer elsewhere since, which moves the
+progress message there. Every exit clears them (`settle`): the progress message is
+deleted, the status set idle, and the start mark replaced by the end mark, `done` or
+`failed`. A clear the platform refused stays recorded, and `settle_leftovers`, a loop of
+every replica, retries it with a growing backoff, up to `SETTLE_MAX_ATTEMPTS`. A drain or
+a lost lease clears nothing: the turn's next holder owns the signals. The adapter never
+waits out a rate limit on a signal's call; how long one may wait is decided here.
 
 A Stop, from the button or the platform's own, is recorded in the turn row on whichever
 replica it reached. A turn no replica leases ends there and then. The replica running the
@@ -143,6 +144,14 @@ def _opened(turn: Turn) -> dict[str, dict[str, str]]:
     return dict(turn.marks.get("open") or {})
 
 
+def _misplaced(turn: Turn, progress: Mapping[str, str]) -> bool:
+    """Whether the recorded progress message is elsewhere than the turn's answer goes,
+    after an admission pass changed where that is: under delivery to the asker, Loom
+    reads with the asker's own reach, so its steps never reach the conversation. Thread
+    delivery posts in the question's conversation, delivery to the asker never does."""
+    return (progress["conversation"] == turn.conversation) != (turn.delivery == "thread")
+
+
 def _surface(turn: Turn, kind: ConversationKind) -> str:
     """Where the question was asked, for the first-signal metric."""
     if kind == "direct":
@@ -173,11 +182,16 @@ class Progress:
         session status under thread delivery, and the progress message, which says the
         turn is queued while it waits for a slot. The admission pass calls it before the
         turn waits for anything, so the asker sees a signal while every slot is taken; the
-        answering pass calls it again, and turns a queued message into one at work."""
+        answering pass calls it again, and turns a queued message into one at work. A turn
+        behind the asker's earlier turn in the thread gets its progress message in its
+        answering pass. An earlier admission pass may have sent the answer elsewhere: the
+        status it set is cleared under delivery to the asker, and its progress message
+        posted again where the answer now goes."""
         tid = turn.turn_id
         question = MessageRef(turn.conversation, turn.message_key)
+        opened = _opened(turn)
         # The end mark of the turn's ending before its replay: the start mark replaces it.
-        replayed = _opened(turn).get("replayed")
+        replayed = opened.get("replayed")
         if await self._store.claim_mark(tid, "start", _ref(turn.conversation, turn.message_key)):
             start = self._ui.marks.start
             if error := await self._retried(lambda: self._adapter.mark(question, start)):
@@ -190,6 +204,9 @@ class Progress:
             await self._clear(tid, "replayed", self._unmarking(replayed))
         if turn.delivery == "thread":
             await self._set_status(turn, ctx, title)
+        elif status := opened.get("status"):
+            # Set while an earlier admission pass sent the answer to the thread.
+            await self._clear_status(turn, status, SETTLE_INLINE_RETRIES)
         if waiting != "own_turn":
             await self._show_first(turn, QUEUED if waiting == "slot" else Label(""))
 
@@ -222,7 +239,10 @@ class Progress:
         leaves the line alone when it would show the same."""
         tid = turn.turn_id
         if tid not in self._shown and (found := (await self._open(tid)).get("progress")):
-            await self._take(turn, found)
+            if not _misplaced(turn, found):
+                await self._take(turn, found)
+            elif not await self._clear(tid, "progress", self._deleting(found)):
+                return  # left to the turn's settle: no message shows a step meanwhile
         if tid in self._shown:
             await self._show_again(turn, label)
             return
@@ -267,13 +287,10 @@ class Progress:
         await self._record_dm(turn, posted.conversation)
 
     async def _record_dm(self, turn: Turn, conversation: str) -> None:
-        """Record the asker's direct conversation the progress message went to: a resumed
-        turn looks there for an answer posted before its own record. A message in the
-        question's conversation was posted under thread delivery and names none."""
-        if turn.delivery == "asker" and conversation not in (
-            turn.conversation,
-            turn.dm_conversation,
-        ):
+        """Record the asker's direct conversation the progress message went to under
+        delivery to the asker: a resumed turn looks there for an answer posted before its
+        own record."""
+        if turn.delivery == "asker" and conversation != turn.dm_conversation:
             await self._runner.record_delivery(turn, "asker", dm_conversation=conversation)
 
     async def _show_again(self, turn: Turn, label: Label) -> None:
@@ -376,10 +393,10 @@ class Progress:
         is tried `SETTLE_INLINE_RETRIES` more times."""
         self.end(turn.turn_id)
         opened = await self._open(turn.turn_id)
-        return await self._settle(turn, end, opened, SETTLE_INLINE_RETRIES)
+        return await self._settle(turn, end, opened, retries=SETTLE_INLINE_RETRIES)
 
     async def _settle(
-        self, turn: Turn, end: EndMark, opened: Mapping[str, Mapping[str, str]], retries: int
+        self, turn: Turn, end: EndMark, opened: Mapping[str, Mapping[str, str]], *, retries: int
     ) -> bool:
         """Clear the `opened` signals of a turn that ended: delete the progress message,
         set the session status idle unless another running turn holds the session, then
@@ -390,16 +407,9 @@ class Progress:
         tid = turn.turn_id
         adapter, ok = self._adapter, True
         if progress := opened.get("progress"):
-            posted = Posted(progress["conversation"], progress["key"])
-            ok &= await self._clear(tid, "progress", lambda: adapter.delete(posted), retries)
+            ok &= await self._clear(tid, "progress", self._deleting(progress), retries)
         if status := opened.get("status"):
-            if await self._store.other_session_owner(turn, status["thread"]):
-                await self._store.drop_mark(tid, "status")
-            else:
-                ref = ThreadRef(status["conversation"], status["thread"])
-                ok &= await self._clear(
-                    tid, "status", lambda: adapter.set_status(ref, "idle"), retries
-                )
+            ok &= await self._clear_status(turn, status, retries)
         start, finish, replayed = opened.get("start"), opened.get("end"), opened.get("replayed")
         if replayed and replayed["mark"] == (finish["mark"] if finish else end):
             await self._store.drop_mark(tid, "replayed")  # the turn ends on it again
@@ -419,6 +429,22 @@ class Progress:
         if replayed:
             ok &= await self._clear(tid, "replayed", self._unmarking(replayed), retries)
         return ok
+
+    async def _clear_status(self, turn: Turn, status: Mapping[str, str], retries: int) -> bool:
+        """Set the recorded session status idle, or only drop its record while another
+        running turn holds the same session (`_clear`)."""
+        if await self._store.other_session_owner(turn, status["thread"]):
+            await self._store.drop_mark(turn.turn_id, "status")
+            return True
+        ref = ThreadRef(status["conversation"], status["thread"])
+        return await self._clear(
+            turn.turn_id, "status", lambda: self._adapter.set_status(ref, "idle"), retries
+        )
+
+    def _deleting(self, recorded: Mapping[str, str]) -> Callable[[], Awaitable[None]]:
+        """The call that deletes a recorded progress message."""
+        posted = Posted(recorded["conversation"], recorded["key"])
+        return lambda: self._adapter.delete(posted)
 
     def _unmarking(self, recorded: Mapping[str, str]) -> Callable[[], Awaitable[None]]:
         """The call that removes a recorded mark, named by its `ui.marks` key."""
@@ -479,7 +505,8 @@ class Progress:
                 turn = await self._store.turn(turn_id)
                 if turn is None or turn.state not in ENDED:
                     continue
-                settled = await self._settle(turn, END_MARK[turn.state], _opened(turn), 0)
+                end = END_MARK[turn.state]
+                settled = await self._settle(turn, end, _opened(turn), retries=0)
                 metrics.UNSETTLED_MARKS.add(1, {"result": "settled" if settled else "retry"})
             if len(claimed) < SETTLE_BATCH or self._clock() >= deadline:
                 break

@@ -377,7 +377,9 @@ the thread names what the answer is doing, with a Stop button under `ui.stop_but
 When the answer goes to the asker alone, the reaction is all the conversation shows, and
 the progress message is in the asker's direct conversation with the app. When the turn
 ends, the progress message is deleted, the platform's working status cleared and the
-reaction replaced by `ui.marks.done` (answered or stopped) or `ui.marks.failed`.
+reaction replaced by `ui.marks.done` (answered or stopped) or `ui.marks.failed`. Since
+one reaction replaces another, the app refuses a config in which `ui.marks.start`,
+`done` and `failed` do not name three different reactions (`marks_not_distinct`).
 
 Each of these keys has its default, so the config may leave them out. A replica refuses
 a config naming a key its build does not know (`unknown_key`): set `ui.stop_button` or

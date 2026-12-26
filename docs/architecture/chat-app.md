@@ -610,7 +610,9 @@ chat app's suite checks the post of each.
 
 Once a turn passed its checks, its admission pass places the first signals, before the
 turn waits for a slot or for the asker's earlier turn, so the asker sees the question
-taken while every slot is busy (`Progress.begin`):
+taken while every slot is busy (`Progress.begin`). A turn behind the asker's earlier
+turn in the thread places only the start mark and, under `thread` delivery, the status
+at admission; its progress message is posted when its answering pass starts:
 
 | Delivery | In the conversation                                                                                                                                                   | In the asker's direct conversation |
 | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
@@ -641,7 +643,12 @@ placed; of two progress messages posted at once, the one claimed second is delet
 Under `asker` delivery the pass holding the progress message records its direct
 conversation in `dm_conversation`, so a turn resumed before its answer was recorded
 looks for it there; when the pass that posted it lost its lease before the record, the
-next pass that takes the message records it.
+next pass that takes the message records it. An admission pass may send the answer
+elsewhere than an earlier one did, as to the asker alone once a guest joined while the
+turn waited to be tried again. Its signals then move: the progress message is deleted
+and posted again where the answer now goes, and under `asker` delivery the status an
+earlier pass set is set idle. Loom reads for that delivery with the asker's own reach,
+so no step label of it reaches the conversation.
 
 Every exit clears the signals (`Progress.settle`): the answer posted, a refusal or
 failure after the checks, a dead turn, a lost answer and a Stop. The progress message is

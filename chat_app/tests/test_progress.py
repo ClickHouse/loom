@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 from conftest import Backend, eventually
-from core.turns import QUESTION, TTL, both_passes, put, turn
+from core.turns import QUESTION, TTL, both_passes, in_channel, put, turn
 from fake_loom import FakeLoom
 from loom.assistant import AssistantStep
 from loom_chat_app import metrics, progress
@@ -26,7 +26,7 @@ from loom_chat_app.adapters.base import (
     Posted,
     ThreadRef,
 )
-from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation
+from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation, member
 from loom_chat_app.adapters.testing.memory import MemoryPost
 from loom_chat_app.audience import Resolution
 from loom_chat_app.lifecycle import Runner, TurnContext
@@ -621,6 +621,84 @@ async def test_under_delivery_to_the_asker_the_conversation_shows_marks_alone(
     assert message.posted in platform.deleted
     assert platform.marks == [(question, "white_check_mark")]
     assert await opened(store, tid) == {}
+
+
+async def readmitted(store: Store, runner: Runner, tid: str) -> None:
+    """Run the turn's admission pass again on `runner`, after its answering pass gave it
+    back, as after a Loom retry."""
+    assert await store.pick(runner.holder, TTL) is not None
+    back = await store.requeue(
+        tid, runner.holder, to="stored", counted=True, delay_s=0, reason="internal", max_attempts=5
+    )
+    assert back == "stored"
+    again = await store.pick_stored(runner.holder, TTL)
+    assert again is not None
+    await runner.run_turn(again)
+
+
+async def test_a_turn_sent_to_the_asker_once_admitted_to_the_thread_moves_its_signals_off_it(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+) -> None:
+    in_channel(platform, "public")
+    tid = await put(store, platform, conversation="channel-1", thread_key="m1", kind="mention")
+    first = make_runner("replica-gone")
+    admitting = await store.pick_stored(first.holder, TTL)
+    assert admitting is not None
+    await first.run_turn(admitting)
+    [in_thread] = platform.posts
+    assert in_thread.posted.conversation == "channel-1"
+    session = ThreadRef("channel-1", "m1")
+    assert platform.statuses == [(session, "processing", "")]
+    # A guest joined before the turn was admitted again, on a replica that reads the
+    # members afresh: the answer goes to the asker alone, read with their own reach.
+    platform.members_of["channel-1"].append("guest-1")
+    platform.people["guest-1"] = member("guest-1", is_guest=True)
+    runner = make_runner()
+    fake_loom.gate.clear()
+    await readmitted(store, runner, tid)
+    dm = dm_conversation("member-1")
+    assert (await turn(store, tid)).delivery == "asker"
+    assert in_thread.posted in platform.deleted
+    assert platform.statuses[-1] == (session, "idle", "")
+    [message] = platform.posts
+    assert (message.posted.conversation, message.metadata["part"]) == (dm, "progress")
+    answering = await store.pick(runner.holder, TTL)
+    assert answering is not None
+    task = asyncio.create_task(runner.run_turn(answering))
+    await eventually(lambda: shown(platform) == ["Writing the answer"])
+    fake_loom.gate.set()
+    await task
+    # Every step went to the asker's direct conversation; the thread kept the marks and
+    # the pointer only the asker sees.
+    assert platform.updates and {u.posted.conversation for u in platform.updates} == {dm}
+    there = [p for p in platform.posts if p.posted.conversation == "channel-1"]
+    assert [(p.payload.entry, p.private_to) for p in there] == [("delivered_pointer", "member-1")]
+    assert [s[1] for s in platform.statuses] == ["processing", "idle"]
+    assert message.posted in platform.deleted
+    assert platform.marks == [(MessageRef("channel-1", "m1"), "white_check_mark")]
+    assert await opened(store, tid) == {}
+
+
+async def test_a_turn_sent_back_to_the_thread_moves_its_progress_message_there(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+) -> None:
+    in_channel(platform, "public", "guest-1")
+    platform.people["guest-1"] = member("guest-1", is_guest=True)
+    tid = await put(store, platform, conversation="channel-1", thread_key="m1", kind="mention")
+    first = make_runner("replica-gone")
+    admitting = await store.pick_stored(first.holder, TTL)
+    assert admitting is not None
+    await first.run_turn(admitting)
+    [in_dm] = platform.posts
+    assert in_dm.posted.conversation == dm_conversation("member-1")
+    # The guest left before the turn was admitted again.
+    platform.members_of["channel-1"].remove("guest-1")
+    await readmitted(store, make_runner(), tid)
+    assert (await turn(store, tid)).delivery == "thread"
+    assert in_dm.posted in platform.deleted
+    [message] = platform.posts
+    assert (message.posted.conversation, message.metadata["part"]) == ("channel-1", "progress")
+    assert platform.statuses == [(ThreadRef("channel-1", "m1"), "processing", "")]
 
 
 async def test_a_resumed_turn_looks_for_its_answer_where_its_progress_message_went(

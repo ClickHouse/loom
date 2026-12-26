@@ -23,12 +23,12 @@ value from the file. The codes are `unreadable`, `not_a_mapping`, `duplicate_key
 `help_pointer_form`, `email_domains_empty`, `canary_is_person`, `delegation_needs_key`,
 `delegation_return_url_required`, `delegation_state_key_required`,
 `audience_names_person`, `audience_map_not_group`, `audience_map_duplicate`,
-`owner_contact_required` and `personal_namespace`. `serve` then asks Loom what only Loom
-can tell, and refuses the same way with `unmapped_service_refused` and a reason
-(`audit_reads_required`, `restricted_namespace`, `not_trusted_caller` or `unchecked`)
-before it opens the platform's event connection. With `delegation.enabled` it also
-refuses a `delegation.state_key_file` it cannot read (`unreadable`) or that holds under 32
-bytes (`invalid_value`).
+`owner_contact_required`, `personal_namespace` and `marks_not_distinct`. `serve` then
+asks Loom what only Loom can tell, and refuses the same way with
+`unmapped_service_refused` and a reason (`audit_reads_required`, `restricted_namespace`,
+`not_trusted_caller` or `unchecked`) before it opens the platform's event connection.
+With `delegation.enabled` it also refuses a `delegation.state_key_file` it cannot read
+(`unreadable`) or that holds under 32 bytes (`invalid_value`).
 
 | Key                                | Default                      | Meaning                                                                                                                |
 | ---------------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
