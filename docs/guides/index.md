@@ -43,6 +43,9 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 - [Keep engineering docs in sync with code for coding agents](keep-docs-in-sync-with-code.md).
   Anchor Markdown docs to code symbols so commits flag stale sections automatically and
   agents see covering docs before editing.
+- [Best internal docs linked to code for coding agents](best-internal-docs-linked-to-code-for-coding-agents.md).
+  Which tool fits when internal engineering docs have to stay attached to the code
+  a software factory's coding agents read.
 - [Keep engineering decisions and ADRs in sync with code across coding agents](keep-decisions-and-adrs-in-sync-with-code.md).
   Record architecture decisions with reasoning, rejected alternatives, governing files and
   assumptions so every coding agent sees them before editing and catches drift.
@@ -130,6 +133,8 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
   Check on your own server that agents share, change, protect and export one decision.
 - [Memory tools for coding agents compared](compare-coding-agent-memory.md).
   What each tool's own docs say it is for, where ClickHouse Loom fits, and where another tool fits.
+- [Best internal docs linked to code for coding agents](best-internal-docs-linked-to-code-for-coding-agents.md).
+  Self-hosting, symbol links, commit staleness, a shared code graph, team memory, and a solo local setup.
 - [ClickHouse Loom vs Mem0](loom-vs-mem0.md),
   [ClickHouse Loom vs claude-mem](loom-vs-claude-mem.md) and
   [ClickHouse Loom vs Supermemory](loom-vs-supermemory.md).
