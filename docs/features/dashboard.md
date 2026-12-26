@@ -2911,7 +2911,10 @@ searched ("Searched: Wiki; all sources") and each part it did not search, with i
 any reason ("Not searched: conversations (cut off: ran out of time)"), by
 [one rule](../architecture/assistant.md#what-an-abstention-lists). When the answer's reads
 were not complete, a source behind or a count withheld, the server's sentence for it follows
-the sources. While it answers, its working line shows the label of its latest step
+the sources. An answer that charted its query results draws each chart under its text,
+before its sources, with **Show data** to open the chart's values as a table, and a muted
+line for each chart it left out, with why ([charts](../architecture/assistant.md#charts)).
+While it answers, its working line shows the label of its latest step
 ("Searching Issues, Wiki", "Reading Release checklist", then "Writing the answer" once its
 text starts), or "Answering…" before the first. Under the finished answer the disclosure
 **What it read (n)** opens with a muted line that says what the answer cost and how long it

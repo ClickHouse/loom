@@ -7,7 +7,8 @@ folded onto one spelling, else the token's own principal as automation. A caller
 a run it asked, a run whose audience holds it, or a run whose every namespace it reads; any
 other run, a run of another org and a missing run all answer as missing. The call is filed
 under the answer's home namespace, and judged by its history rules, only when the caller
-reads that namespace now. A labeler's newer label replaces their earlier one, and the label
+reads that namespace now; a caller admitted otherwise whose check there cannot be verified
+is refused 503. A labeler's newer label replaces their earlier one, and the label
 keeps the answer's hash, the namespaces it read and the online judge's fingerprint in force.
 
 The list names no namespace its caller does not read: the namespaces an answer read are a
@@ -199,7 +200,8 @@ async def readable_answer(
     The home namespace is checked last, once the caller is admitted or every other
     namespace read admitted them: a pass files the call's ledger row there, whose history
     rules then judge it (`gate_row`). An asker or audience member it refuses still labels,
-    and the call is filed under no namespace."""
+    and the call is filed under no namespace; one it could not verify is refused 503, as a
+    label filed under none would skip the rules that may deny it there."""
     row = await feedback_store.answer_by_run(
         org, run_id, retention=settings.answer_feedback_retention_days
     )
@@ -211,10 +213,18 @@ async def readable_answer(
         for namespace in dict.fromkeys(n for n in record.namespaces_read if n != record.home):
             if not await authz.row_in_scope(org, namespace, Role.VIEWER):
                 return _missing(admitted)
-    reads_home = await authz.row_in_scope(
-        org, record.home, Role.VIEWER, hides_answer=not admitted, files_row=True
+    reads_home, unverified = await fail_closed.noting_unverified(
+        authz.row_in_scope(org, record.home, Role.VIEWER, files_row=True)
     )
-    return record if admitted or reads_home else _missing(admitted)
+    if reads_home:
+        return record
+    if not admitted:
+        return _missing(admitted)
+    if unverified:
+        raise BackendUnavailableError(
+            "the grants of the answer's namespace could not be read; retry"
+        )
+    return record
 
 
 async def handle_assistant_feedback_submit(

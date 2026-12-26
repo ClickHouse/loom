@@ -614,8 +614,9 @@ arguments (`LabelScope.cache_key`): a grant change moves the scope and leaves th
 their namespace version as they were, so one reader's `memory.list` counts, query spellings
 or code search directories are never served to another. The conflicts review counts are
 the exception: they key on the caller's credential and principal set
-(`context.principal_of`), not on the scope, so a grant change shows in them after at most
-`LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. The mentor's read of an agent
+(`context.principal_of`), not on the label scope (`LabelScope.cache_key`), so a grant
+change shows in them after at most `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. The mentor's
+read of an agent
 (`mentor._agent_read`) runs bound to no caller, so the scope of its caller, for the
 token's audience claim or, without one, the audience its request reads for, is
 resolved first and handed to its statements. The read keys on that scope's
@@ -1396,10 +1397,11 @@ checked as commits to a written namespace are (`write._verdict_generations`,
 and required suites, and keeps the source tags the target's legal holds cover
 (`legal_holds.assert_tags_kept` with `holds_of`). What would derive from the row in the
 target's own tables is not written: a row in a shadow flags, retires and refines no row of
-the target, projects no entity edge or stated relation, and runs no restate probe. Its
-`refines` verdict keeps the shadow rows of its own label set alone, which it retires in
-the shadow as any write does, one of higher standing aside, and with none of them left the
-write is clear. Its `conflict` verdict is clear and flags no row
+the target, projects no entity edge, stated relation or entity type, and runs no restate
+probe; the write answers no `ontology_notes`, since it stores none of the facts they are
+about. Its `refines` verdict keeps the shadow rows of its own label set alone, which it
+retires in the shadow as any write does, one of higher standing aside, and with none of
+them left the write is clear. Its `conflict` verdict is clear and flags no row
 (`set_commit._within_shadow`), and so is a `refines` verdict that a row of higher standing
 turned into one as it landed: that row stays live and its refusal is recorded. No shadow
 row is ever flagged (`conflicts.mark_peers_conflicted`): no operation settles a pair
@@ -1408,8 +1410,8 @@ stay served as they were written. The conflict resolver judges no shadow row, an
 labelled write leaves none owed a judgement: a shadow holds rows of several label sets
 whose readers differ, and the resolver reads a row's cluster with no label set, so it
 would judge one set's row against another's. A labelled write that merges into a target
-row adds that row no evidence and links none of its relations to it, since the row's
-readers may not read what the write was derived from.
+row adds that row no evidence and links none of its relations or entity types to it, since
+the row's readers may not read what the write was derived from.
 
 A memory write versions its row over the head under the name it lands in, and reads,
 compares and supersedes the key's versions under both names ([one current version per

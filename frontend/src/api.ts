@@ -940,6 +940,9 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   /** Entity names on the row (memory.get returns them; the drill-down into the Graph
    *  starts from one). */
   entities?: string[];
+  /** Only with with_entity_types: the served type of each entity that has one. null when
+   *  the type read failed; absent from a server that does not read them. */
+  entity_types?: Record<string, string> | null;
   status?: string;
   /** For a `status='superseded'` row, the memory_id of the row it retired behind. */
   superseded_by?: string;

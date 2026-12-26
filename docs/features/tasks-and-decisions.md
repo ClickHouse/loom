@@ -2009,7 +2009,8 @@ caller on no single namespace: `admin.users`, `extraction_policy.set` and `extra
 `namespace.cancel_request` and `namespace.mark_seen`. Nor do they judge `extraction_policy.get` by the org's admin, whom
 the handler admits on the org, the first `namespace.register` of a name, which needs no role on it, or an
 `assistant.feedback.submit` label by the run's asker or a member of its audience who does not read the answer's home
-namespace.
+namespace. Such a caller whose check on the home namespace cannot be verified is refused with a retry (503), rather
+than label with no rule asked.
 `namespace.restore` asks no rule: into a namespace that is registered its handler admits an admin of it, and into a new
 name it needs no role. The namespace in the body of `decision.review` judges nothing either: the call is judged by the
 namespace that holds the decision.

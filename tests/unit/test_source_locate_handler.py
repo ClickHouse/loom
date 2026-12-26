@@ -46,7 +46,7 @@ from server.knowledge.api.models_source_locate import KnowledgeSourceLocateInput
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerLinkPatternCheck
 from server.knowledge.app import conformance
 from server.knowledge.app import source_locate as app
-from server.knowledge.app.copy_freshness import SourceStamp, Withheld
+from server.knowledge.app.copy_freshness import SourceStamp, StampsUnread, Withheld
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.access_list import AccessList, to_json
@@ -1047,6 +1047,17 @@ def test_copy_stamps_that_cannot_be_read_answer_503(stores: Stores) -> None:
     # An address that is no copy address reads no stamp.
     stores.heads[(NS, "notion:live")] = head(tags=("source:wiki",))
     assert states(locate("notion:live")[0]) == [("indexed", "wiki", "notion:live", "")]
+
+
+async def test_a_live_head_judged_with_no_withhold_state_read_refuses() -> None:
+    """Fails when `_withheld` answers a live document of the home namespace while the call
+    read no withhold state for it: read as nothing, the document would answer `indexed`.
+    An address with no live head is judged by nothing and needs no state."""
+    view: Any = SimpleNamespace(org=ORG, namespace=NS)
+    found = app._Found(heads={(NS, "x"): head(), (NS, "gone"): head(deleted=True)})
+    with pytest.raises(StampsUnread):
+        await app._withheld(view, {"x"}, found)
+    assert await app._withheld(view, {"gone", "unheld"}, found) == {}
 
 
 def test_a_namespace_admin_is_shown_the_first_shared_unread_row(stores: Stores) -> None:

@@ -544,20 +544,24 @@ async def _served(view: _View, candidates: Sequence[list[_Match]], found: _Found
     )
     # The reads tag their own statements: the call's tag is back for every read after.
     with query_tag(current_query_tag()):
-        found.held = await copy_freshness.withheld_for(view.org, [(home, uri) for uri in live])
-        await _judge(view, found, linked)
+        found.held = held = await copy_freshness.withheld_for(
+            view.org, [(home, uri) for uri in live]
+        )
+        await _judge(view, held, found, linked)
     withheld = {uri for uri in linked if not found.served[uri]}
     for ms in candidates:
         ms[:] = [m for m in ms if not (m.link and m.namespace == home and m.forms[0] in withheld)]
 
 
-async def _judge(view: _View, found: _Found, uris: Sequence[str]) -> None:
+async def _judge(
+    view: _View, held: copy_freshness.Withheld, found: _Found, uris: Sequence[str]
+) -> None:
     """Whether a read of the home namespace serves the live document at each of `uris`
-    (`copy_freshness.kept` with `strict`, under `found.held`), kept in `found.served`. An
+    (`copy_freshness.kept` with `strict`, under `held`), kept in `found.served`. An
     address judged earlier in the call keeps its answer, so a native withhold reads each
     document's tags once."""
-    held, rest = found.held, [uri for uri in uris if uri not in found.served]
-    if held is None or not rest:
+    rest = [uri for uri in uris if uri not in found.served]
+    if not rest:
         return
     served = set(await copy_freshness.kept(held, view.org, view.namespace, rest, strict=True))
     found.served.update((uri, uri in served) for uri in rest)
@@ -736,9 +740,7 @@ async def _withheld(view: _View, uris: Iterable[str], found: _Found) -> dict[Pai
         return {}
     if held is None:  # no withhold state was read for these heads: refuse, never `indexed`
         raise StampsUnread("the namespace's withhold state was not read")
-    # The reads tag their own statements: the call's tag is back for every read after.
-    with query_tag(current_query_tag()):
-        await _judge(view, found, live)
+    await _judge(view, held, found, live)
     return {(home, uri): _withheld_reason(held, home, uri) for uri in live if not found.served[uri]}
 
 
