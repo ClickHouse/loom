@@ -332,17 +332,19 @@ export function StewardshipPanel() {
     });
     return () => cancelAnimationFrame(frame);
   }, [small, box]);
-  // The focus goes to the named item's link once, when its row is first drawn: a later
-  // read of the same list leaves the focus where the person put it.
+  // Focus once per address. Filtering the named row out and back in
+  // must leave the focus on the control the reviewer is using.
+  const address = named ? JSON.stringify([identity.org, identity.namespace, namedKind, namedKey, namedAgent]) : null;
   const focused = useRef<string | null>(null);
   useEffect(() => {
-    if (selectedKey === focused.current) return;
-    focused.current = selectedKey;
+    if (address === focused.current) return;
+    focused.current = null;
     if (selectedKey === null) return;
+    focused.current = address;
     ROWS.rows(box.current)
       .find(([key]) => key === selectedKey)?.[1]
       .focus();
-  }, [selectedKey, box]);
+  }, [address, selectedKey, box]);
   // The keys are one tab stop, as every row list (lib/useRowNav).
   const nav = useRowNav({
     enabled:

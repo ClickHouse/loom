@@ -722,6 +722,47 @@ test("saving an existing schedule reveals the item without writing and Cancel ke
 });
 
 for (const width of [375, 1280]) {
+  test(`the linked row leaves keyboard focus in the open owner menu at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 840 });
+    await installApi(page);
+    let release!: () => void;
+    const pending = new Promise<void>((done) => {
+      release = done;
+    });
+    let delayed = false;
+    await page.route("**/v1/stewardship.list", async (route) => {
+      if (route.request().postDataJSON().problems_only) {
+        return route.fulfill({ json: { ...LIST, items: [LIST.items[0]] } });
+      }
+      if (delayed) await pending;
+      return route.fulfill({ json: LIST });
+    });
+    await page.goto(
+      "/admin/review_queue?tab=stewardship&target_kind=memory&target_key=on-call-rota&target_agent=support",
+    );
+    const linked = page.getByRole("button", { name: "on-call-rota", exact: true });
+    await expect(linked).toBeFocused();
+    const problems = page.getByRole("button", { name: "Problems only", exact: true });
+    await problems.click();
+    await expect(linked).toHaveCount(0);
+    delayed = true;
+    await problems.click();
+    const filter = page.getByRole("button", { name: "Filter by review owner" });
+    await expect(filter).toHaveAccessibleDescription("Updating reviews…");
+    await filter.click();
+    await page.keyboard.press("End");
+    const choice = page.getByRole("menuitemradio", { name: "No owner", exact: true });
+    await expect(choice).toBeFocused();
+    release();
+    await expect(linked).toBeVisible();
+    await expect(choice).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(filter).toHaveText("No owner");
+    await expect(filter).toHaveAccessibleDescription("Showing 1 item without an owner.");
+    await expect(linked).toHaveCount(0);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
+
   test(`the review owner filter keeps keyboard focus through a delayed response at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 840 });
     await installApi(page);
