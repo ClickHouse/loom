@@ -31,6 +31,7 @@ from typing import Any, Final, Protocol
 from server.core import pg
 from server.core.ch import statement_timeout
 from server.core.ch_class_settings import traffic_class_settings
+from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.vectors.index import pg_state, staging
@@ -964,3 +965,71 @@ async def orphans(*, ch: _CHClient | None = None) -> list[tuple[str, str]]:
     methods, _now_ms = await pg_state.read_slots((METHOD,))
     held = {(r["org"], r["namespace"]) for r in methods}
     return sorted(key for r in indexed if (key := (str(r["org"]), str(r["namespace"]))) not in held)
+
+
+# --- The upgrade (`server/knowledge/app/vector_index_upgrade.py`) ---
+
+# When the migration ledger first recorded the staging table's migration, in epoch
+# seconds; NULL until it is applied. A namespace with a chunk written before it is one
+# from before the staging build.
+STAGING_APPLIED_AT: Final = (
+    "SELECT toUnixTimestamp(minOrNull(applied_at)) AS at FROM loom._migrations "
+    f"WHERE startsWith(filename, '{DOCUMENT_INDEX.staging_migration:03d}_')"
+)
+# The orgs that hold a chunk, but those listed: the primary key skips the granules of
+# the orgs listed.
+UNLISTED_ORGS: Final = (
+    "SELECT DISTINCT org FROM loom.chunks WHERE org NOT IN {listed:Array(String)} ORDER BY org"
+)
+# The org's namespaces with a chunk written before `cutoff` (epoch seconds), through the
+# partitions of the months before it alone. Mirrors, code stores and derived shadows are
+# none of them: no method is set for one.
+NAMESPACES_BEFORE: Final = (
+    "SELECT DISTINCT namespace FROM loom.chunks "
+    "WHERE org = {org:String} AND created_at < toDateTime({cutoff:UInt32}) "
+    f"AND {not_reserved_sql()} ORDER BY namespace"
+)
+# How many of the listed namespaces hold at least `min` live chunks of the model, each
+# counted as `LIVE_CHUNKS` counts one namespace's.
+COUNT_PAST: Final = (
+    "SELECT count() AS n FROM (SELECT namespace FROM loom.chunks "
+    "WHERE org = {org:String} AND namespace IN {ns:Array(String)} "
+    "AND embedding_model = {model:String} "
+    f"AND {live_chunk_sql(namespaces='ns', model='model')} AND hidden = 0 "
+    "GROUP BY namespace HAVING count() >= {min:UInt64})"
+)
+
+
+async def staging_applied_at(*, ch: _CHClient | None = None) -> int | None:
+    """When the migration ledger first recorded the staging table's migration, in epoch
+    seconds; None until it is applied."""
+    row = await (ch or _default_client()).query_one(STAGING_APPLIED_AT)
+    at = (row or {}).get("at")
+    return None if at is None else int(at)
+
+
+async def unlisted_orgs(listed: Sequence[str], *, ch: _CHClient | None = None) -> list[str]:
+    """The orgs that hold a chunk, but those `listed`."""
+    rows = await (ch or _default_client()).query_all(UNLISTED_ORGS, {"listed": list(listed)})
+    return [str(r["org"]) for r in rows]
+
+
+async def namespaces_before(org: str, cutoff: int, *, ch: _CHClient | None = None) -> list[str]:
+    """The org's namespaces, but mirrors, code stores and derived shadows, with a chunk
+    written before `cutoff` (epoch seconds)."""
+    rows = await (ch or _default_client()).query_all(
+        NAMESPACES_BEFORE, {"org": org, "cutoff": cutoff}
+    )
+    return [str(r["namespace"]) for r in rows]
+
+
+async def count_past(
+    org: str, namespaces: Sequence[str], *, model: str, rows: int, ch: _CHClient | None = None
+) -> int:
+    """How many of `namespaces` hold at least `rows` live chunks of `model`."""
+    if not namespaces:
+        return 0
+    row = await (ch or _default_client()).query_one(
+        COUNT_PAST, {"org": org, "ns": list(namespaces), "model": model, "min": rows}
+    )
+    return int((row or {}).get("n") or 0)
