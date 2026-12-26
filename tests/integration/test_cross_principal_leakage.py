@@ -5378,8 +5378,9 @@ def test_older_lists_no_memory_of_another_user_namespace_or_label(
     ann = minted("ann", ns, other)
 
     def saved(token: str, key: str, value: str, **more: Any) -> httpx.Response:
+        # `labels: []`: each token here read nothing outside the namespace it writes.
         body = {"org": org, "namespace": ns, "agent": "a", "user_id": "u-a", **more}
-        body |= {"memory_key": key, "value": value, "memory_type": "semantic"}
+        body |= {"memory_key": key, "value": value, "memory_type": "semantic", "labels": []}
         r = _post(control_plane_url, token, "memory.set", body | {"wait_for_verdict": True})
         assert r.status_code == 200, r.text[:300]
         assert (r.json()["status"], r.json()["conflict_verdict"]) == ("active", "clear"), r.text
@@ -18909,6 +18910,7 @@ def test_a_graph_withheld_from_a_reader_serves_it_no_fact_hub_community_or_summa
         "memory_type": "semantic",
         "entities": ["alice", "acme"],
         "relations": [["alice", "works_at", "acme"]],
+        "labels": [],
     }
     read(writer, "http", "memory.bulk_set", entries=[entry], **who)
     wait_until(
@@ -24607,14 +24609,15 @@ def test_a_labelled_write_over_a_protected_memory_is_the_persons_own(
     before = row.held()
     assert (before["value"], bool(before["verified_by"])) == (_REWORDED, True)
     for value in (_REWORDED, _HELD["verified"]):  # the memory's own text is refused alike
-        r = space.send("confined", "memory.set", {"memory_key": row.key, "value": value})
+        # `labels: []`: the confined bot read nothing.
+        body = {"memory_key": row.key, "value": value, "labels": []}
+        r = space.send("confined", "memory.set", body)
         said = r.json()["detail"]
         assert (r.status_code, said["reason"]) == (423, "memory_protected"), r.text[:400]
         assert (said["memory_id"], said["version"]) == ("", 0), said
         assert said["refused_action"] == "text" and "next" not in said, said
         assert mine["memory_id"] not in r.text and "elsewhere" not in r.text
-        entry = {"memory_key": row.key, "value": value}
-        r = space.send("confined", "memory.bulk_set", {"entries": [entry]})
+        r = space.send("confined", "memory.bulk_set", {"entries": [body]})
         assert r.status_code == 200 and r.json()["skipped_protected"] == [row.key], r.text[:400]
         assert mine["memory_id"] not in r.text and "elsewhere" not in r.text
     r = space.send("confined", "memory.delete", {"memory_key": row.key})

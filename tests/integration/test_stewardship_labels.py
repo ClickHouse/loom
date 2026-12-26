@@ -83,7 +83,7 @@ class _World:
         reads. Answers x's token."""
         x = self.token(self.r1, self.c, subject=f"sa:x-{uuid.uuid4().hex[:6]}")
         incident = {"namespace": self.r1, "agent": "x", "memory_key": "incident"}
-        self.ok(x, "memory.set", {**incident, "value": VALUE})
+        self.ok(x, "memory.set", {**incident, "value": VALUE, "labels": []})
         run = f"run-{uuid.uuid4().hex[:10]}"
         self.ok(x, "run.begin", {"namespace": self.c, "agent": "x", "run_id": run, "goal": "sum"})
         assert self.ok(x, "memory.get", incident, run)["found"] is True
@@ -94,6 +94,7 @@ class _World:
             "agent": "x",
             "memory_key": "plain",
             "value": f"Plain {uuid.uuid4()}.",
+            "labels": [],
         }
         assert self.ok(self.token(self.c), "memory.set", plain)["input_namespaces"] == []
         return x
