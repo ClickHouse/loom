@@ -558,8 +558,8 @@ refusal.
   A labelled write, stored in the namespace's derived shadow, answers to the suites of the
   namespace it is written to: a shadow has none of its own. Its row is compared with what
   its key serves in the target too, so a labelled pin or restatement of that text is no
-  candidate. One that repeats a version its writer is not served is held as any other text
-  is (`early_admission.refuse_hidden_text`, asked before the commit). The state of a text's
+  candidate. One that repeats a version its writer is not served is refused as any other
+  text is (`early_admission.refuse_hidden_text`, asked before the commit). The state of a text's
   results is told for every text a writer sends, whether or not a version holds it.
 - **What never is.** A pin, a tag, a lock, an expiry, a change between `active` and
   `conflicted`, a deletion, a rejection and a proposal write no new served content.

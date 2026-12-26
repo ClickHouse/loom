@@ -660,9 +660,10 @@ async def _shared_row(
     )
     await _refuse_held(row, pair, op, ch=ch)
     if label is not None:
-        await early_admission.refuse_hidden_text(row, pair, ch=ch)
-        if labels.carries_label(label):
+        if carried := labels.carries_label(label):
             await protection_gate.refuse_row(row, pair.live, ch=ch)
+        await early_admission.refuse_hidden_text(row, pair, ch=ch)
+        if carried:
             await labels.record_write(org, namespace, label, actor=actor)
     return row, list(pair.others(stored))
 

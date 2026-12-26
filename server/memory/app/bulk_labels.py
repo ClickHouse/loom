@@ -269,7 +269,6 @@ def _alone_body(
     )
     body._grounding, body._evidence = entry.grounding, entry.evidence
     body._label, body._reinforce, body._audited_as = label, reinforce, op
-    body._admitted = True
     return body
 
 

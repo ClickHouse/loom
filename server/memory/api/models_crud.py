@@ -848,9 +848,6 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # Not on the wire: the op its audit row names; a bulk write's entry written alone for
     # its label is audited as the bulk op.
     _audited_as: str = PrivateAttr(default="memory.set")
-    # Not on the wire: whether a dry run answers the commit's admission too, as the batch
-    # answers its own entries; on for an entry of a bulk write written alone.
-    _admitted: bool = PrivateAttr(default=False)
     # Not on the wire: where the verdict's check leaves the identities and similarities of its
     # nearest candidates, for `older_notes`; None notes nothing.
     _near: list[Any] | None = PrivateAttr(default=None)

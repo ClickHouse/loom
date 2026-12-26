@@ -1,30 +1,45 @@
 """The commit's admission (`admission.admit`), asked by a handler before its commit, over
-the versions of the key its request is served."""
+the live versions of the key, the ones its request is not served included."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import Any
 
+from server.core.hashing import sha256_value
 from server.core.repo_base import _CHClient
 from server.memory.domain.admission import admit
 from server.memory.domain.labels import Pair
 from server.memory.domain.proposal_review import row_identity, served_sha256
+from server.memory.domain.protection import person_verified
 from server.memory.store import protection_gate, review_gate, suite_gate
+from server.memory.store.rows import MemoryRow
+
+
+def _of_another_text(head: MemoryRow, row: Mapping[str, Any]) -> MemoryRow:
+    """`head` with a text `row` does not have (one that holds the hash of its own), which a
+    person who verified the head's text stands behind as well."""
+    text = [served_sha256(row)]
+    sha = sha256_value(text)
+    verified = {"verified_sha256": sha} if person_verified(head) else {}
+    return head.model_copy(update={"value": text, "content_sha256": sha, **verified})
 
 
 async def admit_served(
-    row: Mapping[str, Any], pair: Pair[Any], *, ch: _CHClient | None = None
+    row: Mapping[str, Any], pair: Pair[MemoryRow], *, ch: _CHClient | None = None
 ) -> None:
-    """Admit `row` over the live versions of its key the request is served (`pair`), or
-    raise the refusal its commit would."""
+    """Admit `row` over the live versions of its key (`pair`), or raise the refusal its
+    commit would. A version the request is not served counts as one of another text, so the
+    answer is the same whether or not `row` repeats it."""
     writer = review_gate.writer()
     rules = await review_gate.rules_for([row], writer=writer, ch=ch)
     suite = await suite_gate.read([row], ch)
+    heads = {row_identity(h): h for h in pair.admitted(pair.live)}
+    heads |= {row_identity(h): _of_another_text(h, row) for h in pair.hidden}
     async with protection_gate.refusals():
         admit(
             [row],
-            {row_identity(h): h for h in pair.admitted(pair.live)},
+            heads,
             writer=writer,
             rules=rules.review,
             protection=rules.protection,
@@ -33,13 +48,11 @@ async def admit_served(
 
 
 async def refuse_hidden_text(
-    row: Mapping[str, Any], pair: Pair[Any], *, ch: _CHClient | None = None
+    row: Mapping[str, Any], pair: Pair[MemoryRow], *, ch: _CHClient | None = None
 ) -> None:
     """Refuse `row` as its commit refuses any other text, where a version of its key the
     request is not served says the same. The commit lets a row through that keeps the text of
     the head it lands over, whoever may read that head, so its answer would tell that the text
-    is that version's. A protected version, hidden or not, refuses every text alike first
-    (`refuse_row`). Reads nothing where no hidden version says what `row` does."""
+    is that version's. Reads nothing where no hidden version says what `row` does."""
     if any(served_sha256(h) == served_sha256(row) for h in pair.hidden):
-        await protection_gate.refuse_row(row, pair.live, ch=ch)
         await admit_served(row, pair, ch=ch)

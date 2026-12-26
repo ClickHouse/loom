@@ -16,7 +16,13 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core.ch import sequential_reads_active
-from server.core.errors import BackendUnavailableError, ChecksRequiredError, error_class
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    ChecksRequiredError,
+    LoomServerError,
+    error_class,
+)
 from server.core.hashing import sha256_value
 from server.core.naming import shadow_of
 from server.knowledge.app import suite_checks
@@ -26,6 +32,7 @@ from server.memory.app import suite_holds
 from server.memory.domain import suite_gate as gate
 from server.memory.domain.admission import admit, other_names
 from server.memory.domain.labels import Pair
+from server.memory.domain.protection import MemoryProtectedError
 from server.memory.domain.suite_gate import Check, Held, SuiteAnswer
 from server.memory.store import early_admission, refusals, review_gate, write_fence
 from server.memory.store import suite_gate as gate_read
@@ -602,6 +609,64 @@ async def test_a_text_a_hidden_version_holds_is_refused_as_any_other(
     await early_admission.refuse_hidden_text(row, Pair(None, (_row(**label),), (hidden,)))
     await early_admission.refuse_hidden_text(row, Pair(hidden, (), (hidden,)))
     assert asked == []
+
+
+_PROPOSED = {"status": "proposed", "requires_review": True}
+_VERIFIED = {
+    "verified_by": "human:ann@acme.com",
+    "verified_at": datetime(2026, 1, 1),
+    "verified_sha256": sha256_value(_NEW),
+}
+
+
+@pytest.mark.suite_gate
+@pytest.mark.parametrize("namespace", ["ns", shadow_of("ns")])
+@pytest.mark.parametrize(
+    ("columns", "refused"),
+    [
+        ({}, ChecksRequiredError),
+        (_PROPOSED, AuthInsufficientError),
+        (_VERIFIED, MemoryProtectedError),
+        ({**_PROPOSED, **_VERIFIED}, AuthInsufficientError),
+    ],
+)
+async def test_a_hidden_versions_text_is_refused_as_its_commit_refuses_another_text(
+    monkeypatch: pytest.MonkeyPatch,
+    namespace: str,
+    columns: dict[str, Any],
+    refused: type[LoomServerError],
+) -> None:
+    """Fails when a write that repeats a version its request is not served, in the target or
+    in its derived shadow, is refused otherwise than another text over that version is: the
+    difference would tell the text."""
+    hidden = _row(namespace=namespace, value=_NEW, **columns)
+    protection = frozenset({("o", "ns")})
+
+    async def reader(org: str, namespace: str, pairs: Any, _ch: Any) -> SuiteAnswer:
+        return _answer(_next(hidden, value=_NEW, status="active"))
+
+    async def rules_for(*_a: Any, **_k: Any) -> review_gate.CommitRules:
+        return review_gate.CommitRules(RULE_OFF, protection)
+
+    monkeypatch.setattr(gate_read, "_reader", reader)
+    monkeypatch.setattr(review_gate, "rules_for", rules_for)
+    plain = {"status": "active", "requires_review": False}
+    plain |= {"verified_by": "", "verified_at": None}
+    repeats, another = (_next(hidden, value=v, **plain) for v in (_NEW, _OLD))
+    with pytest.raises(refused) as commit:
+        admit(
+            [another],
+            _heads(hidden),
+            writer=review_gate.writer(),
+            rules=RULE_OFF,
+            protection=protection,
+            suite=_answer(another),
+        )
+    with pytest.raises(refused) as early:
+        await early_admission.refuse_hidden_text(repeats, Pair(None, (hidden,), (hidden,)))
+    assert early.value.message.replace(sha256_value(_NEW), "") == commit.value.message.replace(
+        sha256_value(_OLD), ""
+    )
 
 
 async def test_the_store_reads_once_a_namespace_and_never_for_a_batch_that_serves_nothing(

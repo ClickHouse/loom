@@ -311,10 +311,14 @@ async def _bulk_suite_holds(ch: Any, input: MemoryBulkSetInput, state: _BulkWrit
         rows.append(
             {**scope, "memory_key": entry.memory_key, "value": value, "value_json": value_json}
         )
+    # A head the caller's label scope leaves out counts as none: an entry that passed for
+    # saying what it says would tell the caller its text.
+    label = await label_scope.scope(input.org, [input.namespace])
+    served = {k: r for k, r in state.existing_rows.items() if label_scope.admits(r, label)}
     # Every entry carries its value, so the hash of a `high` entry is served.
     state.checks_held = {
         (h.memory_key, h.content_sha256): suite_holds.held_entry(h, value_carried=True)
-        for h in await suite_holds.held_now(rows, state.existing_rows, ch=ch)
+        for h in await suite_holds.held_now(rows, served, ch=ch)
     }
 
 
