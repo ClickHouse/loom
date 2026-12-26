@@ -121,6 +121,27 @@ func TestNotAppliedVectors(t *testing.T) {
 	}
 }
 
+// TestAnIgnoredArgsKeyCountsOnlyWithAList holds the scan that spares a second decode: the
+// key counts only with a list for its value, so an answer with "ignored_args": null, as
+// every live.query answer has, is not decoded again.
+func TestAnIgnoredArgsKeyCountsOnlyWithAList(t *testing.T) {
+	for _, tc := range []struct {
+		answer string
+		want   bool
+	}{
+		{`{"ignored_args":["limit"]}`, true},
+		{"{\"ignored_args\" :\n\t[\"limit\"]}", true},
+		{`{"ignored_args":null,"items":[]}`, false},
+		{`{"ignored_args": null, "note": "ignored_args"}`, false},
+		{`{"rows":[]}`, false},
+		{`{"ignored_args":null,"items":[{"ignored_args":["x"]}]}`, true},
+	} {
+		if got := namesIgnored([]byte(tc.answer)); got != tc.want {
+			t.Errorf("namesIgnored(%s) = %v, want %v", tc.answer, got, tc.want)
+		}
+	}
+}
+
 // TestAnAnswerIsReadWhenItCanShowAFieldNotApplied holds the check's shortcut: a sent field
 // with no proof is told by ignored_args alone, so an answer that names none passes unread,
 // and a sent field with a proof still has the answer read.

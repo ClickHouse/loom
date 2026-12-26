@@ -1,28 +1,39 @@
-"""Every field a pinned op's handler names in `ignored_args` is a decision.
+"""Every contract field a server of this release names in `ignored_args` is declared.
 
-A field of an op with a contract that a server of this release names in `ignored_args` is
-either in the op's explicit `APPLIED_FIELDS` row, checked because the caller's own request
-shows why it was named and the caller can leave it out (`knowledge.get`'s `links` at a past
-time), or in `UNCHECKED_CONTRACT_FIELDS` with the reason the caller cannot see
-(`knowledge.catalog`'s `lint`, named for the caller's role).
+A field of an op with a contract that a handler names in `ignored_args` is either in
+`NAMED_CONTRACT_FIELDS`, checked by every SDK because the caller's own request shows why it
+was named and the caller can leave it out (`knowledge.get`'s `links` at a past time), or in
+`UNCHECKED_CONTRACT_FIELDS`, left unchecked for a reason the caller cannot see
+(`knowledge.catalog`'s `lint`, named for the caller's role). Both tables are in
+`server/operations/applied_fields.py`.
 
 The census reads the module of each pinned op's handler and every `server.` module that
 module imports, one level deep: a write in a module only those modules import is not seen.
 A write counts against every pinned op whose handler module is, or imports, the module
-that holds it. The census finds every place that writes `ignored_args` (an assignment, a
-keyword argument, a dict key, an item added) and reads string literals, None, and lists,
-tuples, sets, conditionals, `or` and `+` of them. A name is read when the writing function
-binds it by assignment, together with what the function adds to it, or when the module
-binds it by assignment and no function around the write binds it. A read of
-`ignored_args` itself adds nothing, since what it holds came from another write, and a
-model field declared with `Field(default_factory=list)` writes nothing. Any other write is
-named unless `UNREAD` lists its function with why: a name bound in a function around the
-write, a parameter, a loop variable, a list handed to a call or a method taken as a value.
+that holds it.
+
+It is an allow-list. Every mention of `ignored_args` must be one of these shapes, and any
+other raises `_Unread`, which names the function unless `UNREAD` lists it:
+
+- a write: `x.ignored_args = v` with one target, `x.ignored_args += v`,
+  `x.ignored_args.append(v)` or `.extend(v)`, `ignored_args=v` in a call,
+  `{"ignored_args": v}`, or a model field `ignored_args: T = v` in a class body;
+- a read: `x.ignored_args = [*(x.ignored_args or []), ...]`, which adds to the names
+  already there, or the field's name in a tuple passed to `omit` or `omit_none` or in a
+  set passed to `frozenset`.
+
+A value `v` is a string, None, a list, tuple or set of values, a conditional of two
+values, `Field(default_factory=list)`, or a name. A name is read when the writing function
+binds it, or when no function around the write binds it and the module does; each binding
+must be one assignment with one target, no parameter of the function or of one around it
+may have that name, and no `global` statement may name it. Its uses must be `.append(v)`
+or `.extend(v)`, the value of a write, or the test of an `if`.
 """
 
 from __future__ import annotations
 
 import ast
+import functools
 import re
 from collections.abc import Iterator, Mapping
 from pathlib import Path
@@ -30,28 +41,28 @@ from pathlib import Path
 import pytest
 
 from scripts.codegen.common import contract_fields
-from server.operations.applied_fields import APPLIED_FIELDS, UNCHECKED_CONTRACT_FIELDS
+from server.operations.applied_fields import NAMED_CONTRACT_FIELDS, UNCHECKED_CONTRACT_FIELDS
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS
 
 FIELD = "ignored_args"
 ROOT = Path(__file__).resolve().parents[2]
 
-# The functions, as `module:qualname`, that write `ignored_args` in a form the census does
-# not read, each with the fields it names and why neither table needs them.
-UNREAD: dict[str, str] = {}
+# The functions, as `module:qualname`, that write `ignored_args` in a shape the census does
+# not read, each with the names it can write, which are checked as those of a write it
+# reads, and a comment that says why.
+UNREAD: dict[str, frozenset[str]] = {
+    # Copies into a stream's last event the names `routes.py` gave the answer: `loom.<key>`
+    # for each key of the body's `loom` object the build does not read, never a field.
+    "server.assistant.app.runtime:_ended": frozenset(),
+}
 
-# The list methods that add to `ignored_args`, those that only remove or read, and the
-# builtins that read a list without changing it.
-_ADDS = frozenset({"append", "extend", "insert", "add", "update"})
-_KEEPS = frozenset({"remove", "discard", "pop", "clear", "sort", "reverse", "copy", "count"})
-_COPIES = frozenset({"bool", "frozenset", "len", "list", "set", "sorted", "tuple"})
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
-_BINDS = (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)
+_ADDS = ("append", "extend")
 
 
 class _Unread(Exception):
-    """A write of `ignored_args` in a form the census does not read."""
+    """A mention of `ignored_args` in a shape the census does not read."""
 
 
 class _Census:
@@ -64,102 +75,100 @@ class _Census:
         }
 
     def sites(self) -> Iterator[tuple[str, int, frozenset[str] | None]]:
-        """(qualname of the function, line, strings) per write, strings None when the
-        census cannot read it."""
+        """(qualname of the function, line, strings) per write, strings None for a mention
+        of a shape the census does not read."""
         for node in ast.walk(self.tree):
             if not _names_field(node):
                 continue
-            scope = self._scope(node)
             try:
                 written = self._written(node)
                 if written is None:
                     continue
+                scope = self._scope(node)
                 strings = frozenset().union(*(self._strings(e, scope, set()) for e in written))
             except _Unread:
                 strings = None
             yield self._qualname(node), getattr(node, "lineno", 0), strings
 
     def _written(self, node: ast.AST) -> list[ast.expr] | None:
-        """What `node`, a mention of the field, writes into it; None for a read."""
+        """What `node`, a mention of the field, writes into it; None for a read of one of
+        the shapes the module docstring lists. _Unread for any other shape."""
         parent = self.parent[node]
-        if isinstance(node, ast.keyword):
-            return [node.value]
-        if isinstance(node, ast.Constant):
-            if isinstance(parent, ast.Dict) and any(key is node for key in parent.keys):
-                return [parent.values[[key is node for key in parent.keys].index(True)]]
-            if isinstance(parent, (ast.Tuple, ast.List, ast.Set)):
-                return None  # a field name among others
-            if isinstance(parent, ast.Call) and _method(parent) == "get":
+        match node, parent:
+            case ast.keyword(value=value), ast.Call():
+                return [value]
+            case ast.Constant(), ast.Dict(keys=keys, values=values) if any(
+                key is node for key in keys
+            ):
+                return [next(value for key, value in zip(keys, values, strict=True) if key is node)]
+            case ast.Constant(), (ast.Tuple() | ast.Set()) as names if self._field_names(names):
                 return None
-            if not (isinstance(parent, ast.Subscript) and parent.slice is node):
-                raise _Unread
-            node, parent = parent, self.parent[parent]
-        assert isinstance(node, (ast.Attribute, ast.Name, ast.Subscript))
-        if isinstance(node.ctx, ast.Store):
-            if isinstance(parent, ast.AnnAssign) and parent.value is None:
+            case ast.Attribute(ctx=ast.Store()), ast.Assign(targets=[_], value=value):
+                return [value]
+            case ast.Attribute(ctx=ast.Store()), ast.AugAssign(op=ast.Add(), value=value):
+                return [value]
+            case ast.Attribute(ctx=ast.Load()), ast.Attribute(attr=attr) as method if attr in _ADDS:
+                return self._added(method)
+            case ast.Attribute(ctx=ast.Load()) as read, ast.BoolOp() if self._self_append(read):
                 return None
-            if isinstance(parent, _BINDS) and parent.value is not None:
-                return [parent.value]
-            raise _Unread
-        if isinstance(node.ctx, ast.Del):
-            return None
-        return self._added(node)
+            case ast.Name(ctx=ast.Store()), ast.AnnAssign(value=value) if isinstance(
+                self.parent[parent], ast.ClassDef
+            ):
+                return [] if value is None else [value]
+        raise _Unread
 
-    def _added(self, node: ast.expr) -> list[ast.expr] | None:
-        """What a read of a list adds to it (None for nothing), raising _Unread when the
-        read hands the list on anywhere but `ignored_args`, where the census reads it."""
-        parent = self.parent[node]
-        if isinstance(parent, ast.Attribute):
-            call = self.parent.get(parent)
-            if not (isinstance(call, ast.Call) and call.func is parent):
-                raise _Unread
-            if parent.attr in _KEEPS:
-                return None
-            if parent.attr not in _ADDS or call.keywords:
-                raise _Unread
-            return call.args[1:] if parent.attr == "insert" else call.args
-        if isinstance(parent, ast.Call) and any(arg is node for arg in parent.args):
-            if isinstance(parent.func, ast.Name) and parent.func.id in _COPIES:
-                return None
-            raise _Unread
-        if isinstance(parent, ast.keyword):
-            if parent.arg == FIELD:
-                return None
-            raise _Unread
-        if isinstance(parent, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
-            if parent.value is not node:
-                return None
-            targets = parent.targets if isinstance(parent, ast.Assign) else [parent.target]
-            if all(_names_field(t) for t in targets):
-                return None
-            raise _Unread
-        if isinstance(parent, ast.Subscript) and isinstance(parent.ctx, ast.Store):
-            raise _Unread
-        return None
+    def _added(self, method: ast.Attribute) -> list[ast.expr]:
+        """The value `x.append(v)` or `x.extend(v)` adds, `method` being its `x.append`."""
+        match self.parent.get(method):
+            case ast.Call(func=func, args=[value], keywords=[]) if func is method:
+                return [value]
+        raise _Unread
+
+    def _field_names(self, names: ast.Tuple | ast.Set) -> bool:
+        """Whether `names` is a tuple passed to `omit` or `omit_none`, or a set passed to
+        `frozenset`: a list of field names, not of names ignored."""
+        match self.parent.get(names):
+            case ast.Call(func=ast.Name(id=func) | ast.Attribute(attr=func), args=args):
+                wanted = ("omit", "omit_none") if isinstance(names, ast.Tuple) else ("frozenset",)
+                return func in wanted and any(arg is names for arg in args)
+        return False
+
+    def _self_append(self, read: ast.Attribute) -> bool:
+        """Whether `read` is the `x.ignored_args` of `x.ignored_args = [*(x.ignored_args or
+        []), ...]`, the same expression on both sides."""
+        either = self.parent.get(read)
+        starred = self.parent.get(either) if either else None
+        names = self.parent.get(starred) if starred else None
+        match either, starred, names, self.parent.get(names) if names else None:
+            case (
+                ast.BoolOp(op=ast.Or(), values=[first, ast.List(elts=[])]),
+                ast.Starred(),
+                ast.List(),
+                ast.Assign(targets=[target], value=value),
+            ) if first is read and value is names:
+                return ast.unparse(target) == ast.unparse(read)
+        return False
 
     def _strings(self, expr: ast.expr, scope: ast.AST, seen: set[str]) -> frozenset[str]:
-        """Every string `expr`, written in `scope`, can put in a list of names."""
+        """Every string `expr`, written in `scope`, can put in `ignored_args`."""
         match expr:
             case ast.Constant(value=None):
                 return frozenset()
             case ast.Constant(value=str(value)):
                 return frozenset({value})
-            case ast.List(elts) | ast.Tuple(elts) | ast.Set(elts) | ast.BoolOp(values=elts):
+            case ast.List(elts) | ast.Tuple(elts) | ast.Set(elts):
                 return frozenset().union(*(self._strings(e, scope, seen) for e in elts))
-            case ast.Starred(value) | ast.NamedExpr(value=value):
-                return self._strings(value, scope, seen)
-            case ast.IfExp(body=left, orelse=right) | ast.BinOp(left, ast.Add(), right):
+            case ast.IfExp(body=left, orelse=right):
                 return self._strings(left, scope, seen) | self._strings(right, scope, seen)
-            case ast.Call(func=ast.Name(id), args=[arg]) if id in _COPIES:
-                return self._strings(arg, scope, seen)
+            case ast.Starred(ast.BoolOp(values=[ast.Attribute(attr=attr), ast.List(elts=[])])):
+                if attr == FIELD:
+                    return frozenset()  # the names already there; `_written` checks the shape
             case ast.Call(
                 func=ast.Name("Field" | "field"),
                 args=[],
                 keywords=[ast.keyword("default_factory", ast.Name("list"))],
             ):
                 return frozenset()
-            case ast.Attribute(attr=attr) if attr == FIELD:
-                return frozenset()  # what other writes put there
             case ast.Name(id):
                 if id in seen:
                     return frozenset()
@@ -169,9 +178,7 @@ class _Census:
 
     def _values(self, name: str, scope: ast.AST) -> tuple[ast.AST, list[ast.expr]]:
         """The scope that binds `name` for a read in `scope`, which is `scope` itself or the
-        module, with the values it assigns and what its code adds. A parameter of `scope`
-        or of a function around it, a name a function around it binds, and a binding other
-        than an assignment raise _Unread."""
+        module, with the values it assigns and what its uses add."""
         owner = scope
         while True:
             if isinstance(owner, _SCOPES) and name in _parameters(owner):
@@ -194,15 +201,39 @@ class _Census:
             raise _Unread
         values: list[ast.expr] = []
         for store in stores:
-            holder = self.parent[store]
-            if not isinstance(holder, _BINDS):
-                raise _Unread
-            if holder.value is not None:
-                values.append(holder.value)
+            match self.parent[store]:
+                case ast.Assign(targets=[target], value=value) if target is store:
+                    values.append(value)
+                case ast.AnnAssign(target=target, value=value) if target is store and value:
+                    values.append(value)
+                case _:
+                    raise _Unread
         for node in ast.walk(owner):
             if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Load):
-                values += self._added(node) or []
+                values += self._use(node)
         return owner, values
+
+    def _use(self, node: ast.Name) -> list[ast.expr]:
+        """What a use of a list of names adds to it: `.append(v)` or `.extend(v)` adds `v`,
+        and the value of a write or the test of an `if` adds nothing. _Unread for any other
+        use."""
+        match self.parent[node]:
+            case ast.Attribute(attr=attr) as method if attr in _ADDS:
+                return self._added(method)
+            case ast.If(test=test) if test is node:
+                return []
+            case ast.keyword(arg=arg) if arg == FIELD:
+                return []
+            case ast.Assign(targets=[ast.Attribute(attr=attr)], value=value) if (
+                attr == FIELD and value is node
+            ):
+                return []
+            case ast.Dict(keys=keys, values=values) if any(
+                isinstance(key, ast.Constant) and key.value == FIELD and value is node
+                for key, value in zip(keys, values, strict=True)
+            ):
+                return []
+        raise _Unread
 
     def _scope(self, node: ast.AST) -> ast.AST:
         """The innermost function around `node`, or the module."""
@@ -239,10 +270,6 @@ def _names_field(node: ast.AST) -> bool:
     return False
 
 
-def _method(call: ast.Call) -> str | None:
-    return call.func.attr if isinstance(call.func, ast.Attribute) else None
-
-
 def _parameters(scope: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> set[str]:
     a = scope.args
     rest = [arg for arg in (a.vararg, a.kwarg) if arg is not None]
@@ -270,6 +297,7 @@ def _imports(module: str) -> set[str]:
     return {name for name in found if name.startswith("server.") and _source(name)}
 
 
+@functools.cache
 def _scanned() -> dict[str, list[Operation]]:
     """Each module the census reads, with the pinned ops whose writes it may hold."""
     modules: dict[str, list[Operation]] = {}
@@ -282,56 +310,86 @@ def _scanned() -> dict[str, list[Operation]]:
     return modules
 
 
-def _census(module: str) -> _Census:
+@functools.cache
+def _sites(module: str) -> tuple[tuple[str, int, frozenset[str] | None], ...]:
     path = _source(module)
     assert path, module
-    return _Census(path.read_text(encoding="utf-8"))
+    return tuple(_Census(path.read_text(encoding="utf-8")).sites())
 
 
-def _problems(unchecked: Mapping[str, Mapping[str, str]]) -> list[str]:
+def _problems(
+    unchecked: Mapping[str, Mapping[str, str]] = UNCHECKED_CONTRACT_FIELDS,
+    named: Mapping[str, Mapping[str, str]] = NAMED_CONTRACT_FIELDS,
+    unread: Mapping[str, frozenset[str]] = UNREAD,
+) -> list[str]:
+    """What the census finds against the tables: a mention it does not read in a function
+    `unread` does not list, a contract field named and declared in neither table, an
+    `unread` entry with nothing unread, and a `named` entry no write names. The names an
+    `unread` function lists are checked once, as those of a write the census reads."""
     problems: list[str] = []
-    unread: set[str] = set()
+    writes: list[tuple[str, int, list[Operation], frozenset[str]]] = []
+    unread_at: dict[str, tuple[int, list[Operation]]] = {}
     for module, ops in sorted(_scanned().items()):
-        for function, line, strings in _census(module).sites():
+        for function, line, strings in _sites(module):
             where = f"{module}:{function}"
-            if strings is None:
-                unread.add(where)
-                if where not in UNREAD:
-                    problems.append(
-                        f"{where} (line {line}) writes {FIELD} in a form the census does "
-                        "not read: write it as literals, or list the function in UNREAD "
-                        "with the fields it names and why"
-                    )
-                continue
-            for op in ops:
-                for field in sorted(strings & set(contract_fields(op))):
-                    if field in APPLIED_FIELDS.get(op.name, {}):
-                        continue
-                    if field in unchecked.get(op.name, {}):
-                        continue
-                    problems.append(
-                        f"{op.name} {field}: {where} (line {line}) names it in {FIELD}; "
-                        "add it to the op's APPLIED_FIELDS row if the request shows why "
-                        "it is named, else to UNCHECKED_CONTRACT_FIELDS with the reason"
-                    )
+            if strings is not None:
+                writes.append((where, line, ops, strings))
+            elif where not in unread_at:
+                unread_at[where] = (line, ops)
+    for where, (line, ops) in unread_at.items():
+        if where in unread:
+            writes.append((where, line, ops, unread[where]))
+        else:
+            problems.append(
+                f"{where} (line {line}) mentions {FIELD} in a shape the census does not "
+                "read: write it in one of the shapes it reads, or list the function in "
+                "UNREAD with the names it can write and why"
+            )
+    seen: set[tuple[str, str]] = set()
+    for where, line, ops, strings in writes:
+        for op in ops:
+            for field in sorted(strings & set(contract_fields(op))):
+                seen.add((op.name, field))
+                if field in unchecked.get(op.name, {}) or field in named.get(op.name, {}):
+                    continue
+                problems.append(
+                    f"{op.name} {field}: {where} (line {line}) names it in {FIELD}; add "
+                    "it to NAMED_CONTRACT_FIELDS if the request shows why it is named, "
+                    "else to UNCHECKED_CONTRACT_FIELDS, with the reason"
+                )
     problems += [
-        f"UNREAD lists {where}, which writes no {FIELD} the census cannot read"
-        for where in UNREAD.keys() - unread
+        f"UNREAD lists {where}, which mentions {FIELD} only in shapes the census reads"
+        for where in sorted(unread.keys() - unread_at.keys())
+    ]
+    problems += [
+        f"NAMED_CONTRACT_FIELDS lists {name} {field}, which no write names"
+        for name, fields in sorted(named.items())
+        for field in sorted(fields)
+        if (name, field) not in seen
     ]
     return problems
 
 
-def test_every_field_a_pinned_handler_names_is_in_its_row_or_unchecked() -> None:
-    assert _problems(UNCHECKED_CONTRACT_FIELDS) == []
+def test_every_contract_field_a_handler_names_is_declared() -> None:
+    assert _problems() == []
+
+
+def test_a_field_named_on_purpose_is_a_checked_contract_field_with_a_reason() -> None:
+    pinned = {op.name: op for op in ALL_OPERATIONS if op.contract}
+    for name, fields in NAMED_CONTRACT_FIELDS.items():
+        assert name in pinned, name
+        for field, reason in fields.items():
+            assert field in contract_fields(pinned[name]), (name, field)
+            assert field not in UNCHECKED_CONTRACT_FIELDS.get(name, {}), (name, field)
+            assert reason, (name, field)
 
 
 def test_the_census_reads_the_fields_the_handlers_name() -> None:
-    """The census finds what the handlers write: `lint` for the caller's role, and `links`
-    and `explain` at a past time or for a catalogue card; and it reaches a module a handler
-    imports, where `knowledge.get` names `links.derived` for a read that walks no derived
-    link."""
+    """The census finds what the handlers write: `lint` for the caller's role, `links` and
+    `explain` at a past time or for a catalogue card, and, in a module a handler imports,
+    `links.derived` for a read that walks no derived link."""
     read = {
-        module: set().union(*(s for _, _, s in _census(module).sites() if s is not None))
+        module: set().union(*(s for _, _, s in _sites(module) if s is not None))
         for module in _scanned()
     }
     assert read["server.knowledge.app.catalog"] == {"lint"}
@@ -340,17 +398,39 @@ def test_the_census_reads_the_fields_the_handlers_name() -> None:
 
 
 def test_a_field_named_for_the_callers_role_must_be_unchecked() -> None:
-    unchecked = {**UNCHECKED_CONTRACT_FIELDS, "knowledge.catalog": {}}
-    problems = _problems(unchecked)
+    problems = _problems(unchecked={**UNCHECKED_CONTRACT_FIELDS, "knowledge.catalog": {}})
     assert len(problems) == 1
     assert problems[0].startswith("knowledge.catalog lint: server.knowledge.app.catalog:")
 
 
-def test_a_field_name_among_others_is_no_write() -> None:
-    source = (
-        'KEEP = frozenset({"graph", "ignored_args"})\n'
-        'def f(d):\n    return omit(d, ("ignored_args",))'
-    )
+def test_a_field_named_on_purpose_must_be_declared() -> None:
+    problems = set(_problems(named={})) - set(_problems())
+    assert len(problems) == 2
+    for problem in problems:
+        assert problem.startswith("knowledge.get links: server.knowledge.app.document_reads:")
+
+
+def test_a_field_declared_named_that_no_write_names_fails() -> None:
+    named = {"knowledge.get": {**NAMED_CONTRACT_FIELDS["knowledge.get"], "draft": "why"}}
+    problems = set(_problems(named=named)) - set(_problems())
+    assert problems == {"NAMED_CONTRACT_FIELDS lists knowledge.get draft, which no write names"}
+
+
+def test_the_names_an_unread_function_lists_are_checked() -> None:
+    listed = {"server.assistant.app.runtime:_ended": frozenset({"question"})}
+    problems = set(_problems(unread=listed)) - set(_problems())
+    assert len(problems) == 1
+    assert problems.pop().startswith("assistant.ask question: server.assistant.app.runtime:")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'KEEP = frozenset({"graph", "ignored_args"})',
+        'def f(d):\n    return omit_none(d, ("graph", "ignored_args"))',
+    ],
+)
+def test_a_list_of_field_names_is_no_write(source: str) -> None:
     assert list(_Census(source).sites()) == []
 
 
@@ -360,49 +440,60 @@ def test_a_field_name_among_others_is_no_write() -> None:
         ('def f(out, x):\n    out.ignored_args = ["a"] if x else None', {"a"}),
         ('def f(out):\n    out.ignored_args += ("a",)', {"a"}),
         ('def f(out):\n    out.ignored_args.append("a")', {"a"}),
-        ('NAMES = ("b",)\ndef f():\n    return {"ignored_args": ["a", *NAMES]}', {"a", "b"}),
+        ('NAMES = ("a", "b")\ndef f():\n    return {"ignored_args": NAMES}', {"a", "b"}),
         (
-            'def f(x):\n    names = []\n    if x:\n        names.append("a")\n'
-            "    return Out(ignored_args=names or None)",
+            'def f(out, x):\n    names: list[str] = []\n    if x:\n        names.append("a")\n'
+            "    if names:\n        out.ignored_args = names",
             {"a"},
         ),
-        ("def f(names):\n    return Out(ignored_args=names)", None),
-        ("def f(out, name):\n    out.ignored_args.append(name)", None),
-        ('def f(out):\n    names = ["a"]\n    fill(names)\n    out.ignored_args = names', None),
-        ('def f(out):\n    names = out.ignored_args\n    names.append("a")', None),
-        ('def f(out):\n    setattr(out, "ignored_args", ["a"])', None),
-        ('def f(out, x):\n    out.ignored_args = [f"{x}"]', None),
-        ('def f(out):\n    out.ignored_args = [*(out.ignored_args or []), "a.b"]', {"a.b"}),
         ("class Out:\n    ignored_args: list[str] = Field(default_factory=list)", set()),
-        ('def f(d):\n    d.setdefault("ignored_args", []).append("a")', None),
-        ('def f(out, x):\n    out.ignored_args = [n for n in ("a", "b") if n != x]', None),
-        # A list an enclosing function builds, written in a nested function or a lambda.
-        (
-            'def f(out):\n    names = []\n    names.append("a")\n'
-            "    def g():\n        out.ignored_args = names\n    g()",
-            None,
-        ),
-        (
-            'def f():\n    names = []\n    names.append("a")\n'
-            "    return lambda: Out(ignored_args=names)",
-            None,
-        ),
-        # A parameter of an enclosing function, beside a module name it shadows.
-        (
-            "names = ()\ndef f(out, names):\n"
-            "    def g():\n        out.ignored_args = names\n    g()",
-            None,
-        ),
-        # A list method taken as a value.
-        (
-            'def f(out):\n    names = []\n    add = names.append\n    add("a")\n'
-            "    out.ignored_args = names",
-            None,
-        ),
+        ("class Out:\n    ignored_args: list[str] | None = None", set()),
+        # The names already there, read only to add to them.
+        ('def f(out):\n    out.ignored_args = [*(out.ignored_args or []), "a"]', {"a"}),
     ],
 )
-def test_the_census_reads_literal_forms_and_names_any_other(
-    source: str, strings: set[str] | None
-) -> None:
-    sites = [s for _, _, s in _Census(source).sites()]
-    assert sites == [None if strings is None else frozenset(strings)]
+def test_the_census_reads_the_shapes_it_lists(source: str, strings: set[str]) -> None:
+    assert [s for _, _, s in _Census(source).sites()] == [frozenset(strings)]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def f(names):\n    return Out(ignored_args=names)",
+        "def f(out, name):\n    out.ignored_args.append(name)",
+        'def f(out):\n    names = ["a"]\n    fill(names)\n    out.ignored_args = names',
+        'def f(out):\n    names = out.ignored_args\n    names.append("a")',
+        'def f(out):\n    setattr(out, "ignored_args", ["a"])',
+        'def f(out, x):\n    out.ignored_args = [f"{x}"]',
+        'def f(out, x):\n    out.ignored_args = [n for n in ("a", "b") if n != x]',
+        'def f(out, x):\n    out.ignored_args = ["a"] + x',
+        # A list an enclosing function builds, written in a nested function or a lambda.
+        'def f(out):\n    names = []\n    names.append("a")\n'
+        "    def g():\n        out.ignored_args = names\n    g()",
+        'def f():\n    names = []\n    names.append("a")\n'
+        "    return lambda: Out(ignored_args=names)",
+        # A parameter of an enclosing function that shadows a module name.
+        "names = ()\ndef f(out, names):\n    def g():\n        out.ignored_args = names\n    g()",
+        # A list method taken as a value.
+        'def f(out):\n    names = []\n    add = names.append\n    add("a")\n'
+        "    out.ignored_args = names",
+        # A chained assignment.
+        'def f(out):\n    out.ignored_args = names = []\n    names.append("a")',
+        # A walrus.
+        'def f(out):\n    if names := ["a"]:\n        out.ignored_args = names',
+        # The key among other values: a `setattr` loop and `dict([...])`.
+        'def f(out, x):\n    for key, value in (("ignored_args", x),):\n'
+        "        setattr(out, key, value)",
+        'def f(x):\n    return dict([("ignored_args", x)])',
+        # A read through `.get`, and a read the function then adds to.
+        'def f(d):\n    d.get("ignored_args", []).append("a")',
+        'def f(out):\n    names = out.ignored_args or []\n    names.append("a")',
+        # A loop variable, a name nothing in the module binds, and one a `global` rebinds.
+        'def f(out):\n    for name in ("a",):\n        out.ignored_args.append(name)',
+        "from elsewhere import NAMES\ndef f(out):\n    out.ignored_args = NAMES",
+        'NAMES = ()\ndef g():\n    global NAMES\n    NAMES = ("a",)\n'
+        "def f(out):\n    out.ignored_args = NAMES",
+    ],
+)
+def test_any_other_shape_is_named(source: str) -> None:
+    assert [s for _, _, s in _Census(source).sites()] == [None]

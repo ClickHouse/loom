@@ -29,6 +29,25 @@ const EACH: &str = "entries[].";
 /// hold it.
 const IGNORED_ARGS_KEY: &[u8] = b"\"ignored_args\"";
 
+/// Whether `answer`'s bytes hold the `ignored_args` key with a list for its value, after any
+/// blanks around the colon. A key whose value is null names no field, and every
+/// `live.query` answer carries one.
+fn names_ignored(answer: &[u8]) -> bool {
+    let key = IGNORED_ARGS_KEY.len();
+    let mut rest = answer;
+    while let Some(at) = rest.windows(key).position(|w| w == IGNORED_ARGS_KEY) {
+        rest = &rest[at + key..];
+        let mut value = rest
+            .iter()
+            .copied()
+            .filter(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'));
+        if value.next() == Some(b':') && value.next() == Some(b'[') {
+            return true;
+        }
+    }
+    false
+}
+
 fn given(value: Option<&Value>) -> bool {
     value.is_some_and(|value| !value.is_null())
 }
@@ -147,8 +166,8 @@ pub(crate) fn not_applied(
     let (_, checked) = APPLIED_FIELDS.iter().find(|(name, _)| *name == op)?;
     // A call that sends none of the fields has its answer decoded once, by the caller. With
     // no proof among the sent fields only `ignored_args` tells, so an answer whose bytes
-    // never name it is not scanned either: the row of an op with a contract holds every
-    // field it takes, required ones too, with no proof.
+    // hold no list under that key (`names_ignored`) is not decoded again: the row of an op
+    // with a contract holds every field it takes, required ones too, with no proof.
     let (mut any, mut proved) = (false, false);
     for (field, proof) in checked.iter() {
         if sent(request, field, audience_header) {
@@ -156,8 +175,7 @@ pub(crate) fn not_applied(
             proved |= !proof.is_empty();
         }
     }
-    let named = || answer.windows(IGNORED_ARGS_KEY.len()).any(|w| w == IGNORED_ARGS_KEY);
-    if !any || (!proved && !named()) {
+    if !any || (!proved && !names_ignored(answer)) {
         return None;
     }
     let answer: Shown = decode_answer(answer).ok()?;
@@ -348,6 +366,23 @@ mod vectors {
             panic!("an audience the answer does not echo was not refused");
         };
         assert_eq!(fields, ["audience"]);
+    }
+
+    /// The key counts only with a list for its value, so an answer with
+    /// `"ignored_args": null`, as every `live.query` answer has, is not decoded again.
+    #[test]
+    fn an_ignored_args_key_counts_only_with_a_list() {
+        let cases: [(&[u8], bool); 6] = [
+            (br#"{"ignored_args":["limit"]}"#, true),
+            (b"{\"ignored_args\" :\n\t[\"limit\"]}", true),
+            (br#"{"ignored_args":null,"items":[]}"#, false),
+            (br#"{"ignored_args": null, "note": "ignored_args"}"#, false),
+            (br#"{"rows":[]}"#, false),
+            (br#"{"ignored_args":null,"items":[{"ignored_args":["x"]}]}"#, true),
+        ];
+        for (answer, want) in cases {
+            assert_eq!(names_ignored(answer), want, "{}", String::from_utf8_lossy(answer));
+        }
     }
 
     fn json(text: &str) -> Value {

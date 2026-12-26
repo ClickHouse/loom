@@ -29,6 +29,23 @@ const (
 // that carries it hold it.
 var ignoredArgsKey = []byte(`"ignored_args"`)
 
+// namesIgnored reports whether answer's bytes hold the ignored_args key with a list for
+// its value, after any blanks around the colon. A key whose value is null names no field,
+// and every live.query answer carries one.
+func namesIgnored(answer []byte) bool {
+	for {
+		at := bytes.Index(answer, ignoredArgsKey)
+		if at < 0 {
+			return false
+		}
+		answer = answer[at+len(ignoredArgsKey):]
+		value := bytes.TrimLeft(answer, " \t\r\n")
+		if len(value) > 0 && value[0] == ':' && bytes.HasPrefix(bytes.TrimLeft(value[1:], " \t\r\n"), []byte("[")) {
+			return true
+		}
+	}
+}
+
 // appliedField is one request field an operation checks was applied, and the answer
 // field only a server that applied it sends ("": ignored_args alone tells).
 type appliedField struct{ name, proof string }
@@ -152,9 +169,11 @@ func audienceSent(header http.Header) bool {
 // operation with no row, a request that sent none of its fields, and a body that is not a
 // JSON object. It reads the raw answer, which a typed output may not hold all of, only
 // once a checked field was sent, and, when no sent field has a proof, only when the
-// answer's bytes hold the ignored_args key: the row of an op with a contract holds every
-// field it takes, required ones too, with no proof, so a call of such an op is scanned
-// only when the server named a field. Stored is true unless the operation is read-only.
+// answer's bytes hold the ignored_args key with a list for its value (namesIgnored): the
+// row of an op with a contract holds every field it takes, required ones too, with no
+// proof, so a call of such an op is decoded a second time only when the server named a
+// field, or when the answer holds a list under that key elsewhere, such as in an item.
+// Stored is true unless the operation is read-only.
 func notApplied(op string, status int, payload, answer []byte, header http.Header, requestID string) *Error {
 	checked, ok := appliedFieldOperations[op]
 	if !ok {
@@ -168,10 +187,10 @@ func notApplied(op string, status int, payload, answer []byte, header http.Heade
 	if len(sent) == 0 {
 		return nil
 	}
-	// With no proof among the sent fields only ignored_args tells, so an answer that never
-	// names it is not decoded.
+	// With no proof among the sent fields only ignored_args tells, so an answer that names
+	// no field in it is not decoded.
 	if !slices.ContainsFunc(sent, func(field appliedField) bool { return field.proof != "" }) &&
-		!bytes.Contains(answer, ignoredArgsKey) {
+		!namesIgnored(answer) {
 		return nil
 	}
 	shown, ok := readAnswer(answer)

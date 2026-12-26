@@ -629,11 +629,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
 #   cannot see in its own request, such as its role, so an error would refuse a call
 #   served as designed that the caller could not avoid; the caller reads `ignored_args`
 #   for it itself, as `loom sources catalog --lint` does.
-# A field a current server names for a reason the request shows stays checked, since the
-# caller can leave it out: `knowledge.get` names `links` and `explain` at a past time and
-# `links` for a catalogue card. `tests/unit/test_ignored_args_census.py` holds every field
-# a pinned op's handler module, or a `server.` module it imports, names in `ignored_args`
-# to the op's explicit row or to this table.
+# A field a current server names for a reason the request shows stays checked and is
+# declared in `NAMED_CONTRACT_FIELDS` below.
 UNCHECKED_CONTRACT_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.catalog": {
         "lint": (
@@ -646,6 +643,21 @@ UNCHECKED_CONTRACT_FIELDS: dict[str, dict[str, str]] = {
             "the SDK tools and framework adapters send it on every remember; a server that "
             "does not know it stores the memory and answers before the verdict, and an error "
             "there would only make a caller that retries write it twice"
+        ),
+    },
+}
+
+# The fields of an op with a contract that a server of this release names in
+# `ignored_args` on purpose, for a reason the caller's own request shows, each with that
+# reason. Every SDK checks them like any other contract field: the caller can leave the
+# field out. `tests/unit/test_ignored_args_census.py` holds every contract field that a
+# pinned op's handler module, or a `server.` module it imports, names in `ignored_args` to
+# this table or to `UNCHECKED_CONTRACT_FIELDS`.
+NAMED_CONTRACT_FIELDS: dict[str, dict[str, str]] = {
+    "knowledge.get": {
+        "links": (
+            "named at a past time, where links are read only as they stand now, and for a "
+            "catalogue card, which no link names: the request shows both"
         ),
     },
 }
