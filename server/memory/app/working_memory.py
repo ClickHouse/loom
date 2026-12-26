@@ -693,53 +693,42 @@ async def _offload_slice(
     summary: str,
     ttl_seconds: int,
 ) -> _CompactionRecord:
-    """Archive `archived_slice` via `context.offload` without shortening any existing live
-    bookmark's lifetime when reusing a live archive."""
-    _, blob_key = context_offload.content_key(archived_slice)
-    raw = archived_slice.encode("utf-8")
-    lines = archived_slice.count("\n") + (0 if archived_slice.endswith("\n") else 1)
-    block_pointer = context_offload.render_pointer(blob_key, len(raw), lines, summary)
-    response_pointer = context_offload.render_pointer(blob_key, len(raw), lines, "")
-    desired_expires = _now() + timedelta(seconds=int(ttl_seconds))
+    """Serialize the expiry decision and write across blocks sharing an archive.
 
-    existing = await context_offload._stored(
-        ContextFetchInput(
-            org=input.org,
-            namespace=input.namespace,
-            agent=input.agent,
-            user_id=input.user_id,
-            session_id=input.session_id,
-            run_id=input.run_id,
-            blob_key=blob_key,
-        )
-    )
-    if existing is not None:
-        existing_content, _, _, existing_expires = existing
+    The block lease or row transaction is already released. This separate lease uses
+    KeeperMap or Postgres rows and covers only the content key in this namespace.
+    """
+    _, blob_key = context_offload.content_key(archived_slice)
+    key = json.dumps([input.org, input.namespace, blob_key], separators=(",", ":")).encode()
+    name = "working_memory_archive/" + hashlib.sha256(key).hexdigest() + "/0"
+    identity = _row_identity(input)
+    request = ContextFetchInput(**identity, blob_key=blob_key)
+    ch = None if pg.enabled() else _lease_client(get_client())
+    async with lease_writes.fenced_many([name], ch=ch, wait_s=_admission_wait_s()) as uncertain:
+        with own_write_reads():
+            existing = await context_offload._stored(request)
         if (
-            existing_expires is not None
-            and to_naive_utc(existing_expires) >= desired_expires
-            and existing_content == archived_slice
+            existing is not None
+            and existing.content == archived_slice
+            and existing.expires_at is not None
+            and to_naive_utc(existing.expires_at) >= _now() + timedelta(seconds=ttl_seconds)
         ):
             return _CompactionRecord(
                 blob_key=blob_key,
                 archived_chars=len(archived_slice),
-                block_pointer=block_pointer,
-                response_pointer=response_pointer,
+                block_pointer=_preview_pointer(archived_slice, summary),
+                response_pointer=_metadata_pointer(archived_slice, blob_key),
             )
 
-    offload_out = await context_offload.handle_context_offload(
-        ContextOffloadInput(
-            org=input.org,
-            namespace=input.namespace,
-            agent=input.agent,
-            user_id=input.user_id,
-            session_id=input.session_id,
-            run_id=input.run_id,
-            content=archived_slice,
-            summary=summary,
-            ttl_seconds=ttl_seconds,
+        offload = ContextOffloadInput(
+            **identity, content=archived_slice, summary=summary, ttl_seconds=ttl_seconds
         )
-    )
+        # An unacknowledged send must settle before the next writer can take the key.
+        uncertain(True)
+        offload_out = await context_offload.handle_context_offload(
+            offload, previous_version=existing.version if existing is not None else None
+        )
+        uncertain(False)
     return _CompactionRecord(
         blob_key=offload_out.blob_key,
         archived_chars=len(archived_slice),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -264,18 +265,20 @@ async def test_compact_missing_block_and_missing_target_and_empty_block(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_compact_offloads_outside_lease_and_commits_under_lease(monkeypatch) -> None:
+async def test_compact_releases_block_lease_before_taking_archive_lease(monkeypatch) -> None:
     ch = StubCH()
     ch.block_rows.append([_head_row("a" * 300, char_limit=500)])
     _patch_ch(monkeypatch, ch)
 
     @asynccontextmanager
-    async def recording_lease(*args: Any, **kwargs: Any):
-        ch.events.append("lease_enter")
+    async def recording_lease(names, **kwargs: Any):
+        [name] = names
+        kind = name.split("/")[0]
+        ch.events.append(f"{kind}_enter")
         try:
             yield lambda _u: None
         finally:
-            ch.events.append("lease_exit")
+            ch.events.append(f"{kind}_exit")
 
     monkeypatch.setattr(lease_writes, "fenced_many", recording_lease)
 
@@ -285,14 +288,16 @@ async def test_compact_offloads_outside_lease_and_commits_under_lease(monkeypatc
     )
 
     assert ch.events == [
-        "lease_enter",
+        "working_memory_enter",
         "wm_read",
-        "lease_exit",
+        "working_memory_exit",
+        "working_memory_archive_enter",
         "offload_insert",
-        "lease_enter",
+        "working_memory_archive_exit",
+        "working_memory_enter",
         "wm_read",
         "wm_insert",
-        "lease_exit",
+        "working_memory_exit",
     ]
 
 
@@ -698,7 +703,10 @@ async def test_compact_preserves_longest_ttl_in_both_orders(monkeypatch) -> None
         ),
         label=UNLABELLED,
     )
-    exp_short = ch2.blobs[("o", "n", out_c.archived_blob_key)]["expires_at"]
+    short = ch2.blobs[("o", "n", out_c.archived_blob_key)]
+    exp_short = short["expires_at"]
+    # The previous writer's clock ran ahead of the one extending the TTL.
+    short["version"] = 1 << 62
 
     ch2.block_rows = [[_head_row(f"{same_slice}\ntail-b", char_limit=500)]]
     out_d = await wm_handlers.handle_working_memory_compact(
@@ -707,7 +715,9 @@ async def test_compact_preserves_longest_ttl_in_both_orders(monkeypatch) -> None
         ),
         label=UNLABELLED,
     )
-    exp_extended = ch2.blobs[("o", "n", out_d.archived_blob_key)]["expires_at"]
+    extended = ch2.blobs[("o", "n", out_d.archived_blob_key)]
+    assert extended["version"] > short["version"]
+    exp_extended = extended["expires_at"]
     assert exp_extended >= exp_short + timedelta(seconds=80000)
 
 
@@ -906,13 +916,13 @@ async def test_compact_lost_ack_keeps_stored_bookmark_fetchable(monkeypatch) -> 
 async def test_second_block_adopts_archive_before_first_is_refused(monkeypatch) -> None:
     ch = StubCH()
     _patch_ch(monkeypatch, ch)
-    real_offload = context_offload.handle_context_offload
+    real_offload = wm_handlers._offload_slice
     prefix = "shared slice text\n"
     adopted = []
 
-    async def interleaved(request):
-        monkeypatch.setattr(context_offload, "handle_context_offload", real_offload)
-        result = await real_offload(request)
+    async def interleaved(*args):
+        monkeypatch.setattr(wm_handlers, "_offload_slice", real_offload)
+        result = await real_offload(*args)
         ch.block_rows = [[_head_row(prefix + "tail-b", block_key="block-b")]]
         adopted.append(
             await wm_handlers.handle_working_memory_compact(
@@ -925,7 +935,7 @@ async def test_second_block_adopts_archive_before_first_is_refused(monkeypatch) 
         ch.block_rows = [[]]
         return result
 
-    monkeypatch.setattr(context_offload, "handle_context_offload", interleaved)
+    monkeypatch.setattr(wm_handlers, "_offload_slice", interleaved)
     ch.block_rows = [[_head_row(prefix + "tail-a", block_key="block-a")]]
     with pytest.raises(HTTPException) as exc:
         await wm_handlers.handle_working_memory_compact(
@@ -985,3 +995,97 @@ async def test_postgres_lost_commit_ack_keeps_bookmark_fetchable(monkeypatch) ->
     )
     assert fetched.found
     assert fetched.content == "prefix\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+@pytest.mark.parametrize("first_ttl,second_ttl", [(60, 86400), (86400, 60)])
+async def test_overlapping_compactions_keep_later_expiry(
+    monkeypatch, postgres: bool, first_ttl: int, second_ttl: int
+) -> None:
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from server.memory.app import offload_heads
+
+    prefix = "0123456789abcdef"
+    first_read = asyncio.Event()
+    resume = asyncio.Event()
+    stored = context_offload._stored
+    pause = lease_writes._pause_before_retry
+    writes = []
+
+    class Blocks(StubCH):
+        async def query_all(self, sql, params=None):
+            return [_head_row(prefix + params["key"], block_key=params["key"])]
+
+        async def insert(self, table, rows):
+            if table == "loom.working_memory":
+                writes.extend(rows)
+            await super().insert(table, rows)
+
+    ch = Blocks()
+    _patch_ch(monkeypatch, ch)
+    monkeypatch.setattr(wm_handlers.pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(wm_handlers, "_admission_wait_s", lambda: 5.0)
+
+    async def write(identity, block_key, decide, *, actor=""):
+        result = decide([_head_row(prefix + block_key, block_key=block_key)])
+        writes.append(result.row)
+        return result
+
+    async def offload(identity, **kwargs):
+        ch.blobs[identity["org"], identity["namespace"], kwargs["blob_key"]] = kwargs
+
+    async def fetch(org, namespace, blob_key):
+        row = ch.blobs.get((org, namespace, blob_key))
+        return (SimpleNamespace(**row), row["text"]) if row else None
+
+    async def pause_first_miss(request):
+        value = await stored(request)
+        if not first_read.is_set():
+            assert value is None
+            first_read.set()
+            await resume.wait()
+        return value
+
+    async def on_contention(*args):
+        # A serialized writer cannot pass the miss until its predecessor commits.
+        resume.set()
+        return await pause(*args)
+
+    monkeypatch.setattr(pg_working_memory, "write", write)
+    monkeypatch.setattr(offload_heads, "offload", offload)
+    monkeypatch.setattr(offload_heads, "fetch", fetch)
+    monkeypatch.setattr(context_offload, "_stored", pause_first_miss)
+    monkeypatch.setattr(lease_writes, "_pause_before_retry", on_contention)
+
+    async def compact(key, ttl):
+        return await wm_handlers.handle_working_memory_compact(
+            WorkingMemoryCompactInput(
+                **_ident(block_key=key), replace_prefix_chars=len(prefix), ttl_seconds=ttl
+            ),
+            label=UNLABELLED,
+        )
+
+    async def second():
+        await first_read.wait()
+        try:
+            return await compact("block-b", second_ttl)
+        finally:
+            # Without serialization the other block commits before the stale miss resumes.
+            resume.set()
+
+    async with asyncio.timeout(10):
+        a, b = await asyncio.gather(compact("block-a", first_ttl), second())
+    assert {row["block_key"] for row in writes} == {"block-a", "block-b"}
+    assert a.archived_blob_key == b.archived_blob_key == context_offload.content_key(prefix)[1]
+    assert all(a.archived_blob_key in row["content"] for row in writes)
+    [blob] = ch.blobs.values()
+    assert blob["expires_at"] - blob["created_at"] >= timedelta(days=1)
+    recovered = await context_offload.handle_context_fetch(
+        ContextFetchInput(
+            **{k: v for k, v in _ident().items() if k != "block_key"}, blob_key=a.archived_blob_key
+        )
+    )
+    assert recovered.found and recovered.content == prefix
