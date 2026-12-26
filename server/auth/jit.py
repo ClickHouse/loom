@@ -33,13 +33,17 @@ from server.auth import login
 from server.auth.directory import directory
 from server.core import leases, pg, pg_grants, pg_registry, write_deadline
 from server.core.ch import get_client
-from server.core.errors import BackendUnavailableError, OrgNotFoundError, OrgSuspendedError
+from server.core.errors import BACKEND_NOT_NOW, OrgNotFoundError, OrgSuspendedError
 from server.core.naming import SSO_NAMESPACE_PREFIX
 
 if TYPE_CHECKING:
     from server.auth.org_connections import Connection
 
 log = logging.getLogger(__name__)
+
+# A store down, busy or past its deadline: the sign-in is retryable and the outage
+# expected, so its JIT step logs one line without a traceback.
+_STORE_NOT_NOW = (*BACKEND_NOT_NOW, pg.PostgresUnavailableError)
 
 
 async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:
@@ -248,7 +252,7 @@ async def jit_provision_for_email(
             )
     except (login.SignInUnavailable, OrgSuspendedError, OrgNotFoundError):
         raise
-    except BackendUnavailableError as e:  # an expected outage (503): one line, no traceback
+    except _STORE_NOT_NOW as e:
         log.warning(
             "oidc jit: sign-up of %r in %s unavailable: %s: %s", ident, org, type(e).__name__, e
         )
@@ -284,7 +288,7 @@ async def finish_unfinished_account(email: str, *, org: str = "", platform_org: 
         await _finish_provisioning(org, await accounts_naming(org, ident))
     except (OrgSuspendedError, OrgNotFoundError):
         raise
-    except BackendUnavailableError as e:  # an expected outage (503): one line, no traceback
+    except _STORE_NOT_NOW as e:
         log.warning(
             "oidc jit: finishing %r in %s unavailable: %s: %s", ident, org, type(e).__name__, e
         )
