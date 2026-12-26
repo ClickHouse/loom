@@ -1052,8 +1052,12 @@ test("a replayer that exits before its pass ends puts the lines back and leaves 
     // A post that never answers, and a process that exits under it, as the replayer's exit timer does.
     const lib = new URL("../lib/write-spool.mjs", import.meta.url).href;
     const script = `import { replayWrites } from ${JSON.stringify(lib)};
-      setTimeout(() => process.exit(0), 300);
-      await replayWrites({ post: () => (console.log("posting"), new Promise(() => {})), isOff: () => false });`;
+      const post = () => {
+        console.log("posting");
+        setTimeout(() => process.exit(0), 50);
+        return new Promise(() => {});
+      };
+      await replayWrites({ post, isOff: () => false });`;
     const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
       env: hostEnv({
         PATH: process.env.PATH,

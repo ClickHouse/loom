@@ -14,6 +14,7 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { postFireAndForget } from "../lib/loom-client.mjs";
@@ -30,6 +31,11 @@ const CLIENT = path.join(root, "lib", "loom-client.mjs");
 const TOKEN = "e30.eyJqdGkiOiJ0In0.sig";
 const SESSION = "spool-session-1";
 const SPOOL_RE = /^loom-write-spool-[0-9a-f]{12}\.writes\.jsonl$/;
+/** How long a hook may still run once the replayed write arrived, its answer kept back. */
+const HOLD_MS = 20_000;
+/** The request bound and exit grace of a hook here, unless a case sets its own: past HOLD_MS, so that
+ *  neither ends a held replay or a hook that waits for one, and inside the replayer's 60 s. */
+const BOUND_MS = 45_000;
 
 function sandbox() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-spool-hook-"));
@@ -57,17 +63,21 @@ function sandbox() {
 const cleanup = (box) => fs.rmSync(box.dir, { recursive: true, force: true });
 
 /** A stand-in Loom. A write with an Idempotency-Key is committed on arrival
- *  (`committed`, by key); the ops in `hold` are then never answered, as if the
- *  answer was lost; a key already committed is answered at once, as a replay;
- *  `status` is what another op answers with. */
-async function standIn({ hold = [], status = {}, port = 0, delay = () => 0 } = {}) {
+ *  (`committed`, by key); the ops in `hold` are then never answered and those
+ *  in `drop` lose their connection; a key already committed is answered at
+ *  once, as a replay; the write `heldKey` is answered after `release()`;
+ *  `status` is what another op answers with. `openMs` of a request is how long
+ *  its client waited, from its arrival to the end of its connection. */
+async function standIn({ hold = [], drop = [], status = {}, port = 0, heldKey = "" } = {}) {
+  let release;
+  const released = new Promise((r) => (release = r));
   const seen = [];
   const committed = new Map();
   const sockets = new Set();
   const server = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (c) => (raw += c));
-    req.on("end", () => {
+    req.on("end", async () => {
       const op = String(req.url).replace("/v1/", "");
       const key = req.headers["idempotency-key"];
       let body = null;
@@ -76,18 +86,22 @@ async function standIn({ hold = [], status = {}, port = 0, delay = () => 0 } = {
       } catch {
         /* not JSON */
       }
-      const entry = { op, key, headers: req.headers, body, answeredAt: 0 };
+      const entry = { op, key, headers: req.headers, body, openMs: 0 };
+      const arrived = performance.now();
+      res.on("close", () => (entry.openMs = performance.now() - arrived));
       seen.push(entry);
       const replayed = key && committed.has(key);
       if (key && !replayed) committed.set(key, op);
       if (!replayed && hold.includes(op)) return;
-      setTimeout(() => {
-        res.writeHead(status[op] ?? 200, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify(status[op] >= 400 ? { detail: [{ msg: "bad" }] } : { ok: true, replayed: Boolean(replayed) }),
-        );
-        entry.answeredAt = Date.now();
-      }, delay(entry));
+      if (!replayed && drop.includes(op)) {
+        req.socket.destroy();
+        return;
+      }
+      if (heldKey && key === heldKey) await released;
+      res.writeHead(status[op] ?? 200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify(status[op] >= 400 ? { detail: [{ msg: "bad" }] } : { ok: true, replayed: Boolean(replayed) }),
+      );
     });
   });
   server.on("connection", (s) => {
@@ -99,6 +113,7 @@ async function standIn({ hold = [], status = {}, port = 0, delay = () => 0 } = {
     url: `http://127.0.0.1:${server.address().port}`,
     seen,
     committed,
+    release,
     ofOp: (op) => seen.filter((s) => s.op === op),
     close: () =>
       new Promise((r) => {
@@ -126,6 +141,7 @@ const envOf = (box, url, extra = {}) =>
     LOOM_API_KEY: TOKEN,
     LOOM_AUTO_SIGNUP: "off",
     LOOM_HOOK_DEBUG: "on",
+    LOOM_HOOK_TIMEOUT_MS: String(BOUND_MS),
     ...extra,
   });
 
@@ -182,6 +198,23 @@ async function until(pred, ms = 5000) {
   while (Date.now() < end && !pred()) await new Promise((r) => setTimeout(r, 20));
   return pred();
 }
+/** Whether `hook`, a running hook, exits while `loom` keeps back the answer to
+ *  the write `key` that its replayer posts; false once HOLD_MS passed since that
+ *  write arrived. The answer is released in every case. */
+async function exitsUnanswered(hook, loom, key) {
+  const done = new AbortController();
+  const { signal } = done;
+  const overdue = async () => {
+    while (!loom.seen.some((x) => x.key === key)) await sleep(20, undefined, { signal });
+    return sleep(HOLD_MS, false, { signal });
+  };
+  try {
+    return await Promise.race([hook.then(() => true), overdue()]);
+  } finally {
+    done.abort();
+    loom.release();
+  }
+}
 /** Replay `box`'s spool in this process against `url`, as the replayer will. */
 const replay = (box, url) =>
   withEnv(hostEnv({ HOME: box.home, TMPDIR: box.tmp, LOOM_BASE_URL: url, LOOM_API_KEY: TOKEN }), () =>
@@ -219,11 +252,11 @@ test("a refused connection spools the observation, silently, with its headers an
 
 test("a write the server committed but never answered is spooled, and its replay reuses the key and stores nothing twice", async () => {
   const box = sandbox();
-  const loom = await standIn({ hold: ["observe.record"] });
+  const loom = await standIn({ drop: ["observe.record"] });
   try {
-    const r = await capture(box, loom.url, { LOOM_HOOK_TIMEOUT_MS: "400", LOOM_HOOK_EXIT_MS: "400" });
+    const r = await capture(box, loom.url);
     assert.deepEqual([r.code, r.stdout], [0, ""]);
-    assert.ok(await until(() => loom.ofOp("observe.record").length === 1));
+    assert.equal(loom.ofOp("observe.record").length, 1);
     const [first] = loom.ofOp("observe.record");
     assert.ok(first.key, "the first send carries an Idempotency-Key");
     assert.equal(first.headers.authorization, `Bearer ${TOKEN}`);
@@ -363,20 +396,26 @@ test("a request still in flight when the process exits is spooled by its exit", 
   const loom = await standIn({ hold: ["observe.record"] });
   try {
     const script = path.join(box.dir, "exit-race.mjs");
+    const go = path.join(box.dir, "go");
     fs.writeFileSync(
       script,
-      `import { postFireAndForget } from ${JSON.stringify(new URL(`file://${CLIENT}`).href)};
+      `import fs from "node:fs";
+import { postFireAndForget } from ${JSON.stringify(new URL(`file://${CLIENT}`).href)};
 postFireAndForget("observe.record", { org: "o", namespace: "n", session_id: "exit-race", text: "t" }, {});
-// The host's hook exits at once, the request in flight.
-setTimeout(() => process.exit(0), 100);
+// The host's hook exits with the request in flight: once the server has it.
+setInterval(() => fs.existsSync(${JSON.stringify(go)}) && process.exit(0), 10);
 `,
     );
-    const r = await run(script, [], envOf(box, loom.url, { LOOM_HOOK_TIMEOUT_MS: "5000" }), "");
+    const exited = run(script, [], envOf(box, loom.url), "");
+    const arrived = await until(() => loom.ofOp("observe.record").length === 1, 10000);
+    fs.writeFileSync(go, "");
+    const r = await exited;
     assert.equal(r.code, 0, r.stderr);
+    assert.ok(arrived, "the request never arrived");
     const [line] = spooled(box);
     assert.equal(line.op, "observe.record");
     assert.equal(line.session_id, "exit-race");
-    assert.equal(line.key, loom.ofOp("observe.record")[0]?.key);
+    assert.equal(line.key, loom.ofOp("observe.record")[0].key);
     assert.equal(spooled(box).length, 1);
     assert.equal(spoolBacklog({ tmp: box.tmp }).events, 1);
   } finally {
@@ -449,14 +488,15 @@ test("cost.record_turns that times out keeps its 1.5 s bound and is spooled", as
   const box = sandbox();
   const loom = await standIn({ hold: ["cost.record_turns"] });
   try {
-    const t0 = Date.now();
     const r = await stop(box, loom.url, { LOOM_HOOK_TIMEOUT_MS: "8000", LOOM_HOOK_EXIT_MS: "8000" });
-    const took = Date.now() - t0;
     assert.deepEqual([r.code, r.stdout], [0, ""]);
-    assert.ok(took < 5000, `${took} ms`);
+    // How long the hook left its request open, without the time the hook took to start and to exit.
+    const [sent] = loom.ofOp("cost.record_turns");
+    assert.ok(await until(() => sent.openMs > 0));
+    assert.ok(sent.openMs < 5000, `closed after ${sent.openMs} ms, not at the 1500 ms bound`);
     const [line] = spooled(box);
     assert.equal(line.op, "cost.record_turns");
-    assert.equal(line.key, loom.ofOp("cost.record_turns")[0].key);
+    assert.equal(line.key, sent.key);
     assert.equal(loom.committed.size, 1);
     const out = await replay(box, loom.url);
     assert.equal(out.sent, 1);
@@ -558,20 +598,15 @@ test("a 2xx after an outage starts a detached replayer: the earlier write arrive
     await capture(box, url);
     const [waiting] = spooled(box);
     assert.equal(waiting.op, "observe.record");
-    // The server is back; answering the replayed write takes a while.
-    const loom = await standIn({ port, delay: ({ key }) => (key === waiting.key ? 1500 : 0) });
+    // The server is back; it answers the replayed write once the hook has exited.
+    const loom = await standIn({ port, heldKey: waiting.key });
     try {
-      const t0 = Date.now();
-      const r = await capture(box, url, {}, toolCall(box, { tool_input: { command: "npm run lint" } }));
-      const hookDone = Date.now();
+      const hook = capture(box, url, {}, toolCall(box, { tool_input: { command: "npm run lint" } }));
+      assert.ok(await exitsUnanswered(hook, loom, waiting.key), "the hook waited for the replay's answer");
+      const r = await hook;
       assert.deepEqual([r.code, r.stdout], [0, ""]);
       assert.ok(await until(() => loom.seen.some((x) => x.key === waiting.key), 10000), "the replayer never posted");
       const replayed = loom.seen.find((x) => x.key === waiting.key);
-      assert.ok(await until(() => replayed.answeredAt > 0, 10000));
-      assert.ok(
-        hookDone < replayed.answeredAt,
-        `hook returned at +${hookDone - t0} ms, the replay answered at +${replayed.answeredAt - t0} ms`,
-      );
       assert.ok(
         await until(
           () => spoolFiles(box).length === 0 && replayers(box).length === 0 && claims(box).length === 0,
@@ -584,8 +619,13 @@ test("a 2xx after an outage starts a detached replayer: the earlier write arrive
       assert.equal(replayed.headers["x-loom-hook-name"], "loom-capture");
       // The marker: a write that waits again within the minute is not replayed by the next 2xx.
       assert.equal(spoolWrite(box, url, { key: "00000000-0000-4000-8000-000000000002" }), true);
+      // A start writes the marker before the hook exits, so an unchanged marker is no start.
+      const [name] = fs.readdirSync(box.tmp).filter((f) => f.startsWith("loom-write-spool-replayed-"));
+      const marker = () => fs.readFileSync(path.join(box.tmp, name), "utf8");
+      const before = marker();
       await capture(box, url, {}, toolCall(box, { tool_input: { command: "npm run build" } }));
-      await new Promise((r2) => setTimeout(r2, 700));
+      assert.equal(loom.ofOp("observe.record").length, 3);
+      assert.equal(marker(), before);
       assert.equal(spooled(box).length, 1);
       assert.ok(!loom.seen.some((x) => x.key === "00000000-0000-4000-8000-000000000002"));
       assert.deepEqual(replayers(box), []);
@@ -599,29 +639,24 @@ test("a 2xx after an outage starts a detached replayer: the earlier write arrive
 
 test("session start starts the replayer and returns without waiting for it", async () => {
   const box = sandbox();
-  const loom = await standIn({ delay: ({ key }) => (key === "00000000-0000-4000-8000-000000000001" ? 1500 : 0) });
+  const key = "00000000-0000-4000-8000-000000000001";
+  const loom = await standIn({ heldKey: key });
   try {
-    assert.equal(spoolWrite(box, loom.url), true);
-    const t0 = Date.now();
-    const r = await run(
+    assert.equal(spoolWrite(box, loom.url, { key }), true);
+    const hook = run(
       SESSION_START,
       ["SessionStart"],
       envOf(box, loom.url),
       JSON.stringify({ hook_event_name: "SessionStart", session_id: "other-session", cwd: box.cwd, source: "startup" }),
     );
-    const hookDone = Date.now();
+    assert.ok(await exitsUnanswered(hook, loom, key), "session start waited for the replay's answer");
+    const r = await hook;
     assert.equal(r.code, 0, r.stderr);
-    assert.ok(await until(() => loom.seen.some((x) => x.key === "00000000-0000-4000-8000-000000000001"), 10000));
-    const replayed = loom.seen.find((x) => x.key === "00000000-0000-4000-8000-000000000001");
-    assert.ok(await until(() => replayed.answeredAt > 0, 10000));
-    assert.ok(
-      hookDone < replayed.answeredAt,
-      `session start returned at +${hookDone - t0} ms, the replay answered at +${replayed.answeredAt - t0} ms`,
-    );
+    assert.ok(await until(() => loom.seen.some((x) => x.key === key), 10000), "the replayer never posted");
     assert.ok(
       await until(() => spoolFiles(box).length === 0 && replayers(box).length === 0 && claims(box).length === 0, 10000),
     );
-    assert.equal(loom.seen.filter((x) => x.key === "00000000-0000-4000-8000-000000000001").length, 1);
+    assert.equal(loom.seen.filter((x) => x.key === key).length, 1);
   } finally {
     await loom.close();
     cleanup(box);
