@@ -401,8 +401,8 @@ flowchart LR
    entry's new commits; a round the budget ends resumes next pass at the entry (org and namespace) it missed.
 3. **Drains the queued dependents** of each entry that has them, inside the share
    `LOOM_CODE_INGEST_WALK_BUDGET_SHARE` leaves ([below](#symbols-and-edges)).
-4. **Walks** with what is left: reconciliation heals, extractor re-chunks (below), then
-   the [registration facts](#registration-facts) of the files that have none yet.
+4. **Walks** with what is left: reconciliation heals, extractor re-chunks (below), then the
+   [registration facts](#registration-facts) of the files that have none yet.
 5. **Brings the Markdown files over as documents** for a repository whose maintainer
    turned them on (`code/app/index/repo_documents.py`), after the walk and inside the
    same budget; an entry that never set the option is not in the step, so a pass the

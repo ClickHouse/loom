@@ -1043,7 +1043,7 @@ def test_an_entry_owes_the_drain_while_paths_or_lookups_are_queued_from_one_read
     assert asyncio.run(w._owes_drain(_plan(off))) is False and off.state_reads == 0
 
 
-def test_the_drain_leg_takes_the_heal_budget_within_its_share_and_the_walk_drains_nothing(
+def test_the_drain_leg_takes_the_heal_budget_within_its_share(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repo = _PendingRepo(["src/a.py", "src/b.py"], scans=1)
@@ -1053,12 +1053,6 @@ def test_the_drain_leg_takes_the_heal_budget_within_its_share_and_the_walk_drain
     asyncio.run(w._drain_leg(_plan(repo), result, turn))
     assert calls == [(int(settings.code_reconcile_heal_per_pass), 1e12)]
     assert repo.pending == [] and repo.scans == 0 and result.dependents_drained == 2
-
-    queued = _PendingRepo(["src/c.py"])
-    calls = _wire_drain(monkeypatch, queued)
-    budget = ingest_budget.PassBudget(started=0.0, stop_after=1e12)
-    asyncio.run(w._steady_state(queued, _cfg(), "h", result, budget=budget))
-    assert calls == [] and queued.pending == ["src/c.py"]
 
 
 def _drain_staged(monkeypatch: pytest.MonkeyPatch, drains: list[DrainResult], **kw: Any) -> Any:

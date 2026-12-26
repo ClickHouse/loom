@@ -2087,8 +2087,7 @@ settings:
   # code_ingest_pass_budget_fraction: 0.75
 
   # Share of the ingest pass budget (`code_ingest_pass_budget_fraction` of the deadline)
-  # the commit phase leaves to the legs after it (the queued dependents' drain, the
-  # reconcile heal, the extractor re-chunk). 0 = commits may take it all. [restart]
+  # the commit phase leaves to the legs after it. 0 = commits may take it all. [restart]
   # code_ingest_walk_budget_share: 0.3
 
   # CPU-bound extraction jobs (call names, edge resolution, call guards, chunking)

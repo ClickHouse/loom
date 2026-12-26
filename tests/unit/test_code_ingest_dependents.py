@@ -2464,8 +2464,8 @@ def test_one_oversized_commit_admits_its_unread_batches_across_drains(monkeypatc
 async def test_two_pending_commits_share_the_earlier_repairs_checkpoint(
     monkeypatch: pytest.MonkeyPatch, scheduled: bool, recorded: bool
 ) -> None:
-    """A's first eight reads miss. Only one further batch fits. The next
-    commit and the retirement walk both retry A before the queue drains."""
+    """A's first eight reads miss. Only one further batch fits. In each round the next
+    commit retries A before the drain leg runs, and the retirement walk after it."""
     from unittest.mock import AsyncMock
 
     from server.code.app.index import (

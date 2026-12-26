@@ -123,6 +123,14 @@ async def _drain(repo: Any, cfg: Any, head: str) -> Any:
     return result
 
 
+async def _owes(repo: Any, cfg: Any, head: str) -> bool:
+    """Whether a pass's drain leg visits the entry, by the read that decides it."""
+    from server.code.app.index import ingest_pass
+    from server.code.app.index.pass_budget import RepoPass
+
+    return await ingest_pass._owes_drain(RepoPass(cfg, repo, head, head, False, walk=True))
+
+
 async def _helper_id(repo: Any, cfg: Any) -> str:
     (row,) = await repo.symbols_by_name(cfg.org, cfg.namespace, "DB::helper")
     return str(row["symbol_id"])
@@ -777,6 +785,7 @@ async def test_an_interrupted_repair_past_the_queue_limit_matches_a_clean_index(
         await _index(repo, clean, embedder, head, list(files))
     result = await _reconcile(repo, cfg, head)
     assert (result.dependents_reingested, result.dependents_queued) == (1, 1)
+    assert await _owes(repo, cfg, head), "the queued path sends the entry to the drain leg"
     assert (await _drain(repo, cfg, head)).dependents_drained == 1
 
     async def interrupted(*_a: Any, **_kw: Any) -> None:
@@ -790,6 +799,7 @@ async def test_an_interrupted_repair_past_the_queue_limit_matches_a_clean_index(
         assert (await _drain(repo, cfg, head)).dependents_drained == 1
     paths, detail = await dependents.read_pending(repo, cfg.org, cfg.namespace)
     assert paths == [] and not detail["scans"], "no path or lookup left queued"
+    assert not await _owes(repo, cfg, head), "the drained entry leaves the drain leg"
     assert (await _drain(repo, cfg, head)).dependents_drained == 0
     for path in callers:
         expected = await _importer_edges(repo, clean, path, "b")
