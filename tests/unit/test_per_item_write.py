@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Iterator, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -27,13 +27,14 @@ from server.core.errors import (
     OverloadedError,
     PerItemLabelOverLimitError,
     ValidationError,
+    classified,
 )
 from server.core.label_scope import ItemRef, TargetGrants
 from server.identity.app import readers
 from server.knowledge.app import item_check
 from server.memory.api.models_labels import WITHHELD_ITEMS_MAX, KeptIn
 from server.memory.app import labels, run_reads
-from server.memory.domain.labels import ItemEntry, LabelSet, Resolved
+from server.memory.domain.labels import ItemEntry, LabelSet, MirrorRead, Resolved
 from server.memory.domain.run_reads import BeginRow, RunReads
 from server.memory.store.key_write_lock import KeyBusy
 from server.observability import run_context
@@ -71,8 +72,8 @@ class World:
         self.records: dict[str, RunReads] = {}
         self.ready = True
         self.recorded = True
-        # Whether a read that recorded no items may lie within the window.
-        self.unrecorded = False
+        # The latest time a read may have recorded no items; None: it cannot be read.
+        self.unrecorded_until: datetime | None = datetime(2025, 1, 1)
         self.people: frozenset[str] | None = PEOPLE
         self.admitted: frozenset[str] | None = PEOPLE
         self.caller_admitted = True
@@ -103,6 +104,10 @@ def _entry(n: int, key: str, person: str = P1) -> ItemEntry:
     return ItemEntry(_item(n), person, "", "", datetime(2026, 1, 1), key)
 
 
+# When the window a writer identity's entries count in starts.
+SINCE = datetime(2026, 1, 1)
+
+
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     w = World()
@@ -129,8 +134,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     async def fleet_at_cached(migration: int) -> bool:
         return w.ready
 
-    async def unrecorded_reads_in_window() -> bool:
-        return w.unrecorded
+    async def unrecorded_until() -> datetime:
+        if w.unrecorded_until is None:
+            raise run_reads.RunReadsUnavailable("down")
+        return w.unrecorded_until
 
     async def people_reading(org: str, namespace: str) -> frozenset[str] | None:
         return w.people
@@ -173,7 +180,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(labels.namespace_labels, "items_admitted", items_admitted)
     monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(run_reads, "items_recorded", lambda: w.recorded)
-    monkeypatch.setattr(run_reads, "unrecorded_reads_in_window", unrecorded_reads_in_window)
+    monkeypatch.setattr(run_reads, "unrecorded_until", unrecorded_until)
+    monkeypatch.setattr(run_reads, "window_start", lambda: SINCE)
     monkeypatch.setattr(readers, "people_reading", people_reading)
     monkeypatch.setattr(item_check, "check_for_readers", check_for_readers)
     monkeypatch.setattr(labels.label_item_sets, "retired", retired)
@@ -519,14 +527,56 @@ async def test_an_attributed_write_waits_for_the_fleet(world: World, person_read
     assert (await _write()).resolved is None
 
 
-async def test_lost_item_reads_hold_the_write(world: World) -> None:
+def _classified(e: DerivationPendingError) -> dict[str, Any]:
+    return classified(e.to_detail(), e.status_code)
+
+
+async def test_reads_a_run_lost_hold_its_writes_for_good_and_a_resend_is_not_asked_for(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a run's lost item reads, or its mirror read with no item entry under it,
+    answer a retryable 503: no resend passes, since the run's record keeps them. Each is
+    `run_incomplete`: not `retryable`, classed `configuration`, with no retry hint and the
+    step to write from a new run, storing nothing."""
+
+    async def family(org: str, run_id: str, *, fresh: bool = False) -> BeginRow:
+        return BeginRow(run_reads.principal(PERSON).family, SINCE)
+
+    monkeypatch.setattr(run_reads, "family_of_run", family)
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "r1")
+    key = "run:r1"
+    for record in (
+        _record(key, _entry(1, key), items_lost=frozenset({key})),
+        _record(key, mirror_reads=frozenset({MirrorRead(key, MIRROR, SINCE)})),
+    ):
+        world.records[key] = record
+        with pytest.raises(DerivationPendingError) as e:
+            await _write()
+        detail = _classified(e.value)
+        assert (detail["retryable"], detail["category"]) == (False, "configuration")
+        assert e.value.headers() is None and detail["message"] == labels.RUN_ITEMS_LOST_TEXT
+        assert labels.RUN_ITEMS_LOST_TEXT.endswith(detail["next_step"])
+    assert world.stored_sets == []
+
+
+async def test_reads_the_writer_identity_lost_hold_its_writes_for_the_window(
+    world: World,
+) -> None:
+    """Fails when the writer identity key's lost item reads tell the writer to write from a
+    new run, which they hold too, or to resend in 5 seconds: they hold every write of that
+    writer until they leave the window, whose length bounds the retry hint, since a
+    marker's time is not read."""
     key = "wid:ses:sid-1"
-    world.records[key] = _record(key, _entry(1, key), items_incomplete=True)
-    with pytest.raises(DerivationPendingError):
+    world.records[key] = _record(key, _entry(1, key), items_lost=frozenset({key}))
+    with pytest.raises(DerivationPendingError) as e:
         await _write()
-    world.records[key] = _record(key, mirror_reads=frozenset({(key, MIRROR)}))
-    with pytest.raises(DerivationPendingError):
-        await _write()
+    detail = _classified(e.value)
+    window = int(settings.labels_token_run_window_s)
+    assert (detail["retryable"], detail["category"]) == (True, "dependency")
+    assert detail["retry_after_s"] == window and detail["next_step"].startswith(
+        f"Retry after {window} seconds"
+    )
+    assert detail["message"] == labels.IDENTITY_ITEMS_LOST_TEXT and world.stored_sets == []
 
 
 async def test_item_reads_are_read_with_their_markers(
@@ -542,7 +592,7 @@ async def test_item_reads_are_read_with_their_markers(
         org: str, key: str, *, chain: bool = True, extra_keys: Sequence[str] = ()
     ) -> RunReads:
         marked.append(key)
-        return _record(key, items_incomplete=True)
+        return _record(key, items_lost=frozenset({key}))
 
     async def family(org: str, run_id: str, *, fresh: bool = False) -> BeginRow:
         return BeginRow(run_reads.principal(BOT).family, datetime(2026, 1, 1))
@@ -595,26 +645,36 @@ async def test_a_mirror_read_waits_for_the_rollout_while_items_are_not_recorded(
         await labels.label_for_write(_ctx(PERSON), declared)
 
 
-async def test_a_token_runs_mirror_read_with_no_item_holds_the_write_while_one_may_be_unrecorded(
+async def test_a_token_runs_mirror_read_made_when_items_may_have_gone_unrecorded_holds_the_window(
     world: World,
 ) -> None:
-    """Fails when a mirror the token run read is dropped though its writer identity holds no
-    item entry of it while a process that records no items served within the window: that
-    process may have served the read, and under Postgres a repeated read keeps its row's
-    first time, so the write would be stored unattributed. It is held 503
-    `derivation_pending` whatever the row's age; once no such read can lie within the
-    window, the read attributes nothing."""
+    """Fails when a writer identity's item entry of a mirror covers a token run's read of it
+    first made when a read may have recorded no items: under Postgres a repeated read keeps
+    its row's first time, so the read may stand for one within the window that recorded
+    none, and the write would be labelled with the later item alone. While that time is
+    within the window it is held 503 `derivation_pending`, retryable once that time has
+    left the window, which a new run does not hasten, and stores nothing; then the write
+    is attributed to the entry. A fleet whose beats cannot be read holds it for a resend."""
     key = "tok:jti-b::"
-    world.records[key] = _record(
-        key, entries=("r1", MIRROR), mirror_reads=frozenset({(key, MIRROR)})
-    )
-    world.unrecorded = True
-    with pytest.raises(DerivationPendingError):
+    read = MirrorRead(key, MIRROR, SINCE - timedelta(days=2))
+    item = _entry(2, "wid:bot:sa:helper", "")
+    world.records[key] = _record(key, item, entries=("r1", MIRROR), mirror_reads=frozenset({read}))
+    world.unrecorded_until = SINCE + timedelta(seconds=90)
+    with pytest.raises(DerivationPendingError) as e:
         await _write(BOT)
-    assert world.stored_sets == []
-    world.unrecorded = False
+    detail = _classified(e.value)
+    assert (detail["retryable"], detail["retry_after_s"]) == (True, 90)
+    assert detail["message"] == labels.IDENTITY_ITEMS_LOST_TEXT
+    assert "new run is held" in detail["next_step"] and world.stored_sets == []
+    world.unrecorded_until = None
+    with pytest.raises(DerivationPendingError) as e:
+        await _write(BOT)
+    assert e.value.message == labels.DERIVATION_PENDING_TEXT and e.value.headers() == {
+        "Retry-After": "5"
+    }
+    world.unrecorded_until = SINCE - timedelta(seconds=1)
     got = await _write(BOT)
-    assert got.entries == ("r1#0",) and got.resolved is None
+    assert got.entries == ("r1#0",) and got.items == (_item(2),)
 
 
 @pytest.fixture

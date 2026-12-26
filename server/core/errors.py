@@ -2803,11 +2803,22 @@ class DerivationPendingError(BackendUnavailableError):
     write, into a namespace that labels people's writes, from a run that lost reads, that
     continues one or that cites one (`run_incomplete`): that one passes only from a new run
     that neither continues nor cites such a run (the message says so), so it carries no
-    retry hint and is classed `configuration`, which no SDK resends."""
+    retry hint and is classed `configuration`, which no SDK resends. A write held by its
+    writer's reads within `labels_token_run_window_s` that were not all recorded passes,
+    from any run, only once they have left that window: its retry hint is how long that
+    may take (`held_s`), and its `next_step` says so."""
 
-    def __init__(self, message: str, *, run_incomplete: bool = False) -> None:
+    def __init__(
+        self, message: str, *, run_incomplete: bool = False, held_s: int | None = None
+    ) -> None:
         if not run_incomplete:
-            super().__init__(message, retry_after_s=5, reason="derivation_pending")
+            wait = 5 if held_s is None else held_s
+            super().__init__(message, retry_after_s=wait, reason="derivation_pending")
+            if held_s is not None:
+                self.extra["next_step"] = (
+                    f"Retry after {held_s} seconds, once those reads have left "
+                    "labels_token_run_window_s; a write from a new run is held as well."
+                )
             return
         super().__init__(message, retry_after_s=None, reason="derivation_pending", retryable=False)
         self.extra["category"] = "configuration"

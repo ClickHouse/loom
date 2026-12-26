@@ -271,19 +271,37 @@ class ItemEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class MirrorRead:
+    """A read row of an access mirror a run record holds: the key that holds it, the
+    mirror, and its first read."""
+
+    key: str
+    mirror: str
+    first_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class ItemEvidence:
-    """The per-item reads that attribute a write (`entries`), whether a key they were
-    gathered under lost item reads (`incomplete`), each mirror a run read with no item
-    entry of it under that run (`mirror_without_items`: a read a build that records no
-    items served), whether a level held more item entries than were read (`truncated`),
-    the items of what the write's `derived_from` cites, read by the writer as it writes
-    (`cited`): a mirrored copy, and the items a cited row's label carries, and whether
-    every live replica records item entries (`recorded`): only then do they stand in for
-    the mirrors the write's runs read (`compute`'s `items_recorded`)."""
+    """The per-item reads that attribute a write (`entries`), and what holds it because
+    reads it may draw on were not all recorded. A run's hold, the cited run's included,
+    lasts as long as the run's record: a run key lost item reads (`incomplete`), or the run
+    read a mirror its record may hold no item of (`mirror_without_items`). The writer
+    identity's lapses as its reads leave `labels_token_run_window_s`: its key lost item
+    reads (`identity_incomplete`), or a bot's token run read a mirror by `unrecorded_until`,
+    the latest a read may have recorded no items, while that time is within the window
+    (`token_unrecorded`). Then whether a level held more item entries than were read
+    (`truncated`), the items of what the write's `derived_from` cites, read by the writer
+    as it writes (`cited`): a mirrored copy, and the items a cited row's label carries, and
+    whether every live replica records item entries (`recorded`): only then do they stand
+    in for the mirrors the write's runs read (`compute`'s `items_recorded`), and only then
+    is a mirror named."""
 
     entries: tuple[ItemEntry, ...] = ()
     incomplete: bool = False
     mirror_without_items: tuple[str, ...] = ()
+    identity_incomplete: bool = False
+    token_unrecorded: tuple[str, ...] = ()
+    unrecorded_until: datetime = datetime.min
     truncated: bool = False
     cited: tuple[ItemRef, ...] = ()
     recorded: bool = False
@@ -291,35 +309,62 @@ class ItemEvidence:
 
 def item_evidence(
     items: Iterable[ItemEntry],
-    mirror_reads: Iterable[tuple[str, str]],
+    mirror_reads: Iterable[MirrorRead],
     *,
-    incomplete: bool,
+    lost: Collection[str],
     writer_key: str,
     context: tuple[str, str] | None,
     recorded: bool,
+    token_reads: Iterable[MirrorRead] = (),
+    unrecorded_until: datetime = datetime.min,
+    since: datetime = datetime.min,
     truncated: bool = False,
 ) -> ItemEvidence:
-    """The item evidence of a write's item entries and of `mirror_reads`, the `(key,
-    mirror)` of each read row of a mirror its run records hold: the key is the run that
-    holds the row, or `writer_key` for a read of a bot's token run, whose items go under
-    that key. An entry under `writer_key` attributes only when its (delegator, audience) is
-    `context`, the write's own, for a writer that keeps contexts apart (None for any
-    other); an entry under a run attributes whatever its context. A mirror read is without
-    items unless a kept entry of it is recorded under the pair's key: the item a read
-    records goes under the run that holds its read row, and a token run's under the writer
-    identity key, so an item under another key says nothing of that read. `recorded`:
-    whether every live replica records item entries; until then no read has one, and the
-    mirrors read are left to the label rules (`compute`). `truncated`: whether a level of
-    those reads held more item entries than it returned."""
+    """The item evidence of a write's item entries, of `lost`, the keys that lost item
+    reads, of `mirror_reads`, each read row of a mirror its runs' and its cited run's
+    records hold, and of `token_reads`, those of a bot's token run. An entry under
+    `writer_key` attributes only when its (delegator, audience) is `context`, the write's
+    own, for a writer that keeps contexts apart (None for any other); an entry under a run
+    attributes whatever its context. A run's mirror read has its items only when a kept
+    entry of that mirror is recorded under its key, which holds the items of each read of
+    it, and it was first made after `unrecorded_until`: an entry recorded since says
+    nothing of a read made by then, whose items may have gone unrecorded. A token run's
+    items go under `writer_key`, whose entries count only from `since`, the start of
+    `labels_token_run_window_s`: its read first made by `unrecorded_until` may stand for a
+    read within the window that recorded no items while that time is within it, and one
+    made after recorded every item of it the window holds. `recorded`: whether every live
+    replica records item entries; until then no read has one, and the mirrors read are
+    left to the label rules (`compute`). `truncated`: whether a level of those reads held
+    more item entries than it returned."""
     kept = tuple(
         e
         for e in items
         if context is None or e.key != writer_key or (e.delegator, e.audience) == context
     )
+    incomplete = any(key != writer_key for key in lost)
+    identity_incomplete = writer_key in lost
+    if not recorded:
+        return ItemEvidence(
+            kept, incomplete, identity_incomplete=identity_incomplete, truncated=truncated
+        )
     held = {(e.key, e.item.mirror) for e in kept}
-    bare = {mirror for key, mirror in mirror_reads if (key, mirror) not in held}
+    bare = {
+        r.mirror
+        for r in mirror_reads
+        if r.first_at <= unrecorded_until or (r.key, r.mirror) not in held
+    }
+    unrecorded: set[str] = set()
+    if unrecorded_until >= since:
+        unrecorded = {r.mirror for r in token_reads if r.first_at <= unrecorded_until}
     return ItemEvidence(
-        kept, incomplete, tuple(sorted(bare)) if recorded else (), truncated, recorded=recorded
+        kept,
+        incomplete,
+        tuple(sorted(bare)),
+        identity_incomplete=identity_incomplete,
+        token_unrecorded=tuple(sorted(unrecorded)),
+        unrecorded_until=unrecorded_until,
+        truncated=truncated,
+        recorded=True,
     )
 
 

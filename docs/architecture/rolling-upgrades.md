@@ -22646,11 +22646,17 @@ in ClickHouse as before.
      an item entry (`run_reads.items_recorded`, `ItemEvidence.recorded`): N then answers 503
      `rollout_incomplete` to those writes of a bot and of a person into a target that labels
      people's writes, and stores a person's write into any other target as N-1 does. A
-     process below migration 435 records no item for the reads it serves, and under the
-     Postgres authority a repeated read keeps its row's first time, so while such a process
-     beat within `labels_token_run_window_s` (`run_reads.unrecorded_reads_in_window`) a
-     mirror a bot's token run read, at any age, with no item entry of it under the bot's
-     writer identity key holds the write 503 `derivation_pending`.
+     process below migration 435 records no item for the reads it serves, so a read may
+     have recorded none until its newest beat and a margin of two live windows and the
+     shutdown drain (`run_reads.unrecorded_until`). A run that read a mirror by then holds
+     a write from it 503 `derivation_pending` for good, whatever item entries the run
+     recorded later (`run_incomplete`: write from a new run). A token run's read rows
+     outlive the window its writer identity's item entries count in, and under the
+     Postgres authority a repeated read keeps its row's first time, so a bot's token run
+     that read a mirror by then holds each of the bot's content writes 503
+     `derivation_pending` until that time leaves `labels_token_run_window_s`, with that
+     wait as its `Retry-After`: the window (8 hours by default) and the margin after the
+     last such process's beat.
      `tests/unit/test_per_item_ready.py`, `tests/unit/test_doctor_rollback.py`,
      `tests/unit/test_per_item_write.py` and `tests/integration/test_per_item_rollout.py`
      check N's side; the mixed-version gate does not check this rule.

@@ -46,6 +46,7 @@ import asyncio
 import contextvars
 import dataclasses
 import logging
+import math
 from collections.abc import (
     Awaitable,
     Callable,
@@ -58,6 +59,7 @@ from collections.abc import (
 )
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from functools import partial
 from itertools import islice
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, overload
@@ -201,6 +203,16 @@ RUN_INCOMPLETE_TEXT: Final = (
     "This run, a run it continues or the run the write cites lost reads while their record "
     "could not be stored, so this write's label is unknown; nothing was stored. Write from "
     "a new run that neither continues nor cites a run that lost reads."
+)
+RUN_ITEMS_LOST_TEXT: Final = (
+    "This run, a run it continues or the run the write cites read restricted documents "
+    "whose reads were not all recorded, so this write's label is unknown; nothing was "
+    "stored. Write from a new run that neither continues nor cites a run that lost reads."
+)
+IDENTITY_ITEMS_LOST_TEXT: Final = (
+    "Reads of restricted documents this writer made within labels_token_run_window_s may "
+    "not all have been recorded, so this write's label is unknown; nothing was stored. Its "
+    "writes pass, from any run, once those reads have left that window."
 )
 LABEL_SHADOW_TEXT: Final = (
     "labels and derived_from name namespaces, not derived shadows: name the namespace "
@@ -629,22 +641,22 @@ async def item_evidence(
     identity key, which the statements bound to `labels_token_run_window_s`, attributes
     too, but for a bot that keeps contexts apart only when it was read for the write's
     delegator and audience (the bot's flags are read only when such an entry is there).
-    The mirrors without item entries are those `run`'s and `cited`'s runs read with no item
-    entry under the same run and, while a read that recorded no items may lie within
-    `labels_token_run_window_s` (`run_reads.unrecorded_reads_in_window`), those `token`'s
-    run read, at any age, with none under the writer identity key, which holds a token
-    run's items. A token run's rows outlive that window, and under Postgres a repeated read
-    keeps its row's first time, so a row's age cannot tell whether it was read again
-    within the window; once no such read can be within it, every read in the window
-    recorded its items, and a token run's mirror read names nothing. There are none while
-    some live replica records no item entries (`run_reads.items_recorded`): no read has
-    one then (`rules.compute`)."""
+    A mirror read first made by `run_reads.unrecorded_until`, the latest a read may have
+    recorded no items, which is read only when the records hold a mirror read, may lack
+    its items whatever entries its key holds (`rules.item_evidence`). Such a read of
+    `run`'s or `cited`'s runs, like one with no item entry under its run, holds the write
+    for as long as the run's record; one of `token`'s while that time is within
+    `labels_token_run_window_s`, since a token run's read rows outlive that window and
+    under Postgres a repeated read keeps its row's first time. None is named while some
+    live replica records no item entries (`run_reads.items_recorded`): no read has one
+    then (`rules.compute`). Raises `RunReadsUnavailable` when that time cannot be read."""
     p = ctx.principal
     key = run_reads.writer_key(p, ctx.auth)
     recorded = run_reads.items_recorded()
     mirror_reads = run.mirror_reads | cited.mirror_reads
-    if recorded and token.mirror_reads and await run_reads.unrecorded_reads_in_window():
-        mirror_reads |= {(key, mirror) for _, mirror in token.mirror_reads}
+    until = datetime.min
+    if recorded and (mirror_reads or token.mirror_reads):
+        until = await run_reads.unrecorded_until()
     records = (run, token, cited)
     items = tuple(e for r in records for e in r.items)
     context: tuple[str, str] | None = None
@@ -658,11 +670,14 @@ async def item_evidence(
     return rules.item_evidence(
         items,
         mirror_reads,
-        incomplete=any(r.items_incomplete for r in records),
-        truncated=any(r.items_truncated for r in records),
+        lost={k for r in records for k in r.items_lost},
         writer_key=key,
         context=context,
         recorded=recorded,
+        token_reads=token.mirror_reads,
+        unrecorded_until=until,
+        since=run_reads.window_start(),
+        truncated=any(r.items_truncated for r in records),
     )
 
 
@@ -730,15 +745,32 @@ async def resolve_outcome(
 ) -> Resolved:
     """How a write whose per-item reads and cited items are `ev` is settled
     (`rules.decide`), over the row it revises (`revising`), whose items it keeps. 503
-    `derivation_pending` when a key its reads were gathered under lost item reads, or a
-    run read a mirror with no item entry; 503 `rollout_incomplete` for an attributed write
+    `derivation_pending` while reads it may draw on are not all recorded: those of a run,
+    or of the run it cites, for good, so only a write from a new run passes
+    (`run_incomplete`); the writer identity's until they leave `labels_token_run_window_s`
+    (`held_s`, `_identity_held_s`). 503 `rollout_incomplete` for an attributed write
     before `per_item_ready`. The target's readers are read and checked against every
     item's list only when nothing above the readers' row settles it
     (`rules.needs_readers`)."""
     if ev.incomplete or ev.mirror_without_items:
-        raise DerivationPendingError(RUN_INCOMPLETE_TEXT)
+        raise DerivationPendingError(RUN_ITEMS_LOST_TEXT, run_incomplete=True)
+    if ev.identity_incomplete or ev.token_unrecorded:
+        raise DerivationPendingError(IDENTITY_ITEMS_LOST_TEXT, held_s=_identity_held_s(ev))
     items = {*(e.item for e in ev.entries), *ev.cited, *(revising.items if revising else ())}
     return await _resolve(ctx, items, _write_person(ctx, ev, revising), requested, revising)
+
+
+def _identity_held_s(ev: rules.ItemEvidence) -> int:
+    """How long the writer identity's hold may last, in seconds: until a token run's read
+    first made by `unrecorded_until` can no longer stand for a read within
+    `labels_token_run_window_s`, and at most the whole window for a lost read's marker,
+    whose time is not read."""
+    held = 0.0
+    if ev.token_unrecorded:
+        held = (ev.unrecorded_until - run_reads.window_start()).total_seconds()
+    if ev.identity_incomplete:
+        held = max(held, float(settings.labels_token_run_window_s))
+    return max(1, math.ceil(held))
 
 
 async def _resolve(

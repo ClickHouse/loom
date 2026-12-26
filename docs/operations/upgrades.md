@@ -876,6 +876,27 @@ No migration runs. During the rollout a replica of the previous build serves the
 mirrored passages as before and names `include_per_item` in `ignored_args`. A rollback
 leaves nothing behind.
 
+## Writes drawn from per-item reads
+
+A content write that draws on documents of an access-mirrored source is stored labelled
+with those documents, or kept in its writer's own scope
+([outcomes](../architecture/labels.md#outcomes)), once every live process runs
+migrations 435, 439 and 457. Until then it answers 503 `OVERLOADED`, reason
+`rollout_incomplete`, and stores nothing.
+
+A process below migration 435 records no per-item read, nor lets any process of its
+deployment record one while it is live. Up to two live windows and the shutdown drain
+after its last beat, a read may have gone unrecorded, so writes that drew on such reads
+answer 503 `derivation_pending` and store nothing:
+
+- A write from a run that read an access mirror by then, or that continues or cites such
+  a run, is held for good: it is not `retryable`. Write from a new run.
+- A bot's content write after its token read an access mirror by then is held until that
+  time leaves `labels_token_run_window_s` (8 hours by default), so each such bot's content
+  writes are held for up to that window and the margin after the last beat of a process
+  below 435. `Retry-After` names the wait. Neither a new run nor reading the mirror again
+  passes it sooner.
+
 ## Rows derived from a decision a provider's terms remove
 
 From this release, when a document is removed because a provider's terms ended its text

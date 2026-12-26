@@ -1940,28 +1940,47 @@ truncated (`items_truncated`) and never the namespaces, so a bot whose writer id
 read many documents across its users is not refused `label_too_wide` for them.
 `labels.item_evidence` gathers what attributes a write from the records its label
 computation loads, its run's, its token run's and its cited run's (`derived_from_run`):
-each item entry, whether an `item_incomplete` marker was read, whether item entries were
-truncated, and each mirror that a run of the run's or the cited run's record read with no
-item entry of that mirror under the same run, a read a build that records no items served.
-An item read in another run, or under the writer identity key alone, does not cover that
-mirror, since a read records its items under the run that holds its read rows. A bot's
-token run records its items under its writer identity key, whose entries count only within
-`labels_token_run_window_s`, while its namespace rows outlive that window, and under the
-Postgres authority a repeated read keeps its row's first time: a row's age cannot tell
-whether the mirror was read again within the window. Its mirrors are named only while a
-read that recorded no items can lie within the window, that is while a process below
-`PER_ITEM_MIGRATION` beat within the window and a few live windows more
-(`run_reads.unrecorded_reads_in_window`, read from `instances.read_below` at most every
-30 seconds, an unread fleet counting as within it): then a mirror its token run read, at
-any age, with no item entry of it under the writer identity key holds the write 503
-`derivation_pending`. After that every read within the window recorded its items, so a
-token run's mirror read names nothing, and only the item entries within the window
-attribute the write. While some live process records no item entries
-(`run_reads.items_recorded`) no read has one, so no mirror is named this way: a write of an
-op that stores content whose label gathers mirrors, none of them one its `labels` declare
-or its `derived_from` names with no item, answers 503 `OVERLOADED`, reason
-`rollout_incomplete`, and waits for the rollout; any other write whose label gathers a
-mirror is refused 422 `derived_from_mirror`, as a build without per-item writes refuses it.
+each item entry, the keys whose `item_incomplete` marker was read, whether item entries
+were truncated, and each read row of a mirror with its key and first read. A process
+below `PER_ITEM_MIGRATION` records no item for the reads it serves, and keeps every
+process of its deployment from recording any while it is live, so a read may have
+recorded no items until that process's newest beat and a margin of two live windows and
+the shutdown drain (`run_reads.unrecorded_until`, read from `instances.read_below` at most
+every 30 seconds, and only for a write whose records hold a mirror read). Two holds
+follow, each answered 503 `derivation_pending` with nothing stored:
+
+- A run's hold lasts as long as the run's record. A run key of the run's or the cited
+  run's record lost item reads, or the run read a mirror whose items its record may lack:
+  one with no item entry of that mirror under the same run, or one first read by that
+  time, whatever entries the run recorded since. An item read in another run, or under
+  the writer identity key alone, does not cover the read, since a read records its items
+  under the run that holds its read rows, and an entry recorded later says nothing of
+  the documents an earlier read served. No resend passes: the refusal is not
+  `retryable`, sends no `Retry-After`, is classed `configuration`, and its `next_step`
+  says to write from a new run that neither continues nor cites such a run.
+- The writer identity's hold lasts until the reads leave `labels_token_run_window_s`.
+  Its key lost item reads within the window, or a bot's token run read a mirror first by
+  that time while the time is within the window. A token run records its items under its
+  writer identity key, whose entries count only within the window, while its read rows
+  outlive it, and under the Postgres authority a repeated read keeps its row's first
+  time: a read first made by then may stand for a later one within the window that
+  recorded no items. A token run's read first made after that time recorded every item
+  of it the window holds, and once the time has left the window every read within it
+  did, so a token run's mirror read then holds nothing and only the item entries within
+  the window attribute the write. A new run does not pass it sooner: the refusal stays
+  `retryable`, its `Retry-After` is the seconds until that time leaves the window, or the
+  whole window for a lost read, whose marker's time is not read, and its `next_step`
+  says so. After an upgrade from a build below `PER_ITEM_MIGRATION`, a bot whose token
+  run read a mirror before the last such process stopped is held on each content write
+  for up to the window and the margin after that process's last beat.
+
+A beat that cannot be read holds the write 503 `derivation_pending`, retryable after 5
+seconds. While some live process records no item entries (`run_reads.items_recorded`) no
+read has one, so no mirror holds a write this way: a write of an op that stores content
+whose label gathers mirrors, none of them one its `labels` declare or its `derived_from`
+names with no item, answers 503 `OVERLOADED`, reason `rollout_incomplete`, and waits for
+the rollout; any other write whose label gathers a mirror is refused 422
+`derived_from_mirror`, as a build without per-item writes refuses it.
 
 A bot registered with `isolates_contexts` (`loom bot create --isolates-contexts`, or the
 field of `/v1/admin/bots.create`) is attributed per context: an entry under its writer
@@ -2666,9 +2685,11 @@ label set carries items, and under the Postgres memory authority while any label
 carries items.
 
 A build before `label_scope.PER_ITEM_MIGRATION` records no item read: until every live
-process runs it, no process records one. A mirror that a write's run or cited run read,
-with no item entry of that mirror under that run, is named in `mirror_without_items`; one
-only a bot's token run read is not ([per-item reads](#per-item-reads-and-attribution)).
+process runs it, no process records one. A run that read a mirror by the newest beat of
+such a process and the margin after it, or with no item entry of it under that run, holds
+a write from it for good; a bot's token run that read one by then holds the bot's content
+writes until that time leaves `labels_token_run_window_s`
+([per-item reads](#per-item-reads-and-attribution)).
 `isolates_contexts` is refused until then, and the tokens of a bot registered with it are
 refused by that build until they expire (`loom doctor --rollback-to` names each such
 bot).
