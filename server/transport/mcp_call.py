@@ -335,10 +335,11 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
     (`gates.authorize`), the subject the token acts for is checked, then whether this
     cell holds the org: another cell's org reads no namespaces here, so the refusal
     would say there is nothing to search instead of where the org is. A check or a
-    fan-out that fails is ledgered and raised, as there is no default to fall back to:
-    a refused subject answers the gate's refusal, a server fault answers as raised, any
-    error that is not Loom's a 503, and the caller's own (an org another cell holds, one
-    its registry refuses, a name past the limit) a tool error, as the gate's."""
+    fan-out that fails is ledgered here and raised to `_call_tool`, which answers it, as
+    there is no default to fall back to: a refused subject the gate's refusal, a server
+    fault (any error that is not Loom's is a 503) the JSON-RPC error a gate's 503 gets,
+    and the caller's own (an org another cell holds, one its registry refuses, a name past
+    the limit) a tool error, as the gate's."""
     from server.auth.fanout import resolve_fanout
 
     org = present(arguments.get("org")) or ""
@@ -518,20 +519,14 @@ async def _call_tool(
     named_ns = present(arguments.get("namespace")) or ""
     try:
         request_id, defaults = await _bind_caller_identity(op, arguments, auth, client_name)
-    except (
-        WrongCellError,
-        *ORG_REFUSED,
-        LoomValidationError,
-        PermissionError,
-    ) as e:
-        # Ledgered where raised (`_address_away`, or the defaults read): a refused subject
-        # answers as the gate's refusal, the rest as the caller's tool error.
-        return _ok(
-            req_id,
-            await forbidden_result(op, e, auth, arguments.get("org"), None)
-            if isinstance(e, PermissionError)
-            else refusal_result(e),
-        )
+    except PermissionError as e:
+        # Ledgered where raised (`_address_away`): a refused subject answers as the gate's
+        # refusal.
+        return _ok(req_id, await forbidden_result(op, e, auth, arguments.get("org"), None))
+    except LoomServerError as e:
+        # Ledgered where raised (`_address_away`, or the defaults read): the caller's own
+        # error is a tool error, a read that failed the error a gate's 503 gets.
+        return gate_answer(req_id, op.name, e)
 
     source = await _address_private(req_id, op, arguments, auth, request_id) or (
         await _bind_code_source(req_id, op, arguments, auth, request_id, named=named_ns)
@@ -571,12 +566,14 @@ async def _call_tool(
             req_id, input_obj, arguments, auth, request_id, addressed=bool(named_ns)
         )
         if isinstance(validated, dict):
-            return validated  # nothing both the caller and the audience read to search
+            # Nothing both the caller and the audience read to search, or a failed read.
+            return validated
         input_obj = validated
 
         target = await _authorize_call(req_id, op, input_obj, arguments, auth, request_id)
         if isinstance(target, dict):
-            return target  # AUTH_INSUFFICIENT or OP_NOT_ON_MCP — nothing below runs
+            # AUTH_INSUFFICIENT, OP_NOT_ON_MCP or the gate's 503: nothing below runs.
+            return target
         input_obj = gates.with_target(op, input_obj, target)
 
         # The resolved tenant the telemetry and post-handler rows name, as HTTP's
@@ -761,10 +758,11 @@ def _handler_starts(op: Operation, input_obj: Any) -> Iterator[None]:
 
 
 def gate_unavailable(req_id: Any, op_name: str, error: LoomServerError) -> dict[str, Any]:
-    """A gate's 503 before the handler ran (an unread proof, a failed rate limiter, an
+    """A gate's 5xx before the handler ran (an unread proof, a failed rate limiter, an
     unread bot row or bot spend, a private save during an update, a cell that cannot tell
-    whether it holds the caller's org): the named JSON-RPC error a 5xx gets. No handler
-    ran, so it stays retryable on an op that is not idempotent."""
+    whether it holds an org, a grants or account read that failed): the named JSON-RPC
+    error a 5xx gets. No handler ran, so it stays retryable on an op that is not
+    idempotent."""
     failure = server_failure(error)
     assert failure is not None  # a 5xx that carries its code
     text = f"{op_name} did not run. {refusal_text(failure)}"
@@ -772,6 +770,16 @@ def gate_unavailable(req_id: Any, op_name: str, error: LoomServerError) -> dict[
     if (wait := failure.get("retry_after_s")) and step_of(failure) is None:
         text += f" (retry after {wait} s)"
     return _err(req_id, TOOL_EXEC_FAILED, text, data={**failure, "op": op_name})
+
+
+def gate_answer(req_id: Any, op_name: str, error: LoomServerError) -> dict[str, Any]:
+    """The answer to an error a gate raised before the handler ran, once its row is
+    written: a 4xx is the caller's tool error, a 5xx the error `gate_unavailable` builds.
+    Returned, never raised: a raise answers the HTTP request with no JSON-RPC frame, and a
+    batch loses its other answers."""
+    if error.status_code < 500:
+        return _ok(req_id, refusal_result(error))
+    return gate_unavailable(req_id, op_name, error)
 
 
 async def _address_private(
@@ -784,9 +792,7 @@ async def _address_private(
         await private_notes.address(op.name, arguments, auth)
     except LoomServerError as e:
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
-        if e.status_code < 500:
-            return _ok(req_id, refusal_result(e))
-        return gate_unavailable(req_id, op.name, e)
+        return gate_answer(req_id, op.name, e)
     return None
 
 
@@ -1179,9 +1185,7 @@ async def _another_cells_org(
         # names is the caller's to fix, and a tool error.
         failed = e.status_code >= 500
         emit_token_refusal(op.name, auth, error_code=e.code, org=org, server_fault=failed)
-        if not failed:
-            return _ok(req_id, refusal_result(e))
-        return gate_unavailable(req_id, op.name, e)
+        return gate_answer(req_id, op.name, e)
     return None
 
 
@@ -1245,7 +1249,8 @@ async def _bind_caller_identity(
     except LoomServerError as e:
         # A grants read past its cache's stale window (a 503), before the gate:
         # counted against the server in the token's org (the call's identity
-        # is not filled in yet), then answered as raised.
+        # is not filled in yet), then raised to `_call_tool`, which answers the
+        # error a gate's 503 gets.
         emit_token_refusal(op.name, auth, error_code=e.code, request_id=request_id)
         raise
     explicit_agent = bool(arguments.get("agent")) or (
@@ -1596,9 +1601,7 @@ async def _call_reach(
         return await gates.audience(op, auth, input_obj, None, transport="mcp")
     except LoomServerError as e:
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
-        if e.status_code < 500:
-            return _ok(req_id, refusal_result(e))
-        return gate_unavailable(req_id, op.name, e)
+        return gate_answer(req_id, op.name, e)
 
 
 async def _address_for_audience(
@@ -1626,7 +1629,8 @@ async def _address_for_audience(
     audience that does not read it is refused by the gate. A call the gate refuses
     whatever it names, a grants-only bot's among them, reads for no audience
     (`gates.audience`), so it is never addressed here. Returns the input, or the refusal
-    as a tool result; a store that cannot answer is ledgered and raised, as the gate's."""
+    as a tool result; a store that cannot answer is ledgered and answered as the error a
+    gate's 503 gets (`gate_answer`)."""
     from server.auth.fanout import resolve_fanout
     from server.settings import settings
 
@@ -1640,7 +1644,7 @@ async def _address_for_audience(
             _emit_refused(
                 "knowledge.get", arguments, error_code=e.code, request_id=request_id, error=e
             )
-            raise
+            return gate_answer(req_id, "knowledge.get", e)
     if not isinstance(input_obj, SearchInput):
         return input_obj
     org = input_obj.org
@@ -1654,7 +1658,7 @@ async def _address_for_audience(
         namespace = await first_home(auth, org, list(fanout.namespaces))
     except LoomServerError as e:
         _emit_refused(SEARCH_OP, arguments, error_code=e.code, request_id=request_id, error=e)
-        raise
+        return gate_answer(req_id, SEARCH_OP, e)
     if not namespace:
         err = LoomValidationError(
             "loom_search reaches none of your namespaces that its audience reads, so it has "
@@ -1714,8 +1718,9 @@ async def _authorize_call(
     IDENTITY_INCOMPLETE, WRONG_CELL, ORG_SUSPENDED or ORG_NOT_FOUND, and for an admitted
     caller VALIDATION_FAILED for a write to `*` (`gates.wildcard_refusal`) and
     OP_NOT_ON_MCP when the call gives a field only a person may give
-    (`_person_field_refusal`). Any other error propagates, a LoomServerError ledgered
-    first."""
+    (`_person_field_refusal`). Any other LoomServerError is ledgered and answered too
+    (`gate_answer`): a read the gate cannot make is the error a gate's 503 gets. An
+    error that is not Loom's propagates."""
     from server.core.errors import IdentityIncompleteError
 
     try:
@@ -1740,9 +1745,9 @@ async def _authorize_call(
         return _ok(req_id, refusal_result(e))
     except LoomServerError as e:
         # A read the gate could not make past its cache (a 503): counted
-        # against the server, then answered as raised.
+        # against the server, then answered as the error a gate's 503 gets.
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
-        raise
+        return gate_answer(req_id, op.name, e)
     if (wildcard := gates.wildcard_refusal(op, target)) is not None:
         # HTTP's 422, as a tool result in the batch.
         _emit_refused(op.name, arguments, error_code=wildcard.code, request_id=request_id)

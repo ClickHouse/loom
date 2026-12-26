@@ -393,7 +393,9 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
    and fill omitted namespace and agent from the token and the caller's saved default.
    Explicit arguments win. `code.*` ops default to the deployment's code namespace. The
    reads in `_MCP_CROSS_AGENT_READS` default `agent` to `*`. `WRONG_CELL`, an org refusal,
-   a validation error or a refused subject met here is an `isError` result.
+   a validation error or a refused subject met here is an `isError` result; a failed read
+   of the caller's defaults, or of the cell or namespaces of another org a `loom_search`
+   names, is a JSON-RPC error.
 5. **Private note** (`_address_private`). A `memory.set` or `memory.pin` with
    `private: true` is addressed to the person's own namespace
    ([private notes](security.md#private-notes)): `PRIVATE_UNAVAILABLE` is an `isError`
@@ -431,13 +433,14 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
     `isError` result, the 503 of a bot row that cannot be read a JSON-RPC error. Under an
     audience that narrows the call, a `loom_search` that names no namespace is addressed
     to one both the caller and the audience read (`_address_for_audience`), or refused
-    when there is none.
+    when there is none; a read that fails during this addressing is a JSON-RPC error.
 11. **Authorize** (`_authorize_call`), the shared gate. `namespace: "@me"` names nothing
     over MCP, which serves no end user ([personal collection](sharing.md#the-model)): a
     call that reaches the gate with it is refused `AUTH_INSUFFICIENT`, an `isError`
     result. A token whose claims and grants do not reach the name is answered before
     these phases, as for any namespace it cannot read
-    ([access](../reference/mcp.md#errors)).
+    ([access](../reference/mcp.md#errors)). A grants or cell read that fails, at the gate
+    or at that earlier check (`mcp_auth._screen_tool_call`), is a JSON-RPC error.
 12. **Org slot** (`_hold_tenant_slot`). A call whose token names no org takes its org's
     in-flight slot once authorized; the slot of a token's own org is held from the early
     rate charge, before these phases (`mcp._charged_call`). `RATE_LIMITED` when the org's
@@ -459,7 +462,10 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
 `PINNED_CONFLICT`, `BLACKLISTED`, `RESOURCE_NOT_FOUND`, a task-state code, `RATE_LIMITED`)
 comes back as `isError: true` with the structured body (`mcp_refusals.py`), so the client
 sees the guidance. A 401 and a 5xx (`OVERLOADED`, `BACKEND_TIMEOUT`, `SCHEMA_PENDING`) stay
-JSON-RPC errors with HTTP's body and retry hint.
+JSON-RPC errors with HTTP's body and retry hint. So does the 5xx of a check the phases
+above name, which runs before the handler (`gate_unavailable`): the error names the op
+that did not run, and the HTTP request still answers a JSON-RPC frame, so a batch keeps
+its other answers.
 
 The walkthroughs of one write (`memory.set`) and one read (`memory.search`) are in
 [memory architecture](memory-architecture.md).

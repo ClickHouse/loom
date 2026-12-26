@@ -874,7 +874,8 @@ def test_mcp_s_screen_records_an_unverifiable_refusal_as_the_server_s(monkeypatc
 
 def test_a_5xx_from_the_gate_is_ledgered_on_both_transports(monkeypatch) -> None:
     """A grants read past its stale window raises a 503 from inside the gate;
-    it is answered as raised, and its row counts against the server."""
+    HTTP answers it as raised and MCP as the JSON-RPC error a gate's 503 gets,
+    so a batch keeps its other answers, and its row counts against the server."""
     from types import SimpleNamespace
 
     from fastapi import Response
@@ -885,6 +886,7 @@ def test_a_5xx_from_the_gate_is_ledgered_on_both_transports(monkeypatch) -> None
     from server.observability import events
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import gates, http, mcp_auth, mcp_call
+    from server.transport.mcp_config import TOOL_EXEC_FAILED
 
     emitted: list = []
 
@@ -917,12 +919,21 @@ def test_a_5xx_from_the_gate_is_ledgered_on_both_transports(monkeypatch) -> None
             asyncio.run(http._authorize(op, Response(), call, payload))
 
     contextvars.copy_context().run(over_http)
-    with pytest.raises(BackendUnavailableError):
-        asyncio.run(mcp_call._authorize_call(1, op, payload, {}, eve, "r"))
+    authorized = asyncio.run(mcp_call._authorize_call(1, op, payload, {}, eve, "r"))
     screened = {"name": "loom_memory_get", "arguments": {"org": "eve-org", "namespace": "n"}}
-    with pytest.raises(BackendUnavailableError):
-        asyncio.run(
-            mcp_auth._screen_tool_call({"id": 2, "method": "tools/call", "params": screened}, eve)
+    screen = asyncio.run(
+        mcp_auth._screen_tool_call({"id": 2, "method": "tools/call", "params": screened}, eve)
+    )
+    for req_id, answer in ((1, authorized), (2, screen)):
+        assert isinstance(answer, dict) and "result" not in answer, answer
+        error = answer["error"]
+        assert (answer["id"], error["code"]) == (req_id, TOOL_EXEC_FAILED)
+        assert error["message"].startswith("memory.get did not run. BACKEND_UNAVAILABLE")
+        data = error["data"]
+        assert (data["code"], data["status"], data["op"]) == (
+            "BACKEND_UNAVAILABLE",
+            503,
+            "memory.get",
         )
     assert [(e.transport, e.error_code, e.status_class) for e in emitted] == [
         ("http", "BACKEND_UNAVAILABLE", "server"),
@@ -1239,13 +1250,15 @@ def test_a_listing_that_leaves_a_namespace_out_unverified_does_not_mark_the_requ
 
 def test_a_5xx_while_mcp_computes_the_caller_s_defaults_is_ledgered(monkeypatch) -> None:
     """MCP fills the caller's default namespace before the gate; a grants read
-    past its stale window raises there, and must still leave a server row."""
+    past its stale window raises there, and must still leave a server row and
+    answer the tool call the JSON-RPC error a gate's 503 gets."""
     from types import SimpleNamespace
 
     from server.auth.jwt import AuthInfo
     from server.core.errors import BackendUnavailableError
     from server.observability import events
     from server.transport import mcp_call
+    from server.transport.mcp_config import TOOL_EXEC_FAILED
 
     emitted: list = []
 
@@ -1264,8 +1277,12 @@ def test_a_5xx_while_mcp_computes_the_caller_s_defaults_is_ledgered(monkeypatch)
     )
     monkeypatch.setattr(mcp_call, "uuid", SimpleNamespace(uuid4=lambda: "the-call"))
     params = {"name": "loom_memory_get", "arguments": {"key": "k"}}  # no namespace: defaults run
-    with pytest.raises(BackendUnavailableError):
-        asyncio.run(mcp_call._call_tool(1, params, auth=eve))
+    answer = asyncio.run(mcp_call._call_tool(1, params, auth=eve))
+    assert "result" not in answer, answer
+    error = answer["error"]
+    assert (answer["id"], error["code"]) == (1, TOOL_EXEC_FAILED)
+    data = error["data"]
+    assert (data["code"], data["status"], data["op"]) == ("BACKEND_UNAVAILABLE", 503, "memory.get")
     assert [e.request_id for e in emitted] == ["the-call"]  # joins its log lines
     # In the token's org: the call's identity is not filled in yet.
     assert [(e.operation, e.error_code, e.status_class, e.org) for e in emitted] == [

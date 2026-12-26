@@ -600,7 +600,8 @@ async def _screen_tool_call(
     the gate would not let it read is refused (NAMESPACE_NOT_ACCESSIBLE) — a
     code/tracker tool's resolves to the namespace it names, rewritten into
     the arguments in place. Returns the
-    refusal response, or None to dispatch. A malformed `params` /
+    refusal response, the error a gate's 503 gets for a read the screen cannot make
+    (`mcp_call.gate_answer`), or None to dispatch. A malformed `params` /
     `arguments` passes through: `_dispatch_request` answers it. `consumer`: the one the
     connection names, which a refusal row carries below a token's claim."""
     from server.transport import namespace_resolve as nr
@@ -695,10 +696,13 @@ async def _screen_tool_call(
         _ledger_refusal(tool_name, auth, error_code=e.code, org=target_org, consumer=consumer)
         return _ok(req.get("id"), refusal_result(e))
     except LoomServerError as e:
-        # A read the check could not make past its cache (a 503): counted
-        # against the server, then raised.
+        # A read the check could not make past its cache (a 503): counted against the
+        # server, then answered as the error a gate's 503 gets, so a batch keeps its other
+        # answers. A tool that is no op is named by the method, never by the caller's text.
+        from server.transport.mcp_call import gate_answer
+
         _ledger_refusal(tool_name, auth, error_code=e.code, org=target_org, consumer=consumer)
-        raise
+        return gate_answer(req.get("id"), op.name if op is not None else "tools/call", e)
 
 
 async def _branch_namespace(

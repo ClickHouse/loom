@@ -483,13 +483,15 @@ def test_an_items_mirror_namespace_is_never_chosen(
     assert RESERVED_REFUSED in refused["error"]
 
 
-def test_a_fetch_of_items_whose_audience_cannot_be_read_is_ledgered_and_raised(
+def test_a_fetch_of_items_whose_audience_cannot_be_read_is_ledgered_and_answers_the_gates_503(
     reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when an audience whose namespaces cannot be read addresses the call anyway,
-    or is answered as a refusal of a namespace: it is the server's failure, ledgered and
-    raised as the gate raises it."""
+    is answered as a refusal of a namespace, or leaves the tool call as a raise, which
+    answers the HTTP request with no JSON-RPC frame: it is the server's failure, ledgered
+    and answered as the error a gate's 503 gets."""
     import server.transport.mcp_call as mcp_call
+    from server.transport.mcp_config import TOOL_EXEC_FAILED
 
     unread = BackendUnavailableError(
         "the namespace directory could not be read; retry shortly",
@@ -507,9 +509,14 @@ def test_a_fetch_of_items_whose_audience_cannot_be_read_is_ledgered_and_raised(
 
     monkeypatch.setattr(reach, "_namespaces", _unreadable)
     monkeypatch.setattr(mcp_call, "_emit_refused", _refused)
-    with pytest.raises(BackendUnavailableError) as raised:
-        _addressed(_fetch(_items_of(CALLERS_ONLY, SHARED)), "group:q")
-    assert raised.value is unread
+    out, _ = _addressed(_fetch(_items_of(CALLERS_ONLY, SHARED)), "group:q")
+    assert "result" not in out, out
+    error = out["error"]
+    assert (out["id"], error["code"]) == (1, TOOL_EXEC_FAILED)
+    assert error["message"].startswith("knowledge.get did not run. BACKEND_UNAVAILABLE")
+    data = error["data"]
+    assert (data["code"], data["status"], data["op"]) == (unread.code, 503, "knowledge.get")
+    assert data["reason"] == "audience_directory_unread"
     assert ledgered == [("knowledge.get", unread.code)]
 
 

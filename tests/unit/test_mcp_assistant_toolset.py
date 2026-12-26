@@ -1222,9 +1222,11 @@ def test_a_tokens_own_org_placed_elsewhere_is_not_read_again(
 def test_an_unread_tenancy_row_of_the_tokens_own_org_is_a_503(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The cell cannot tell whether it holds `o`, so the defaults read answers a 503, as
-    # the gate would: never that the token has no default there.
+    # The cell cannot tell whether it holds `o`, so the defaults read fails with a 503, as
+    # the gate would: never that the token has no default there. The primer raises it, and
+    # a tool call answers the JSON-RPC error a gate's 503 gets.
     from server.core import errors, pg
+    from server.transport.mcp_config import TOOL_EXEC_FAILED
 
     admin = _admin_of_unheld_org(monkeypatch)
 
@@ -1235,8 +1237,16 @@ def test_an_unread_tenancy_row_of_the_tokens_own_org_is_a_503(
     with pytest.raises(errors.BackendUnavailableError):
         asyncio.run(mcp_primer._loom_primer_text(admin, toolset="assistant"))
     ran = _fake_handler(monkeypatch, "code.search")
-    with pytest.raises(errors.BackendUnavailableError):
-        _call_as(admin, "code.search", {"namespace": "code-repo", "query": "q"}, "assistant")
+    params = {
+        "name": OPERATIONS_BY_NAME["code.search"].mcp_tool_name,
+        "arguments": {"namespace": "code-repo", "query": "q"},
+    }
+    answer = asyncio.run(mcp_call._call_tool(1, params, admin, None, "", "assistant"))
+    assert "result" not in answer, answer
+    error = answer["error"]
+    assert (answer["id"], error["code"]) == (1, TOOL_EXEC_FAILED)
+    data = error["data"]
+    assert (data["code"], data["status"], data["op"]) == ("BACKEND_UNAVAILABLE", 503, "code.search")
     assert ran == []
 
 

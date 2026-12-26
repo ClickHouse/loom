@@ -2378,13 +2378,14 @@ def test_an_mcp_batch_keeps_its_answers_when_one_entry_names_another_cells_org(
     assert "error" not in frames[2]
 
 
+@pytest.mark.parametrize("namespace", [None, "ns"])
 def test_an_mcp_batch_keeps_its_answers_when_the_cell_cannot_tell_for_one_entry(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, namespace: str | None
 ) -> None:
     """Through the endpoint of an app that answers a raised error as the server's does.
-    Fails when the cell's 503 for the org of a call that names no namespace is raised out
-    of the batch: the HTTP request then answers 503 and the entry before it loses its
-    answer."""
+    Fails when the cell's 503 for the org of a call, met at the namespace screen when the
+    call names a namespace and at the cell check when it names none, is raised out of the
+    batch: the HTTP request then answers 503 and the entry before it loses its answer."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -2412,13 +2413,16 @@ def test_an_mcp_batch_keeps_its_answers_when_the_cell_cannot_tell_for_one_entry(
     token = mint_token(
         subject="alice@beta", org="beta", namespaces=["ns"], roles=["writer"], ttl_seconds=300
     )
+    arguments = {"memory_key": "k", "value": "v"}
+    if namespace is not None:
+        arguments["namespace"] = namespace
     batch = [
         {"jsonrpc": "2.0", "id": 1, "method": "ping"},
         {
             "jsonrpc": "2.0",
             "id": 2,
             "method": "tools/call",
-            "params": {"name": "loom_memory_set", "arguments": {"memory_key": "k", "value": "v"}},
+            "params": {"name": "loom_memory_set", "arguments": arguments},
         },
     ]
     r = client.post("/mcp", json=batch, headers={"Authorization": f"Bearer {token}"})
@@ -2426,8 +2430,10 @@ def test_an_mcp_batch_keeps_its_answers_when_the_cell_cannot_tell_for_one_entry(
     frames = {f["id"]: f for f in r.json()}
     assert set(frames) == {1, 2}
     assert "result" in frames[1] and "error" not in frames[1]
+    assert "result" not in frames[2], frames[2]
     error = frames[2]["error"]
     assert error["code"] == TOOL_EXEC_FAILED
+    assert error["message"].startswith("memory.set did not run. BACKEND_UNAVAILABLE")
     data = error["data"]
     assert (data["code"], data["status"], data["op"]) == ("BACKEND_UNAVAILABLE", 503, "memory.set")
     assert (data["retryable"], data["retry_after_s"]) == (True, 1)
