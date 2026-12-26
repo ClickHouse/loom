@@ -22,7 +22,12 @@ _SOURCE_BYTES = 256 * 1024
 _NAME = r"[A-Za-z_]\w*"
 _RENDER = re.compile(r"\b(?:display|render|print)(?:s|ed|ing)?\b", re.I)
 _EXCLUDE_RENDER = re.compile(
-    r"(?:\b(?:no|not|never|avoid|without|leave|leaving)\b|n['’]t\b)[^.!?]*" + _RENDER.pattern, re.I
+    r"(?:\b(?:no|not|never|avoid|without|leave|leaving|preserve|retain)\b|n['’]t\b)[^.!?]*"
+    + _RENDER.pattern
+    + "|"
+    + _RENDER.pattern
+    + r"[^.!?]*\b(?:unchanged|intact|alone)\b",
+    re.I,
 )
 _COMMON = frozenset(
     "and for the from with only when that this any are not other still than will should must "
@@ -141,7 +146,10 @@ def _question(query: str, *, compact: bool) -> _Question:
     rendering = (
         compact
         and prose
-        and not (marked or literal_labels or any(name.isupper() for name in names))
+        and not (marked or literal_labels or any(name.isupper() for name in names - {"I"}))
+        and (
+            "I" not in names or re.search(r"\b(?:do|can|should|would) I\b", query, re.I) is not None
+        )
         and bool(_RENDER.search(query))
         and not _EXCLUDE_RENDER.search(query)
     )
@@ -205,6 +213,10 @@ def _visible(line: str) -> bool:
     )
 
 
+def _bound(alias: ast.alias) -> str:
+    return alias.asname or alias.name.partition(".")[0]
+
+
 def _imports(
     tree: ast.Module, lines: list[str], *, rendering: bool
 ) -> tuple[int | None, list[ast.Import | ast.ImportFrom]]:
@@ -225,6 +237,15 @@ def _imports(
         name = node.names[0].name if isinstance(node, ast.Import) else node.module
         if name and name.partition(".")[0] in sys.stdlib_module_names:
             standard = last
+    if imports:
+        # An ineligible import can still rebind the name on a visible line.
+        bindings = Counter(
+            _bound(alias)
+            for stmt in tree.body
+            if isinstance(stmt, (ast.Import, ast.ImportFrom))
+            for alias in stmt.names
+        )
+        imports = [node for node in imports if all(bindings[_bound(a)] == 1 for a in node.names)]
     return standard or last, imports
 
 
@@ -576,9 +597,16 @@ def _keep_helper(first: _Method, method: _Method, query: _Question) -> bool:
     return bool((_tokens(method.fn.name) & query.words) - known)
 
 
-def _display_path(ranked: list[_Method], query: _Question) -> list[_Method]:
+def _rebinds_self(fn: _Function) -> bool:
+    # A comprehension target named self can make a different object look like the receiver.
+    return any(
+        isinstance(n, ast.Name) and n.id == "self" and not isinstance(n.ctx, ast.Load)
+        for n in _nodes(fn)
+    )
+
+
+def _display_path(ranked: list[_Method], names: set[str]) -> list[_Method]:
     """Find a single string conversion that reads multiple fields from the question."""
-    names = {name.lower() for name in query.names}
     methods = {m.fn: m for m in ranked}
     renderers = {m.scope: m for m in ranked if m.scope and m.fn.name == "__str__"}
     match: list[_Method] = []
@@ -593,17 +621,20 @@ def _display_path(ranked: list[_Method], query: _Question) -> list[_Method]:
             or len(positional) != 1
             or positional[0].arg != "self"
             or args.kwonlyargs
+            or _rebinds_self(renderer.fn)
         ):
             continue
         # A direct call in the returned expression can build the string in parts.
         body = set(renderer.body)
-        returns = {
-            n.lineno
+        returns = [
+            n
             for n in renderer.fn.body
             if isinstance(n, ast.Return) and n.lineno == n.end_lineno and n.lineno in body
-        }
+        ]
         if not returns:
             continue
+        # A different call on the same line may have an unrelated side effect.
+        returned = {c for stmt in returns for c in ast.walk(stmt) if isinstance(c, ast.Call)}
         for fn in scope.body:
             if (
                 not isinstance(fn, ast.FunctionDef)
@@ -617,12 +648,12 @@ def _display_path(ranked: list[_Method], query: _Question) -> list[_Method]:
                 isinstance(call.func, ast.Attribute)
                 and isinstance(call.func.value, ast.Name)
                 and call.func.value.id == "self"
-                and call.lineno in returns
+                and call in returned
                 for call in renderer.calls.get((renderer.owner, fn.name), ())
             ):
                 continue
             params = fn.args.posonlyargs + fn.args.args
-            if not params or params[0].arg != "self":
+            if not params or params[0].arg != "self" or _rebinds_self(fn):
                 continue
             visible = set(method.body)
             targets = {c.func for calls in method.calls.values() for c in calls}
@@ -655,7 +686,7 @@ def _display_import(path: list[_Method], query: _Question) -> int | None:
     match = None
     for node in file.imports:
         for alias in node.names:
-            bound = alias.asname or alias.name.partition(".")[0]
+            bound = _bound(alias)
             if node.lineno == usual and bound in used:
                 return usual
             if not isinstance(node, ast.ImportFrom):
@@ -697,11 +728,12 @@ def _select(ranked: list[_Method], query: _Question) -> list[_Method]:
                     selected.append(method)
                     if len(selected) == _TOTAL // 2:
                         return selected
+    named = {word.lower() for word in query.names} if query.rendering else set()
     if query.rendering and not any(
-        m.type_query or m.fn.name in query.names or any(n in m.body for _, n in m.file.hits)
+        m.type_query or m.fn.name.lower() in named or any(n in m.body for _, n in m.file.hits)
         for m in selected
     ):
-        path = _display_path(ranked, query)
+        path = _display_path(ranked, named)
         if (
             path
             and sum(m.line_count for m in path) + int(path[0].file.import_line is not None)

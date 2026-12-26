@@ -1196,6 +1196,8 @@ def test_display_uses_the_bound_action_as_its_only_import(statement: str, action
         "from tools import (\n    normalize_title,\n)",
         "if enabled:\n    from tools import normalize_title",
         "from tools import normalize_title\nfrom alternate import normalize_title",
+        "from tools import normalize_title\nfrom alternate import (\n    normalize_title,\n)",
+        "from tools import normalize_title\nimport later as normalize_title; display()",
         "from tools import normalize_title, clean_offset",
         "from tools import normalize_title  # " + "x" * 220,
     ],
@@ -1280,6 +1282,51 @@ def test_rendering_avoids_unrelated_and_ambiguous_helpers(call: str) -> None:
         return self.title + str(self.offset)
     def __str__(self):
         return {call}
+"""
+    assert {line.method for line in _compact_report(_DISPLAY, source).lines} == {"scan", "probe"}
+
+
+@pytest.mark.parametrize(
+    ("name", "query"),
+    [
+        ("render", "Render title and offset with a colon."),
+        ("check", "Reject negative offsets. The displayed title and offset should stay unchanged."),
+        ("check", "Validate that offset is positive. Preserve the display of title and offset."),
+        ("check", "Retain the displayed title and offset."),
+    ],
+)
+def test_rendering_preserves_the_addressed_operation(name: str, query: str) -> None:
+    source = (
+        f"def {name}(title, offset):\n    return offset > 0 and bool(title)\n"
+        "def probe():\n    return 2\n" + _LABEL
+    )
+    args = (query, [("a.py", 1), ("a.py", 3)], {"a.py": source})
+    assert name in {line.method for line in python_edit_excerpt(*args, compact=True).lines}
+
+
+@pytest.mark.parametrize("expr", ["self.title + self.offset", "self.parts()"])
+def test_rendering_does_not_follow_a_shadowed_receiver(expr: str) -> None:
+    source = f"""class Label:
+    def parts(self):
+        return self.title + self.offset
+    def __str__(self):
+        return ", ".join({expr} for self in self.items)
+"""
+    assert {line.method for line in _compact_report(_DISPLAY, source).lines} == {"scan", "probe"}
+
+
+def test_rendering_in_a_first_person_question() -> None:
+    assert _compact_report("How do I display the title and offset?", _LABEL) == _compact_report(
+        _DISPLAY, _LABEL
+    )
+
+
+def test_rendering_ignores_a_helper_on_the_same_line_before_return() -> None:
+    source = """class Label:
+    def audit(self):
+        log(self.title, self.offset)
+    def __str__(self):
+        self.audit(); return self.name
 """
     assert {line.method for line in _compact_report(_DISPLAY, source).lines} == {"scan", "probe"}
 
