@@ -261,7 +261,9 @@ async with Agent(org="acme", namespace="support", agent="chat") as bot:
   to the newest place in what the model reads and into the newest of the facts
   a build reads. Of two facts that disagree under different keys, the one locked
   or unlocked last then reads as the most recent. A recall or a backfill, which
-  keeps the row's last change, does not. The digest covers every source, while a
+  keeps the row's last change, does not. A fact that carries
+  [removals](../../architecture/labels.md) counts in the digest, and a build leaves it
+  out. The digest covers every source, while a
   build reads only the `LOOM_STRUCTURED_PROFILE_MEMORY_LIMIT` (100) most confident
   and newest: for a user with more facts than that, a change to one outside that set still
   costs a model call that cannot change the answer. A schema change is rebuilt from the
@@ -283,7 +285,7 @@ async with Agent(org="acme", namespace="support", agent="chat") as bot:
   is: it holds like a pin until the key moves to a new version. Under Postgres a read
   waits until ClickHouse holds the namespace's earlier writes, and answers 503
   `PROJECTION_BEHIND` when the wait runs out. It does not wait for a write whose delivery
-  is parked ([publication](../../architecture/storage-authority.md#publication)).
+  is parked ([delivery](../../architecture/storage-authority.md#delivery)).
 - **Output cap.** The model may write the `structured_profile` entry of `LLM_MAX_TOKENS`
   (32, changed through `LOOM_LLM_MAX_TOKENS_OVERRIDES`) plus the schema's estimate of a
   full answer: each key with its punctuation, and each value (one per property, `maxItems`
