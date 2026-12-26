@@ -436,18 +436,19 @@ the old relation out: for a decision relation's name, the row's **Drop this name
 (`namespace.set_inherited_ontology` with `follow`), which drops its relation fields; for
 an inverse, the row's **Retire**. A relation that lists one of their spellings as its
 inverse or an alias keeps its name and loses that spelling: an edit gives it another,
-since an edit that keeps it is refused `relation_alias_conflict`. A retire is a
-registration with status `tombstoned`, which keeps the stored fields and is never
-refused for a decision relation's spelling; a register that sends `tombstoned` for one
-of the four names is refused `inherited_term`, since a namespace never hides one.
+since an edit that keeps it is refused `relation_alias_conflict`. A retire of a relation
+named as one of their inverses, or of one that lists one of their spellings as its
+inverse or an alias, is a registration with status `tombstoned`, which keeps the stored
+fields and is never refused for that spelling; a register that sends `tombstoned` for
+one of the four names is refused `inherited_term`, since a namespace never hides one.
 
 A namespace entry of a seed name replaces the seed entry, and its spellings shadow the
 seed's. An entry of a seed name whose seven relation fields are all at their defaults,
 such as a memory verb registered under that name, takes the seed's relation fields and
-keeps its own status, description and cardinality, so retiring `references` needs only
-its status. The first call that sets a relation field on a seed name starts from the
-seed's fields, so setting `aliases` alone keeps the seed's inverse and types. To follow
-the seed again, register the seven fields at their defaults.
+keeps its own status, description and cardinality. The first call that sets a relation
+field on a seed name starts from the seed's fields, so setting `aliases` alone keeps the
+seed's inverse and types. To follow the seed again, register the seven fields at their
+defaults.
 
 A spelling two namespace entries with relation fields claim, which two registrations
 racing can store, is dropped from the namespace's index with a warning in the server

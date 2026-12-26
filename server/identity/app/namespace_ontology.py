@@ -424,6 +424,9 @@ async def _guarded_write(
     with sequential_reads():
         with query_step_tag("ontology.layers"):
             keys = [(input.kind, input.name)]
+            if input.parent_type:
+                # at any status: a retire may name a retired parent type (`_check_types`)
+                keys.append(("entity_type", input.parent_type))
             rows = await store.read_layers(org, ns, keys=keys, chars=DESCRIPTION_CHARS)
         layers = LayersView(rows)
         stored = layers.stored(input.kind, input.name)
@@ -1859,29 +1862,35 @@ def _check_types(
     """An entity type's parent type, over the live entity types read with the row written
     (`type_tree.check_parent`), when the write sets it or changes the type's status: a
     chain cut before the check, as by an older build's retire, never blocks another edit.
-    A type that leaves the live types is refused while a live type names it as its parent
-    type, and one that becomes pending, by a demote or a restore, while an accepted type
-    does (`type_tree.check_retire`)."""
+    A retire that sets a parent type is refused one the namespace holds no entity type of,
+    at any status, or one that loops (`type_tree.check_loop`). A type that leaves the live
+    types is refused while a live type names it as its parent type, and one that becomes
+    pending, by a demote or a restore, while an accepted type does
+    (`type_tree.check_retire`)."""
     # The view's live types and their subtypes by parent type, read once per view rather
     # than per write; the walks down never step onto the type itself, so its stored link to
     # its parent type never counts.
     live, children = layers.live_types, layers.type_children
-    types: Mapping[str, type_tree.TypeEntry] = live
     before = str(stored["status"]) if stored is not None else ""
     status, parent = str(row["status"]), str(row["parent_type"])
     moved = parent != str((stored or {}).get("parent_type") or "")
     written = type_tree.TypeEntry(input.name, status, parent=parent)
+    types: Mapping[str, type_tree.TypeEntry] = ChainMap({input.name: written}, live)
+    refused = None
     if status in _LIVE_TYPE:
-        types = ChainMap({input.name: written}, live)
         if before != status or moved:
-            if refused := type_tree.check_parent(types, children, input.name):
-                raise _type_refusal(input, refused, parent, status)
+            refused = type_tree.check_parent(types, children, input.name)
     elif parent and moved:
-        # A retired type's new parent type is checked too, so a restore is never refused
-        # for a parent type this write stored unchecked.
-        held = ChainMap({input.name: written}, live)
-        if refused := type_tree.check_parent(held, children, input.name):
-            raise _type_refusal(input, refused, parent, status)
+        # A retired type may name a parent type that is retired too, as an exported subtree
+        # does; the restore that makes the type live checks its parent type in full. The
+        # register reads the parent type's row at any status, and an apply writes a parent
+        # type it adds first (`ontology_plan.write_order`).
+        if layers.terms.get("entity_type", parent) is None:
+            refused = type_tree.Refusal("parent_type_unknown")
+        else:
+            refused = type_tree.check_loop(types, input.name)
+    if refused:
+        raise _type_refusal(input, refused, parent, status)
     if status not in (before, "accepted"):
         # A pending parent type holds no accepted subtype; a retired one, none at all. A
         # restore to pending is checked too: an older build's retire may have left

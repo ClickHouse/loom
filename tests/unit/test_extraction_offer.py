@@ -251,6 +251,41 @@ def test_concurrent_offers_of_one_snapshot_build_each_matcher_once(
     assert builds == ["built"]
 
 
+def test_a_built_type_matcher_is_read_while_another_thread_builds_the_verb_matcher(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the build of one matcher holds up a read of the other: a types-only offer
+    inline on the event loop would block it while a pipeline offer's thread builds the verb
+    matcher."""
+    import threading
+
+    from server.identity.domain import ontology_offer
+
+    able = _snap(*_types(25), _row("owns", "accepted")).offerable
+    types = able.type_matcher
+    building, release = threading.Event(), threading.Event()
+    built = ontology_offer._matcher
+
+    def held(names: Any, aliases: Any) -> Any:
+        building.set()
+        release.wait(5)
+        return built(names, aliases)
+
+    monkeypatch.setattr(ontology_offer, "_matcher", held)
+    builder = threading.Thread(target=lambda: able.verb_matcher)
+    builder.start()
+    read: list[Any] = []
+    try:
+        assert building.wait(5)
+        reader = threading.Thread(target=lambda: read.append(able.type_matcher))
+        reader.start()
+        reader.join(1)
+        assert read == [types]
+    finally:
+        release.set()
+        builder.join()
+
+
 def test_past_the_cap_the_block_ends_the_user_prompt_and_the_system_prompt_is_shared() -> None:
     snap = _snap(*_types(25))
     one, other = offer(snap, "type_24"), offer(snap, "type_23")

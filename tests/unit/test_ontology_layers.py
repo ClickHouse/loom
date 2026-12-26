@@ -243,9 +243,9 @@ def test_show_gives_back_the_state_hide_replaced(status: str | None) -> None:
 def test_a_register_keeps_whether_a_stored_row_applies_or_is_used(
     stored: str | None, sent: Any, status: str | Refused
 ) -> None:
-    """Fails when a register changes a stored row's hide or memory-facts use, or when a
-    new row sent `pending` is anything but a pending copy, the one row a register stores
-    that the seed relation's links do not read."""
+    """Fails when a register changes a stored row's status other than by accepting a
+    pending copy, or when a new row sent `pending` is anything but a pending copy, the one
+    row a register stores under which the seed relation stops applying."""
     assert layers.register_status(stored, sent) == status
 
 

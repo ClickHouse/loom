@@ -418,9 +418,9 @@ def write_order(rows: Iterable[Planned]) -> list[Planned]:
     """The rows an apply stores, in the order it checks and writes them: the rows that free
     names (retires, hides, alias removals), then edits, follows and shows, then creates, so
     a name a row frees is free for the rows after it. Each check reads the rows before it,
-    so an entity type goes after the parent type the same plan makes live, and a type that
-    leaves the live types or goes pending goes after the rows that move or retire its
-    subtypes."""
+    so an entity type goes after the parent type the same plan makes live, a retired one
+    after the parent type the plan adds, and a type that leaves the live types or goes
+    pending goes after the rows that move or retire its subtypes."""
 
     def group(r: Planned) -> int:
         if _frees_names(r):
@@ -439,7 +439,10 @@ def write_order(rows: Iterable[Planned]) -> list[Planned]:
         if r.key[0] != "entity_type" or r.result is None:
             return []
         rows: list[Planned] = []
-        if r.result.status in _LIVE and (p := types.get(_parent(r.result))) is not None:
+        # as register's check: a live type needs its parent type live, another one needs it
+        # held at any status, which only the plan's add of it changes
+        p = types.get(_parent(r.result))
+        if p is not None and (r.result.status in _LIVE or p.loom is None):
             rows.append(p)
         # as register's check: a type that leaves the live types, or goes pending
         if r.loom is not None and r.result.status not in (r.loom.status, "accepted"):

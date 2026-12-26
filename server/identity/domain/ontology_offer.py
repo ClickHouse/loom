@@ -55,9 +55,13 @@ class Offerable:
     # every alias of each type, aligned with `types`, and of each verb, with `verbs`
     type_aliases: tuple[tuple[str, ...], ...]
     verb_aliases: tuple[tuple[str, ...], ...]
-    # Held while a matcher is built: offers of one snapshot run in threads at once, and
-    # each would build it again before the first build is kept.
-    _building: threading.Lock = field(
+    # Held while that matcher is built: offers of one snapshot run in threads at once, and
+    # each would build it again before the first build is kept. One lock per matcher, so
+    # an offer inline on the event loop never waits for the build of a matcher it skips.
+    _type_lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, repr=False, compare=False
+    )
+    _verb_lock: threading.Lock = field(
         default_factory=threading.Lock, init=False, repr=False, compare=False
     )
 
@@ -73,20 +77,27 @@ class Offerable:
     def type_matcher(self) -> Matcher:
         """The match keys of every type's name and aliases, entry `i` being `types[i]`."""
         return self._built(
-            "_type_matcher", lambda: _matcher((t.name for t in self.types), self.type_aliases)
+            "_type_matcher",
+            self._type_lock,
+            lambda: _matcher((t.name for t in self.types), self.type_aliases),
         )
 
     @property
     def verb_matcher(self) -> Matcher:
         """The match keys of every verb's name and aliases, entry `i` being `verbs[i]`."""
-        return self._built("_verb_matcher", lambda: _matcher(self.verbs, self.verb_aliases))
+        return self._built(
+            "_verb_matcher", self._verb_lock, lambda: _matcher(self.verbs, self.verb_aliases)
+        )
 
-    def _built(self, name: str, build: Callable[[], Matcher]) -> Matcher:
-        """The matcher kept under `name`, built once by the first caller."""
-        with self._building:
-            kept: Matcher | None = self.__dict__.get(name)
-            if kept is None:
-                kept = self.__dict__[name] = build()
+    def _built(self, name: str, lock: threading.Lock, build: Callable[[], Matcher]) -> Matcher:
+        """The matcher kept under `name`, built once under `lock` by the first caller; one
+        already built is read without the lock."""
+        kept: Matcher | None = self.__dict__.get(name)
+        if kept is None:
+            with lock:
+                kept = self.__dict__.get(name)
+                if kept is None:
+                    kept = self.__dict__[name] = build()
         return kept
 
     @cached_property

@@ -273,6 +273,18 @@ def test_write_order_puts_a_parent_type_before_its_new_subtype():
     assert _order([], file) == ["add:z_parent", "add:a_child"]
 
 
+def test_write_order_adds_a_parent_type_before_a_retired_subtype_naming_it():
+    file = [term("a_child", parent_type="z_parent", status="retired"), term("z_parent")]
+    assert _order([], file) == ["add:z_parent", "add:a_child"]
+    # A parent type Loom holds stays after: its retire waits for its subtypes'.
+    loom = [term("z_parent"), term("a_child", parent_type="z_parent")]
+    file = [
+        term("z_parent", status="retired"),
+        term("a_child", parent_type="z_parent", status="retired"),
+    ]
+    assert _order(loom, file) == ["retire:a_child", "retire:z_parent"]
+
+
 def test_write_order_retires_subtypes_before_their_parent():
     loom = [term("a_parent"), term("b_child", parent_type="a_parent")]
     file = [

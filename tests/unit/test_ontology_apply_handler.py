@@ -21,8 +21,9 @@ three-way plan still plans the term; a base's ref takes its id form from its rep
 alone, so one written as a path, or whose code is gone, is removed when the file drops or
 replaces it, one in no repository the caller reads stays text, and a base's terms do not
 count against the refs bound; a file's ref that names a stored ref in another form is not
-read in the index; and the facet fields a derived rule projects are read once per plan,
-before the claim when the file states the rule."""
+read in the index; the facet fields a derived rule projects are read once per plan,
+before the claim when the file states the rule; and a file of retired subtypes, under a
+type it adds or one retired too, applies to an empty namespace."""
 
 from __future__ import annotations
 
@@ -473,6 +474,34 @@ async def test_a_plan_answers_how_many_types_extraction_offers_per_input(
     out = await _plan(_doc({"name": "customer"}))
     assert out.offered_per_input == ontology_offer.OFFERED_ONTOLOGY_NAMES
     assert out.types_accepted == 1
+
+
+async def test_a_file_of_retired_subtypes_applies_to_an_empty_namespace(
+    table: Ontology, fleet: list[int], clock: list[datetime], ms_clock: list[datetime]
+) -> None:
+    """Fails when an apply checks a retired type's parent type before the row that adds
+    it, or refuses a parent type that is retired too: the export of a namespace holding a
+    retired subtype, or a subtree retired with its subtypes, would not apply elsewhere. A
+    parent type no row names is still refused."""
+    document = _doc(
+        {"name": "service"},
+        {"name": "microservice", "parent_type": "service", "status": "retired"},
+        {"name": "legacy", "status": "retired"},
+        {"name": "daemon", "parent_type": "legacy", "status": "retired"},
+    )
+    out = await _apply(document)
+    assert (out.applied.written, out.totals) == (4, {"add": 4})
+    stored = {name: (r["status"], r["parent_type"]) for name, r in _stored(table).items()}
+    assert stored == {
+        "daemon": ("tombstoned", "legacy"),
+        "legacy": ("tombstoned", ""),
+        "microservice": ("tombstoned", "service"),
+        "service": ("accepted", ""),
+    }
+    orphan = _doc({"name": "worker", "parent_type": "missing", "status": "retired"})
+    row = {r.name: r for r in (await _plan(orphan)).rows}["worker"]
+    assert row.action == "refused" and row.refusal is not None
+    assert (row.refusal.reason, row.refusal.field) == ("parent_type_unknown", "parent_type")
 
 
 def _no_ref_read(monkeypatch: pytest.MonkeyPatch) -> None:

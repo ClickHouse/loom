@@ -12,7 +12,6 @@ from typing import Any
 from server.core import cut_deadline
 from server.core.errors import VectorInputTooLargeError
 from server.llm import endpoint_posture
-from server.memory.app.search import type_check
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.evidence import keep_one_hint
 from server.memory.app.search.scoring import drop_rerank_trail
@@ -145,9 +144,8 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
                 handle_memory_search(retry_input), ctx.search_budget.remaining_wall_s()
             )
             final_hits = merge_retry_rows(final_hits, retry_out.results, input.namespace)
-            scope = ctx.type_scope if type_check.asked(input) else None
-            if scope is not None and retry_out.type_check is not None:
-                scope.add_pass(retry_out.type_check)
+            if ctx.type_scope is not None and retry_out.type_check is not None:
+                ctx.type_scope.add_pass(retry_out.type_check)
             if getattr(input, "quality_filter", False):
                 # Each pass kept its own hint, and the first pass's may be parked for the
                 # next page: one stored hint is left across the window and the tail.
