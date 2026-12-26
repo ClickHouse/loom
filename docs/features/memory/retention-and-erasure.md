@@ -944,7 +944,14 @@ flowchart TD
   `source_id` stay as written. `knowledge.reads` counts a `knowledge.get` call on a
   rewritten row under no document, a history rule's `args_equal` on a rewritten entry
   does not match the row, the mentor counts no large set and no tracker-tagged set for a
-  rewritten row, and the skill fetch counts leave it out.
+  rewritten row, and the skill fetch counts leave it out. A user erasure also rewrites,
+  on every other row of the org's request ledger, each entry of `args` under `subject`
+  or `read_user_id`, on the request side and the result side, whose value is the user's
+  id or a spelling the directory ties to them, alone or after `user:`, in any letter
+  case, and the digest of that call's arguments (`_sha256`). Such a row keeps its
+  caller's `user_id` and `subject`, its `memory_key`, every other entry and its cost.
+  One mutation per ledger table rewrites both kinds of row and reads the `args` of every
+  row of the org, and the step's `rows_affected` counts both.
 - **Mentor profiles.** Each server process keeps an agent's
   [mentor](../namespaces-and-sharing.md#the-mentor) profile for at most
   `LOOM_MENTOR_TTL_SECONDS`, built from its read of the agent or, under a plain label

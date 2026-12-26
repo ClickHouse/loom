@@ -532,6 +532,9 @@ RUN_READ_READER_UP_TO = f"({RUN_READ_READER} AND first_read_at <= {{recorded_at:
 # user's spellings. A read records a person audience under their login handle,
 # whichever spelling the request sent.
 EVENT_AUDIENCE_USER = f"has({_USER_AUDIENCES}, lowerUTF8(audience))"
+# Each of the user's spellings as an `args` entry holds a user: alone, and as the
+# principal `user:<s>` (`spellings`, as for `EVENT_AUDIENCE_USER`).
+EVENT_USER_FORMS = f"arrayConcat({{spellings:Array(String)}}, {_USER_AUDIENCES})"
 
 
 def _other_principal(column: str) -> str:
