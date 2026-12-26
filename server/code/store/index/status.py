@@ -392,21 +392,26 @@ class StatusMixin(CodeRepoBase):
     ) -> dict[str, int]:
         """Live row counts per code table for one namespace.
 
-        Pass the namespace's `table_counts` entry from `all_state` or
-        `all_state_many` as `shared_state` to save a second read.
+        Without a fingerprint, read the namespace state once for both the
+        fingerprint and the counts. Callers holding that state can pass
+        `counts_fingerprint(state)` and its `table_counts` entry directly.
 
-        The process cache serves counts while `counts_fingerprint(state)` matches,
-        up to `max_age_s` for changes that leave the watermarks alone. Without a
-        fingerprint the reader computes one from `all_state`. A cache miss uses
-        the published row when available, saving seven `FINAL` scans per namespace.
+        Embedding recovery can republish counts at the same head. A published
+        row takes precedence over conflicting cached counts. Otherwise the cache
+        serves counts while `counts_fingerprint(state)` matches, up to `max_age_s`.
         """
         if fingerprint is None:
-            fingerprint = counts_fingerprint(await self.all_state(org, ns))
+            state = await self.all_state(org, ns)
+            fingerprint = counts_fingerprint(state)
+            if shared_state is None:
+                shared_state = state.get("table_counts")
         key = (org, ns)
         hit = _COUNTS_CACHE.get(key)
         now = time.monotonic()
+        shared = parse_shared_counts(shared_state)
         if hit is not None and hit[0] == fingerprint and now - hit[1] < max_age_s:
-            return dict(hit[2])
+            if shared is None or shared == hit[2]:
+                return dict(hit[2])
         # The process cache is one of N web workers and dies
         # with every colour; the shared row in code_index_state is written
         # by whoever last computed (the ingest pass after it moved the
@@ -415,11 +420,8 @@ class StatusMixin(CodeRepoBase):
         # a few minutes old beats a FINAL scan per table per poll —
         # and the worker refreshes it on its next pass. Only a namespace with
         # no row at all is scanned by a reader.
-        shared = (
-            self._parse_shared_counts(shared_state.get("value"))
-            if shared_state is not None
-            else await self._shared_counts(org, ns)
-        )
+        if shared_state is None:
+            shared = await self._shared_counts(org, ns)
         if shared is not None:
             _COUNTS_CACHE.put(key, (fingerprint, now, dict(shared)))
             return dict(shared)
@@ -446,11 +448,11 @@ class StatusMixin(CodeRepoBase):
             return None
         try:
             parsed = json.loads(raw)
-        except (TypeError, ValueError):
+            if not isinstance(parsed, dict) or not parsed:
+                return None
+            counts = {str(k): int(v) for k, v in parsed.items()}
+        except (TypeError, ValueError, OverflowError):
             return None
-        if not isinstance(parsed, dict) or not parsed:
-            return None
-        counts = {str(k): int(v) for k, v in parsed.items()}
         # All zeros is a row written before the namespace held anything (a reader of a new
         # index); nothing republishes it for a namespace no writer moves.
         return counts if any(counts.values()) else None
