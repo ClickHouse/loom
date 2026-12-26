@@ -1,5 +1,5 @@
 """The commit's admission (`admission.admit`), asked by a handler before its commit, over
-the live versions of the key, the ones its request is not served included."""
+the heads the commit judges."""
 
 from __future__ import annotations
 
@@ -10,10 +10,11 @@ from server.core.hashing import sha256_value
 from server.core.repo_base import _CHClient
 from server.memory.domain.admission import admit
 from server.memory.domain.labels import Pair
-from server.memory.domain.proposal_review import row_identity, served_sha256
+from server.memory.domain.proposal_review import other_name, row_identity, served_sha256
 from server.memory.domain.protection import person_verified
 from server.memory.store import protection_gate, review_gate, suite_gate
-from server.memory.store.rows import MemoryRow
+from server.memory.store.reads import memory_rows_by_identity_keys
+from server.memory.store.rows import MemoryRow, identity_key
 
 
 def _of_another_text(head: MemoryRow, row: Mapping[str, Any]) -> MemoryRow:
@@ -25,17 +26,21 @@ def _of_another_text(head: MemoryRow, row: Mapping[str, Any]) -> MemoryRow:
     return head.model_copy(update={"value": text, "content_sha256": sha, **verified})
 
 
-async def admit_served(
+async def admit_early(
     row: Mapping[str, Any], pair: Pair[MemoryRow], *, ch: _CHClient | None = None
 ) -> None:
-    """Admit `row` over the live versions of its key (`pair`), or raise the refusal its
-    commit would. A version the request is not served counts as one of another text, so the
-    answer is the same whether or not `row` repeats it."""
+    """Admit `row` over the heads of its key under both names, a deleted one included, or
+    raise the refusal its commit would. A version of `pair` the request is not served counts
+    as one of another text, so the answer is the same whether or not `row` repeats it."""
     writer = review_gate.writer()
     rules = await review_gate.rules_for([row], writer=writer, ch=ch)
     suite = await suite_gate.read([row], ch)
-    heads = {row_identity(h): h for h in pair.admitted(pair.live)}
-    heads |= {row_identity(h): _of_another_text(h, row) for h in pair.hidden}
+    key = identity_key(row)
+    current = await memory_rows_by_identity_keys(
+        [key, other_name(key)], ch=ch, sequential=True, include_tombstoned=True
+    )
+    hidden = {row_identity(h) for h in pair.hidden}
+    heads = {k: _of_another_text(h, row) if k in hidden else h for k, h in current.items()}
     async with protection_gate.refusals():
         admit(
             [row],
@@ -55,4 +60,4 @@ async def refuse_hidden_text(
     the head it lands over, whoever may read that head, so its answer would tell that the text
     is that version's. Reads nothing where no hidden version says what `row` does."""
     if any(served_sha256(h) == served_sha256(row) for h in pair.hidden):
-        await admit_served(row, pair, ch=ch)
+        await admit_early(row, pair, ch=ch)

@@ -634,9 +634,9 @@ async def _shared_row(
     columns when `label` names a namespace, with its label's removals otherwise, and filed
     under `user`. Also the live versions of its key under the other name, which the write
     supersedes once the row is in. The versions it replaces or supersedes are judged first
-    (`_refuse_held`, for a text a version the request is not served holds too the commit's
-    admission, and for a labelled copy the namespace's protection, which judges any other at
-    its commit), then a labelled label's set and removal entries are written
+    (`_refuse_held`, then for a labelled copy the namespace's protection, which judges any
+    other at its commit, then the commit's admission where a version the request is not
+    served has the copy's text), then a labelled label's set and removal entries are written
     (`labels.record_write`)."""
     import server.memory.store as memory_repo
 

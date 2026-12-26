@@ -176,6 +176,11 @@ async def test_a_labelled_text_a_hidden_version_holds_is_refused_as_any_other(
         return review_gate.CommitRules(ON, frozenset())
 
     monkeypatch.setattr(review_gate, "rules_for", rules_for)
+
+    async def heads(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return _heads(apart)
+
+    monkeypatch.setattr(early_admission, "memory_rows_by_identity_keys", heads)
     monkeypatch.setattr(review_gate, "_writer", lambda: BOT)
     with pytest.raises(AuthInsufficientError):
         await early_admission.refuse_hidden_text(row, Pair(None, (apart,), (apart,)))

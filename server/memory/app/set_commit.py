@@ -931,7 +931,7 @@ async def _refuse_as_commit(w: _SetWrite, ch: Any) -> None:
     admission's too, since a batch answers what a required suite holds. A merge and a
     pinned rejection insert no row, and are answered before it as the write answers them."""
     if w.input._audited_as != "memory.set" and w.pair is not None:
-        await early_admission.admit_served(w.memory_row, w.pair, ch=ch)
+        await early_admission.admit_early(w.memory_row, w.pair, ch=ch)
     await refusals.check_rows(ch, [w.memory_row])
 
 

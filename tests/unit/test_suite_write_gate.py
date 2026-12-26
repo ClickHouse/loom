@@ -17,7 +17,6 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
-    AuthInsufficientError,
     BackendUnavailableError,
     ChecksRequiredError,
     LoomServerError,
@@ -32,7 +31,6 @@ from server.memory.app import suite_holds
 from server.memory.domain import suite_gate as gate
 from server.memory.domain.admission import admit, other_names
 from server.memory.domain.labels import Pair
-from server.memory.domain.protection import MemoryProtectedError
 from server.memory.domain.suite_gate import Check, Held, SuiteAnswer
 from server.memory.store import early_admission, refusals, review_gate, write_fence
 from server.memory.store import suite_gate as gate_read
@@ -599,11 +597,18 @@ async def test_a_text_a_hidden_version_holds_is_refused_as_any_other(
         return review_gate.CommitRules(RULE_OFF, frozenset())
 
     monkeypatch.setattr(gate_read, "_reader", reader)
+    heads = [hidden]
+
+    async def read(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return _heads(*heads)
+
     monkeypatch.setattr(review_gate, "rules_for", rules_for)
+    monkeypatch.setattr(early_admission, "memory_rows_by_identity_keys", read)
     with pytest.raises(ChecksRequiredError):
         await early_admission.refuse_hidden_text(row, Pair(None, (hidden,), (hidden,)))
     assert asked == [shadow_of("ns")]
     told = _row(value=_NEW)
+    heads.append(told)
     await early_admission.refuse_hidden_text(row, Pair(told, (hidden,), (told, hidden)))
     asked.clear()
     await early_admission.refuse_hidden_text(row, Pair(None, (_row(**label),), (hidden,)))
@@ -620,50 +625,58 @@ _VERIFIED = {
 
 
 @pytest.mark.suite_gate
-@pytest.mark.parametrize("namespace", ["ns", shadow_of("ns")])
-@pytest.mark.parametrize(
-    ("columns", "refused"),
-    [
-        ({}, ChecksRequiredError),
-        (_PROPOSED, AuthInsufficientError),
-        (_VERIFIED, MemoryProtectedError),
-        ({**_PROPOSED, **_VERIFIED}, AuthInsufficientError),
-    ],
-)
+@pytest.mark.parametrize("written", ["ns", shadow_of("ns")])
+@pytest.mark.parametrize("held", ["ns", shadow_of("ns")])
+@pytest.mark.parametrize("proposal", [None, "live", "deleted"])
+@pytest.mark.parametrize("columns", [{}, _PROPOSED, _VERIFIED, {**_PROPOSED, **_VERIFIED}])
 async def test_a_hidden_versions_text_is_refused_as_its_commit_refuses_another_text(
     monkeypatch: pytest.MonkeyPatch,
-    namespace: str,
+    written: str,
+    held: str,
+    proposal: str | None,
     columns: dict[str, Any],
-    refused: type[LoomServerError],
 ) -> None:
-    """Fails when a write that repeats a version its request is not served, in the target or
-    in its derived shadow, is refused otherwise than another text over that version is: the
-    difference would tell the text."""
-    hidden = _row(namespace=namespace, value=_NEW, **columns)
+    """Fails when a write that repeats a version its request is not served is refused
+    otherwise than another text is: the difference would tell the text. The version is held
+    under either name of the key, the write is stored under either, and the key's other head
+    may be a proposal, a deleted one included."""
+    hidden = _row(namespace=held, value=_NEW, **columns)
+    heads = [hidden]
+    if proposal:
+        gone = None if proposal == "live" else datetime(2026, 1, 1)
+        name = "ns" if held != "ns" else shadow_of("ns")
+        heads.append(_row(namespace=name, value="Later.", tombstoned_at=gone, **_PROPOSED))
+    row = {"namespace": written, "status": "active", "requires_review": False}
+    row |= {"verified_by": "", "verified_at": None, "verified_sha256": ""}
+    repeats, another = (_next(hidden, value=v, **row) for v in (_NEW, _OLD))
     protection = frozenset({("o", "ns")})
 
     async def reader(org: str, namespace: str, pairs: Any, _ch: Any) -> SuiteAnswer:
-        return _answer(_next(hidden, value=_NEW, status="active"))
+        return _answer(repeats)
 
     async def rules_for(*_a: Any, **_k: Any) -> review_gate.CommitRules:
         return review_gate.CommitRules(RULE_OFF, protection)
 
+    async def read(keys: Any, **kwargs: Any) -> dict[Any, Any]:
+        assert kwargs["sequential"] and kwargs["include_tombstoned"]
+        return {k: h for k, h in _heads(*heads).items() if k in keys}
+
     monkeypatch.setattr(gate_read, "_reader", reader)
     monkeypatch.setattr(review_gate, "rules_for", rules_for)
-    plain = {"status": "active", "requires_review": False}
-    plain |= {"verified_by": "", "verified_at": None}
-    repeats, another = (_next(hidden, value=v, **plain) for v in (_NEW, _OLD))
-    with pytest.raises(refused) as commit:
+    monkeypatch.setattr(early_admission, "memory_rows_by_identity_keys", read)
+    with pytest.raises(LoomServerError) as commit:
         admit(
             [another],
-            _heads(hidden),
+            _heads(*heads),
             writer=review_gate.writer(),
             rules=RULE_OFF,
             protection=protection,
             suite=_answer(another),
         )
-    with pytest.raises(refused) as early:
-        await early_admission.refuse_hidden_text(repeats, Pair(None, (hidden,), (hidden,)))
+    live = tuple(h for h in heads if h.tombstoned_at is None)
+    with pytest.raises(LoomServerError) as early:
+        await early_admission.refuse_hidden_text(repeats, Pair(None, live, live))
+    assert type(early.value) is type(commit.value)
     assert early.value.message.replace(sha256_value(_NEW), "") == commit.value.message.replace(
         sha256_value(_OLD), ""
     )
