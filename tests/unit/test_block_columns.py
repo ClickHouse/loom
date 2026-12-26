@@ -344,9 +344,9 @@ class _Async:
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
         if sql == preflight.replicas_sql("version()", reachable=True):
-            return [{"version": version} for version in self.versions]
+            return [{"version()": version} for version in self.versions]
         if sql == preflight.replicas_sql("version()", cluster=""):
-            return [{"version": self.versions[0]}]  # this server, read beside a cluster
+            return [{"version()": self.versions[0]}]  # this server, read beside a cluster
         assert sql == bc.CARRIERS_SQL and params == {"db": "loom"}
         self.catalog_reads += 1
         return [{"name": name} for name in self.carriers]
@@ -415,7 +415,7 @@ async def test_the_release_read_of_a_restamp_takes_this_server_beside_the_listed
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the release read of a restamp leaves this server out. A cluster need not
-    list it, and it sends the statement: a patch then goes to a release that refuses it at
+    list it, and it runs the statement: a patch then goes to a release that refuses it at
     every pass, and the read has no row to take the newest of once every listed replica is
     down."""
     from server.settings import settings
@@ -430,7 +430,8 @@ async def test_the_release_read_of_a_restamp_takes_this_server_beside_the_listed
                 return [{"version()": version} for version in self.versions[1:]]
             return await super().query_all(sql, params)
 
-    patches, takes, refuses = retention_state.restamp_patches, "26.11.18.10", "26.12.7.8"
+    patches = retention_state.restamp_patches
+    takes, refuses = "26.11.18.10", "26.12.7.8"
     # No listed replica answers.
     assert await patches(Listed("1", ["memory"], (takes,))) == {"loom.memory"}
     assert await patches(Listed("1", ["memory"], (refuses,))) == frozenset()
