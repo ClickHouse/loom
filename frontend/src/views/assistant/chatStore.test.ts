@@ -12,6 +12,7 @@ import {
   readSteps,
   refusalReason,
   resetChat,
+  retry,
   turnFailure,
   useChat,
   type Turn,
@@ -165,10 +166,21 @@ describe("a clarification", () => {
     expect(useChat.getState().choosing).toBeNull();
   });
 
-  it("asks a search question with clarify false: its card has no buttons", async () => {
-    ask("How many deploys failed last week?", "team", { context: null, item: null }, null, { clarify: false });
+  it("asks a turn a choice asked again with clarify false, so it stays answered", async () => {
+    ask("How many deploys failed last week?", "team");
     await ended();
-    expect(bodies[0].loom).toEqual({ clarify: false });
+    choose(useChat.getState().turns[0].id, CHOICES.choices[1].value, "team");
+    await ended();
+    retry(useChat.getState().turns[1].id, "team");
+    await ended();
+    expect(bodies.map((b) => b.loom)).toEqual([{ clarify: true }, { clarify: false }, { clarify: false }]);
+    // Asked again in its place, still a chosen turn.
+    const turns = useChat.getState().turns;
+    expect(turns.map((t) => t.question)).toEqual([
+      "How many deploys failed last week?",
+      "How many deploys failed in staging last week?",
+    ]);
+    expect(turns[1].chosen).toBe(true);
   });
 });
 

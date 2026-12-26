@@ -1155,7 +1155,7 @@ describe("a clarification", () => {
   const TEXT = "Which environment do you mean?\n\n1. Production\n2. Staging (recommended)\n3. Both";
 
   /** The panel with one question asked and answered by a clarification whose support is
-   *  none after its searches, one leg of them skipped. */
+   *  none after its searches, one leg of them skipped, that ended at the wrap-up. */
   async function clarified() {
     const s = sse();
     answers.push(() => s);
@@ -1171,7 +1171,13 @@ describe("a clarification", () => {
           citations: [],
           support: "none",
           searched: ["Wiki"],
-          coverage: { complete: false, legs: [{ leg: "conversations", state: "skipped" }], summary: "" },
+          coverage: {
+            complete: false,
+            legs: [{ leg: "conversations", state: "skipped" }],
+            summary: "Conversations were not searched.",
+          },
+          wrapped_up: true,
+          not_checked: [{ op: "search.query", label: "Searching Wiki" }],
           clarification: CHOICES,
         })}\n\n`,
       );
@@ -1194,10 +1200,20 @@ describe("a clarification", () => {
         .map((b) => b.textContent),
     ).toEqual(["Production", "Staging · Recommended", "Both"]);
     for (const label of ["Production", "Both"]) expect(within(turn).getAllByText(label)).toHaveLength(1);
-    // A question, not an abstention: what it searched is not listed.
+    // Each button shows, and is described by, the whole question a click sends.
+    for (const c of CHOICES.choices) {
+      const name = c.label === "Staging" ? "Staging · Recommended" : c.label;
+      expect(within(group).getByRole("button", { name })).toHaveAccessibleDescription(c.value);
+      expect(within(group).getByText(c.value)).toBeVisible();
+    }
+    // A question, not an abstention or an answer cut short: what it searched, missed or
+    // stopped before is not listed.
     expect(turn).not.toHaveTextContent("Searched:");
     expect(turn).not.toHaveTextContent("Not searched:");
+    expect(turn).not.toHaveTextContent("I stopped early");
+    expect(turn).not.toHaveTextContent("Conversations were not searched.");
     expect(screen.queryByTestId("assistant-abstention")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("assistant-wrapped-up")).not.toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
   });
 

@@ -40,6 +40,7 @@ const chats = vi.hoisted(
       namespace: string;
       messages: ChatMessage[];
       on: ChatHandlers;
+      loom?: { clarify: boolean };
       end: () => void;
       fail: (e: unknown) => void;
     }>,
@@ -49,8 +50,8 @@ vi.mock("../api/assistantChat", async (importOriginal) => {
   return {
     ...actual,
     streamAssistantChat: vi.fn(
-      (namespace: string, messages: ChatMessage[], on: ChatHandlers) =>
-        new Promise<void>((end, fail) => chats.push({ namespace, messages, on, end, fail })),
+      (namespace: string, messages: ChatMessage[], on: ChatHandlers, _signal: AbortSignal, loom?: { clarify: boolean }) =>
+        new Promise<void>((end, fail) => chats.push({ namespace, messages, on, loom, end, fail })),
     ),
   };
 });
@@ -212,6 +213,8 @@ describe("the search's answer card", () => {
     expect(chats[0].messages).toEqual([
       { role: "user", content: "Context: Memories page\n\nhow often are invoices sent?" },
     ]);
+    // The card has no buttons for choices, so its answer never asks which reading is meant.
+    expect(chats[0].loom).toEqual({ clarify: false });
     expect(useDock.getState().working).toBe(true);
     await answer("Invoices go out **weekly**, on Fridays.");
     const card = screen.getByTestId("search-answer");

@@ -546,8 +546,9 @@ header value a request cannot carry, or an `Authorization`, raises the `input`
 `LoomError` before anything is sent. A citation or name that fails its check gets the
 answer one correction turn
 ([the correction turn](../architecture/assistant.md#the-correction-turn)), and a
-`loom.text_retry` event voids the text streamed so far: the pieces already yielded stay
-yielded, and `AssistantAnswer.text` holds only the text written after it.
+`loom.text_retry` event voids the text streamed so far, as it does when a clarification
+replaces it: the pieces already yielded stay yielded, and `AssistantAnswer.text` holds
+only the text written after it.
 `citation_retry=False` turns the turn off. `require_quotes=True` refuses an answer whose
 doc, memory or live citation carries no verified quote, and an answer from a server that
 did not apply it, one with such a citation without a quote, raises `NotAppliedError`. With `progress=True` the stream also yields an

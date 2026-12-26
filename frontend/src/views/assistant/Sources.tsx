@@ -146,7 +146,8 @@ export function Sources({
   /** What the answer's reads covered; null from a server that sends none. */
   coverage?: ReadCoverage | null;
   /** The answer asks which reading is meant: its support is none, but it is a question,
-   *  not an abstention, so what it searched is not listed. */
+   *  not an abstention or an answer cut short, so what it searched, missed or stopped
+   *  before is not listed. */
   clarifying?: boolean;
 }) {
   const inspect = useStore((s) => s.inspect);
@@ -186,8 +187,8 @@ export function Sources({
     .sort((a, b) => rank(a.c) - rank(b.c));
   const lines = support === "none" && scope && !clarifying ? abstentionLines(scope) : null;
   const abstention = lines && (lines.searched !== null || lines.notSearched.length > 0) ? lines : null;
-  const gap = coverage?.complete === false && !!coverage.summary;
-  const wrapUp = scope ? wrapUpLine(scope) : null;
+  const gap = !clarifying && coverage?.complete === false && !!coverage.summary;
+  const wrapUp = scope && !clarifying ? wrapUpLine(scope) : null;
   if (!label && citations.length === 0 && !abstention && !gap && !wrapUp) return null;
   return (
     <div className="mt-2 space-y-1" data-testid="assistant-sources">
@@ -304,7 +305,7 @@ export function Sources({
           </ul>
         </>
       )}
-      <CoverageNote coverage={coverage} />
+      {gap && <CoverageNote coverage={coverage} />}
     </div>
   );
 }

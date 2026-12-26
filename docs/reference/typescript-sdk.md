@@ -389,8 +389,8 @@ choices ([asking which one](../architecture/assistant.md#asking-which-one)); `nu
 answer, one that is malformed, and from an older server, which answers as usual. A
 `{ type: "textRetry" }` event says the text yielded so far is void: a citation or name
 failed its check and the answer writes its text again in its one correction turn
-([the correction turn](../architecture/assistant.md#the-correction-turn)), and the
-answer's `text` holds only the text after the last one. `citationRetry: false` turns the
+([the correction turn](../architecture/assistant.md#the-correction-turn)), or a
+clarification replaces it, and the answer's `text` holds only the text after the last one. `citationRetry: false` turns the
 turn off. `requireQuotes: true` refuses an answer whose doc, memory or live citation
 carries no verified quote; an answer from a server that did not apply it, one with such a
 citation without a quote, throws `NotAppliedError`. The live

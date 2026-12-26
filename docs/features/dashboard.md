@@ -2893,13 +2893,16 @@ searched ("Searched: Wiki; all sources") and each part it did not search, with i
 any reason ("Not searched: conversations (cut off: ran out of time)"), by
 [one rule](../architecture/assistant.md#what-an-abstention-lists). A question asked in the
 panel may be answered with a question in its place, when it has two or more readings
-([asking which one](../architecture/assistant.md#asking-which-one)): the answer shows that
-question, then one button per reading, in a group named by the question, the recommended one
-reading "· Recommended" and taking the focus when the answer ends in the open panel (not
-when the conversation is opened again from History). The answer lists nothing it searched,
-since it is a question, not an abstention. A button sends its reading's whole question as
-the next turn, which is answered rather than asked about again; the earlier turn's buttons
-are then spent. A question asked from the search's answer card is always answered. When the answer's reads
+([asking which one](../architecture/assistant.md#asking-which-one)): its text streams as
+that question with the numbered readings, and once the answer's checks arrive the question
+alone takes its place, then one button per reading, in a group named by the question, the
+recommended one reading "· Recommended" and taking the focus when the answer ends in the open
+panel (not when the conversation is opened again from History). Beside each button is the
+whole question it sends, which the model wrote, so it is read before a click asks it. The
+answer lists nothing it searched, missed or stopped before, since it is a question, not an
+abstention. A button sends its question as the next turn, which is answered rather than
+asked about again, as it is when asked again; the earlier turn's buttons are then spent. A
+question asked from the search's answer card is always answered. When the answer's reads
 were not complete, a source behind or a count withheld, the server's sentence for it follows
 the sources. While it answers, its working line shows the label of its latest step
 ("Searching Issues, Wiki", "Reading Release checklist", then "Writing the answer" once its

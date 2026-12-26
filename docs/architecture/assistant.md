@@ -819,19 +819,23 @@ send two prefixes, each byte-stable ([prompt caching](#prompt-caching)).
 A declaration takes `question` (at most 300 characters), two or three `choices`, each a
 `label` of at most 60 characters, the words a button shows, and a `value` of at most 300,
 the whole question the choice asks, and `recommended`, the index of the choice most
-likely meant. Two choices never share a label, case aside, or a value. A declaration
-outside that shape is refused with a [recoverable result](#recoverable-results),
+likely meant. Each text is stripped of outer spaces first, so a blank one is refused, and
+two choices never share a label, case aside, or a value. A declaration outside that shape
+is refused with a [recoverable result](#recoverable-results),
 `{"error": {"code": "VALIDATION_FAILED", "message"}}`, and counted as one tool call, so
-the model can correct it or answer instead.
+the model can correct it or answer instead; after the [wrap-up](#wrap-up), a turn of them
+counts toward switching the tools off, as a turn of refused calls does.
 
 The first valid declaration of a turn ends the answer: no other call of that turn is sent,
-the declaration adds no step, and no tool call is counted for it. A declaration at the
-[wrap-up](#wrap-up) ends the answer too. Text the answer wrote before it is voided
+the declaration adds no step, and no tool call is counted for it. A call beside it that is
+outside the answer's plan, a tool it was not offered or an address argument, still ends the
+answer as `tool_outside_plan`. A declaration at the [wrap-up](#wrap-up) ends the answer too. Text the answer wrote before it is voided
 (`loom.text_retry`). The answer's text is the question followed by the numbered choices,
 the recommended one marked "(recommended)", so a client that reads only the text, and the
 history a follow-up sends, hold the choices. That text passes the citation and name
 checks an answer passes, without a [correction turn](#the-correction-turn): one that
-fails them refuses the answer, as an unverified citation or an unknown name.
+fails them refuses the answer, as an unverified citation or an unknown name, except in a
+correction turn, which then ends on the first text as one that cannot finish does.
 
 The answer carries `clarification`, `{"question", "choices": [{"label", "value"}],
 "recommended"}`, on `loom.citations`, in the whole chat response and in `assistant.ask`'s

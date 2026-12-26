@@ -155,6 +155,27 @@ def test_without_the_option_the_tool_is_not_offered_and_a_call_to_it_ends_the_an
 
 
 @pytest.mark.parametrize(
+    "outside",
+    [
+        ("loom_memory_delete", {"key": "errors"}),
+        (SEARCH, {"query": "errors", "url": "https://example.com"}),
+    ],
+    ids=["tool-not-offered", "address-argument"],
+)
+def test_a_call_outside_the_plan_beside_a_valid_declaration_still_ends_the_answer(
+    monkeypatch, outside
+):
+    answer, events, _, sent = _answer(
+        monkeypatch, [Turn(calls=[outside, ("loom_clarify", CHOICES)])]
+    )
+    error = events[-1]["error"]
+    assert (error["code"], error["reason"]) == ("ASSISTANT_UPSTREAM_FAILED", "tool_outside_plan")
+    assert answer.clarification is None
+    # Only the host plan's reads were sent.
+    assert [args.get("query") for name, args in sent if name == SEARCH] == [QUESTION]
+
+
+@pytest.mark.parametrize(
     "invalid",
     [
         {**CHOICES, "choices": [*CHOICES["choices"], {"label": "Other", "value": "Other?"}]},
@@ -164,12 +185,21 @@ def test_without_the_option_the_tool_is_not_offered_and_a_call_to_it_ends_the_an
             **CHOICES,
             "choices": [CHOICES["choices"][0], {**CHOICES["choices"][1], "label": "api ERRORS"}],
         },
+        {
+            **CHOICES,
+            "choices": [CHOICES["choices"][0], {**CHOICES["choices"][1], "label": " API errors "}],
+        },
+        {**CHOICES, "question": "   "},
+        {**CHOICES, "choices": [{**CHOICES["choices"][0], "value": "\n"}, *CHOICES["choices"][1:]]},
     ],
     ids=[
         "four-choices",
         "recommended-past-the-limit",
         "recommended-past-the-choices",
         "same-label",
+        "same-label-but-spaces",
+        "blank-question",
+        "blank-value",
     ],
 )
 def test_an_invalid_declaration_is_refused_and_a_valid_one_then_ends_the_answer(
@@ -233,6 +263,24 @@ def test_a_declaration_at_wrap_up_still_ends_the_answer(monkeypatch):
     assert answer.completion.outcome == "needs_choice"
 
 
+def test_declarations_refused_after_the_wrap_up_switch_the_tools_off(monkeypatch):
+    """Past the wrap-up, a turn of refused declarations counts as a refused turn, whether
+    its call is counted or past the tool budget, so two of them switch the tools off."""
+    two = Turn(calls=[(SEARCH, {"query": "api errors"}), ("loom_memory_search", {"query": "jobs"})])
+    invalid = {**CHOICES, "recommended": 3}
+    turns = [
+        two,
+        Turn(calls=[("loom_clarify", invalid)]),
+        Turn(calls=[("loom_clarify", {**invalid, "question": "Which one?"})]),
+        "Nothing stored in Loom answers this.",
+    ]
+    answer, events, _, _ = _answer(monkeypatch, turns, assistant_max_tool_calls=4)
+    assert "loom.wrap_up" in _kinds(events)
+    assert (answer.state.calls_used, answer.state.refused_turns) == (4, 2)
+    assert "".join(answer.text) == "Nothing stored in Loom answers this."
+    assert answer.clarification is None
+
+
 QUERY = "SELECT source, count() AS n FROM docs_errors GROUP BY source ORDER BY source"
 QUERY_RESULT = {
     "columns": [{"name": "source", "type": "String"}, {"name": "n", "type": "UInt64"}],
@@ -275,6 +323,35 @@ def test_a_clarification_whose_citation_fails_its_check_refuses_the_answer(monke
     assert len(model.requests) == 1
     error = events[-1]["error"]
     assert (error["code"], error["reason"]) == ("ASSISTANT_UPSTREAM_FAILED", "unverified_citation")
+
+
+UNREAD = "The API answered 5xx [doc:kb://unread.md]."
+
+
+def test_a_correction_turn_may_ask_in_place_of_writing_again(monkeypatch):
+    answer, events, model, _ = _answer(
+        monkeypatch, [UNREAD, Turn(calls=[("loom_clarify", CHOICES)])]
+    )
+    assert len(model.requests) == 2
+    assert _kinds(events).count("loom.text_retry") == 1
+    assert answer.clarification == Clarification.model_validate(CHOICES)
+    assert "".join(answer.text) == clarify.text_of(answer.clarification)
+    assert answer.completion.outcome == "needs_choice"
+
+
+def test_a_correction_turn_whose_clarification_fails_its_check_ends_on_the_first_text(
+    monkeypatch,
+):
+    cited = {**CHOICES, "question": "Which errors [doc:kb://unread.md]?"}
+    answer, events, model, _ = _answer(monkeypatch, [UNREAD, Turn(calls=[("loom_clarify", cited)])])
+    assert len(model.requests) == 2
+    # The first text's retry, then the one that voids the correction turn's.
+    assert _kinds(events).count("loom.text_retry") == 2
+    assert "error" not in _kinds(events)
+    assert answer.clarification is None
+    assert "".join(answer.text) == UNREAD
+    assert _event(events, "loom.citations")["clarification"] is None
+    assert answer.completion.outcome != "needs_choice"
 
 
 def test_the_descriptor_is_offered_last_with_its_keys_in_order_and_the_same_bytes(

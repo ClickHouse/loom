@@ -1106,7 +1106,8 @@ async def _checked(ticket: Ticket, answer: Answer, *, require_quotes: bool) -> d
     A clarification (`agent.State.clarification`) is a question, not a claim: its support
     is `none`, and it carries no citation and no chart, a chart left out included. It
     gets no correction turn, so a citation or name in it that fails its check refuses
-    the answer."""
+    the answer (one written in a correction turn ends the answer on its first text
+    instead, `agent.run`)."""
     checked = answer.state.checked if answer.state else None
     if checked is None:
         raise AssistantUpstreamError(
