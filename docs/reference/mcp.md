@@ -837,6 +837,22 @@ the frozensets in `server/operations/toolsets.py`; `ops.capabilities` reports
 each op's `toolsets`. A second MCP registration on another toolset
 (`?toolset=tracker`, `?toolset=tasks`) adds a roster without changing the first.
 
+**Options a listing leaves out.** A tool's schema on a toolset lists its op's input fields
+minus a declared set: the identity and caller fields the server or the client fills
+(`org`, `agent`, `user_id`, `session_id`, `consumer`, `audience`), the options marked
+hidden, the fields only the dashboard sends, the options the hand-written `loom_search`
+schema leaves out, the options `coding`, `tasks` and `atomic` cut to keep under their
+ceilings (more `loom_search` options, and on `coding` the `labels` of `memory.set` and
+`working_memory.set` and three options of `decision.record`), the fixed sets of the
+`context` toolset, the `include_superseded` of the other roster's `loom_search` on a union
+with `context` (`core+context`, `coding+context`), and the arguments `assistant` sets or
+drops itself. A call that sends a left-out option is served under that option's own rules:
+an `org` the token cannot act in is refused, `loom_search` drops a `namespace` and names it
+in `ignored_args`, and `include_hidden` is refused over MCP. For each op with a contract,
+its page in the [operations reference](operations.md) prints the set per toolset.
+`tests/unit/test_mcp_stable_parity.py` fails when a listing of such an op differs from its
+fields minus that set.
+
 **Why the listing is small.** Every listed tool's name, description and schema
 is paid for in tokens on every turn of every session, and tool-selection
 accuracy falls as the list grows. The measured size of each listing is
@@ -1117,7 +1133,7 @@ The default listing is 9 tools, 22,962 bytes (23.0 KB) and 5,740 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 22,962 | 23.0 | 5,740 |
 | `core`, `compact` | 9 | 14,484 | 14.5 | 3,621 |
-| `core`, `full` | 9 | 109,191 | 109.2 | 27,297 |
+| `core`, `full` | 9 | 109,242 | 109.2 | 27,310 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,809 | 36.8 | 9,202 |
 | `coding`, `standard` | 24 | 42,870 | 42.9 | 10,717 |
 | `coding`, `compact` | 24 | 30,061 | 30.1 | 7,515 |
@@ -1148,7 +1164,7 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,968 | 11.0 | 2,742 |
 | `core+context`, `compact` | 11 | 22,195 | 22.2 | 5,548 |
 | `coding+context`, `compact` | 26 | 39,917 | 39.9 | 9,979 |
-| `all`, `full` | 89 | 679,550 | 679.5 | 169,887 |
+| `all`, `full` | 89 | 680,170 | 680.2 | 170,042 |
 | `coding+tracker`, `standard` | 34 | 53,928 | 53.9 | 13,482 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 170,926 | 170.9 | 42,731 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 96,729 | 96.7 | 24,182 |

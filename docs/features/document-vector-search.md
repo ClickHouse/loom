@@ -329,7 +329,7 @@ status reports each class's block with its `default` and `exact_tables`:
 | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `exact`       | A full-precision scan.                                                                                                                                         |
 | `codes_first` | A scan of the column's Quantized codes, rescored at full precision. A table whose vector column carries no codec is read exactly, and `exact_tables` names it. |
-| `hnsw`        | A graph index. Documents and memory.                                                                                                                           |
+| `hnsw`        | A graph index. Every class.                                                                                                                                    |
 | `ivf`         | A codes-first scan of the coded copy's clusters nearest the query. Documents only.                                                                             |
 
 A document search reads the documents default: a namespace keeps the method its row
@@ -343,18 +343,24 @@ does a write's conflict check candidate read: `exact` keeps the fact statement o
 codes, and `hnsw` is ranked by the scan, since a graph is built only for a namespace whose
 memory `method` row says `hnsw`
 ([vector methods of memory scopes](../architecture/memory-architecture.md#vector-methods-of-memory-scopes)).
-No search reads the other defaults. A default is changed
-by a platform administrator (`/v1/admin/settings.set`; an org admin is refused with a
-sentence that names it a platform setting), and a method this release does not serve for
-the class is refused.
+A code, conversation or session-digest search, an entity boost, a tracker similarity
+read and a category search each rank a namespace with no `method` row of their class by
+the class's default, and an `hnsw` default by the class's scan, since a graph is built
+only for a namespace whose own `method` row says `hnsw`
+([the class graph tables](../architecture/clickhouse.md#the-class-graph-tables)). A set
+of `hnsw` for one of these classes writes that row, after a dry run priced the graph by
+the class's rows in the namespace; a code branch is named `<repository>@<branch>`
+(`loom knowledge vector-search set hnsw --class code --namespace acme/webapp@main`). A
+default is changed by a platform administrator (`/v1/admin/settings.set`; an org admin
+is refused with a sentence that names it a platform setting), and a method this release
+does not serve for the class is refused.
 
 A namespace whose stored method is `ivf` is read through its clusters
 ([below](#namespaces-read-through-clusters)). A later release can store a method this
-one does not serve, or a method for another class or for a part of a namespace. This
-release ranks a namespace whose stored method it does not serve by the class's scan, so
-while a fleet runs both releases a search returns the same rows from either. A set to
-`brute_force` over such a stored method writes the class's scan. The documents
-default `ivf` is refused while a server below this release is live.
+one does not serve. This release ranks a namespace whose stored method it does not serve
+by the class's scan, so while a fleet runs both releases a search returns the same rows
+from either. A set to `brute_force` over such a stored method writes the class's scan.
+The documents default `ivf` is refused while a server below this release is live.
 
 ## Namespaces the upgrade kept on their scan
 
@@ -526,7 +532,7 @@ All are live settings ([configuration](../reference/configuration.md)).
 | `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`     | `200000`      | The live chunks from which a graph pays off; a dry run of `hnsw` below it warns.                                                                                                               |
 | `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`       | `hnsw`        | The default method of the documents class: `exact`, `codes_first`, `hnsw` or `ivf`.                                                                                                            |
 | `LOOM_VECTOR_METHOD_DEFAULT_MEMORY`          | `codes_first` | The default method of the memory class: `exact`, `codes_first` or `hnsw`.                                                                                                                      |
-| `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`         | `codes_first` | The default method of each other class (`CODE`, `CONVERSATIONS`, `ENTITIES`, `TRACKER`, `OTHER`): `exact` or `codes_first`.                                                                    |
+| `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`         | `codes_first` | The default method of each other class (`CODE`, `CONVERSATIONS`, `ENTITIES`, `TRACKER`, `OTHER`): `exact`, `codes_first` or `hnsw`.                                                            |
 | `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`     | `2200000`     | The rows of one namespace past which its coded copy is clustered, the rows a clustered read's probes are cut to, and the most rows of the copies one search reads whole.                       |
 | `LOOM_VECTOR_METHOD_THRESHOLD_<CLASS>`       | `1070000`     | The same for each other class. No read of this release uses them.                                                                                                                              |
 | `LOOM_VECTOR_HNSW_EF_SEARCH`                 | `256`         | The graph's candidate list while a search reads it, at least the candidates the read asks for.                                                                                                 |

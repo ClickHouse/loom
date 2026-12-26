@@ -165,6 +165,9 @@ OpName = Literal[
     "connection.disconnect",
     "connection.list",
     "consolidations.list",
+    "content.screen",
+    "content.screen_terms.list",
+    "content.screen_terms.set",
     "context.fetch",
     "context.offload",
     "context.pack",
@@ -791,6 +794,9 @@ OP_NAMES: tuple[str, ...] = (
     "connection.disconnect",
     "connection.list",
     "consolidations.list",
+    "content.screen",
+    "content.screen_terms.list",
+    "content.screen_terms.set",
     "context.fetch",
     "context.offload",
     "context.pack",
@@ -2572,6 +2578,42 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
         every_agent=True,
+    ),
+    "content.screen": OpSpec(
+        "content.screen",
+        "ContentScreenInput",
+        "ContentScreenBody",
+        "ContentScreenOutput",
+        True,
+        "viewer",
+        "experimental",
+        2500,
+        False,
+        True,
+    ),
+    "content.screen_terms.list": OpSpec(
+        "content.screen_terms.list",
+        "ContentScreenTermsListInput",
+        "ContentScreenTermsListBody",
+        "ContentScreenTermsListOutput",
+        True,
+        "org_admin",
+        "experimental",
+        500,
+        False,
+        False,
+    ),
+    "content.screen_terms.set": OpSpec(
+        "content.screen_terms.set",
+        "ContentScreenTermsSetInput",
+        "ContentScreenTermsSetBody",
+        "ContentScreenTermsSetOutput",
+        True,
+        "org_admin",
+        "experimental",
+        2000,
+        True,
+        False,
     ),
     "context.fetch": OpSpec(
         "context.fetch",
@@ -8981,7 +9023,19 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
 # field only a server that applied it sends ('': only `ignored_args` tells). A field
 # of each `entries` item is written `entries[].<name>`.
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
-    "assistant.ask": {"live": "live", "namespaces": "namespaces_read", "audience": "audience"},
+    "assistant.ask": {
+        "live": "live",
+        "namespaces": "namespaces_read",
+        "audience": "audience",
+        "answer_chars": "",
+        "charts": "",
+        "effort": "",
+        "history": "",
+        "history_budget_chars": "",
+        "include_per_item": "",
+        "question": "",
+        "turn_key": "",
+    },
     "audit.list": {
         "document": "",
         "document_day": "",
@@ -9028,7 +9082,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "supersedes": "",
         "audience": "audience",
     },
-    "delegation.consent_link": {"audiences": "audiences"},
+    "delegation.consent_link": {
+        "audiences": "audiences",
+        "client_state": "",
+        "code_challenge": "",
+        "platform_user_hint": "",
+        "return_url": "",
+    },
     "erasure.list": {"person_email": "", "reply_offset": ""},
     "facts.list": {
         "object_type": "",
@@ -9040,7 +9100,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "facts.traverse": {"closure": "", "node_types": "", "reply_offset": "", "audience": "audience"},
     "grants.create": {"field_classes": ""},
     "grants.revoke": {"dry_run": "dry_run"},
-    "insights.query": {"doc_sets": "doc_sets", "audience": "audience"},
+    "insights.query": {
+        "doc_sets": "doc_sets",
+        "audience": "audience",
+        "include_per_item": "",
+        "limit": "",
+        "reply_chars": "",
+        "sql": "",
+    },
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
@@ -9162,6 +9229,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "entries[].labels": "labels_applied",
         "entries[].replaces": "replaces_linked",
         "audience": "audience",
+        "entries": "",
+        "include_per_item": "",
+        "replace": "",
+        "source_class": "",
     },
     "knowledge.delete": {"expected_revision": "outcome", "audience": "audience"},
     "knowledge.get": {
@@ -9180,8 +9251,27 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "turns_cursor": "",
         "reply_offset": "",
         "audience": "audience",
+        "fields": "",
+        "include_per_item": "",
+        "include_superseded": "",
+        "known_as_of": "",
+        "reply_chars": "",
+        "reply_item_offset": "",
+        "reply_set": "",
+        "revision": "",
+        "source_uri": "",
     },
-    "knowledge.catalog": {"cursor": "", "audience": "audience"},
+    "knowledge.catalog": {
+        "cursor": "",
+        "audience": "audience",
+        "fields": "",
+        "include_items": "",
+        "include_per_item": "",
+        "kinds": "",
+        "namespaces": "",
+        "reply_chars": "",
+        "sources": "",
+    },
     "knowledge.citations.check": {"include_turns": "", "reply_offset": "", "audience": "audience"},
     "knowledge.grep": {"include_hidden": "", "reply_offset": "", "audience": "audience"},
     "knowledge.inspect": {
@@ -9339,6 +9429,33 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "private": "",
         "stage": "",
         "audience": "audience",
+        "char_limit": "",
+        "citations": "",
+        "classify": "",
+        "clear_expiry": "",
+        "confidence": "",
+        "dry_run": "",
+        "entities": "",
+        "evidence_class": "",
+        "expire_reason": "",
+        "files": "",
+        "if_match_sha256": "",
+        "include_per_item": "",
+        "memory_key": "",
+        "memory_type": "",
+        "on_expire": "",
+        "pinned": "",
+        "proposed": "",
+        "relations": "",
+        "sensitivity": "",
+        "source_class": "",
+        "source_resource_id": "",
+        "source_trace": "",
+        "tags": "",
+        "ttl_seconds": "",
+        "valid_at": "",
+        "valid_to": "",
+        "value": "",
     },
     "memory.update": {
         "clear_valid_to": "span",
@@ -9359,6 +9476,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "entries[].labels": "labels_applied",
         "entries[].entity_types": "types_resolved",
         "audience": "audience",
+        "contextualize": "",
+        "detect_updates": "",
+        "entries": "",
+        "include_per_item": "",
     },
     "memory.set_from_messages": {"source_class": "", "audience": "audience"},
     "namespace.worklist": {"upstream_key": "", "reply_offset": "", "audience": "audience"},
@@ -9399,6 +9520,38 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "until": "",
         "uri_prefix": "",
         "audience": "audience",
+        "as_of": "",
+        "bodies": "",
+        "body_budget_tokens": "",
+        "brute_force": "",
+        "collapse_sections": "",
+        "coverage": "",
+        "dedupe": "",
+        "fields": "",
+        "format": "",
+        "include_per_item": "",
+        "include_scoped": "",
+        "include_superseded": "",
+        "kinds_first": "",
+        "known_as_of": "",
+        "lexical_weight": "",
+        "literal": "",
+        "live": "",
+        "min_similarity": "",
+        "namespace_scope": "",
+        "narrow_spans": "",
+        "page": "",
+        "prefer": "",
+        "query": "",
+        "recipe": "",
+        "rerank": "",
+        "reviewed_only": "",
+        "rewrite": "",
+        "search_mode": "",
+        "sections": "",
+        "snippet_chars": "",
+        "tags": "",
+        "top_k": "",
     },
     "session.brief_list": {
         "branch": "",
@@ -9433,9 +9586,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "derived_from_complete": "label_checked",
         "derived_from_run": "label_checked",
         "labels": "label_checked",
+        "block_key": "",
+        "char_limit": "",
+        "content": "",
     },
     "agents.connected": {"reply_offset": ""},
     "assistant.feedback.list": {"audience": "audience"},
+    "assistant.feedback.submit": {"label": "", "note": ""},
     "blacklist.list": {"reply_offset": "", "audience": "audience"},
     "calibration.get": {"reply_offset": ""},
     "code.agent_sessions": {"reply_offset": ""},
@@ -9512,7 +9669,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "decision.outcome": {"audience": "audience"},
     "decision.pr_block": {"reply_offset": "", "audience": "audience"},
     "decision.review_queue": {"reply_offset": "", "audience": "audience"},
-    "delegation.list": {"reply_offset": ""},
+    "delegation.list": {
+        "reply_offset": "",
+        "bot": "",
+        "cursor": "",
+        "limit": "",
+        "person": "",
+        "reply_chars": "",
+        "reply_item_offset": "",
+        "reply_set": "",
+        "scope": "",
+    },
     "entity.decide": {"audience": "audience"},
     "entity.history": {"reply_offset": "", "audience": "audience"},
     "entity.suggestions": {"audience": "audience"},
@@ -9529,11 +9696,23 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "help.get": {"reply_offset": ""},
     "help.search": {"reply_offset": ""},
     "hypothesis.record": {"audience": "audience"},
-    "identity.members_in": {"reply_offset": ""},
+    "identity.members_in": {
+        "reply_offset": "",
+        "group": "",
+        "persons": "",
+        "reply_chars": "",
+        "reply_item_offset": "",
+        "reply_set": "",
+    },
     "inbox.list": {"reply_offset": "", "audience": "audience"},
     "inbox.policy_list": {"reply_offset": ""},
     "inbox.register": {"audience": "audience"},
-    "insights.catalog": {"reply_offset": ""},
+    "insights.catalog": {
+        "reply_offset": "",
+        "reply_chars": "",
+        "reply_item_offset": "",
+        "reply_set": "",
+    },
     "insights.sql_access": {"reply_offset": ""},
     "instance.bundle.get_part": {"audience": "audience"},
     "knowledge.composite.list": {"reply_offset": ""},
@@ -9558,7 +9737,22 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.legal_hold.release": {"audience": "audience"},
     "knowledge.legal_hold.update": {"audience": "audience"},
     "knowledge.links.audit": {"audience": "audience"},
-    "knowledge.query": {"reply_offset": "", "audience": "audience"},
+    "knowledge.query": {
+        "reply_offset": "",
+        "audience": "audience",
+        "aggregates": "",
+        "datasets": "",
+        "group_by": "",
+        "include_per_item": "",
+        "joins": "",
+        "limit": "",
+        "order_by": "",
+        "reply_chars": "",
+        "reply_item_offset": "",
+        "reply_set": "",
+        "select": "",
+        "where": "",
+    },
     "knowledge.reads": {"reply_offset": ""},
     "knowledge.reports.get": {"reply_offset": "", "audience": "audience"},
     "knowledge.reports.list": {"reply_offset": "", "audience": "audience"},
@@ -9577,7 +9771,20 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.suites.get": {"audience": "audience"},
     "learnings.list": {"reply_offset": "", "audience": "audience"},
     "learnings.quality": {"reply_offset": ""},
-    "live.query": {"audience": "audience"},
+    "live.query": {
+        "audience": "audience",
+        "calls": "",
+        "deadline_ms": "",
+        "format": "",
+        "handle": "",
+        "handle_ttl_s": "",
+        "include_per_item": "",
+        "limit": "",
+        "max_age_s": "",
+        "offset": "",
+        "reduce": "",
+        "reply_chars": "",
+    },
     "live.source.approve": {"audience": "audience"},
     "live.source.check": {"audience": "audience"},
     "live.source.list": {"reply_offset": "", "audience": "audience"},
@@ -9691,7 +9898,16 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "skill.list": {"reply_offset": "", "audience": "audience"},
     "skill.save": {"audience": "audience"},
     "skill.usage": {"reply_offset": ""},
-    "stewardship.get": {"reply_offset": "", "audience": "audience"},
+    "stewardship.get": {
+        "reply_offset": "",
+        "audience": "audience",
+        "include_per_item": "",
+        "reply_chars": "",
+        "reply_item_offset": "",
+        "reply_set": "",
+        "target_key": "",
+        "target_kind": "",
+    },
     "stewardship.list": {"reply_offset": "", "audience": "audience"},
     "stewardship.review": {"audience": "audience"},
     "task.accept": {"audience": "audience"},
@@ -9802,6 +10018,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_connection_disconnect": "connection.disconnect",
     "loom_connection_list": "connection.list",
     "loom_consolidations_list": "consolidations.list",
+    "loom_content_screen": "content.screen",
     "loom_context_fetch": "context.fetch",
     "loom_context_offload": "context.offload",
     "loom_context_pack": "context.pack",
@@ -10502,6 +10719,7 @@ class AssistantAskOutput(TypedDict, total=False):
     namespaces_read: NotRequired[Optional[list[str]]]
     namespaces_unread_count: NotRequired[Optional[int]]
     live: NotRequired[Optional[bool]]
+    screen_withheld: NotRequired[Literal["", "block", "unavailable"]]
 
 
 class AssistantCitation(TypedDict, total=False):
@@ -10809,6 +11027,7 @@ class ChartDropped(TypedDict, total=False):
             "too_many_series",
             "too_many_charts",
             "rows_cut",
+            "screened",
         ]
     ]
 
@@ -13504,6 +13723,7 @@ class CodeFilesInput(TypedDict, total=False):
     stem: NotRequired[str]
     path_prefix: NotRequired[str]
     limit: NotRequired[int]
+    include_declarations: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -13524,6 +13744,7 @@ class CodeFilesBody(TypedDict, total=False):
     stem: NotRequired[str]
     path_prefix: NotRequired[str]
     limit: NotRequired[int]
+    include_declarations: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -17377,6 +17598,105 @@ class ConsolidationRunRow(TypedDict, total=False):
     status: Required[str]
     failure_reason: Required[str]
     ran_at: Required[str]
+
+
+class ContentScreenInput(TypedDict, total=False):
+    "Check text a host is about to post where more people than the caller read it: what to"
+
+    reply_chars: NotRequired[Optional[int]]
+    org: Required[str]
+    namespace: Required[str]
+    text: Required[str]
+    destination: NotRequired[str]
+
+
+class ContentScreenBody(TypedDict, total=False):
+    "Check text a host is about to post where more people than the caller read it: what to"
+
+    reply_chars: NotRequired[Optional[int]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    text: Required[str]
+    destination: NotRequired[str]
+
+
+class ContentScreenOutput(TypedDict, total=False):
+    verdict: Required[Literal["pass", "redact", "block"]]
+    screened: Required[bool]
+    spans: NotRequired[list["ScreenSpan"]]
+    redacted: NotRequired[str]
+    revision: NotRequired[str]
+    enabled: Required[bool]
+
+
+class ScreenSpan(TypedDict, total=False):
+    start: Required[int]
+    end: Required[int]
+    kind: Required[Literal["email", "phone", "card", "term", "classifier"]]
+
+
+class ContentScreenTermsListInput(TypedDict, total=False):
+    "List the org's outbound screen terms by id, a page at a time, with each detector's"
+
+    org: Required[str]
+    after: NotRequired[str]
+    limit: NotRequired[int]
+    contains: NotRequired[str]
+
+
+class ContentScreenTermsListBody(TypedDict, total=False):
+    "List the org's outbound screen terms by id, a page at a time, with each detector's"
+
+    org: NotRequired[str]
+    after: NotRequired[str]
+    limit: NotRequired[int]
+    contains: NotRequired[str]
+
+
+class ContentScreenTermsListOutput(TypedDict, total=False):
+    terms: NotRequired[list["ScreenTermOut"]]
+    detectors: NotRequired[dict[str, Literal["redact", "block"]]]
+    count: Required[int]
+    revision: Required[str]
+    next_after: NotRequired[str]
+
+
+class ScreenTermOut(TypedDict, total=False):
+    term_id: Required[str]
+    term: Required[str]
+    action: Required[Literal["redact", "block"]]
+    author: Required[str]
+    created_at: Required[str]  # date-time as ISO-8601 text
+
+
+class ContentScreenTermsSetInput(TypedDict, total=False):
+    "Change the org's outbound screen terms and each detector's action: add a term, give"
+
+    org: Required[str]
+    add: NotRequired[list["ScreenTermIn"]]
+    remove: NotRequired[list[str]]
+    detectors: NotRequired[dict[str, Literal["redact", "block"]]]
+
+
+class ScreenTermIn(TypedDict, total=False):
+    term: Required[str]
+    action: NotRequired[Literal["redact", "block"]]
+
+
+class ContentScreenTermsSetBody(TypedDict, total=False):
+    "Change the org's outbound screen terms and each detector's action: add a term, give"
+
+    org: NotRequired[str]
+    add: NotRequired[list["ScreenTermIn"]]
+    remove: NotRequired[list[str]]
+    detectors: NotRequired[dict[str, Literal["redact", "block"]]]
+
+
+class ContentScreenTermsSetOutput(TypedDict, total=False):
+    added: Required[int]
+    removed: Required[int]
+    count: Required[int]
+    revision: Required[str]
 
 
 class ContextFetchInput(TypedDict, total=False):

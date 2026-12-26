@@ -658,6 +658,7 @@ type AssistantAskOutput struct {
 	NamespacesRead        Optional[[]string]            `json:"namespaces_read,omitempty"`
 	NamespacesUnreadCount Optional[int64]               `json:"namespaces_unread_count,omitempty"`
 	Live                  Optional[bool]                `json:"live,omitempty"`
+	ScreenWithheld        *string                       `json:"screen_withheld,omitempty"`
 }
 
 // AssistantChart is a model used by Loom operations.
@@ -3361,21 +3362,22 @@ type CodeExamplesOutput struct {
 
 // CodeFilesInput is the request to code.files.
 type CodeFilesInput struct {
-	Audience        Optional[string] `json:"audience,omitempty"`
-	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
-	ReplyOffset     Optional[int64]  `json:"reply_offset,omitempty"`
-	ReplyItemOffset Optional[int64]  `json:"reply_item_offset,omitempty"`
-	ReplySet        Optional[string] `json:"reply_set,omitempty"`
-	Org             *string          `json:"org,omitempty"`
-	Namespace       *string          `json:"namespace,omitempty"`
-	Agent           *string          `json:"agent,omitempty"`
-	UserID          *string          `json:"user_id,omitempty"`
-	Consumer        *string          `json:"consumer,omitempty"`
-	Glob            *string          `json:"glob,omitempty"`
-	Stem            *string          `json:"stem,omitempty"`
-	PathPrefix      *string          `json:"path_prefix,omitempty"`
-	Limit           *int64           `json:"limit,omitempty"`
-	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
+	Audience            Optional[string] `json:"audience,omitempty"`
+	ReplyChars          Optional[int64]  `json:"reply_chars,omitempty"`
+	ReplyOffset         Optional[int64]  `json:"reply_offset,omitempty"`
+	ReplyItemOffset     Optional[int64]  `json:"reply_item_offset,omitempty"`
+	ReplySet            Optional[string] `json:"reply_set,omitempty"`
+	Org                 *string          `json:"org,omitempty"`
+	Namespace           *string          `json:"namespace,omitempty"`
+	Agent               *string          `json:"agent,omitempty"`
+	UserID              *string          `json:"user_id,omitempty"`
+	Consumer            *string          `json:"consumer,omitempty"`
+	Glob                *string          `json:"glob,omitempty"`
+	Stem                *string          `json:"stem,omitempty"`
+	PathPrefix          *string          `json:"path_prefix,omitempty"`
+	Limit               *int64           `json:"limit,omitempty"`
+	IncludeDeclarations *bool            `json:"include_declarations,omitempty"`
+	IncludePerItem      json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // CodeFilesOutput is the response from code.files.
@@ -6328,6 +6330,70 @@ type ConsolidationsListOutput struct {
 type ContainerRule struct {
 	Pattern string `json:"pattern"`
 	Prefix  string `json:"prefix"`
+}
+
+// ContentScreenInput is the request to content.screen.
+type ContentScreenInput struct {
+	ReplyChars  Optional[int64] `json:"reply_chars,omitempty"`
+	Org         string          `json:"org"`
+	Namespace   string          `json:"namespace"`
+	Text        string          `json:"text"`
+	Destination *string         `json:"destination,omitempty"`
+}
+
+// ContentScreenOutput is the response from content.screen.
+type ContentScreenOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Verdict     string             `json:"verdict"`
+	Screened    bool               `json:"screened"`
+	Spans       *[]ScreenSpan      `json:"spans,omitempty"`
+	Redacted    *string            `json:"redacted,omitempty"`
+	Revision    *string            `json:"revision,omitempty"`
+	Enabled     bool               `json:"enabled"`
+}
+
+// ContentScreenTermsListInput is the request to content.screen_terms.list.
+type ContentScreenTermsListInput struct {
+	Org      string  `json:"org"`
+	After    *string `json:"after,omitempty"`
+	Limit    *int64  `json:"limit,omitempty"`
+	Contains *string `json:"contains,omitempty"`
+}
+
+// ContentScreenTermsListOutput is the response from content.screen_terms.list.
+type ContentScreenTermsListOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Terms       *[]ScreenTermOut   `json:"terms,omitempty"`
+	Detectors   *map[string]string `json:"detectors,omitempty"`
+	Count       int64              `json:"count"`
+	Revision    string             `json:"revision"`
+	NextAfter   *string            `json:"next_after,omitempty"`
+}
+
+// ContentScreenTermsSetInput is the request to content.screen_terms.set.
+type ContentScreenTermsSetInput struct {
+	Org       string             `json:"org"`
+	Add       *[]ScreenTermIn    `json:"add,omitempty"`
+	Remove    *[]string          `json:"remove,omitempty"`
+	Detectors *map[string]string `json:"detectors,omitempty"`
+}
+
+// ContentScreenTermsSetOutput is the response from content.screen_terms.set.
+type ContentScreenTermsSetOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Added       int64              `json:"added"`
+	Removed     int64              `json:"removed"`
+	Count       int64              `json:"count"`
+	Revision    string             `json:"revision"`
 }
 
 // ContextBlock is a model used by Loom operations.
@@ -28258,6 +28324,28 @@ type ScopeWarning struct {
 type ScopedEnded struct {
 	Count *int64    `json:"count,omitempty"`
 	Keys  *[]string `json:"keys,omitempty"`
+}
+
+// ScreenSpan is a model used by Loom operations.
+type ScreenSpan struct {
+	Start int64  `json:"start"`
+	End   int64  `json:"end"`
+	Kind  string `json:"kind"`
+}
+
+// ScreenTermIn is a model used by Loom operations.
+type ScreenTermIn struct {
+	Term   string  `json:"term"`
+	Action *string `json:"action,omitempty"`
+}
+
+// ScreenTermOut is a model used by Loom operations.
+type ScreenTermOut struct {
+	TermID    string `json:"term_id"`
+	Term      string `json:"term"`
+	Action    string `json:"action"`
+	Author    string `json:"author"`
+	CreatedAt string `json:"created_at"`
 }
 
 // SearchHit is a model used by Loom operations.

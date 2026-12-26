@@ -21303,7 +21303,8 @@ in ClickHouse as before.
      replica, in every deployment sharing the database, has a schema version below 436, or
      no heartbeat has been read, `instance.absorb` answers 503 (`absorb_ready`), and no
      absorb row exists while N-1 serves. N-1 answers `deployment.status` as an op it does
-     not serve. `loom deployment move` and `loom instance absorb` are N's commands: each
+     not serve, which the dashboard's Stores and moves page states in one line, with no
+     error. `loom deployment move` and `loom instance absorb` are N's commands: each
      refuses stores whose migration ledgers differ from its own, a move copies with the
      source stopped, and an absorb runs its last pass so. `loom instance absorb`'s last
      pass refuses while a replica runs below 436 or no heartbeat is read, and is run again
@@ -22196,11 +22197,19 @@ in ClickHouse as before.
      writes the mining agent as a maker, before or after the people mark: it stores a mined
      decision's people only once `decision_gates.people_ready` holds, and before it stores
      no decision maker either; once it holds, a decision N restates gains the people its
-     quotes state. N-1 writes the mining agent as the maker of what it mines until it stops,
-     and a read serves that value as no one (`read_people`). A rollback keeps the column: a
-     list stored stays, and an N-1 `namespace.register` during the rollback resets it; set
-     it again after rolling forward. `tests/unit/test_decision_extract_discussion.py` checks
-     the gate's call, and the mixed-version gate does not check this rule.
+     quotes state. A `decision.record` sent under the mining agent's own name stores no
+     maker in its place either. N-1 writes the mining agent as the maker of what it mines
+     until it stops, and a read serves that value as no one (`read_people`). From the mark,
+     N's lineage worker empties the mining agent from the maker of every record an older
+     build mined (`decision_backfill.maker_leg`); before it the backfill reads nothing,
+     since an N-1 replica would mine the agent again behind its cursor. N-1 serves an
+     emptied maker as no one, as N serves the agent, and a decision N-1 mines during a
+     rollback names the agent until the next round, a day after the last. A rollback keeps
+     the column: a list stored stays, and an N-1 `namespace.register` during the rollback
+     resets it; set it again after rolling forward.
+     `tests/unit/test_decision_extract_discussion.py` checks the gate's call and
+     `tests/unit/test_decision_backfill.py` the backfill's, and the mixed-version gate does
+     not check this rule.
 
 910. **An ontology file plans and applies, and the scope records the version it applied**
      (`453_ontology_files.sql`: `loom.ontology_files`, one row per
@@ -22270,7 +22279,86 @@ in ClickHouse as before.
      checks N's sweep and `tests/unit/test_vector_methods.py` its reading of N-1's row;
      the mixed-version gate does not check this rule.
 
-913. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
+913. **The vector classes code, conversations, entities, tracker and other take a graph
+     index** (`454_class_index_tables.sql`: `loom.<class>_hnsw`,
+     `loom.<class>_hnsw_staging` and `loom.<class>_vector_state` for each;
+     `classes.CLASS_INDEX_MIGRATION`, every class's `IndexSpec.migration` and
+     `staging_migration`): N's workers `<class>_vector_index` build a namespace's graph
+     of a class once its `method` row there says `hnsw`, N's writers of the classes'
+     base tables send the index rows of a namespace whose `build` row names a model and
+     a width, N's searches read a ready graph's candidates, and N's erasure drops the
+     tables' partitions. N-1 knows none of the tables: its writers send no index row,
+     its searches scan every class, and its erasure drops none of them. So N begins no
+     class build while `loom.instances` holds a live process below migration 454, as
+     rule 886 says of the staging tables: until then no `build` row names a model, no
+     writer sends an index row and every search of the classes scans, and
+     `knowledge.vector_search_set` refuses to queue a class graph (`rollout_incomplete`).
+     N keeps each class's `method` and `build` rows in the class's own state table, where
+     N-1 keeps them in `loom.chunk_vector_state` under `method/<class>/<scope>` and
+     `build/<class>/<scope>`, and no step copies them: during the roll neither build
+     reads the other's rows, so a scope reads its own build's override or its class
+     default, a scan on both, since N-1 serves no graph of these classes and N builds
+     none yet. Once the roll is done, an admin sets again each override N-1 wrote; its
+     row stays in `loom.chunk_vector_state`, where no reader of N looks. Before a rollback, set
+     `vector_index_memory_budget_bytes` to `0` and wait for the class graph tables and
+     their staging tables to hold no row, as rule 886 asks of the other index tables:
+     N-1's writes would leave a ready graph short of their rows, and its erasure would
+     leave their copies. `tests/unit/test_class_index_keys.py` checks that the gate names
+     the migration that creates the tables, and the mixed-version gate does not check
+     this rule.
+
+914. **A person's own sign-in reaches every restricted namespace they hold a live direct
+     grant on** (no migration and no wire field; an authorization answer changes). On N the
+     restricted gate counts a person's own sign-in, the dashboard's or a token of a sign-in
+     session, a third-party client's included, used as its person
+     (`AuthorizationClaims.own_sign_in`), as naming each restricted namespace of its org, so
+     the live direct grant decides, a grant made after the sign-in included once the grant
+     cache hears it, and on a soft-deleted namespace only an admin grant counts. A sign-in
+     on N, and a third-party client's session authorized on N, names no restricted grant in
+     its `namespaces` claim. N-1 names the person's restricted grants in the claim at
+     sign-in and refuses a restricted namespace the claim does not name, so beside N a
+     sign-in made on N would be refused on N-1's replicas. N is the first release after 1.4,
+     whose upgrade is a full stop, so no N-1 process serves beside it. A token N-1 issued
+     keeps the names it carries and reaches them on N while its grants live. A rollback is
+     the full stop's restore: a sign-in made on N reaches no restricted namespace on N-1
+     until the person signs in again. No gate holds the rollout.
+     `tests/unit/test_authz_restricted_namespace.py` and
+     `tests/integration/test_sign_in_reaches_restricted.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+915. **`knowledge.get` serves turn ranges in the text it serves** (no migration, nothing
+     stored): N's read with `include_turns` serves each turn's `char_start` and
+     `char_end`, and each low-confidence span's, in the `content` it answers, which leaves
+     the hidden passages out, and lists no turn those passages hold whole. N-1 serves the
+     turn map's offsets into the stored text and every turn of the page. Both builds serve
+     the same `content`, so the ranges differ only for a document with a passage a default
+     read leaves out: N's slice it, N-1's do not past the first such passage. A turns
+     cursor is bound to the revision alone and counts the map's turns on both builds, so
+     a client that reads its pages from both reads each page once, in order, and each
+     page places its turns as the build that answered it does. A person's read with
+     `include_hidden`, and a read of a document with no such passage, answer the same on
+     both builds. A rollback needs no step. `tests/unit/test_knowledge_get_turns.py`
+     checks N's side; the mixed-version gate does not check this rule.
+
+916. **`context.pack`'s advice is computed once for the deployment** (migration
+     `456_stored_advice.sql`; no wire field added or removed). N reads a namespace's health
+     summary, and an agent's mentor read under a plain label scope (the one every reader of
+     the namespace reads the same rows under), from `loom.stored_advice`; a mentor read
+     under any other scope stays with the process that made it. A process of N that finds
+     the row past its TTL computes it again under the key's deployment lease while the
+     others serve it, and one that finds no row it may serve computes its own; each stores
+     what it computed, when no part of it is missing. A row's `kind` carries the version of
+     its body (`namespace_health/1`, `mentor_read/1`): a later build that changes what a
+     body holds raises it, and a test per kind pins the shape to the number, so no build
+     reads a body that lacks a check or a fact it knows, and during that upgrade each build
+     computes and stores its own. N-1 neither reads nor writes the table and computes its
+     own in each process, so during the upgrade an N-1 process repeats what N stored. A
+     rollback needs no step: N-1 ignores the table, whose rows expire 7 days after they were
+     computed. `tests/unit/test_stored_advice.py`, `tests/unit/test_namespace_health.py` and
+     `tests/unit/test_mentor.py` check N's side; the mixed-version gate does not check this
+     rule.
+
+917. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
      and `clear_valid_to` on `memory.update` and `memory.update_by_id`; no migration;
      nothing new stored: the columns exist). N writes the new version with the span the
      call asks for. N-1 names the three fields in `ignored_args` and writes the same new

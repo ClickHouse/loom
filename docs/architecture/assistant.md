@@ -842,12 +842,16 @@ a refusal, which never holds its title ([steps](#steps)).
 
 The charts go out once the answer passes its checks, after its text: a streamed answer
 sends one `loom.chart` event per chart, `{"object": "loom.chart", "id", "choices": [],
-"chart"}`, between `loom.text_done` and `loom.citations`, which carries
-`charts_dropped`; `assistant.ask` and the whole chat response carry `charts` and
-`charts_dropped`. An answer that fails its checks sends no chart. The answer's ledger row
-holds `out_charts`, each chart as `<12 hex of its receipt>:<mark>:<points>`, and
-`out_charts_dropped`, each reason and how often (`reason:n`), never a title, a column or
-a value, and `loom.assistant.charts_dropped` counts each dropped chart by reason
+"chart"}`, between `loom.text_done` and `loom.citations`, which carries `charts_dropped`;
+`assistant.ask` and the whole chat response carry `charts` and `charts_dropped`. An answer
+that fails its checks sends no chart. An answer held for the [outbound
+screen](security.md#outbound-screen) sends a chart only when the screen masked nothing in
+its title, its columns or its values, and lists each other one in `charts_dropped` with
+the reason `screened`; the titles there are screened too, and a withheld answer sends
+neither. The answer's ledger row holds `out_charts`, each chart as
+`<12 hex of its receipt>:<mark>:<points>`, and `out_charts_dropped`, each reason and how
+often (`reason:n`), never a title, a column or a value, and
+`loom.assistant.charts_dropped` counts each dropped chart by reason
 ([telemetry](../features/observability/telemetry.md)). The three settings are live and
 read once when an answer starts, so a change applies from the next answer.
 

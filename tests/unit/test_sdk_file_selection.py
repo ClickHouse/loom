@@ -113,6 +113,7 @@ async def test_no_extra_definition_request_on_prose(query: str) -> None:
         _answer(epistemic="partial"),
         _answer(coverage={"complete": False}),
         _answer(as_of={"stale": True}),
+        _answer(as_of={"status": "fresh", "failing_tiers": [{"tier": "scip"}]}),
         _answer(fanout=True),
         _answer(definitions=[_definition(namespace="code-other")]),
         _answer(definitions=[_definition(path="../other.py")]),
@@ -236,6 +237,24 @@ async def test_shortlist_keeps_the_original_evidence(
 )
 async def test_unreliable_preview_does_not_suggest_files(change: dict[str, Any]) -> None:
     preview = _preview(("src/reader.py", ""), **change)
+    result = await CodeClient(_agent(preview)).file_selection(
+        "reader configuration", namespace="code-lib"
+    )
+    assert not result.shortlist and result.preview is preview
+
+
+@pytest.mark.parametrize(
+    "warning",
+    [
+        {"memo_stale": True, "memo_commit": "b" * 40},
+        {"page_stale": True},
+        {"page_fallback": "expired"},
+        {"failing_tiers": [{"tier": "scip"}]},
+    ],
+)
+async def test_a_fresh_head_does_not_override_a_preview_warning(warning: dict[str, Any]) -> None:
+    preview = _preview(("src/reader.py", ""))
+    preview["as_of"].update(warning)
     result = await CodeClient(_agent(preview)).file_selection(
         "reader configuration", namespace="code-lib"
     )

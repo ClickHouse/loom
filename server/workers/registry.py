@@ -1166,6 +1166,50 @@ _WORKERS: tuple[_Worker, ...] = (
         # the work a pass starts inside its budget, and the statements that end it
         max_pass_attr="MAX_PASS_SECONDS",
     ),
+    # Builds, verifies and drops the index of each vector class with a shared graph
+    # table, one worker per class, for each namespace whose method for the class is
+    # `hnsw`; one read of the class's state table when there is none. The work a pass
+    # starts stays inside its budget, as the memory index's.
+    _Worker(
+        "code_vector_index",
+        "server.memory.workers.class_vector_index",
+        None,
+        60,
+        pass_attr="run_code_pass",
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    _Worker(
+        "conversations_vector_index",
+        "server.memory.workers.class_vector_index",
+        None,
+        60,
+        pass_attr="run_conversations_pass",
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    _Worker(
+        "entities_vector_index",
+        "server.memory.workers.class_vector_index",
+        None,
+        60,
+        pass_attr="run_entities_pass",
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    _Worker(
+        "tracker_vector_index",
+        "server.memory.workers.class_vector_index",
+        None,
+        60,
+        pass_attr="run_tracker_pass",
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    _Worker(
+        "other_vector_index",
+        "server.memory.workers.class_vector_index",
+        None,
+        60,
+        pass_attr="run_other_pass",
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
     _Worker(
         "knowledge_source_push",
         "server.knowledge.workers.source_push",
@@ -1640,10 +1684,12 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.memory.store.decision_sources.edge_namespaces",
             "server.memory.store.decision_sources.extractor_namespaces",
             "server.memory.store.decision_reviews.reviewed_orgs",
+            "server.memory.store.records.next_maker_org",
         ),
         (
             "server.memory.app.decision_cascade.sweep_namespace",
             "server.memory.app.decision_review.review_records_leg",
+            "server.memory.app.decision_backfill.maker_leg",
         ),
     ),
     "copy_rule_runs": _picks(
@@ -1825,6 +1871,11 @@ ORG_PICKS: dict[str, OrgPicks] = {
     ),
     "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),
     "memory_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "code_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "conversations_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "entities_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "tracker_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "other_vector_index": _picks("server.core.vectors.index.build.run_once"),
     "knowledge_source_push": _picks("server.knowledge.workers.source_push.run_pass"),
     "code_embed_recovery": _picks(
         "server.code.workers.embed_recovery._run",
