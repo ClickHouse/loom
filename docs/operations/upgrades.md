@@ -3579,7 +3579,7 @@ needs no step: that build reads its own namespace caps, ignores the budget's set
 and begins every `queued` or `held` build again under its cache check (rule 507). A
 build held under the budget may then be built, or fail for the cache, there.
 
-Before rolling back below migration 457, set `vector_index_tables_per_class` to `1`.
+Before rolling back below migration 458, set `vector_index_tables_per_class` to `1`.
 Then set to `brute_force` every document namespace whose
 `loom knowledge vector-search status` names an index table other than `chunk_vectors`,
 one configured `hnsw` or one whose move off its graph keeps that graph serving, and
@@ -3592,7 +3592,7 @@ alone, and reads a build held before it was placed as one that holds partitions:
 would begin every such build at once, past `vector_index_builds_in_flight`, on tables
 already at the part budget. `vector_index_tables_per_class` at `1` releases no held
 build: the build still counts the parts of the one table offered, which held it already
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 919).
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 921).
 
 ```sql
 SELECT org, namespace FROM loom.chunk_vector_state FINAL

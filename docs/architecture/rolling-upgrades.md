@@ -22377,13 +22377,48 @@ in ClickHouse as before.
      `memory.bulk_set` can still land under the tombstone of a sweep N runs, and a write of
      either build that lands while a sweep N-1 runs is under way can end under its
      tombstone, each answered as stored. N-1's sweeps and `memory.dedup_resolve` can still
-     answer a row that a newer write kept as deleted. The Keeper fences are the ones both
-     builds take. A rollback needs no step.
+     answer a row that a newer write kept as deleted. A copy of a memory deleted since it
+     was read (a conflict mark, a touch, an unpin) is refused by N and still brings the
+     memory back when N-1 writes it. The Keeper fences are the ones both builds take. A
+     rollback needs no step.
      `tests/unit/test_sweep_write_races_sql.py` and `tests/integration/test_blacklist.py`
      check N; the mixed-version gate does not check this rule.
+919. **An object that gives one path two values, or a value and members, is stored in the
+     row's text, with `{}` in its JSON column** (no migration, no new stored form): nothing
+     is gated. N-1 serves such a row from its text, as it does an object whose only member
+     is null. On N-1 a write of the first form still answers 500, and one of the second
+     stores a column whose text both builds serve a value short on ClickHouse, until N
+     writes the key's value again or restores the row. Under Postgres a row of the first
+     form N-1 commits keeps the column text ClickHouse refuses, so its delivery fails on
+     both builds until N writes the key's value again. A rollback needs no step.
+     `tests/unit/test_nesting.py` and `tests/integration/test_structured_value_strings.py`
+     check N; the mixed-version gate does not check this rule.
+920. **A cited ad hoc statement is kept as a proven query only once every live process
+     erases one** (`457_memory_actor_subject_index.sql`, Postgres migrations
+     `177_learning_candidates_private_kinds.sql` and
+     `178_learning_candidates_private_retired.sql`; `proven.PROVEN_QUERY_MIGRATION`). A
+     record is a shared memory row (agent, user and session `-`) of the type
+     `proven_query`, which its writer's user erasure finds by its `actor`
+     (`memory.proven_query_by_actor`). N-1's user erasure has no such step, its conflict
+     judge does not leave the type alone, and it does not reserve the `live.proven:`
+     trace, so N writes no record until every live process runs migration 457, and logs
+     the statements it skipped before that. N-1 answers a refused statement with no
+     `proven_queries` key in its rewrite, which a client reads as none offered, and reads
+     a record as any memory row. N also takes the `live_operation` review candidate kind
+     as private, a later build's proposal of a named operation: N hides it from
+     everyone but the namespace's administrators, and refuses its promote 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, a retry after 30 s), since the build that writes the
+     kind approves it. Postgres migration 177 builds the partial index of private
+     candidates over the four kinds online, and 178 drops the index of three: N-1's
+     statements, which spell three, imply the new index's predicate and read through it.
+     A rollback below migration 457 keeps the records and the indexes: an N-1 erasure
+     leaves a record its user wrote, which a later N's erasure of that user removes.
+     `tests/unit/test_live_proven_keep.py`, `tests/unit/test_erasure_proven_queries.py`
+     and `tests/unit/test_live_operation_draft.py` check N's side; the mixed-version gate
+     does not check this rule.
 
-919. **A document index is placed in one of four graph tables within a part budget**
-     (`457_chunk_vector_tables.sql`: `loom.chunk_vectors_2`, `_3` and `_4`, each with the
+921. **A document index is placed in one of four graph tables within a part budget**
+     (`458_chunk_vector_tables.sql`: `loom.chunk_vectors_2`, `_3` and `_4`, each with the
      columns, keys and index of `loom.chunk_vectors`; `IndexSpec.tables_migration`; the
      `graph/documents` slot of `chunk_vector_state`; the live settings
      `vector_index_tables_per_class` and `vector_index_parts_per_org_max`): N places a
@@ -22392,13 +22427,13 @@ in ClickHouse as before.
      namespace's `graph/documents` slot, and its writers, build, searches, retention pass,
      index sweep and erasure use that table. N-1 knows `loom.chunk_vectors` alone: it
      neither writes, reads, expires nor erases a row of the other tables, and ignores the
-     slot. So while `loom.instances` holds a live process below migration 457, N places
+     slot. So while `loom.instances` holds a live process below migration 458, N places
      every first build in the first table with no part count read and writes no slot
      row, and every index is where N-1 reads it; once none is live, N places new indexes
      in the others, and an index already placed, with or without a slot row, keeps its
      table. Once none is live, N also holds a first build before it starts while every
      table offered is at the part budget, and refuses `hnsw` with the part budget's
-     sentence. N-1 does neither. While a process below 457 is live, N holds no such build
+     sentence. N-1 does neither. While a process below 458 is live, N holds no such build
      either: N-1 reads a `held` row as a build that holds partitions, and with no model
      in it would begin it at once as stale, past `vector_index_builds_in_flight`. N names
      `table` and `part_budget` in the vector search status, which N-1 does not answer.

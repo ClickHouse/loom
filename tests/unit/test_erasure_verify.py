@@ -16,6 +16,7 @@ from server.erasure.app import saga as h
 from server.erasure.app import saga_steps
 from server.erasure.store import census as erasure_census
 from server.erasure.store import steps_graph as graph_steps
+from server.erasure.store import steps_proven
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 pytestmark = pytest.mark.usefixtures("no_mirrors")
@@ -321,23 +322,27 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     # document graph table that can hold them, and the conversation and entity graphs,
     # whose rows carry a user; the code graph's do not
     assert {"loom.chunk_vectors_staging", "loom.memory_vectors_staging"} <= set(out)
+    # the shared proven queries the user wrote, and their history
+    assert set(steps_proven.PROVEN_RESIDUE) <= set(out)
     # the answers the user asked or whose audience is the user alone, and the user's labels
     assert "loom.answer_feedback" in out
     assert {"loom.chunk_vectors_2", "loom.chunk_vectors_3", "loom.chunk_vectors_4"} <= set(out)
     assert {"loom.conversations_hnsw", "loom.entities_hnsw_staging"} <= set(out)
     assert "loom.code_hnsw" not in out
-    assert len(out) == 136
+    assert len(out) == 138
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter
     assert {"loom.learnings_queue", "loom.learnings_supporters"} <= set(out)
     # Each count is the user's, but the principals', which find any writer's memories by the
-    # user's spellings.
+    # user's spellings, and the proven queries', which find the user's records by them.
     for sql, params in ch.query_one_calls:
         if "verified_by" in sql:
             assert params == {"org": "o", "spellings": ["alice"]}
         else:
             assert params["uid"] == "alice"
+    proven = [p for sql, p in ch.read_calls if "memory_type = 'proven_query'" in sql]
+    assert proven == [{"org": "o", "spellings": ["alice"]}] * len(steps_proven.PROVEN_TABLES)
 
 
 def test_census_propagates_a_read_error() -> None:

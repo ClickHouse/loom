@@ -2520,6 +2520,7 @@ export interface CodeFilesInput {
   path_prefix?: string;
   limit?: number;
   include_declarations?: boolean;
+  include_links?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 

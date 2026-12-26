@@ -19,6 +19,7 @@ import logging
 import math
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from concurrent.futures import Executor
+from contextlib import suppress
 from contextvars import copy_context
 from datetime import datetime
 from typing import Any, Final, NamedTuple, Protocol
@@ -215,6 +216,19 @@ async def _judged_on(
 
     context = copy_context()
     return await asyncio.get_running_loop().run_in_executor(executor, context.run, judge)
+
+
+async def past_deletions[T](write: Callable[[], Awaitable[T]]) -> T:
+    """`write`, which reads its heads and commits a copy of each, again while ClickHouse
+    refuses it for a row deleted since the read: the next read leaves that row out and the
+    rest are written. At most LOOM_PG_ADMISSION_ROUNDS times past the first; then 503. For a
+    batch that also leaves the rows only a person may change, `protection_gate.rejudged`."""
+    for _ in range(1 + settings.pg_admission_rounds):
+        with suppress(pg_memory.SourceDeletedError):
+            return await write()
+    raise pg_memory.AdmissionContendedError(
+        "memories of the batch kept being deleted while they were written"
+    )
 
 
 async def write_versions_by_ids(
@@ -525,6 +539,7 @@ async def _insert_clickhouse_copies(
                 ch=ch,
                 expected_heads=heads if check_all else None,
                 read_heads=None if check_all else heads,
+                copies=not check_all,
                 guard_heads=guard_heads,
                 on_inserted=mark_inserted,
                 refuse_values=refuse_values,
@@ -569,8 +584,9 @@ async def insert_versions_over_heads(
     head. Guard heads are checked under the same fences or commit locks without being
     rewritten. On ClickHouse, `exact` checks the rows under the same Keeper fences every
     memory insert takes, refusing a moved head with 503 `ADMISSION_CONTENDED`; without
-    it, a copy still checks the source if it had or now has a capture timer. Other copies
-    fence the insert but the source may have moved before the fence.
+    it, a copy still checks the source if it had or now has a capture timer, and a live
+    copy of a head deleted since it was read is refused the same way (`SourceDeletedError`).
+    Other copies fence the insert but the source may have been written before the fence.
 
     `then` runs once the rows are in and its count is returned; under Postgres within the
     commit's lease, which holds the rows' deliveries from the lanes until it is done, so a
@@ -862,6 +878,7 @@ async def reject_by_identity(
     the read found is rejected, a write drawing a version above a row's outranks it, and
     the rows sit above any vector row an earlier metadata copy left at read + 1
     (`reemit_version`).
+    A row deleted since its read is left out, and the rest are rejected (`past_deletions`).
     A failed vector write raises: recall reads the vector row. Returns the ids of the
     rows written. Under Postgres, `_reject_heads`."""
     ch = ch or _default_client()
@@ -895,17 +912,21 @@ async def reject_by_identity(
             "updated_at": written_now(),
         }
 
-    await write_versions_by_ids(
-        org,
-        [str(r["memory_id"]) for r in rows],
-        reject,
-        ch=ch,
-        skip=skip,
-        namespace=namespace,
-        strong=True,
-        strict=True,
-    )
-    return written
+    async def write() -> list[str]:
+        written.clear()
+        await write_versions_by_ids(
+            org,
+            [str(r["memory_id"]) for r in rows],
+            reject,
+            ch=ch,
+            skip=skip,
+            namespace=namespace,
+            strong=True,
+            strict=True,
+        )
+        return written
+
+    return await past_deletions(write)
 
 
 async def _reject_heads(
@@ -1094,8 +1115,8 @@ async def downgrade_consolidated_dependents(
     judged on its head as the authority holds it and written over a head that still cites
     the sources judged: a copy since (a lock, a touch) is written over, above it; a
     summary rebuilt from other sources is left. A batch whose head turned protected since
-    its read, or under Postgres moved (a delete of another of its sources, judging it at
-    once), is read and judged again.
+    its read, was deleted on ClickHouse, or under Postgres moved (a delete of another of its
+    sources, judging it at once), is read and judged again.
     A source survives while any version of it is live under either name, whoever
     deletes: what a delete removes never depends on what its caller reads. `served`, a
     request's label condition of one stored row (`label_scope.admits`), picks the
@@ -1193,8 +1214,8 @@ async def _write_dependents(
     hashes), so neither carries text a redaction of another version may be purging.
     Under Postgres an embedded downgrade owes its search document until ClickHouse holds
     it, else a lane sends a stub of it. Best effort: the keys written, and whether the
-    batch was refused because a head moved since its read (Postgres) or turned protected,
-    so another round may write the rest."""
+    batch was refused because a head moved since its read (on ClickHouse, was deleted) or
+    turned protected, so another round may write the rest."""
     if not keys:
         return set(), False
     written: set[IdentityKey] = set()

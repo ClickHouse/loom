@@ -66,6 +66,7 @@ from tests.integration import (
     _knowledge_reports,
     _linked_items,
     _live_targets,
+    _proven,
 )
 from tests.integration import test_proposal_checks_requirement as memory_suites
 from tests.integration._answer_fixtures import (
@@ -87,6 +88,7 @@ from tests.integration._eventually import (
 from tests.integration._links import HUB_DEGREE, LinkOrg, hops
 from tests.integration._older_notes import lapsed_removal, make_older
 from tests.integration._payloads import _post, _Seed, _synth_payload, unsent
+from tests.integration._proven import held_sources as held_sources  # the fixture
 from tests.integration._resources import (
     decided_nothing_for_a_writer,
     grant_rows,
@@ -20272,6 +20274,57 @@ async def test_a_live_search_operation_serves_no_row_outside_its_reach(
         out = await _live_search(served, bearer, org, ns)
         assert not (out.get("live") or {}).get("op_results") and _live_legs(out) == {}, out
         assert "errors.example.com" not in json.dumps(out), (role, ns)
+
+
+async def test_a_proven_query_reaches_no_reader_of_another_namespace_or_org(
+    served: Any, store: Any, held_sources: _proven.Sources, mint_test_token: Any
+) -> None:
+    """A shared proven-query record of namespace A, whose example holds a nonce: a reader
+    of namespace B and an admin of another org list and find nothing of it, and a refusal
+    on B's live source of the same name, or on another org's, offers nothing of it. A
+    reader of A lists it and is offered it (the positive control)."""
+    from server.live.app import proven
+
+    org, other_org = unique_org("leak-proven"), unique_org("leak-proven-other")
+    ns_a, ns_b = "tenant-a", "tenant-b"
+    for at in ((org, ns_a), (org, ns_b), (other_org, ns_a)):
+        held_sources[(*at, _proven.NAME)] = _proven.source(*at)
+    nonce = _canary()
+    statement = f"SELECT count() AS n FROM db.events WHERE kind = '{nonce}'"
+    await _proven.keep(org, "alice@example.com", ns_a, [statement])
+
+    async def offered(at: tuple[str, str], reader: str) -> str:
+        with _proven.signed_in(at[0], reader, [at[1]]):
+            return str(await proven.examples(_proven.source(*at), [_proven.EVENTS]))
+
+    async def offered_in_a() -> bool:
+        return nonce in await offered((org, ns_a), "dana@example.com")
+
+    # Under the Postgres authority ClickHouse's copy of the record follows the commit.
+    await eventually(offered_in_a, max_wait=60, description="the record offered in A")
+    assert nonce not in await offered((org, ns_b), "carol@example.com")
+    assert nonce not in await offered((other_org, ns_a), "mallory@example.com")
+
+    listing = {"agent": "-", "limit": 100}
+    a_reader = _live_targets.token(mint_test_token, org, ns_a, "viewer")
+    own = await _live_targets.post(
+        served, a_reader, "memory.list", {"org": org, "namespace": ns_a, **listing}
+    )
+    assert own.status_code == 200 and f"proven_query:{_proven.NAME}:" in own.text, own.text
+    for at, role in (
+        ((org, ns_b), "viewer"),
+        ((org, ns_b), "writer"),
+        ((other_org, ns_a), "admin"),
+    ):
+        bearer = _live_targets.token(mint_test_token, *at, role)
+        for op, body in (
+            ("memory.list", listing),
+            ("memory.search", {"agent": "-", "query": nonce, "top_k": 10}),
+        ):
+            sent = {"org": at[0], "namespace": at[1], **body}
+            r = await _live_targets.post(served, bearer, op, sent)
+            assert r.status_code in _OK_STATUSES, (op, role, r.text[:400])
+            assert nonce not in r.text and statement not in r.text, (op, role)
 
 
 @pytest.mark.lite_differs(_LIVE_TARGETS_DIFFER)
