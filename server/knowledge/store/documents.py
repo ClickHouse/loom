@@ -812,9 +812,11 @@ async def _newest(
 ) -> dict[str, dict[str, Any]]:
     """Each source's newest row as `get_many_by_uris` finds it. With `columns` a row holds
     those columns alone (`source_uri` and `version` among them). A head still owed above
-    ClickHouse's row that a `purged` privacy removal record matches
-    (`_of_purged_documents`) is confirmed with sequential consistency and, while
-    ClickHouse holds no row of its address, is not served. No read deletes a head."""
+    ClickHouse's row (the first statement's, or the one read with sequential consistency
+    where an own-write read reads its source again, `_unanswered`) that a `purged`
+    privacy removal record matches (`_of_purged_documents`) is confirmed with sequential
+    consistency and, while ClickHouse holds no row of its address, is not served. No read
+    deletes a head."""
     from server.core import pg
 
     if not source_uris:
@@ -856,6 +858,16 @@ async def _newest(
                 for r in await _read(org, namespace, unbacked + again + purged, True, ch, columns)
             }
         _adopt(newest, again, confirmed)
+        # An own-write read's source the first statement showed a row above its head of:
+        # the row read with sequential consistency decides whether the head is owed above it.
+        late = {
+            u: int(heads[u].row["version"])
+            for u in again
+            if u in heads
+            and heads[u].owed
+            and int(confirmed.get(u, {}).get("version", 0)) < int(heads[u].row["version"])
+        }
+        purged += await _of_purged_documents(org, namespace, late, ch)
         for uri in unbacked:
             got = confirmed.get(uri)
             if got is not None and int(got["version"]) >= int(heads[uri].row["version"]):
