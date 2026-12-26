@@ -22237,7 +22237,7 @@ in ClickHouse as before.
      `tests/unit/test_idempotency_no_replay_ops.py` check N's side, and the mixed-version
      gate does not check this rule.
 
-911. **A cited ad hoc statement is kept as a proven query only once every live process
+912. **A cited ad hoc statement is kept as a proven query only once every live process
      erases one** (`454_memory_actor_subject_index.sql`, Postgres migrations
      `176_learning_candidates_private_kinds.sql` and
      `177_learning_candidates_private_retired.sql`; `proven.PROVEN_QUERY_MIGRATION`). A
