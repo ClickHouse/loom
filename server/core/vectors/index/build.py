@@ -1812,7 +1812,11 @@ async def sweep(plane: Plane, states: Sequence[IndexState], *, disabled: bool = 
     pass stopped between a swap or a failure and its drop left. With the index turned
     off for the deployment, drop again the partitions of every build unit the build
     turned off: a process that had not read the setting may have written index rows
-    since. How many namespaces and units it cleared."""
+    since. Of a spec whose scopes build apart from a migration on
+    (`IndexSpec.scopes_migration`), delete the namespace-wide `build` row a process below
+    it wrote: no build unit reads or rewrites it, and its cursor is a copy of a source
+    key; the pass sweeps only once no such process is live (`_older_build_holds`). How
+    many namespaces and units it cleared."""
     swept = 0
     for org, namespace in await plane.orphans():
         await _drop(plane, org, namespace)
@@ -1832,6 +1836,13 @@ async def sweep(plane: Plane, states: Sequence[IndexState], *, disabled: bool = 
             swept += 1
         elif disabled and state.method == vi.HNSW and state.build == vi.OFF:
             await _drop(plane, state.org, state.namespace, state.scope)
+    if plane.spec.scopes_migration:
+        for whole in await index_state.whole_build_states(plane.spec):
+            if whole.build:
+                plane.hooks.check_stop()
+                with governance_journal.not_journalled("vector_index.build"):
+                    await plane.hooks.delete_build_row(whole.org, whole.namespace, vi.BUILD)
+                swept += 1
     return swept
 
 
@@ -1935,7 +1946,7 @@ async def run_once(plane: Plane) -> dict[str, int]:
     off for the deployment no index is built or verified, and every namespace whose
     method is `hnsw` is turned off as one set to a scan is. A plane that builds its
     scopes apart turns no unit off and sweeps nothing while a process below its
-    migration is live (`_whole_builds_live`). The plane's other builds then take their
+    migration is live (`_older_build_holds`). The plane's other builds then take their
     turns over the same read (`Plane.after_pass`)."""
     seed_reasons(plane.spec.index_name, vi.GRAPH_FAIL_REASONS)
     started = time.monotonic()
@@ -1973,7 +1984,7 @@ async def run_once(plane: Plane) -> dict[str, int]:
         if s.build != vi.OFF and (s.method in _TURNED_OFF or (disabled and s.method == vi.HNSW))
     ]
     swept = _sweep_due(plane)
-    if (offs or swept) and await _whole_builds_live(plane, env):
+    if (offs or swept) and await _older_build_holds(plane, env):
         # A process below the migration builds each namespace whole, under rows this
         # build does not read: a unit's partitions may hold its graph, so none is turned
         # off and none of its staging partitions is swept until none is live.
@@ -1996,11 +2007,12 @@ async def run_once(plane: Plane) -> dict[str, int]:
     return dict(outcome)
 
 
-async def _whole_builds_live(plane: Plane, env: Pass | None) -> bool:
-    """Whether a process that builds each namespace whole, one below the plane's
-    `IndexSpec.scopes_migration`, is live: from the pass's read of the index's
-    migration, which is no earlier, when it made one; False for a plane whose scopes
-    always built apart, which reads nothing."""
+async def _older_build_holds(plane: Plane, env: Pass | None) -> bool:
+    """Whether the pass holds its turn-offs and its sweep for a live process that builds
+    each namespace whole, one below the plane's `IndexSpec.scopes_migration`; a fleet
+    that cannot be read raises, so the hold fails closed. From the pass's read of the
+    index's migration, which is no earlier, when it made one, else a fresh read of the
+    fleet; False for a plane whose scopes always built apart, which reads nothing."""
     if not plane.spec.scopes_migration:
         return False
     if env is not None:

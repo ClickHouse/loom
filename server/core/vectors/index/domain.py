@@ -56,7 +56,7 @@ import json
 import math
 import re
 from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
@@ -834,20 +834,18 @@ def recall(hits: int, wanted: int) -> float:
     return hits / wanted if wanted else 1.0
 
 
-def unit_methods(
-    rows: Iterable[Mapping[str, Any]], spec: IndexSpec | None = None
-) -> dict[tuple[str, str], str]:
+def unit_methods(rows: Iterable[Mapping[str, Any]], spec: IndexSpec) -> dict[tuple[str, str], str]:
     """The method each build unit, (namespace, scope), reads from an org's state rows
     (the newest row of each slot, as a `FINAL` read returns them): a scope's own
-    `method` row unless it is empty, else the namespace's. With no spec, or one that
-    names no scope (`IndexSpec.scopes`), a namespace is one unit of scope ''."""
+    `method` row unless it is empty, else the namespace's. Of a spec that names no scope
+    (`IndexSpec.scopes`), a namespace is one unit of scope ''."""
     values = {
         (str(r.get("namespace")), str(r.get("slot"))): str(r.get("value") or "") for r in rows
     }
     methods: dict[tuple[str, str], str] = {}
     for ns in {ns for ns, _ in values}:
         bare = values.get((ns, METHOD), "")
-        if spec is None or not spec.scopes:
+        if not spec.scopes:
             methods[(ns, "")] = bare
             continue
         for scope in spec.scopes:
@@ -855,9 +853,7 @@ def unit_methods(
     return methods
 
 
-def indexed_namespaces(
-    rows: Iterable[Mapping[str, Any]], spec: IndexSpec | None = None
-) -> frozenset[str]:
+def indexed_namespaces(rows: Iterable[Mapping[str, Any]], spec: IndexSpec) -> frozenset[str]:
     """The namespaces with a build unit whose method is `hnsw` (`unit_methods`)."""
     return frozenset(ns for (ns, _), method in unit_methods(rows, spec).items() if method == HNSW)
 
@@ -887,7 +883,8 @@ def build_targets(
     (`unit_methods`) and whose `build` row names a model and a width. With `whole`, while
     a process that builds namespaces whole is live (`IndexSpec.scopes_migration`), such
     a unit with none of its own takes the one the namespace-wide `build` row names where
-    the namespace-wide `method` row says `hnsw`: the graph that process fills and
+    the namespace-wide `method` row says `hnsw` (the units of the spec with no scopes,
+    as `state._whole_build_state_sql` reads them): the graph that process fills and
     serves for each scope. A unit with no such build row yet takes no index row: the
     build's walk copies what was written before it."""
     details = {
@@ -897,7 +894,7 @@ def build_targets(
     }
     wide: dict[str, tuple[str, int]] = {}
     if whole:
-        for (ns, _), method in unit_methods(rows).items():
+        for (ns, _), method in unit_methods(rows, replace(spec, scopes=())).items():
             if method == HNSW and (target := _named_target(details.get((ns, BUILD)))):
                 wide[ns] = target
     targets: dict[tuple[str, str], tuple[str, int]] = {}

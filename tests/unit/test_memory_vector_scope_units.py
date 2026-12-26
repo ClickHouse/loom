@@ -11,7 +11,8 @@ follow the namespace's, a reset of one scope that rebuilds the other, a fill wai
 graph sum that misses a scope's build, a budget that leaves out that process's graphs
 and builds while one is live or counts them once none is, a build statement that
 reads or drops the other scope's partitions, a pass that turns a unit off or sweeps
-while such a process is live, a set of `ivf` over a scope's graph in place, a scope's
+while such a process is live, a namespace-wide `build` row kept once none is, a set
+of `ivf` over a scope's graph in place, a scope's
 slot named apart from the methods' name of it, and a purge request left unwritten for a
 namespace whose only `method` row is a scope's.
 """
@@ -85,10 +86,13 @@ def test_a_scope_reads_its_own_method_else_the_namespaces_and_its_own_build_alon
     }
     assert vi.indexed_namespaces(rows, MEMORY_INDEX) == {"n", "m", "e"}
     # A spec with no scopes is one unit a namespace, under the bare slots.
-    assert vi.unit_methods(rows) == {("n", ""): "exact", ("m", ""): vi.HNSW, ("e", ""): vi.HNSW}
-    assert vi.build_targets(rows, replace(MEMORY_INDEX, scopes=(), scope_class="")) == {
-        ("m", ""): ("m", 4)
+    whole = replace(MEMORY_INDEX, scopes=(), scope_class="")
+    assert vi.unit_methods(rows, whole) == {
+        ("n", ""): "exact",
+        ("m", ""): vi.HNSW,
+        ("e", ""): vi.HNSW,
     }
+    assert vi.build_targets(rows, whole) == {("m", ""): ("m", 4)}
 
 
 _STATE_ROW = (
@@ -330,6 +334,59 @@ async def test_no_unit_is_turned_off_or_swept_while_a_whole_namespace_build_is_l
         assert ran == [] and outcome == {engine.WAITING_FLEET: 1}
     else:
         assert ran == [f"off:{SHARED}", "sweep"]
+
+
+@pytest.mark.parametrize("live", [True, False], ids=["older-live", "fleet-at-gate"])
+async def test_the_namespace_wide_build_row_is_deleted_once_no_whole_namespace_build_is_live(
+    monkeypatch: pytest.MonkeyPatch, live: bool
+) -> None:
+    """The namespace-wide `build` row a process below the memory index's migration wrote
+    is read and rewritten by no unit, and its cursor is a copy of a source key: the sweep
+    deletes it once no such process is live, and keeps it while one is, whose build it
+    is. A namespace that holds no such row gets no delete."""
+    detail = json.dumps({"cursor": json.dumps(["private", "a", "u", "s", "k"])})
+    whole = [
+        vi.index_state({"org": "o", "namespace": "n", "build": vi.READY, "build_detail": detail}),
+        vi.index_state({"org": "o", "namespace": "m", "method": vi.HNSW}),
+    ]
+    deleted: list[tuple[str, str, str]] = []
+
+    async def build_states(spec: Any, **_: Any) -> list[vi.IndexState]:
+        return []
+
+    async def whole_build_states(spec: Any, **_: Any) -> list[vi.IndexState]:
+        assert spec is MEMORY_INDEX
+        return whole
+
+    async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
+        return 0, live
+
+    async def delete_build_row(org: str, ns: str, slot: str) -> None:
+        deleted.append((org, ns, slot))
+
+    async def nothing(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(index_state, "build_states", build_states)
+    monkeypatch.setattr(index_state, "whole_build_states", whole_build_states)
+    monkeypatch.setattr(engine.instances, "read_below", read_below)
+    monkeypatch.setattr(engine, "get_client", lambda: None)
+    monkeypatch.setattr(engine.staging, "staged", nothing)
+    monkeypatch.setattr(engine.org_registry, "work_refused", nothing)
+    hooks = replace(
+        memory_build.HOOKS,
+        check_stop=lambda: None,
+        delete_build_row=delete_build_row,
+        resume_cursor=lambda: "0",
+        set_cursor=lambda _c: None,
+    )
+    plane = replace(memory_build.MEMORY, hooks=hooks, orphans=nothing)
+    outcome = await engine.run_once(plane)
+
+    if live:
+        assert deleted == [] and "swept" not in outcome
+    else:
+        assert deleted == [("o", "n", vi.BUILD)] and outcome["swept"] == 1
 
 
 def test_a_scopes_build_keeps_the_graph_it_replaces_serving() -> None:

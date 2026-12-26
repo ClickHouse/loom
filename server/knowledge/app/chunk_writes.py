@@ -344,7 +344,7 @@ async def _state_without_index(org: str, namespace: str) -> list[dict[str, Any]]
     namespace. None when they show one or cannot be read: only a state that was read
     says a namespace has no index."""
     rows = await index_state.state_rows(DOCUMENT_INDEX, org, fresh=True)
-    if rows is None or namespace in index_domain.indexed_namespaces(rows):
+    if rows is None or namespace in index_domain.indexed_namespaces(rows, DOCUMENT_INDEX):
         return None
     return rows
 

@@ -22116,8 +22116,9 @@ in ClickHouse as before.
      scope `''`, the graph N-1 loads and its build in flight beside N's units
      (`state.budget_states`, `StateSql.graph_bytes_held`). Once N-1 is gone, each scope
      whose method is `hnsw` builds its graph again from an empty partition, which drops
-     those copies, and the namespace-wide `build` row stays unread. While both serve,
-     N-1 answers a memory set that names
+     those copies, and N's hourly sweep deletes the namespace-wide `build` row, whose
+     cursor is a copy of a source key that no build of N rewrites
+     (`state.whole_build_states`). While both serve, N-1 answers a memory set that names
      `private` or `shared` with 422 `invalid_scope`, and N one that names no scope; a
      memory set N-1 serves writes the namespace-wide `method` row, which each scope with
      no row of its own follows on N, so it can turn such a scope's graph on or off there.
@@ -22133,8 +22134,9 @@ in ClickHouse as before.
      `tests/unit/test_memory_vector_writes.py` checks that the index's migration is
      454's and the copy into N-1's graph, `tests/unit/test_vector_staging_structure.py`
      that the staging gate is no earlier, `tests/unit/test_memory_vector_scope_units.py`
-     the hold, the budget's count of N-1's builds and that each statement of a scope's
-     build reads that scope alone, and
+     the hold, the deletion of the namespace-wide `build` row once N-1 is gone, the
+     budget's count of N-1's builds and that each statement of a scope's build reads
+     that scope alone, and
      `tests/unit/test_schema_baseline.py` ties the constant to the file. The
      mixed-version gate does not check this rule: it runs every build with its workers
      off, so no build of N-1 runs beside N's.

@@ -457,20 +457,18 @@ async def read_targets(rows: Sequence[Mapping[str, Any]]) -> Targets:
     """The index targets of the orgs of a batch of `loom.memory_embeddings` rows, from
     each org's cached state (`index_state.index_targets`), the orgs read concurrently,
     and, when one takes rows, the key leg's gate (`key_leg`). While a process that
-    builds each namespace whole is live (`index_state.whole_builds_live`), a scope
-    with no target of its own takes the one of the graph that process serves for it, so
-    that process's searches propose the batch's keys too. An org whose state cannot be
-    read takes none: the build's walk copies its rows. With the index turned off for the
-    deployment no statement is sent. A caller that holds locks to write the batch reads
-    these once before it takes them, to warm the caches, and again inside them right
-    before the index insert, which reads no state of its own."""
+    builds each namespace whole is live (`index_state.whole_builds_live`, read only for
+    an org with a scope whose method is `hnsw`), a scope with no target of its own takes
+    the one of the graph that process serves for it, so that process's searches propose
+    the batch's keys too. An org whose state cannot be read takes none: the build's walk
+    copies its rows. With the index turned off for the deployment no statement is sent.
+    A caller that holds locks to write the batch reads these once before it takes them,
+    to warm the caches, and again inside them right before the index insert, which reads
+    no state of its own."""
     if switched_off():
         return Targets({})
     orgs = sorted({str(r["org"]) for r in rows})
-    whole = await index_state.whole_builds_live(MEMORY_INDEX)
-    found = await asyncio.gather(
-        *(index_state.index_targets(MEMORY_INDEX, org, whole=whole) for org in orgs)
-    )
+    found = await asyncio.gather(*(index_state.index_targets(MEMORY_INDEX, org) for org in orgs))
     targets = {org: of_org for org, of_org in zip(orgs, found, strict=True) if of_org}
     return Targets(targets, await key_leg()) if targets else Targets({})
 
@@ -653,17 +651,17 @@ class ScopeStore:
             )
         return {name: int(rows[0][name]) for name in COUNT_NAMES}
 
-    async def _scopes(
+    async def _partitions(
         self, org: str, namespace: str, model: str, staged: bool, ch: _CHClient
     ) -> dict[str, str]:
-        """The scope of each of the scope's partitions of `model` in the index table,
-        or the staging table with `staged`, by partition id, read under the scope's own
+        """The scope's partitions of `model` in the index table, or the staging table
+        with `staged`, each id with the scope it holds, read under the scope's own
         predicate and checked to be hexadecimal before it names a partition."""
         reads = _reads(staged)
         rows = await ch.query_all(reads.partition_ids, params=self._of(org, namespace, model))
-        scopes = {str(r["partition_id"]): str(r["scope"]) for r in rows}
-        staging.checked_ids(reads.table, scopes)
-        return scopes
+        partitions = {str(r["partition_id"]): str(r["scope"]) for r in rows}
+        staging.checked_ids(reads.table, partitions)
+        return partitions
 
     async def partition_ids(
         self,
@@ -676,7 +674,9 @@ class ScopeStore:
     ) -> list[str]:
         """The ids of the scope's partitions of `model` in the index table, or the
         staging table with `staged`."""
-        return sorted(await self._scopes(org, namespace, model, staged, ch or _default_client()))
+        return sorted(
+            await self._partitions(org, namespace, model, staged, ch or _default_client())
+        )
 
     async def parts(
         self, org: str, namespace: str, *, model: str, ch: _CHClient | None = None
@@ -688,18 +688,18 @@ class ScopeStore:
         partition ids are read under the scope's own predicate and checked to be
         hexadecimal before they name a partition."""
         ch = ch or _default_client()
-        scopes = await self._scopes(org, namespace, model, False, ch)
+        partitions = await self._partitions(org, namespace, model, False, ch)
         names = ("parts", "n", "estimate", "disk_bytes")
         out: dict[str, Any] = dict.fromkeys(names, 0)
         out["part_rows"] = []
         out["partition_rows"] = {}
-        if not scopes:
+        if not partitions:
             return out
         found = await ch.query_all(
             PARTS,
             params={
                 "table": MEMORY_INDEX.index_name,
-                "ids": sorted(scopes),
+                "ids": sorted(partitions),
                 "graph_rows": RESCORED_ROWS_PER_GRAPH,
             },
         )
@@ -707,7 +707,7 @@ class ScopeStore:
             for name in names:
                 out[name] += int(r[name] or 0)
             out["part_rows"] += [int(n) for n in r["part_rows"] or ()]
-            out["partition_rows"][scopes[str(r["partition_id"])]] = int(r["n"] or 0)
+            out["partition_rows"][partitions[str(r["partition_id"])]] = int(r["n"] or 0)
         return out
 
     async def stored_key(

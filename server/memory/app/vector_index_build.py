@@ -49,8 +49,8 @@ HOOKS = build.BuildHooks(
 )
 MEMORY = build.Plane(
     MEMORY_INDEX,
-    None,
-    HOOKS,
+    store=None,
+    hooks=HOOKS,
     batch_rows=memory_index.FILL_BATCH_ROWS,
     spare_keys=memory_index.CANDIDATE_SPARE_KEYS,
     parse_key=memory_index.parse_key,

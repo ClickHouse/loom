@@ -603,9 +603,10 @@ async def _class(
     docs: _Documents | None,
 ) -> ClassStatus:
     """One class's status: its default, and its scopes when `listed` or when it holds a
-    scope's state row (`held`): the namespace-wide scope first, then the others in
-    order. The documents class reads `_documents` now unless `docs` holds it, and for an
-    admin (`reads`) each method's refusal."""
+    scope's state row (`held`), in the order of `rules.listed_scopes`: memory's
+    `private`, `shared` and `chunks`, and for every other class the namespace-wide scope
+    first, then the held scopes in order. The documents class reads `_documents` now
+    unless `docs` holds it, and for an admin (`reads`) each method's refusal."""
     default = methods.class_default(cls)
     embedder = get_embedder()
     if cls != "documents":

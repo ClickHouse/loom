@@ -10,8 +10,9 @@ state nobody could read or by a method row with no build row, a state statement 
 the index is turned off, an index row that does not carry its source row's `created_at`,
 an index insert that follows a state older than the wait for the publication's
 locks, a key row written while a process below the key leg's migration is live, or of
-a key vector of another width, and a write that leaves out the graph a process that
-builds namespaces whole serves while one is live.
+a key vector of another width, a write that leaves out the graph a process that
+builds namespaces whole serves while one is live, and a read of that process's fleet
+gate for a batch of no org with a memory graph.
 """
 
 from __future__ import annotations
@@ -220,6 +221,32 @@ async def test_a_whole_namespace_build_takes_rows_of_both_scopes_while_live(
         ("shared", "k2", "key"),
     ]
     assert await write(False) == []
+
+
+async def test_a_batch_with_no_memory_graph_reads_no_whole_build_gate(
+    install: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gate of a build that fills namespaces whole is read only for an org with a
+    scope whose method is `hnsw`: a write of an org with no memory graph, or whose state
+    cannot be read, reads no heartbeat."""
+    asked: list[Any] = []
+
+    async def whole_builds_live(spec: Any) -> bool:
+        asked.append(spec)
+        return False
+
+    async def write(state: list[dict[str, Any]] | Exception) -> list[str]:
+        ch = install(_CH(state))
+        monkeypatch.setattr(index_state, "whole_builds_live", whole_builds_live)
+        await inserts.insert_embedding_rows([_row()], ch=ch)
+        return ch.inserts()
+
+    exact = [{"namespace": "n", "slot": vi.METHOD, "value": "exact", "detail": "{}"}]
+    assert await write(exact) == ["loom.memory_embeddings"]
+    assert await write(RuntimeError("down")) == ["loom.memory_embeddings"]
+    assert asked == []
+    assert await write(_state()) == ["loom.memory_vectors", "loom.memory_embeddings"]
+    assert asked and set(asked) == {MEMORY_INDEX}
 
 
 def _keyed(key: str = "k", width: int = WIDTH) -> dict[str, Any]:

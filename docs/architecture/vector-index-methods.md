@@ -77,15 +77,18 @@ A scope is `''`, the whole namespace, for every class but memory, and `agent:<ag
 one agent's conversations, for `conversations`. Memory's scopes are `private` and
 `shared`, the two scopes of its rows, and `chunks`, the namespace's memory chunks, which
 follow them ([memory scopes](#memory-scopes)). The set refuses any other scope
-(`invalid_scope`), and `chunks` (`scope_not_settable`). A class's slots are rows of `chunk_vector_state` (under the Postgres authority, its
-Postgres table), or of `memory_vector_state` for memory. The namespace-wide scope of
-documents in the first and of memory in the second keeps the bare names the builds write
-(`method`, `build`, `reset`, `purge`, `purge_due`, `size`); every other class or scope is
-`<kind>/<class>/<scope>`, and a kind a class holds once is `<kind>/<class>`, such as the
-org's `upgrade/documents` row under the namespace `''` ([below](#the-upgrade)). A scope can
-hold `/` (a branch name), so a name is looked up whole; the status, which lists a
-namespace's scopes, cuts one only after its kind and class, which hold none. The
-`vector_class` column (default `documents`) lets a read filter one class.
+(`invalid_scope`), and `chunks` (`scope_not_settable`). A class's slots are rows of
+`chunk_vector_state` (under the Postgres authority, its Postgres table), or of
+`memory_vector_state` for memory. The namespace-wide scope of documents keeps the bare
+names the builds write (`method`, `build`, `reset`, `purge`, `purge_due`, `size`).
+Memory keeps bare `method`, `reset`, `purge` and `purge_due` rows, which each scope reads
+as [memory scopes](#memory-scopes) says; a bare memory `build` row is only one a build
+below migration 454 wrote. Every other class or scope is `<kind>/<class>/<scope>`, and a
+kind a class holds once is `<kind>/<class>`, such as the org's `upgrade/documents` row
+under the namespace `''` ([below](#the-upgrade)). A scope can hold `/` (a branch name),
+so a name is looked up whole; the status, which lists a namespace's scopes, cuts one only
+after its kind and class, which hold none. The `vector_class` column (default
+`documents`) lets a read filter one class.
 
 `methods.method_for` resolves a scope's method from those rows: a scope with no row of
 its own takes the namespace-wide row, a stored `default` is the class default with no
@@ -129,8 +132,9 @@ memory set that queues a graph waits for it too ([rolling upgrades rule
 906](rolling-upgrades.md#the-rules)). Meanwhile a write copies the rows of an `hnsw`
 scope with no `build` row of its own into the graph the older build serves for it, by
 the namespace-wide `build` row, and the budget counts that graph and that build. Once
-none is live, each scope whose method is `hnsw` builds its own graph from an
-empty partition, and its searches scan until that graph is ready.
+none is live, each scope whose method is `hnsw` builds its own graph from an empty
+partition, and its searches scan until that graph is ready; the build's hourly sweep
+deletes the namespace-wide `build` row, whose cursor is a copy of a source key.
 
 The `chunks` scope is the namespace's memory chunks in `memory_chunks`. Its `configured`
 is the first of `hnsw`, `ivf`, `codes_first` and `exact` that either memory scope is

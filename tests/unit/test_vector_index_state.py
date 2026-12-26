@@ -207,8 +207,8 @@ def test_the_indexed_namespaces_are_those_whose_method_row_says_hnsw() -> None:
         {"namespace": "c", "slot": "reset", "value": "hnsw"},  # another slot's value
         {"namespace": "d", "slot": "build", "value": "ready"},
     ]
-    assert vi.indexed_namespaces(rows) == frozenset({"a"})
-    assert vi.indexed_namespaces([]) == frozenset()
+    assert vi.indexed_namespaces(rows, DOCUMENT_INDEX) == frozenset({"a"})
+    assert vi.indexed_namespaces([], DOCUMENT_INDEX) == frozenset()
 
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
@@ -255,7 +255,7 @@ def test_the_newest_row_of_a_slot_wins(tmp_path: Path) -> None:
         ("a", "brute_force"),
         ("b", "hnsw"),
     ]
-    assert vi.indexed_namespaces(rows) == frozenset({"b"})
+    assert vi.indexed_namespaces(rows, DOCUMENT_INDEX) == frozenset({"b"})
 
 
 @needs_clickhouse
@@ -950,7 +950,9 @@ async def test_the_document_callers_of_the_org_state_read_its_three_columns(
     narrow = [{k: r[k] for k in ("namespace", "slot", "value")} for r in full]
 
     async def answers(rows: list[dict[str, Any]]) -> Any:
-        state = index_state._State(DOCUMENT_INDEX, rows, vi.indexed_namespaces(rows), 0)
+        state = index_state._State(
+            DOCUMENT_INDEX, rows, vi.indexed_namespaces(rows, DOCUMENT_INDEX), 0
+        )
 
         async def cached(spec: Any, org: str, *, fresh: bool = False) -> index_state._State:
             return state
@@ -991,7 +993,9 @@ def test_only_the_memory_index_reads_the_build_targets() -> None:
         body = text.split(f"    def {prop}(self)")[1].split("\n    @")[0]
         assert "build_targets(self.rows, self.spec" in body, prop
     index_targets = text.split("async def index_targets(")[1].split("\nasync def ")[0]
-    assert "state.whole_targets if whole else state.targets" in index_targets
+    assert "state.whole_targets if await whole_builds_live(spec) else state.targets" in (
+        index_targets
+    )
 
 
 def test_a_search_reads_no_namespace_that_holds_only_postings_rows() -> None:
