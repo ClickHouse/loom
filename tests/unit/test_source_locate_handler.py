@@ -16,7 +16,9 @@ assigned source's proven link pattern reads names that source's copy of its id; 
 pattern is proven, an entry nothing else names says which sources read none; a code
 host's issue link names its issue's address; a native source's document withheld under
 its deletion clock answers withheld; a mirror copy past its source's recheck age is not
-admitted, since admitting it would take a live recheck."""
+admitted, since admitting it would take a live recheck. A worker source's owner's copy,
+stored under its suffix, is that source's and read per item; a link a link form and
+another source's pattern both read answers both documents."""
 
 from __future__ import annotations
 
@@ -28,6 +30,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from uuid import UUID
 
 import httpx
 import pytest
@@ -53,6 +56,12 @@ from server.knowledge.domain.assigned_source import (
     assigned_uri,
     copy_uri,
     encode_assigned_source,
+)
+from server.knowledge.domain.mcp_identity import ResourceIdentity, resource_uri
+from server.knowledge.domain.mcp_worker_source import (
+    WorkerSourceConfig,
+    encode_worker_source,
+    worker_copied,
 )
 from server.knowledge.domain.source_exclusions import Exclusion, encode
 from server.knowledge.domain.source_locate import (
@@ -137,8 +146,8 @@ def pages(access: str = NAMESPACE_ACCESS) -> KnowledgeSource:
     )
 
 
-def declared(*, passed: bool) -> dict[str, Any]:
-    """A sync state of `pages` whose spec declares `PATTERN`, its fixture check passed under
+def declared(*, passed: bool, pattern: str = PATTERN) -> dict[str, Any]:
+    """A sync state of `pages` whose spec declares `pattern`, its fixture check passed under
     the spec's digest, or never run."""
     check = KnowledgeSourceWorkerLinkPatternCheck(outcome="passed") if passed else None
     detail, _ = conformance.recorded(
@@ -150,7 +159,7 @@ def declared(*, passed: bool) -> dict[str, Any]:
         claimed_at=NOW,
         check=check,
     )
-    return conformance.pattern_recorded(detail, PATTERN, profile_digest=DIGEST, done=True)
+    return conformance.pattern_recorded(detail, pattern, profile_digest=DIGEST, done=True)
 
 
 def head(*, deleted: bool = False, link: str = "", tags: Sequence[str] = ()) -> HeadFacts:
@@ -852,6 +861,55 @@ def test_a_mirrored_worker_copy_on_its_exclusion_list_answers_excluded(stores: S
         assert entry["matches"][0]["rule_id"] == EXCLUDE_LIST_RULE
 
 
+HANDBOOK_ID = "77777777-7777-4777-8777-777777777777"
+
+
+def test_an_owners_copy_a_worker_source_keeps_is_its_own_read_per_item(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A worker source whose owner's copy the sync keeps stores it under its suffix
+    (`resource_uri`): the address is that source's and is read in the mirror, so a platform
+    admin is told its state there, and an admin the check does not admit its source and
+    listing state alone, stored or not."""
+    monkeypatch.setattr(settings, "knowledge_source_worker_copies_enabled", True)
+    config = WorkerSourceConfig(
+        version=1,
+        worker_id=UUID(int=3),
+        profile_digest=DIGEST,
+        approval_generation=1,
+        owner_connection_id=UUID(int=4),
+        owner_connection_generation=1,
+        selection_generation=1,
+        mode="snapshot",
+        reader_policy="owner_only",
+    )
+    handbook = encode_worker_source(
+        org=ORG,
+        namespace=NS,
+        name="handbook",
+        source_id=UUID(HANDBOOK_ID),
+        owner="alice",
+        config=config,
+        selection=(ResourceIdentity(type="resource", id="doc-1"),),
+    )
+    assert worker_copied(handbook)
+    stored = resource_uri(HANDBOOK_ID, "doc-1")
+    stores.sources, stores.mirror = [WIKI, handbook], MIRROR
+    stores.heads = {(MIRROR, stored): head(tags=(f"source-id:{HANDBOOK_ID}",))}
+    stores.listings = {HANDBOOK_ID: datetime.now(UTC) - timedelta(minutes=5)}
+    [indexed] = locate(stored)
+    assert states(indexed) == [("indexed", "handbook", stored, "")]
+
+    stores.platform_admin, stores.plan = False, Plan(sources=(HANDBOOK_ID,))
+    [hidden] = locate(stored)
+    assert [
+        (m["source"], m["kind"], m["state"], m["address"], m["listing_state"])
+        for m in hidden["matches"]
+    ] == [("handbook", "mcp", "", "", "fresh")]
+    stores.heads = {}
+    assert locate(stored) == [hidden]
+
+
 def test_a_copy_no_worker_verified_in_time_answers_withheld(stores: Stores) -> None:
     """A copy in the namespace of a source assigned to a worker subject is served to no
     reader once its worker's last verified turn is older than the bound, so it answers
@@ -1209,6 +1267,55 @@ def test_a_mirrored_sources_pattern_places_its_suffixed_copy_read_per_item(store
     assert [(m["source"], m["state"], m["address"]) for m in hidden[0]["matches"]] == [
         ("pages", "", "")
     ]
+
+
+def test_a_link_a_link_form_and_another_sources_pattern_read_answers_both(
+    stores: Stores,
+) -> None:
+    """One link names a page store's document by its link form and an assigned source's
+    copy by that source's approved pattern on the same host: the indexed page and the copy
+    a person erasure keeps out whole each answer with their source and address, the link
+    form's first, and `resolve_entry` gives both addresses, so a caller can tell the link
+    names two documents."""
+    src = pages()
+    stores.sources = [WIKI, src]
+    stores.details = {"pages": declared(passed=True, pattern="https://acme.notion.site/{id}")}
+    page_id = "Roadmap-0123456789abcdef0123456789abcdef"
+    link, kept = f"https://acme.notion.site/{page_id}", copy_uri(src, page_id)
+    stores.heads = {(NS, link): head(tags=("source:wiki",))}
+    stores.hold(kept, Holder("sx_11", AT, True))
+    [entry] = locate(link)
+    assert states(entry) == [
+        ("indexed", "wiki", link, ""),
+        ("excluded", "pages", kept, "person"),
+    ]
+    assert [h["entry_id"] for h in entry["matches"][1]["holders"]] == ["sx_11"]
+    resolved = resolve_one(link)
+    assert resolved.addresses == (("wiki", link), ("pages", kept))
+    assert (resolved.unrecognised, resolved.listing_only) == ("", ())
+
+
+def test_a_copy_whose_link_a_pattern_places_in_another_copy_answers_as_that_copy(
+    stores: Stores,
+) -> None:
+    """A mirrored source's copy X stores a link its approved pattern reads as copy Y's: an
+    admin the check admits to neither is told Y's source and listing state alone, the same
+    bytes as when X is not stored, and X reaches no read past the check."""
+    src = pages(access="mirrored")
+    stores.sources, stores.mirror, stores.platform_admin = [WIKI, src], MIRROR, False
+    stores.details = {"pages": declared(passed=True)}
+    stores.plan = Plan(sources=(PAGES_ID,))
+    link, x = "https://pages.example.com/p/y", copy_uri(src, "x")
+    [alone] = locate(link)
+    stores.heads = {(MIRROR, x): head(link=link, tags=(f"source-id:{PAGES_ID}",))}
+    stores.mirror_rows = [{"namespace": MIRROR, "source_uri": x, "source_link": link}]
+    stores.asked.clear()
+    [held] = locate(link)
+    assert held == alone
+    assert [(m["source"], m["state"], m["address"]) for m in held["matches"]] == [("pages", "", "")]
+    assert stores.plan.checked == [[(MIRROR, x)]]
+    for read in ("heads", "holders", "unread"):
+        assert x not in stores.asked.get(read, set()), read
 
 
 def test_a_code_hosts_issue_link_names_its_issues_address(stores: Stores) -> None:

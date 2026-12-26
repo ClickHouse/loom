@@ -42,7 +42,7 @@ import logging
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 import aiohttp
 from clickhouse_connect.driver.exceptions import ClickHouseError
@@ -329,12 +329,12 @@ def _forms(src: KnowledgeSource, detail: Mapping[str, Any]) -> SourceForms:
 
 
 def _suffixed(src: KnowledgeSource) -> bool:
-    """Whether `src` stores each copy at `mirror_uri(address, source_id)`: a source assigned
-    to a worker subject that keeps its copies in the mirror (`sources.stored_uri`), and a
-    native source the sync writes into the mirror or that reads through a connected
-    credential."""
+    """Whether `src` stores each copy at `mirror_uri(address, source_id)`: a worker source
+    with mirrored access (`sources.stored_uri`), whose owner's copy the sync keeps
+    (`mcp_identity.resource_uri`) or whose assigned copies live in the mirror, and a native
+    source the sync writes into the mirror or that reads through a connected credential."""
     if is_worker_source(src):
-        return is_assigned(src) and src.access == MIRRORED_ACCESS
+        return src.access == MIRRORED_ACCESS
     return mirror_synced(src) or src.credential_mode == "connected"
 
 
@@ -818,18 +818,16 @@ def _match(view: _View, m: _Match, found: _Found) -> KnowledgeSourceLocateMatch:
     )
     kind = m.kind or next((s.kind for s in view.by_id.values() if s.name == source), "")
     holders = found.holders.get((m.namespace, address), ())
-    state, reason, rule_id, seen_at = _state(
-        (m.namespace, address), source, head, row, holders, found
-    )
+    decided = _state((m.namespace, address), source, head, row, holders, found)
     return KnowledgeSourceLocateMatch(
         source=source,
         kind=kind,
-        state=state,
+        state=decided.state,
         address=address,
-        reason=reason,
-        rule_id=rule_id,
+        reason=decided.reason,
+        rule_id=decided.rule_id,
         holders=[_holder(h) for h in holders],
-        seen_at=seen_at,
+        seen_at=decided.seen_at,
     )
 
 
@@ -845,6 +843,15 @@ def _placed_at(m: _Match, address: str, found: _Found) -> bool:
     )
 
 
+class _State(NamedTuple):
+    """The state a match answers of its address, and why."""
+
+    state: LocateState
+    reason: str = ""
+    rule_id: str = ""
+    seen_at: str = ""
+
+
 def _state(
     pair: Pair,
     source: str,
@@ -852,25 +859,30 @@ def _state(
     row: Mapping[str, Any] | None,
     holders: Sequence[Holder],
     found: _Found,
-) -> tuple[LocateState, str, str, str]:
-    """`(state, reason, rule_id, seen_at)` of the address of `pair`, whose source is
-    `source`, the first that holds: kept out whole with no live head, on its source's
-    exclusion list, its head's (`withheld` for a live document no reader is served), its
-    last listing's unread row, else not seen."""
+) -> _State:
+    """The state of the address of `pair`, whose source is `source`, the first that holds:
+    kept out whole with no live head, on its source's exclusion list, its head's
+    (`withheld` for a live document no reader is served), its last listing's unread row,
+    else not seen."""
     if any(h.whole for h in holders) and not _live(head):
-        return "excluded", "person", "", ""
+        return _State("excluded", "person")
     names = found.excluded.get(_tested_at(pair[1]))
     if names and (not source or source in names):
-        return "excluded", "excluded", domain.EXCLUDE_LIST_RULE, ""
+        return _State("excluded", "excluded", rule_id=domain.EXCLUDE_LIST_RULE)
     if head is not None and head.deleted:
-        return "retired", found.causes.get(pair, ""), "", ""
+        return _State("retired", found.causes.get(pair, ""))
     if head is not None:
         withheld = found.withheld.get(pair, "")
-        return ("withheld", withheld, "", "") if withheld else ("indexed", "", "", "")
+        return _State("withheld", withheld) if withheld else _State("indexed")
     if row is not None:
         reason = str(row["reason"])
-        return domain.unread_state(reason), reason, str(row["rule_id"]), iso_seconds(row["seen_at"])
-    return "not_seen", domain.NOT_LISTED, "", ""
+        return _State(
+            domain.unread_state(reason),
+            reason,
+            rule_id=str(row["rule_id"]),
+            seen_at=iso_seconds(row["seen_at"]),
+        )
+    return _State("not_seen", domain.NOT_LISTED)
 
 
 def _tagged(view: _View, head: HeadFacts, address: str) -> str:

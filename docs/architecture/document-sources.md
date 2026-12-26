@@ -504,11 +504,10 @@ stored link once its delivery lands.
 
 A call about one source (`source`, the command's `--source`) resolves only that source's
 forms and link pattern, so a link of a kind the source does not read names no document
-and no kind. It
-reads by stored link only that source's documents, and drops a match whose head names
-another source. An entry whose every match is dropped that way, or an address in another
-source's form (its copy address, or a copy stored under its suffix), answers
-`unrecognised` with words that say so. An entry that names nothing of the source answers
+and no kind. It reads by stored link only that source's documents, and drops a match
+whose head names another source. An entry whose every match is dropped that way, or an
+address in another source's form (its copy address, or a copy stored under its suffix),
+answers `unrecognised` with words that say so. An entry that names nothing of the source answers
 words that speak of that source alone, since no other source's documents were read.
 `loom knowledge source locate ENTRY... [--source NAME] [--json]` prints a line per
 match; in the dashboard, a source's Coverage section holds **Check a link**, which sends

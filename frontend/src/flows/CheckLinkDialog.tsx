@@ -109,7 +109,7 @@ function EntryAnswer({ entry }: { entry: LocateEntry }) {
           )}
           {unpatterned.length > 0 && (
             <p className="text-xs text-text-muted">
-              {SOURCES_WITHOUT_PATTERN} <span>{unpatterned.join(", ")}</span>
+              {SOURCES_WITHOUT_PATTERN} {unpatterned.join(", ")}
             </p>
           )}
         </div>
