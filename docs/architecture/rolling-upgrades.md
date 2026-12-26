@@ -22602,6 +22602,20 @@ in ClickHouse as before.
      ([assistant](assistant.md#rolling-upgrades)).
      `tests/unit/test_assistant_correction.py`, `tests/unit/test_assistant_contract.py`,
      `tests/unit/test_sdk_assistant_client.py` and `sdk/typescript/src/assistant.test.ts`
+
+927. **Under Postgres, a new key's `memory.set` answers at its commit, before its verdict**
+     (no migration; no wire change). N commits the row of a write that `set_after_answer`
+     takes with no search document and answers `conflict_verdict` `pending`; the step after
+     the answer embeds the row, stores its search document once the lanes published the row,
+     and judges it. N-1 embeds, judges and stores the document before it answers, as it does
+     every write under Postgres. While both serve, a near duplicate or a close write against
+     a pinned row is stored and flagged when it reaches N, and answered or refused when it
+     reaches N-1, and a keyed call has the same request hash on both builds (rule 865). A
+     row N committed whose step had not run when N stopped is embedded by either build's
+     embedding worker once it is older than `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS`,
+     with no verdict of its own, and a rollback needs no step.
+     `tests/unit/test_memory_set_after_answer.py` and
+     `tests/integration/test_memory_set_after_answer.py`, which runs under Postgres too,
      check N's side; the mixed-version gate does not check this rule.
 
 927. **A mined decision's lineage links are written only once every live build deletes

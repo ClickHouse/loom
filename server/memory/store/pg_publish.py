@@ -207,9 +207,13 @@ _own_write: contextvars.ContextVar[tuple[list[tuple[str, str, int]], float] | No
 
 
 async def _published(
-    seqs: list[tuple[str, str, int]], deadline: float, *, after_s: float = 0.0
+    seqs: list[tuple[str, str, int]],
+    deadline: float,
+    *,
+    after_s: float = 0.0,
+    targets: int = WAITED,
 ) -> bool:
-    """Wait until these deliveries owe nothing `WAITED`, read from `after_s` on, `POLL_S`
+    """Wait until these deliveries owe none of `targets`, read from `after_s` on, `POLL_S`
     apart for two lane passes and then twice as long after each read, up to a pass; False
     when they still do at `deadline` (monotonic), and at once with
     LOOM_PG_DELIVERY_ENABLED off, when no lane sends them."""
@@ -219,7 +223,7 @@ async def _published(
     interval = max(POLL_S, settings.pg_publish_interval_ms / 1000)
     slow_from = time.monotonic() + 2 * interval
     pause = POLL_S
-    while await pg_memory.owing(seqs, WAITED):
+    while await pg_memory.owing(seqs, targets):
         now = time.monotonic()
         if now >= deadline:
             return False
@@ -248,17 +252,19 @@ async def publish(committed: Committed, *, wait: bool = True) -> None:
         raise pg_lease.PublicationPending()
 
 
-async def own_write_published() -> None:
+async def own_write_published(targets: int = WAITED) -> None:
     """Wait until the write this request answered at its commit is published, or its lease
     runs out: what a read of ClickHouse that must see that write (a graph fence), or an
-    insert that must follow it (its edges), waits for. With none pending, returns at once;
-    never raises."""
+    insert that must follow it (its edges), waits for. `targets`: wait for these alone, such
+    as the memory row a writer that inserts the row's search document itself waits for. With
+    none pending, returns at once; never raises."""
     own = _own_write.get()
     if own is None:
         return
     seqs, deadline = own
     try:
-        if await _published(seqs, deadline):
+        published = await _published(seqs, deadline, targets=targets)
+        if published and targets == WAITED:  # a wait for part leaves the rest to be read
             _own_write.set(None)
     except Exception as e:  # noqa: BLE001 — the caller reads or writes on regardless
         log.warning("own write's publication not confirmed: %s", error_summary(e))

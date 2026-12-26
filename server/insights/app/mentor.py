@@ -73,7 +73,7 @@ from typing import Any
 from server.auth import fail_closed, namespace_labels, org_host, reach
 from server.auth.context import current_auth, org_quota_key, set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core import ch, cut_deadline, label_scope, pg
+from server.core import ch, cut_deadline, label_scope
 from server.core.background import create_deferred_task, outside_request
 from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import public_diagnostics
@@ -434,8 +434,7 @@ class _Read:
         self.facts.update(await self.store.outcomes())
 
     async def late_duplicates(self) -> None:
-        # Under the Postgres authority no write answers `pending`.
-        self.facts["late_dup_sets"] = 0 if pg.enabled() else await self.store.late_duplicates()
+        self.facts["late_dup_sets"] = await self.store.late_duplicates()
 
     async def credited_keys(self) -> None:
         """What the agent said it relied on: a chunk id credited is credit landing on a
