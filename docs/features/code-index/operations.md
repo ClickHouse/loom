@@ -942,8 +942,15 @@ for related lessons. Use `bodies: "auto"` to page the ranking.
 
 To locate implementation files in one namespace, call `code.search` with
 `{"query":"where does the queue process jobs","bodies":"preview","top_k":8}`.
-The reply takes the first hit per file from the ranked page in order, up to
-three files. It keeps each hit's original `path`, `start_line` and `end_line`.
+The reply takes the first hit per file from the ranked page, up to three
+files in rank order. For a plain question about an implementation, a Python
+function that forwards a call to an earlier method can give up its slot.
+Both must have the same name and matching documentation. The next distinct
+file on the page must contain a method on a class the question names, and
+its location must fit the budget. In that case `retrieval_work.preview_delegates`
+is 1. Explicit lookups and reranked results keep their order.
+
+Each hit keeps its original `path`, `start_line` and `end_line`.
 Use those fields with `code.read` for the full span. The `next` hint names
 the file's `expected_commit` when a preview was verified. An unchanged file
 can have an older revision than the index head in `as_of`. For an exact

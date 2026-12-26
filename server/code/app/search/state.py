@@ -80,6 +80,8 @@ class CodeSearchResult:
     delivery_head: str = ""
     # A preview must still satisfy the request prefix, even for an exact spelling.
     path_prefix: str = ""
+    # Whole words eligible to identify an implementation owner in a prose preview.
+    preview_terms: frozenset[str] = frozenset()
     # The ranked definition's file revision, keyed by unit id and physical extent.
     preview_revisions: dict[tuple[str, str], str] = dc_field(default_factory=dict)
 
