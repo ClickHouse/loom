@@ -931,7 +931,41 @@ def _with_same_names(tier: str, paths: set[str]) -> set[str]:
     return paths | {name + ending for name in names for ending in _TS_ENDINGS}
 
 
-async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: ScipDelta) -> Unbuilt:
+class _RowsAt(NamedTuple):
+    """The commits at which a tier's compiler rows hold, by its watermark (`_rows_at`)."""
+
+    held: str  # the watermark's
+    kept: str  # the later one a late move kept, whose build's rows stand, to read a window from
+    ran_from: str  # the one the watermark's build ran from
+    kept_from: str  # and the kept one's
+    whole: tuple[str, ...]  # with no `kept`, those at which each row not marked holds
+    builds: list[tuple[str, str]]  # each recorded build's commit and the one it ran from
+
+
+async def _rows_at(repo: CodeRepo, org: str, ns: str, tier: str) -> _RowsAt:
+    """Where `tier`'s rows hold. The watermark's build listed each file whose rows moved
+    since the commit it ran from (`moved_bases_of`), so the others hold at both. A kept
+    commit it ran from, as after a push back, is then no commit to read a window from, and
+    is left out of `kept`. Where that one's build ran from the watermark's commit in turn,
+    every row holds at both: over one window both ways, the second build listed only files
+    the first had written, and left them."""
+    from server.code.domain.index.compiler_tiers import moved_bases_of, moved_detail_of
+
+    with own_write_reads():
+        entry = await repo.get_state_entry(org, ns, _WATERMARKS[tier]) or {}
+    held = str(entry.get("value") or "")
+    kept = moved_detail_of(entry.get("detail"))[2]
+    ran_from, kept_from = moved_bases_of(entry.get("detail"))
+    builds = [(held, ran_from), (kept, kept_from)] if kept else [(held, ran_from)]
+    if not same_commit(ran_from, kept):
+        return _RowsAt(held, kept, ran_from, kept_from, (held,), builds)
+    whole = (held, kept) if same_commit(kept_from, held) else (held,)
+    return _RowsAt(held, "", ran_from, kept_from, whole, builds)
+
+
+async def window_unbuilt(
+    repo: CodeRepo, org: str, ns: str, tier: str, delta: ScipDelta, *, late: bool = False
+) -> Unbuilt:
     """The files of `tier` an uploaded batch's move would vouch for though its build did
     not compile them: those it does not list whose bytes at the batch's base, the commit
     its build ran from, differ from the bytes the file's compiler rows were built from.
@@ -943,16 +977,23 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
     is one too, as a project's `include` keeps one file of a name
     (`_with_same_names`). Their marks hold the batch's commit. Empty for a tier dated by
     indexed_at, a batch with no base or a full one, one built from the commit its rows stand
-    for, while the watermark is unset, and where no host here mirrors the entry. A kept
-    commit the watermark's build ran from, as after a push back, is read as none: that build
-    listed each file whose rows the window since it moved, so the others hold at the
-    watermark's commit, and only `_stray` reads it. Where the
-    deployment mirrors it but the mirror here lacks an end of the window, the watermark's
-    commit, the kept one or the base, or cannot tell which commit an abbreviated one names
-    (`_commits_here`), the window is unknown, and may have moved the rows of any file
-    (`_window_unknown`). A file whose last build `_stray` tells the batch does not vouch for,
-    as that of a commit a push dropped, is one too, though its bytes are the same at both
-    ends; one such a build left with no row is not. A file the batch's own window
+    for, while the watermark is unset, and where no host here mirrors the entry.
+
+    For a batch built from the commit the watermark's build ran from, where the rows that
+    build left hold too (`_rows_at`), only `_stray` names files, and the window back to that
+    commit is not read: a change it undoes would reach files that hold.
+
+    A `late` batch (`apply_delta`) marks files here only where its build ran from a commit
+    that follows its own, as after a push back past the watermark's: it lists nothing the
+    builds since that commit moved. Any other's base precedes its commit, and the later
+    rows it leaves are those of the commits the branch still holds.
+
+    Where the deployment mirrors the entry but the mirror here lacks an end of the window,
+    the watermark's commit, the kept one or the base, or cannot tell which commit an
+    abbreviated one names (`_commits_here`), the window is unknown, and may have moved the
+    rows of any file (`_window_unknown`). A file whose last build `_stray` tells the batch
+    does not vouch for, as that of a commit a push dropped, is one too, though its bytes are
+    the same at both ends; one such a build left with no row is not. A file the batch's own window
     changes is its build's, and is not marked, where the window's commit holds it as the
     batch's commit does, as after another batch of the same build, as each Go module's is,
     moved the watermark to the batch's commit (`_own_window`); where the two hold it
@@ -977,54 +1018,48 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
     reaches the file replaces the mark (`mark_window_unbuilt`).
     `OrderUnread` when a read of the mirror fails: the batch waits for one that works."""
     from server.code.app.index import gitrepo
-    from server.code.domain.index.compiler_tiers import moved_bases_of, moved_detail_of
 
     base = delta.base.strip().lower()
     if tier in INDEXED_AT_TIERS or not base or FEATURE_FULL in delta.features:
         return Unbuilt()
-    with own_write_reads():
-        entry = await repo.get_state_entry(org, ns, _WATERMARKS[tier]) or {}
-    held = str(entry.get("value") or "")
-    kept = moved_detail_of(entry.get("detail"))[2]
-    ran_from, kept_from = moved_bases_of(entry.get("detail"))
-    over: list[tuple[str, str]] = []
-    if same_commit(ran_from, kept):  # the watermark's build covered the window since the kept one
-        over, kept = [(kept, kept_from)], ""
-    if not held or (same_commit(held, base) and not kept):
+    held, kept, ran_from, kept_from, whole, builds = await _rows_at(repo, org, ns, tier)
+    if not held or (not kept and any(same_commit(at, base) for at in whole)):
         return Unbuilt()
     listed = {f.path for f in delta.files} | set(delta.deleted_files) | set(delta.skipped_files)
     try:
         git_dir, ids = await _commits_here(org, ns, held, kept, base, delta.commit)
-        if git_dir is None:
+        if git_dir is None or (late and not await _runs_back(git_dir, *ids[2:])):
             return Unbuilt()
         if not git_dir or not all((ids[0], ids[1] or not kept, ids[2])):
             return await _window_unknown(
                 repo, org, ns, tier, delta, (held, kept, base), listed, ran_from=ran_from
             )
         held, kept, base, commit = ids
-        changed = set(await gitrepo.diff_name_only(git_dir, held, base, limit=sys.maxsize))
+        since = base if same_commit(ran_from, base) else held
+        changed = set(await gitrepo.diff_name_only(git_dir, since, base, limit=sys.maxsize))
         since_kept: set[str] = set()
         if kept and kept != base:
             since_kept = set(await gitrepo.diff_name_only(git_dir, kept, base, limit=sys.maxsize))
         moved, reach_held, reach_kept = (
-            await _typescript_moves(git_dir, (held, kept, base))
+            await _typescript_moves(git_dir, (since, kept, base))
             if tier == "typescript" and (changed or since_kept)
             else (set(), set(), set())
         )
         if changed or since_kept:
             links = await input_links(git_dir, base, tier)
             if changed:
-                changed |= await _changed_links(git_dir, held, base, links)
+                changed |= await _changed_links(git_dir, since, base, links)
             if since_kept:
                 since_kept |= await _changed_links(git_dir, kept, base, links)
         own_held, own_kept = (
-            await _own_window(git_dir, (held, kept, base), commit, tier)
+            await _own_window(git_dir, (since, kept, base), commit, tier)
             if commit
             else (set(), set())
         )
-        moves = [(held, ran_from), (kept, kept_from)] if kept else [(held, ran_from)]
         window = (base, delta.commit, commit)
-        stray = await _stray(repo, org, ns, tier, git_dir, moves, over, window, listed)
+        stray = await _stray(
+            repo, org, ns, tier, git_dir, builds, window, listed, read_at={held, kept} - {""}
+        )
     except _unread_mirror() as e:
         raise OrderUnread(
             f"no read of the window {held[:12]}..{base[:12]}: {caller_text(e)}"
@@ -1077,40 +1112,53 @@ async def _stray(
     ns: str,
     tier: str,
     git_dir: str,
-    moves: list[tuple[str, str]],
-    over: list[tuple[str, str]],
+    builds: list[tuple[str, str]],
     window: tuple[str, str, str],
     listed: set[str],
+    *,
+    read_at: set[str],
 ) -> set[str]:
     """The files of `tier`, but `listed`, whose last build is one the batch does not vouch
     for. A build can move the rows of a file whose bytes stay, as those of a file that
-    imports a changed one, so no window's diff has to name it. `moves` is the watermark's
+    imports a changed one, so no window's diff has to name it. `builds` is the watermark's
     commit and the kept one, each with the base its build ran from (`moved_bases_of`), and
-    `over` a kept one the watermark's build ran from, in place of `moves`: that build listed
-    what moved since, and vouches for the rest at the watermark's commit. `window` is the
-    batch's base, its commit as uploaded and that by its full id. Two builds are such ones:
-    - The build of one of either that ran from the batch's base, or from its commit. The
+    `read_at` those of the two at which the rows are read: not a kept one the watermark's
+    build ran from (`window_unbuilt`). `window` is the batch's base, its commit as uploaded
+    and that by its full id. Two builds are such ones:
+    - A build of `builds` that ran from the batch's base, or from its commit. The
       two windows share an end, so the batch's commit does not hold the change that moved a
       file that build wrote and the batch does not list: a commit since put it back, or a
       push dropped it. The recorded ids tell it, and two builds of one commit, as after a
-      push back to it, count as one. A build before that one is not told, so a file only it
-      moved reads as current past a revert of its change.
+      push back to it, count as one: a file the other build of that commit wrote is named
+      though it holds. A build of `builds` that ran from neither, and any build before the
+      two, is not told: a file it moved reads as current past a revert of its change.
     - A build at a commit neither the batch's base nor its commit contains, as one a push
-      dropped (`_outside`). None while they contain each of `moves`, and none where the
+      dropped (`_outside`). None while they contain each of `read_at`, and none where the
       mirror lacks the batch's commit (''), where a dropped commit and one the batch's
       follows look the same."""
     base, named, commit = window
     ended = [
         at
-        for at, start in [*moves, *over]
+        for at, start in builds
         if not same_commit(at, named) and (same_commit(start, base) or same_commit(start, named))
     ]
-    dropped = commit and await _outside(git_dir, {at for at, _ in moves}, (base, commit))
+    dropped = commit and await _outside(git_dir, read_at, (base, commit))
     if not ended and not dropped:
         return set()
     built = await _last_builds(repo, org, ns, tier, listed)
     gone = await _outside(git_dir, set(built.values()), (base, commit)) if dropped else set()
     return {p for p, at in built.items() if at in gone or any(same_commit(at, e) for e in ended)}
+
+
+async def _runs_back(git_dir: str, base: str, commit: str) -> bool:
+    """Whether the build of `commit` ran from a commit that follows it, as after a push back
+    to it, by the mirror at `git_dir`. No where the mirror lacks either (''): a base it lacks
+    is most often one a rewrite of `commit` dropped."""
+    from server.code.app.index import gitrepo
+
+    if not git_dir or not base or not commit or base == commit:
+        return False
+    return bool(await gitrepo.is_ancestor(git_dir, commit, base))
 
 
 async def _outside(git_dir: str, commits: set[str], tips: tuple[str, ...]) -> set[str]:
@@ -1152,12 +1200,13 @@ async def _window_unknown(
     another batch of its build, one Go module's, moved it there and marked the window. After
     one to the batch's commit, the files that build wrote are left out: this batch's move,
     which no mirror tells is late, keeps no later commit for the next batch to read the
-    others against. Where the watermark's build ran from the batch's commit (`ran_from`),
-    only the files that build wrote are marked."""
+    others against. Where the watermark's build ran from the batch's base or from its commit
+    (`ran_from`), the rows that build left hold there, and only the files it wrote are
+    marked."""
     held, kept, base = commits
     if not kept and (same_commit(held, base) or same_commit(held, delta.commit)):
         return Unbuilt()
-    if not kept and same_commit(ran_from, delta.commit):
+    if not kept and (same_commit(ran_from, base) or same_commit(ran_from, delta.commit)):
         built = await _last_builds(repo, org, ns, tier, listed)
         return Unbuilt(tuple(sorted(p for p in built if same_commit(built[p], held))), delta.commit)
     logger.info(

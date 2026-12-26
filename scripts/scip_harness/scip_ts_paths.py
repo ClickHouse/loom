@@ -14,7 +14,8 @@ SOURCE file the build target came from (`dist/` → `src/`, `.js` → `.ts` /
 `.tsx`, an existing file wins), and writes them into the consumer packages'
 `tsconfig.json`, or into the files `--config` names, which are the configs
 the indexer is given — a backup `<name>.scip-bak` sits beside each, and
-`--restore` with the same arguments puts the originals back. Each config is
+`--restore` with the same arguments puts the originals back. A file of that name
+the project keeps itself is taken for the backup. Each config is
 computed from the configs as the project wrote them, so one that extends a
 config rewritten in the same pass gets the same entries in either order, and
 never the entries added for that parent. A `paths` written into a tsconfig

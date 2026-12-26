@@ -5368,9 +5368,9 @@ async def test_a_batch_marks_the_importer_another_build_from_its_base_moved(
     of `packages/app/src/z.ts`, or puts the export back with a `version`. Both are built
     from `base` and apply in order: `a`'s build rebuilt `packages/app/src/a.ts` with its
     call into the moved file, and `b`'s, over a window that moved no alias, does not list
-    it. The window from `a` to `b`'s base undoes `a`'s move, and `a` and `b` hold the
-    changed file differently, so `b`'s batch marks the importer with that window, though
-    its own window changed the file too."""
+    it. The rows `a`'s build wrote do not hold at `b`, so `b`'s batch marks the importer at
+    its commit. Those it left hold at `base`, and no other file is marked, though the way
+    back from `a` to `base` changes a file that can move any import."""
     manifest = '{"name": "lib", "exports": {"./api": "./dist/api.js"}}\n'
     base_files = {
         _LIB_API: "export const b = 1\n",
@@ -5411,9 +5411,8 @@ async def test_a_batch_marks_the_importer_another_build_from_its_base_moved(
     await _stage_and_apply(repo, org, ns, monkeypatch, built_b, 120)
     assert await repo.get_state(org, ns, "scip_commit_ts") == c["b"]
     assert len(await repo.live_edges_for_path(org, ns, _APP, "scip")) == 1
-    window = f"window:{c['a']}..{c['base']}"
-    assert _APP in await repo.scip_stale_marks(org, ns, "typescript", value=window)
-    assert await repo.scip_stale_paths(org, ns, [_APP]) == {_APP}
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=c["b"]) == {_APP}
+    assert await repo.scip_stale_marks(org, ns, "typescript") == {_APP}
 
 
 _GO_X, _GO_Y, _GO_LIB = "w/a/x.go", "b/y.go", "lib/l.go"
@@ -6813,6 +6812,50 @@ _STRAYS = {
         [("b", "seed", [_OTHER, _THIRD, _IMP]), ("x", "b", [_THIRD]), ("w", "seed", [TS])],
         {_OTHER, _IMP, _THIRD},
     ),
+    # `w`'s build ran from the dropped `b`, where the rows hold too, though the window from
+    # `x` to `b` added a path; `pkg/b.ts` keeps the mark `x`'s late batch gave it
+    "pushed-back-and-built-from-the-dropped": (
+        [("x", "seed", TS), ("m", "x", "README.md"), ("b", "m", _OTHER), ("w", "b", _THIRD)],
+        [("x", "seed", [TS]), ("b", "x", [_OTHER]), ("x", "b", [_OTHER]), ("w", "b", [_THIRD])],
+        {_OTHER},
+    ),
+    # so do those the full run at `seed` wrote where the push went back to `seed` itself
+    "pushed-back-to-the-full-run": (
+        [("b", "seed", _OTHER), ("w", "seed", _THIRD)],
+        [("b", "seed", [_OTHER]), ("seed", "b", [_OTHER]), ("w", "b", [_OTHER, _THIRD])],
+        set(),
+    ),
+    # but `x`'s late batch wrote `lib/imp.ts`, which `b`'s build, over the window from
+    # `seed`, did not list, and `w`, which holds `b`'s text, does not list it either
+    "pushed-back-and-built-from-the-dropped-past-a-change": (
+        [("x", "seed", _OTHER), ("=", "x", _OTHER), ("b", "=", _THIRD), ("w", "b", TS)],
+        [("b", "seed", [_THIRD]), ("x", "b", [_OTHER, _IMP, _THIRD]), ("w", "b", [TS])],
+        {_OTHER, _IMP, _THIRD},
+    ),
+    # a push back past the watermark's commit: `l`'s build and `x`'s both ran from `k`, so
+    # `x`'s batch does not list what `l` moved
+    "pushed-back-past-the-last": (
+        [("x", "seed", TS), ("k", "x", _OTHER), ("l", "k", _THIRD)],
+        [("k", "seed", [TS, _OTHER]), ("l", "k", [_THIRD, _IMP]), ("x", "k", [_OTHER])],
+        {_OTHER, _IMP, _THIRD},
+    ),
+    # as above, but `m`'s build applied after `l`'s, and `l`'s moved `lib/imp.ts`
+    "pushed-back-past-the-last-two": (
+        [("x", "seed", TS), ("k", "x", _OTHER), ("l", "k", _THIRD), ("m", "l", TS)],
+        [
+            ("k", "seed", [TS, _OTHER]),
+            ("l", "k", [_THIRD, _IMP]),
+            ("m", "l", [TS]),
+            ("x", "k", [_OTHER]),
+        ],
+        set(_FOUR),
+    ),
+    # the dropped commits of a sibling also added a path, which can move any export
+    "sibling-past-a-new-path": (
+        [("a", "seed", _THIRD), ("m", "a", "README.md"), ("b", "m", _OTHER), ("x", "a", TS)],
+        [("a", "seed", [_THIRD]), ("b", "a", [_OTHER, _IMP]), ("x", "a", [TS])],
+        {_OTHER, _IMP},
+    ),
     # `x` wrote again what the dropped `b` wrote; a second push then drops `w`
     "built-since": (
         [("b", "seed", _OTHER), ("x", "seed", TS), ("w", "x", _THIRD), ("z", "x", TS)],
@@ -6841,6 +6884,7 @@ _STRAYS = {
         ("sibling", "unfetched"),
         ("put-back", "unfetched"),
         ("none-dropped", "unfetched"),
+        ("sibling", "none"),
     ],
 )
 async def test_a_batch_marks_the_files_whose_last_build_it_does_not_vouch_for(
@@ -6864,6 +6908,8 @@ async def test_a_batch_marks_the_files_whose_last_build_it_does_not_vouch_for(
     if mirror == "unfetched":
         _git(root, "branch", "-q", "-D", f"at-{len(c)}")
         git_dir = _behind(root, c[steps[-2][0]])
+    if mirror == "none":
+        git_dir = tmp_path / "none.git"
     org, ns = unique_org("scip-ts-stray"), "code-ts-stray"
     _entry(monkeypatch, org, ns, str(git_dir))
     repo = await _repo()

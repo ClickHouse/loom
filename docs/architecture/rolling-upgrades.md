@@ -21681,7 +21681,9 @@ in ClickHouse as before.
      the watermark's or the kept commit's and ran from the batch's base or commit, or, once a
      push dropped one of those two, is at a commit neither the base nor the commit contains,
      but where the watermark's build ran from the kept commit, it reads no window since that
-     one and does not count it as dropped;
+     one and does not count it as dropped, and where that build ran from the batch's base, no
+     window back to that base; an N late batch marks files it does not list only where its
+     base follows its commit;
      N-1 marks none and ends none. N writes the full id of a commit
      its upload abbreviated where the host's mirror holds it, and N-1 the id as uploaded,
      which N orders and compares by the commit it names. Each N delta records each file it

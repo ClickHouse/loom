@@ -3546,7 +3546,10 @@ configuration the batch's commit changed. The batch built from the later commit 
 mark, and the batch of exactly that window ends it where it does not name the file, but
 for a Go window. Where the later build ran from the batch's commit, by the base its move
 recorded, the batch marks none of them: built over exactly that window, that build listed
-each file whose rows the window moved. A batch's move writes the watermark's detail as a
+each file whose rows the window moved. Where the batch's own build ran from a commit that
+follows its own, as after a push back past the watermark's commit, it does not list what the
+builds since that base moved: it marks those files as a batch past an unbuilt window does
+(below). A batch's move writes the watermark's detail as a
 JSON object of the batch's ID (`batch`), the digest of the parts it applied (`digest`),
 its base where that is a full commit id (`base`) and, for a late batch, that later commit
 (`past`) and the base the detail it replaced recorded for that commit's build
@@ -3596,7 +3599,8 @@ changed where the file it leads to changed, read through the link at both ends, 
 it leads out of the tree or to nothing, in the window between, in a late batch's window
 and in the batch's own. After a late move back,
 a file the late batch wrote at the watermark's commit counts every change since that
-commit, and any other file only a change since the kept commit; where the kept commit's
+commit, and any other file only a change since the kept commit, or, where the watermark's
+build ran from that one, since the watermark's; where the kept commit's
 build ran from the watermark's commit (`past_base`), the late batch's rows hold at both
 commits, so such a file is marked only where a change since each of them reaches it. These
 marks hold `window:` and the window no build covered, and the batch of exactly that window
@@ -3625,8 +3629,8 @@ with compiler rows that it does not list, with that window, which the batch of e
 ends as above, or at the batch's commit where an end is abbreviated, after a late move
 back and for Go. A second batch of the commit the watermark already holds, as each further
 Go module's, marks none for it, or, after a late move back, the files that commit's builds
-did not write. A batch of the commit the watermark's build ran from, which applies after it
-where the mirror cannot order the two, marks only the files that build wrote. A build can
+did not write. Where the watermark's build ran from the batch's base, or from its commit and
+the mirror cannot order the two, the batch marks only the files that build wrote. A build can
 move the rows of a file whose bytes stay, as those of a file that imports a changed one, so
 where the mirror reads the window, the batch also marks each file it does not list whose last
 build is one of these, at its commit where no change of a build input reaches the file:
@@ -3637,19 +3641,25 @@ build is one of these, at its commit where no change of a build input reaches th
 - a build at a commit that neither the batch's base nor its commit contains, once the
   watermark's commit or the kept one is such a commit, as after a push that dropped it. After
   a dropped full run that is every file. The mirror tells it only where it has fetched the
-  batch's commit.
+  batch's commit. A kept commit the watermark's build ran from does not count here.
 
-After a push back to a commit, its batch, built from the dropped commit, is late and keeps
-that one. It listed each file whose rows moved between the two, so the others hold at its
-commit: the batch from there on reads no window since the kept commit and does not count it
-as dropped, and marks none where it ran from the watermark's commit. The detail tells one
-such step: after a second push back, whose batch ran from the first one's commit, the kept
-commit counts as dropped again, and the next batch marks each file its build last wrote.
+The watermark's build listed each file whose rows moved since the commit it ran from, so the
+rows of the others hold at both commits. A batch built from that commit, as one of two
+branches off it, therefore reads no window back to it, and marks only what the list above
+names. The same holds after a push back to a commit. Its batch, built from the dropped commit,
+is late and keeps that one, and the next batch reads no window since the kept commit. It marks
+none where it ran from the watermark's commit, nor where it ran from the kept one and that
+one's build ran from the watermark's. The detail tells one such step: after a second push
+back, whose batch ran from the first one's commit, the kept commit counts as dropped again,
+and the next batch marks each file its build last wrote. Two builds of one commit count as
+one, so a batch can also mark a file that a full run at the watermark's commit wrote and the
+later build of that commit left.
 
 The watermark records the commit a build ran from (`base` in its detail) for a batch that
 skipped no file and is not Go's. Two such files read as current all the same: one whose rows
-such a build retired, as none is left to mark, and one that only a build before the
-watermark's, or a full run, moved, once a batch reverts that change. A mark at
+such a build retired, as none is left to mark, and one that an earlier build, a full run, or
+the watermark's build moved, once a batch reverts that change, where the watermark's build ran
+from neither the batch's base nor its commit. A mark at
 the batch's commit, and one with a window no batch builds, stays
 until a delta applies the file or the tier's next full run: the mirror catching up ends
 none. An apply writes the full id of a commit its upload abbreviated where the mirror here

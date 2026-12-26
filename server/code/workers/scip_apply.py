@@ -589,8 +589,9 @@ async def _apply_held(
     kept in it, by the entry's mirror
     (`watermark_past`), is late: its apply leaves the files a later build wrote, marked
     stale, and marks those it writes that the window from its commit to the later one can
-    move, in place of a window before its base, but where the later commit's build ran from
-    its commit (`later_build_base`, `apply_delta`'s `late`), and its move takes the
+    move, but where the later commit's build ran from its commit (`later_build_base`,
+    `apply_delta`'s `late`). It marks the window before its base only where that base
+    follows its commit, as after a push back (`window_unbuilt`). Its move takes the
     watermark back to its commit, from which the tier's next build applies them again,
     keeping that later commit and the base its build ran from (`moved_detail`), so another
     batch of its commit, or a run of this one whose move landed, is late too. A move records
@@ -612,7 +613,6 @@ async def _apply_held(
     there, and one that lost it writes nothing more (`jobs.JobLost`)."""
     from server.code.app.index.entry_lock import EntryLockHeld, batch_held
     from server.code.app.index.scip_delta import (
-        Unbuilt,
         apply_delta,
         later_build_base,
         mark_window_unbuilt,
@@ -633,7 +633,7 @@ async def _apply_held(
             # the base the later commit's build ran from, which a late move keeps beside it
             later_base = await later_build_base(repo, org, ns, tier, later) if later else ""
             # a late batch's apply marks the window past its commit (`apply_delta`'s `late`)
-            unbuilt = Unbuilt() if later else await window_unbuilt(repo, org, ns, tier, delta)
+            unbuilt = await window_unbuilt(repo, org, ns, tier, delta, late=bool(later))
             if later:
                 logger.info(
                     "code_scip_apply: batch %s of %s is late: the %s build of %s follows it;"
