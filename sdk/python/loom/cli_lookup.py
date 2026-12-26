@@ -1,9 +1,16 @@
-"""`loom lookup`: where a name is defined, what calls it and what a file declares, read
-from the code index and printed one `path:line` a line.
+"""`loom lookup`: find files, definitions, callers and declarations in the code index.
 
   loom lookup def parse_args
   loom lookup callers Parser.parse_args
   loom lookup outline src/cli/parser.py --namespace code-api
+  loom lookup paths "where are command options parsed?"
+
+`paths QUESTION` asks `code.search` for the first five distinct files among its
+first eight hits. It prints one repository-relative path per line in rank order.
+Run it in a checkout with an indexed origin or name a repository with `--namespace`.
+It never falls back to another repository. No hits or an abstention means no
+paths and exit 4. Check standard error for incomplete results, uncertain matches
+or a stale index. Use `--json` for the search answer and its trace.
 
 `def NAME` asks `code.symbol` for the definitions of NAME, at most 10 and without their
 source, and prints each as `path:line  name(parameters)`. `callers NAME` asks
@@ -135,7 +142,7 @@ _CALLS_ONLY = {"edge_kinds": ["calls"], "include_ambiguous": False, "include_les
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "lookup",
-        help="print where a name is defined, what calls it, or what a file declares",
+        help="find files, definitions, callers or declarations in the code index",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -144,6 +151,7 @@ def add_parser(sub: Any) -> None:
         ("def", "NAME", _NAME_HELP, "print where NAME is defined"),
         ("callers", "NAME", _NAME_HELP, "print the call sites of NAME"),
         ("outline", "PATH", _PATH_HELP, "print the file's declarations"),
+        ("paths", "QUESTION", "a question about the code", "print up to five ranked file paths"),
     ):
         k = kinds.add_parser(name, help=text, description=text)
         k.add_argument("target", metavar=target, help=what)
@@ -275,12 +283,58 @@ def _outline(answer: Mapping[str, Any], _target: str) -> tuple[list[str], list[s
     )
 
 
+def _paths(answer: Mapping[str, Any], _target: str) -> tuple[list[str], list[str], int]:
+    risk = answer.get("retrieval_risk")
+    paths = [row["path"] for row in _mappings(answer.get("results"))]
+    notes = []
+    if (
+        answer.get("partial")
+        or answer.get("epistemic") == "partial"
+        or answer.get("legs_timed_out")
+    ):
+        notes.append(f"partial search: {answer.get('partial_reason') or 'incomplete results'}")
+    if (answer.get("coverage") or {}).get("complete") is False:
+        notes.append("incomplete search coverage")
+    state = answer.get("as_of") or {}
+    if state.get("stale") or state.get("status") != "fresh" or not state.get("commit"):
+        status = "stale" if state.get("stale") else state.get("status") or "unknown"
+        notes.append(
+            f"index freshness: {status}" if state.get("commit") else "index freshness unknown"
+        )
+    # More hits are expected for a shortlist. Keep other notices, including
+    # incomplete vector coverage when it follows the paging hint.
+    note = str(answer.get("note") or "").removeprefix("More hits with bodies=auto.").lstrip("; ")
+    if note:
+        notes.append(note)
+    if answer.get("abstain") or risk == "abstain":
+        notes.append(str(answer.get("abstain_reason") or "the search abstained"))
+        return [], notes, NOTHING
+    if not paths:
+        return [], [*notes, "no matching file in the index"], NOTHING
+    if risk != "low":
+        notes.append(f"retrieval risk: {risk or 'unknown'}")
+    if answer.get("pick_confidence") == "low":
+        notes.append("low confidence in the first match")
+    return paths, notes, 0
+
+
 _Render = Callable[[Mapping[str, Any], str], tuple[list[str], list[str], int]]
 # For each lookup: its op, the request it sends for a target, and how its answer prints.
 _LOOKUPS: dict[str, tuple[str, Callable[[str], dict[str, Any]], _Render]] = {
     "def": ("code.symbol", lambda t: {"name": t, **_PLACES_ONLY}, _definitions),
     "callers": ("code.callers", lambda t: {"name": t, **_CALLS_ONLY}, _callers),
     "outline": ("code.outline", lambda t: {"path": t, "include_lessons": False}, _outline),
+    "paths": (
+        "code.search",
+        lambda t: {
+            "query": t,
+            "bodies": "paths",
+            "top_k": 8,
+            "annotate": False,
+            "include_lessons": False,
+        },
+        _paths,
+    ),
 }
 
 
@@ -310,6 +364,33 @@ async def _source(agent: Agent, namespace: str) -> _Source:
     return _Source(row["namespace"], checkout, str(row.get("git_head") or ""))
 
 
+def _in_scope(source: _Source, answer: Mapping[str, Any]) -> bool:
+    """A path printed on its own must name one file in the requested repository."""
+    rows = answer.get("results")
+    if answer.get("fanout") or not isinstance(rows, list) or len(rows) > 5:
+        return False
+    for row in rows:
+        if not isinstance(row, Mapping) or row.get("namespace") not in (None, "", source.namespace):
+            return False
+        path = row.get("path")
+        if (
+            not isinstance(path, str)
+            or not path.isprintable()
+            or path != path.strip()
+            or path.startswith(("-", "~"))
+            or "\\" in path
+            or ":" in path
+            or any(part in ("", ".", "..", ".git") for part in path.split("/"))
+        ):
+            return False
+        if source.checkout:
+            try:
+                _checkout.relative_path(source.checkout, path, cwd=source.checkout.root)
+            except (OSError, ValueError):
+                return False
+    return True
+
+
 def _from_root(checkout: _checkout.Checkout, lookup: str, target: str) -> str:
     """`target` with its path, typed from the current directory, as one from the checkout's
     root. ValueError for the PATH of an outline outside the checkout. A `path:line` that
@@ -327,6 +408,8 @@ def _cited_paths(lookup: str, target: str, answer: Mapping[str, Any]) -> list[st
     """The file of a `path:line` target and those whose lines the answer prints, each once."""
     if lookup == "outline":
         return [str(answer.get("path"))] if answer.get("entries") else []
+    if lookup == "paths":
+        return [r["path"] for r in _mappings(answer.get("results"))]
     blocks = ("definitions",) if lookup == "def" else ("edges", "registrations")
     rows = [row for block in blocks for row in _mappings(answer.get(block))]
     asked = [path] if (path := _file_at_line(target)) else []
@@ -344,15 +427,19 @@ def _of_checkout(source: _Source, lookup: str, target: str, answer: Mapping[str,
     calls a list of callers may lack."""
     if source.stands_in:
         return [_DEFAULT_ANSWERED]
+    commit = source.commit
+    if lookup == "paths":
+        # The index may have advanced since the repository listing.
+        commit = str((answer.get("as_of") or {}).get("commit") or "")
     # git would read a served commit that starts with '-' as an option
-    if source.checkout is None or not _checkout.COMMIT.fullmatch(source.commit):
+    if source.checkout is None or not _checkout.COMMIT.fullmatch(commit):
         return []
     cited = _cited_paths(lookup, target, answer)
     notes = []
-    moved = _checkout.differing(source.checkout, cited, source.commit)
+    moved = _checkout.differing(source.checkout, cited, commit)
     if moved:
         notes.append(
-            f"the lines for {_listed(moved)} are from the indexed commit {source.commit[:10]}; "
+            f"the lines for {_listed(moved)} are from the indexed commit {commit[:10]}; "
             "this checkout has another version"
         )
     if lookup != "callers" or answer.get("ambiguous"):  # a name to choose: no calls were read
@@ -378,7 +465,10 @@ async def _run(args: argparse.Namespace, base_url: str | None) -> int:
             print(f"loom lookup: not signed in; {hint}, or pass --org", file=sys.stderr)
             return 2
         source = await _source(agent, args.namespace)
-        if source.checkout is not None:
+        if args.lookup == "paths" and not source.namespace.strip():
+            print("loom lookup paths: name an indexed repository with --namespace", file=sys.stderr)
+            return 2
+        if source.checkout is not None and args.lookup != "paths":
             try:
                 target = _from_root(source.checkout, args.lookup, target)
             except ValueError:
@@ -399,6 +489,9 @@ async def _run(args: argparse.Namespace, base_url: str | None) -> int:
             cli_output.print_note_lines(map(_line, _of_checkout(source, args.lookup, target, {})))
             cli_output.report("lookup", e, args)
             return NOTHING
+    if args.lookup == "paths" and not _in_scope(source, answer):
+        print("loom lookup paths: expected paths in the selected repository", file=sys.stderr)
+        return 1
     lines, notes, code = render(answer, target)
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
