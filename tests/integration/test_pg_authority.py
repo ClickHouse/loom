@@ -8649,6 +8649,61 @@ async def test_a_committed_update_by_id_whose_answer_was_lost_is_replayed_once(
     assert revisions == 2  # the write and the one update
 
 
+@pytest.mark.parametrize("op", ["memory.update", "memory.update_by_id"])
+async def test_a_lost_update_that_ended_a_memory_replays_its_span_and_a_hash_the_next_update_takes(
+    call: Any, pg_conn: Any, org: str, op: str
+) -> None:
+    """Fails when a resend of a keyed update that only ended a memory, and lost its answer
+    after committing, is not answered the span and version it committed, or names a field
+    ignored; or when the next update refuses the `content_sha256` of that replay for a value
+    that holds a null member, or drops the member."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    value = {"topic": "tide tables", "note": None}
+    written = await call("memory.set", {**_set(ns, "k", ""), "value": value})
+    assert written.status_code == 200, written.text
+    target = (
+        {"namespace": ns, "memory_key": "k"}
+        if op == "memory.update"
+        else {"memory_id": written.json()["memory_id"]}
+    )
+    body = {**target, "valid_to": "2026-07-01T00:00:00Z"}
+    keyed = {"Idempotency-Key": uuid.uuid4().hex}
+    first = await call(op, body, **keyed)
+    assert first.status_code == 200 and first.json()["updated"], first.text
+    assert first.json()["span"]["valid_to"], first.text
+    seq = await pg_conn.fetchval(
+        "SELECT seq FROM loom.memory_journal WHERE org = $1 AND namespace = $2 AND version = $3",
+        org,
+        ns,
+        first.json()["new_version"],
+    )
+    # The answer never reached the caller: the commit stands, the stored answer does not.
+    lost = await pg_conn.execute(
+        "UPDATE loom.idempotency SET state = 'committed', response_body = NULL, "
+        "row_namespace = NULL, lease_until = NULL, revisions = $2 "
+        "WHERE org = $1 AND operation = $3",
+        org,
+        [[org, ns, seq]],
+        op,
+    )
+    assert lost == "UPDATE 1"
+    again = await call(op, body, **keyed)
+    assert again.status_code == 200, again.text
+    assert again.headers.get("X-Loom-Idempotent-Replay") == "committed", again.text
+    out = again.json()
+    assert out["idempotent_replay"] == "committed"
+    assert out["new_version"] == first.json()["new_version"]
+    assert out["span"] == first.json()["span"]
+    assert not out.get("ignored_args"), again.text
+
+    reopen = {**target, "clear_valid_to": True, "if_match_sha256": out["content_sha256"]}
+    reopened = await call(op, reopen)
+    assert reopened.status_code == 200 and reopened.json()["updated"], reopened.text
+    assert reopened.json()["span"]["valid_to"] is None, reopened.text
+    head = await stored_row(pg_conn, "memory_current", "org = $1 AND namespace = $2", org, ns)
+    assert json.loads(head["value"]) == value
+
+
 async def test_a_stored_answer_records_the_namespaces_its_handler_checked(
     call: Any, pg_conn: Any, org: str
 ) -> None:
