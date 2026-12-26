@@ -135,6 +135,12 @@ async def test_a_json_key_written_twice_is_refused() -> None:
     )
 
 
+# What each document past the bound is told to do: a file is split into parts, and a base
+# holds only the earlier terms its file holds.
+_SPLIT = "split the file into parts of at most {limit} and apply each without prune."
+_CUT = "send as base only the earlier version's terms this file holds."
+
+
 @pytest.mark.parametrize(("base", "what"), [(False, "file"), (True, "base")])
 async def test_a_document_past_the_bound_is_refused_before_it_is_read(
     base: bool, what: str
@@ -146,9 +152,23 @@ async def test_a_document_past_the_bound_is_refused_before_it_is_read(
     assert caught.value.extra["document"] == what
     said = "the base" if base else "the document"
     # rounded up: one byte past 2 MiB never reads as 2.0
+    told = _CUT if base else _SPLIT.format(limit="2 MiB")
     assert caught.value.message == (
-        f"Not applied: {said} is 2.1 MiB, past the 2 MiB a plan reads; split the file into "
-        "parts of at most 2 MiB and apply each without prune."
+        f"Not applied: {said} is 2.1 MiB, past the 2 MiB a plan reads; {told}"
+    )
+
+
+@pytest.mark.parametrize("base", [False, True])
+async def test_a_bound_of_no_whole_mib_is_said_in_bytes(
+    base: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ontology_doc, "MAX_BYTES", 1_500)
+    with pytest.raises(ValidationError) as caught:
+        await opa.parse("#" * 1_501, "yaml", base=base)
+    said = "the base" if base else "the document"
+    told = _CUT if base else _SPLIT.format(limit="1,500 bytes")
+    assert caught.value.message == (
+        f"Not applied: {said} is 1,501 bytes, past the 1,500 bytes a plan reads; {told}"
     )
 
 

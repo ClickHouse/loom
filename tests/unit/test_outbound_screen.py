@@ -491,8 +491,8 @@ async def test_the_classifier_call_records_no_text_on_its_span(
     assert {a["loom.llm.stage"] for a in spans} == {"outbound_screen_classify"}
     assert not any("langfuse.observation.input" in a for a in spans)
     assert not any("langfuse.observation.output" in a for a in spans)
-    # No attribute of either span, whatever its name, holds the text screened, any part of
-    # it, the text the classifier was sent, its prompt or its reply.
+    # No attribute of either span, whatever its name, holds the whole text screened, its
+    # term or its address, the text the classifier was sent, its prompt or its reply.
     texts = (screened, "Project Falcon", "ada@example.com", sent, prompt, classifier.reply)
     assert _carried(spans, texts) == set()
     # The capture level allows text: the same call outside the screen records it, where

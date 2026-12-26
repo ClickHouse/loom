@@ -121,8 +121,12 @@ _MS: Final = timedelta(milliseconds=1)
 
 _TEXT: Final = {
     "too_large": (
-        "Not applied: {what} is {size} MiB, past the 2 MiB a plan reads; split the file into "
-        "parts of at most 2 MiB and apply each without prune."
+        "Not applied: the document is {size}, past the {limit} a plan reads; split the file "
+        "into parts of at most {limit} and apply each without prune."
+    ),
+    "base_too_large": (
+        "Not applied: the base is {size}, past the {limit} a plan reads; send as base only the "
+        "earlier version's terms this file holds."
     ),
     "parse_busy": "another ontology file is being read; retry shortly",
     "keep_source": (
@@ -197,10 +201,9 @@ async def parse(
     past `PARSE_WAIT_S`."""
     size = len(text.encode())
     if size > ontology_doc.MAX_BYTES:
-        # rounded up, so a document just past the bound never reads as the bound
-        mib = f"{math.ceil(size * 10 / 2**20) / 10:.1f}"
+        said, limit = _sizes(size)
         raise ValidationError(
-            _TEXT["too_large"].format(what="the base" if base else "the document", size=mib),
+            _TEXT["base_too_large" if base else "too_large"].format(size=said, limit=limit),
             reason="document_too_large",
             document="base" if base else "file",
             size=size,
@@ -211,6 +214,16 @@ async def parse(
         return ontology_doc.from_mapping(data, lines)
     except DocumentInvalid as e:
         raise invalid(e, base=base) from None
+
+
+def _sizes(size: int) -> tuple[str, str]:
+    """A document's `size` past `MAX_BYTES` and the bound, as a refusal says them: in MiB
+    when the bound is a whole number of them, the size rounded up to a tenth so a document
+    just past the bound never reads as the bound; else both in bytes."""
+    bound = ontology_doc.MAX_BYTES
+    if bound % 2**20:
+        return f"{size:,} bytes", f"{bound:,} bytes"
+    return f"{math.ceil(size * 10 / 2**20) / 10:.1f} MiB", f"{bound // 2**20} MiB"
 
 
 def invalid(e: DocumentInvalid, *, base: bool = False) -> ValidationError:

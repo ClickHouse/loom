@@ -119,17 +119,18 @@ loom ontology export --namespace billing -o ontology.yaml
 loom ontology export --namespace billing --format json --with-meta -o ontology.json
 ```
 
-The command writes the document to `-o FILE`, or to standard output, and on standard error how many terms it holds and what it left out:
+The command writes the document to `-o FILE`, or to standard output, and on standard error how many terms it holds, what it left out and, for a document past the 2 MiB a plan reads, that it applies [in parts](#files-past-2-mib):
 
 ```text
-Exported 40 terms. 3 code refs in repositories you cannot read were left out.
+Exported 6200 terms. 3 code refs in repositories you cannot read were left out.
+The file is 2.3 MiB, past the 2 MiB a plan reads: apply it in parts.
 ```
 
 `--json` prints the answer, the document in `document`. A server that does not serve the op yet, during an upgrade, exits 1 with `this server does not support ontology files yet; try again after the upgrade`.
 
 ## In the dashboard
 
-Settings → Structure → **More** → **Export vocabulary** opens a dialog with **Format** (YAML or JSON) and **Include Loom's version of each term**, off at first. **Export** downloads `ontology.yaml` or `ontology.json`, closes the dialog and says in the list's status line how many terms the file holds and what it left out. **Cancel** while it runs downloads nothing. A failed export stays in the dialog with why and **Retry**.
+Settings → Structure → **More** → **Export vocabulary** opens a dialog with **Format** (YAML or JSON) and **Include Loom's version of each term**, off at first. **Export** downloads `ontology.yaml` or `ontology.json`, closes the dialog and says in the list's status line how many terms the file holds, what it left out and, past 2 MiB, that it applies in parts. **Cancel** while it runs downloads nothing. A failed export stays in the dialog with why and **Retry**.
 
 ## How the YAML is written
 
@@ -202,9 +203,10 @@ A written term records where it came from in `source`: `file:<source>@<commit>`,
 
 `namespace_ontology_entries_max` bounds how many terms a namespace holds, not the bytes their file takes, which follow each term's text, so an export can pass 2 MiB. It is written whole, for a review or another tool, and applies back in parts. A part is the file's `format` and `scope` with a run of its terms, at most 2 MiB; a plan of it answers its own terms and leaves the namespace's other terms `untouched`, so each part of an export applies back with every term `same`.
 
-- Apply a part without `prune`, which would retire every term the other parts hold, or with the same part of the version last applied as its `base`, which retires only terms that part held.
-- Give each part its own `source`, such as `acme/shop:ontology-2.yaml`, so each records the version it applied, the `base` of its next plan.
-- In a namespace that lacks them, a term that needs a term of a later part, such as a subtype whose parent type that part adds, is refused: apply its part with `on_refusal: skip`, then again after the later part.
+- Without `base`, apply a part without `prune`, which would retire every term the other parts hold.
+- A part's `base` is the earlier version, all its parts together, cut to the terms the part holds now, so a term that moved to another part since compares with its own earlier version. With `prune`, one part's base also holds the earlier terms no part holds now, and that part retires them; no other part's base lists them.
+- Give each part its own `source`, such as `acme/shop:ontology-2.yaml`, so each records the commit it applied.
+- A write that needs another part's write first, such as a subtype whose parent type another part adds, is refused: apply the parts in turn with `on_refusal: skip`, and repeat until a pass refuses no term.
 
 ### Applied files
 

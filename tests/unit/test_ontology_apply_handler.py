@@ -22,9 +22,11 @@ alone, so one written as a path, or whose code is gone, is removed when the file
 replaces it, one in no repository the caller reads stays text, and a base's terms do not
 count against the refs bound; a file's ref that names a stored ref in another form is not
 read in the index; the facet fields a derived rule projects are read once per plan,
-before the claim when the file states the rule; and an export at the document bound
+before the claim when the file states the rule; an export at the document bound
 applies back, while one past it is refused with how to apply it in parts, each of which
-applies back."""
+applies back; a part's base cut from the earlier whole version applies a term that moved
+between parts, and retires once what no part holds; and parts whose writes need each
+other's apply in passes with `on_refusal: skip` until a pass refuses no term."""
 
 from __future__ import annotations
 
@@ -970,19 +972,94 @@ async def test_an_export_at_the_document_bound_applies_back_and_one_past_it_in_p
     planned = await _plan(text, format="yaml")
     assert {r.name: r.action for r in planned.rows} == dict.fromkeys(names, "same")
     assert (await _apply(text, format="yaml")).applied.written == 0
-    monkeypatch.setattr(ontology_doc, "MAX_BYTES", len(text.encode()) - 1)
+    bound = len(text.encode()) - 1
+    monkeypatch.setattr(ontology_doc, "MAX_BYTES", bound)
     with pytest.raises(ValidationError) as caught:
         await _apply(text, format="yaml")
     assert caught.value.extra["reason"] == "document_too_large"
     assert caught.value.message.endswith(
-        "split the file into parts of at most 2 MiB and apply each without prune."
+        f"split the file into parts of at most {bound:,} bytes and apply each without prune."
     )
     head, *terms = re.split(r"(?m)^(?=  - kind: )", text)
     assert len(terms) == len(names)
     for held, run in ((names[:2], terms[:2]), (names[2:], terms[2:])):
         part = head + "".join(run)
-        assert len(part.encode()) <= ontology_doc.MAX_BYTES
         planned = await _plan(part, format="yaml")
         actions = {r.name: r.action for r in planned.rows}
         assert actions == {n: "same" if n in held else "untouched" for n in names}
         assert (await _apply(part, format="yaml")).applied.written == 0
+
+
+def _cut(terms: list[dict[str, Any]], *names: str) -> str:
+    """A part: the document of the terms of `terms` named `names`."""
+    return _doc(*(t for t in terms if t["name"] in names))
+
+
+async def test_a_part_s_base_cut_from_the_earlier_whole_version_follows_a_moved_term(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a term that moved to another part between two versions is retired by the
+    part it left or conflicts in the part it joined, under the documented base: the
+    earlier version, all its parts, cut to the terms the part holds now, and in one part
+    also the earlier terms no part holds now, which that part alone retires."""
+    v1 = [{"name": n, "description": f"A {n} of the shop."} for n in ("customer", "invoice")]
+    v1 += [{"name": n, "description": f"A {n} of the shop."} for n in ("order", "refund")]
+    for part in (_cut(v1, "customer", "invoice"), _cut(v1, "order", "refund")):
+        assert (await _apply(part)).applied.written == 2
+    # an edit made in Loom since, which only Loom changed
+    said = {"description": "A invoice of the shop.", "usage_notes": "Billed monthly."}
+    await _register(kind="entity_type", name="invoice", **said)
+    # v2: customer grew, so invoice moved to the second part with a new description, and
+    # refund left the file
+    v2 = [
+        {"name": "customer", "description": "A paying account, with its plan and its seats."},
+        {"name": "invoice", "description": "A bill sent to a customer."},
+        {"name": "order", "description": "A order of the shop."},
+    ]
+    first, second = _cut(v2, "customer"), _cut(v2, "invoice", "order")
+    # each part's earlier part as its base retires invoice from the first part, and plans
+    # it both_added in the second
+    naive = await _plan(first, base=_cut(v1, "customer", "invoice"), prune=True)
+    assert {r.name: r.action for r in naive.rows}["invoice"] == "retire"
+    naive = await _plan(second, base=_cut(v1, "order", "refund"))
+    [row] = [r for r in naive.rows if r.name == "invoice"]
+    assert (row.action, row.cause) == ("conflict", "both_added")
+    # the documented bases: v1 cut to each part's terms, refund in the first alone
+    out = await _apply(first, base=_cut(v1, "customer", "refund"), prune=True)
+    assert out.totals == {"change": 1, "retire": 1, "untouched": 2}
+    out = await _apply(second, base=_cut(v1, "invoice", "order"), prune=True)
+    assert out.totals == {"change": 1, "same": 1, "untouched": 2}
+    stored = _stored(table)
+    assert stored["invoice"]["description"] == "A bill sent to a customer."
+    assert stored["invoice"]["usage_notes"] == "Billed monthly."
+    assert stored["customer"]["description"] == v2[0]["description"]
+    assert (stored["refund"]["status"], stored["order"]["status"]) == ("tombstoned", "accepted")
+
+
+async def test_parts_whose_writes_need_each_other_apply_in_passes_until_none_is_refused(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a part whose term needs another part's write first is not refused alone,
+    or when applying the parts in turn with `on_refusal: skip` until a pass refuses no term
+    does not land a parent chain split over three parts, the child first."""
+    chain = [
+        {"name": "a_leaf", "parent_type": "b_mid"},
+        {"name": "b_mid", "parent_type": "c_root"},
+        {"name": "c_root"},
+    ]
+    parts = [_doc(term) for term in chain]
+    refused_by_pass: list[list[str]] = []
+    while not refused_by_pass or refused_by_pass[-1]:
+        refused: list[str] = []
+        for part in parts:
+            out = await _apply(part, on_refusal="skip")
+            refused += [t.name for t in out.applied.skipped]
+        refused_by_pass.append(refused)
+        assert len(refused_by_pass) <= len(parts)
+    assert refused_by_pass == [["a_leaf", "b_mid"], ["a_leaf"], []]
+    stored = _stored(table)
+    assert {n: (r["status"], r["parent_type"]) for n, r in stored.items()} == {
+        "a_leaf": ("accepted", "b_mid"),
+        "b_mid": ("accepted", "c_root"),
+        "c_root": ("accepted", ""),
+    }

@@ -465,7 +465,9 @@ describe("ApplyFileDialog", () => {
     await upload("ontology.yaml", "#".repeat(2 * 1024 * 1024 + 1));
     // one byte past the limit never reads as the limit
     expect(
-      await screen.findByText("ontology.yaml is 2.1 MiB; the limit is 2 MiB. Split it into parts and apply each."),
+      await screen.findByText(
+        "ontology.yaml is 2.1 MiB; the limit is 2 MiB. Split it into parts and apply each without retiring terms not in the file.",
+      ),
     ).toBeInTheDocument();
     expect(planOntology).not.toHaveBeenCalled();
   });

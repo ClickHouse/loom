@@ -33,10 +33,8 @@ import {
   typesAfter,
   writes,
 } from "./ReviewTable";
+import { mibUp, PLAN_MAX_BYTES } from "./planLimit";
 import { SourceView } from "./SourceView";
-
-/** The largest document a plan reads (`ontology_doc.MAX_BYTES`). */
-const MAX_BYTES = 2 * 1024 * 1024;
 
 type Mode = NonNullable<PlanRequest["mode"]>;
 const MODES: ChoiceOption<Mode>[] = [
@@ -180,9 +178,8 @@ export function ApplyFileDialog({
 
   const pick = async (picked: File | undefined, which: "file" | "base") => {
     if (!picked) return;
-    if (picked.size > MAX_BYTES) {
-      // Rounded up, so a file just past the limit never reads as the limit.
-      const size = (Math.ceil((picked.size * 10) / (1024 * 1024)) / 10).toFixed(1);
+    if (picked.size > PLAN_MAX_BYTES) {
+      const size = mibUp(picked.size);
       setPlanError(new Error(docsText("ui.structure.review.too_large", { file: picked.name, size })));
       return;
     }
