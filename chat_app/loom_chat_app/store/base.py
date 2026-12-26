@@ -182,11 +182,11 @@ class Store(Protocol):
     async def other_session_owner(self, turn: Turn, thread: str) -> bool:
         """Whether another running turn's open session status names the same thread."""
 
-    async def claim_unsettled(self, *, limit: int, max_attempts: int) -> list[Turn]:
-        """Ended turns with signals still open, at most `limit`, each counted as one more
-        settle attempt; a turn is taken 5 seconds after it ended, then after a wait that
-        starts at 10 seconds and doubles with each attempt up to 10 minutes, kept in
-        `next_attempt_at`, and one at `max_attempts` is not taken."""
+    async def claim_unsettled(self, *, limit: int, max_attempts: int) -> list[str]:
+        """The ids of ended turns with signals still open, at most `limit`, each counted
+        as one more settle attempt; a turn is taken 5 seconds after it ended, then after a
+        wait that starts at 10 seconds and doubles with each attempt up to 10 minutes,
+        kept in `next_attempt_at`, and one at `max_attempts` is not taken."""
 
     async def abandon_unsettled(self, *, max_attempts: int) -> list[str]:
         """Forget the open signals of ended turns at `max_attempts`; their ids."""

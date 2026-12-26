@@ -282,6 +282,38 @@ async def test_the_answering_pass_leaves_the_line_the_admission_pass_posted_alon
     assert [u.text for u in platform.updates] == ["Searching 1"]
 
 
+async def test_an_admission_pass_that_reuses_the_message_records_the_line_it_showed(
+    store: Store, platform: MemoryPlatform, make_runner: Callable[..., Runner]
+) -> None:
+    runner = make_runner(limits={"inflight_per_replica": 1})
+    tid = await put(store, platform)
+    runner.slots.take()  # admitted while every slot is busy, so its message says queued
+    admitting = await store.pick_stored(runner.holder, TTL)
+    assert admitting is not None
+    await runner.run_turn(admitting)
+    assert shown(platform) == [QUEUED]
+    # Given back before its answering pass ran, and admitted again with a slot free.
+    assert await store.pick(runner.holder, TTL) is not None
+    back = await store.requeue(
+        tid, runner.holder, to="stored", counted=True, delay_s=0, reason="internal", max_attempts=5
+    )
+    assert back == "stored"
+    runner.slots.release()
+    again = await store.pick_stored(runner.holder, TTL)
+    assert again is not None
+    await runner.run_turn(again)
+    assert shown(platform) == [WORKING]
+    assert (await opened(store, tid))["progress"]["phase"] == ""
+    answering = await store.pick(runner.holder, TTL)
+    assert answering is not None
+    await runner.progress.begin(answering, CONTEXT)
+    runner.progress.show(answering, Label("searching", "Searching 1"))
+    await eventually(lambda: shown(platform) == ["Searching 1"])
+    # The line the second admission pass showed is not sent again, so the first step
+    # goes out at once.
+    assert [u.text for u in platform.updates] == [WORKING, "Searching 1"]
+
+
 def step(phase: str, label: str) -> AssistantStep:
     return AssistantStep("knowledge.search", True, "model_tool", 0, phase, label)
 
@@ -623,6 +655,63 @@ async def test_a_resumed_turn_looks_for_its_answer_where_its_progress_message_we
     assert platform.marks == [(MessageRef("channel-1", "m1"), "white_check_mark")]
 
 
+async def test_a_pass_that_takes_the_progress_message_records_the_direct_conversation(
+    store: Store,
+    backend: Backend,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    platform.conversations["channel-1"] = ConversationInfo("private", external=False)
+    tid = await put(store, platform, conversation="channel-1", thread_key="m1", kind="mention")
+    set_delivery, add_posted = store.set_delivery, store.add_posted
+
+    async def lapsed(*args: Any, dm_conversation: str = "", **kwargs: Any) -> bool:
+        # The lease lapsed, and moved on, between the progress message's claim and its
+        # record of the direct conversation.
+        if dm_conversation:
+            return False
+        return await set_delivery(*args, **kwargs)
+
+    monkeypatch.setattr(store, "set_delivery", lapsed)
+    gone = make_runner("replica-gone")
+    admitting = await store.pick_stored(gone.holder, TTL)
+    assert admitting is not None
+    await gone.run_turn(admitting)
+    assert "progress" in await opened(store, tid)
+    assert (await turn(store, tid)).dm_conversation == ""
+    monkeypatch.setattr(store, "set_delivery", set_delivery)
+    await backend.lapse_leases()
+    assert await store.reap(max_attempts=5) == [(tid, "stored")]
+    runner = make_runner()
+    again = await store.pick_stored(runner.holder, TTL)
+    assert again is not None
+    await runner.run_turn(again)
+    assert (await turn(store, tid)).dm_conversation == dm_conversation("member-1")
+    # The answer reached the direct conversation, and its replica was lost before it
+    # recorded the post.
+    answering = await store.pick(gone.holder, TTL)
+    assert answering is not None
+
+    async def lost(*args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(store, "add_posted", lost)
+    vars = {"answer": "Fridays.", "omitted": "", "sources": ""}
+    target = gone.answer_target(answering)
+    await gone.post(answering, target, "answer", vars, part="answer", place="dm")
+    monkeypatch.setattr(store, "add_posted", add_posted)
+    await backend.lapse_leases()
+    assert await store.reap(max_attempts=5) == [(tid, "stored")]
+    resumed = await store.pick_stored(runner.holder, TTL)
+    assert resumed is not None
+    await runner.run_turn(resumed)
+    done = await turn(store, tid)
+    assert (done.state, done.reason) == ("posted", "found_post")
+    assert fake_loom.requests == [] and parts(platform) == ["answer"]
+
+
 async def test_a_rate_limited_clear_waits_a_bounded_time_then_is_left_to_the_sweep(
     store: Store,
     platform: MemoryPlatform,
@@ -778,3 +867,41 @@ async def test_a_replay_that_finds_its_answer_posted_ends_with_one_done_mark(
     assert fake_loom.requests == [] and parts(platform) == ["answer"]
     assert platform.marks == [(question, "white_check_mark")]
     assert await opened(store, tid) == {}
+
+
+async def test_the_sweep_leaves_a_turn_replayed_since_its_claim_to_the_replay(
+    store: Store,
+    backend: Backend,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner, gone = make_runner(max_attempts=1), make_runner("replica-gone")
+    tid = await put(store, platform)
+    admitting = await store.pick_stored(runner.holder, TTL)
+    assert admitting is not None
+    await runner.run_turn(admitting)
+    # Its answering replica was lost, and the reaper made it dead with its signals open.
+    assert await store.pick(gone.holder, TTL) is not None
+    await backend.lapse_leases()
+    await runner.maintain()
+    assert (await turn(store, tid)).state == "dead"
+    claim = store.claim_unsettled
+
+    async def replayed(**kwargs: Any) -> list[str]:
+        claimed = await claim(**kwargs)
+        assert await store.replay(tid)  # between the sweep's claim and its clear
+        return claimed
+
+    monkeypatch.setattr(store, "claim_unsettled", replayed)
+    await age(backend, 6)
+    calls = len(platform.calls)
+    await runner.progress.settle_leftovers()
+    monkeypatch.setattr(store, "claim_unsettled", claim)
+    assert len(platform.calls) == calls
+    assert set(await opened(store, tid)) == {"start", "status", "progress", "replayed"}
+    # The replay reuses the signals and ends with one done mark.
+    await both_passes(store, runner)
+    assert ((await turn(store, tid)).state, parts(platform)) == ("posted", ["answer"])
+    await assert_cleared(store, platform, tid, "white_check_mark")

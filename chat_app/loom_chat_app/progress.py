@@ -218,8 +218,8 @@ class Progress:
         """Show `label` on the turn's progress message, posting it unless one is recorded.
         The post is recorded right after it is made, and of two posts made at once the
         one recorded second is deleted. The admission pass, which changes the message no
-        more, records the phase it posted it with, so the answering pass leaves the line
-        alone when it would show the same."""
+        more, records the phase of the line it posted or showed, so the answering pass
+        leaves the line alone when it would show the same."""
         tid = turn.turn_id
         if tid not in self._shown and (found := (await self._open(tid)).get("progress")):
             await self._take(turn, found)
@@ -243,11 +243,7 @@ class Progress:
             record["phase"] = label.phase
         if await self._store.claim_mark(tid, "progress", record):
             self._shown[tid] = _Shown(posted, text=vars["label"])
-            if turn.delivery == "asker" and posted.conversation != turn.dm_conversation:
-                # Where a resumed turn looks for the answer before it was posted.
-                await self._runner.record_delivery(
-                    turn, "asker", dm_conversation=posted.conversation
-                )
+            await self._record_dm(turn, posted.conversation)
             return
         # Another caller recorded its own first: keep exactly one.
         if error := await self._retried(lambda: self._adapter.delete(posted)):
@@ -257,24 +253,42 @@ class Progress:
             await self._show_again(turn, label)
 
     async def _take(self, turn: Turn, found: Mapping[str, str]) -> None:
-        """Hold the progress message an earlier caller posted. The phase recorded with it
-        tells the line it shows; it is forgotten as it is read, since this pass may change
-        the line."""
+        """Hold the progress message an earlier caller posted, recording the asker's
+        direct conversation it went to, which that caller may have lost its lease before
+        recording. The phase recorded with it tells the line it shows; the answering pass
+        forgets it as it reads it, since its steps change the line."""
         posted = Posted(found["conversation"], found["key"])
         shown = self._shown[turn.turn_id] = _Shown(posted)
         if (phase := found.get("phase")) is not None:
             shown.text = label_text(Label(phase))
-            bare = _ref(posted.conversation, posted.key)
-            await self._store.replace_mark(turn.turn_id, "progress", bare)
+            if turn.was != "stored":
+                bare = _ref(posted.conversation, posted.key)
+                await self._store.replace_mark(turn.turn_id, "progress", bare)
+        await self._record_dm(turn, posted.conversation)
+
+    async def _record_dm(self, turn: Turn, conversation: str) -> None:
+        """Record the asker's direct conversation the progress message went to: a resumed
+        turn looks there for an answer posted before its own record. A message in the
+        question's conversation was posted under thread delivery and names none."""
+        if turn.delivery == "asker" and conversation not in (
+            turn.conversation,
+            turn.dm_conversation,
+        ):
+            await self._runner.record_delivery(turn, "asker", dm_conversation=conversation)
 
     async def _show_again(self, turn: Turn, label: Label) -> None:
         """Show `label` on a progress message an earlier caller posted. The admission
         pass ends right after `begin`, and its end cancels a label still being sent, so
-        that pass waits for the update."""
-        if turn.was == "stored":
-            await self.show_now(turn, label)
-        else:
+        that pass waits for the update, then records the phase of the line it showed."""
+        if turn.was != "stored":
             self.show(turn, label)
+            return
+        shown = self._shown[turn.turn_id]
+        before = shown.text
+        await self.show_now(turn, label)
+        if shown.text != before:
+            record = {**_ref(shown.posted.conversation, shown.posted.key), "phase": label.phase}
+            await self._store.replace_mark(turn.turn_id, "progress", record)
 
     def show(self, turn: Turn, label: Label) -> None:
         """Show `label` on the turn's progress message, if this process holds one. The
@@ -355,20 +369,25 @@ class Progress:
         found = await self._store.turn(turn_id)
         return _opened(found) if found is not None else {}
 
-    async def settle(self, turn: Turn, end: EndMark, *, swept: bool = False) -> bool:
-        """Clear the signals of a turn that ended: delete the progress message, set the
-        session status idle unless another running turn holds the session, then place the
-        end mark and remove the marks it replaces, the start mark and the end mark a
-        replay left, so the question always shows one. True when nothing stays open. Safe
-        to run twice; a clear the platform refused stays recorded for the sweep. A pass
-        reads the open signals from the store, since it holds the turn as read before it
-        placed them, and tries a clear `SETTLE_INLINE_RETRIES` more times; the sweep
-        (`swept`) settles from the row its claim returned and tries each clear once, its
-        backoff being the retry."""
+    async def settle(self, turn: Turn, end: EndMark) -> bool:
+        """Clear the signals of the turn the pass ended, forgetting what this process holds
+        of it; True when nothing stays open. The open signals are read from the store,
+        since the pass holds the turn as read before it placed them, and a refused clear
+        is tried `SETTLE_INLINE_RETRIES` more times."""
+        self.end(turn.turn_id)
+        opened = await self._open(turn.turn_id)
+        return await self._settle(turn, end, opened, SETTLE_INLINE_RETRIES)
+
+    async def _settle(
+        self, turn: Turn, end: EndMark, opened: Mapping[str, Mapping[str, str]], retries: int
+    ) -> bool:
+        """Clear the `opened` signals of a turn that ended: delete the progress message,
+        set the session status idle unless another running turn holds the session, then
+        place the end mark and remove the marks it replaces, the start mark and the end
+        mark a replay left, so the question always shows one. True when nothing stays
+        open. Safe to run twice; a clear the platform refused stays recorded for the
+        sweep."""
         tid = turn.turn_id
-        self.end(tid)
-        opened = _opened(turn) if swept else await self._open(tid)
-        retries = 0 if swept else SETTLE_INLINE_RETRIES
         adapter, ok = self._adapter, True
         if progress := opened.get("progress"):
             posted = Posted(progress["conversation"], progress["key"])
@@ -448,14 +467,19 @@ class Progress:
         """Clear what ended turns left open, on every replica: each turn is retried with a
         growing backoff, and forgotten, counted as abandoned, after
         `SETTLE_MAX_ATTEMPTS`. A pass tries each clear once, since the backoff is the
-        retry, and claims no more turns once it ran `SETTLE_SWEEP_BUDGET_S`."""
+        retry, and claims no more turns once it ran `SETTLE_SWEEP_BUDGET_S`. Each claimed
+        turn is read again just before its clear: one a replay sent back since the claim
+        holds signals its new passes reuse, and is left to them."""
         deadline = self._clock() + SETTLE_SWEEP_BUDGET_S
         while True:
             claimed = await self._store.claim_unsettled(
                 limit=SETTLE_BATCH, max_attempts=SETTLE_MAX_ATTEMPTS
             )
-            for turn in claimed:
-                settled = await self.settle(turn, END_MARK[turn.state], swept=True)
+            for turn_id in claimed:
+                turn = await self._store.turn(turn_id)
+                if turn is None or turn.state not in ENDED:
+                    continue
+                settled = await self._settle(turn, END_MARK[turn.state], _opened(turn), 0)
                 metrics.UNSETTLED_MARKS.add(1, {"result": "settled" if settled else "retry"})
             if len(claimed) < SETTLE_BATCH or self._clock() >= deadline:
                 break

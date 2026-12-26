@@ -19,7 +19,7 @@ from loom_chat_app import intake, metrics
 from loom_chat_app.adapters.base import MessageRef, PlatformEvent, Posted
 from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.lifecycle import Runner
-from loom_chat_app.store.base import Store
+from loom_chat_app.store.base import State, Store
 
 
 @pytest.fixture
@@ -312,13 +312,23 @@ async def test_two_stops_at_once_end_a_waiting_turn_once(
     fake_loom: FakeLoom,
     make_runner: Callable[..., Runner],
     stops: Counter[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     runner = make_runner()
     tid = await put(store, platform)
     admitting = await store.pick_stored(runner.holder, TTL)
     assert admitting is not None
     await runner.run_turn(admitting)
-    # The asker's click and the platform's stop of the session, handled together.
+    # The asker's click and the platform's stop of the session, handled together: each
+    # records its Stop before either ends the turn.
+    request_stop, recorded = store.request_stop, asyncio.Barrier(2)
+
+    async def together(turn_id: str) -> State | None:
+        state = await request_stop(turn_id)
+        await recorded.wait()
+        return state
+
+    monkeypatch.setattr(store, "request_stop", together)
     both = (click(platform, tid), session_stopped("m1"))
     await asyncio.gather(*(runner.progress.stop(e) for e in both))
     done = await turn(store, tid)

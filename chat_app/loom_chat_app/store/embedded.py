@@ -180,7 +180,6 @@ _CLAIM_UNSETTLED = """
 UPDATE chat_turns
    SET marks = json_set(marks, '$.settle_attempts', :attempts), next_attempt_at = :next
  WHERE turn_id = :turn_id
-RETURNING *
 """
 
 _ABANDON_UNSETTLED = """
@@ -732,15 +731,16 @@ class EmbeddedStore:
         }
         return bool(await self._rows(_OTHER_SESSION_OWNER, args))
 
-    async def claim_unsettled(self, *, limit: int, max_attempts: int) -> list[Turn]:
-        def claim(db: sqlite3.Connection, now: datetime) -> list[Turn]:
+    async def claim_unsettled(self, *, limit: int, max_attempts: int) -> list[str]:
+        def claim(db: sqlite3.Connection, now: datetime) -> list[str]:
             ended = iso(now - timedelta(seconds=5))
             args = {"limit": limit, "max_attempts": max_attempts, "now": iso(now), "ended": ended}
             claimed = []
             for turn_id, attempts in db.execute(_UNSETTLED_DUE, args).fetchall():
                 wait = timedelta(seconds=min(600, 5 * 2 ** (attempts + 1)))
                 args = {"turn_id": turn_id, "attempts": attempts + 1, "next": iso(now + wait)}
-                claimed.append(_turn(db.execute(_CLAIM_UNSETTLED, args).fetchone()))
+                db.execute(_CLAIM_UNSETTLED, args)
+                claimed.append(turn_id)
             return claimed
 
         return await self._run(claim)

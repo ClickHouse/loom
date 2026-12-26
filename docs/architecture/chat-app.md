@@ -629,17 +629,19 @@ every progress update of the replica until the platform's wait ends, and an upda
 platform refuses is dropped and counted; the answer and the clear are never held or
 dropped. The progress message's post never waits out a rate limit either: a refused
 post is dropped, and when the admission pass dropped it the answering pass posts it.
-The admission pass records the phase it posted the message with, queued or at work, and
-the next pass reads it once: the answering pass sends no line the message already
-shows, so its first step is the update that goes out at once. While the answer runs,
+The admission pass records the phase of the line it posted or showed, queued or at
+work, and the answering pass reads it once: it sends no line the message already shows,
+so its first step is the update that goes out at once. While the answer runs,
 the session status is set again every minute.
 
 Each signal is claimed in the turn's `marks.open` before it is placed: `start` and
 `status` before the call, `progress` right after its post. Two callers never place two
 of anything, and a turn picked again, on any replica, reuses what an earlier attempt
 placed; of two progress messages posted at once, the one claimed second is deleted.
-Under `asker` delivery the progress message's post records the direct conversation in
-`dm_conversation`, so a turn resumed before its answer was recorded looks for it there.
+Under `asker` delivery the pass holding the progress message records its direct
+conversation in `dm_conversation`, so a turn resumed before its answer was recorded
+looks for it there; when the pass that posted it lost its lease before the record, the
+next pass that takes the message records it.
 
 Every exit clears the signals (`Progress.settle`): the answer posted, a refusal or
 failure after the checks, a dead turn, a lost answer and a Stop. The progress message is
@@ -655,7 +657,9 @@ failure, or one that persists, is left in `marks.open`. A sweep on every replica
 of its own beside the reaper's, retries the ended turns that still hold an open signal
 (`settle_leftovers`), each after 5 × 2^n seconds, at most 600, and after 20 tries
 forgets it, counted as `abandoned`. The sweep tries each clear once a pass, its backoff
-being the retry, and claims no more turns once a pass ran 10 seconds. It keeps the
+being the retry, and claims no more turns once a pass ran 10 seconds. It reads each
+claimed turn again just before its clear, and leaves one that `chat-app replay` sent
+back since the claim to the replay's passes, which reuse its signals. It keeps the
 backoff in `next_attempt_at`, which no pick reads once a turn ended, and recording or
 clearing a signal leaves `updated_at` alone, so a dead turn keeps the time it died,
 which `chat-app replay --list` orders by. A turn the reaper moves to `dead` is cleared

@@ -198,7 +198,7 @@ UPDATE chat_turns t
         ORDER BY next_attempt_at
         LIMIT $1
         FOR UPDATE SKIP LOCKED)
-RETURNING t.*
+RETURNING t.turn_id
 """
 
 _ABANDON_UNSETTLED = """
@@ -620,10 +620,10 @@ class PostgresStore:
             )
         return found is not None
 
-    async def claim_unsettled(self, *, limit: int, max_attempts: int) -> list[Turn]:
+    async def claim_unsettled(self, *, limit: int, max_attempts: int) -> list[str]:
         async with self._conn() as conn:
             rows = await conn.fetch(_CLAIM_UNSETTLED, limit, max_attempts)
-        return [_turn(row) for row in rows]
+        return [row["turn_id"] for row in rows]
 
     async def abandon_unsettled(self, *, max_attempts: int) -> list[str]:
         async with self._conn() as conn:
