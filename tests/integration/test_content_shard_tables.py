@@ -417,11 +417,19 @@ def test_a_documents_rows_are_read_through_the_index_on_its_key(
     ch_client: Any, shard: str, table: str
 ) -> None:
     # One row a document, ordered by the key column after (org_id, ns_id), so a document's
-    # row may sit in any granule of the namespace's range.
-    after = content_schema.tables()[table].clause("ORDER BY").strip("()").split(",")[2].strip()
+    # row may sit in any granule of the namespace's range: eight of the index's granules,
+    # so a read selects at most a quarter of the table's with one false positive. A key
+    # without `doc_key` takes a distinct last column, so that no row replaces another.
+    schema = content_schema.tables()[table]
+    key = [c.strip() for c in schema.clause("ORDER BY").strip("()").split(",")]
+    spans = int(schema.indexes[_BY_DOC_KEY[table]].rpartition(" GRANULARITY ")[2])
+    rows = 8 * spans * int(schema.settings["index_granularity"])
+    columns, values = ["doc_key", key[2]], [_DOC_KEY.format(n="number"), "number % 1000"]
+    if "doc_key" not in key:
+        columns, values = [*columns, key[-1]], [*values, "number"]
     ch_client.command(
-        f"INSERT INTO {shard}.{table} (org_id, ns_id, doc_key, {after}) "
-        f"SELECT 1, 5, {_DOC_KEY.format(n='number')}, number % 1000 FROM numbers(400000)"
+        f"INSERT INTO {shard}.{table} (org_id, ns_id, {', '.join(columns)}) "
+        f"SELECT 1, 5, {', '.join(values)} FROM numbers({rows})"
     )
     found = _indexes(
         ch_client,

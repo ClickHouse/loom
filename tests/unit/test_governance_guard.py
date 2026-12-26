@@ -87,7 +87,7 @@ async def test_the_clickhouse_client_reports_its_writes(
         return extra
 
     monkeypatch.setattr(ch, "_guard_statement", unguarded)
-    client = SimpleNamespace()
+    client = SimpleNamespace(journal_database=ch.CHClient.journal_database)
     with pytest.raises(GovernanceBypass):
         await ch.CHClient.insert(client, "loom.namespace_grants", [{"org": "acme"}])  # type: ignore[arg-type]
     with pytest.raises(GovernanceBypass):
