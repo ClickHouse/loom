@@ -1435,7 +1435,7 @@ owner and due date where the item states them. Same-decision groups join linked 
 design document with the meeting that restates or changes its decisions, a meeting with the
 chat thread and issue that restate it, a meeting with its follow-up email thread, and a
 design document with the chat thread or issue that changes it, so the meeting and document
-items a run loads hold 30 same-decision item pairs of their own. Every row reads
+items a run loads hold at least 30 same-decision item pairs of their own. Every row reads
 `unverified` until a person reads it against its item, so no origin passes before people
 verify at least 100 of its rows. The dataset's
 [README](../../bench/datasets/decision_strata/README.md) holds its people, how the gold was

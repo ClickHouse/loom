@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from bench import decision_strata as b
-from scripts.gates.public_copy import PATTERNS, banned_windows
+from scripts.gates.public_copy import public
 from server.core.decision_origins import STRATUM_ORIGINS
 from server.knowledge.domain import decision_strata as ds
 
@@ -54,12 +54,10 @@ def _edited(tmp_path: Path, edit: Callable[[list[dict[str, Any]]], list[dict[str
     return dataset
 
 
-def test_the_harness_reads_the_public_stratum_by_default() -> None:
-    assert b.DATASET == DATASET
-
-
 def test_check_with_a_minimum_of_100_prints_nothing(capsys: pytest.CaptureFixture[str]) -> None:
-    assert _check(DATASET, capsys) == (0, [])
+    # No --dataset: the make target's own command, on the stratum the harness reads by default.
+    assert b.main(["check", "--minimum", str(MINIMUM)]) == 0
+    assert capsys.readouterr().out == ""
 
 
 def test_every_item_is_synthetic_and_every_person_is_on_the_roster() -> None:
@@ -78,7 +76,7 @@ def test_the_files_pass_the_public_copy_checker() -> None:
         f"{path.name}:{n}"
         for path in sorted(DATASET.iterdir())
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
-        if banned_windows(line) or any(p.search(line) for p in PATTERNS.values())
+        if not public(line)
     ]
     assert violations == []
 
@@ -92,21 +90,17 @@ def test_items_keep_the_shapes_the_run_loads() -> None:
 
 
 def test_every_origin_holds_the_owners_and_pairs_its_recall_figures_need() -> None:
-    owners = {o: 0 for o in STRATUM_ORIGINS}
-    for g in DATA.gold:
-        owners[ITEMS[g.item].origin] += g.owner is not None
-    pairs = ds.pairs_by_origin(ITEMS, DATA.gold, unchecked=())
-    for o in STRATUM_ORIGINS:
-        assert owners[o] >= ds.RECALL_MINIMUM, o
-        assert pairs.get(o, 0) >= ds.RECALL_MINIMUM, o
+    problems = ds.origin_problems(
+        ITEMS, DATA.gold, origins=STRATUM_ORIGINS, minimum=0, unchecked=()
+    )
+    assert problems == []
 
 
 def test_the_origins_a_run_loads_hold_the_pairs_lineage_recall_needs() -> None:
     # A run scores only pairs between the items it loads; every row is counted as verified.
-    items, _ = DATA.scored(tuple(b.LOADERS))
-    pairs = ds.pairs_by_origin(items, DATA.gold, unchecked=())
-    for o in b.LOADERS:
-        assert pairs.get(o, 0) >= ds.RECALL_MINIMUM, o
+    origins = tuple(b.LOADERS)
+    items, _ = DATA.scored(origins)
+    assert ds.origin_problems(items, DATA.gold, origins=origins, minimum=0, unchecked=()) == []
 
 
 def test_at_least_ten_same_decision_groups_span_three_origins() -> None:

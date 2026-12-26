@@ -122,9 +122,13 @@ Only `person_verified` gold counts at the paid gate, and an origin passes only w
 3. For a row that holds, set `"provenance": "person_verified"` and `"by"` to your
    pseudonymous key (at most 128 characters, never a name). Correct a wrong row before you
    verify it, or delete it. Add a missing decision with `"provenance": "person_written"`
-   and your key.
-4. Run `PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py check --minimum 100` and
-   commit with a sign-off (`git commit -s`).
+   and your key. A same-decision item pair counts only once the rows on both of its items
+   are verified, so verify a row together with the rows its `same_as` pointers name.
+4. Run `PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py check --minimum 100`,
+   which prints nothing for a sound set. Then run `check --scored`, which lists what each
+   origin a run loads still lacks before a paid run can score it: 100 person-verified gold
+   decisions, 30 of them naming an owner, and 30 same-decision item pairs between the items
+   a run loads. Commit with a sign-off (`git commit -s`).
 
 Any edit changes the gold version, so the committed result needs a new paid run before
 `release-check` passes again.
