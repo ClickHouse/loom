@@ -172,7 +172,7 @@ compiler rows with the parser's by `qualified_name`. The fields that decide what
 | Field           | Meaning                                                                                                                                                             |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `commit`        | The full sha the window ends at. Once applied, the tier's commit.                                                                                                   |
-| `base`          | The sha the window starts at. Where the tier holds another commit, a server that mirrors the repository marks the files changed between the two stale.               |
+| `base`          | The sha the window starts at. Where the tier holds another commit, a server that mirrors the repository marks the files changed between the two stale.              |
 | `files`         | The changed files, each **whole**: `path`, `symbols`, `edges`. A stored row of the file that its entry does not repeat is removed. Files not named are not touched. |
 | `deleted_files` | Repository-relative paths, of the producer's language only, whose rows are removed. A path the tier does not hold is no error.                                      |
 | `skipped_files` | Files the converter failed on: their rows stay, marked stale. Needs `"delta_version": 2`.                                                                           |
