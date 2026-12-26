@@ -300,7 +300,7 @@ async def test_a_read_begun_before_a_forget_keeps_nothing(
 async def _reads_hnsw() -> None:
     assert await index_state.indexed_namespaces(DOCUMENT_INDEX, ORG) == {"a"}
     verified = await index_state.verified_states(DOCUMENT_INDEX, ORG)
-    assert verified is not None and verified.states["a"].method == vi.HNSW
+    assert verified is not None and verified.states["a", ""].method == vi.HNSW
 
 
 async def test_the_admission_counts_the_graphs_of_both_stores(
@@ -321,10 +321,18 @@ async def test_the_admission_counts_the_graphs_of_both_stores(
     ch.on(memory.graph_bytes_held, [held])
     build = budget.BuildRequest(ORG, "a", "documents", rows=1_000, dim=4)
     need = budget.graph_model_bytes([1_000], 4)
+
+    async def whole_builds_live(spec: vi.IndexSpec) -> bool:
+        return False
+
+    monkeypatch.setattr(index_state, "whole_builds_live", whole_builds_live)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", need + 107)
     assert await budget.refusal(build, specs=INDEX_SPECS) == ""
     assert db.sent == [(pg_state.GRAPH_BYTES_HELD, (ORG, "a"))]
-    assert [c.params for c in ch.calls] == [{"org": ORG, "ns": "a"}] * (len(INDEX_SPECS) - 1)
+    # The memory index's sums name no scope of the asking documents namespace; a class
+    # index builds each namespace whole.
+    classes = [{"org": ORG, "ns": "a"}] * (len(INDEX_SPECS) - 2)
+    assert [c.params for c in ch.calls] == [{"org": ORG, "ns": "a", "scope": ""}, *classes]
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", need + 106)
     refused = await budget.refusal(build, specs=INDEX_SPECS)
     assert refused == "vector_index_memory_budget_bytes"

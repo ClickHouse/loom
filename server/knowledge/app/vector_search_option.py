@@ -6,9 +6,12 @@ method and `default` the class default, each named in `applied`; `default` write
 word `default`, which clears the scope's override so it follows a later change of the
 default too. Every refusal comes before any write, and a dry run meets the same ones:
 
-- 422 `invalid_scope` for a scope the class does not take, `method_unavailable` for a
-  method this release does not serve for the class (`methods.SERVED`) and for `hnsw` on
-  an agent's conversations scope, whose graph is the namespace's (`rules.agent_graph`);
+- 422 `scope_not_settable` for a scope the status lists and no set writes
+  (`rules.READ_ONLY`: memory's `chunks`, which follows its two scopes),
+  `invalid_scope` for a scope the class does not take (memory takes `private` and
+  `shared`), `method_unavailable` for a method this release does not serve for the
+  class (`methods.SERVED`) and for `hnsw` on an agent's conversations scope, whose
+  graph is the namespace's (`rules.agent_graph`);
 - 409 `not_eligible` while the deployment cannot serve a graph or clusters of the
   namespace (`rules.refusal`), a fact that cannot be read included;
 - 422 `budget_exceeded` or `org_share_exceeded` when the graph or router a change
@@ -18,7 +21,7 @@ default too. Every refusal comes before any write, and a dry run meets the same 
   it waits `queued`;
 - 503 `rollout_incomplete` until every server reads the method slots, for a write, and
   for one that queues a graph until every server runs its index's migration
-  (`IndexSpec.migration`): a memory graph holds key rows.
+  (`IndexSpec.migration`): a memory graph holds key rows and is a scope's.
 
 `methods.plan` reads the scope's state now and `methods.switch` writes it: a reset
 first for a graph of the documents class's whole-namespace scope, a `queued` build row
@@ -26,27 +29,31 @@ naming the method and the one reads use until it is built, then the `method` row
 move of that scope to `exact`, `codes_first` or `ivf` keeps the method it moves from
 serving, its graph included, until the index worker's check of the move passes
 (`methods.method_from`, reason `moving`); a failed check keeps it serving with the
-reason `recall_check_failed`.
+reason `recall_check_failed`. A memory scope's graph is its own partitions'
+(`MEMORY_INDEX.scopes`): its set writes the scope's own reset, build and `method` rows,
+and is weighed against that scope's graph.
 Setting the configured method again writes nothing, except on a failed build, which is
 queued again. A dry run (`reference.dry_run`) states the change's parts, memory,
 storage, build, rebuild and cold-load times, dead-row rebuild cadence, search time and
 budget shares, with a warning for each figure worth reading first; a memory graph's
-figures, and those of a graph of the classes code, conversations, entities, tracker and
-other, are those of the rows its build copies. A cleared override
-whose class default is a graph or clusters costs the class's scan, and says so: no
-build reads it yet.
+figures are those of the rows the scope's build copies, and a graph's of the classes
+code, conversations, entities, tracker and other those of the rows its build copies. A
+cleared override whose class default is a graph or clusters costs the class's scan, and
+says so: no build reads it yet.
 
 The status answers one `ClassStatus` per class with its default, and one `ScopeStatus`
 per scope where the namespace holds the class's vectors (`methods.classes_present`) or a
 `method` or `build` row of it: the namespace-wide scope, and each scope with a row of
-its own. A status that names a class answers that class alone, with its scopes whatever
-the namespace holds. A scope's method is `methods.method_for`'s. The documents class's
-whole-namespace scope also reads what its index holds (the graph's parts and loaded
-bytes, or the clusters) and whether a search that sets only its query reads it now, by
-asking the read path's own plan (`vector_index_read.default_search_skip`). Its loaded
-bytes are the figure the namespace's `build` row records as its own, else the block
-model of its parts: a row the release before this one wrote as failed for the index
-cache sums every org's graphs. For a graph a search may read it lists each ClickHouse
+its own; for memory, `private`, `shared` and `chunks`, whose reason is
+`follows_memory_scopes`. A status that names a class answers that class alone, with
+its scopes whatever the namespace holds. A scope's method is `methods.method_for`'s.
+The documents class's whole-namespace scope also reads what its index holds (the
+graph's parts and loaded bytes, or the clusters) and whether a search that sets only
+its query reads it now, by asking the read path's own plan
+(`vector_index_read.default_search_skip`). Its loaded bytes are the figure the
+namespace's `build` row records as its own, else the block model of its parts: a row
+the release before this one wrote as failed for the index cache sums every org's
+graphs. For a graph a search may read it lists each ClickHouse
 replica and whether that replica holds the graph loaded (`replicas`, from the build's
 warm-ups: `server/core/vectors/index/warm.py`), and a ready graph some replica has not
 loaded is in phase `warming`; a host name is deployment data, so only a platform admin
@@ -192,9 +199,12 @@ def _graph_table(cls: VectorClass) -> str:
     return graphs[0] if graphs else ""
 
 
-async def _weigh(org: str, namespace: str, cls: VectorClass) -> budget.Weight | None:
-    """The memory budget a change of the scope is weighed against; None when unread."""
-    weighing = budget.weigh(org, namespace, _graph_table(cls), specs=INDEX_SPECS)
+async def _weigh(
+    org: str, namespace: str, cls: VectorClass, scope: str = ""
+) -> budget.Weight | None:
+    """The memory budget a change of the scope is weighed against, beside the scope's own
+    graph where its index builds scopes apart; None when unread."""
+    weighing = budget.weigh(org, namespace, _graph_table(cls), specs=INDEX_SPECS, scope=scope)
     return await _read("vector index budget", weighing)
 
 
@@ -519,7 +529,8 @@ async def _scope(
     """One scope's status. The documents whole-namespace scope (`docs` given) also
     reads what its index holds."""
     state = await methods.method_for(org, namespace, cls, scope, spec=state_spec(cls))
-    fields: dict[str, Any] = {"reason": state.reason or ""}
+    read_only = rules.READ_ONLY.get((cls, scope))
+    fields: dict[str, Any] = {"reason": read_only.reason if read_only else state.reason or ""}
     facts: dict[str, Any] = {}
     if docs is not None:
         fields["rows"] = docs.rows
@@ -641,9 +652,10 @@ async def _class(
     docs: _Documents | None,
 ) -> ClassStatus:
     """One class's status: its default, and its scopes when `listed` or when it holds a
-    scope's state row (`held`): the namespace-wide scope first, then the others in
-    order. The documents class reads `_documents` now unless `docs` holds it, and for an
-    admin (`reads`) each method's refusal."""
+    scope's state row (`held`), in the order of `rules.listed_scopes`: memory's
+    `private`, `shared` and `chunks`, and for every other class the namespace-wide scope
+    first, then the held scopes in order. The documents class reads `_documents` now
+    unless `docs` holds it, and for an admin (`reads`) each method's refusal."""
     default = methods.class_default(cls)
     embedder = get_embedder()
     if cls != "documents":
@@ -672,7 +684,7 @@ async def _class(
     if reads is not None and cls == "documents":
         facts = await reads.facts()
         refused = {m: text for m in _INDEXED if (text := rules.refusal(facts, m))}
-    for scope in ["", *sorted(held - {""})]:
+    for scope in rules.listed_scopes(cls, held):
         whole = docs if not scope else None
         out.scopes.append(
             await _scope(
@@ -734,10 +746,10 @@ class _AdminReads:
         return self._states
 
 
-async def _admin_reads(org: str, namespace: str, cls: VectorClass) -> _AdminReads:
-    """The budget a change of a scope of `cls` is weighed against. The budget's limit
+async def _admin_reads(org: str, namespace: str, cls: VectorClass, scope: str = "") -> _AdminReads:
+    """The budget a change of `scope` of `cls` is weighed against. The budget's limit
     and the org's graphs, all the status reads of it, are the same for every class."""
-    return _AdminReads(org, namespace, await _weigh(org, namespace, cls))
+    return _AdminReads(org, namespace, await _weigh(org, namespace, cls, scope))
 
 
 async def _status(
@@ -805,8 +817,8 @@ async def _dry_run(
     """What `change` costs. The documents class (`docs`, its rows) also reads, for a
     graph, its rows written in the last 7 days, its own graph's parts when the graph is
     built again in their place, and the graph table's TTL merge grace when its rows
-    expire. A memory graph is priced by the rows its build copies, a value row of each
-    head and a key row of each key vector of the build's width
+    expire. A memory graph is priced by the rows the scope's build copies, a value row
+    of each head of the scope and a key row of each key vector of the build's width
     (`vector_index_build.graph_rows`), and a graph of another class by the live rows of
     the build's width of its base tables, every agent's of a conversation
     (`class_index_build.graph_rows`); a scan reads none, as it costs nothing more. A
@@ -820,7 +832,7 @@ async def _dry_run(
     rows = docs.rows if docs is not None else 0
     written = own_parts = table_parts = grace_s = 0
     if method == vi.HNSW and cls == "memory":
-        rows = await memory_vector_index_build.graph_rows(org, namespace)
+        rows = await memory_vector_index_build.graph_rows(org, namespace, change.scope)
     elif method == vi.HNSW and cls in CLASS_INDEXES:
         rows = await class_index_build.graph_rows(cls, org, namespace)
     if method == vi.HNSW and (graph := _graph_table(cls)):
@@ -911,6 +923,8 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
     """Set, or with `dry_run` weigh, the method of one class and scope. The answer is
     the status after the call: of the asked class alone on a dry run."""
     org, namespace, cls, scope = input.org, input.namespace, input.vector_class, input.scope
+    if read_only := rules.READ_ONLY.get((cls, scope)):
+        raise ValidationError(read_only.refusal, reason="scope_not_settable")
     if not rules.valid_scope(cls, scope):
         raise ValidationError(rules.invalid_scope(cls, scope), reason="invalid_scope")
     method = rules.resolve(
@@ -924,7 +938,7 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
     change = await methods.plan(
         org, namespace, cls, scope, method, clear=input.method == vi.DEFAULT, spec=spec
     )
-    reads = await _admin_reads(org, namespace, cls)
+    reads = await _admin_reads(org, namespace, cls, scope)
     # A cleared override is never refused: no build reads the word `default`.
     if change.value in _INDEXED:
         facts = await reads.facts()
@@ -938,7 +952,8 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
     changed = False
     if not input.dry_run:
         # A set that queues a build waits for the index's migration too, as the build
-        # does: a memory graph holds key rows, which a process below it does not write.
+        # does: a memory graph holds key rows, which a process below it does not write,
+        # and is a scope's, which a process below it builds as the namespace's.
         needed = methods.METHOD_SLOTS_MIGRATION
         if _asks_index(change):
             needed = max(needed, spec.migration)

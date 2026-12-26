@@ -28,7 +28,8 @@ from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 _USE = ["USE loom"]
 WIDTH = 3072
-SPAN = {"org": "o", "ns": "n", "model": "m", "dim": WIDTH}
+# A build unit is one scope of a namespace: every statement of the build reads its rows.
+SPAN = {"org": "o", "ns": "n", "model": "m", "dim": WIDTH, "scope": "private"}
 
 # One search document version: its identity, its version, what the row predicate reads,
 # and its vector, the unit vector along `axis` turned by `turn` towards the next axis. A
@@ -94,8 +95,8 @@ def _all() -> dict[str, str]:
     return {"after": "", "upto": _cursor("shared", "~", "~")}
 
 
-def _params(after: str, upto: str | None = None) -> dict[str, Any]:
-    out: dict[str, Any] = {**SPAN, "after": repo._cursor(after)}
+def _params(after: str, upto: str | None = None, scope: str = "private") -> dict[str, Any]:
+    out: dict[str, Any] = {**SPAN, "scope": scope, "after": repo._cursor(after)}
     if upto is not None:
         out["upto"] = repo._cursor(upto)
     return out
@@ -125,11 +126,16 @@ def test_the_fill_copies_the_servable_heads_of_the_build_model_and_width_once(
     ch.row("other-ns", 1, ns="n2")
     ch.row("promoted", 1, agent="_shared", scope="shared")
     params = _params("", _all()["upto"])
-    assert int(ch.run(repo.MISSING, **params)[0]["n"]) == 3
-    ch.run(repo.FILL, **params, rows=2)  # the limit bounds a statement by rows
+    # The private scope's build copies its own heads alone.
+    assert int(ch.run(repo.MISSING, **params)[0]["n"]) == 2
+    ch.run(repo.FILL, **params, rows=1)  # the limit bounds a statement by rows
     assert int(ch.run(repo.MISSING, **params)[0]["n"]) == 1
     ch.run(repo.FILL, **params, rows=9)
     ch.run(repo.FILL, **params, rows=9)  # run again, it copies nothing
+    assert [r["scope"] for r in ch.run(_INDEXED)] == ["private", "private"]
+    shared = _params("", _all()["upto"], scope="shared")
+    assert int(ch.run(repo.MISSING, **shared)[0]["n"]) == 1
+    ch.run(repo.FILL, **shared, rows=9)
     indexed = ch.run(_INDEXED)
     assert [(r["scope"], r["memory_key"], int(r["version"])) for r in indexed] == [
         ("private", "live", 1),
@@ -147,13 +153,17 @@ def test_a_walk_moves_along_the_cursor_and_counts_dead_rows(tmp_path: Path) -> N
     for key in ("k1", "k2", "k3"):
         ch.row(key, 1)
     ch.row("k3", 2, axis=3)  # a second version of one cursor value
-    end = ch.run(repo.BATCH_END, org="o", ns="n", model="m", after=repo._cursor(""), n=2)[0]
+    ch.row("other-scope", 1, agent="_shared", scope="shared")  # no row of the private walk
+    end = ch.run(
+        repo.BATCH_END, org="o", ns="n", model="m", scope="private", after=repo._cursor(""), n=2
+    )[0]
     assert end["upto"] == ["private", "a", "u", "s", "k2"] and int(end["n"]) == 2
     tail = ch.run(
         repo.BATCH_END,
         org="o",
         ns="n",
         model="m",
+        scope="private",
         after=repo._cursor(_cursor("private", "a", "k2")),
         n=9,
     )[0]
@@ -183,13 +193,15 @@ def test_the_recall_check_reads_one_scope_without_the_vectors_own_key(tmp_path: 
     ch.row("near", 1, turn=0.1)
     ch.row("far", 1, turn=0.5)
     ch.row("promoted", 1, agent="_shared", scope="shared")
-    ch.run(repo.FILL, **_params("", _all()["upto"]), rows=9)
-    ch.run(repo.FILL_STAGING, **_params("", _all()["upto"]), rows=9)
+    for scope in ("private", "shared"):
+        ch.run(repo.FILL, **_params("", _all()["upto"], scope), rows=9)
+        ch.run(repo.FILL_STAGING, **_params("", _all()["upto"], scope), rows=9)
     ch.run(
         "INSERT INTO loom.memory_vectors_staging SELECT * FROM loom.memory_vectors_staging "
         "WHERE memory_key = 'own' SETTINGS materialize_skip_indexes_on_insert = 0"
     )  # the own key's head, which the staging table now holds twice
-    of = repo._stored_params("o", "n", "m", ("private", "a", "u", "s", "own", 2, "value"))
+    store = repo.ScopeStore("private")
+    of = store._stored("o", "n", "m", ("private", "a", "u", "s", "own", 2, "value"))
     rows = ch.run(repo.NEAREST_KEYS_STAGING, **of, c=160, k=20)
     assert [(r["memory_key"], int(r["version"])) for r in rows] == [("near", 1), ("far", 1)]
     # The staged keys the exact scan keeps are those of the vector's scope alone: three
@@ -197,25 +209,21 @@ def test_the_recall_check_reads_one_scope_without_the_vectors_own_key(tmp_path: 
     one_scope = " SETTINGS max_rows_in_set = 3, set_overflow_mode = 'throw'"
     exact = ch.run(repo.EXACT_NEIGHBOURS_STAGING["value"] + one_scope, **of, dim=WIDTH, k=10)
     assert [(r["memory_key"], int(r["version"])) for r in exact] == [("near", 1), ("far", 1)]
-    # The warm-up reads the graphs of both partitions on the one server, which answers
-    # once with its clock's time.
+    # The warm-up reads the graph of the scope's partition on the one server, which
+    # answers once with its clock's time.
     warmed = ch.run(warm.WARM_SQL.replace("{replicas}", f"({repo.WARM_EACH})"), **of, c=160)
     assert len(warmed) == 1 and float(warmed[0]["at"]) > 0
-    # The sample draws each staged key once, the own key, which the staging table holds
-    # twice, too.
-    sampled = ch.run(repo.SAMPLE_STAGING, org="o", ns="n", model="m", n=30)
+    # The sample draws each staged key of the scope once, the own key, which the staging
+    # table holds twice, too; the shared scope's key is its own build's.
+    sampled = ch.run(repo.SAMPLE_STAGING, org="o", ns="n", model="m", scope="private", n=30)
     keys = [(r["scope_name"], r["memory_key"]) for r in sampled]
-    assert sorted(keys) == [
-        ("private", "far"),
-        ("private", "near"),
-        ("private", "own"),
-        ("shared", "promoted"),
-    ]
+    assert sorted(keys) == [("private", "far"), ("private", "near"), ("private", "own")]
     held = ch.run(
         repo.HELD_KEYS_STAGING,
         org="o",
         ns="n",
         model="m",
+        scope="private",
         keys=[
             ("private", "a", "u", "s", "near", 1, "value"),
             ("private", "a", "u", "s", "near", 1, "key"),  # a leg it does not hold
@@ -223,8 +231,9 @@ def test_the_recall_check_reads_one_scope_without_the_vectors_own_key(tmp_path: 
         ],
     )
     assert int(held[0]["n"]) == 1
-    ids = ch.run(repo.PARTITION_IDS, org="o", ns="n", model="m")
-    assert sorted(r["scope"] for r in ids) == ["private", "shared"]
+    for scope in ("private", "shared"):
+        ids = ch.run(repo.PARTITION_IDS, org="o", ns="n", model="m", scope=scope)
+        assert [r["scope"] for r in ids] == [scope]
 
 
 _LEGS = (
@@ -266,7 +275,9 @@ def test_the_recall_check_scores_each_leg_on_its_own_rows(tmp_path: Path) -> Non
     # The key column's codec keeps no full-precision copy: the vectors lie far apart.
     ch.row("far", 1, kdim=WIDTH, kaxis=6)
     ch.run(repo.FILL_STAGING, **_params("", _all()["upto"]), rows=9)
-    of = repo._stored_params("o", "n", "m", ("private", "a", "u", "s", "own", 1, "key"))
+    of = repo.ScopeStore("private")._stored(
+        "o", "n", "m", ("private", "a", "u", "s", "own", 1, "key")
+    )
     rows = ch.run(repo.NEAREST_KEYS_STAGING, **of, c=160, k=20)
     assert [(r["memory_key"], r["leg_name"]) for r in rows] == [("near", "key"), ("far", "key")]
     exact = ch.run(repo.EXACT_NEIGHBOURS_STAGING["key"], **of, dim=WIDTH, k=10)
@@ -279,7 +290,9 @@ def test_the_spread_holds_rows_of_the_smaller_leg(tmp_path: Path) -> None:
     for i in range(12):
         ch.row(f"k{i:02}", 1, axis=i, kdim=WIDTH if i == 0 else 0)
     ch.run(repo.FILL_STAGING, **_params("", _all()["upto"]), rows=99)
-    sampled = ch.run(repo.SAMPLE_STAGING, org="o", ns="n", model="m", n=repo.SAMPLE_PER_LEG + 1)
+    sampled = ch.run(
+        repo.SAMPLE_STAGING, org="o", ns="n", model="m", scope="private", n=repo.SAMPLE_PER_LEG + 1
+    )
     assert sorted(r["leg_name"] for r in sampled).count("key") == 1
 
 
@@ -291,7 +304,8 @@ def test_a_searchs_candidates_are_one_scopes_keys_once_each(tmp_path: Path) -> N
     ch.row("both", 1, axis=1, kdim=WIDTH, kaxis=0, kturn=0.2)
     ch.row("value", 1, turn=0.5)
     ch.row("shared", 1, agent="_shared", scope="shared")
-    ch.run(repo.FILL, **_params("", _all()["upto"]), rows=9)
+    for scope in ("private", "shared"):
+        ch.run(repo.FILL, **_params("", _all()["upto"], scope), rows=9)
     query = [1.0] + [0.0] * (WIDTH - 1)
     rows = ch.run(repo.CANDIDATES, org="o", ns="n", model="m", scope="private", q=query, c=10)
     assert [(r["memory_key"], int(r["n"])) for r in rows] == [("both", 2), ("value", 1)]

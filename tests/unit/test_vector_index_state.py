@@ -209,8 +209,8 @@ def test_the_indexed_namespaces_are_those_whose_method_row_says_hnsw() -> None:
         {"namespace": "c", "slot": "reset", "value": "hnsw"},  # another slot's value
         {"namespace": "d", "slot": "build", "value": "ready"},
     ]
-    assert vi.indexed_namespaces(rows) == frozenset({"a"})
-    assert vi.indexed_namespaces([]) == frozenset()
+    assert vi.indexed_namespaces(rows, DOCUMENT_INDEX) == frozenset({"a"})
+    assert vi.indexed_namespaces([], DOCUMENT_INDEX) == frozenset()
 
 
 def _move_row(ns: str, value: str, target: str, serving: str, **detail: Any) -> dict[str, Any]:
@@ -232,7 +232,7 @@ def test_a_move_that_keeps_its_graph_serving_keeps_its_namespace_indexed() -> No
         {"namespace": "passed", "slot": "method", "value": "ivf"},
         _move_row("passed", vi.READY, "ivf", "ivf", **graph),
     ]
-    assert vi.indexed_namespaces(rows) == frozenset({"kept"})
+    assert vi.indexed_namespaces(rows, DOCUMENT_INDEX) == frozenset({"kept"})
 
 
 @pytest.mark.parametrize("store", ["clickhouse", "postgres"])
@@ -385,7 +385,7 @@ def test_the_newest_row_of_a_slot_wins(tmp_path: Path) -> None:
         ("a", "brute_force"),
         ("b", "hnsw"),
     ]
-    assert vi.indexed_namespaces(rows) == frozenset({"b"})
+    assert vi.indexed_namespaces(rows, DOCUMENT_INDEX) == frozenset({"b"})
 
 
 @needs_clickhouse
@@ -597,13 +597,13 @@ async def test_a_search_reads_each_copys_model_and_rows_from_the_org_state(
             detail=detail,
         )
     read = await index_state.read_state(DOCUMENT_INDEX, "o", ch=KeptCH(tmp_path))
-    assert index_state._State(read, frozenset(), 0).vectors == want
+    assert index_state._State(DOCUMENT_INDEX, read, frozenset(), 0).vectors == want
 
     db = FakePg().install(monkeypatch)
     for org, ns, slot, value, detail in rows:
         db.put(org, ns, slot, value, json.loads(detail))
     read = await index_state.read_state(DOCUMENT_INDEX, "o")
-    assert index_state._State(read, frozenset(), 0).vectors == want
+    assert index_state._State(DOCUMENT_INDEX, read, frozenset(), 0).vectors == want
     assert db.statements() == [pg_state.STATE]
 
 
@@ -694,7 +694,7 @@ def test_the_ready_graphs_are_the_ready_indexes_of_every_namespace(tmp_path: Pat
         ch.run(_METHOD_ROW, org=org, ns=ns, value="hnsw", at=0)
         ch.run(_GRAPH_ROW, org=org, ns=ns, value=value, detail=json.dumps(detail))
 
-    def graphs() -> dict[tuple[str, str, str], int]:
+    def graphs() -> dict[tuple[str, str, str, str], int]:
         states = [vi.index_state(r) for r in ch.run(S.build_states)]
         return budget.ready_graphs(DOCUMENT_INDEX, states)
 
@@ -709,9 +709,9 @@ def test_the_ready_graphs_are_the_ready_indexes_of_every_namespace(tmp_path: Pat
     ch.run(_METHOD_ROW, org="o", ns="off", value="brute_force", at=1)
     table = DOCUMENT_INDEX.index_table
     assert graphs() == {
-        (table, "o", "mine"): 1,
-        (table, "p", "mine"): 100,
-        (table, "o", "catching-up"): 1000,
+        (table, "o", "mine", ""): 1,
+        (table, "p", "mine", ""): 100,
+        (table, "o", "catching-up", ""): 1000,
     }
 
 
@@ -735,7 +735,7 @@ def test_a_graph_a_build_keeps_serving_is_read_and_counted_in_place_of_its_own(
 
     def room() -> dict[str, int]:
         states = [vi.index_state(r) for r in ch.run(S.build_states)]
-        return {ns: n for (_, _, ns), n in budget.ready_graphs(DOCUMENT_INDEX, states).items()}
+        return {ns: n for (_, _, ns, _), n in budget.ready_graphs(DOCUMENT_INDEX, states).items()}
 
     index("serving", vi.BUILDING, serving)
     index("held", vi.HELD, {**serving, vi.GRAPH: {**graph, vi.GRAPH_BYTES: 40}})
@@ -1102,7 +1102,9 @@ async def test_the_document_callers_of_the_org_state_read_its_three_columns(
     narrow = [{k: r[k] for k in ("namespace", "slot", "value")} for r in full]
 
     async def answers(rows: list[dict[str, Any]]) -> Any:
-        state = index_state._State(rows, vi.indexed_namespaces(rows), 0)
+        state = index_state._State(
+            DOCUMENT_INDEX, rows, vi.indexed_namespaces(rows, DOCUMENT_INDEX), 0
+        )
 
         async def cached(spec: Any, org: str, *, fresh: bool = False) -> index_state._State:
             return state
@@ -1121,24 +1123,28 @@ async def test_the_document_callers_of_the_org_state_read_its_three_columns(
 
 def test_only_the_memory_index_reads_the_build_targets() -> None:
     """`build_targets` reads each build row's detail, which Postgres's read of an org's
-    state leaves out: only `index_targets` calls it on the org's rows, and only for the
-    memory index and the class indexes, whose state stays in ClickHouse. A document
-    caller would find no target, so no document write would get an index row."""
+    state leaves out: only the cached read's targets call it on the org's rows, which
+    only `index_targets` hands out, and only for the memory index and the class indexes,
+    whose state stays in ClickHouse. A document caller would find no target, so no
+    document write would get an index row."""
     call = re.compile(r"(?<![\w.])(?:\w+\.)*(index_targets|build_targets)\((\w*)")
-    calls = {
+    calls = sorted(
         (path, m.group(1), m.group(2))
         for path, text in _sources().items()
         for line in text.splitlines()
         if not line.lstrip().startswith(("async def ", "def "))
         for m in call.finditer(line)
-    }
-    assert calls == {
-        ("server/core/vectors/index/state.py", "build_targets", "state"),
-        ("server/memory/store/vector_index.py", "index_targets", "MEMORY_INDEX"),
+    )
+    assert calls == [
         ("server/core/vectors/index/class_index.py", "index_targets", "index"),
-    }
-    index_targets = (ROOT / STORE).read_text().split("async def index_targets(")[1]
-    assert "build_targets(state.rows)" in index_targets.split("\nasync def ")[0]
+        ("server/core/vectors/index/state.py", "build_targets", "self"),
+        ("server/core/vectors/index/state.py", "build_targets", "self"),
+        ("server/memory/store/vector_index.py", "index_targets", "MEMORY_INDEX"),
+    ]
+    text = (ROOT / STORE).read_text()
+    for prop in ("targets", "whole_targets"):
+        body = text.split(f"    def {prop}(self)")[1].split("\n    @")[0]
+        assert "build_targets(self.rows, self.spec" in body, prop
 
 
 def test_a_search_reads_no_namespace_that_holds_only_postings_rows() -> None:
@@ -1149,8 +1155,8 @@ def test_a_search_reads_no_namespace_that_holds_only_postings_rows() -> None:
         {"org": "o", "namespace": "a", "method": vi.HNSW, "build": vi.READY, "build_detail": "{}"}
     )
     empty = [vi.index_state({"org": "o", "namespace": ns}) for ns in ("p", "q")]
-    without = index_state.Verified({"a": ready}, 0, 0.0)
-    padded = index_state.Verified({s.namespace: s for s in [ready, *empty]}, 0, 0.0)
+    without = index_state.Verified({("a", ""): ready}, 0, 0.0)
+    padded = index_state.Verified({(s.namespace, s.scope): s for s in [ready, *empty]}, 0, 0.0)
     for ns in ("a", "p", "q", "z"):
         assert padded.indexed(ns) == without.indexed(ns) == (ns == "a")
     assert padded.refusal("a", model="m", width=4) == without.refusal("a", model="m", width=4)

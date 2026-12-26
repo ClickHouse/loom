@@ -1953,9 +1953,10 @@ term plus a tag boost can exceed the gap between a good and a mediocre match.
 
 ### Vector methods of memory scopes
 
-The fact statement ranks a scope by the namespace's memory vector method
-(`methods.method_for`; `server/memory/app/retrieval/memory_vector_leg.py`): its memory
-`method` row, else `LOOM_VECTOR_METHOD_DEFAULT_MEMORY`. `exact` and `codes_first` scopes
+The fact statement ranks a scope by the namespace's memory vector method of that scope
+(`methods.method_for`; `server/memory/app/retrieval/memory_vector_leg.py`): the scope's
+own row (`method/memory/private` or `method/memory/shared`), else the namespace-wide
+memory `method` row, else `LOOM_VECTOR_METHOD_DEFAULT_MEMORY`. `exact` and `codes_first` scopes
 are ranked by the scan of `memory_embeddings`, which reads the codes first by the class
 default and the table's patch parts (`patch_parts.fact_codes_first`); coverage names the
 scan as the statement reads it. A scope whose method row says `hnsw` and whose graph is
@@ -2017,10 +2018,14 @@ fact statement: the supplemental legs of a search (its sub-queries and set-expan
 phrases) and a pass merged into its answer (the quality recipe's retry) search the same
 namespaces and record nothing. A scope whose `hnsw` is the
 class default, with no method row, has no graph and is ranked by the scan with no
-reason. A namespace admin sets the memory `method` row with `knowledge.vector_search_set`
-and `vector_class` `memory`, which queues the graph's build for `hnsw`
-([vector index methods](vector-index-methods.md#setting-a-method)). A search at a past
-record time runs its own statement over the versions held then and reads no graph.
+reason. A namespace admin sets each scope's row with `knowledge.vector_search_set`,
+`vector_class` `memory` and `scope` `private` or `shared`. `hnsw` on a scope queues
+that scope's build, of its own partitions of the graph table under its own `build` row,
+and a scope whose method is another holds no graph ([memory
+scopes](vector-index-methods.md#memory-scopes)). A search at a past record time runs its
+own statement over the versions held then and reads no graph: coverage names that leg as
+the scan, with `version_resolved` for a scope whose graph would serve a search with no
+time field (`memory_vector_leg.past_leg`).
 
 ### Raw turns beside memories
 

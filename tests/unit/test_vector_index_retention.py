@@ -307,11 +307,12 @@ def test_every_statement_of_a_namespace_whose_rows_expire_runs_on_the_tables(
     )
     expiry = {"days": 7, "grace": 3600}
     memory_upto = ("~", "", "", "", "")
-    for store, after, upto in (
-        (repo, "doc://", "doc://z"),
-        (memory_repo, memory_repo._cursor(""), memory_upto),
+    # A memory build unit is one scope of a namespace.
+    for store, after, upto, unit in (
+        (repo, "doc://", "doc://z", {}),
+        (memory_repo, memory_repo._cursor(""), memory_upto, {"scope": "private"}),
     ):
-        span = {**_SCOPE, "dim": 3072, "after": after, "upto": upto, **expiry}
+        span = {**_SCOPE, **unit, "dim": 3072, "after": after, "upto": upto, **expiry}
         for staged in (False, True):
             reads = store._WALK_READS.of(staged, 7)
             run(["USE loom"], reads.missing, span, path=tmp_path)

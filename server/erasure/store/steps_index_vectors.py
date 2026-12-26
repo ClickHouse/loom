@@ -227,10 +227,19 @@ async def drop_partitions_by_namespace(
     *,
     table: str = CHUNK_TABLE,
     keep: Collection[str] = (),
+    scope: str = "",
     ch: _CHClient | None = None,
 ) -> int:
     """Every partition of `table` of the namespace, or of each namespace of a list, but
-    those whose id `keep` names."""
+    those whose id `keep` names; with `scope`, those of that scope of the one namespace
+    alone, in a table partitioned by scope (`MEMORY_TABLE` and its staging table)."""
+    if scope:
+        if not isinstance(namespace, str):
+            raise ValueError("a scope's partitions are those of one namespace")
+        where = f"{ORG_NS} AND scope = {{scope:String}}"
+        return await _drop_partitions(
+            table, where, {"org": org, "ns": namespace, "scope": scope}, ch, keep
+        )
     if isinstance(namespace, str):
         return await _drop_partitions(table, ORG_NS, {"org": org, "ns": namespace}, ch, keep)
     names = {"org": org, "ns": [str(ns) for ns in namespace]}

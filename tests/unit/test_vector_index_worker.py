@@ -616,7 +616,8 @@ def _install(monkeypatch: pytest.MonkeyPatch, client: _CH) -> _CH:
     monkeypatch.setattr(engine, "get_client", lambda: client)
     monkeypatch.setattr(build, "get_embedder", lambda: _Embedder())
 
-    async def delete_build_row(org: str, namespace: str) -> None:
+    async def delete_build_row(org: str, namespace: str, slot: str) -> None:
+        assert slot == vi.BUILD  # the document index builds each namespace whole
         client.calls.append(("delete", "build row", {"org": org, "ns": namespace}, {}))
         client.rows.pop((org, namespace), None)
 
@@ -3540,11 +3541,11 @@ async def test_a_set_whose_method_row_is_still_to_come_is_left_to_it(ch: _CH) ->
 async def test_a_memory_namespace_set_to_a_scan_is_turned_off_whatever_its_build_row_names(
     monkeypatch: pytest.MonkeyPatch, serving: str
 ) -> None:
-    """The memory build checks no move. A memory namespace set to `exact`, from its graph
-    or from the coded scan, holds a `build` row that names `exact` with what served
-    beside it, which reads as a move (`vi.move_of`): once every writer and search read
-    the method, the pass drops its partitions and writes `off`, as for any method turned
-    off."""
+    """The memory build checks no move. A memory scope set to `exact`, from its graph or
+    from the coded scan, holds a `build` row that names `exact` with what served beside
+    it, which reads as a move (`vi.move_of`): once every writer and search read the
+    method, and no process that builds a namespace whole is live, the pass drops the
+    scope's partitions and writes `off`, as for any method turned off."""
     held = vi.IndexState(
         ORG,
         NS,
@@ -3556,9 +3557,10 @@ async def test_a_memory_namespace_set_to_a_scan_is_turned_off_whatever_its_build
         3_600_000,
         {"method": vi.EXACT, vi.SERVING: serving},
         {vi.QUEUED_AT: 3_600_000},
+        scope="private",
     )
     assert held.move() == vi.Move(vi.EXACT, serving)
-    dropped: list[tuple[str, str]] = []
+    dropped: list[tuple[str, str, str, str]] = []
     written: list[tuple[str, str]] = []
 
     async def build_states(spec: vi.IndexSpec, **_: Any) -> list[vi.IndexState]:
@@ -3571,23 +3573,33 @@ async def test_a_memory_namespace_set_to_a_scan_is_turned_off_whatever_its_build
     async def write_build(spec: vi.IndexSpec, org: str, ns: str, value: str, **kw: Any) -> None:
         written.append((value, kw["detail"]))
 
-    async def drop(org: str, ns: str) -> int:
-        dropped.append((org, ns))
+    async def drop_partitions(org: str, ns: str, table: str, _keep: Any, scope: str) -> int:
+        dropped.append((org, ns, table, scope))
         return 1
 
     async def no_org_refused() -> list[str]:
         return []
+
+    async def none_below(_ch: Any, migration: int) -> tuple[int, bool]:
+        assert migration == MEMORY_INDEX.scopes_migration
+        return 0, False
 
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
     monkeypatch.setattr(index_state, "build_states", build_states)
     monkeypatch.setattr(index_state, "fill_wait_seconds", fill_wait_seconds)
     monkeypatch.setattr(index_state, "write_build", write_build)
     monkeypatch.setattr(engine.org_registry, "work_refused", no_org_refused)
-    hooks = replace(memory_build.MEMORY.hooks, drop=drop, check_stop=lambda: None)
+    monkeypatch.setattr(engine.instances, "read_below", none_below)
+    monkeypatch.setattr(engine, "get_client", lambda: None)
+    hooks = replace(
+        memory_build.MEMORY.hooks, drop_partitions=drop_partitions, check_stop=lambda: None
+    )
     plane = replace(memory_build.MEMORY, hooks=replace(hooks, resume_cursor=lambda: "9e99"))
 
     assert await engine.run_once(plane) == {vi.OFF: 1}
-    assert dropped == [(ORG, NS)] and written == [(vi.OFF, "{}")]
+    tables = [MEMORY_INDEX.staging_table, MEMORY_INDEX.index_table]
+    assert dropped == [(ORG, NS, table, "private") for table in tables]
+    assert written == [(vi.OFF, "{}")]
 
 
 async def test_the_sweep_drops_the_graph_rows_an_earlier_release_left_under_an_ivf_build(
@@ -4446,33 +4458,50 @@ async def test_a_build_drops_either_index_table_inside_its_journal_path(
 
 
 @pytest.mark.parametrize(
-    "plane", [build.DOCUMENTS, memory_build.MEMORY], ids=lambda p: p.spec.state_table
+    ("plane", "scope", "slots"),
+    [
+        (build.DOCUMENTS, "", ["build"]),
+        (memory_build.MEMORY, "private", ["build/memory/private", "build"]),
+    ],
+    ids=["documents", "memory-scope"],
 )
 async def test_a_sweep_deletes_a_build_row_with_no_method_inside_the_builds_journal_path(
-    monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None], plane: engine.Plane
+    monkeypatch: pytest.MonkeyPatch,
+    census_guard: Callable[[Any], None],
+    plane: engine.Plane,
+    scope: str,
+    slots: list[str],
 ) -> None:
-    """A `build` row with no `method` row beside it, which a build wrote behind an
-    erasure of the namespace's state, is deleted by the sweep with the erasure step's own
-    statement while the guard refuses a delete outside a journal path that holds the
-    state table. Fails when the delete runs outside the build's path: the sweep raises,
-    and a server counts a governance bypass."""
+    """A build unit's `build` row with no `method` row it reads, which a build wrote
+    behind an erasure of the namespace's state, is deleted by the sweep with the erasure
+    step's own statement, by its slot (a memory scope's own), and so is the memory
+    index's namespace-wide `build` row a build below its migration wrote, while the guard
+    refuses a delete outside a journal path that holds the state table. Fails when a
+    delete runs outside the build's path: the sweep raises, and a server counts a
+    governance bypass."""
     sent = RecordingCH()
     sent.on(f"FROM {plane.spec.index_table} GROUP BY", [])  # no index rows
     sent.on(f"FROM {plane.spec.staging_table} GROUP BY", [])  # no staging rows
     sent.on("system.mutations", [{"is_done": 1}])
+    # The namespace-wide `build` row, found by a read of its slot alone.
+    whole = {"org": ORG, "namespace": NS, "slot": vi.BUILD, "value": vi.READY, "detail": "{}"}
+    read = index_state.read_slots_sql(plane.spec.state_table).replace("<of>", "")
+    sent.on(read, [{**whole, "age_ms": 0}])
     sent.install(monkeypatch)
     census_guard(sent)
-    left = vi.IndexState(ORG, NS, "", 0, 0, False, vi.BUILDING, 0, {}, {})
+    left = vi.IndexState(ORG, NS, "", 0, 0, False, vi.BUILDING, 0, {}, {}, scope=scope)
 
-    assert await engine.sweep(plane, [left]) == 1
+    assert await engine.sweep(plane, [left]) == len(slots)
 
-    [delete] = sent.statements("DELETE FROM", kind="execute")
-    assert f"DELETE FROM {plane.spec.state_table}" in delete.sql
-    assert "slot = 'build'" in delete.sql
+    deletes = sent.statements("DELETE FROM", kind="execute")
+    assert [delete.params["slot"] for delete in deletes] == slots
+    for delete in deletes:
+        assert f"DELETE FROM {plane.spec.state_table}" in delete.sql
+        assert "slot = {slot:String}" in delete.sql
     assert governance_journal.bypasses() == []
     # Outside the sweep the guard refuses the same step's delete.
     with pytest.raises(GovernanceBypass, match=plane.spec.state_table):
-        await plane.hooks.delete_build_row(ORG, NS)
+        await plane.hooks.delete_build_row(ORG, NS, slots[0])
 
 
 # -- the warm-ups: every replica loads a ready index's graphs before searches read it --

@@ -326,8 +326,8 @@ the index.
 ## The conflict check's vector method
 
 A write's conflict check reads its candidate vectors on the namespace's memory vector
-method: the namespace's memory `method` row, or `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` where
-it has none. Memory search takes the same method ([next section](#memory-search-reads-its-graphs)).
+method: the `private` scope's row, else the namespace's memory `method` row, or
+`LOOM_VECTOR_METHOD_DEFAULT_MEMORY` where it has neither. Memory search takes the same method ([next section](#memory-search-reads-its-graphs)).
 On `exact`, every write reads its candidates at full precision, which on a large
 namespace costs several times the CPU of a codes-first read. An install that set the
 setting to `exact` sets it to `codes_first` before the upgrade unless it wants that cost
@@ -371,7 +371,8 @@ vector beside its value vector; searches scan the namespace until the new graph 
 ready.
 
 After the upgrade a namespace admin turns a namespace's memory graph on with
-`knowledge.vector_search_set`, here for `support`; the server before this one refuses
+`knowledge.vector_search_set` for each memory scope that should read it, here both
+scopes of `support`; the server before this one refuses
 the memory class's `hnsw` (`method_unavailable`). `memory_vector_index` then builds the
 graph, and searches read it once the build is ready. A
 `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` of `hnsw` builds no graph, and a save of it with
@@ -379,7 +380,8 @@ graph, and searches read it once the build is ready. A
 migration.
 
 ```bash
-loom knowledge vector-search set hnsw --namespace support --class memory --apply
+loom knowledge vector-search set hnsw --namespace support --class memory --scope private --apply
+loom knowledge vector-search set hnsw --namespace support --class memory --scope shared --apply
 ```
 
 The migration adds the column `leg` to `loom.memory_vectors` and
@@ -388,6 +390,33 @@ row of its own once every live process runs the migration; until then no memory 
 built, no search reads one, and `knowledge.vector_search_set` refuses a memory `hnsw`
 with `rollout_incomplete`. A build copies up to twice the rows and vector bytes of a
 build of value vectors alone, and a dry run prices the graph by those rows.
+
+## Memory graphs build per scope
+
+From migration 458, which has no statement, each memory scope of a namespace, `private`
+and `shared`, has a graph of its own, built under its own state rows
+(`build/memory/<scope>`, `reset/memory/<scope>`) and set with
+`knowledge.vector_search_set`, `--class memory` and `--scope private` or `--scope
+shared`. While a process below the migration is live, this build builds, moves in,
+turns off and drops no memory graph, its searches scan every memory scope, and a memory
+set that queues a graph answers `rollout_incomplete`. Its writes still copy each
+memory's index row into the graph the previous build serves for the namespace, and its
+memory budget counts that graph and that build. Once none is live, every memory graph
+is built again per scope, and a scope's searches scan until its graph is ready. A
+namespace-wide memory `method` row written before stays the method of each scope with no
+row of its own; no set writes that row any more.
+
+While the previous build serves beside this one:
+
+- it refuses a memory set that names `private` or `shared` (422 `invalid_scope`), and
+  this build refuses one that names no scope, so a set lands or fails by the replica
+  that serves it;
+- a memory set it serves writes the namespace-wide `method` row, which each scope with
+  no row of its own follows on this build, so it can turn such a scope's graph on or off
+  here.
+
+So set memory scopes only after the previous build has stopped serving
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 922).
 
 ## Document namespaces kept on their scan
 
@@ -3483,6 +3512,31 @@ newer build and run `TRUNCATE TABLE loom.vector_centroids`: an erasure the older
 runs does not reach the centroids
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 698).
 
+Before rolling back to a build below migration 458, which builds each namespace's memory
+graph whole under the namespace-wide `method` and `build` rows and builds none for a
+scope's own row, write a `reset` over every memory namespace once only the previous build serves.
+That build then builds each graph again from an empty partition, and its searches scan
+until it is ready: this build built and dropped the partitions per scope, which the
+namespace-wide `build` row vouches for none of
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 922). The statement skips
+a namespace whose newest `reset` is an erasure's with its partition drop to come: a reset
+written over it would let a build begin before the drop and hide the drop from the
+erasure. That erasure's own reset gives the namespace the same rebuild.
+
+```sql
+INSERT INTO loom.memory_vector_state (org, namespace, slot, value, detail, actor, written_at)
+SELECT org, namespace, 'reset', '', '{}', 'operator',
+       greatest(now64(3), max(written_at) + toIntervalMillisecond(1))
+FROM loom.memory_vector_state FINAL
+GROUP BY org, namespace
+HAVING NOT anyIf(JSONExtractString(detail, 'reason') = 'erasure'
+                 AND JSONExtractString(detail, 'drop') = 'pending', slot = 'reset')
+```
+
+The previous build builds a graph by the namespace-wide `method` row alone, so it scans
+a scope whose own row alone names `hnsw`. The scope rows stay, and this build reads them
+again after a roll forward.
+
 Before rolling back to a build whose index builds drop a graph only for a `method` row
 that says `brute_force`, wait until the first query below answers no row. Each namespace
 it lists was set to a scan or cleared to its class default, and only the newer build
@@ -3496,8 +3550,19 @@ statement is its step too (rule 912). That turns a
 cleared override (`method` `default`) into a `brute_force` override, which stays after
 the roll forward: note those namespaces from the first query, and once the newer build
 serves again clear each with
-`loom knowledge vector-search set default --namespace <ns> --apply` (`--class memory`
-for a row of `loom.memory_vector_state`).
+`loom knowledge vector-search set default --namespace <ns> --apply`. No set writes the
+namespace-wide row of `loom.memory_vector_state`, which each memory scope with no row of
+its own follows: clear each such row with the statement below, here for `support` of the
+org `acme`, which leaves every scope's own row as its admin set it.
+
+```sql
+INSERT INTO loom.memory_vector_state (org, namespace, slot, value, detail, actor, written_at)
+SELECT org, namespace, 'method', 'default', '{}', 'operator',
+       greatest(now64(3), written_at + toIntervalMillisecond(1))
+FROM loom.memory_vector_state FINAL
+WHERE slot = 'method' AND value = 'brute_force' AND actor = 'operator'
+  AND (org, namespace) IN (('acme', 'support'))
+```
 
 Run the ClickHouse statements on `loom.chunk_vector_state`, then again with
 `loom.memory_vector_state` in its place, which is in ClickHouse under either authority:

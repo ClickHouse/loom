@@ -3625,7 +3625,7 @@ Set the vector search method of one class and scope of a namespace.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `vector_class` | `Literal['documents', 'memory', 'code', 'conversations', 'entities', 'tracker', 'other']` | `'documents'` | The class whose method is set. |
-| `scope` | `str` | `''` | '' for the whole namespace; agent:&lt;agent> for one agent's conversations. |
+| `scope` | `str` | `''` | '' for the whole namespace; private or shared for memory; agent:&lt;agent> for one agent's conversations. |
 | `method` | `Literal['exact', 'codes_first', 'hnsw', 'ivf', 'brute_force', 'default']` | required | exact, codes_first, hnsw or ivf; brute_force for the class's scan method; default to clear the scope's override, so it follows the class default. |
 | `dry_run` | `bool` | `False` | True states what the change costs and writes nothing. |
 

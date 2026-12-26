@@ -67,6 +67,8 @@ class World:
         self.written_7d = 0
         # The rows the memory namespace's graph would hold: a value and a key row a head.
         self.memory_rows = 0
+        # The memory scopes a dry run priced the graph of (`graph_rows`), in order.
+        self.priced: list[str] = []
         # The rows each other class's graph of the namespace would hold, by class.
         self.class_rows: dict[str, int] = {}
         self.present: frozenset[str] | Exception = frozenset({"documents"})
@@ -115,11 +117,11 @@ class World:
         now = time.monotonic()
         index_state._cache[(DOCUMENT_INDEX, ORG)] = (
             math.inf,
-            index_state._State([], frozenset({NS}), WIDTH),
+            index_state._State(DOCUMENT_INDEX, [], frozenset({NS}), WIDTH),
         )
         index_state._fleet[DOCUMENT_INDEX] = (now, 10**12)
         index_state._verified[(DOCUMENT_INDEX, ORG)] = index_state.Verified(
-            {NS: state}, 10**12, now
+            {(NS, ""): state}, 10**12, now
         )
         return state
 
@@ -243,7 +245,8 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     async def fleet_at(ch: Any, migration: int) -> bool:
         return w.fleet and (w.fleet_runs is None or migration <= w.fleet_runs)
 
-    async def graph_rows(org: str, namespace: str) -> int:
+    async def graph_rows(org: str, namespace: str, scope: str) -> int:
+        w.priced.append(scope)
         return w.memory_rows
 
     async def class_graph_rows(cls: str, org: str, namespace: str) -> int:

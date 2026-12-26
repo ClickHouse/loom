@@ -123,7 +123,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
 
     async def verified_states(spec: Any, org: str) -> index_state.Verified:
         graphs = {
-            ns: _index(ns, w.rows.get(ns, ROWS))
+            (ns, ""): _index(ns, w.rows.get(ns, ROWS))
             for ns, m in w.methods.items()
             if m.serving == "hnsw"
         }

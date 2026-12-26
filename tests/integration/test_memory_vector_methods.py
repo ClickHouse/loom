@@ -5,15 +5,20 @@ scan's, the build's recall check passes on both legs, a revised memory serves it
 version alone, as `memory.get` reads it, and a search at a past record time returns
 what it returned before the graph served. A namespace of 3,000 memories, whose graph
 holds more rows than a read asks for, serves the scan's page through its graph, and
-once most of its memories are deleted, a graph page left short falls to the scan.
+once most of its memories are deleted, a graph page left short falls to the scan. A
+namespace whose private and shared scopes `knowledge.vector_search_set` sets apart
+serves private searches through the graph its private `hnsw` builds while shared ones
+keep the scan their own row names.
 
 A defect these fail on: a search that does not read a ready graph, a page through the
 graph that differs from the scan's, or one cut by the candidate count, a recall check
 below the floor on either leg or with a leg unscored, a revised memory served at its
 old version or with its old text because its old index row proposed it, a past-time
-search whose answer moves when the graph serves or that names the graph, a short page
-of a graph with more candidates served as it is or with a deleted memory, and a
-statement ClickHouse refuses.
+search whose answer moves when the graph serves, that names the graph, or whose report
+does not say a graph would have served it, a short page of a graph with more candidates
+served as it is or with a deleted memory, a memory scope set that writes no row of its
+own or that moves the other scope, a refusal of the namespace-wide scope or of `chunks`
+that writes, and a statement ClickHouse refuses.
 
 At 3,000 memories the scope's rows lie in a few dozen granules of
 `loom.memory_embeddings`, and a graph's thousand candidate keys fall in nearly every one
@@ -38,6 +43,7 @@ import httpx
 import pytest
 
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index import state as index_state
 from server.memory.app.vector_index_build import MEMORY
 from server.memory.domain.vector_index import MEMORY_INDEX
 from tests.integration import _in_process, _vector_index
@@ -223,11 +229,14 @@ async def test_a_graph_serves_the_scans_page_live_versions_and_no_past_time_read
     at = datetime.now(UTC)
     past = await ns.search(_text(QUERIED[0]), known_as_of=at.isoformat())
     assert _page(past)[0][0] == _key(QUERIED[0]), past
+    assert [v.get("skipped") for v in _legs(past)] == [None], past["coverage"]
 
     model = scanned[(QUERIED[0], False)]["embedding_model"]
     async with _in_process.stores():
         await _vector_index.set_method(ns.org, ns.ns, spec=MEMORY_INDEX)
-        state = await _vector_index.build_until_ready(ns.org, ns.ns, model=model, plane=MEMORY)
+        state = await _vector_index.build_until_ready(
+            ns.org, ns.ns, model=model, plane=MEMORY, scope="private"
+        )
     assert state.detail["rows"] == 2 * KEYS, state.detail  # a value row and a key row each
     legs = state.detail[vi.RECALL_LEGS]
     assert set(legs) == {"value", "key"}, state.detail
@@ -250,6 +259,9 @@ async def test_a_graph_serves_the_scans_page_live_versions_and_no_past_time_read
     again = await ns.search(_text(QUERIED[0]), known_as_of=at.isoformat())
     assert _page(again) == _page(past)
     assert "hnsw" not in str(again["coverage"])
+    (plan,) = _legs(again)
+    assert plan["method"] in ("exact", "codes_first"), plan
+    assert plan["skipped"] == vi.SKIP_VERSION_RESOLVED, plan
 
     await _revised_serve_their_live_version(ns)
 
@@ -279,6 +291,124 @@ async def _revised_serve_their_live_version(ns: _Memories) -> None:
         served = [int(h["version"]) for h in old["results"] if h["memory_key"] == key]
         assert served in ([], [int(held["version"])]), (key, served)
         assert all(_text(i) not in h["content_excerpt"] for h in old["results"]), key
+
+
+async def _vector_set(ns: _Memories, **body: Any) -> httpx.Response:
+    sent = {"org": ns.org, "namespace": ns.ns, "vector_class": "memory", **body}
+    return await past_rate_limit(lambda: ns.http.post("/v1/knowledge.vector_search_set", json=sent))
+
+
+def _scopes(answer: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The status rows of the memory class in a set's or a status's answer, by scope."""
+    (block,) = [c for c in answer["classes"] if c["vector_class"] == "memory"]
+    return {s["scope"]: s for s in block["scopes"]}
+
+
+async def _slots(ns: _Memories) -> dict[str, str]:
+    """The namespace's memory state rows, read now: each slot's value."""
+    async with _in_process.stores():
+        values = await index_state.fresh_slot_values(MEMORY_INDEX, ns.org)
+    return {slot: value for (namespace, slot), value in values.items() if namespace == ns.ns}
+
+
+async def test_the_private_and_shared_scopes_take_a_method_each(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """`hnsw` on the private scope builds that scope's graph under its own rows, which
+    private searches read once it is ready, while the shared scope's `exact` keeps shared
+    searches on the scan; the status lists both scopes and the chunks, which follow them
+    and take no set. Moving the private scope off `hnsw` writes its own row alone."""
+    org, name = unique_org("mem-scopes"), "mem-scopes"
+    token = mint_test_token(
+        org=org, namespaces=["*"], roles=["admin", "writer"], subject="mem-scopes@loom.test"
+    )
+    async with httpx.AsyncClient(
+        base_url=control_plane_url, headers={"Authorization": f"Bearer {token}"}, timeout=60
+    ) as http:
+        ns = _Memories(http, {"org": org, "namespace": name})
+        await ns.write({_key(i): _text(i) for i in range(KEYS)})
+        await eventually(ns.held, max_wait=30, interval=0.5, description="every memory held")
+        for i in QUERIED:
+            await ns.op("memory.promote", memory_key=_key(i), rationale="test")
+
+        async def shared_held() -> bool:
+            top = (await ns.search(_text(QUERIED[0]), scope="shared"))["results"]
+            return bool(top) and top[0]["memory_key"] == _key(QUERIED[0])
+
+        await eventually(shared_held, max_wait=30, interval=0.5, description="the shared rows")
+
+        for body, reason in (
+            ({"method": "hnsw"}, "invalid_scope"),
+            ({"method": "exact", "scope": "chunks"}, "scope_not_settable"),
+        ):
+            for dry_run in (True, False):
+                refused = await _vector_set(ns, dry_run=dry_run, **body)
+                assert refused.status_code == 422, refused.text[:300]
+                assert refused.json()["detail"]["reason"] == reason, refused.text[:300]
+        assert await _slots(ns) == {}
+
+        dry = await _vector_set(ns, method="hnsw", scope="private", dry_run=True)
+        assert dry.status_code == 200 and dry.json()["changed"] is False, dry.text[:300]
+        assert dry.json()["dry_run"]["memory_bytes"] > 0, dry.text[:300]
+        assert await _slots(ns) == {}
+        answer: dict[str, Any] = {}
+        for scope, method in (("private", "hnsw"), ("shared", "exact")):
+            r = await _vector_set(ns, method=method, scope=scope)
+            assert r.status_code == 200 and r.json()["changed"] is True, r.text[:300]
+            answer = r.json()
+        # Each set writes its own scope's rows alone: the private scope's reset and queued
+        # build before its method row, and no namespace-wide row.
+        slots = await _slots(ns)
+        assert slots["method/memory/private"] == vi.HNSW, slots
+        assert slots["build/memory/private"] == vi.QUEUED, slots
+        assert slots["method/memory/shared"] == "exact", slots
+        assert not {vi.METHOD, vi.BUILD, "build/memory/shared"} & set(slots), slots
+
+        # The set's answer reads the state its write left.
+        scopes = _scopes(answer)
+        assert list(scopes) == ["private", "shared", "chunks"], scopes
+        assert (scopes["private"]["configured"], scopes["private"]["phase"]) == (
+            "hnsw",
+            vi.QUEUED,
+        )
+        assert (scopes["shared"]["configured"], scopes["shared"]["serving"]) == ("exact", "exact")
+        chunks = scopes["chunks"]
+        assert chunks["configured"] == "hnsw" and chunks["serving"] in ("exact", "codes_first")
+        assert chunks["reason"] == "follows_memory_scopes" and chunks["detail"], chunks
+
+        model = (await ns.search(_text(QUERIED[0])))["embedding_model"]
+        async with _in_process.stores():
+            await _vector_index.build_until_ready(
+                ns.org, ns.ns, model=model, plane=MEMORY, scope="private"
+            )
+
+        async def served() -> bool:
+            return _methods(await ns.search(_text(QUERIED[0]))) == ["hnsw"]
+
+        await eventually(served, max_wait=3 * vi.STATE_CACHE_SECONDS, interval=2.0)
+        for i in QUERIED:
+            private = await ns.search(_text(i))
+            assert _methods(private) == ["hnsw"] and _page(private)[0][0] == _key(i)
+            shared = await ns.search(_text(i), scope="shared")
+            (plan,) = _legs(shared)
+            assert plan["method"] in ("exact", "codes_first") and not plan.get("skipped"), plan
+            assert _page(shared)[0][0] == _key(i), shared["results"]
+
+        async def ready() -> bool:
+            sent = {"org": ns.org, "namespace": ns.ns, "vector_class": "memory"}
+            r = await past_rate_limit(
+                lambda: ns.http.post("/v1/knowledge.vector_search_status", json=sent)
+            )
+            private = _scopes(r.json())["private"]
+            return (private["serving"], private["phase"]) == ("hnsw", vi.READY)
+
+        await eventually(ready, max_wait=3 * vi.STATE_CACHE_SECONDS, interval=2.0)
+
+        r = await _vector_set(ns, method="codes_first", scope="private")
+        assert r.status_code == 200 and r.json()["changed"] is True, r.text[:300]
+        slots = await _slots(ns)
+        assert slots["method/memory/private"] == "codes_first", slots
+        assert slots["method/memory/shared"] == "exact" and vi.METHOD not in slots, slots
 
 
 @pytest.fixture
@@ -331,7 +461,9 @@ async def test_a_graph_of_more_rows_than_a_read_asks_for_serves_the_scans_page(
     model = scanned[queried[0]]["embedding_model"]
     async with _in_process.stores():
         await _vector_index.set_method(ns.org, ns.ns, spec=MEMORY_INDEX)
-        state = await _vector_index.build_until_ready(ns.org, ns.ns, model=model, plane=MEMORY)
+        state = await _vector_index.build_until_ready(
+            ns.org, ns.ns, model=model, plane=MEMORY, scope="private"
+        )
     # A value row and a key row each: six times the candidates a read asks for.
     assert state.detail["rows"] == 2 * LARGE, state.detail
 

@@ -8,14 +8,18 @@ value it does not know, served as itself instead of as the class's scan; a store
 `codes_first` sent to a table without a Quantized codec; a graph served before its build
 is ready, or the scan served while a build keeps the graph it replaces serving; a move
 to a scan or to clusters served before its check passed, by a graph its row keeps no
-figures of, or a move checked for a scope no build checks; a build
-the release before failed for the index cache read as failed rather than held; an unreadable state that serves anything but the scan; a scope that ignores the
-namespace-wide row; a class default setting that admits a method the build cannot serve,
-or one read once and kept; and a migration constant that names no file.
+figures of, or a move checked for a scope no build checks; a build the release before
+failed for the index cache read as failed rather than held; an unreadable state that
+serves anything but the scan; a scope that ignores the namespace-wide row; a memory
+scope that reads the other scope's row, or a build row other than its own; a chunks
+scope that follows one memory scope alone, or serves a method its table's scan does
+not; a class default setting that admits a method the build cannot serve, or one read
+once and kept; and a migration constant that names no file.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 from pathlib import Path
 from typing import get_args
@@ -236,7 +240,10 @@ async def test_a_build_the_release_before_failed_for_the_cache_reads_as_held(
     elif reason:
         build["detail"] = json.dumps({"reason": reason})
     read = state._State(
-        [{"namespace": NS, "slot": vi.METHOD, "value": vi.HNSW}, build], frozenset({NS}), 0
+        DOCUMENT_INDEX,
+        [{"namespace": NS, "slot": vi.METHOD, "value": vi.HNSW}, build],
+        frozenset({NS}),
+        0,
     )
 
     async def slot_values(spec: vi.IndexSpec, org: str) -> state.SlotValues:
@@ -266,7 +273,7 @@ def test_a_build_that_keeps_its_graph_serving_serves_hnsw(store: str, value: str
         scanning["detail"] = json.dumps({**detail, vi.SERVING: vi.BRUTE_FORCE})
     method = {"slot": vi.METHOD, "value": vi.HNSW}
     rows = [{"namespace": NS, **method}, {"namespace": "other", **method}, serving, scanning]
-    read = state._State(rows, frozenset({NS, "other"}), 0)
+    read = state._State(DOCUMENT_INDEX, rows, frozenset({NS, "other"}), 0)
     assert read.values.serving_graphs == {(NS, vi.BUILD)}
 
     found = methods.method_from(read.values, NS, "documents")
@@ -295,7 +302,7 @@ def test_only_a_build_row_is_read_for_the_graph_it_keeps_serving(
     loads = json.loads
     monkeypatch.setattr(vi.json, "loads", lambda text: parsed.append(text) or loads(text))
 
-    read = state._State(rows, frozenset({NS}), 0)
+    read = state._State(DOCUMENT_INDEX, rows, frozenset({NS}), 0)
 
     assert read.values.serving_graphs == frozenset() and parsed == []
 
@@ -317,7 +324,7 @@ def test_a_method_row_the_upgrade_wrote_reads_source_upgrade(store: str) -> None
         kept["detail"] = json.dumps({vi.SOURCE: vi.UPGRADE})
         admin["detail"] = "{}"
         build["detail"] = json.dumps({vi.SOURCE: vi.UPGRADE})
-    read = state._State([kept, admin, build], frozenset({NS, "other"}), 0)
+    read = state._State(DOCUMENT_INDEX, [kept, admin, build], frozenset({NS, "other"}), 0)
     assert read.values.by_upgrade == {(NS, vi.METHOD)}
 
     found = methods.method_from(read.values, NS, "documents")
@@ -402,7 +409,7 @@ def test_a_move_serves_the_method_it_moves_from_until_its_check_passes(store: st
         {"namespace": "done", **method, "value": vi.IVF},
         _moved(store, "done", vi.READY, vi.IVF, vi.IVF),
     ]
-    values = state._State(rows, frozenset(), 0).values
+    values = state._State(DOCUMENT_INDEX, rows, frozenset(), 0).values
 
     def served(ns: str) -> tuple[object, ...]:
         found = methods.method_from(values, ns, "documents")
@@ -424,7 +431,7 @@ def test_a_move_from_a_graph_it_keeps_no_figures_of_serves_the_scan(store: str) 
         {"namespace": NS, "slot": vi.METHOD, "value": vi.EXACT},
         _moved(store, NS, vi.QUEUED, vi.EXACT, vi.HNSW, graph=False),
     ]
-    values = state._State(rows, frozenset(), 0).values
+    values = state._State(DOCUMENT_INDEX, rows, frozenset(), 0).values
     found = methods.method_from(values, NS, "documents")
     scan = methods.class_scan("documents")
     assert (found.serving, found.phase, found.reason, found.table) == (
@@ -455,7 +462,7 @@ def test_a_move_of_another_scope_or_a_target_already_serving_is_none() -> None:
         {"namespace": "scanned", "slot": vi.METHOD, "value": vi.IVF},
         _moved("clickhouse", "scanned", vi.FAILED, vi.IVF, vi.BRUTE_FORCE),
     ]
-    values = state._State(rows, frozenset(), 0).values
+    values = state._State(DOCUMENT_INDEX, rows, frozenset(), 0).values
     assert methods.method_from(values, NS, "code").serving == "codes_first"
     assert (NS, "build/code/") not in values.moves and ("again", vi.BUILD) not in values.moves
     again = methods.method_from(values, "again", "documents")
@@ -513,6 +520,108 @@ async def test_a_cleared_override_reads_the_class_default_without_the_namespace_
     assert (cleared.configured, cleared.source, cleared.reason) == ("hnsw", "default", "not_built")
     rows[(NS, "method")] = "default"
     assert (await _method("documents")).source == "default"
+
+
+async def test_each_memory_scope_reads_its_own_row_beside_the_namespace_row(
+    rows: dict[tuple[str, str], str],
+) -> None:
+    """A memory scope's own row wins over the namespace-wide row, which a scope without
+    one reads and a stored `default` does not; a memory scope's graph is ready when its
+    own build is, of its partitions alone, whatever the namespace-wide `build` row says."""
+    rows.update({(NS, "method"): "exact", (NS, "method/memory/private"): vi.HNSW})
+    rows.update({(NS, "build"): vi.FAILED, (NS, "build/memory/private"): vi.READY})
+    private = await _method("memory", "private")
+    assert (private.configured, private.serving, private.source, private.table) == (
+        "hnsw",
+        "hnsw",
+        "override",
+        "loom.memory_vectors",
+    )
+    shared = await _method("memory", "shared")
+    assert (shared.configured, shared.serving, shared.source) == ("exact", "exact", "override")
+    rows[(NS, "method/memory/shared")] = vi.DEFAULT
+    shared = await _method("memory", "shared")
+    assert (shared.configured, shared.source) == ("codes_first", "default")
+
+    rows.update({(NS, "build"): vi.READY, (NS, "build/memory/private"): vi.BUILDING})
+    building = await _method("memory", "private")
+    assert (building.serving, building.phase, building.reason) == (
+        "codes_first",
+        "building",
+        "building",
+    )
+
+
+@pytest.mark.parametrize(
+    ("first", "second"), list(itertools.combinations_with_replacement(classes.CHUNKS_ORDER, 2))
+)
+def test_chunks_take_the_first_method_either_memory_scope_names(
+    first: classes.Method, second: classes.Method
+) -> None:
+    """Every pair of methods, each scope naming either: the one `CHUNKS_ORDER` lists
+    first, a graph before clusters before the codes before the full-precision scan."""
+    assert classes.CHUNKS_ORDER == ("hnsw", "ivf", "codes_first", "exact")
+    assert classes.chunks_method(first, second) == first
+    assert classes.chunks_method(second, first) == first
+
+
+async def test_the_chunks_scope_follows_the_memory_scopes(
+    rows: dict[tuple[str, str], str],
+) -> None:
+    """The chunks scope is configured with what the memory scopes name, from the source of
+    the one that names it, and always serves its table's scan, whose codes the leg reads
+    first where the table has them: a graph either scope names is no graph of the
+    chunks, and an `exact` the leg does not read either, which `method_not_served`
+    says."""
+    chunks = await _method("memory", "chunks")
+    assert (chunks.configured, chunks.serving, chunks.source, chunks.reason) == (
+        "codes_first",
+        "codes_first",
+        "default",
+        None,
+    )
+    rows[(NS, "method/memory/shared")] = vi.HNSW
+    chunks = await _method("memory", "chunks")
+    assert (chunks.scope, chunks.configured, chunks.serving, chunks.phase) == (
+        "chunks",
+        "hnsw",
+        "codes_first",
+        "ready",
+    )
+    assert (chunks.source, chunks.reason, chunks.table) == (
+        "override",
+        "method_not_served",
+        None,
+    )
+    rows.update({(NS, "method/memory/shared"): "exact", (NS, "method"): "exact"})
+    chunks = await _method("memory", "chunks")
+    assert (chunks.configured, chunks.serving, chunks.source, chunks.reason) == (
+        "exact",
+        "codes_first",
+        "override",
+        "method_not_served",
+    )
+
+    codes_state.set_coded(set())
+    rows.pop((NS, "method"))
+    plain = await _method("memory", "chunks")
+    assert (plain.configured, plain.serving, plain.reason) == ("exact", "exact", None)
+
+
+async def test_an_unreadable_state_serves_the_chunks_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def unreadable(spec: vi.IndexSpec, org: str) -> None:
+        return None
+
+    monkeypatch.setattr(state, "slot_values", unreadable)
+    found = await _method("memory", "chunks")
+    assert (found.configured, found.serving, found.source, found.reason) == (
+        "codes_first",
+        "codes_first",
+        "default",
+        "state_unread",
+    )
 
 
 def test_each_class_reads_its_slots_from_its_own_state_table() -> None:

@@ -161,7 +161,7 @@ class FakePg:
                 closes.append(held_ms)
             self._write((org, ns, vi.PURGE_DUE), "", {"due_at": stamp(min(closes))}, actor, now)
         elif sql == s.DELETE_BUILD:
-            self.rows.pop((args[0], args[1], vi.BUILD), None)
+            self.rows.pop((args[0], args[1], args[2]), None)
         else:
             raise AssertionError(f"unexpected Postgres statement: {sql}")
         return "INSERT 0 1"

@@ -510,7 +510,7 @@ measured; `rank_score` is the fusion's, and under `explain` its `score_component
 when the cap seated the key's newest version; `since`, `superseded_at` and `withheld`
 say what happened to the key afterwards.
 
-The answer's `coverage` has the shape described above, and three things are particular
+The answer's `coverage` has the shape described above, and four things are particular
 to a search:
 
 - `todays` is `["ranking", "vectors", "access"]`: the order is computed with today's
@@ -524,6 +524,11 @@ to a search:
   knowledge section answers for documents, and the block merges its entry. A read of
   the kind itself may answer at another level. The coverage sentence says that only
   this namespace was searched.
+- On `memory.search`, `legs` holds the `memory` leg, whose `vector` entry names the scan
+  the statement read, with `skipped` `version_resolved` for a scope whose graph serves a
+  search with no time field ([vector methods of memory
+  scopes](../../architecture/memory-architecture.md#vector-methods-of-memory-scopes)).
+  The memory section of `search.query` carries no such leg.
 - The gap `cut` means candidates ran out before `top_k` hits were found although more
   may match, or the query could not be embedded and the words leg answered alone
   (`degraded` names the provider). It is listed for the kind whose candidates may be

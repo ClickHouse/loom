@@ -258,9 +258,7 @@ GRAPH_BYTES_HELD = (
     f"AND m.slot = '{METHOD}' AND m.value = '{HNSW}'))"
 )
 # A namespace's `build` row alone: a `method` or a `reset` row written meanwhile stays.
-DELETE_BUILD = (
-    f"DELETE FROM loom.chunk_vector_state WHERE org = $1 AND namespace = $2 AND slot = '{BUILD}'"
-)
+DELETE_BUILD = "DELETE FROM loom.chunk_vector_state WHERE org = $1 AND namespace = $2 AND slot = $3"
 # Raw rows of the slots `$1`, a list in each detail under the key `$2` cut to its first
 # element: whether it is empty is read, not its length in bytes.
 _SAMPLED = (
@@ -575,12 +573,12 @@ async def write_terms_reset(org: str, namespace: str, *, actor: str) -> None:
     )
 
 
-async def delete_build_row(org: str, namespace: str) -> None:
-    """The namespace's `build` row, which a build wrote after an erasure deleted the
-    namespace's state."""
+async def delete_build_row(org: str, namespace: str, slot: str = BUILD) -> None:
+    """The namespace's `build` row in `slot`, which a build wrote after an erasure
+    deleted the namespace's state."""
     if pg.unstorable(org) or pg.unstorable(namespace):
         return
-    await pg.execute(DELETE_BUILD, org, namespace)
+    await pg.execute(DELETE_BUILD, org, namespace, slot)
 
 
 # --- The boot copy of the ClickHouse table ---

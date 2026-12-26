@@ -1157,14 +1157,14 @@ _MEMORY_INDEX_ROWS = rows_by_substring(
 
 
 async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """Every statement of the memory index: its writes and purge request, the build's
-    walk of both legs, counts and checks, the fill of the staging table, its parts, the
-    graphs' mutation and its state, the swap, the reads of a stored vector's candidates
-    of each leg, the read that loads the graphs, a search's candidates and the rows a
-    dry run prices a graph by."""
+    """Every statement of the memory index: its writes and purge request, the state of
+    each scope's build unit and of each namespace's whole build, the build's walk of both legs over one scope's rows, counts
+    and checks, the fill of the staging table, its parts, the graphs' mutation and its
+    state, the swap, the reads of a stored vector's candidates of each leg, the read that
+    loads the graphs, a search's candidates and the rows a dry run prices a graph by."""
     from server.core.vectors.index import staging as index_staging
     from server.core.vectors.index import state as S
-    from server.erasure.store import steps_ledgers
+    from server.erasure.store import steps_index_vectors, steps_ledgers
     from server.memory.domain.vector_index import MEMORY_INDEX
     from server.memory.store import vector_index as V
 
@@ -1172,28 +1172,46 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The org's state as a write read it: the namespace has an index, so it takes one.
     S._cache[(MEMORY_INDEX, ORG)] = (
         math.inf,
-        S._State([{"namespace": NS, "slot": "method", "value": "hnsw"}], frozenset({NS}), 8),
+        S._State(
+            MEMORY_INDEX, [{"namespace": NS, "slot": "method", "value": "hnsw"}], frozenset({NS}), 8
+        ),
     )
     await S.request_purge(MEMORY_INDEX, ORG, NS, actor="process:x", ch=ch)
     await S.request_purge_within(MEMORY_INDEX, ORG, NS, actor="process:x", ch=ch)
     S.forget(MEMORY_INDEX, ORG)
-    await S.graph_bytes_held(MEMORY_INDEX, ORG, NS, ch=ch)
+    await S.graph_bytes_held(MEMORY_INDEX, ORG, NS, "private", ch=ch)
+    await S.build_states(MEMORY_INDEX, ch=ch)
+    # The budget's reads with and without the whole builds of a process below the
+    # scopes' migration, which it weighs while one may be live (`S.budget_states`,
+    # `S.graph_bytes_held`), and the sweep's read of their `build` rows once none is.
+    await ch.query_all(S.sql(MEMORY_INDEX).whole_build_states)
+    await ch.query_all(S.sql(MEMORY_INDEX).graph_bytes_held)
+    await ch.query_all(S.sql(MEMORY_INDEX).graph_bytes_held_whole)
+    await S.read_slots(MEMORY_INDEX, ["build"], ch=ch)
+    await S.build_state(MEMORY_INDEX, ORG, NS, "private", ch=ch)
+    await S.org_build_states(MEMORY_INDEX, ORG, ch=ch)
+    await S.read_fill_wait(MEMORY_INDEX, ORG, [NS], ch=ch)
+    await S.write_reset_every_index(MEMORY_INDEX, detail="{}", actor="process:x", ch=ch)
+    await S.write_build(
+        MEMORY_INDEX, ORG, NS, "building", detail="{}", actor="process:x", scope="private", ch=ch
+    )
+    store = V.ScopeStore("private")
     start = '["agent", "a", "-", "-", "k"]'
     span: dict[str, Any] = {"model": "m", "dim": 8, "after": "", "upto": start}
-    await V.batch_end(ORG, NS, model="m", after="", rows=10, ch=ch)
+    await store.batch_end(ORG, NS, model="m", after="", rows=10, ch=ch)
     # The walk's reads, fills and counts in a namespace whose rows never expire and in one
     # whose rows expire.
     for staged in (False, True):
         for days in (0, 7):
-            await V.missing(ORG, NS, **span, staged=staged, days=days, ch=ch)
-            await V.fill(ORG, NS, **span, rows=10, staged=staged, days=days, ch=ch)
-        await V.partition_ids(ORG, NS, model="m", staged=staged, ch=ch)
-        await V.stored_key(ORG, NS, model="m", staged=staged, ch=ch)
+            await store.missing(ORG, NS, **span, staged=staged, days=days, ch=ch)
+            await store.fill(ORG, NS, **span, rows=10, staged=staged, days=days, ch=ch)
+        await store.partition_ids(ORG, NS, model="m", staged=staged, ch=ch)
+        await store.stored_key(ORG, NS, model="m", staged=staged, ch=ch)
     for days in (0, 7):
         expiry: dict[str, Any] = {"days": days, "grace_s": 3600}
-        await V.counts(ORG, NS, model="m", after="", upto=start, **expiry, ch=ch)
-        await V.counts(ORG, NS, model="m", after=start, upto=None, **expiry, ch=ch)
-    await V.parts(ORG, NS, model="m", ch=ch)
+        await store.counts(ORG, NS, model="m", after="", upto=start, **expiry, ch=ch)
+        await store.counts(ORG, NS, model="m", after=start, upto=None, **expiry, ch=ch)
+    await store.parts(ORG, NS, model="m", ch=ch)
     await index_staging.parts(MEMORY_INDEX, ["0a1b"], ch=ch)
     await index_staging.materialize(MEMORY_INDEX, "0a1b", ch=ch)
     await index_staging.materialize_state(
@@ -1201,17 +1219,17 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await index_staging.replace(MEMORY_INDEX, "0a1b", ch=ch)
     await index_staging.staged(MEMORY_INDEX, ch=ch)
-    await V.staging_sample(ORG, NS, model="m", vectors=30, ch=ch)
+    await store.staging_sample(ORG, NS, model="m", vectors=30, ch=ch)
     own = ("agent", "a", "-", "-", "k", 1, "value")
     read: dict[str, Any] = {"model": "m", "of": own, "count": 160}
     read.update(candidate_list=256, seconds=60)
-    await V.warm(ORG, NS, **read, ch=ch)
-    await V.staging_load_probe(ORG, NS, **read, ch=ch)
-    await V.staging_nearest_keys(ORG, NS, **read, keys=20, ch=ch)
+    await store.warm(ORG, NS, **read, ch=ch)
+    await store.staging_load_probe(ORG, NS, **read, ch=ch)
+    await store.staging_nearest_keys(ORG, NS, **read, keys=20, ch=ch)
     for leg in ("value", "key"):
         of = (*own[:6], leg)
-        await V.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=of, count=10, ch=ch)
-    await V.staging_held_keys(ORG, NS, model="m", keys=[own], ch=ch)
+        await store.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=of, count=10, ch=ch)
+    await store.staging_held_keys(ORG, NS, model="m", keys=[own], ch=ch)
     await V.candidates(
         ORG,
         NS,
@@ -1223,9 +1241,14 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
         seconds=1,
         ch=ch,
     )
-    await V.graph_rows(ORG, NS, model="m", dim=8, ch=ch)
+    await V.graph_rows(ORG, NS, scope="private", model="m", dim=8, ch=ch)
     await V.indexed(ch=ch)
-    await steps_ledgers.delete_index_build_row(ORG, NS, table="loom.memory_vector_state", ch=ch)
+    await steps_ledgers.delete_index_build_row(
+        ORG, NS, table="loom.memory_vector_state", slot="build/memory/private", ch=ch
+    )
+    await steps_index_vectors.drop_partitions_by_namespace(
+        ORG, NS, table="loom.memory_vectors", scope="private", ch=ch
+    )
 
 
 def _class_key(base: str) -> str:
@@ -1379,7 +1402,9 @@ async def _vector_index_warm(ch: RecordingCH, c: dict[str, Any]) -> None:
     await warm.read_shares([ORG], ch=ch)
     read: dict[str, Any] = {"model": "m", "count": 160, "candidate_list": 256, "seconds": 60}
     await docs.warm(ORG, NS, of=("doc://a", 0, 1), **read, ch=ch)
-    await memory.warm(ORG, NS, of=("agent", "a", "-", "-", "k", 1), **read, ch=ch)
+    await memory.ScopeStore("private").warm(
+        ORG, NS, of=("private", "a", "-", "-", "k", 1, "value"), **read, ch=ch
+    )
 
 
 # The candidate statement finds one index row, so the keyed read renders.

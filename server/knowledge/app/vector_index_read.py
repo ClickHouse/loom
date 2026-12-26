@@ -273,6 +273,11 @@ def reporting() -> Iterator[Report]:
         _report.reset(token)
 
 
+def reported() -> bool:
+    """Whether a leg run now is recorded: inside `reporting()`."""
+    return _report.get() is not None
+
+
 @dataclass(frozen=True)
 class LegPlan:
     """How one vector leg ranks one namespace."""
@@ -668,7 +673,7 @@ def _refused(
     out: list[LegPlan] = []
     kept: dict[str, vi.IndexState] = {}
     for ns in graph:
-        state = verified.states.get(ns)
+        state = verified.states.get((ns, ""))
         if state is None:
             why = vi.SKIP_BUILDING
         else:

@@ -28,6 +28,9 @@ is, not an option of the request.
 
 It leaves what a search with no time field leaves as the record of a read: the receipt
 of each hit served with its text, and one exposure-ledger row. Nothing else is written.
+Its vector leg reads no graph: the request's report names it as the scan, with
+`version_resolved` for a scope whose graph would serve a search with no time field
+(`memory_vector_leg.past_leg`).
 """
 
 from __future__ import annotations
@@ -41,7 +44,7 @@ from typing import Any
 
 from server.core import label_scope, tenant_slots
 from server.core.background import gather_or_cancel
-from server.core.ch import caller_shaped, sequential_reads
+from server.core.ch import caller_shaped, get_client, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.naming import named
 from server.core.past_time import Instants, Kind
@@ -49,6 +52,7 @@ from server.core.tag_sql import tags_match
 from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
 from server.identity.app.request_scope import request_scope
+from server.knowledge.app import vector_index_read
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app import past_time
 from server.memory.app.past_time import (
@@ -59,6 +63,7 @@ from server.memory.app.past_time import (
     SharedServed,
     SharedSet,
 )
+from server.memory.app.retrieval import memory_vector_leg
 from server.memory.app.retrieval.fusion import _rrf_lexical_weight
 from server.memory.app.retrieval.lexical import _lexical_score_expr
 from server.memory.app.search import pg_validation
@@ -797,6 +802,13 @@ async def search_at(
     search, rule = _search_set(input, instants)
     shared = await _shared_set(input, search, instants)
     ranked = await _ranked(input, instants, search, shared, vector, model, started_s)
+    if vector is not None and vector_index_read.reported():
+        # The vector leg in the request's report, as a search with no time field names
+        # its own: a scope whose graph would serve that search is `version_resolved`.
+        leg = await memory_vector_leg.past_leg(
+            input.org, input.namespace, input.scope, ch=get_client()
+        )
+        memory_vector_leg.record(leg)
     read: RankedRead | None = None
     served: list[_Served] = []
     if input.scope != "shared":

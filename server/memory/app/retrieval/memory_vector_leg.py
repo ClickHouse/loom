@@ -45,10 +45,13 @@ passed, and a dead version until the audit. Such a page is no fault of the graph
 the next search reads the graph again; only a failed read is skipped for a while.
 
 A scope whose `hnsw` is the class default, with no `method` row, is ranked by its scan
-with no reason: a build begins only for a namespace whose `method` row says `hnsw`.
+with no reason: a build begins only for a scope whose own `method` row, or with none the
+namespace-wide one, says `hnsw`.
 A scan is named as the statement reads it: `codes_first` while the fact statement
 reads the codes first (`patch_parts.fact_codes_first`), else `exact`. A search at a past
-record time runs its own statement (`past_time_search.vector_leg`) and plans none.
+record time runs its own statement (`past_time_search.vector_leg`), which reads no
+graph: `past_leg` names it as that scan, with `version_resolved` for a scope whose
+graph would serve a search with no time field.
 """
 
 from __future__ import annotations
@@ -222,6 +225,18 @@ def _scanned(q: SearchQuery, scan: Method, reason: str | None = None) -> MemoryL
     return MemoryLegPlan(LegPlan(q.namespace, scan, reason), scan)
 
 
+def _graph_state(state: methods.MethodState) -> tuple[bool, str | None]:
+    """Whether the scope's state serves its graph, and why not when it plans one: no
+    graph is planned with every index switched off (`budget.switched_off`), or with
+    neither the configured nor the serving method `hnsw` (no reason); one whose graph
+    does not serve yet names why (`MethodState.graph_skip`)."""
+    if budget.switched_off() or "hnsw" not in (state.configured, state.serving):
+        return False, None
+    if state.serving != "hnsw":
+        return False, state.graph_skip()
+    return True, None
+
+
 def _widened(q: SearchQuery) -> bool:
     """Whether the request reads rows the index holds none of: a status or a type an
     unfiltered search does not serve."""
@@ -277,16 +292,16 @@ async def plan_leg(
     request's scope. An unreadable state serves the scan."""
     state = await methods.method_for(q.org, q.namespace, "memory", q.scope, spec=MEMORY_INDEX)
     scan = await _scan(ch)
-    if budget.switched_off() or "hnsw" not in (state.configured, state.serving):
-        return _scanned(q, scan)
-    if state.serving != "hnsw":
-        return _scanned(q, scan, state.graph_skip())
+    serves, reason = _graph_state(state)
+    if not serves:
+        return _scanned(q, scan, reason)
     if reason := _request_reason(q):
         return _scanned(q, scan, reason)
     verified = await index_state.verified_states(MEMORY_INDEX, q.org)
-    if verified is None or q.namespace not in verified.states:
+    unit = (q.namespace, q.scope)
+    if verified is None or unit not in verified.states:
         return _scanned(q, scan, vi.SKIP_UNVERIFIED if verified is None else vi.SKIP_BUILDING)
-    if why := verified.refusal(q.namespace, model=q.embedding_model, width=len(q.query_vec)):
+    if why := verified.refusal(*unit, model=q.embedding_model, width=len(q.query_vec)):
         return _scanned(q, scan, why)
     if (q.org, q.namespace, q.scope) in _skips:
         return _scanned(q, scan, vi.SKIP_FAILED)
@@ -313,11 +328,22 @@ async def plan_leg(
                 settings.vector_index_candidate_ceiling,
             )
             fallback = narrowing.reason()
-    if vi.rescored_by(verified.states[q.namespace].rescored_rows(), count) >= (
-        vi.RESCORING_BOUND_ROWS
-    ):
+    if vi.rescored_by(verified.states[unit].rescored_rows(), count) >= (vi.RESCORING_BOUND_ROWS):
         return _scanned(q, scan, vi.SKIP_MERGING)
     return await _graph(q, count, fallback, scan)
+
+
+async def past_leg(org: str, namespace: str, scope: str, *, ch: _CHClient) -> MemoryLegPlan:
+    """How a search at a past record time ranks the scope: by its own statement over the
+    versions held then, which reads the codes first as the fact statement does. The
+    scope's state is weighed as `plan_leg` weighs it before the request (`_graph_state`):
+    a scope whose graph serves is named `version_resolved`, one whose graph does not
+    serve yet with why, and any other with no reason."""
+    state = await methods.method_for(org, namespace, "memory", scope, spec=MEMORY_INDEX)
+    scan = await _scan(ch)
+    serves, reason = _graph_state(state)
+    reason = vi.SKIP_VERSION_RESOLVED if serves else reason
+    return MemoryLegPlan(LegPlan(namespace, scan, reason), scan)
 
 
 async def _graph(q: SearchQuery, count: int, fallback: str | None, scan: Method) -> MemoryLegPlan:

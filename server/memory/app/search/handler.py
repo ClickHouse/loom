@@ -11,7 +11,14 @@ from server.auth import reach
 from server.auth.context import current_auth
 from server.core import scan_slots, tenant_slots
 from server.core.ch import sequential_reads
-from server.core.read_envelope import Coverage, audience_marked, fanout_leg, present_coverage
+from server.core.read_envelope import (
+    Coverage,
+    LegCoverage,
+    audience_marked,
+    coverage_add_leg,
+    fanout_leg,
+    present_coverage,
+)
 from server.embedding import get_embedder
 from server.identity.domain.read_scope import pin_read_filters
 from server.knowledge.app import coverage_tally, vector_index_read
@@ -235,6 +242,9 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
     if out.coverage is None:  # an answer for another time carries its own
         out.coverage = _coverage(input, out, tally, vectors)
         metrics.record_coverage("memory.search", out.coverage)
+    elif vector := vectors.vector_legs():
+        # Its vector leg, which reads no graph (`memory_vector_leg.past_leg`).
+        coverage_add_leg(out.coverage, LegCoverage(leg="memory", state="searched", vector=vector))
     where = await _where(input, out)
     out.searched = where.own
     out._team_part = _without_notes(out, input.namespace, where.team)

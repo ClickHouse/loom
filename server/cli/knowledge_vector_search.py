@@ -93,8 +93,8 @@ def register_knowledge_vector_search_cli(ksub: Any) -> None:
     p_set.add_argument(
         "--scope",
         default="",
-        help="The scope: '' for the whole namespace (default), agent:<agent> for one "
-        "agent's conversations",
+        help="The scope: '' for the whole namespace (default), private or shared for "
+        "memory, agent:<agent> for one agent's conversations",
     )
     p_set.add_argument("--apply", action="store_true", help="Set the method after the dry run")
     p_set.add_argument("--json", action="store_true", help="Print the op's answer as JSON")

@@ -51,9 +51,10 @@ def targets(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     does not name has none, as one whose state cannot be read. `read` lists the orgs read."""
     seen: dict[str, Any] = {"by_org": {}, "read": []}
 
-    async def index_targets(spec: Any, org: str) -> dict[str, tuple[str, int]]:
+    async def index_targets(spec: Any, org: str) -> index_state.IndexTargets | None:
         seen["read"].append(org)
-        return dict(seen["by_org"].get(org, {}))
+        units = {(ns, ""): target for ns, target in seen["by_org"].get(org, {}).items()}
+        return index_state.IndexTargets(units, units) if units else None
 
     monkeypatch.setattr(index_state, "index_targets", index_targets)
     monkeypatch.setattr(class_index, "switched_off", lambda: False)

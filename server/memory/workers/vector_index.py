@@ -1,5 +1,5 @@
-"""Build, verify and drop the memory vector index of each namespace whose method is
-`hnsw`. A pass with no such namespace and none left to drop is one read of the state
+"""Build, verify and drop the memory vector index of each memory scope whose method is
+`hnsw`. A pass with no such scope and none left to drop is one read of the state
 table."""
 
 from server.core.ch import set_query_tag

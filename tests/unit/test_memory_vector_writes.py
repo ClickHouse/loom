@@ -9,8 +9,10 @@ refused, an index insert that spans more than 100 partitions, an index turned on
 state nobody could read or by a method row with no build row, a state statement while
 the index is turned off, an index row that does not carry its source row's `created_at`,
 an index insert that follows a state older than the wait for the publication's
-locks, and a key row written while a process below the key leg's migration is live,
-or of a key vector of another width.
+locks, a key row written while a process below the key leg's migration is live, or of
+a key vector of another width, a write that leaves out the graph a process that
+builds namespaces whole serves while one is live, and a read of that process's fleet
+gate for a batch of no org with a memory graph, or more than once for a batch.
 """
 
 from __future__ import annotations
@@ -26,7 +28,12 @@ import pytest
 from server.core import instances
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
-from server.memory.domain.vector_index import COPIED_COLUMNS, KEY_LEG_MIGRATION, MEMORY_INDEX
+from server.memory.domain.vector_index import (
+    COPIED_COLUMNS,
+    KEY_LEG_MIGRATION,
+    MEMORY_INDEX,
+    SCOPE_BUILD_MIGRATION,
+)
 from server.memory.store import inserts, refusals
 from server.memory.store import vector_index as repo
 from server.memory.store.shared import insert_shared_embedding
@@ -77,11 +84,26 @@ class _CH:
         return [r for block in self.blocks.get(table, []) for r in block]
 
 
-def _state(namespace: str = "n", *, org_build: bool = True) -> list[dict[str, Any]]:
+# A `build` row's detail that names the model and the width.
+_BUILT = f'{{"model": "{MODEL}", "width": {WIDTH}, "reset": 1}}'
+
+
+def _state(
+    namespace: str = "n", *, org_build: bool = True, scopes: tuple[str, ...] = ("private", "shared")
+) -> list[dict[str, Any]]:
+    """A namespace whose method row says `hnsw`, with the `build` row of each of `scopes`,
+    a build unit of its own (`MEMORY_INDEX.scopes`), naming the model and the width."""
     rows = [{"namespace": namespace, "slot": vi.METHOD, "value": vi.HNSW, "detail": "{}"}]
     if org_build:
-        detail = f'{{"model": "{MODEL}", "width": {WIDTH}, "reset": 1}}'
-        rows.append({"namespace": namespace, "slot": vi.BUILD, "value": vi.READY, "detail": detail})
+        rows += [
+            {
+                "namespace": namespace,
+                "slot": vi.unit_slot(MEMORY_INDEX, vi.BUILD, scope),
+                "value": vi.READY,
+                "detail": _BUILT,
+            }
+            for scope in scopes
+        ]
     return rows
 
 
@@ -109,14 +131,19 @@ def _row(key: str = "k", **over: Any) -> dict[str, Any]:
 
 @pytest.fixture
 def install(monkeypatch: pytest.MonkeyPatch):
-    def _install(ch: _CH, *, off: bool = False, key_leg: bool = False) -> _CH:
+    def _install(ch: _CH, *, off: bool = False, key_leg: bool = False, whole: bool = False) -> _CH:
         index_state.reset_cache()
         monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
 
         async def fleet() -> bool:
             return key_leg
 
+        async def whole_builds_live(spec: Any) -> bool:
+            assert spec is MEMORY_INDEX
+            return whole
+
         monkeypatch.setattr(repo, "key_leg", fleet)
+        monkeypatch.setattr(index_state, "whole_builds_live", whole_builds_live)
         monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0 if off else None)
 
         @asynccontextmanager
@@ -147,6 +174,85 @@ async def test_the_index_rows_go_in_before_the_documents(install: Any) -> None:
         {**{column: r[column] for column in COPIED_COLUMNS}, "leg": "value"} for r in rows[:2]
     ]
     assert {r["created_at"] for r in ch.rows("loom.memory_vectors")} == {CREATED}
+
+
+@pytest.mark.parametrize("whole", [False, True], ids=["fleet-at-scopes", "whole-build-live"])
+async def test_a_scope_gets_index_rows_by_its_own_build_alone(
+    install: Any, monkeypatch: pytest.MonkeyPatch, whole: bool
+) -> None:
+    """Each scope is a build unit of its own: a row of a scope whose own `build` row
+    names no model and width takes no index row, whatever the namespace-wide `build`
+    row a build of the release before wrote says, and the other scope's rows still
+    take theirs. While a process of that release is live, the scope takes the
+    namespace-wide row's target instead, the graph that process serves for it."""
+    monkeypatch.setattr(refusals, "assert_shared_publication", lambda *a, **k: None)
+    state = _state(scopes=("shared",))
+    state.append({**state[1], "slot": vi.BUILD})
+    ch = install(_CH(state), whole=whole)
+    await inserts.insert_embedding_rows([_row("k1")], ch=ch)
+    await insert_shared_embedding(_row("k2", agent="_shared", scope="shared", user_id="-"), ch=ch)
+
+    keys = [r["memory_key"] for r in ch.rows("loom.memory_vectors")]
+    assert keys == (["k1", "k2"] if whole else ["k2"])
+
+
+async def test_a_whole_namespace_build_takes_rows_of_both_scopes_while_live(
+    install: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace with the namespace-wide `method` and `build` rows alone, as a build
+    that fills namespaces whole writes them: while such a process is live, both
+    scopes' rows go into its graph, each with its key row once the fleet runs the key
+    leg; once none is, neither does, and its walk copies them."""
+    monkeypatch.setattr(refusals, "assert_shared_publication", lambda *a, **k: None)
+    state = _state(scopes=())
+    state.append({**state[0], "slot": vi.BUILD, "value": vi.READY, "detail": _BUILT})
+    shared = {**_keyed("k2"), "scope": "shared", "agent": "_shared", "user_id": "-"}
+
+    async def write(whole: bool) -> list[tuple[str, str, str]]:
+        ch = install(_CH(state), key_leg=True, whole=whole)
+        await inserts.insert_embedding_rows([_keyed("k1")], ch=ch)
+        await insert_shared_embedding(shared, ch=ch)
+        return [(r["scope"], r["memory_key"], r["leg"]) for r in ch.rows("loom.memory_vectors")]
+
+    assert await write(True) == [
+        ("private", "k1", "value"),
+        ("private", "k1", "key"),
+        ("shared", "k2", "value"),
+        ("shared", "k2", "key"),
+    ]
+    assert await write(False) == []
+
+
+async def test_a_batch_with_no_memory_graph_reads_no_whole_build_gate(
+    install: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gate of a build that fills namespaces whole is read only for an org with a
+    scope whose method is `hnsw`, and once for a batch however many orgs it spans: a
+    write of an org with no memory graph, or whose state cannot be read, reads no
+    heartbeat."""
+    asked: list[Any] = []
+
+    async def whole_builds_live(spec: Any) -> bool:
+        asked.append(spec)
+        return False
+
+    async def write(state: list[dict[str, Any]] | Exception) -> list[str]:
+        ch = install(_CH(state))
+        monkeypatch.setattr(index_state, "whole_builds_live", whole_builds_live)
+        await inserts.insert_embedding_rows([_row()], ch=ch)
+        return ch.inserts()
+
+    exact = [{"namespace": "n", "slot": vi.METHOD, "value": "exact", "detail": "{}"}]
+    assert await write(exact) == ["loom.memory_embeddings"]
+    assert await write(RuntimeError("down")) == ["loom.memory_embeddings"]
+    assert asked == []
+    assert await write(_state()) == ["loom.memory_vectors", "loom.memory_embeddings"]
+    assert asked and set(asked) == {MEMORY_INDEX}
+    # A batch of several orgs with a memory graph reads the gate once.
+    asked.clear()
+    targets = await repo.read_targets([_row(org=org) for org in ("o", "p", "q")])
+    assert sorted(targets.orgs) == ["o", "p", "q"]
+    assert asked == [MEMORY_INDEX]
 
 
 def _keyed(key: str = "k", width: int = WIDTH) -> dict[str, Any]:
@@ -318,10 +424,11 @@ async def test_a_promoted_copy_gets_its_index_row_first(
     assert (copy["agent"], copy["scope"], copy["created_at"]) == ("_shared", "shared", CREATED)
 
 
-def test_the_memory_index_migration_is_the_key_legs_after_its_tables() -> None:
-    """No build begins while a process below the index's migration is live: the key leg's,
-    so every build copies both legs, and a later one than the tables' creation."""
-    assert MEMORY_INDEX.migration == KEY_LEG_MIGRATION
+def test_the_memory_index_migration_is_the_scope_builds_after_the_key_legs() -> None:
+    """No build begins while a process below the index's migration is live: the one from
+    which each scope is a build unit, no earlier than the key leg's, so every build copies
+    both legs, and a later one than the tables' creation."""
+    assert MEMORY_INDEX.migration == SCOPE_BUILD_MIGRATION >= KEY_LEG_MIGRATION
     (path,) = (ROOT / "schemas/migrations").glob("*_memory_vectors.sql")
     assert int(path.name.split("_", 1)[0]) < MEMORY_INDEX.migration
     text = path.read_text()
