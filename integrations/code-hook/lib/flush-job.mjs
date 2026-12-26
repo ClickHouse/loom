@@ -369,15 +369,15 @@ export async function queueStatus(post, report, queueIds, headers) {
 const NO_USER = "-";
 
 /** The memory.list of the rows a save inserted, the only rows its tag is on, in
- *  the window's own identity and, at once, in each other one the write's answer
- *  `written` says it kept rows in (keptHomes'): keptOf's {n, proposed, titles,
+ *  the window's own identity and, at once, in each other one the write's
+ *  `answer` says it kept rows in (keptHomes'): keptOf's {n, proposed, titles,
  *  keys}, with the rows the write kept in the person's own memories alone
  *  (asideKeys') it did and did not return, or null when a call failed. The
  *  window's list never reads "*": extracted rows carry the capture's session
  *  id, and a user_id the window did not send reads as the same default on both.
  *  A kept row is stored under its person's user_id, which only its own list
  *  reads. Held rows are included, or the review line would never show. */
-export async function listSaved(post, report, headers, written = null) {
+export async function listSaved(post, report, headers, answer = null) {
   const body = {
     org: report.org,
     namespace: report.namespace,
@@ -390,7 +390,7 @@ export async function listSaved(post, report, headers, written = null) {
     preview_chars: 120,
   };
   const user = report.user_id ?? NO_USER;
-  const homes = keptHomes(written).filter((h) => h.namespace !== report.namespace || h.user_id !== user);
+  const homes = keptHomes(answer).filter((h) => h.namespace !== report.namespace || h.user_id !== user);
   const outs = await Promise.all(
     [body, ...homes.map((home) => ({ ...body, ...home }))].map(async (b) =>
       bodyOf(await post("memory.list", b, headers, REPORT_REQUEST_MS).catch(() => null)),
@@ -399,7 +399,7 @@ export async function listSaved(post, report, headers, written = null) {
   if (!outs.every((out) => Array.isArray(out?.entries))) return null;
   return keptOf(
     outs.flatMap((out) => out.entries),
-    asideKeys(written),
+    asideKeys(answer),
   );
 }
 

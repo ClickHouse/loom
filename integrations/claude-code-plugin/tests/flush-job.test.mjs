@@ -589,8 +589,8 @@ test("a write that kept its rows in the window's own identity is listed once", a
     [reportFor(SAVE_ID, { ...window, user_id: "u" }), { namespace: "coding", user_id: "u" }],
   ]) {
     const { calls, post } = fakePost({ "memory.list": () => listed(row("k9", "A")) });
-    const written = { written: [{ memory_key: "k9", withheld: { reason: "derived_from_mirror", kept_in } }] };
-    const found = await listSaved(post, saveReport, SAVE_HEADERS, written);
+    const writeAnswer = { written: [{ memory_key: "k9", withheld: { reason: "derived_from_mirror", kept_in } }] };
+    const found = await listSaved(post, saveReport, SAVE_HEADERS, writeAnswer);
     assert.deepEqual([found.n, found.aside, calls.length], [1, 1, 1], JSON.stringify(kept_in));
   }
 });
