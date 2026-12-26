@@ -4704,20 +4704,22 @@ nothing missed. A Slack listing, a `notion` workspace's reading and a `github` s
 repository listings span many turns, and their counts of items kept out one by one
 (`excluded`, `ignored_label`, `creator_excluded`) cover only what the turn that ended the
 listing kept out; when that Slack turn could not list every channel of the follow item,
-`excluded` is in `uncounted`. A summary that could not be read answers `null` and names `unread_failed` in
-`degraded`. `loom knowledge source list --unread` prints one row a source:
+`excluded` is in `uncounted`. A summary that could not be read answers `null` and names
+`unread_failed` in `degraded`. `loom knowledge source list --unread` prints one row a
+source:
 
 ```text
 SOURCE       LISTING                    NOT READ
-design-docs  2026-12-01T09:30:00+00:00  excluded=3, too_large=1
+design-docs  2026-12-01T09:30:00+00:00  excluded=3, not_member=1
 orders       —                          —
 shares       —                          platform admins only: every item of the source is private
 ```
 
-`loom knowledge source inspect` prints the summary, the keep-out lines and the first rows
-of the sample under "Not read". The dashboard shows them under Coverage in a source's
-details, to an admin of the namespace. The metric `loom.source.unread_items` counts the
-items each record did not read, by `reason`.
+An answer whose sources carry no `unread`, from a server that does not report it, makes
+the command say so on standard error. `loom knowledge source inspect` prints the summary,
+the keep-out lines and the first rows of the sample under "Not read". The dashboard shows
+them under Coverage in a source's details, to an admin of the namespace. The metric
+`loom.source.unread_items` counts the items each record did not read, by `reason`.
 
 ### Change notifications
 

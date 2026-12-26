@@ -454,6 +454,10 @@ Then it writes from each build and reads from the other, and checks:
 - a link check (`knowledge.source.locate`) answers each entry in order on N, and a
   base build that does not serve it answers 404, which the dashboard shows as a
   server that does not check links yet;
+- a worker turn N claimed ends a complete full listing, and N records the counts its
+  last commit carried under the sync state's `unread`; a base build's done commit of
+  the next turn, a partial listing, keeps the key, and N's inspect answers an admin the
+  same record (skipped where N-1 serves no worker turn; rule 872);
 - a worker turn N claimed lists `contract_v2` and asks to qualify; its last commit,
   carrying a report and served by a base build that lists no `contract_v2` in its
   claim answer, is answered `ok` with `qualification` in `ignored_args`, and N's next
@@ -1389,6 +1393,7 @@ class Scenario:
         self.link_check_across()
         self.qualification_across()
         self.declared_contract_across()
+        self.unread_record_across()
         self.table_contract_across()
         self.access_probe_across()
         self.put_dates_across()
@@ -8146,6 +8151,65 @@ class Scenario:
             with contextlib.suppress(AssertionError):
                 self.call(
                     "N", "knowledge.source.remove", {**source, "confirm": "gate-contract"}, admin
+                )
+
+    def unread_record_across(self) -> None:
+        """A worker turn N claimed ends a complete full listing, and its last commit, served
+        by N, records the counts it carried under the sync state's `unread`. The done commit
+        of the next turn, a partial listing served by a base build, rewrites the state, and
+        N's inspect still answers an admin the same record: N-1 keeps the key it does not
+        know. A base build that serves no worker turn is not checked (rule 872)."""
+        scope = {"org": self.org, "namespace": "mixed-unread"}
+        admin = mint(self.org, scope["namespace"])
+        subject = "sa:mixed-version-unread"
+        worker = mint(self.org, scope["namespace"], "writer", subject=subject)
+        digest = hashlib.sha256(b"mixed-version unread record").hexdigest()
+        source = {**scope, "name": "gate-unread"}
+        poll = {"org": self.org, "readers": ["pages"], "profile_digests": [digest]}
+        claim, commit = "knowledge.source.worker.claim", "knowledge.source.worker.commit"
+
+        def unread() -> Any:
+            return self.call("N", "knowledge.source.inspect", source, admin).get("unread")
+
+        try:
+            if self.base_worker_features(poll, worker) is None:
+                print("  skip  unread record: N-1 serves no worker turn")
+                return
+            assign = {
+                **source,
+                "worker_subject": subject,
+                "reader": "pages",
+                "ref": "gate-1",
+                "generation": 1,
+                "profile_digest": digest,
+                "selection": "selected",
+                "items": [{"id": "page-1"}],
+            }
+            self.call("N", "knowledge.source.worker_assign", assign, admin)
+            turn = self.call("N", claim, poll, worker)
+            self.check((turn.get("source") or {}).get("full") is True, "N's first turn is full")
+            done = {**source, "seq": 1, "done": True}
+            last = {**done, "claim": turn["claim"], "listing": "complete"}
+            self.call("N", commit, {**last, "counts": {"too_large": 2}}, worker)
+            recorded = unread()
+            self.check(
+                isinstance(recorded, dict) and recorded.get("counts") == {"too_large": 2},
+                f"N records the counts a complete full listing carried ({recorded})",
+            )
+            self.call("N", "knowledge.source.sync_now", source, admin)
+            again = self.call("N", claim, poll, worker)
+            self.call(
+                "N-1", commit, {**done, "claim": again["claim"], "listing": "partial"}, worker
+            )
+            kept = unread()
+            self.check(kept == recorded, f"N answers the record N-1's commit kept ({kept})")
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build serves the turns of a source whose listing N recorded")
+        finally:
+            with contextlib.suppress(AssertionError):
+                self.call(
+                    "N", "knowledge.source.remove", {**source, "confirm": "gate-unread"}, admin
                 )
 
     def table_contract_across(self) -> None:

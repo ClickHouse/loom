@@ -255,7 +255,7 @@ from server.knowledge.domain.source_links import (
     is_slack_message_link,
     parse_links,
 )
-from server.knowledge.domain.source_passes import counts_shown
+from server.knowledge.domain.source_passes import all_private, counts_shown
 from server.knowledge.domain.source_push import hint_share
 from server.knowledge.domain.source_rules import Rule, RuleSet, parse_rule
 from server.knowledge.domain.sources import GroupEvidence, KnowledgeSource
@@ -2911,9 +2911,7 @@ async def _fill_inspected_coverage(
     figures."""
     figures_shown = mirror_figures_shown()
     reread = not _inspect_reads_state(src, details) and (
-        figures_shown
-        or counts_shown(src)
-        or (not source_unread.all_private(src) and await viewer.admin(src))
+        figures_shown or counts_shown(src) or (not all_private(src) and await viewer.admin(src))
     )
     with sequential_reads():
         if reread:

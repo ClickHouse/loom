@@ -34,7 +34,7 @@ async def test_unread_rows_read_back_by_listing_and_leave_with_the_namespace() -
     )
     now = datetime.now(UTC).replace(microsecond=0)
     shared = Entry("excluded", "https://docs.example.com/a", item_key="channel:C1", rule_id="r-1")
-    private = Entry("too_large", "https://docs.example.com/b", item_private=True)
+    private = Entry("too_large", "https://docs.example.com/b")
     rows = [
         store.unread_row(src, "pass-1", shared, namespace=ns, at=now),
         store.unread_row(src, "pass-1", private, namespace=mirror, at=now),
@@ -54,9 +54,9 @@ async def test_unread_rows_read_back_by_listing_and_leave_with_the_namespace() -
             rows, key=itemgetter("listing_id", "namespace")
         )
         both = await store.read_listing(org, [ns, mirror], src.source_id, "pass-1")
-        assert [(r["namespace"], r["reason"], r["address"], r["item_private"]) for r in both] == [
-            (ns, "excluded", shared.address, False),
-            (mirror, "too_large", private.address, True),
+        assert [(r["reason"], r["address"]) for r in both] == [
+            ("excluded", shared.address),
+            ("too_large", private.address),
         ]
         assert [(r["rule_id"], r["item_key"]) for r in both] == [("r-1", "channel:C1"), ("", "")]
         assert [as_aware_utc(r["seen_at"]) for r in both] == [now, now]

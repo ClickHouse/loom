@@ -943,13 +943,14 @@ def test_list_unread_prints_what_each_source_s_last_full_listing_did_not_read(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a reason's count leaves the row, a count that could not be read is not
-    named unknown, a source the answer gives no summary of reads other than dashes, or one
-    whose record only platform admins are shown reads as nothing missed."""
+    named unknown, a source the answer gives no summary of reads other than dashes, one
+    whose record only platform admins are shown reads as nothing missed, or an answer from
+    a server that does not report the record prints a row of dashes per source."""
     unread = {
         "listing_id": "pass-1",
         "at": "2026-12-01T09:30:00+00:00",
-        "counts": {"excluded": 3, "too_large": 1200},
-        "uncounted": ["acl_stale"],
+        "counts": {"not_member": 3, "pending_notice": 1},
+        "uncounted": ["excluded"],
     }
     clean = {"listing_id": "pass-2", "at": "2026-12-02T09:30:00+00:00", "counts": {}}
     private = {"listing_id": "", "at": "", "counts": {}, "private_only": True}
@@ -963,12 +964,17 @@ def test_list_unread_prints_what_each_source_s_last_full_listing_did_not_read(
     assert run_source(["list", "--namespace", "docs", "--org", "acme", "--unread"]) == 0
     assert capsys.readouterr().out.splitlines() == [
         "SOURCE       LISTING                    NOT READ",
-        "design-docs  2026-12-01T09:30:00+00:00  excluded=3, too_large=1200, acl_stale=unknown",
+        "design-docs  2026-12-01T09:30:00+00:00  not_member=3, pending_notice=1, excluded=unknown",
         "orders       —                          —",
         "wiki         2026-12-02T09:30:00+00:00  none",
         "shares       —                          "
         "platform admins only: every item of the source is private",
     ]
+    answer_every_call(monkeypatch, 200, {"sources": [{"name": "older", "sync": {"status": "ok"}}]})
+    assert run_source(["list", "--namespace", "docs", "--org", "acme", "--unread"]) == 0
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    assert printed.err.splitlines() == [cli._NO_UNREAD]
 
 
 SUITE_LIST = ["list", "--namespace", "docs", "--org", "acme"]

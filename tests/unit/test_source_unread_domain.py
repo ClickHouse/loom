@@ -29,11 +29,8 @@ from server.knowledge.domain.source_unread import (
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def _entries(reason: str, n: int, *, private: bool = False) -> list[Entry]:
-    return [
-        Entry(reason, f"https://docs.example.com/{reason}/{i}", item_private=private)
-        for i in range(n)
-    ]  # type: ignore[arg-type]
+def _entries(reason: str, n: int) -> list[Entry]:
+    return [Entry(reason, f"https://docs.example.com/{reason}/{i}") for i in range(n)]  # type: ignore[arg-type]
 
 
 def test_the_sample_draws_round_robin_across_reasons_in_order_up_to_its_bound() -> None:
@@ -67,7 +64,7 @@ def test_private_entries_leave_the_shared_sample_and_its_truncation_unchanged() 
         return drawn, shared.part(stored=len(drawn))
 
     before = recorded()
-    for e in _entries("excluded", 600, private=True):
+    for e in _entries("excluded", 600):
         private.note(e)
     assert recorded() == before
     assert not shared.cut and not before[1].truncated

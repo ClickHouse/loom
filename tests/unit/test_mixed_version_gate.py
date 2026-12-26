@@ -3993,6 +3993,74 @@ def test_link_pattern_across_checks_what_each_build_answers(
         assert all(body["link_pattern_check"]["outcome"] == "passed" for _, body in commits)
 
 
+def _unread_record(features: list[str] | None, keeps: bool) -> Any:
+    """The answers of a base build listing `features` (None: no claim op) and of N to
+    `unread_record_across`: N records the counts a complete listing's commit carries, and
+    the base build's commit drops that record unless it `keeps` it."""
+    state: dict[str, Any] = {}
+
+    def answer(build: str, op: str, body: dict[str, Any]) -> Any:
+        if op == _CLAIM and build == "N-1":
+            if features is None:
+                raise AssertionError(f'base {op}: 404 {{"detail":"Not Found"}}')
+            return {"status": "none", "server_features": features}
+        if op == _CLAIM:
+            return {"status": "claimed", "claim": "c", "source": {"full": True}}
+        if op == _COMMIT and build == "N" and body["listing"] == "complete":
+            state["unread"] = {"listing_id": "turn-1", "counts": dict(body["counts"])}
+        elif op == _COMMIT and build == "N-1" and not keeps:
+            state.pop("unread", None)
+        if op == _INSPECT:
+            return {"unread": state.get("unread")}
+        return {"status": "ok"}
+
+    return answer
+
+
+@pytest.mark.parametrize(
+    ("features", "keeps", "failures", "skipped"),
+    [
+        pytest.param([], True, 0, "", id="kept"),
+        pytest.param([], False, 1, "", id="base-drops-the-record"),
+        pytest.param(None, True, 0, "serves no worker turn", id="no-claim-op"),
+    ],
+)
+def test_unread_record_across_checks_the_base_build_keeps_what_n_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    features: list[str] | None,
+    keeps: bool,
+    failures: int,
+    skipped: str,
+) -> None:
+    """Fails when a base build whose commit drops the record N wrote passes the case, when a
+    base build that serves no worker turn is checked, or when the base build is not sent a
+    partial listing of the turn after the complete one N recorded."""
+    scenario, calls = _worker_scenario(monkeypatch, _unread_record(features, keeps))
+    scenario.unread_record_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    out = capsys.readouterr().out
+    assert (skipped in out) if skipped else ("skip" not in out)
+    remove = ("N", "knowledge.source.remove")
+    if skipped:
+        assert [(b, op) for b, op, _ in calls] == [("N-1", _CLAIM), remove]
+        return
+    assert [(b, op) for b, op, _ in calls] == [
+        ("N-1", _CLAIM),
+        ("N", _ASSIGN),
+        ("N", _CLAIM),
+        ("N", _COMMIT),
+        ("N", _INSPECT),
+        ("N", "knowledge.source.sync_now"),
+        ("N", _CLAIM),
+        ("N-1", _COMMIT),
+        ("N", _INSPECT),
+        remove,
+    ]
+    commits = [(b, body["listing"], body.get("counts")) for b, op, body in calls if op == _COMMIT]
+    assert commits == [("N", "complete", {"too_large": 2}), ("N-1", "partial", None)]
+
+
 def _revisions(features: list[str] | None, wrong: str) -> Any:
     """The answers of a base build listing `features` (None: no claim op) and of N to
     `revision_turn_across`, but for the one named `wrong`."""

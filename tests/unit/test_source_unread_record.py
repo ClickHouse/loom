@@ -1,11 +1,12 @@
 """A full listing's record says a part is truncated exactly when an address it noted is
-not stored: past the sample's bound across reasons, in the private part of a source with
-no mirror, and before every live replica runs the table's migration; a part whose every
-noted address is stored is not, and keeps how many rows it stored. A mirrored source's
-record holds what its listing noted, in the mirror, and counts no copy under `acl_stale`,
-and a source that reads private channels notes every item private. A reason the listing
-could not note whole is uncounted in both parts, a listing that noted no address reads no
-fleet mark, and each stored row is its table's columns."""
+not stored: past the sample's bound across reasons, in the private part when the
+namespace has no mirror, and before every live replica runs the table's migration; a part
+whose every noted address is stored is not, and keeps how many rows it stored. A mirrored
+source's record holds what its listing noted, in the mirror, and counts no copy under
+`acl_stale`, and a source that reads private channels notes every item private and
+stores its sample in the namespace's live mirror. A reason the listing could not note
+whole is uncounted in both parts, a listing that noted no address reads no fleet mark and
+no mirror, and each stored row is its table's columns."""
 
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.app import source_unread
+from server.knowledge.app import mirrors, source_unread
 from server.knowledge.domain.source_unread import (
     UNREAD_SAMPLE_MAX,
     Entry,
@@ -50,8 +51,9 @@ def _pages(kind: str, n: int) -> list[str]:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The inserted rows in `rows`; every live replica at the table's migration while
-    `fleet`."""
-    state: dict[str, Any] = {"rows": [], "fleet": True}
+    `fleet`; the namespace's live mirror `live` ('' for none), each read of it logged in
+    `mirror_reads`."""
+    state: dict[str, Any] = {"rows": [], "fleet": True, "live": "", "mirror_reads": []}
 
     async def fleet_at_cached(migration: int) -> bool:
         return bool(state["fleet"])
@@ -59,8 +61,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def insert(rows: list[dict[str, Any]]) -> None:
         state["rows"].extend(rows)
 
+    async def live_mirror(org: str, namespace: str) -> str:
+        state["mirror_reads"].append(namespace)
+        return str(state["live"])
+
     monkeypatch.setattr(source_unread.instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(source_unread.store, "insert", insert)
+    monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
     return state
 
 
@@ -105,21 +112,25 @@ async def test_a_listing_that_noted_no_address_asks_nothing_of_the_fleet(
         raise AssertionError("no row to store")
 
     monkeypatch.setattr(source_unread.instances, "fleet_at_cached", fleet_at_cached)
-    summary = await _record(_src(), {})
+    summary = await _record(_src(access=MIRRORED_ACCESS), {})
     assert world["rows"] == [] and summary.shared == summary.private == Part()
+    assert world["mirror_reads"] == []
 
 
-async def test_a_source_that_reads_private_channels_notes_every_item_private(
+async def test_a_source_that_reads_private_channels_keeps_its_sample_in_the_live_mirror(
     world: dict[str, Any],
 ) -> None:
     """Fails when a channel of a Slack source that reads private channels, whose ids no
     reader of the namespace learns from it, reaches the shared part, though its copies
-    are shown to every reader of the namespace."""
+    are shown to every reader of the namespace, or when its sample, which no turn writes
+    into a mirror, is left out of the namespace's live mirror."""
+    world["live"] = MIRROR
     chat = _src(kind="slack", kind_options={"private_channels": {"access": "namespace"}})
     summary = await _record(chat, {"not_member": ["slack://T0123/G0123456/"]})
     assert summary.shared == Part()
-    assert summary.private.counts == {"not_member": 1} and summary.private.truncated
-    assert world["rows"] == []  # no mirror holds a private row
+    assert summary.private == Part(counts={"not_member": 1}, stored_rows=1)
+    assert [(r["namespace"], r["item_private"]) for r in world["rows"]] == [(MIRROR, True)]
+    assert world["mirror_reads"] == ["handbook"]
 
 
 async def test_a_mirrored_source_s_record_holds_what_its_listing_noted_and_no_stale_copy(
@@ -134,14 +145,16 @@ async def test_a_mirrored_source_s_record_holds_what_its_listing_noted_and_no_st
     assert summary.private == Part(counts={"excluded": 2}, stored_rows=2)
     assert summary.shared == Part()
     assert [(r["namespace"], r["item_private"]) for r in world["rows"]] == [(MIRROR, True)] * 2
+    assert world["mirror_reads"] == []  # the turn's mirror is the one
 
 
-async def test_the_private_part_of_a_source_with_no_mirror_stores_no_row_and_is_truncated(
+async def test_the_private_part_stores_no_row_and_is_truncated_when_the_namespace_has_no_mirror(
     world: dict[str, Any],
 ) -> None:
-    """Fails when a mirrored source whose turn knew no mirror stores its private addresses
-    outside one, or leaves its part saying nothing was left out."""
-    summary = await _record(_src(access=MIRRORED_ACCESS), {"excluded": _pages("excluded", 2)})
+    """Fails when a private part stores its addresses outside a mirror, or leaves its part
+    saying nothing was left out."""
+    chat = _src(kind="slack", kind_options={"private_channels": {"access": "namespace"}})
+    summary = await _record(chat, {"excluded": _pages("excluded", 2)})
     assert world["rows"] == [] and summary.shared == Part()
     assert summary.private.counts == {"excluded": 2} and summary.private.truncated
     assert summary.private.stored_rows == 0
@@ -181,7 +194,10 @@ async def test_a_reason_the_listing_could_not_note_whole_is_uncounted_in_both_pa
 def test_each_row_is_its_tables_columns() -> None:
     """FINAL serves a row's newest version whole: a column the builder leaves out lands its
     DEFAULT over the stored value."""
-    entry = Entry("excluded", "https://docs.example.com/a", "channel:C1", "r-1", True)
+    entry = Entry("excluded", "https://docs.example.com/a", "channel:C1", "r-1")
     row = store.unread_row(_src(), "pass-1", entry, namespace=MIRROR, at=SEEN_AT)
     schema = set(column_names("knowledge_source_unread")) - {"version"}
     assert set(row) == schema, set(row) ^ schema
+    # A row is private exactly when it is not under the source's namespace.
+    shared = store.unread_row(_src(), "pass-1", entry, namespace="handbook", at=SEEN_AT)
+    assert (row["item_private"], shared["item_private"]) == (True, False)

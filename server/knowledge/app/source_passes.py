@@ -109,12 +109,13 @@ async def mirror_side(
     org: str, namespace: str, srcs: Sequence[KnowledgeSource], *, mirror_figures_shown: bool
 ) -> MirrorSide:
     """The mirror side of `srcs`, the namespace's sources: read only for a caller shown a
-    mirror's figures (`coverage`), and only when one of them keeps its copies there
-    (`copies_in_mirror`); empty with no mirror and for an unbound direct call. A failed
-    read is noted as `mirror_unread`."""
+    mirror's figures (`coverage`), and only when one of them keeps its copies or its
+    unread record's private sample there (`all_private`, as every source whose copies live
+    there is); empty with no mirror and for an unbound direct call. A failed read is noted
+    as `mirror_unread`."""
     from server.knowledge.app import mirrors  # it reaches the sync modules
 
-    if not mirror_figures_shown or not any(passes.copies_in_mirror(s) for s in srcs):
+    if not mirror_figures_shown or not any(passes.all_private(s) for s in srcs):
         return MirrorSide()
     try:
         mirror = await mirrors.live_mirror(org, namespace)

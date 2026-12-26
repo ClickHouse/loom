@@ -21262,10 +21262,12 @@ in ClickHouse as before.
      on N recorded; N-1 answers no `unread` field, and the dashboard then draws no Not
      read section. A rollback leaves rows nothing reads, which the table's 30-day TTL
      removes; erasing a namespace on N-1 leaves its rows until then.
-     `tests/unit/test_knowledge_source_sync.py` checks the gate. The mixed-version gate
-     does not check this rule: N-1 keeps the key because its turn and commit update the
-     state they read in place, and a complete full listing there comes only from a
-     worker source, whose listing writes no row on either build.
+     `tests/unit/test_knowledge_source_sync.py` checks the gate. N-1 keeps the key
+     because its turn and commit update the state they read in place, which
+     `scripts/gates/mixed_version.py` checks (`unread_record_across`): N records a worker
+     turn's complete full listing, N-1 commits the next turn's partial one, and N answers
+     the same record. The gate checks no sampled row: a complete full listing there comes
+     only from a worker source, whose listing writes no row on either build.
 
 873. **Per-item reads are recorded, and a bot is registered to keep contexts apart, only
      once every live build erases those reads** (`435_run_read_items.sql`,

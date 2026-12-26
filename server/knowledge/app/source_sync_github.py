@@ -1169,9 +1169,10 @@ async def _entry(
     repo.handled[f["id"]] = f["modifiedTime"]
     repo.ruled_before.discard(f["id"])  # named again: this listing decides it
     result.documents_seen += 1
-    if why := github.ignored(entry, repo.item):
+    why, label = github.ignored(entry, repo.item)
+    if why:
         repo.counts[f"ignored_{why}"] += 1
-        if label := github.ignored_label(entry, repo.item):
+        if label:
             source_unread.note("ignored_label", f["uri"], rule_id=f"label:{label}")
         sync.forget_files(result, [f["id"]])  # never written while it is ignored
         if f["id"] in repo.copies:

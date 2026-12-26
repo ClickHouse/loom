@@ -62,14 +62,12 @@ class Entry:
     """One item a listing saw and did not read. `rule_id`: an exclusion rule's id,
     `retention`, `follow_exclude`, `label:<name>` for an ignored label, or
     `creator:<index>` for the source item at that index that excludes a creator; never a
-    person or the value an exclusion rule matches. `item_private`: the entry is the private
-    part's."""
+    person or the value an exclusion rule matches."""
 
     reason: Reason
     address: str
     item_key: str = ""
     rule_id: str = ""
-    item_private: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,11 +111,11 @@ class Part:
                 for r, n in (counts.items() if isinstance(counts, Mapping) else ())
                 if isinstance(r, str) and _count(n)
             },
-            uncounted=tuple(r for r in uncounted or () if isinstance(r, str))
+            uncounted=tuple(r for r in uncounted if isinstance(r, str))
             if isinstance(uncounted, list | tuple)
             else (),
             truncated=raw.get("truncated") is True,
-            person=tuple(line for p in person or () if (line := _line(p)) is not None)
+            person=tuple(line for p in person if (line := _line(p)) is not None)
             if isinstance(person, list | tuple)
             else (),
             stored_rows=stored_rows if _count(stored_rows) else 0,

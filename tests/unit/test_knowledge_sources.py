@@ -828,12 +828,10 @@ def test_list_and_inspect_show_what_the_last_listing_did_not_read_to_admins_alon
         "detail": json.dumps({"status": "ok", "unread": summary.stored()}),
     }
     row = {
-        "namespace": NS,
         "reason": "excluded",
         "rule_id": "r-1",
         "address": "https://docs.example.com/a",
         "item_key": "",
-        "item_private": False,
         "seen_at": datetime(2026, 12, 20, 8, 0, tzinfo=UTC),
     }
 
@@ -885,12 +883,10 @@ def test_a_mirrored_sources_unread_record_goes_to_platform_admins_alone(
         "pass-1", "2026-12-20T08:00:00+00:00", Part(), Part({"excluded": 2}, person=(line,))
     )
     row = {
-        "namespace": "mirror-1",
         "reason": "excluded",
         "rule_id": "r-1",
         "address": "https://docs.example.com/private",
         "item_key": "",
-        "item_private": True,
         "seen_at": datetime(2026, 12, 20, 8, 0, tzinfo=UTC),
     }
     mirror_reads: list[str] = []

@@ -2552,14 +2552,21 @@ def _print_table(rows: Sequence[Sequence[str]]) -> None:
         )
 
 
+# What `list --unread` prints for an answer whose sources carry no `unread`.
+_NO_UNREAD = "This server does not report what a listing did not read."
+
+
 def _print_unread(out: dict[str, Any]) -> None:
     """`list --unread`: one row a source, when its last complete full listing was recorded
     and what it did not read (`unread_counts`); '—' for a source the answer gives no
-    summary of."""
+    summary of. An answer none of whose sources carries `unread`, from a server that does
+    not report it, prints `_NO_UNREAD` on standard error instead."""
+    sources = [s for s in out.get("sources") or () if isinstance(s, dict)]
+    if sources and not any("unread" in s for s in sources):
+        print(_NO_UNREAD, file=sys.stderr)
+        return
     rows = [("SOURCE", "LISTING", "NOT READ")]
-    for source in out.get("sources") or ():
-        if not isinstance(source, dict):
-            continue
+    for source in sources:
         found = source.get("unread")
         unread: dict[str, Any] = found if isinstance(found, dict) else {}
         rows.append(

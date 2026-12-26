@@ -20,8 +20,9 @@ UNREAD_MIGRATION: Final = 434  # the migration that creates the table
 def unread_row(
     src: KnowledgeSource, listing_id: str, entry: Entry, *, namespace: str, at: datetime
 ) -> dict[str, Any]:
-    """The one row builder of the table. The identity tuple's last three are '-': a
-    listing is the sync's, no one's."""
+    """The one row builder of the table, `namespace` being the source's for a shared
+    entry and a mirror's for a private one (`item_private`). The identity tuple's last
+    three are '-': a listing is the sync's, no one's."""
     return {
         "org": src.org,
         "namespace": namespace,
@@ -36,7 +37,7 @@ def unread_row(
         "rule_id": entry.rule_id,
         "address": entry.address,
         "item_key": entry.item_key,
-        "item_private": entry.item_private,
+        "item_private": namespace != src.namespace,
         "seen_at": at,
     }
 
@@ -59,7 +60,7 @@ async def read_listing(
     """The sampled rows of the listing `listing_id` of `source_id` in `namespaces`, by
     reason and address, at most `limit`."""
     return await (ch or _default_client()).query_all(
-        "SELECT namespace, reason, rule_id, address, item_key, item_private, seen_at "
+        "SELECT reason, rule_id, address, item_key, seen_at "
         f"FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace IN {nss:Array(String)} "
         "AND source_id = {sid:String} AND listing_id = {lid:String} "

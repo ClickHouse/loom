@@ -329,14 +329,15 @@ def ignored_label(entry: Mapping[str, Any], item: Mapping[str, Any]) -> str:
     return next((n for n in (lb.lower() for lb in _labels(entry)) if n in ignore), "")
 
 
-def ignored(entry: Mapping[str, Any], item: Mapping[str, Any]) -> Ignored:
-    """Why the repository item's ignore lists keep a listed issue out: `label` for one of
-    its labels, `issue_author` for its author; '' when neither does."""
-    if ignored_label(entry, item):
-        return "label"
+def ignored(entry: Mapping[str, Any], item: Mapping[str, Any]) -> tuple[Ignored, str]:
+    """Why the repository item's ignore lists keep a listed issue out, and the label that
+    does: `label` with the label `ignored_label` names, `issue_author` with '' for its
+    author; ('', '') when neither does."""
+    if label := ignored_label(entry, item):
+        return "label", label
     if login_of(entry.get("user")).lower() in set(item.get("ignore_issue_authors") or ()):
-        return "issue_author"
-    return ""
+        return "issue_author", ""
+    return "", ""
 
 
 def user_id_of(user: Any, key: str) -> str:

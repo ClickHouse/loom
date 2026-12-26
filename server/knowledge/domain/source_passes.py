@@ -40,6 +40,7 @@ from server.knowledge.domain.sources import (
     is_worker_source,
     item_key,
     mirror_synced,
+    private_slack,
     reads_issues,
     served,
 )
@@ -498,6 +499,14 @@ def copies_in_mirror(src: KnowledgeSource) -> bool:
     """Whether `src`'s copies, and the records that count them, live in its namespace's
     mirror: one whose state does (`listing_in_mirror`), or a mirrored assigned source."""
     return listing_in_mirror(src) or (is_assigned(src) and src.access == MIRRORED_ACCESS)
+
+
+def all_private(src: KnowledgeSource) -> bool:
+    """Whether every item of `src` is a private entry, whose unread record's sample lives in
+    the namespace's mirror: its copies are not shown to every reader of its namespace, they
+    live in the mirror, or it reads private chat channels, whose ids no reader of the
+    namespace learns from it (`private_slack`)."""
+    return src.access != NAMESPACE_ACCESS or copies_in_mirror(src) or private_slack(src)
 
 
 def counts_shown(src: KnowledgeSource) -> bool:

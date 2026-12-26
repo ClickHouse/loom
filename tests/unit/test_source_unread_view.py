@@ -3,7 +3,8 @@ record: namespace admins alone see it; a platform admin sees both parts, every o
 the shared part, byte-identical whether or not the listing noted private entries, and of a
 source whose every item is private only `private_only`, with no read; a platform admin's
 record of a source whose sync state lives in the mirror comes from the one mirror read the
-request made for all of them; a failed read answers null, noted."""
+request made for all of them, as are the rows of every source whose every item is private;
+a failed read answers null, noted."""
 
 from __future__ import annotations
 
@@ -69,14 +70,12 @@ def _private_detail() -> dict[str, Any]:
     return _detail(PRIVATE, shared=Part())
 
 
-def _row(address: str, *, private: bool = False) -> dict[str, Any]:
+def _row(address: str) -> dict[str, Any]:
     return {
-        "namespace": MIRROR if private else "handbook",
         "reason": "excluded",
         "rule_id": "r-1",
         "address": address,
         "item_key": "",
-        "item_private": private,
         "seen_at": SEEN,
     }
 
@@ -165,7 +164,7 @@ async def test_an_admin_sees_the_shared_part_byte_identical_with_and_without_pri
     world: dict[str, Any],
 ) -> None:
     before = _dump(await _answers([WIKI], {"wiki": _detail()}, rows=True))
-    world["rows"][MIRROR] = [_row("https://docs.example.com/private", private=True)]
+    world["rows"][MIRROR] = [_row("https://docs.example.com/private")]
     after = _dump(await _answers([WIKI], {"wiki": _detail(PRIVATE)}, rows=True))
     assert after == before
     out = json.loads(after["wiki"])
@@ -214,7 +213,7 @@ async def test_a_platform_admin_reads_mirrored_records_and_rows_from_one_mirror_
     world: dict[str, Any],
 ) -> None:
     world["states"] = {DRIVE.source_id: _private_detail(), DECKS.source_id: _private_detail()}
-    world["rows"][MIRROR] = [_row("https://docs.example.com/private", private=True)]
+    world["rows"][MIRROR] = [_row("https://docs.example.com/private")]
     # The namespace rows of mirrored sources hold codes and times, no summary.
     found = await _answers([WIKI, DRIVE, DECKS], {"wiki": _detail()}, platform_admin=True)
     assert [r for r in world["reads"] if r[0] == "states"] == [
@@ -229,6 +228,25 @@ async def test_a_platform_admin_reads_mirrored_records_and_rows_from_one_mirror_
         "https://docs.example.com/private",
     }
     assert ("rows", [MIRROR, "handbook"]) in world["reads"]
+
+
+async def test_a_platform_admin_reads_the_rows_a_private_channel_source_keeps_in_the_mirror(
+    world: dict[str, Any],
+) -> None:
+    """Fails when a platform admin's inspect of a source whose every item is private, though
+    no turn writes it into the mirror, leaves out the private part's rows the namespace's
+    mirror holds, or when the mirror is read for a request that lists no such source."""
+    # Every row of a source whose every item is private is the mirror's.
+    world["rows"] = {MIRROR: [_row("https://docs.example.com/private")]}
+    found = await _answers([CHAT], {"chat": _private_detail()}, platform_admin=True, rows=True)
+    assert found["chat"] is not None and found["chat"].counts == {"excluded": 1, "acl_stale": 4}
+    assert [i.address for i in found["chat"].items if i.address] == [
+        "https://docs.example.com/private"
+    ]
+    assert world["reads"] == [("mirror", "handbook"), ("rows", [MIRROR, "handbook"])]
+    world["reads"].clear()
+    await _answers([WIKI], {"wiki": _detail()}, platform_admin=True, rows=True)
+    assert world["reads"] == [("rows", ["handbook"])]
 
 
 async def test_a_failed_mirror_read_answers_null_noted_and_leaves_other_sources(
