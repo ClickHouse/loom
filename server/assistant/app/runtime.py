@@ -39,6 +39,7 @@ from server.assistant.api.models import (
     AssistantNotChecked,
     ChartDropped,
 )
+from server.assistant.api.models_chat import MirroredEvent
 from server.assistant.app import (
     agent,
     answer_record,
@@ -114,6 +115,8 @@ ASSISTANT_OP = "assistant.ask"
 _CAP_RETRY_S = 3600  # not a setting: a hint; the cap's own window is the setting
 # How long an answer's last event waits for its record (`_record`).
 ANSWER_RECORD_TIMEOUT_S: Final = 2.0  # not a setting: bounds the wait before the last event
+# The first frame of a stream private to the caller's protected session, ahead of all.
+_MIRRORED_HEAD: Final = f"data: {MirroredEvent(mirrored=True).model_dump_json()}\n\n".encode()
 
 # The answers this web process runs per (org, namespace), by slot id: a replica with
 # several web workers runs that many times LOOM_ASSISTANT_CONCURRENT_ANSWERS.
@@ -807,7 +810,7 @@ async def stream(
     answer.mirrored, answer.live = ticket.mirrored, options.live
     answer.audience = ticket.answer_reach.audience.echo() if ticket.answer_reach else None
     if ticket.mirrored:
-        yield b'data: {"mirrored":true}\n\n'
+        yield _MIRRORED_HEAD
     chunks = _stream(ticket, messages, answer, progress=progress, options=options)
     try:
         while True:

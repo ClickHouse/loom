@@ -394,7 +394,7 @@ export interface AssistantCompletion {
   effort_applied?: boolean;
   /** What a client does with the answer: ok, ok_partial, ok_unsupported, no_answer or needs_choice, in the vocabulary of an error's detail.outcome. */
   outcome: "ok" | "ok_partial" | "ok_unsupported" | "no_answer" | "needs_choice";
-  /** Whether the answer's record was stored, so a person who read it can label its run. */
+  /** Whether the answer's record was stored, so its run takes a label. */
   feedback_recorded?: boolean;
   /** Characters a feedback note may hold now (answer_feedback_note_chars); 0 when the run takes no label or the server takes no note. */
   feedback_note_chars?: number;

@@ -37311,6 +37311,21 @@
      ]
     }
    },
+   "event:mirrored": {
+    "$": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "mirrored": {
+     "const": true,
+     "required": true,
+     "type": [
+      "boolean"
+     ]
+    }
+   },
    "maturity": "stable",
    "request": {
     "$": {
@@ -37425,7 +37440,44 @@
      ]
     },
     "messages[].content": {
-     "maxLength": 20000,
+     "default": null,
+     "nullable": true,
+     "required": false,
+     "union": [
+      "array",
+      "string"
+     ]
+    },
+    "messages[].content|array": {
+     "required": true,
+     "type": [
+      "array"
+     ]
+    },
+    "messages[].content|array[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "messages[].content|array[].text": {
+     "default": "",
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "messages[].content|array[].type": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "messages[].content|array[]{}": {
+     "required": true,
+     "type": []
+    },
+    "messages[].content|string": {
      "required": true,
      "type": [
       "string"
@@ -37441,8 +37493,10 @@
     },
     "messages[].role": {
      "enum": [
+      "system",
       "user",
-      "assistant"
+      "assistant",
+      "tool"
      ],
      "required": true,
      "type": [
@@ -37462,6 +37516,10 @@
       "null",
       "string"
      ]
+    },
+    "messages[]{}": {
+     "required": true,
+     "type": []
     },
     "stream": {
      "default": false,

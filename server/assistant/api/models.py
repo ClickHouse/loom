@@ -447,9 +447,7 @@ class AssistantCompletion(BaseModel):
     )
     feedback_recorded: bool = Field(
         default=False,
-        description=(
-            "Whether the answer's record was stored, so a person who read it can label its run."
-        ),
+        description="Whether the answer's record was stored, so its run takes a label.",
     )
     feedback_note_chars: int = Field(
         default=0,

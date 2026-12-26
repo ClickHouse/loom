@@ -528,12 +528,12 @@ def test_outcomes_match_the_table() -> None:
 def test_schemas_agree_with_the_stable_snapshot() -> None:
     """This snapshot and the stable contracts pin the same `assistant.ask`, and the same
     chat route: a change updates both or fails."""
-    pinned = json.loads(STABLE.read_text(encoding="utf-8"))
-    op, ask = _snapshot()["op"], pinned["ops"]["assistant.ask"]
+    pinned, snap = json.loads(STABLE.read_text(encoding="utf-8")), _snapshot()
+    op, ask = snap["op"], pinned["ops"]["assistant.ask"]
     assert (op["maturity"], ask["maturity"], ask["contract"]) == ("stable", "stable", 1)
     assert flatten_schema(op["input"], side="input") == ask["input"]
     assert flatten_schema(op["output"], side="output") == ask["output"]
-    chat = _snapshot()["chat"]
+    chat = snap["chat"]
     assert chat["path"] in pinned["routes"]
     assert chat["request"]["body"] == sorted(ChatCompletionsRequest.model_fields)
     # The `ok` answer sets none of the keys sent only when set.
@@ -543,15 +543,15 @@ def test_schemas_agree_with_the_stable_snapshot() -> None:
 
 def test_each_stream_event_holds_to_its_pinned_model() -> None:
     """Every pinned event of every example stream validates against the route's model of
-    it, which refuses a key it does not declare; the `ok` stream sends each of them."""
+    it, which refuses a key it does not declare; the `ok` stream sends each of them but
+    the head frame only a private answer sends."""
     sent: set[str] = set()
     for name, events in _snapshot()["streams"].items():
         if not isinstance(events, list):
             continue  # a refusal, answered before any event
         for event in events:
-            kind = event.get("object") if isinstance(event, dict) else None
-            if kind in CHAT_EVENTS:
+            if (kind := _kind(event)) in CHAT_EVENTS:
                 CHAT_EVENTS[kind].model_validate(event)
                 if name == "ok":
                     sent.add(kind)
-    assert sent == CHAT_EVENTS.keys()
+    assert sent == CHAT_EVENTS.keys() - {"mirrored"}

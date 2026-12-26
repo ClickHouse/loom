@@ -653,7 +653,7 @@
             },
             "feedback_recorded": {
               "default": false,
-              "description": "Whether the answer's record was stored, so a person who read it can label its run.",
+              "description": "Whether the answer's record was stored, so its run takes a label.",
               "title": "Feedback Recorded",
               "type": "boolean"
             },

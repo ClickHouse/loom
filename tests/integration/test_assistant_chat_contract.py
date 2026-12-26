@@ -91,7 +91,7 @@ async def test_a_whole_and_a_streamed_answer_hold_to_the_pinned_models(
     assert frames[-1] == "[DONE]", f"the stream did not end: {frames[-3:]}"
     events: list[dict[str, Any]] = [json.loads(f) for f in frames[:-1]]
     for event in events:
-        if (kind := event.get("object")) in CHAT_EVENTS:
+        if (kind := _kind(event)) in CHAT_EVENTS:
             CHAT_EVENTS[kind].model_validate(event)
     phase = _phases()
     kinds = [_kind(e) for e in events]

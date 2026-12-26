@@ -8,6 +8,7 @@ pinned response is what the route sends."""
 
 from __future__ import annotations
 
+import operator
 from collections.abc import Mapping
 from typing import Any, Final, Literal
 
@@ -18,20 +19,12 @@ from server.assistant.api.models import (
     AssistantCitation,
     AssistantCompletion,
     AssistantHistoryUsed,
-    AssistantMessage,
     AssistantNotChecked,
 )
+from server.assistant.domain.fitting import Speaker
 from server.assistant.domain.limits import MAX_CHAT_MESSAGES
 from server.assistant.domain.steps import LABEL_MAX, Phase
 from server.core.read_envelope import AudienceInput, Coverage
-
-
-def _none(value: Any) -> bool:
-    return value is None
-
-
-def _empty(value: Any) -> bool:
-    return not value
 
 
 class ChatLoomOptions(AskOptions, AudienceInput):
@@ -40,14 +33,66 @@ class ChatLoomOptions(AskOptions, AudienceInput):
     answer's `ignored_args`."""
 
 
-class ChatCompletionsRequest(BaseModel):
-    """The chat route's body. Any other key of a chat-completions request (`model`,
-    tools, files) is allowed and not read; so is a `system` or `tool` message, and a
-    message's content may be a list of parts, of which the `text` parts are read."""
+class ChatContentPart(BaseModel):
+    """One part of a message's content. Any other key of a part is allowed and not read."""
 
     model_config = ConfigDict(extra="allow")
 
-    messages: list[AssistantMessage] = Field(
+    type: str = Field(
+        ..., description="The part's kind: `text` is read, any other (an image, a file) dropped."
+    )
+    text: str = Field(default="", description="A `text` part's text; '' by default.")
+
+
+class ChatRequestMessage(BaseModel):
+    """One message of the conversation. Only a `user` or `assistant` message with text is
+    read: a `system` message would override the agent's instructions and a `tool` message
+    is the runtime's own, so both are dropped. Any other key of a message is allowed and
+    not read."""
+
+    model_config = ConfigDict(extra="allow")
+
+    role: Literal["system", "user", "assistant", "tool"] = Field(
+        ...,
+        description=(
+            "Who said it: the caller (`user`) or the assistant; a `system` or `tool` message "
+            "is dropped."
+        ),
+    )
+    content: str | list[ChatContentPart] | None = Field(
+        default=None,
+        description=(
+            "What was said: text, or parts whose `text` parts are joined by line breaks; a "
+            "message with none is dropped. A read message's text is at most 20,000 "
+            "characters."
+        ),
+    )
+    name: str = Field(
+        default="",
+        max_length=64,
+        description=(
+            "A display name for who said it, at most 64 characters: an untrusted label, "
+            "never identity or authority; '' for none."
+        ),
+    )
+    speaker: Speaker | None = Field(
+        default=None,
+        description=(
+            "Who said it, an untrusted label: asker (the default for user), person, bot, "
+            "or assistant (the default and only value for assistant)."
+        ),
+    )
+
+
+class ChatCompletionsRequest(BaseModel):
+    """The chat route's body. Any other key of a chat-completions request (`model`,
+    tools, files) is allowed and not read by the route. The traffic-class hint any call
+    may carry (`traffic_class`, `tags`, `consumer`), read as on every op
+    (`server.observability.traffic_class.request_hint`), is outside this contract."""
+
+    model_config = ConfigDict(extra="allow")
+
+    messages: list[ChatRequestMessage] = Field(
         ...,
         max_length=MAX_CHAT_MESSAGES,
         description=(
@@ -117,8 +162,8 @@ class AnswerChecks(BaseModel):
     namespaces_read: list[str]
     namespaces_unread_count: int = Field(ge=0)
     # As `AudienceEcho` declares it, in the place the answer sends it.
-    audience: str | None = Field(default=None, exclude_if=_none)
-    live: bool | None = Field(default=None, exclude_if=_none)
+    audience: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    live: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     searched: list[str]
     coverage: Coverage | None
     wrapped_up: bool
@@ -128,7 +173,7 @@ class AnswerChecks(BaseModel):
 
 class _ChatHead(BaseModel):
     # Only on an answer private to the caller's protected session.
-    mirrored: bool = Field(default=False, exclude_if=_empty)
+    mirrored: bool = Field(default=False, exclude_if=operator.not_)
     # The answer's run id.
     id: str
     object: Literal["chat.completion"]
@@ -147,7 +192,7 @@ class ChatCompletionAnswer(AnswerChecks, _ChatHead):
     usage: ChatUsage
     completion: AssistantCompletion
     # The `loom` keys this build does not read, each as `loom.<key>`; only when any.
-    ignored_args: list[str] = Field(default_factory=list, exclude_if=_empty)
+    ignored_args: list[str] = Field(default_factory=list, exclude_if=operator.not_)
 
 
 class _Event(BaseModel):
@@ -188,12 +233,23 @@ class DoneEvent(_Event):
     object: Literal["loom.done"]
     completion: AssistantCompletion
     # The `loom` keys this build does not read, each as `loom.<key>`; only when any.
-    ignored_args: list[str] = Field(default_factory=list, exclude_if=_empty)
+    ignored_args: list[str] = Field(default_factory=list, exclude_if=operator.not_)
 
 
-# The events the route's contract pins, by name. A client skips a `loom.*` event it does
-# not know, so an event added later is additive.
+class MirroredEvent(BaseModel):
+    """The first frame of an answer private to the caller's protected session, ahead of
+    every other; no `id` or `object`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mirrored: Literal[True]
+
+
+# The events the route's contract pins, by name: an event's `object`, and `mirrored` for
+# the head frame. A client skips a `loom.*` event it does not know, so an event added
+# later is additive.
 CHAT_EVENTS: Final[Mapping[str, type[BaseModel]]] = {
+    "mirrored": MirroredEvent,
     "loom.step": StepEvent,
     "loom.text_done": TextDoneEvent,
     "loom.citations": CitationsEvent,
@@ -209,10 +265,13 @@ __all__ = [
     "ChatChoice",
     "ChatCompletionAnswer",
     "ChatCompletionsRequest",
+    "ChatContentPart",
     "ChatLoomOptions",
+    "ChatRequestMessage",
     "ChatUsage",
     "CitationsEvent",
     "DoneEvent",
+    "MirroredEvent",
     "StepEvent",
     "TextDoneEvent",
 ]

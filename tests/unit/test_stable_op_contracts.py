@@ -96,12 +96,12 @@ STABLE_ROUTES = {"/oauth/token": 1, "/v1/assistant/chat/completions": 1, "/v1/wh
 
 def test_the_stable_set_is_complete() -> None:
     assert {op.name: op.contract for op in ALL_OPERATIONS if op.contract >= 1} == STABLE_SET
-    routes = json.loads(SNAPSHOT.read_text(encoding="utf-8"))["routes"]
-    assert {key: entry["contract"] for key, entry in routes.items()} == STABLE_ROUTES
-    assert set(routes["/oauth/token"]) == {"contract", "maturity", "response", "error"}
+    pinned_routes = json.loads(SNAPSHOT.read_text(encoding="utf-8"))["routes"]
+    assert {key: entry["contract"] for key, entry in pinned_routes.items()} == STABLE_ROUTES
+    assert set(pinned_routes["/oauth/token"]) == {"contract", "maturity", "response", "error"}
     # The chat route's body, its whole answer and each `loom.*` event it streams; its
     # refusals answer the shared error envelope.
-    assert set(routes[CHAT_ROUTE]) == {
+    assert set(pinned_routes[CHAT_ROUTE]) == {
         "contract",
         "maturity",
         "request",
@@ -122,19 +122,21 @@ def test_the_stable_set_is_complete() -> None:
 
 
 def test_chat_route_reads_only_declared_keys() -> None:
-    """The chat route parses its body itself: each key it reads is a field of its pinned
-    request, and it reads each field."""
+    """The chat route parses its body itself: each key `routes.py` reads from it is a
+    field of its pinned request, and it reads each field. The traffic-class classifier it
+    hands the body to reads the hint keys any call may carry (`request_hint`), which stay
+    outside the contract as they do for every op."""
 
-    def body(node: ast.expr) -> bool:
+    def is_payload(node: ast.expr) -> bool:
         return isinstance(node, ast.Name) and node.id == "payload"
 
     read = set()
     for node in ast.walk(ast.parse(Path(routes.__file__).read_text(encoding="utf-8"))):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if node.func.attr != "get" or not body(node.func.value):
+            if node.func.attr != "get" or not is_payload(node.func.value):
                 continue
             key = node.args[0]
-        elif isinstance(node, ast.Subscript) and body(node.value):
+        elif isinstance(node, ast.Subscript) and is_payload(node.value):
             key = node.slice
         else:
             continue
