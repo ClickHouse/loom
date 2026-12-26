@@ -138,6 +138,12 @@ def test_a_record_replays_from_its_groups_start_and_an_erasure_from_the_earliest
     assert journal_replay.cutoff("memory.delete", points) == min(at[g] for g in groups) - MARGIN
     assert journal_replay.groups_of("erasure.request") == ()
     assert journal_replay.cutoff("erasure.request", points) == at["content"] - MARGIN
+    # A table that joined the governance group: a restore of a backup taken before the
+    # move took it from the content path, whose point is older, so its records replay
+    # from there.
+    labels = "namespace_label_settings"
+    assert journal_replay.groups_of(labels) == ("governance", "content")
+    assert journal_replay.cutoff(labels, points) == at["content"] - MARGIN
 
 
 # -- the registries ------------------------------------------------------------------------
