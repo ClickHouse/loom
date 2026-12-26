@@ -196,8 +196,8 @@ def test_a_long_text_under_many_terms_screens_in_linear_time() -> None:
 
 
 def test_a_text_repeating_the_first_word_of_every_term_screens_in_linear_time() -> None:
-    """10,000 terms share their first word and the text repeats it: a word looks up one
-    slice per length of its terms, never each term."""
+    """10,000 terms share their first word and the text repeats it: a word costs one
+    bisect into the sorted terms per word read, never a look at each term."""
     rnd = random.Random(7)
     names = (
         "".join(rnd.choices(string.ascii_lowercase, k=rnd.randint(3, 40))) for _ in range(10_000)

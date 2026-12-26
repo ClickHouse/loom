@@ -27,6 +27,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.identity.app import answer_defaults
+from server.llm import customer
 from server.observability import cost_accumulator
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.run_context import current_ledger_run
@@ -139,7 +140,7 @@ def world(monkeypatch):
     monkeypatch.setattr(runtime, "check_authorized", authorized)
     monkeypatch.setattr(runtime, "CachedGate", Gate)
     monkeypatch.setattr(runtime, "_place", lambda *_: "namespace")
-    monkeypatch.setattr(runtime, "switched_off", switched)
+    monkeypatch.setattr(customer, "switched_off", switched)
     monkeypatch.setattr(runtime, "operation_over_share", share)
     monkeypatch.setattr(runtime.source_access, "has_active_mirrored_sources", mirrored)
     monkeypatch.setattr(runtime, "delegate", delegate)

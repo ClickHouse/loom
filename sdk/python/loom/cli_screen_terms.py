@@ -34,9 +34,10 @@ removes first, then the adds, at most 1,000 a call. `--dry-run` prints the chang
 sends nothing. A call that fails stops the command and says how many changes were sent;
 running `set` again sends the rest. Detector actions are left as they are.
 
-`add` adds one term, or with `--file` the entries of a file in `set`'s form, and
-`remove` removes a term named by its text or its 24-character id. `detectors` sets each
-detector's action, or prints them all with no flag.
+`add` adds one term, or with `--file` the entries of a file in `set`'s form, at most
+1,000 a call: a term the server refuses is named by its line, and a call that fails says
+how many terms the calls before it sent. `remove` removes a term named by its text or its
+24-character id. `detectors` sets each detector's action, or prints them all with no flag.
 
 Exit 0 when a read or a dry run was printed and when the list changed or already held
 what was asked. Exit 1 when the server refused a call or it failed, when a file holds a
@@ -73,6 +74,8 @@ BATCH = 1000
 NEEDS = "the outbound screen's terms are read and set by an org admin"
 _ID = re.compile(r"[0-9a-f]{24}")
 _WORD_CHAR = re.compile(r"\w")
+# The server's refusal of one added term, by its index in the call.
+_REFUSED_ADD = re.compile(r"add\[(\d+)\]: (.+)", re.DOTALL)
 _T = TypeVar("_T")
 
 
@@ -339,20 +342,41 @@ def _add(args: argparse.Namespace, base_url: str | None) -> int:
         if read is None:
             return code
         entries = read
-    batches = [list(entries.values())[i : i + BATCH] for i in range(0, len(entries), BATCH)]
+    rows = list(entries.values())
+    sent = added = 0
 
-    async def work(agent: Any) -> tuple[int, dict[str, Any]]:
-        added, answer = 0, {}
-        for batch in batches:
-            answer = await agent.call(
-                SET_OP, {"add": [{"term": t, "action": a} for _, t, a in batch]}
-            )
+    async def work(agent: Any) -> dict[str, Any]:
+        nonlocal sent, added
+        answer: dict[str, Any] = {}
+        for i in range(0, len(rows), BATCH):
+            batch = [{"term": t, "action": a} for _, t, a in rows[i : i + BATCH]]
+            answer = await agent.call(SET_OP, {"add": batch})
+            sent += len(batch)
             added += int(answer.get("added") or 0)
-        return added, answer
+        return answer
 
-    added, answer = _with_agent(args, base_url, work)
-    lines = [f"added {added}, already present {len(entries) - added}"]
-    return _print(args, answer, lines)
+    try:
+        answer = _with_agent(args, base_url, work)
+    except LoomError as e:
+        line = _refused_line(e, rows[sent : sent + BATCH]) if args.file else ""
+        if line:
+            _refuse(args, line, 1)
+        if sent:
+            landed = f"sent {sent} of {len(rows)} terms, {added} of them new"
+            _refuse(args, f"{landed}; run add again to send the rest", 1)
+        if not line:
+            raise
+        return 1
+    return _print(args, answer, [f"added {added}, already present {len(rows) - added}"])
+
+
+def _refused_line(e: LoomError, batch: Sequence[tuple[int, str, str]]) -> str:
+    """'line N: <reason>' for the server's refusal of `add[i]` of a call that sent `batch`,
+    the file's entries as (line, term, action); '' for any other refusal."""
+    refused = _REFUSED_ADD.fullmatch(str(e.detail.get("message") or ""))
+    if refused is None or int(refused[1]) >= len(batch):
+        return ""
+    return f"line {batch[int(refused[1])][0]}: {_line(refused[2])}"
 
 
 def _remove(args: argparse.Namespace, base_url: str | None) -> int:

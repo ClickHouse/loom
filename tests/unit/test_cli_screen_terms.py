@@ -4,8 +4,9 @@ ops that keeps a list as the server does.
 These tests fail when the CLI's term id or term rules drift from the server's, when `set`
 sends anything for a file with a problem or before its dry run ends, sends an add before a
 remove or more than a batch in one call, when `list` stops before the last page or its
-file form is not what `set` reads, when `remove` of a term nobody holds exits 0, and when
-a role refusal does not name the role.
+file form is not what `set` reads, when `add --file` names a term a later call refuses
+by anything but its line or does not say what the calls before it sent, when `remove` of
+a term nobody holds exits 0, and when a role refusal does not name the role.
 """
 
 from __future__ import annotations
@@ -284,6 +285,41 @@ def test_add_counts_what_was_already_present(
     assert server.calls[-1][1] == {"add": [{"term": "Project Falcon", "action": "block"}]}
     code, _, err = _run(capsys, "add", "x.")
     assert code == 2 and "must start and end" in err
+
+
+_ADD = "loom guardrails screen-terms add: "
+_LANDED = "sent 1000 of 2500 terms, 999 of them new; run add again to send the rest"
+_OVER = "The list would hold 2001 terms; outbound_screen_terms_max is 2000"
+
+
+@pytest.mark.parametrize(
+    ("message", "said"),
+    [
+        # The fourth term of the second call is the file's line 1005: line 1 is a comment.
+        ("add[3]: the term is refused", [f"{_ADD}line 1005: the term is refused", _ADD + _LANDED]),
+        # A refusal of the call, not of one term, is the server's own line.
+        (_OVER, [_ADD + _LANDED, f"loom guardrails: [VALIDATION_FAILED] {_OVER}"]),
+    ],
+)
+def test_add_file_names_the_line_a_later_call_refuses_and_counts_what_landed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    message: str,
+    said: list[str],
+) -> None:
+    server = _server(monkeypatch, tmp_path, **{"term 0": "redact"})
+    path = _file(tmp_path, "# reviewed\n" + "".join(f"term {n}\n" for n in range(2500)))
+    real = server._set
+
+    def refuse_the_second(body: dict[str, Any]) -> ContentScreenTermsSetOutput:
+        server.refused = (422, {"code": "VALIDATION_FAILED", "message": message})
+        return real(body)
+
+    monkeypatch.setattr(server, "_set", refuse_the_second)
+    code, out, err = _run(capsys, "add", "--file", path)
+    assert (code, out) == (1, "") and server.ops() == [SET, SET]
+    assert err.splitlines() == said and len(server.live) == 1000
 
 
 def test_remove_takes_a_term_or_its_id_and_exits_1_for_no_such_term(

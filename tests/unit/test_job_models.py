@@ -194,8 +194,9 @@ def test_a_model_that_answers_calls_says_what_its_callers_get_without_its_key() 
         "code_ask_llm_model": "code.ask returns the sources it found and writes no answer.",
         # Named with the outbound screen off too: content.screen runs it either way.
         "outbound_screen_classifier_model": (
-            "Each content.screen call answers screen_unavailable, and while "
-            "outbound_screen_enabled is on every answer for a shared audience is withheld."
+            "A content.screen call for an audience wider than its caller that no term or "
+            "detector blocks answers screen_unavailable, and while outbound_screen_enabled is on "
+            "every answer for a shared audience is withheld."
         ),
     }
     found = _environment(("anthropic",), llm_provider="anthropic", **dict.fromkeys(models, "gpt-5"))

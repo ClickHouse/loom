@@ -101,7 +101,7 @@ from server.core.read_envelope import Coverage, coverage_withhold, finish_covera
 from server.identity.domain.read_scope import token_read_narrowed
 from server.knowledge.app import outbound_screen, source_access
 from server.knowledge.app.readable import readable_subset
-from server.llm.customer import ModelCallsDisabled, switched_off
+from server.llm.customer import refuse_switched_off
 from server.memory.app import run_reads
 from server.observability import metrics
 from server.observability.budget import operation_over_share
@@ -501,8 +501,7 @@ async def _afford(org: str, namespace: str) -> None:
         )
     if reason:
         raise AssistantUnavailableError("the native assistant cannot answer", reason=reason)
-    if await switched_off(org):
-        raise ModelCallsDisabled(f"model calls are switched off for org {quoted_name(org)}")
+    await refuse_switched_off(org)
     share = float(settings.assistant_budget_share)
     try:
         over = await operation_over_share(org, namespace, operation=ASSISTANT_OP, share=share)
