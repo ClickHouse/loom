@@ -36,7 +36,7 @@ _LEAD = 4 / 3
 _MAX_PARTS = 4  # Each part can require a pass over the matching positions.
 _WORD = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+")
 _IDENTIFIER = re.compile(r"\w+")
-_SPELLED = re.compile(r"_|[a-z0-9][A-Z]|[A-Z][A-Z][a-z]")
+_SPELLED = re.compile(r"_|[a-z0-9][A-Z]|[A-Z][A-Z][a-z]|[a-zA-Z][0-9]|^[A-Z]+$")
 _COMMON = frozenset(
     """about above after again all already am an any are as at back be because been before
     being below but by can could did do does doing down during each else even ever every
@@ -52,15 +52,25 @@ _SKIP = (
     TEST_WORDS
     | DOC_WORDS
     | frozenset(
-        """across also between call called caller callers calls dependencies examples except
-        exclude excluding files follow handoff implementations instead locations modules
-        neither never no nor not paths separate specs then versus without""".split()
+        """across also although barring between call called caller callers calls dependencies
+        despite examples except excepting exclude excluding files follow handoff implementations
+        instead lest locations modules neither never no nor not otherwise paths separate specs
+        then unless versus whether without""".split()
     )
 )
 _REQUEST = re.compile(r"\b(?:find|how|identify|locate|show|what|where|which|who|why)\b", re.I)
+# A noun can name a target anywhere in a request. A matching reference is not a declaration.
+_DECLARATION_NOUN = re.compile(
+    r"\b(?:class(?:es)?|propert(?:y|ies)|alias(?:es)?|(?:a|an|the)\s+(?:\w+\s+)?records?"
+    r"|records?(?=\s+(?:on|in|for|of|named)\b)"
+    r"|(?:function|func|fn|def|method|procedure|routine|subroutine|helper|callable|callback|handler"
+    r"|constructor|destructor|accessor|getter|setter|struct|structure|interface|protocol|enum"
+    r"|enumeration|type|typedef|trait|union|fixture|module|namespace|member|attribute|field"
+    r"|variable|var|constant|const|macro|symbol|identifier)s?)\b",
+    re.I,
+)
 _DEFINITION = re.compile(
-    r"\b(?:defin(?:e[ds]?|ing|itions?)|declar(?:e[ds]?|ing|ations?)|implement(?:s|ed|ing|ations?)?"
-    r"|(?:where\s+is|show|find|locate)\s+(?:the\s+)?(?:\w+\s+)?(?:function|method|class))\b",
+    r"\b(?:defin(?:e[ds]?|ing|itions?)|declar(?:e[ds]?|ing|ations?)|implement(?:s|ed|ing|ations?)?)\b",
     re.I,
 )
 _DEFINITION_TARGET = re.compile(
@@ -72,14 +82,14 @@ _DEFINITION_TARGET = re.compile(
 )
 _SEPARATOR = re.compile(
     r"(?:,\s*)?\b(?:and|or|plus|while|when|whenever|once|until|if|since|because|as\s+soon\s+as"
+    r"|assuming|provided|given|in\s+(?:the\s+)?(?:case|event)|on\s+condition|as\s+long\s+as"
     r"|as\s+well\s+as|as|alongside|(?:along|together)\s+with|in\s+addition\s+to)\b|,",
     re.I,
 )
-_TEMPORAL = re.compile(r"\b(?:before|after|during)\b", re.I)
+_TEMPORAL = re.compile(r"\b(?:before|after|during|on|upon)\b", re.I)
 _MULTIPLE = re.compile(
     r"(?:^|[.!]\s+|\b(?:please|you)\s+)trace\b"
     r"|\bboth\b.*\band\b"
-    r"|\b(?:which|what|find|list|show)\s+(?:the\s+)?(?:functions|methods|classes)\b"
     r"|\b(?:and|or)\s+(?:the\s+)?(?:code|definition|implementation|trace)\b"
     r"|\b(?:find|locate|identify|show|include|give)\b.*\b(?:and|or)\b",
     re.I,
@@ -113,6 +123,7 @@ def _question(query: str) -> bool:
     return (
         re.fullmatch(r"[a-zA-Z0-9_ ,.'-]+\??", query) is not None
         and not _MULTIPLE.search(query)
+        and not _DECLARATION_NOUN.search(query)
         and not re.search(r"'\w+'|n't\b|\b(?:test\w*|document\w*|docstring\w*)\b", query, re.I)
         and len(_REQUEST.findall(query)) <= 1
         and _SKIP.isdisjoint(re.findall("[a-z]+", query.lower()))
@@ -413,10 +424,11 @@ class SourceCatalog:
             return paths
         parts, modifiers = _parts(query)
         terms = sorted({term for part in parts for term in part})
-        anchors = _ordered_anchors(query)
+        anchors = set(_ordered_anchors(query))
+        anchors.update(word for word in _IDENTIFIER.findall(query) if _SPELLED.search(word))
         if len(terms) < 3 or not all(parts) or len(parts) > _MAX_PARTS or len(anchors) > 1:
             return ()
-        anchor = anchors[0] if anchors else ""
+        anchor = next(iter(anchors), "")
         literal = _digest("@" + anchor) if anchor else b""
         span = max(1, len(tuple(_terms(anchor)))) if anchor else 0
         adjacent = {(a, b) for part in parts for a, b in pairwise(part) if a != b}

@@ -272,6 +272,33 @@ def test_named_constant_needs_its_exact_spelling_in_the_winning_passage():
         assert local.shortlist(query, expected_commit=_COMMIT) == expected
 
 
+@pytest.mark.parametrize(
+    ("name", "spelling", "expected"),
+    [
+        ("LIMIT", "LIMIT", ("src/jobs.py",)),
+        ("LIMIT", "LIMIT_OTHER", ()),
+        ("LIMIT", "OTHER_LIMIT", ()),
+        ("LIMIT", "Limit", ()),
+        ("LIMIT", "limit", ()),
+        ("LIMIT", "LIMIT2", ()),
+        ("LIMIT2", "LIMIT", ()),
+        ("LIMIT2", "LIMIT2", ("src/jobs.py",)),
+        ("LIMIT", "LIMIT: pass\n" + "    fallback()\n" * 50 + "    if limit", ()),
+    ],
+)
+def test_a_standalone_constant_must_match_the_same_token_in_the_passage(name, spelling, expected):
+    query = f"Where does checkout record the invoice currency when {name} is set?"
+    text = _SOURCES["src/jobs.py"].replace(
+        "    currency =", f"    if {spelling}.is_set(): pass\n    currency ="
+    )
+    sources = {**_SOURCES, "src/jobs.py": text}
+    catalog = _catalog(sources)
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist(query, expected_commit=_COMMIT) == expected
+
+
 def test_a_caller_cannot_claim_an_explicit_name_declared_elsewhere():
     body = _SOURCES["src/jobs.py"].replace("record_invoice_currency", "recordInvoiceCurrency")
     sources = {
@@ -424,6 +451,7 @@ def test_capitalized_declarations_outweigh_normalized_source_words(question):
         "Where is record_invoice_currency implemented for fractional charges?",
         "Show the declaration of record_invoice_currency for fractional charges",
         "Which file defines Checkout for recording invoice currency before rounding fractional charges?",
+        "Which file contains the record_invoice_currency function for rounding fractional charges?",
     ],
 )
 def test_context_cannot_supply_a_missing_declaration(question):
@@ -489,6 +517,12 @@ def test_source_questions_use_the_catalog_whitespace_rules(padding):
         "during delivery",
         "as it resumes delivery",
         "to resume delivery",
+        "unless there is an outage",
+        "unless there is a delay",
+        "in case of an outage",
+        "provided there is an outage",
+        "assuming there is an outage",
+        "on an outage",
     ],
 )
 def test_a_second_action_needs_its_own_source_support(condition):
@@ -510,6 +544,13 @@ def test_a_second_action_needs_its_own_source_support(condition):
         "Where does Checkout implement refund for invoice currency?",
         "Where is refund in Checkout defined for invoice currency?",
         "Where is the refund method on Checkout for invoice currency?",
+        "Which file contains the refund method on Checkout for invoice currency?",
+        "Which file contains the refund function for recording invoice currency before rounding fractional charges?",
+        "What about the refund class on Checkout for invoice currency?",
+        "Which file contains the refund procedure on Checkout for invoice currency?",
+        "Which file holds the refund routines on Checkout for invoice currency?",
+        "Where can I see the refund record on Checkout for invoice currency?",
+        "Where can I see the refund interface on Checkout for invoice currency?",
     ],
 )
 @pytest.mark.parametrize("other", ["def refund(): pass\n", ""])
