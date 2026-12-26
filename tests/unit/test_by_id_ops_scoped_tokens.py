@@ -14,7 +14,10 @@ caller's view, and
 names the row, and the handler finds the row's namespace and checks it
 (`row_in_scope`, or `row_reach` on each namespace a consent names);
 `memory.apply_everywhere` and `memory.verify` read their `namespace` only with
-a key, and `decision.review` names a decision by id alone. The transport's
+a key, and `decision.review` names a decision by id alone.
+`assistant.feedback.submit` names an answer's run by id: the stored answer row
+admits its asker and its audience, and the handler checks any other caller on
+the answer's home namespace and on every namespace it read. The transport's
 gate must not answer a scoped (ns_roles) token IDENTITY_INCOMPLETE before the
 handler runs — these are the ops the MCP core
 roster hands a conflict-resolution flow (`loom_memory_update_by_id`). A
@@ -50,6 +53,7 @@ from tests.unit.principals import acting_as
 _OWN = "11111111-1111-1111-1111-111111111111"
 _FOREIGN = "22222222-2222-2222-2222-222222222222"
 _ROW_SCOPED = [
+    "assistant.feedback.submit",
     "audit.list",
     "audit.reads",
     "blacklist.remove",
@@ -249,6 +253,9 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # `row_in_scope` admits at admin, unless the caller reads the org by its org-wide view;
     # `delegation.revoke` admits a namespace's admin where `row_reach` admits a namespace the
     # consent names.
+    # An answer label names its run by id; `readable_answer` admits the run's asker and its
+    # audience from the stored answer row, and any other caller only where `row_in_scope`
+    # admits the answer's home namespace and every namespace it read at viewer.
     gates = (
         "row_in_scope",
         "_authorize_status_read",
@@ -270,8 +277,10 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # a worker claim in the function its handler runs before it lists the server's
     # protocol words, credentials.list in the view each row is shown through,
     # delegation.revoke in the function that tells who the caller revokes as,
-    # memory.get_by_id in the handler its op calls for the code state, and
-    # memory.instructions_plan in the function its handler runs under the per-item ceiling.
+    # memory.get_by_id in the handler its op calls for the code state,
+    # memory.instructions_plan in the function its handler runs under the per-item ceiling,
+    # and assistant.feedback.submit in the function that reads the run's answer row.
+    from server.assistant.app import feedback
     from server.erasure.app import handlers as erasure_handlers
     from server.identity.app import credentials, delegation
     from server.insights.app import reads
@@ -281,6 +290,7 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     from server.memory.app import handlers as memory_handlers
 
     gated_in = {
+        "assistant.feedback.submit": feedback.readable_answer,
         "audit.reads": reads.reads_scope,
         "memory.apply_everywhere": apply_everywhere._resolve,
         "decision.review": decision_review._reviewed_row,
