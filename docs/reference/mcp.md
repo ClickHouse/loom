@@ -646,7 +646,7 @@ of every listing, and so does `context` alone; it stays callable by name:
 | Tool            | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom_search`   | One call searches memory, profile, knowledge, conversations and the tracker records the caller can read, in parallel. It returns the four sections, led by a `tracker` section when the tracker leg found matches or a duplicate-check verdict. `explain: true` adds why each memory hit ranked. `known_as_of` or `as_of` searches what memory, and at a record time documents, had recorded then, in one namespace, and the text starts with what the answer covers ([past-time reads](../features/memory/past-time-reads.md#search-and-ask)).                                                                                                                                                                                                                                                                       |
-| `loom_activate` | Returns the session primer (profile, preferences, default workspace), the same text as the `loom` prompt.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `loom_activate` | Returns the base primer from the `loom` prompt (profile, preferences, default workspace). A connection that lists `loom_context_pack` may also receive [guides and pins](../features/integrations/mcp-clients.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `loom_op`       | `{op, arguments}` runs any op the roster does not list, through the same path as a listed tool; `{op: "help", query}` lists up to 15 matching ops (`_CATALOG_LIMIT`), each with its required and optional arguments; a `query` that is not valid UTF-8 or is past the bound of a name an error repeats ([Errors](#errors)) is refused with `VALIDATION_FAILED` and matched against nothing. A key either form does not read that holds a value (`args`, an op argument beside `arguments`, `query` beside an op) is refused with `UNKNOWN_ARGUMENT`, and an op's `arguments` that is neither an object nor empty (a JSON string) with `VALIDATION_FAILED` and a `hint`; neither runs anything. An empty `arguments` (`null`, `""`, `[]`, `0`, `false`) is none, and another key sent as `null`, `""` or `{}` is none. |
 
 `loom_search` is the registry's `search.query` operation (`POST /v1/search.query`
@@ -683,6 +683,10 @@ part does not list them; a call that sends them is served.
 `body_budget_tokens` caps the tokens `bodies: "unit"` spends on whole memory values
 ([sections](../features/unified-search.md#sections-the-deadline-and-coverage)). No
 listing names it; a call that sends it is served.
+
+`include_superseded: true` also serves the memories a later write replaced, each labelled
+as replaced ([replaced facts](../features/unified-search.md#replaced-facts)). A toolset
+with a `context` part does not list it; a call that sends it is served.
 
 `expand: {"links": {}}` adds each document hit's readable links under `linked`, ranked
 as without it ([linked items](../features/unified-search.md#linked-items)). A toolset
@@ -905,6 +909,7 @@ does.
 | `live_deadline_ms`    | hidden | Milliseconds `live` may take.                                                                     |
 | `reviewed_only`       | hidden | Only memory a person other than its writer verified.                                              |
 | `include_scoped`      | hidden | Also memories kept for one session, branch or person.                                             |
+| `include_superseded`  | hidden | Also memories a later write replaced, each labelled as replaced.                                  |
 | `include_turns`       | hidden | Every cited turn of a meeting or chat document hit.                                               |
 | `coverage`            | hidden | `full` lists every leg, source and namespace.                                                     |
 | `lifecycle`           | hidden | How hits of archived sources rank.                                                                |
@@ -1198,6 +1203,10 @@ a partial read keeps `degraded` at the top
 toolset always get the full result (on `assistant`, a `memory.search` without its per-hit
 score breakdown).
 
+A `memory.set` over MCP answers with its conflict verdict, where the same call over HTTP may
+answer `pending`. `wait_for_verdict: false`, which no listing names, gets that answer here
+too ([who waits](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+
 A document hit of `loom_search` or of `knowledge.search` also leaves out each
 [evidence field](read-envelope.md#evidence-fields) whose value says no more than its
 documented default (`evidence: "discovery"`, `authority: "unrated"`,
@@ -1252,7 +1261,7 @@ result's `_meta.ifc`, beside `content` and `structuredContent`:
 
 | Field              | Meaning                                                                                                                                            |
 | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `source_classes`   | Every distinct `source_class` of the items, `unknown` for a row stored before its class was kept and for a hit whose section names none.           |
+| `source_classes`   | Every distinct `source_class` of the items, `unknown` for an item that names none and for a hit whose section names none.                          |
 | `audience_labels`  | Every distinct `audience_label` of the items.                                                                                                      |
 | `machine_authored` | True when a program wrote any of them.                                                                                                             |
 | `items`            | Each item the reply serves, in reply order, and of a read of several documents each item it found: its `ref`, `namespace`, and the three.          |
@@ -1581,19 +1590,19 @@ cause and fix, is in the [errors reference](./errors.md).
   `idempotent, no replay` or `write, no replay` takes `_idempotency_key` (or
   `idempotency_key`) in its arguments. It is removed before validation and replays
   exactly as the HTTP `Idempotency-Key` does: only after authorization, and only to the
-  caller that stored it (its org, subject and pinned end user). A keyed call whose stored
-  answer cannot be read, or that has none and cannot take its in-progress claim, fails
-  closed (under the Postgres memory authority, so does one Postgres cannot answer): a
-  JSON-RPC error whose `data` holds `code: "BACKEND_UNAVAILABLE"`, `status: 503`,
-  `retryable: true` and `reason: "idempotency_unavailable"`. Nothing ran, so send it
-  again with the same key. A stored answer needs no claim, so it is still served while
-  only the claim store is down, once the caller holds each role the first call's
-  handler was admitted at on a namespace, and that of a call addressed by a row's id
-  once the caller also holds the op's role on the namespace that held the row;
-  otherwise the call runs and its result carries no `_meta.idempotentReplay`. A
-  duplicate sent while the first call with the key still runs is a tool result with
-  `isError: true` whose `structuredContent` holds `code: "IDEMPOTENT_IN_PROGRESS"`,
-  `in_progress: true` and `retry_after_s: 1`.
+  caller that stored it (its org, subject, pinned end user and the parties it runs
+  through). A keyed call whose stored answer cannot be read, or that has none and cannot
+  take its in-progress claim, fails closed (under the Postgres memory authority, so does
+  one Postgres cannot answer): a JSON-RPC error whose `data` holds
+  `code: "BACKEND_UNAVAILABLE"`, `status: 503`, `retryable: true` and
+  `reason: "idempotency_unavailable"`. Nothing ran, so send it again with the same key. A
+  stored answer needs no claim, so it is still served while only the claim store is down,
+  once the caller holds each role the first call's handler was admitted at on a
+  namespace, and that of a call addressed by a row's id once the caller also holds the
+  op's role on the namespace that held the row; otherwise the call runs and its result
+  carries no `_meta.idempotentReplay`. A duplicate sent while the first call with the key
+  still runs is a tool result with `isError: true` whose `structuredContent` holds
+  `code: "IDEMPOTENT_IN_PROGRESS"`, `in_progress: true` and `retry_after_s: 1`.
 
 ## Exporting the action schema
 

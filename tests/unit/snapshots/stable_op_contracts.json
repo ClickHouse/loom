@@ -4479,125 +4479,125 @@
       "string"
      ]
     },
-    "entity": {
+    "entity_record": {
      "required": false,
      "type": [
       "null",
       "object"
      ]
     },
-    "entity.address": {
+    "entity_record.address": {
      "required": true,
      "type": [
       "string"
      ]
     },
-    "entity.attributes": {
+    "entity_record.attributes": {
      "required": true,
      "type": [
       "object"
      ]
     },
-    "entity.attributes{}": {
+    "entity_record.attributes{}": {
      "required": true,
      "type": [
       "string"
      ]
     },
-    "entity.first_seen": {
+    "entity_record.first_seen": {
      "format": "date-time",
      "required": true,
      "type": [
       "string"
      ]
     },
-    "entity.joined": {
+    "entity_record.joined": {
      "required": true,
      "type": [
       "array"
      ]
     },
-    "entity.joined[]": {
+    "entity_record.joined[]": {
      "required": true,
      "type": [
       "string"
      ]
     },
-    "entity.key": {
+    "entity_record.key": {
      "required": true,
      "type": [
       "string"
      ]
     },
-    "entity.kind": {
+    "entity_record.kind": {
      "required": true,
      "type": [
       "string"
      ]
     },
-    "entity.last_seen": {
+    "entity_record.last_seen": {
      "format": "date-time",
      "required": true,
      "type": [
       "string"
      ]
     },
-    "entity.live": {
+    "entity_record.live": {
      "required": false,
      "type": [
       "null",
       "object"
      ]
     },
-    "entity.live.operation": {
+    "entity_record.live.operation": {
      "required": true,
      "type": [
       "string"
      ]
     },
-    "entity.live.params": {
+    "entity_record.live.params": {
      "required": true,
      "type": [
       "object"
      ]
     },
-    "entity.live.params{}": {
+    "entity_record.live.params{}": {
      "required": true,
      "type": [
       "string"
      ]
     },
-    "entity.live.registration": {
+    "entity_record.live.registration": {
      "required": true,
      "type": [
       "string"
      ]
     },
-    "entity.names": {
+    "entity_record.names": {
      "required": true,
      "type": [
       "array"
      ]
     },
-    "entity.names[]": {
+    "entity_record.names[]": {
      "required": true,
      "type": [
       "string"
      ]
     },
-    "entity.namespace": {
+    "entity_record.namespace": {
      "required": true,
      "type": [
       "string"
      ]
     },
-    "entity.origin": {
+    "entity_record.origin": {
      "required": true,
      "type": [
       "string"
      ]
     },
-    "entity.retired_at": {
+    "entity_record.retired_at": {
      "format": "date-time",
      "required": false,
      "type": [
@@ -4605,7 +4605,7 @@
       "string"
      ]
     },
-    "entity.state": {
+    "entity_record.state": {
      "enum": [
       "live",
       "retired"
@@ -7940,125 +7940,125 @@
       "string"
      ]
     },
-    "items[].entity": {
+    "items[].entity_record": {
      "required": false,
      "type": [
       "null",
       "object"
      ]
     },
-    "items[].entity.address": {
+    "items[].entity_record.address": {
      "required": true,
      "type": [
       "string"
      ]
     },
-    "items[].entity.attributes": {
+    "items[].entity_record.attributes": {
      "required": true,
      "type": [
       "object"
      ]
     },
-    "items[].entity.attributes{}": {
+    "items[].entity_record.attributes{}": {
      "required": true,
      "type": [
       "string"
      ]
     },
-    "items[].entity.first_seen": {
+    "items[].entity_record.first_seen": {
      "format": "date-time",
      "required": true,
      "type": [
       "string"
      ]
     },
-    "items[].entity.joined": {
+    "items[].entity_record.joined": {
      "required": true,
      "type": [
       "array"
      ]
     },
-    "items[].entity.joined[]": {
+    "items[].entity_record.joined[]": {
      "required": true,
      "type": [
       "string"
      ]
     },
-    "items[].entity.key": {
+    "items[].entity_record.key": {
      "required": true,
      "type": [
       "string"
      ]
     },
-    "items[].entity.kind": {
+    "items[].entity_record.kind": {
      "required": true,
      "type": [
       "string"
      ]
     },
-    "items[].entity.last_seen": {
+    "items[].entity_record.last_seen": {
      "format": "date-time",
      "required": true,
      "type": [
       "string"
      ]
     },
-    "items[].entity.live": {
+    "items[].entity_record.live": {
      "required": false,
      "type": [
       "null",
       "object"
      ]
     },
-    "items[].entity.live.operation": {
+    "items[].entity_record.live.operation": {
      "required": true,
      "type": [
       "string"
      ]
     },
-    "items[].entity.live.params": {
+    "items[].entity_record.live.params": {
      "required": true,
      "type": [
       "object"
      ]
     },
-    "items[].entity.live.params{}": {
+    "items[].entity_record.live.params{}": {
      "required": true,
      "type": [
       "string"
      ]
     },
-    "items[].entity.live.registration": {
+    "items[].entity_record.live.registration": {
      "required": true,
      "type": [
       "string"
      ]
     },
-    "items[].entity.names": {
+    "items[].entity_record.names": {
      "required": true,
      "type": [
       "array"
      ]
     },
-    "items[].entity.names[]": {
+    "items[].entity_record.names[]": {
      "required": true,
      "type": [
       "string"
      ]
     },
-    "items[].entity.namespace": {
+    "items[].entity_record.namespace": {
      "required": true,
      "type": [
       "string"
      ]
     },
-    "items[].entity.origin": {
+    "items[].entity_record.origin": {
      "required": true,
      "type": [
       "string"
      ]
     },
-    "items[].entity.retired_at": {
+    "items[].entity_record.retired_at": {
      "format": "date-time",
      "required": false,
      "type": [
@@ -8066,7 +8066,7 @@
       "string"
      ]
     },
-    "items[].entity.state": {
+    "items[].entity_record.state": {
      "enum": [
       "live",
       "retired"
@@ -10556,6 +10556,77 @@
       "boolean"
      ]
     },
+    "items[].unfurled": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "items[].unfurled.sections": {
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "items[].unfurled.sections[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "items[].unfurled.sections[].fetched_at": {
+     "format": "date-time",
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "items[].unfurled.sections[].range": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "items[].unfurled.sections[].range.end": {
+     "minimum": 0,
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "items[].unfurled.sections[].range.start": {
+     "minimum": 0,
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "items[].unfurled.sections[].source_class": {
+     "const": "external",
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "items[].unfurled.sections[].url": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "items[].unfurled.skipped": {
+     "required": false,
+     "type": [
+      "object"
+     ]
+    },
+    "items[].unfurled.skipped{}": {
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
     "items[].write_note": {
      "required": false,
      "type": [
@@ -12621,6 +12692,77 @@
      "required": false,
      "type": [
       "boolean"
+     ]
+    },
+    "unfurled": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "unfurled.sections": {
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "unfurled.sections[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "unfurled.sections[].fetched_at": {
+     "format": "date-time",
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "unfurled.sections[].range": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "unfurled.sections[].range.end": {
+     "minimum": 0,
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "unfurled.sections[].range.start": {
+     "minimum": 0,
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "unfurled.sections[].source_class": {
+     "const": "external",
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "unfurled.sections[].url": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "unfurled.skipped": {
+     "required": false,
+     "type": [
+      "object"
+     ]
+    },
+    "unfurled.skipped{}": {
+     "required": true,
+     "type": [
+      "integer"
      ]
     },
     "write_note": {
@@ -15173,6 +15315,13 @@
      ]
     },
     "include_scoped": {
+     "default": false,
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "include_superseded": {
      "default": false,
      "required": false,
      "type": [
