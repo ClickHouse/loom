@@ -100,7 +100,7 @@ def test_head_rule() -> None:
     per_row = Settings.model_fields["vector_hnsw_rescore_multiplier"].default
     ceiling = Settings.model_fields["vector_index_candidate_ceiling"].default
     text = _text("### Head rule")
-    bound = knowledge_search.index_head_max(per_row, ceiling)
+    bound = knowledge_search.index_head_bound(per_row, ceiling)
     assert "head ≤ budget × pairs per second" in text
     assert f"head ≤ {bound}" in text and "LOOM_KNOWLEDGE_SEARCH_RERANK_TOP" in text
     # the candidate chain the bound comes from, as the page states it

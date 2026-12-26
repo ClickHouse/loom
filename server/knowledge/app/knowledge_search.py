@@ -1896,20 +1896,21 @@ def _rerank_pool(endpoint: str) -> int:
     return top
 
 
-def index_head_max(per_row: float | None = None, ceiling: int | None = None) -> int:
-    """The largest reranker head whose search keeps its vector leg on the index path: the
-    candidates the leg asks the index for (`candidate_count` of `fused_rows` of the rows a
-    search with no other field asks for, `page_rows`, at `per_row` per row) stay within
-    `ceiling`. Each defaults to its live setting, `vector_hnsw_rescore_multiplier` and
-    `vector_index_candidate_ceiling`, so it is counted once for each pair of values."""
-    return _index_head_max(
-        settings.vector_hnsw_rescore_multiplier if per_row is None else per_row,
-        settings.vector_index_candidate_ceiling if ceiling is None else ceiling,
+def index_head_max() -> int:
+    """`index_head_bound` at the live `vector_hnsw_rescore_multiplier` and
+    `vector_index_candidate_ceiling`."""
+    return index_head_bound(
+        settings.vector_hnsw_rescore_multiplier, settings.vector_index_candidate_ceiling
     )
 
 
 @functools.cache
-def _index_head_max(per_row: float, ceiling: int) -> int:
+def index_head_bound(per_row: float, ceiling: int) -> int:
+    """The largest reranker head whose search keeps its vector leg on the index path: the
+    candidates the leg asks the index for (`candidate_count` of `fused_rows` of the rows a
+    search with no other field asks for, `page_rows`, at `per_row` per row) stay within
+    `ceiling`. They are the live `vector_hnsw_rescore_multiplier` and
+    `vector_index_candidate_ceiling` in a search, so it is counted once for each pair."""
     from server.knowledge.app.search_legs import fused_rows
 
     asked = KnowledgeSearchInput(org="-", namespace="-", query="")

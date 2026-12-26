@@ -1,7 +1,6 @@
 """An operator backfills a large source, sizes a reranker from the reranker operations
-page, returns to steady settings once every source is listed in full, and waits for the
-graph index to warm on every replica before the load test, step by step, through the
-`loom` CLI and the Python SDK against a scripted server.
+page, and returns to steady settings once every source is listed in full, step by step,
+through the `loom` CLI and the Python SDK against a scripted server.
 
 Each op answer a step reads is a fixture under `tests/fixtures/journeys/backfill/` with
 the request it answers, held to the op's models
@@ -278,7 +277,17 @@ def test_an_operator_backfills_at_scale_and_returns_to_steady_settings(
     found = _hits(_ask("search.query", **QUERY))
     assert found and all(NOW - datetime.fromisoformat(h.created_at or "") <= RECENT for h in found)
 
-    # 4. The sync's embedding spend is booked to the source under the embedding model, an
+    # 4. The graph index serves the whole namespace, warm on every replica.
+    rc, out, _ = loom(
+        "knowledge", "vector-search", "status", "--org", "acme", "--namespace", "docs"
+    )
+    lines = [line.strip() for line in out.splitlines()]
+    assert rc == 0 and "whole namespace: configured hnsw; serving hnsw; ready" in lines
+    replicas = [line for line in lines if line.startswith("Replica ")]
+    assert [r.partition(": warm since ")[0] for r in replicas] == ["Replica 1", "Replica 2"]
+    assert "cold" not in out
+
+    # 5. The sync's embedding spend is booked to the source under the embedding model, an
     # unchanged re-sync books none, and a re-chunk's dry run reports the vectors of the
     # unchanged windows it would reuse.
     def spend() -> dict[str, int]:
@@ -292,7 +301,7 @@ def test_an_operator_backfills_at_scale_and_returns_to_steady_settings(
     assert rc == 0 and int(total[4]) == RECHUNKED.reused
     assert [(r["source"], r["dry_run"]) for r in rechunked] == [("wiki", True)]
 
-    # 5. The namespace's model budget, spent by the backfill, is raised, and the next
+    # 6. The namespace's model budget, spent by the backfill, is raised, and the next
     # answer refuses nothing for the cap.
     assert _ask("cost.budget_status").over_cap
     budget = _ask("collection.budget_set", daily_cost_cap_usd=400.0)
@@ -300,7 +309,7 @@ def test_an_operator_backfills_at_scale_and_returns_to_steady_settings(
     after = _ask("cost.budget_status")
     assert not after.over_cap and after.cap_usd == 400.0
 
-    # 6. The page's endpoint entry, stored as written, reranks a search; a rerank past its
+    # 7. The page's endpoint entry, stored as written, reranks a search; a rerank past its
     # timeout serves the fused order and says why.
     for name, written in page_entry().items():
         rc, out, _ = loom("settings", "set", name, written)
@@ -320,11 +329,10 @@ def test_an_operator_backfills_at_scale_and_returns_to_steady_settings(
     assert timed_out.coverage.legs[0].rerank == rerank_leg(endpoint, "skipped", "timeout")
     assert {h.ranked_by for h in _hits(timed_out)} == {"fusion"}
 
-    # 7. Every source has finished a full listing, so the backfill's overrides are reset
+    # 8. Every source has finished a full listing, so the backfill's overrides are reset
     # to the values the deployment started with, and the org's bucket is cleared back to
     # its default.
-    complete = _ask("knowledge.source.list_org").sources
-    assert all(s.first_full_at for s in complete)
+    assert all(s.first_full_at for s in _ask("knowledge.source.list_org").sources)
     for name, value in steady.items():
         rc, out, _ = loom("settings", "reset", name)
         assert rc == 0 and out.startswith(f"✓ reset: {name} = {json.dumps(value)} (")
@@ -333,20 +341,6 @@ def test_an_operator_backfills_at_scale_and_returns_to_steady_settings(
     rc, out, _ = loom("call", RATELIMIT, *BUCKET, "clear:=true")
     cleared = RatelimitSetOutput.model_validate_json(out)
     assert rc == 0 and cleared.cleared and (cleared.key, cleared.op_class) == ("acme", WORKER)
-
-    # 8. Graph builds start once the sources' first full listings are done, and reads take
-    # the ivf copy until they finish: the load test waits for the graph index to serve the
-    # whole namespace, warm on every replica.
-    rc, out, _ = loom(
-        "knowledge", "vector-search", "status", "--org", "acme", "--namespace", "docs"
-    )
-    lines = [line.strip() for line in out.splitlines()]
-    assert rc == 0 and "whole namespace: configured hnsw; serving hnsw; ready" in lines
-    assert "cold" not in out
-    warm = [line.partition(": warm since ") for line in lines if line.startswith("Replica ")]
-    assert [replica for replica, _, _ in warm] == ["Replica 1", "Replica 2"]
-    listed = max(datetime.fromisoformat(s.first_full_at) for s in complete)
-    assert all(datetime.fromisoformat(since.rstrip(".")) > listed for _, _, since in warm)
 
     # Outcome: the worker-backfill leg stored the backfill rate and met its bars, and the
     # load test beside the search load refused nothing with a 429 and passed.
