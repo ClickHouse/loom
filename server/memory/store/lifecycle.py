@@ -525,6 +525,7 @@ async def _insert_clickhouse_copies(
                 ch=ch,
                 expected_heads=heads if check_all else None,
                 read_heads=None if check_all else heads,
+                copies=not check_all,
                 guard_heads=guard_heads,
                 on_inserted=mark_inserted,
                 refuse_values=refuse_values,
@@ -569,8 +570,9 @@ async def insert_versions_over_heads(
     head. Guard heads are checked under the same fences or commit locks without being
     rewritten. On ClickHouse, `exact` checks the rows under the same Keeper fences every
     memory insert takes, refusing a moved head with 503 `ADMISSION_CONTENDED`; without
-    it, a copy still checks the source if it had or now has a capture timer. Other copies
-    fence the insert but the source may have moved before the fence.
+    it, a copy still checks the source if it had or now has a capture timer, and a live
+    copy of a head deleted since it was read is refused the same way (`SourceDeletedError`).
+    Other copies fence the insert but the source may have been written before the fence.
 
     `then` runs once the rows are in and its count is returned; under Postgres within the
     commit's lease, which holds the rows' deliveries from the lanes until it is done, so a
@@ -1193,8 +1195,8 @@ async def _write_dependents(
     hashes), so neither carries text a redaction of another version may be purging.
     Under Postgres an embedded downgrade owes its search document until ClickHouse holds
     it, else a lane sends a stub of it. Best effort: the keys written, and whether the
-    batch was refused because a head moved since its read (Postgres) or turned protected,
-    so another round may write the rest."""
+    batch was refused because a head moved since its read (on ClickHouse, was deleted) or
+    turned protected, so another round may write the rest."""
     if not keys:
         return set(), False
     written: set[IdentityKey] = set()

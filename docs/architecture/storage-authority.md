@@ -100,7 +100,10 @@ A head changed after selection refuses the batch; the sweep re-reads it, removes
 candidates and retries once with the same admission check. A second refusal leaves the remaining batch for the
 next pass. Only accepted rows produce search mirrors and webhook events. Other copy
 writers that do not request exact-head admission fence only their insert: a write with
-a lower version between their source read and the fence is still overtaken.
+a lower version between their source read and the fence is still overtaken. A deletion is
+not: a live copy of a row deleted since it was read is refused with the same 503, so a
+touch, an unpin or a status mark never brings a deleted memory back. A conflict mark, a
+touch and an automatic retirement read their rows again and leave the deleted one.
 Under Postgres the copy commits only
 over the head it read (`heads_unchanged`), and a head written since refuses it.
 

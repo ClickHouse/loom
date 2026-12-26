@@ -154,12 +154,18 @@ async def skipper(
 async def rejudged[T](write: Callable[[], Awaitable[T]]) -> T:
     """`write`, one batch of an operation over many memories: it reads its heads and the rule,
     leaves the rows the rule protects and commits the rest whole. A commit refused for a row
-    protected since runs it again, which leaves that row too, at most
-    LOOM_PG_ADMISSION_ROUNDS times past the first; then 503 ADMISSION_CONTENDED."""
+    protected since, or on ClickHouse deleted since, runs it again, which leaves that row
+    too, at most LOOM_PG_ADMISSION_ROUNDS times past the first; then 503
+    ADMISSION_CONTENDED."""
     for _ in range(1 + settings.pg_admission_rounds):
-        with suppress(MemoryProtectedError), protection.unanswered():
+        with (
+            suppress(MemoryProtectedError, pg_memory.SourceDeletedError),
+            protection.unanswered(),
+        ):
             return await write()
-    raise pg_memory.AdmissionContendedError("memories of the batch kept turning protected")
+    raise pg_memory.AdmissionContendedError(
+        "memories of the batch kept being protected or deleted while they were written"
+    )
 
 
 async def rejudged_apart[T](
