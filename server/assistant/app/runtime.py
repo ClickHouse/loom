@@ -231,11 +231,14 @@ class Answer:
     # The audience it was read for, as sent once stripped and lower-cased
     # (`Audience.echo`); None for the caller alone.
     audience: str | None = None
+    # The `live` option it applied, as the request sent it; None when it sent none.
+    live: bool | None = None
 
 
 def read_echo(answer: Answer) -> dict[str, Any]:
     """What a chat answer echoes of what it read: its set, home first, and how many named
-    namespaces it left out; the audience (`Answer.audience`), only when one was sent."""
+    namespaces it left out; the audience (`Answer.audience`) and the `live` option, each
+    only when one was sent."""
     answer_set = answer.answer_set
     echo: dict[str, Any] = {
         "namespaces_read": list(answer_set.namespaces),
@@ -243,6 +246,8 @@ def read_echo(answer: Answer) -> dict[str, Any]:
     }
     if answer.audience is not None:
         echo["audience"] = answer.audience
+    if answer.live is not None:
+        echo["live"] = answer.live
     return echo
 
 
@@ -765,8 +770,8 @@ def _steps(answer: Answer) -> list[dict[str, Any]]:
 
 
 @dataclass
-class _Progress:
-    """A live answer's `loom.step` events, each holding every step so far. The first is
+class _StepEvents:
+    """A streamed answer's `loom.step` events, each holding every step so far. The first is
     timed from the answer's opening (`loom.assistant.first_step_ms`); `shown` counts the
     steps the last one held, and `writing` is set once the host's answering step is out."""
 
@@ -788,17 +793,18 @@ async def stream(
     messages: list[dict[str, Any]],
     answer: Answer,
     *,
-    live: bool = False,
+    progress: bool = False,
     options: AskOptions = NO_OPTIONS,
 ) -> AsyncIterator[bytes]:
     """Provisional native output, then checked citations, the completion and the terminal
     marker; a refusal in the checks ends the stream with its error instead, and no
-    completion. `options` are the request's (`AskOptions`)."""
-    answer.mirrored = ticket.mirrored
+    completion. `progress`: a streamed answer, which also sends its steps as they happen
+    and `loom.text_done`. `options` are the request's (`AskOptions`)."""
+    answer.mirrored, answer.live = ticket.mirrored, options.live
     answer.audience = ticket.answer_reach.audience.echo() if ticket.answer_reach else None
     if ticket.mirrored:
         yield b'data: {"mirrored":true}\n\n'
-    chunks = _stream(ticket, messages, answer, live=live, options=options)
+    chunks = _stream(ticket, messages, answer, progress=progress, options=options)
     try:
         while True:
             with private_work() if ticket.mirrored else contextlib.nullcontext():
@@ -828,7 +834,7 @@ async def _stream(
     messages: list[dict[str, Any]],
     answer: Answer,
     *,
-    live: bool,
+    progress: bool,
     options: AskOptions,
 ) -> AsyncGenerator[bytes]:
     state = agent.State(
@@ -853,27 +859,27 @@ async def _stream(
         members=ticket.members,
         narrowed=_narrowed(ticket.answer_reach),
     )
-    progress = _Progress(ticket, answer)
+    step_events = _StepEvents(ticket, answer)
     try:
         async with asyncio.timeout_at(state.ends):
             try:
                 async with contextlib.aclosing(source):
                     async for frame in source:
-                        for chunk in _relayed(frame, state, answer, progress, live=live):
+                        for chunk in _relayed(frame, state, answer, step_events, progress=progress):
                             yield chunk
             finally:
                 # However the loop ended: a failed answer's row says what it searched too.
                 answer.searched = searched(state.receipts)
-                answer.coverage = coverage_union(state.receipts)
+                answer.coverage = coverage_union(state.receipts, state.extra_legs)
                 if (used := state.history_used) is not None:
                     answer.history_used = AssistantHistoryUsed(**asdict(used))
             answer.prompt_tokens, answer.completion_tokens = state.input_tokens, state.output_tokens
-            if live:
+            if progress:
                 yield _event("loom.text_done", answer.run_id)
             checked = await _checked(ticket, answer)
         # The deadline ends with the checks: one that fired while the turn key's marker
         # was written would fail an answer the marker says completed.
-        async with contextlib.aclosing(_ended(ticket, answer, checked, live=live)) as ended:
+        async with contextlib.aclosing(_ended(ticket, answer, checked, progress=progress)) as ended:
             async for chunk in ended:
                 yield chunk
     except TimeoutError as e:
@@ -916,32 +922,37 @@ async def _stream(
 
 
 def _relayed(
-    frame: dict[str, Any], state: agent.State, answer: Answer, progress: _Progress, *, live: bool
+    frame: dict[str, Any],
+    state: agent.State,
+    answer: Answer,
+    step_events: _StepEvents,
+    *,
+    progress: bool,
 ) -> Iterator[bytes]:
     """One frame of the native runtime as the client reads it: the `loom.step` it adds
-    (`live` only), then the frame, its text kept on `answer`. A repeat and a call after the
-    wrap-up did no work, so they add no step; the wrap-up adds the host's own. Calls sent
-    together keep their steps before any of their frames, so the first frame of a call
-    that did work sends them all."""
+    (with `progress` only), then the frame, its text kept on `answer`. A repeat and a call
+    after the wrap-up did no work, so they add no step; the wrap-up adds the host's own.
+    Calls sent together keep their steps before any of their frames, so the first frame of
+    a call that did work sends them all."""
     kind = frame.get("object")
     if kind in ("loom.context", "loom.tool"):
-        grew = len(state.steps) > progress.shown
-        if live and grew and frame.get("outcome") in ("ok", "recoverable"):
-            yield progress.event()
+        grew = len(state.steps) > step_events.shown
+        if progress and grew and frame.get("outcome") in ("ok", "recoverable"):
+            yield step_events.event()
     elif kind == "loom.wrap_up":
         state.steps.append(host_step("wrapping_up"))
-        if live:
-            yield progress.event()
+        if progress:
+            yield step_events.event()
     for choice in frame.get("choices", []):
         text = (choice.get("delta") or {}).get("content")
         if isinstance(text, str):
             # The host's own step, sent just before the first text that is not blank: a
             # turn that goes on to call tools may stream blank text first, and any other
             # text of it fails the answer.
-            if live and not progress.writing and text.strip():
-                progress.writing = True
+            if progress and not step_events.writing and text.strip():
+                step_events.writing = True
                 state.steps.append(host_step("answering"))
-                yield progress.event()
+                yield step_events.event()
             answer.text.append(text)
     if sum(map(len, answer.text)) > settings.assistant_max_output_chars:
         raise AssistantUpstreamError("the answer exceeded its output bound", reason="output_bound")
@@ -950,7 +961,7 @@ def _relayed(
 
 
 async def _ended(
-    ticket: Ticket, answer: Answer, checked: bytes, *, live: bool
+    ticket: Ticket, answer: Answer, checked: bytes, *, progress: bool
 ) -> AsyncGenerator[bytes]:
     """The stream's last events once the answer passed its checks: `checked` (its
     `loom.citations`), `loom.done` with the answer's completion and the request's options
@@ -964,7 +975,7 @@ async def _ended(
     the record."""
     done = completion.build(answer, turn_key_checked=ticket.turn.checked)
     try:
-        if live:
+        if progress:
             await turn_keys.complete(ticket.turn, run_id=answer.run_id)
         else:
             # Its response ends its turn key, and holds its slot as long.
@@ -1027,7 +1038,7 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     return _event(
         "loom.citations",
         answer.run_id,
-        citations=[c.model_dump() for c in answer.citations],
+        citations=[c.model_dump(mode="json") for c in answer.citations],
         support=answer.support,
         unknown_names=answer.unknown_names,
         searched=answer.searched,

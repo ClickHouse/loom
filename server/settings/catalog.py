@@ -71,7 +71,9 @@ class AssistantSettings(BaseModel):
     assistant_enabled: bool = False
     # Model turns, including the final answer; tool calls share a separate total bound.
     assistant_max_steps: int = Field(default=8, ge=1, le=32)
-    # Total host-context and model-selected tool calls allowed in one answer.
+    # Total host-context and model-selected tool calls allowed in one answer: each call
+    # of a live.query request counts as one, and so does a request refused before it is
+    # sent.
     assistant_max_tool_calls: int = Field(default=16, ge=1, le=64)
     # UTF-8 bytes of the complete context, tools and messages included.
     assistant_max_context_bytes: int = Field(default=100000, ge=4096, le=1000000)

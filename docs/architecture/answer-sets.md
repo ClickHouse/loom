@@ -143,6 +143,7 @@ one user's rows under an audience, so such a call naming it is refused before it
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `knowledge.get`, `insights.query`  | Any namespace of the set, named by `namespace` (offered as an enum when the set has more than one), the home one when omitted |
 | `knowledge.search`, `search.query` | The whole set in one call, sent as `namespaces`, home first, whatever the call sent                                           |
+| `live.query`                       | The approved operations of any namespace of the set, each call naming its own as the first part of its `op`                   |
 | Every other op                     | The home namespace                                                                                                            |
 
 `knowledge.search` and `search.query` are the assistant connection's searches that read
@@ -158,7 +159,8 @@ names each source's namespace when they span more than one. The process keeps a 
 audience included, so two sets or two audiences never share one
 (`server.assistant.app.catalogue.read`).
 
-A call naming a namespace outside what its op reads is refused before it is sent,
+A call naming a namespace outside what its op reads, or a `live.query` call whose
+operation belongs to a namespace outside the set, is refused before it is sent,
 `ASSISTANT_UPSTREAM_FAILED`, reason `namespace_not_in_set`; the message names only the
 namespaces the tool may read. A tool of an answer over its home namespace alone takes
 no `namespace` input. Each model turn is judged against every namespace
@@ -170,11 +172,11 @@ only within the set.
 
 ## What an answer says back
 
-| Surface                  | Fields                                                                                                |
-| ------------------------ | ----------------------------------------------------------------------------------------------------- |
-| `assistant.ask`          | `namespaces_read` (the home namespace first), `namespaces_unread_count`, `audience` when one was sent |
-| Chat route, whole answer | The same fields on the response                                                                       |
-| Chat route, stream       | The same fields on the `loom.citations` event                                                         |
+| Surface                  | Fields                                                                                                                          |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `assistant.ask`          | `namespaces_read` (the home namespace first), `namespaces_unread_count`, `audience` when one was sent, `live` when one was sent |
+| Chat route, whole answer | The same fields on the response                                                                                                 |
+| Chat route, stream       | The same fields on the `loom.citations` event                                                                                   |
 
 The answer's ledger row, on either surface, records `out_namespaces_read`, the size of
 the set, `out_namespaces_skipped`, the count left out, and `out_audience`, the kind of
@@ -186,7 +188,7 @@ An answer of `assistant.ask` records its whole set as its run's reads
 own, and its text may hold an item of any namespace of the set, so a write made from it
 is labelled from every one of them.
 
-A build that does not read `namespaces` or an audience answers without these fields;
+A build that does not read `namespaces`, an audience or `live` answers without these fields;
 both SDKs then raise `NotAppliedError` in place of the answer
 ([unknown fields](../reference/http-api.md#unknown-and-removed-fields)).
 

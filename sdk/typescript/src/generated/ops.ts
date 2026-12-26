@@ -112,11 +112,13 @@ export interface AssistantAskInput {
   effort?: "" | "low" | "medium" | "high";
   /** Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads its default answer set, [] the home namespace only. */
   namespaces?: string[] | null;
+  /** Live data in this answer: null offers the named live operations of the namespaces it reads, when they hold any; true also has its searches read their live sourc */
+  live?: boolean | null;
   include_per_item?: boolean | "own" | null;
 }
 
 export interface AssistantCitation {
-  kind: "memory" | "doc" | "help" | "code" | "sql";
+  kind: "memory" | "doc" | "help" | "code" | "sql" | "live";
   text: string;
   verified?: boolean;
   reason?: string;
@@ -140,13 +142,13 @@ export interface AssistantCitation {
   status?: string;
   /** How far readers may rely on the item's source, as graded. */
   authority?: string;
-  /** True when the read covered the cited item completely. */
+  /** True when the read covered the cited item completely; for live, when the call answered ok with every row, not truncated. */
   complete?: boolean;
   /** Where the cited passage sits in its item (its locator). */
   origin?: Record<string, unknown> | null;
   /** The namespace the read found the item in. */
   namespace?: string;
-  /** The name of the source that wrote the item. */
+  /** The name of the source that wrote the item, or the live source a call ran on. */
   source?: string;
   /** The kind of that source, such as wiki. */
   source_kind?: string;
@@ -158,6 +160,16 @@ export interface AssistantCitation {
   sql_digest?: string;
   /** For sql: the document sets an insights.query statement read, in name order; empty for a knowledge.query read. */
   doc_sets?: CitationDocSet[];
+  /** For live: the operation, as <namespace>/<live source>/<operation>. */
+  operation?: string;
+  /** For live: the operation's title, when the answer offered the operation; '' otherwise. */
+  operation_title?: string;
+  /** For live: the digest of the operation and its bound parameters. */
+  parameter_digest?: string;
+  /** For live: when the live source read the rows. */
+  fetched_at?: string | null;
+  /** For live: how many rows the call's reply carried. */
+  row_count?: number | null;
 }
 
 export interface CitationDocSet {
@@ -334,7 +346,7 @@ export interface AssistantCompletion {
   usage: AssistantUsage;
   /** The answer's model turns. */
   steps: number;
-  /** The tool calls its tool budget counted: host context and calls refused as the model can correct; not repeats or calls refused after the wrap-up. */
+  /** The tool calls its tool budget counted: host context, each call of a live request and calls refused as the model can correct; not repeats or calls refused after */
   tool_calls: number;
   /** The answer's id: its tool calls' run_id on the ledger. */
   run_id: string;
@@ -391,6 +403,7 @@ export interface AssistantAskOutput {
   completion?: AssistantCompletion | null;
   namespaces_read?: string[] | null;
   namespaces_unread_count?: number | null;
+  live?: boolean | null;
 }
 
 export interface AssistantFeedbackSubmitInput {
@@ -31407,7 +31420,7 @@ export interface OpMap {
 export const OPS: readonly OpSpec[] = [
   { name: "admin.users", group: "admin", method: "users", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false },
   { name: "agents.connected", group: "agents", method: "connected", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"namespaces": "namespaces_read", "audience": "audience"} },
+  { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"live": "live", "namespaces": "namespaces_read", "audience": "audience"} },
   { name: "assistant.feedback.submit", group: "assistant", method: "feedbackSubmit", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "audit.list", group: "audit", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"document": "", "document_day": "", "document_source": "", "mirror_purges": "", "term_kind": "", "term_name": "", "reply_offset": ""} },
   { name: "audit.reads", group: "audit", method: "reads", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },

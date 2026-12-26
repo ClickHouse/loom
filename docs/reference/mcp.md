@@ -1111,7 +1111,7 @@ The default listing is 9 tools, 22,497 bytes (22.5 KB) and 5,624 tokens. The bud
 | `tasks`, `standard` | 16 | 19,254 | 19.3 | 4,813 |
 | `tracker`, `standard` | 16 | 24,804 | 24.8 | 6,201 |
 | `readonly`, `standard` | 51 | 67,377 | 67.4 | 16,844 |
-| `assistant`, `standard` | 37 | 67,927 | 67.9 | 16,981 |
+| `assistant`, `standard` | 38 | 71,999 | 72.0 | 17,999 |
 | `all`, `standard` | 84 | 135,473 | 135.5 | 33,868 |
 | `context`, `standard` | 4 | 12,868 | 12.9 | 3,217 |
 | `core+context`, `standard` | 11 | 30,261 | 30.3 | 7,565 |
@@ -1125,7 +1125,7 @@ Other combinations of the selectors:
 | `tasks`, `compact` | 16 | 14,148 | 14.1 | 3,537 |
 | `tracker`, `compact` | 16 | 14,914 | 14.9 | 3,728 |
 | `readonly`, `compact` | 51 | 52,344 | 52.3 | 13,086 |
-| `assistant`, `compact` | 37 | 54,496 | 54.5 | 13,624 |
+| `assistant`, `compact` | 38 | 57,460 | 57.5 | 14,365 |
 | `all`, `compact` | 84 | 100,078 | 100.1 | 25,019 |
 | `context`, `compact` | 4 | 10,967 | 11.0 | 2,741 |
 | `core+context`, `compact` | 11 | 21,772 | 21.8 | 5,443 |
@@ -1329,15 +1329,16 @@ server has not read its repositories, no answer says that one is not indexed.
 
 ### The assistant toolset
 
-`?toolset=assistant` is the connection a chat client uses to investigate Loom on behalf
-of the signed-in person: what a namespace holds, how it is used, and cited answers over
-memory, documents and code. The value names `assistant` alone (in any case): a misspelling or a
-union such as `assistant+core` does not resolve and the connection gets the deployment's
-default listing, with no error. The URL the operator configures and a `viewer` token
-carry the guarantee, not the client. A replica one release older does not know the value
-either and serves its default listing, so during a rolling upgrade only the token limits
-the connection: point a client at `?toolset=assistant` once every replica runs a build
-that serves it, and give it a `viewer` token in any case. On it:
+`?toolset=assistant` is the connection a chat client uses to investigate Loom on behalf of
+the signed-in person: what a namespace holds, how it is used, and cited answers over
+memory, documents, code and the approved operations of its live sources. The value names
+`assistant` alone (in any case): a misspelling or a union such as `assistant+core` does
+not resolve and the connection gets the deployment's default listing, with no error. The
+URL the operator configures and a `viewer` token carry the guarantee, not the client. A
+replica one release older does not know the value either and serves its default listing,
+so during a rolling upgrade only the token limits the connection: point a client at
+`?toolset=assistant` once every replica runs a build that serves it, and give it a
+`viewer` token in any case. On it:
 
 - **Only its reads are callable.** A `tools/call` for any other tool, `loom_op`
   included, answers `isError` before the handler runs, whatever the token allows: with
@@ -1357,6 +1358,15 @@ that serves it, and give it a `viewer` token in any case. On it:
   `namespace.audit` and `namespace.summary`); `namespace.audit` reports how many it left out in
   `summary.inspector_calls`. A token whose `consumer` claim names another consumer keeps
   its claim, and its calls are counted.
+- **It runs live operations.** `live.query` is listed: a call runs approved operations
+  of the live sources under the token's reach, each checked by the live plane as on any
+  connection, with its rate and load refusals, and each runs a statement upstream. An ad
+  hoc `sql` or `promql` call runs too, on a live source whose ad hoc switch is on
+  (`LOOM_LIVE_SQL_ENABLED` and the source's own switch), whatever the caller's role; on
+  any other it reads `refused: sql_disabled`. The checks the native assistant makes
+  before it sends a request (named operations only, its tool budget and the time left)
+  apply to its own answers only
+  ([assistant answers](../architecture/live-broker.md#assistant-answers)).
 - **A read that names no namespace reads the token's.** The default is the first
   namespace the token's claim names and may read, not the first it may write: an
   assistant answer's token is minted for one namespace, while its subject's personal
