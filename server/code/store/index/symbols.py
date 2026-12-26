@@ -1306,7 +1306,7 @@ class SymbolsMixin(CodeRepoBase):
         then takes the main table by full key. That side table is sorted by id
         in granules of 8192 rows, so a few hundred scattered ids read most of
         the namespace's slice of it; a caller that holds the qualified names
-        reads `symbols_by_keys` instead."""
+        reads its key, name, kind, signature and span with `symbols_by_keys`."""
         return await self._rows_by_ids(org, ns, symbol_ids, spans=False, collapse=collapse)
 
     async def symbols_by_keys(

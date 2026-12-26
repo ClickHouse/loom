@@ -222,6 +222,36 @@ async def test_the_lane_reads_its_rows_by_the_keys_of_its_name_table(monkeypatch
     assert ctx["go_type_elems"] == {"ColDate32": "Date32"}
 
 
+async def test_the_lane_reads_at_most_500_keys_a_file(monkeypatch) -> None:
+    """A name table that yields more than 500 candidates still reads the first 500, the
+    limit the id read had, however many statements the store splits them into."""
+    from server.code.app.index import ingest_edges
+
+    parsed, table, index = _module()
+    pf = parsed["proto/use_test.go"]
+    qn, sid = candidate_method_keys(pf, table)[0]
+    name, kind = next(
+        (n, k) for n, rows in table.items() for s, q, k in rows if (s, q) == (sid, qn)
+    )
+    extra = [(f"{sid}-{i}", f"{qn}{i}", kind) for i in range(600)]
+    wide = {**table, name: table[name] + extra}
+    assert len(candidate_method_keys(pf, wide)) > 500
+    asked: list[list[tuple[str, str]]] = []
+
+    class Repo:
+        async def symbols_by_keys(self, org: str, ns: str, keys: list[tuple[str, str]]):
+            asked.append(list(keys))
+            return []
+
+    async def module_index(repo, org: str, ns: str):
+        return index
+
+    monkeypatch.setattr(ingest_edges, "_go_module_index", module_index)
+    await ingest_edges._go_lane_context(Repo(), "o", "n", pf, wide)
+    (keys,) = asked
+    assert keys == candidate_method_keys(pf, wide)[:500]
+
+
 async def test_an_empty_module_index_is_not_cached(monkeypatch) -> None:
     """A first backfill may derive a .go file before its go.mod is indexed:
     the index is re-read on the next file instead of an empty one being

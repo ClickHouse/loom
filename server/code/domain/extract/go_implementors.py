@@ -337,10 +337,11 @@ def candidate_method_keys(
     pf: ParsedFile,
     name_table: dict[str, list[tuple[str, str, str]]],
 ) -> list[tuple[str, str]]:
-    """The (qualified_name, symbol_id) keys of the concrete methods whose signatures the
-    interface side wants to check: every `function` row of a method name one of this
-    file's interfaces requires, outside this file. The ingest reads their rows once, by
-    key, and hands the signatures in as `go_method_sigs`."""
+    """The (qualified_name, symbol_id) keys of every row outside this file that the Go lane
+    reads: the methods an interface here requires, the fields a receiver chain types
+    through, the bound types' struct and type rows, and the consts and vars the receivers
+    name. The ingest reads them once, by key, for `go_method_sigs`, `go_struct_embeds`,
+    `go_value_types`, `go_type_elems` and `go_type_aliases`."""
     if pf.lang != "go":
         return []
     local = {s.id for s in pf.symbols}
