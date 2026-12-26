@@ -204,15 +204,18 @@ class NoNeighbours:
 
 
 def readers() -> set[str]:
-    """Every public reader of `TrackerSource`: `checks_source` (the label of the CI history
-    it binds), `lacking` (what the source holds), `read_scope` (what the caller reads of
-    it), `reads_loom` (which store it reads), `admitted_on_loom` (the same, once a binding
-    on Loom's store is admitted) and `repos` (the repositories it binds) send no statement
-    of their own."""
+    """Every public reader of `TrackerSource` that is called after `(org, namespace)`.
+    `checks_source` (the label of the CI history it binds), `lacking` (what the source
+    holds), `read_scope` (what the caller reads of it), `reads_loom` (which store it
+    reads), `admitted_on_loom` (the same, once a binding on Loom's store is admitted) and
+    `repos` (the repositories it binds) send no statement of their own. `located` takes
+    addresses alone and reads Loom's store under the caller's read scope: its statement is
+    held by `test_tracker_loom_reads.py`."""
     not_readers = (
         "admitted_on_loom",
         "checks_source",
         "lacking",
+        "located",
         "read_scope",
         "reads_loom",
         "repos",
