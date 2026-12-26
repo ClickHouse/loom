@@ -753,7 +753,7 @@
           "default": "default",
           "pattern": "^[A-Za-z0-9_.-]*$",
           "type": "string",
-          "description": "The cluster `clusterAllReplicas` reads to find a stopped Loom process's queries on every node (`default` on ClickHouse Cloud). A server without it answers for itself; '' reads only the connected server."
+          "description": "The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse Cloud): a stopped Loom process's queries, and the replicas that must each hold a document vector index's graphs before a search reads them. A server without it answers for itself; '' reads only the connected server. A ClickHouse of more than one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name the server does not know the gate checks only the server each read reaches, and a cluster with a replica that does not answer leaves every graph cold."
         },
         "ch_database": {
           "default": "loom",
@@ -10537,6 +10537,13 @@
           "minimum": 10,
           "type": "integer",
           "description": "Active parts one vector index or coded copy table may take, 10 to 10,000; on a managed service, whose part limit counts every table, the service's active parts within 4 times this. A clustered copy gets partitions of its own only within it."
+        },
+        "vector_index_read_timeout_ms": {
+          "default": 1000,
+          "maximum": 5000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Milliseconds a search's read of an HNSW graph may take, 100 to 5,000; a slower read is answered by the scan, and that namespace scans for 30 seconds in this process."
         },
         "vector_ivf_codes_multiplier": {
           "default": 50,

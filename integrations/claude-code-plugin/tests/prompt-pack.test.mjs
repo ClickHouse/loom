@@ -84,6 +84,36 @@ test("shouldAsk skips short prompts and slash commands", () => {
   assert.equal(shouldAsk("where do we retry s3 uploads"), true);
 });
 
+test("only a whole continuation skips the code lookup, leaving recall independent", () => {
+  for (const prompt of [
+    "Please continue.",
+    "  YES,  please proceed! ",
+    "Okay, keep going.",
+    "Go ahead, please.",
+    "Please resume the same task.",
+    "Continue where you left off.",
+    "Please continue with the same task and let me know when done.",
+  ]) {
+    assert.equal(shouldRecall(prompt, false), true, prompt);
+    assert.equal(codeLookup(prompt, ""), null, prompt);
+    assert.equal(pickAsked(codeLookup(prompt, ""), ""), false, prompt);
+  }
+  const explicit = "Please continue. Reply with the names of the parser files.";
+  assert.equal(searchQuery(explicit), "Please continue.");
+  assert.equal(codeLookup(explicit, "")?.op, "code.search");
+  for (const prompt of [
+    "Please continue fixing the parser code.",
+    "Please continue. Recheck the tests.",
+    "Keep going and verify the implementation again.",
+    "Please continue with the same task and check parser.py.",
+    "Continue where you left off. Read src/app.py:12 again.",
+    'Find the string "Please continue." in the code.',
+    "Please continue.\n\nWhich files handle timeouts?",
+  ]) {
+    for (const compact of [false, true]) assert.equal(codeLookup(prompt, "", { compact })?.op, "code.search", prompt);
+  }
+});
+
 test("accept follows the index's own abstain and risk label, or a named confidence", () => {
   assert.equal(accept(RES), true);
   assert.equal(accept({ ...RES, abstain: true }), false);

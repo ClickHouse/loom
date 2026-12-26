@@ -1790,6 +1790,7 @@
  "vector_index_memory_budget_bytes": null,
  "vector_index_memory_org_share_max": 1.0,
  "vector_index_part_budget": 2500,
+ "vector_index_read_timeout_ms": 1000,
  "vector_ivf_codes_multiplier": 50,
  "vector_ivf_probes": 64,
  "vector_ivf_target_cluster_rows": 10000,

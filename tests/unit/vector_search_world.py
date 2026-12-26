@@ -5,8 +5,9 @@ every state row they write, for the unit tests of the two ops
 `install` replaces each read of `server/knowledge/app/vector_search_option.py` with the
 world's own: the documents namespace's state row (`World.row`), the slots of every class
 (`World.slots`, `World.memory_slots`), the classes the namespace holds, the caller's
-roles, the memory budget and the deployment states. A write lands in `World.written` and
-in the rows the next read returns.
+roles, the memory budget and the deployment states. Every replica holds every graph
+loaded (`every_graph_warm`). A write lands in `World.written` and in the rows the next
+read returns.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_index as repo
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.settings import settings
+from tests.unit._warm_graphs import every_graph_warm
 
 ORG, NS, MODEL, WIDTH = "acme", "docs", "m", 3072
 GIB = 1 << 30
@@ -150,6 +152,7 @@ async def _value(of: Any) -> Any:
 
 def install(monkeypatch: pytest.MonkeyPatch) -> World:
     w = World()
+    every_graph_warm(monkeypatch)
 
     async def build_state(spec: vi.IndexSpec, org: str, namespace: str, **_: Any) -> vi.IndexState:
         return vi.index_state(w.row if namespace == NS else {"org": org, "namespace": namespace})

@@ -25,12 +25,14 @@ from server.core.ch import statement_timeout
 from server.core.ch_class_settings import traffic_class_settings
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import pg_state, staging
+from server.core.vectors.index import warm as warm_replicas
 from server.core.vectors.index.domain import (
     COUNT_NAMES,
     FILL_SECONDS,
     FILL_TIME_LIMIT_SECONDS,
     METHOD,
     RESCORED_ROWS_PER_GRAPH,
+    SEARCH_READ_MARGIN_SECONDS,
 )
 from server.knowledge.domain.live_chunks import live_chunk_sql, live_copy_sql
 from server.knowledge.domain.vector_copy import TABLE as COPY_TABLE
@@ -326,6 +328,9 @@ def _candidates_of_stored(table: str) -> str:
 
 
 CANDIDATES_OF_STORED = _candidates_of_stored(_INDEX)
+# What each replica runs of the build's warm-up read (`warm`): that candidate read,
+# which loads the namespace's graphs into the replica's cache.
+WARM_EACH = warm_replicas.each_warmed(CANDIDATES_OF_STORED)
 
 
 # What a reader keeps of those candidates: the nearest `k` keys, each once and with its
@@ -677,7 +682,7 @@ def _distances(rows: list[dict[str, Any]]) -> dict[tuple[str, int, int], float]:
     return {_key(r): float(r["distance"]) for r in rows}
 
 
-def _search_settings(count: int, candidate_list: int, seconds: int) -> dict[str, Any]:
+def _search_settings(count: int, candidate_list: int, seconds: float) -> dict[str, Any]:
     """What a read through the index's graph of `count` candidates, its `LIMIT`, is sent
     with. ClickHouse reads no graph for a `LIMIT` above
     `max_limit_for_vector_search_queries` and scans instead, without saying so: each
@@ -687,6 +692,7 @@ def _search_settings(count: int, candidate_list: int, seconds: int) -> dict[str,
         "hnsw_candidate_list_size_for_search": candidate_list,
         "max_limit_for_vector_search_queries": count,
         "max_execution_time": seconds,
+        "timeout_overflow_mode": "throw",
     }
 
 
@@ -714,13 +720,14 @@ async def candidates(
     vector: Sequence[float],
     count: int,
     candidate_list: int,
-    seconds: int,
+    seconds: float,
     ch: _SearchReader | None = None,
 ) -> list[dict[str, Any]]:
     """The `count` index rows of the namespaces nearest to `vector`, nearest first, each
     with its exact distance and whether its version is retired: a search's read
-    through the index. The read has `seconds`, in ClickHouse and in this process."""
-    with statement_timeout(seconds):
+    through the index. The read has `seconds` in ClickHouse, which throws past them, and
+    `SEARCH_READ_MARGIN_SECONDS` more in this process."""
+    with statement_timeout(seconds + SEARCH_READ_MARGIN_SECONDS):
         return await (ch or _default_client()).query_all(
             CANDIDATES,
             params={
@@ -757,7 +764,7 @@ async def filter_matches(
     return int(rows[0]["n"]) if rows else 0
 
 
-async def candidates_of_stored(
+async def warm(
     org: str,
     namespace: str,
     *,
@@ -767,15 +774,17 @@ async def candidates_of_stored(
     candidate_list: int,
     seconds: int,
     ch: _CHClient | None = None,
-) -> list[dict[str, Any]]:
-    """The `count` index rows of the namespace nearest to the stored vector of the key
-    `of`, nearest first, each with its exact distance and whether its version is
-    retired. The read has `seconds`, in ClickHouse and in this process."""
+) -> dict[str, float]:
+    """Load the namespace's graphs on every replica with the candidate read of the stored
+    vector of the key `of`; each replica that returned candidates, with its clock's time
+    then. A replica that does not answer is left out (`skip_unavailable_shards`). The
+    read has `seconds`, in ClickHouse and in this process."""
     with statement_timeout(seconds):
-        return await (ch or _default_client()).query_all(
-            CANDIDATES_OF_STORED,
-            params=_stored_params(org, namespace, model, of, count),
-            settings=_search_settings(count, candidate_list, seconds),
+        return await warm_replicas.warm_up(
+            ch or _default_client(),
+            WARM_EACH,
+            _stored_params(org, namespace, model, of, count),
+            read_settings=_search_settings(count, candidate_list, seconds),
         )
 
 
