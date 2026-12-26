@@ -31,11 +31,13 @@ from loom.erasure import N1_REMOVE_WORDS
 
 from server.auth import machines
 from server.cli.settings_cmd import warning_lines
+from server.core import settings_overrides
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.core.schema import preflight
 from server.erasure.app.suppressions import RETURNS
-from server.insights.app import setting_notices
+from server.insights.app import setting_gates, setting_notices
 from server.knowledge.app import source_worker_budget as budget
+from server.knowledge.app.conformance import CONTRACT_DECLARED, CONTRACT_V2, LINK_PATTERNS
 from server.operations.capabilities import capability_snapshot
 from tests.unit.journey_answers import (
     CALLER,
@@ -67,9 +69,15 @@ CLAIM, STORED, PUT, BATCH, COMMIT = (
 )
 # What each server's claim tells a worker it serves while the roll runs: N's fixed words,
 # without the ones a claim adds once the whole fleet runs N (`access_lists` among them),
-# and N-1's, the words before the batches N adds.
+# and N-1's, named as that release served them: none of the batches N adds.
 NEWER_FEATURES = list(budget.WORKER_FEATURES)
-OLDER_FEATURES = NEWER_FEATURES[: NEWER_FEATURES.index(budget.PUT_BATCH)]
+OLDER_FEATURES = [
+    "budget_reservations",
+    CONTRACT_V2,
+    budget.PUT_DATES,
+    CONTRACT_DECLARED,
+    LINK_PATTERNS,
+]
 # The page every reader of the namespace reads, and the page the upstream shares with its
 # owner alone.
 HANDBOOK, SALARIES = "handbook", "salaries"
@@ -449,22 +457,35 @@ def _workers_sync_through_the_roll(journey: Journey) -> None:
         assert journey.bodies(COMMIT, host)[-1]["counts"]["withheld_n1"] == 1
 
 
-def _fleet_gated_changes_are_refused(journey: Journey) -> None:
+def _fleet_behind(monkeypatch: pytest.MonkeyPatch) -> PreconditionFailedError:
+    """N's refusal of `audit_reads_required=bots` at save (`setting_gates.refuse_early`)
+    while an N-1 process serves, with no override stored."""
+
+    async def no_overrides(*, ch: Any = None) -> dict[str, Any]:
+        return {}
+
+    async def behind(ch: Any, migration: int) -> bool:
+        return False
+
+    with monkeypatch.context() as patched, pytest.raises(PreconditionFailedError) as refusal:
+        patched.setattr(settings_overrides, "refresh", no_overrides)
+        patched.setattr(machines, "fleet_at", behind)
+        asyncio.run(setting_gates.refuse_early(SETTING, "bots", clear=False, ch=object()))
+    return refusal.value
+
+
+def _fleet_gated_changes_are_refused(journey: Journey, monkeypatch: pytest.MonkeyPatch) -> None:
     """While an N-1 process serves, a receipt setting older builds ignore and an index
     method change are refused, and nothing is stored."""
-    behind = PreconditionFailedError(
-        f"{SETTING}=bots needs every live process on the release that applies it; an older "
-        f"one is still serving. Set {SETTING} once the rollout ends.",
-        reason="fleet_not_ready",
-        setting=SETTING,
-    )
+    behind = _fleet_behind(monkeypatch)
     journey.queue(
         refused("admin/settings.set", behind),
         _method_set(False),
         refused("knowledge.vector_search_set", machines.rollout_refusal()),
     )
     set_bots = ["call", "/v1/admin/settings.set", f"name={SETTING}", "value=bots"]
-    assert "fleet_not_ready" in journey.loom(*set_bots, exits=1).err
+    err = journey.loom(*set_bots, exits=1).err
+    assert "fleet_not_ready" in err and behind.message in err, err
     printed = journey.loom(
         "knowledge", "vector-search", "set", "ivf", "--namespace", NAMESPACE, "--apply", exits=1
     )
@@ -635,7 +656,7 @@ def test_a_rolling_upgrade_withholds_permissioned_rows_and_rollback_keeps_source
 
     _roll_starts(journey)
     _workers_sync_through_the_roll(journey)
-    _fleet_gated_changes_are_refused(journey)
+    _fleet_gated_changes_are_refused(journey, monkeypatch)
     _backfill_and_builds_show_their_progress(journey)
     _fleet_gated_changes_apply_once_the_roll_ends(journey)
     _labelled_writes_wait_for_the_label_release(journey)

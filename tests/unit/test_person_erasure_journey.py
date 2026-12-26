@@ -707,9 +707,14 @@ def test_an_admin_reviews_entity_suggestions_and_erases_a_person(
     )
 
     # Outcome: the two records were one entity only while the `same` decision held them,
-    # each account a preview matched was shown with the step that found it, and the
-    # verified pack holds each erasure with no residue in what its requester confirmed.
+    # each account a preview matched was shown with the step that found it, each admin's
+    # preview, export and erasure was sent as that admin, and the verified pack holds
+    # each erasure with no residue in what its requester confirmed.
     assert [b["decision"] for b in journey.bodies("entity.decide")] == ["same", "revoke"]
+    org, platform, r1 = ORG_ADMIN, PLATFORM, R1_ADMIN
+    assert journey.callers("erasure.speaker_preview") == [org, platform, r1, org]
+    assert journey.callers("erasure.export") == [org, platform, r1, org]
+    assert journey.callers("erasure.request") == [org, platform, r1, org, org]
     assert [r["erasure_id"] for r in written] == [
         "er-org-1", "er-plat-2", "er-r1-3", "er-all-4", "er-user-5",
     ]  # fmt: skip

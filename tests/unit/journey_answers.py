@@ -39,7 +39,7 @@ from loom.retry import RetryPolicy
 from pydantic import TypeAdapter
 
 from server.auth.route_models import WhoamiAnswer
-from server.core.errors import LoomServerError, classified
+from server.core.errors import LoomServerError, classified, error_help_link
 from server.insights.app.admin_models import SettingSetOutput, SettingsListOutput
 from server.insights.domain.compliance import MANIFEST_SENTENCES
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -104,9 +104,11 @@ def served(op: str, body: Any) -> Answer:
 
 
 def refused(op: str, error: LoomServerError) -> Answer:
-    """`op` refused with `error`, its body and headers as the server's handler sends them."""
+    """`op` refused with `error` as the server's handler answers a call no mirror marked:
+    its status, its body, and its headers with the help link of its code."""
     detail = classified(error.to_detail(), error.status_code)
-    return Answer(op, error.status_code, {"detail": detail}, error.headers() or {})
+    headers = {**(error.headers() or {}), "Link": error_help_link(detail["code"])}
+    return Answer(op, error.status_code, {"detail": detail}, headers)
 
 
 def whoami(subject: str) -> Answer:
@@ -188,9 +190,13 @@ class Journey:
         """What each request of `op` sent, in order; to `host` alone when given."""
         return [s.body for s in self.sent if s.op == op and host in ("", s.host)]
 
+    def callers(self, op: str) -> list[str]:
+        """The caller each request of `op` was sent as, in order."""
+        return [s.caller for s in self.sent if s.op == op]
+
     def loom(self, *argv: str, exits: int = 0) -> Printed:
         """`loom <argv>` as the console command runs it, which must exit with `exits`."""
-        from server.cli.app import main
+        from server.cli import main
 
         code = main(list(argv))
         printed = Printed(code, *self._capsys.readouterr())

@@ -163,14 +163,16 @@ def test_an_admin_separates_rotates_and_reviews_stored_credentials(
     ]
 
     # Outcome: no answer or pack byte holds a credential value, each credential is listed
-    # to the admins of the scope that owns it, and the disabled bot's and the revoked
-    # person's rows left every list.
+    # to the admins of the scope that owns it, each listing and write was sent as the
+    # admin whose step it is, and the disabled bot's and the revoked person's rows left
+    # every list.
     assert all(_no_value(json.loads(line)) for line in lines)
     assert ("9f" * 32).encode() not in pack  # the sync-worker profile's digest stays out
     assert {r["namespace"] for r in listed["credentials"] if r["owner_scope"] == "namespace"} == {
         "team"
     }
     assert b"cr-bot-old" not in pack and b"dee@example.com" not in pack
+    assert journey.callers("credentials.list") == [ORG_ADMIN, R1_ADMIN, ORG_ADMIN]
     assert [s.op for s in journey.sent if s.caller == PLATFORM] == [
         "admin/bots.disable",
         "admin/revoke_subject",

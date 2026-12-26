@@ -8,10 +8,27 @@ from typing import Any
 import httpx
 import pydantic
 import pytest
+from fastapi import FastAPI
 from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
 
+from server.auth import machines
+from server.core.errors import (
+    LoomServerError,
+    PreconditionFailedError,
+    ValidationError,
+    register_exception_handler,
+)
 from server.operations.route_contracts import ROUTE_CONTRACTS
-from tests.unit.journey_answers import ROUTE_MODELS, Answer, Journey, served, token, whoami
+from tests.unit.journey_answers import (
+    ROUTE_MODELS,
+    Answer,
+    Journey,
+    refused,
+    served,
+    token,
+    whoami,
+)
 from tests.unit.served_routes import every_route
 
 
@@ -100,12 +117,42 @@ def test_bodies_are_each_request_of_the_op_in_order_to_the_host_given(
 def test_each_request_records_the_caller_its_token_names(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Fails when a request's caller is not the subject of the token `token` built, or
-    when a token of another shape is read as naming one."""
+    """Fails when a request's caller is not the subject of the token `token` built, when
+    a token of another shape is read as naming one, or when `callers` holds another op's
+    request or changes their order."""
     journey = Journey(capsys)
     for auth in (token("pat@example.com"), "worker-token", ""):
         _post(journey, "memory.get", {}, auth=auth)
-    assert [s.caller for s in journey.sent] == ["pat@example.com", "", ""]
+    _post(journey, "whoami", None, auth=token("kim@example.com"))
+    assert journey.callers("memory.get") == ["pat@example.com", "", ""]
+    assert journey.callers("whoami") == ["kim@example.com"]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(machines.rollout_refusal(), id="retried"),
+        pytest.param(
+            PreconditionFailedError("not yet", reason="fleet_not_ready", setting="s"), id="reason"
+        ),
+        pytest.param(ValidationError("confirm it", code="CONFIRM_REQUIRED"), id="own-code"),
+    ],
+)
+def test_refused_answers_as_the_servers_handler_does(error: LoomServerError) -> None:
+    """Fails when a refusal a journey queues differs from the server handler's answer to
+    the same error in its status, its body or a header: the retry hint and the help link
+    of the code the body names included."""
+    app = FastAPI()
+    register_exception_handler(app)
+
+    @app.post("/v1/op")
+    async def raised() -> None:
+        raise error
+
+    handled = TestClient(app).post("/v1/op")
+    answer = refused("op", error).response()
+    assert (answer.status_code, answer.json()) == (handled.status_code, handled.json())
+    assert dict(answer.headers) == dict(handled.headers)
 
 
 def test_each_route_model_is_the_one_its_route_answers_with() -> None:

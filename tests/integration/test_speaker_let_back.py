@@ -17,10 +17,12 @@ are refused and remove nothing. No let-back wrote the entries' table outside the
 governance journal (`ops.health`'s `governance_journal_bypass`).
 
 A table source assigned to a worker stores each row with its link column. A person
-erasure purged one row and keeps it out whole; once a namespace admin approved a revision
-of the source's spec that declares the rows' link pattern and qualified, Check a link
-answers the row's link `excluded` for the person, and that link lets the row back: its
-next sync stores it, and a meeting written after still stores none of the person's turns.
+erasure purged one row and keeps it out whole. While the revision of the source's spec
+that declares the rows' link pattern has qualified but waits for its approval, the row's
+link names nothing and a let-back by it is refused, removing nothing; once a namespace
+admin approved it, Check a link answers the link `excluded` for the person, and that link
+lets the row back: its next sync stores it, and a meeting written after still stores none
+of the person's turns.
 
 Entries are written in this process with `speaker_suppressions.insert_entry`, as an
 erasure that erased the pages whole writes them; the pages and the meeting are written
@@ -304,11 +306,12 @@ def test_a_purged_rows_link_lets_it_back_once_its_link_pattern_is_approved(
     ch_client: Any,
     worker_source_org: Any,
 ) -> None:
-    """Fails when Check a link does not answer the purged row's link `excluded` for the
-    person with its entry once the link pattern is approved, when the let-back by that
-    link removes nothing or answers another address than the row's, when the row stays
-    out at its next sync, or when the let-back ends the entry or lets the person's turns
-    back into a meeting written after."""
+    """Fails when the purged row's link names it, or lets it back, before the revision
+    that declares the link pattern is approved; when Check a link does not then answer
+    the link `excluded` for the person with its entry; when the let-back by that link
+    removes nothing or answers another address than the row's; when the row stays out at
+    its next sync; or when the let-back ends the entry or lets the person's turns back
+    into a meeting written after."""
     url = control_plane_url
     org, worker = _assigned(
         url, mint_test_token, ch_client, worker_source_org, "let-back-row", reader=TABLE_READER
@@ -322,6 +325,16 @@ def test_a_purged_rows_link_lets_it_back_once_its_link_pattern_is_approved(
     row = assigned_uri(first["source"]["source_id"], "row-8")
     link = PATTERN.format(id="row-8")
     entry = run(lambda: _entry(org, HOME, added=[row]))
+
+    def located() -> dict[str, Any]:
+        answer = _post(url, admin, "knowledge.source.locate", {**scope, "entries": [link]})
+        [answered] = answer["entries"]
+        return dict(answered)
+
+    def held_out() -> list[tuple[str, int]]:
+        listed = _post(url, admin, "erasure.suppressions_list", scope)["entries"]
+        return [(e["entry_id"], e["documents_held_out"]) for e in listed]
+
     qualify_revision(
         url,
         admin,
@@ -333,19 +346,23 @@ def test_a_purged_rows_link_lets_it_back_once_its_link_pattern_is_approved(
         link_pattern=PATTERN,
         link_pattern_check=PASSED,
     )
+    # The qualified revision is not yet the source's spec: its pattern names nothing, so
+    # the link is not recognised and its let-back is refused with the row still held out.
+    waiting = located()
+    assert waiting["matches"] == [], waiting
+    assert waiting["unrecognised"]["sources_without_pattern"] == ["notes"], waiting
+    body = {**scope, "entry_id": entry, "address": link, "confirm": link}
+    refused = _call(url, admin, "erasure.suppressions_remove", body)
+    assert refused.status_code == 422, refused.text[:500]
+    assert refused.json()["detail"]["reason"] == "link_not_recognised"
+    assert held_out() == [(entry, 1)]
+
     approved = _post(url, admin, _ASSIGN, {**_assignment(org, REVISION), "reader": TABLE_READER})
     assert approved["changed"]
-
-    def located() -> dict[str, Any]:
-        answer = _post(url, admin, "knowledge.source.locate", {**scope, "entries": [link]})
-        [match] = answer["entries"][0]["matches"]
-        return match
-
-    found = located()
+    [found] = located()["matches"]
     assert (found["state"], found["address"], found["reason"]) == ("excluded", row, "person")
     assert [(h["entry_id"], h["whole"]) for h in found["holders"]] == [(entry, True)]
 
-    body = {**scope, "entry_id": entry, "address": link, "confirm": link}
     done = _post(url, admin, "erasure.suppressions_remove", body)
     assert (done["removed"], done["address"]) == (True, row)
 
@@ -358,8 +375,7 @@ def test_a_purged_rows_link_lets_it_back_once_its_link_pattern_is_approved(
     stored = _post(url, worker, "knowledge.source.worker.put", put)
     assert (stored["status"], stored["source_uri"]) == ("stored", row)
     _ended(url, worker, org, turn["claim"])
-    after = located()
+    [after] = located()["matches"]
     assert (after["state"], after["address"], after["holders"]) == ("indexed", row, [])
-    [kept] = _post(url, admin, "erasure.suppressions_list", scope)["entries"]
-    assert (kept["entry_id"], kept["documents_held_out"]) == (entry, 0)
+    assert held_out() == [(entry, 0)]
     _later_meeting_keeps_the_turns_out(url, mint_test_token, ch_client, org, HOME)
