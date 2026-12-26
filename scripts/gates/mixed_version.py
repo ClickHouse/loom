@@ -89,7 +89,7 @@ Then it writes from each build and reads from the other, and checks:
   30-second retry, and N-1 answers `compliance.export` as 404; once N-1 has stopped, N
   plans and streams the pack (beside an N-1 with the table, at once);
 - while N-1 serves without the answer feedback table, N's offline assistant answers with
-  no record (`feedback_recorded` false, a note bound of 0), N answers
+  no record (its completion's `feedback_recorded` false, a note bound of 0), N answers
   `assistant.feedback.submit` with a 503 `OVERLOADED` `rollout_incomplete` and a
   30-second retry, and N-1 answers it as 404; once N-1 has stopped, N records its next
   answer and takes its asker's label, and answers a label on the run it left unrecorded
@@ -2498,8 +2498,8 @@ class Scenario:
 
     def answer_feedback_waits_for_the_fleet(self) -> None:
         """N writes no answer feedback row while a replica of a base build without the
-        table serves: that build's erasure has no step for it. N answers with no record
-        (`feedback_recorded` false and no note bound, the answers it counts in
+        table serves: that build's erasure has no step for it. N answers with no record (its
+        completion's `feedback_recorded` false and no note bound, the answers it counts in
         `loom.answer.record_failures`) and refuses a label 503 `OVERLOADED`
         `rollout_incomplete` with a 30-second retry before it reads the run, and a base
         build without the op answers it 404. Once that base build stops, N records its next
@@ -2523,8 +2523,14 @@ class Scenario:
             status, detail = self.answer("N", op, {**probe, "run_id": run_id})
             return status, detail.get("code")
 
+        def taken(answer: dict[str, Any]) -> tuple[Any, Any]:
+            """What the answer's completion says of its record: whether the run takes a
+            label, and the note bound then."""
+            done = answer.get("completion") or {}
+            return done.get("feedback_recorded"), done.get("feedback_note_chars")
+
         def recorded(answer: dict[str, Any]) -> bool:
-            return answer.get("feedback_recorded") is True and labelled(answer["run_id"])[0] == 200
+            return taken(answer)[0] is True and labelled(answer["run_id"])[0] == 200
 
         missing = (404, "RESOURCE_NOT_FOUND")
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
@@ -2556,15 +2562,14 @@ class Scenario:
         time.sleep(max(0.0, base.serving_since + BEAT_READ_S - time.monotonic()))
         unrecorded = asked()
         self.check(
-            (unrecorded.get("feedback_recorded"), unrecorded.get("feedback_note_chars"))
-            == (False, 0),
+            taken(unrecorded) == (False, 0),
             "N answers with no record and no note bound while N-1 serves",
         )
         base.stop()
         try:
             deadline = time.monotonic() + REOPEN_WAIT_S
             answer = asked()
-            while answer.get("feedback_recorded") is not True and time.monotonic() < deadline:
+            while taken(answer)[0] is not True and time.monotonic() < deadline:
                 time.sleep(2)  # until N reads a fleet without N-1
                 answer = asked()
             self.check(

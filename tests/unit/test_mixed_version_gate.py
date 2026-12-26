@@ -1305,7 +1305,10 @@ def test_n_records_no_answer_and_takes_no_label_until_every_process_runs_the_mig
         kept = fault != "never-records" and (fault == "records-beside-n-1" or not below())
         if kept:
             recorded.add(run_id)
-        return {"run_id": run_id, "feedback_recorded": kept, "feedback_note_chars": 2000 * kept}
+        return {
+            "run_id": run_id,
+            "completion": {"feedback_recorded": kept, "feedback_note_chars": 2000 * kept},
+        }
 
     def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
         assert op == "assistant.feedback.submit"

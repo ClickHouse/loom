@@ -10317,8 +10317,6 @@ class AssistantAskOutput(TypedDict, total=False):
     completion: NotRequired[Optional["AssistantCompletion"]]
     namespaces_read: NotRequired[Optional[list[str]]]
     namespaces_unread_count: NotRequired[Optional[int]]
-    feedback_recorded: NotRequired[bool]
-    feedback_note_chars: NotRequired[int]
 
 
 class AssistantCitation(TypedDict, total=False):
@@ -10571,7 +10569,7 @@ class AssistantHistoryUsed(TypedDict, total=False):
 
 
 class AssistantCompletion(TypedDict, total=False):
-    "How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome."
+    "How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome, and"
 
     cost_usd: Required[Optional[float]]
     cost_status: Required[Literal["reported", "estimated", "unknown"]]
@@ -10586,6 +10584,8 @@ class AssistantCompletion(TypedDict, total=False):
     turn_key_checked: NotRequired[Optional[bool]]
     effort_applied: NotRequired[bool]
     outcome: Required[Literal["ok", "ok_partial", "ok_unsupported", "no_answer", "needs_choice"]]
+    feedback_recorded: NotRequired[bool]
+    feedback_note_chars: NotRequired[int]
 
 
 class AssistantUsage(TypedDict, total=False):

@@ -422,7 +422,7 @@ CREATE TABLE IF NOT EXISTS loom.answer_feedback
     `retention_days` UInt16 DEFAULT 365,
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
     INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
-    CONSTRAINT ordinary_namespaces_only CHECK NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')
+    CONSTRAINT ordinary_namespaces_only CHECK NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(answered_at)

@@ -21467,8 +21467,8 @@ in ClickHouse as before.
      `441_answer_feedback.sql`; `feedback_store.ANSWER_FEEDBACK_MIGRATION`): N-1's erasure
      saga has no step for the table, so N writes no row while any live replica has a
      schema version below 441, or no heartbeat has been read. Until then an answer streams
-     with no record (`feedback_recorded` false, counted in `loom.answer.record_failures`),
-     and `assistant.feedback.submit` answers 503 `OVERLOADED`
+     with no record (its completion's `feedback_recorded` false, counted in
+     `loom.answer.record_failures`), and `assistant.feedback.submit` answers 503 `OVERLOADED`
      (`reason: "rollout_incomplete"`, `retry_after_s` 30) before it reads the run. N-1
      answers the operation as unknown (404), and a label on a run N-1 answered answers
      404, since that run has no record. N-1 neither reads nor erases the rows, so before a
@@ -21590,9 +21590,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   a 422 `CREDENTIAL_REFUSED` (`recording_scope_waits_for_the_fleet`, rule 620; skipped
   where the base build has the migration);
 - while a base build without the answer feedback table serves, this build's offline
-  assistant answers with no record (`feedback_recorded` false), this build answers
-  `assistant.feedback.submit` with a 503 `OVERLOADED` `rollout_incomplete` and a
-  30-second retry, and the base build answers it as 404; once the base build has
+  assistant answers with no record (its completion's `feedback_recorded` false), this
+  build answers `assistant.feedback.submit` with a 503 `OVERLOADED` `rollout_incomplete`
+  and a 30-second retry, and the base build answers it as 404; once the base build has
   stopped, this build records its next answer and takes its asker's label, and answers a
   label on the run it left unrecorded as 404 `RESOURCE_NOT_FOUND`; beside a base build
   with the table, it records an answer at once (`answer_feedback_waits_for_the_fleet`,

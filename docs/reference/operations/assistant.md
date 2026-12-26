@@ -46,8 +46,6 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `completion` | `AssistantCompletion \| None` | How the answer ran: its cost, time, usage, ids and outcome. |
 | `namespaces_read` | `list[str] \| None` | The namespaces this answer read, the home namespace first: exactly what its token holds. |
 | `namespaces_unread_count` | `int \| None` | The requested namespaces left out: unknown, unreadable, outside the audience or not delegable, counted together and never named. |
-| `feedback_recorded` | `bool` | True when this answer's record was stored, so assistant.feedback.submit can label its run. |
-| `feedback_note_chars` | `int` | Characters a feedback note may hold now (answer_feedback_note_chars); 0 when the answer takes no feedback or the server takes no note. |
 
 ## `assistant.feedback.submit`
 

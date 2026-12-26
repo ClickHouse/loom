@@ -12302,16 +12302,6 @@ fn assistant_ask() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "assistant.ask:namespaces_unread_count"
     );
-    assert_eq!(
-        encoded["feedback_recorded"],
-        serde_json::from_str::<serde_json::Value>("false").unwrap(),
-        "assistant.ask:feedback_recorded"
-    );
-    assert_eq!(
-        encoded["feedback_note_chars"],
-        serde_json::from_str::<serde_json::Value>("0").unwrap(),
-        "assistant.ask:feedback_note_chars"
-    );
 }
 #[test]
 fn assistant_feedback_submit() {

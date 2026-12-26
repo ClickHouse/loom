@@ -890,11 +890,12 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     """A public 403 that remains catchable as ``PermissionError`` internally.
 
     Domain callers handle authorization failures as ``PermissionError``
-    while the transport receives the stable structured error code. A knowledge report
-    or a correction answers it when the directory ties the token to two accounts: the
-    record needs one person. `knowledge.corrections.checkpoint` and
-    `knowledge.corrections.close` answer it to an admin of the namespace who did not open
-    the correction: its opener records the stages and the result. A document's
+    while the transport receives the stable structured error code. A knowledge report,
+    a correction or an answer's label (`assistant.feedback.submit`) answers it when the
+    directory ties the token to two accounts: the record needs one person.
+    `knowledge.corrections.checkpoint` and `knowledge.corrections.close` answer it to an
+    admin of the namespace who did not open the correction: its opener records the stages
+    and the result. A document's
     protection and a namespace's protected prefixes are changed only by a person over
     HTTP (`reason: person_only`, with `refused_action`), which is also the answer to an
     agent's setting change that would close marks on protected documents in a namespace
@@ -915,9 +916,8 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     person's: only a team row or the caller's own is set aside, whatever the caller's
     role. Every op answers it with `reason: subject_refused` when the subject a trusted
     caller acts for is refused (revoked, deprovisioned, or an `sa:` subject naming no
-    active bot), and `assistant.feedback.submit` with it when the directory ties the
-    token's person to two accounts. The assistant answers it with `reason`: `org_wide` for
-    an org-wide token, `narrowed` for a token whose reads are narrower than its namespace,
+    active bot). The assistant answers it with `reason`: `org_wide` for an org-wide token,
+    `narrowed` for a token whose reads are narrower than its namespace,
     `token_expires_soon` (with `left_s`) for a token that expires sooner than an answer
     may run, and `no_read` for a caller that cannot read the namespace.
     `grants.create` of `public` answers it with `reason: public_grant_admin` to an admin of

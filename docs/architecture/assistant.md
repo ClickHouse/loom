@@ -1694,12 +1694,19 @@ label its run (`assistant.feedback.submit`). The record keeps the SHA-256 of the
 text, the namespaces it read (home first), the memories and documents it cited that one
 of its reads verified (at most 64, each with its version or revision and, for a document
 `knowledge.get` served, the copy's id), its audience, and its asker. It keeps no text of
-the question or the answer. The answer's last event, its whole chat response and
-`assistant.ask` carry `feedback_recorded`, true once the server confirmed the record
-stored, and `feedback_note_chars`, the characters a note may hold then. `false` means the
-server did not confirm the record, so a label on that run may answer as missing. A
-mirrored answer and an answer whose asker the directory could not fold to one person are
-never recorded. An answer whose write failed or was not confirmed within two seconds
+the question or the answer. The record is written after `loom.citations` and before
+`loom.done`, whose completion, like the completion of the whole chat response and of
+`assistant.ask`, carries `feedback_recorded`, true once the server confirmed the record
+stored, and `feedback_note_chars`, the characters a note may hold then. A client that
+labels the run once `loom.done` arrives finds the record. `false` means the server did not
+confirm the record, so a label on that run may answer as missing; a server that predates
+answer feedback sends neither field. A mirrored answer and an answer whose asker the
+directory could not fold to one person are never recorded. Nor is an answer an erasure
+may have passed: an erasure of a user, or of a namespace the answer read, that had not
+finished when the request arrived, or finished since (`unfinished_since` on the erasure
+ledger), may already have run its step for the table, and a row written then would keep
+what it erased. An erasure ledger that cannot be read leaves the answer unrecorded too.
+An answer whose write failed or was not confirmed within two seconds
 reads `false`, though a write that reached the store before the wait ended may still be
 stored. Every unrecorded answer but a mirrored one counts in
 `loom.answer.record_failures`; an answer that failed or was refused is neither recorded nor
@@ -1708,12 +1715,14 @@ counted.
 A label is one of `correct`, `partly_correct`, `wrong`, `unsure` and `retracted`, with an
 optional note. Who labels comes from the credential alone, never the body: the person it
 stands for, folded onto one spelling as a knowledge report's reporter is, else the token's
-own principal, stored as `automation`. A directory that ties the token to two accounts
-refuses the label (403); one that cannot be read refuses it with a retry (503). A caller
-may label a run it asked (by the same token's principal, or as the same person with any
-token), a run whose audience holds it, or a run whose home and every namespace it read it
-reads now as a viewer. Any other run, a run of another org, a run past retention and a
-run no record names answer alike, as missing (404).
+own principal, stored as `automation`. The stored actor is the credential's principal as
+every write names it: a delegation token's is a process acting for its person, never the
+person. A directory that ties the token to two accounts refuses the label (403); one that
+cannot be read refuses it with a retry (503). A caller may label a run it asked (by the
+same token's principal, or as the same person with any token), a run whose audience holds
+it, or a run whose home and every namespace it read it reads now as a viewer. Any other
+run, a run of another org, a run past retention and a run no record names answer alike,
+as missing (404).
 
 The asker and audience paths depart from the rule that an operation addressed by an
 org-wide id admits only a caller who holds its role on the row's namespace: a person who
@@ -2004,8 +2013,9 @@ read-only database boundary; a model never receives database credentials.
 
 Migration 441 adds `loom.answer_feedback`; a build N-1 never reads it. Nothing writes the
 table until every live replica runs that migration, since an older replica's erasure has
-no step for it: until then an answer streams with no record (`feedback_recorded` false,
-counted in `loom.answer.record_failures`) and `assistant.feedback.submit` answers 503
+no step for it: until then an answer streams with no record (its completion's
+`feedback_recorded` false, counted in `loom.answer.record_failures`) and
+`assistant.feedback.submit` answers 503
 `rollout_incomplete` with a 30-second retry. A build N-1 answers the operation as unknown,
 and a label on a run it answered is missing, as that run has no record
 ([rule 881](rolling-upgrades.md#the-rules)). Historical additive migrations and retained

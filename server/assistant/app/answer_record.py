@@ -12,6 +12,8 @@ from server.assistant.app import evidence
 from server.assistant.domain.feedback import FinishedAnswer, answer_digest
 from server.assistant.store import feedback as feedback_store
 from server.core import instances
+from server.erasure.app import ledger_reads
+from server.erasure.domain.scopes import may_cover
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -37,11 +39,30 @@ def finished_answer(ticket: Ticket, answer: Answer) -> FinishedAnswer:
     )
 
 
-async def record_answer(answer: FinishedAnswer, *, asker: Labeler, answered_at: datetime) -> bool:
+async def _erasure_may_have_passed(answer: FinishedAnswer, asked_s: int) -> bool:
+    """Whether an erasure that may reach a namespace the answer read, or a user's, had not
+    finished when the answer was asked (`asked_s`, wall-clock seconds), or finished since
+    (`ledger_reads.unfinished_since`): its step for the table may already have passed, so
+    a row written now would keep the names and item keys it erased. Raises when the ledger
+    cannot be read, and the caller writes nothing."""
+    rows = await ledger_reads.unfinished_since(
+        answer.org, asked_s, ledger_reads.LEDGER_CLOCK_MARGIN_S
+    )
+    return any(
+        may_cover(str(row["scope_type"]), str(row["scope_value"]), namespace)
+        for row in rows
+        for namespace in answer.namespaces_read
+    )
+
+
+async def record_answer(
+    answer: FinishedAnswer, *, asker: Labeler, answered_at: datetime, asked_s: int
+) -> bool:
     """Write the answer row; False, writing nothing, while a live replica lacks the
-    table's migration, read from the heartbeat rows in memory, so an answer costs no extra
-    query. Raises on a failed insert, and ValueError, with nothing written, on a citation
-    outside the namespaces the answer read."""
+    table's migration, read from the heartbeat rows in memory, or while an erasure may
+    have passed the answer (`_erasure_may_have_passed`). Raises on a failed insert or an
+    unread erasure ledger, and ValueError, with nothing written, on a citation outside the
+    namespaces the answer read."""
     if not instances.every_live_replica_at(feedback_store.ANSWER_FEEDBACK_MIGRATION):
         return False
     row = feedback_store.answer_row(
@@ -51,5 +72,7 @@ async def record_answer(answer: FinishedAnswer, *, asker: Labeler, answered_at: 
         answered_at=answered_at,
         retention_days=settings.answer_feedback_retention_days,
     )
+    if await _erasure_may_have_passed(answer, asked_s):
+        return False
     await feedback_store.insert_rows([row])
     return True

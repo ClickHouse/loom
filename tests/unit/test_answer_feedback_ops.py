@@ -54,12 +54,10 @@ def _auth(subject: str, **kw: Any) -> AuthInfo:
 def _answer_row(**kw: Any) -> dict[str, Any]:
     return {
         "answered_at": ANSWERED,
-        "ts": ANSWERED,
         "namespace": HOME,
         "run_id": RUN,
         "answer_sha256": "c" * 64,
         "namespaces_read": [HOME, READ],
-        "citations": [("memory", READ, "refunds/window", 3, -1, 1, "")],
         "audience": "",
         "user_id": ASKER,
         "actor": f"human:{ASKER}",
@@ -283,7 +281,8 @@ async def test_a_user_audience_admits_its_user_while_the_grants_are_unread(
 async def test_a_delegation_tokens_label_is_the_persons_assertion(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A chat client reading as a person through their consent labels as that person."""
+    """A chat client reading as a person through their consent labels as that person, and
+    its actor is a process: the bot writes for the person, it is not them."""
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda _: True)
     world.answers(_answer_row())
     delegated = _auth(
@@ -300,7 +299,7 @@ async def test_a_delegation_tokens_label_is_the_persons_assertion(
     assert (row["labeler"], row["user_id"], row["actor"], row["source_class"]) == (
         "bo@example.com",
         "bo@example.com",
-        "human:Bo@example.com",
+        "process:Bo@example.com",
         "asserted",
     )
 

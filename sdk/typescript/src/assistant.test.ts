@@ -890,13 +890,13 @@ describe("loom.assistant.stream", () => {
     [{ feedback_recorded: false, feedback_note_chars: 0 }, false, 0],
     [{ feedback_recorded: true, feedback_note_chars: 2000 }, true, 2000],
     [{ feedback_recorded: "yes", feedback_note_chars: 5 }, undefined, undefined],
-  ])("reads whether the answer's run takes a label from %j", async (echo, recorded, chars) => {
-    const stream = sse(chunk("Seven."), { object: "loom.citations", id: "chatcmpl-1", citations: [], ...echo });
-    const { loom } = client(() => new Response(body(stream)));
+  ])("reads whether the answer's run takes a label from the completion %j", async (fields, recorded, chars) => {
+    const done = { object: "loom.done", id: "chatcmpl-1", completion: fields };
+    const { loom } = client(() => new Response(body(sse(chunk("Seven."), done))));
     const last = (await collect(loom)).at(-1);
-    const answer = last?.type === "answer" ? last.answer : undefined;
-    expect([answer?.feedbackRecorded, answer?.feedbackNoteChars]).toEqual([recorded, chars]);
-    if (recorded === undefined) expect(answer).not.toHaveProperty("feedbackRecorded");
+    const completion = last?.type === "answer" ? last.answer.completion : undefined;
+    expect([completion?.feedbackRecorded, completion?.feedbackNoteChars]).toEqual([recorded, chars]);
+    if (recorded === undefined) expect(completion).not.toHaveProperty("feedbackRecorded");
   });
 
   it("posts a label on an answer's run for the given org", async () => {

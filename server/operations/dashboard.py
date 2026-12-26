@@ -319,7 +319,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the assistant for agents and scripts, one whole answer; the Assistant page's "
             "chat will stream from /v1/assistant/chat/completions instead"
         ),
-        "assistant.feedback.submit": f"{NOT_YET_IN_DASHBOARD}: the thumbs under an Ask AI answer",
         "insights.catalog": (
             "the assistant agent's tool, read before it writes SQL; no dashboard page calls "
             "it until the Assistant page's chat"

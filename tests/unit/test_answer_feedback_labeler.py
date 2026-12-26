@@ -114,7 +114,8 @@ async def test_a_token_acting_for_a_person_labels_as_that_person(folds: list[str
                 delegation_id="consent-1",
             ),
             "ada@example.com",
-            "human:Ada@Example.com",
+            # Its bot writes as a process for the person it reads as.
+            "process:Ada@Example.com",
         ),
         (
             _auth(
@@ -160,19 +161,15 @@ async def test_a_bot_with_no_person_behind_it_labels_as_automation(folds: list[s
 
 
 @pytest.mark.parametrize(
-    ("tied", "refusal", "status", "reason"),
-    [
-        (True, AuthInsufficientError, 403, "subject_refused"),
-        (False, BackendUnavailableError, 503, None),
-    ],
+    ("tied", "refusal", "status"),
+    [(True, AuthInsufficientError, 403), (False, BackendUnavailableError, 503)],
 )
 async def test_an_unresolved_person_refuses_the_label_and_records_no_asker(
-    monkeypatch: pytest.MonkeyPatch,
-    tied: bool,
-    refusal: type[Exception],
-    status: int,
-    reason: str | None,
+    monkeypatch: pytest.MonkeyPatch, tied: bool, refusal: type[Exception], status: int
 ) -> None:
+    """Neither refusal carries a reason: `subject_refused` names a refused trusted-caller
+    subject, not a directory that ties two accounts."""
+
     async def unresolved(org: str, subject: str) -> str:
         raise PersonUnresolved("the directory", tied=tied)
 
@@ -183,4 +180,4 @@ async def test_an_unresolved_person_refuses_the_label_and_records_no_asker(
             await feedback.labeler_of(auth, ORG)
         assert await feedback.asker_of(auth, ORG) is None
     assert getattr(raised.value, "status_code", None) == status
-    assert getattr(raised.value, "extra", {}).get("reason") == reason
+    assert "reason" not in getattr(raised.value, "extra", {})

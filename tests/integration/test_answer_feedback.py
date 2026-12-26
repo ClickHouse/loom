@@ -443,13 +443,17 @@ async def test_a_user_erasure_removes_their_labels_answers_and_answers_read_for_
 async def test_a_namespace_erasure_removes_the_answers_that_read_it(
     world: World, ch_client: Any
 ) -> None:
+    """The answer that read the erased namespace goes whole, with the item it cited there
+    and its label, from its home namespace too; an answer that read only its home stays."""
     w = world
-    reading = finished_answer(w.org, w.home, read=[w.read])
+    cited = CitedItem("document", w.read, "kb://acme/refunds.md", 4, 0, True, "d-7")
+    reading = finished_answer(w.org, w.home, read=[w.read], citations=[cited])
     home_only = finished_answer(w.org, w.home)
     for answer in (reading, home_only):
         seed_answer(ch_client, answer, asker=w.asker)
         r = await submit_label(w.client, w.person(w.asker, [w.home]), w.org, answer.run_id, "wrong")
         assert r.status_code == 200, r.text[:400]
+    assert rows_of(ch_client, w.org, reading.run_id)[0]["citations"] == [cited.as_tuple()]
     receipt = await w.erased("namespace", w.read)
     assert receipt["census"]["loom.answer_feedback"] == 0, receipt["census"]
 
@@ -493,7 +497,7 @@ async def test_an_answer_the_assistant_finished_takes_its_askers_label(world: Wo
     assert asked.status_code == 200, asked.text[:400]
     answer = asked.json()
     assert answer["model"] == OFFLINE_MODEL, "the server's assistant is not its offline one"
-    assert answer["feedback_recorded"] is True, answer
-    assert answer["feedback_note_chars"] > 0, answer
+    assert answer["completion"]["feedback_recorded"] is True, answer
+    assert answer["completion"]["feedback_note_chars"] > 0, answer
     labelled = await submit_label(w.client, viewer, w.org, answer["run_id"], "partly_correct")
     assert labelled.status_code == 200, labelled.text[:400]

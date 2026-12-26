@@ -16069,6 +16069,10 @@ pub struct AssistantCompletion {
     #[serde(default = "default_assistant_completion_effort_applied")]
     pub effort_applied: bool,
     pub outcome: AssistantCompletionOutcome,
+    #[serde(default = "default_assistant_completion_feedback_recorded")]
+    pub feedback_recorded: bool,
+    #[serde(default = "default_assistant_completion_feedback_note_chars")]
+    pub feedback_note_chars: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -16106,10 +16110,6 @@ pub struct AssistantAskOutput {
     pub namespaces_read: Option<Vec<String>>,
     #[serde(default = "default_assistant_ask_output_namespaces_unread_count")]
     pub namespaces_unread_count: Option<Integer>,
-    #[serde(default = "default_assistant_ask_output_feedback_recorded")]
-    pub feedback_recorded: bool,
-    #[serde(default = "default_assistant_ask_output_feedback_note_chars")]
-    pub feedback_note_chars: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160989,6 +160989,12 @@ fn default_assistant_completion_turn_key_checked() -> Option<bool> {
 fn default_assistant_completion_effort_applied() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_assistant_completion_feedback_recorded() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_assistant_completion_feedback_note_chars() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_assistant_ask_output_completion() -> Option<AssistantCompletion> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -160997,12 +161003,6 @@ fn default_assistant_ask_output_namespaces_read() -> Option<Vec<String>> {
 }
 fn default_assistant_ask_output_namespaces_unread_count() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
-}
-fn default_assistant_ask_output_feedback_recorded() -> bool {
-    serde_json::from_str("false").expect("schema default")
-}
-fn default_assistant_ask_output_feedback_note_chars() -> Integer {
-    serde_json::from_str("0").expect("schema default")
 }
 fn default_audit_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

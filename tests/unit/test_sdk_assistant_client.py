@@ -1059,7 +1059,7 @@ def test_a_server_that_did_not_apply_what_was_named_raises_in_place_of_the_answe
 
 
 @pytest.mark.parametrize(
-    ("echo", "recorded", "chars"),
+    ("fields", "recorded", "chars"),
     [
         ({}, None, 0),  # a server that predates answer feedback says nothing
         ({"feedback_recorded": False, "feedback_note_chars": 0}, False, 0),
@@ -1067,11 +1067,14 @@ def test_a_server_that_did_not_apply_what_was_named_raises_in_place_of_the_answe
         ({"feedback_recorded": "yes", "feedback_note_chars": "many"}, None, 0),
     ],
 )
-def test_the_answer_says_whether_its_run_takes_a_label(
-    echo: dict[str, Any], recorded: bool | None, chars: int
+def test_the_completion_says_whether_the_run_takes_a_label(
+    fields: dict[str, Any], recorded: bool | None, chars: int
 ) -> None:
-    answer = _collect(_agent(lambda r: httpx.Response(200, content=_over_set(**echo))))[-1]
-    assert (answer.feedback_recorded, answer.feedback_note_chars) == (recorded, chars)
+    reading = _Reading()
+    _read({**DONE, "completion": {**COMPLETION, **fields}}, reading)
+    completion = reading.answer().completion
+    assert completion is not None
+    assert (completion.feedback_recorded, completion.feedback_note_chars) == (recorded, chars)
 
 
 def test_feedback_posts_the_label_for_the_agents_org() -> None:

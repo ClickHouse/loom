@@ -279,7 +279,7 @@ def _sql_match(citation: Citation, receipts: list[Receipt]) -> tuple[Receipt | N
     return sent[0][0], ""
 
 
-def _whole(value: Any, default: int) -> int:
+def _int_or(value: Any, default: int) -> int:
     """`value` as an integer; `default` when it is none or not an integer."""
     try:
         return int(value)
@@ -310,9 +310,9 @@ def cited_items(
                 version = int(_cited_version(citation))
                 item = CitedItem("memory", ns, citation.key, version, -1, True)
             else:
-                revision = _whole(citation.revision or node.get("revision"), 0)
+                revision = _int_or(citation.revision or node.get("revision"), 0)
                 doc_id = str(node.get("doc_id") or "") if receipt.op == "knowledge.get" else ""
-                chunk = _whole(node.get("chunk_idx", -1), -1)
+                chunk = _int_or(node.get("chunk_idx", -1), -1)
                 item = CitedItem("document", ns, citation.source_uri, revision, chunk, True, doc_id)
             items.setdefault((item.kind, item.namespace, item.item_key, item.version), item)
             break

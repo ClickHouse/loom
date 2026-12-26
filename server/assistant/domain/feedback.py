@@ -61,7 +61,8 @@ class FinishedAnswer:
 
 @dataclass(frozen=True, slots=True)
 class AnswerRecord:
-    """An answer row as stored: what a label is checked against and copies."""
+    """An answer row as stored: what a label is checked against and copies. Its
+    citations are not read: a label keeps none."""
 
     org: str
     home: str
@@ -69,7 +70,6 @@ class AnswerRecord:
     answered_at: datetime
     answer_sha256: str
     namespaces_read: tuple[str, ...]
-    citations: tuple[CitedItem, ...]
     audience: str
     user_id: str
     actor: str

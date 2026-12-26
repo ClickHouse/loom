@@ -58,8 +58,11 @@ CREATE TABLE IF NOT EXISTS loom.answer_feedback
     -- No index serves an erasure's predicates, which compare derived values: the saga,
     -- off the request path, reads the org's rows of the table.
     INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
-    -- A private mirror's answers are never recorded, and no code store holds an answer.
-    CONSTRAINT ordinary_namespaces_only CHECK NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')
+    -- Every reserved name is refused (`naming.RESERVED_NAME_PATTERN`): a private mirror's
+    -- answers are never recorded, and neither a code store nor a derived shadow
+    -- (`<namespace>~derived`) is an answer's home.
+    CONSTRAINT ordinary_namespaces_only
+        CHECK NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(answered_at)

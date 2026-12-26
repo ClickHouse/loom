@@ -15,8 +15,8 @@ what that reader may also read.
 The answer's `completion` says how it ran: its cost (None when unknown, never 0 for
 unknown), time, usage, ids and the client's outcome.
 
-`feedback` labels an answer's run (`AssistantAnswer.run_id`) once its answer says it takes
-one (`feedback_recorded`).
+`feedback` labels an answer's run (`AssistantAnswer.run_id`) once its completion says it
+takes one (`AssistantCompletion.feedback_recorded`).
 """
 
 from __future__ import annotations
@@ -145,7 +145,10 @@ class AssistantCompletion:
     `turn_key_checked` is whether the request's turn key was checked: False when the
     server could not check it and answered anyway, None when the request sent no key or
     the server does not read keys. `effort_applied` is whether a model turn was sent with a
-    reasoning effort (False from an older server)."""
+    reasoning effort (False from an older server). `feedback_recorded` is whether the run
+    takes a label (`AssistantClient.feedback`): None from a server that does not say, which
+    predates answer feedback; `feedback_note_chars` the characters a label's note may hold
+    then, 0 when the run takes none."""
 
     cost_usd: float | None
     cost_status: str
@@ -160,6 +163,8 @@ class AssistantCompletion:
     outcome: str
     turn_key_checked: bool | None = None
     effort_applied: bool = False
+    feedback_recorded: bool | None = None
+    feedback_note_chars: int = 0
 
 
 @dataclass(frozen=True)
@@ -233,11 +238,7 @@ class AssistantAnswer:
     `namespaces_read`: the namespaces it read, its own first, then each named one its
     caller (and its `audience`) may read; `namespaces_unread_count`: how many named ones it
     left out, never which; `audience`: the audience it was written for, as the server
-    reads it (stripped and lower-cased), or ''. Each is empty from an older server.
-
-    `feedback_recorded`: whether its run takes a label (`AssistantClient.feedback`); None
-    from a server that does not say, which predates answer feedback. `feedback_note_chars`:
-    the characters a label's note may hold then, 0 when the run takes none."""
+    reads it (stripped and lower-cased), or ''. Each is empty from an older server."""
 
     text: str
     run_id: str
@@ -259,8 +260,6 @@ class AssistantAnswer:
     namespaces_read: tuple[str, ...] = ()
     namespaces_unread_count: int = 0
     audience: str = ""
-    feedback_recorded: bool | None = None
-    feedback_note_chars: int = 0
 
     @property
     def verified(self) -> tuple[AssistantCitation, ...]:
@@ -289,9 +288,6 @@ class _Reading:
     history_used: AssistantHistoryUsed | None = None
     # What the answer echoed of what it read, as the server sent it.
     echo: dict[str, Any] = field(default_factory=dict)
-    # Whether its run takes a label, None when the server did not say, and the note bound.
-    feedback_recorded: bool | None = None
-    feedback_note_chars: int = 0
 
     def answer(self) -> AssistantAnswer:
         read, unread = self.echo.get("namespaces_read"), self.echo.get("namespaces_unread_count")
@@ -316,8 +312,6 @@ class _Reading:
             tuple(str(n) for n in read) if isinstance(read, list) else (),
             _int(unread),
             str(self.echo.get("audience") or ""),
-            self.feedback_recorded,
-            self.feedback_note_chars,
         )
 
 
@@ -404,7 +398,7 @@ def _completion(raw: Any) -> AssistantCompletion | None:
     ):
         cost_usd = float(cost)
     reasoning = usage.get("reasoning")
-    checked = raw.get("turn_key_checked")
+    checked, recorded = raw.get("turn_key_checked"), raw.get("feedback_recorded")
     return AssistantCompletion(
         cost_usd=cost_usd,
         cost_status=str(status) if cost_usd is not None else "unknown",
@@ -425,6 +419,8 @@ def _completion(raw: Any) -> AssistantCompletion | None:
         outcome=str(raw.get("outcome") or ""),
         turn_key_checked=checked if isinstance(checked, bool) else None,
         effort_applied=raw.get("effort_applied") is True,
+        feedback_recorded=recorded if isinstance(recorded, bool) else None,
+        feedback_note_chars=_int(raw.get("feedback_note_chars")),
     )
 
 
@@ -669,9 +665,6 @@ def _read(event: dict[str, Any], reading: _Reading) -> str:
         reading.not_checked = _not_checked(event.get("not_checked"))
         reading.history_used = _history_used(event.get("history_used"))
         reading.echo = {k: event[k] for k in _ECHO if k in event}
-        recorded = event.get("feedback_recorded")
-        reading.feedback_recorded = recorded if isinstance(recorded, bool) else None
-        reading.feedback_note_chars = _int(event.get("feedback_note_chars"))
         return ""
     if kind == "loom.text_retry":
         # The corrected text follows: no earlier piece is part of the answer.

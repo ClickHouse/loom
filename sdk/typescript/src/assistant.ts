@@ -13,8 +13,8 @@
  *       else console.log(event.answer.citations.filter((c) => c.verified));
  *     }
  *
- * `feedback` labels an answer's run (`answer.runId`) once the answer says it takes one
- * (`feedbackRecorded`).
+ * `feedback` labels an answer's run (`answer.runId`) once its completion says it takes one
+ * (`answer.completion.feedbackRecorded`).
  */
 
 import {
@@ -179,6 +179,12 @@ export interface AssistantCompletion {
   /** Whether the request's turn key was checked: false when the server could not check it
    *  and answered anyway; absent when the request sent no key or the server reads none. */
   turnKeyChecked?: boolean;
+  /** Whether the run takes a label (`feedback`); absent from a server that does not say,
+   *  which predates answer feedback. */
+  feedbackRecorded?: boolean;
+  /** The characters a label's note may hold then, 0 when the run takes none; absent with
+   *  `feedbackRecorded`. */
+  feedbackNoteChars?: number;
 }
 
 /** A call the answer asked for after it wrapped up, which was not sent: its op and the label
@@ -245,11 +251,6 @@ export interface AssistantAnswer {
   /** The audience it was written for, as the server reads it (stripped and lower-cased);
    *  '' for none. */
   audience: string;
-  /** Whether its run takes a label (`feedback`); absent from a server that does not say,
-   *  which predates answer feedback. */
-  feedbackRecorded?: boolean;
-  /** The characters a label's note may hold then; absent with `feedbackRecorded`. */
-  feedbackNoteChars?: number;
 }
 
 /** A label on an answer's run; `retracted` withdraws the caller's label. */
@@ -662,6 +663,9 @@ function completionOf(raw: unknown): AssistantCompletion | null {
     effortApplied: raw.effort_applied === true,
     outcome: String(raw.outcome ?? ""),
     ...(typeof raw.turn_key_checked === "boolean" ? { turnKeyChecked: raw.turn_key_checked } : {}),
+    ...(typeof raw.feedback_recorded === "boolean"
+      ? { feedbackRecorded: raw.feedback_recorded, feedbackNoteChars: count(raw.feedback_note_chars) }
+      : {}),
   };
 }
 
@@ -706,10 +710,6 @@ function fold(event: Record<string, unknown>, answer: AssistantAnswer, echo: Rec
     answer.namespacesRead = (Array.isArray(event.namespaces_read) ? event.namespaces_read : []).map(String);
     answer.namespacesUnreadCount = count(event.namespaces_unread_count);
     answer.audience = String(event.audience ?? "");
-    if (typeof event.feedback_recorded === "boolean") {
-      answer.feedbackRecorded = event.feedback_recorded;
-      answer.feedbackNoteChars = count(event.feedback_note_chars);
-    }
     return "";
   }
   // How the answer ran, which the answer carries: no event of its own.

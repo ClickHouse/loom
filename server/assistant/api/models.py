@@ -339,7 +339,8 @@ class AssistantUsage(BaseModel):
 
 
 class AssistantCompletion(BaseModel):
-    """How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome.
+    """How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome, and
+    whether its run takes a label.
 
     Sent once the answer ended and its checks passed."""
 
@@ -387,6 +388,21 @@ class AssistantCompletion(BaseModel):
             "What a client does with the answer: ok, ok_partial, ok_unsupported, no_answer or "
             "needs_choice, in the vocabulary of an error's detail.outcome."
         )
+    )
+    feedback_recorded: bool = Field(
+        default=False,
+        description=(
+            "Whether the answer's record was stored, so assistant.feedback.submit can label "
+            "its run."
+        ),
+    )
+    feedback_note_chars: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Characters a feedback note may hold now (answer_feedback_note_chars); 0 when the "
+            "run takes no label or the server takes no note."
+        ),
     )
 
     @model_validator(mode="after")
@@ -481,12 +497,6 @@ class AssistantAskOutput(AudienceEcho):
     # The requested namespaces left out: unknown, unreadable, outside the audience or not
     # delegable, counted together and never named.
     namespaces_unread_count: int | None = Field(default=None, ge=0)
-    # True when this answer's record was stored, so assistant.feedback.submit can label
-    # its run.
-    feedback_recorded: bool = False
-    # Characters a feedback note may hold now (answer_feedback_note_chars); 0 when the
-    # answer takes no feedback or the server takes no note.
-    feedback_note_chars: int = Field(default=0, ge=0)
 
 
 class AssistantFeedbackSubmitInput(BaseModel):
