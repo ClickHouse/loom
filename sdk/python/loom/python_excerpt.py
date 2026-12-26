@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import ast
 import io
+import keyword
 import re
 import sys
 import tokenize
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -97,9 +99,13 @@ class _Question:
     labels: set[str]
     calls: set[str]
     actions: set[str]
+    attributes: set[str]
+    literal_labels: set[str]
+    compact: bool
+    repeated: set[str]
 
 
-def _question(query: str) -> _Question:
+def _question(query: str, *, compact: bool) -> _Question:
     if type(query) is not str or len(query) > 4096 or not query.strip():
         raise ValueError("Expected a nonempty question of at most 4096 characters")
     query = query.replace("::", ".")
@@ -113,11 +119,14 @@ def _question(query: str) -> _Question:
     names.update(part for pair in qualified for part in pair)
     prose = not qualified and not invoked and all("_" not in name for name in names)
     counts = Counter(re.findall(r"(?<!\S)[a-z]+(?=\s|[.,!?]|$)", query.lower()))
-    labels = {
-        label
-        for label in re.findall(r"\b[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)+\b", query.lower())
-        if prose and _tokens(label)
-    }
+    repeated: set[str] = set()
+    if compact:
+        frequency = Counter(word for name in re.findall(r"\w+", query) for word in _tokens(name))
+        repeated = {word for word, count in frequency.items() if count > 1}
+    # Short labels like X-Id can protect a line even when none of their
+    # words identify a method.
+    literal_labels = set(re.findall(r"\b[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)+\b", query.lower()))
+    labels = {label for label in literal_labels if prose and _tokens(label)}
     # A compound like "hex-encoded" can name a call to hexencode.
     calls = {label.replace("-", "") for label in labels}
     for word in tuple(calls):
@@ -132,6 +141,10 @@ def _question(query: str) -> _Question:
         phrases=_phrases(query) if prose else set(),
         labels=labels,
         calls=calls,
+        attributes={leaf for _, leaf in qualified},
+        literal_labels=literal_labels,
+        compact=compact,
+        repeated=repeated,
         actions={word for word, count in counts.items() if count > 1} if prose else set(),
     )
 
@@ -239,12 +252,20 @@ class _Method:
         return f"{self.owner}.{self.fn.name}" if self.owner else self.fn.name
 
     @property
+    def text(self) -> str:
+        return "\n".join(self.file.lines[n] for n in self.signature + self.body)
+
+    @property
+    def line_count(self) -> int:
+        return len(self.signature) + len(self.body)
+
+    @property
     def protocol(self) -> bool:
         return self.fn.name.startswith("__") and self.fn.name.endswith("__")
 
     @property
     def short_protocol(self) -> bool:
-        return self.protocol and len(self.signature) + len(self.body) <= 6
+        return self.protocol and self.line_count <= 6
 
 
 def _mentioned(method: _Method, query: _Question) -> bool:
@@ -288,7 +309,7 @@ def _mentioned(method: _Method, query: _Question) -> bool:
 
 def _score(method: _Method, query: _Question) -> float:
     fn, owner, file = method.fn, method.owner, method.file
-    body = "\n".join(file.lines[n] for n in method.signature + method.body)
+    body = method.text
     terms = query.words & _tokens(fn.name)
     specific = query.specific.intersection(re.findall(rf"\b{_NAME}\b", body))
     exact = method.qualified or fn.name in query.explicit or fn.name in query.specific
@@ -370,7 +391,7 @@ def _methods(
 def _explicit_functions(ranked: list[_Method], query: _Question) -> list[_Method]:
     # A qualified call names its owner. Only a separate call or quoted name
     # can identify a module function alongside that method.
-    names = query.explicit.difference(leaf for _, leaf in query.qualified)
+    names = query.explicit - query.attributes
     if not names:
         return []
     matches = [m for m in ranked if m.fn.name in names]
@@ -402,18 +423,93 @@ def _seeds(ranked: list[_Method], query: _Question) -> list[_Method]:
     return list(dict.fromkeys(functions + order))[:2]
 
 
+def _terms(method: _Method, query: _Question) -> set[str]:
+    return _tokens(method.text) & query.words
+
+
+def _named_value(node: ast.expr, query: _Question) -> bool:
+    # The receiver can have a different name inside a helper.
+    if isinstance(node, ast.Attribute):
+        return node.attr in query.attributes
+    return (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and node.value.lower() in query.literal_labels
+    )
+
+
+def _named_lines(method: _Method, query: _Question) -> Iterator[int]:
+    # A field inside a lambda is visible evidence even though the outer
+    # function does not necessarily execute the lambda's calls.
+    if not (query.attributes or query.literal_labels):
+        return
+    visible = set(method.signature + method.body)
+    for node in ast.walk(method.fn):
+        if isinstance(node, ast.expr) and _named_value(node, query):
+            for number in range(node.lineno, (node.end_lineno or node.lineno) + 1):
+                if number in visible:
+                    yield number
+
+
+def _identified(method: _Method, query: _Question) -> bool:
+    exact = query.specific | query.explicit
+    return (
+        method.qualified
+        or method.fn.name in exact
+        or (method.type_query and method.fn.name in query.names)
+        or bool(exact and exact.intersection(re.findall(rf"\b{_NAME}\b", method.text)))
+        or _mentioned(method, query)
+        or any(_named_lines(method, query))
+    )
+
+
+def _calls_method(first: _Method, other: _Method) -> bool:
+    return (other.owner, other.fn.name) in first.calls and (
+        not other.owner or first.file is other.file
+    )
+
+
+def _keep_alternative(first: _Method, other: _Method, query: _Question) -> bool:
+    # Keep both candidates when they fit. A weak alternative can otherwise
+    # crowd out the implementation of the named method.
+    if first.line_count + other.line_count <= _PER_FILE:
+        return True
+    if _identified(other, query) or _calls_method(first, other) or _calls_method(other, first):
+        return True
+    if other.type_query:
+        return True
+    if _identified(first, query):
+        return False
+    main, extra = _terms(first, query), _terms(other, query)
+    return bool(extra - main) and len(extra) >= len(main)
+
+
+def _keep_helper(first: _Method, method: _Method, query: _Question) -> bool:
+    if _identified(method, query) or method.fn.name in query.names:
+        return True
+    end = method.fn.end_lineno or method.fn.lineno
+    if any(min(method.declarations) <= n <= end for _, n in method.file.hits):
+        return True
+    if method.line_count <= 6 or len(first.body) == 1:
+        return True
+    # A short wrapper can delegate the entire check to a helper whose
+    # name says little about the error.
+    if len(first.body) <= 5 and _terms(method, query) - _terms(first, query):
+        return True
+    known = _tokens(first.owner) | _tokens(first.fn.name)
+    return bool((_tokens(method.fn.name) & query.words) - known)
+
+
 def _select(ranked: list[_Method], query: _Question) -> list[_Method]:
     selected = _seeds(ranked, query)
     if not selected:
         return []
     first = selected[0]
+    if query.compact and len(selected) == 2 and not _keep_alternative(first, selected[1], query):
+        selected.pop()
     for method in ranked:
-        if (
-            method is not first
-            and (method.owner, method.fn.name) in first.calls
-            and (not method.owner or method.file is first.file)
-        ):
-            if method not in selected:
+        if method is not first and _calls_method(first, method):
+            if method not in selected and (not query.compact or _keep_helper(first, method, query)):
                 selected.append(method)
             break
     # Short data model methods on a named type often need to agree.
@@ -463,7 +559,7 @@ def _allocate(
             if method in sites or current >= cap:
                 continue
             path = method.file.path
-            target = min(cap, len(method.signature) + len(method.body))
+            target = min(cap, method.line_count)
             added = min(remaining, _PER_FILE - used[path], target - current)
             widths[method] += added
             used[path] += added
@@ -523,6 +619,85 @@ def _window(method: _Method, width: int, words: set[str]) -> list[int]:
     return method.body[start : start + width]
 
 
+def _statement_span(
+    method: _Method, width: int, ranges: list[tuple[int, int]], lo: int, hi: int
+) -> list[int]:
+    """Choose an enclosing guard and complete the final statement where possible."""
+
+    def size(first: int, last: int) -> int:
+        return bisect_right(method.body, last) - bisect_left(method.body, first)
+
+    begin = min((a for a, b in ranges if a <= lo <= b and size(a, hi) <= width), default=lo)
+    # Close a nested branch before extending to the rest of a large compound.
+    ends = [b for a, b in ranges if begin < a <= hi <= b and size(begin, b) <= width]
+    end = max(ends, default=hi)
+    if end == hi:
+        end = min((b for a, b in ranges if a <= hi <= b and size(begin, b) <= width), default=hi)
+    return [n for n in method.body if begin <= n <= end]
+
+
+def _focus(method: _Method, width: int, query: _Question, shown: dict[_Method, int]) -> list[int]:
+    window = _window(method, width, query.words)
+    # A repeated name in code gives a more precise location than a word
+    # in a diagnostic string. Complete bodies need no second pass.
+    budget = _PER_FILE // 2
+    if not query.repeated or len(window) <= budget or len(window) == len(method.body):
+        return window
+    hits: Counter[int] = Counter()
+    ranges: list[tuple[int, int]] = []
+    keep = {hit for _, hit in method.file.hits}
+    for node in _nodes(method.fn):
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            identifier = node.id if isinstance(node, ast.Name) else node.attr
+            if _tokens(identifier) & query.repeated:
+                hits[node.lineno] += 1
+        if isinstance(node, ast.stmt) and node.end_lineno:
+            ranges.append((node.lineno, node.end_lineno))
+            if isinstance(node, ast.If) and node.orelse:
+                ranges.append((node.lineno, node.body[-1].end_lineno or node.lineno))
+    if not hits:
+        return window
+    terms = {n: _tokens(method.file.lines[n]) & query.words for n in window}
+
+    def evidence(part: list[int]) -> tuple[int, int, int]:
+        return (
+            sum(hits[n] for n in part),
+            len(set().union(*(terms[n] for n in part))),
+            -min(abs(part[budget // 2] - n) for _, n in method.file.hits),
+        )
+
+    focus = max((window[i : i + budget] for i in range(len(window) - budget + 1)), key=evidence)
+    active = [n for n in focus if hits[n]]
+    if len(active) < 2:
+        return window
+    focused = _statement_span(method, width, ranges, active[0], active[-1])
+
+    # Two mentions of a variable can sit far from the check the question names.
+    def strength(n: int) -> int:
+        # Count words in identifiers and literals. A keyword such as
+        # "raise" cannot make an unrelated exception a stronger match.
+        names = re.findall(rf"\b{_NAME}\b", method.file.lines[n])
+        text = " ".join(w for w in names if not keyword.iskeyword(w))
+        return len(_tokens(text) & query.words)
+
+    peak = max(map(strength, focused), default=0)
+    retained = set(focused)
+    for n in window:
+        if n not in retained and strength(n) > peak:
+            retained.update(_statement_span(method, width - len(retained), ranges, n, n))
+            if len(retained) > width:
+                return window
+    for helper in shown:
+        if _calls_method(method, helper):
+            keep.update(c.lineno for c in method.calls[helper.owner, helper.fn.name])
+    keep.update(_named_lines(method, query))
+    exact = query.specific | query.explicit
+    keep.update(
+        n for n in window if exact.intersection(re.findall(rf"\b{_NAME}\b", method.file.lines[n]))
+    )
+    return sorted(retained) if keep.intersection(window) <= retained else window
+
+
 def _editable(text: str) -> bool:
     return not text.lstrip().startswith(
         ("@", "def ", "async def ", "class ", "from ", "import ", "#")
@@ -555,7 +730,7 @@ def _render(selected: list[_Method], query: _Question, compress: bool) -> Python
             body = (
                 [sites[method]]
                 if method in sites
-                else _window(method, widths[method] - len(method.signature), query.words)
+                else _focus(method, widths[method] - len(method.signature), query, widths)
             )
             for n in method.signature + body:
                 if previous + 1 != n:
@@ -600,6 +775,7 @@ def python_edit_excerpt(
     sources: dict[str, str],
     *,
     compress_callers: bool = True,
+    compact: bool = False,
 ) -> PythonExcerpt:
     """Select at most 42 original lines (32 per file) from supplied Python sources.
 
@@ -608,9 +784,14 @@ def python_edit_excerpt(
     revision. A unique call to a named helper hit can shorten a caller to
     its signature and call site. Names alone cannot establish a call edge.
 
+    With compact=True, omit weak alternatives and narrow long bodies around
+    identifiers that repeat words in the question. This can omit useful context.
+
     Invalid inputs raise ValueError. No eligible body gives an empty excerpt.
     """
-    question = _question(query)
+    if type(compact) is not bool:
+        raise ValueError("Expected a boolean for compact")
+    question = _question(query, compact=compact)
     anchors = _anchors(hits)
     if type(compress_callers) is not bool:
         raise ValueError("Expected a boolean for compress_callers")

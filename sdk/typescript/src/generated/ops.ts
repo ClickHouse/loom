@@ -17089,6 +17089,8 @@ export interface KnowledgeSourceWorkerBatchResult {
   reason?: string;
   error_code?: string;
   retry_after_s?: number;
+  category?: string;
+  retryable?: boolean;
   links_invalid?: number;
   facets_invalid?: number;
   links_refused?: Record<string, number>;

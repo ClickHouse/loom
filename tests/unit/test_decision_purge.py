@@ -75,6 +75,8 @@ class _World:
         # Each mutation sent: its table and what it binds (ids, or rows by identity and key).
         self.sent: list[tuple[str, list[Any]]] = []
         self.mutations_fail = False
+        # The tag each call's mutations carry.
+        self.tags: list[str] = []
         # The names each key's rows hold, each prune of the alias map, and a prune that
         # leaves a row. The names a write adds that the read inside the fence sees. The ids
         # of link rows naming a name whose memory row is gone, and of those the ids with a
@@ -182,10 +184,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def unfinished(*, tables: Any = store.MUTATION_TABLES) -> dict[str, int]:
         return {t: n for t, n in w.running.items() if t in tables}
 
-    async def send_mutations(org: str, ns: str, rows: dict) -> list[str]:
+    async def send_mutations(org: str, ns: str, rows: dict, *, tag: str = "") -> list[str]:
         """As the store decides: the entity rows by the ids they hold, the history of the
         rows none of whose ids they hold, each table only while it runs none."""
         note("mutations")
+        w.tags.append(tag)
         if w.mutations_fail:
             raise RuntimeError("mutations refused")
         held = sorted({i for v in rows.values() for i in v} & w.entity_rows)
@@ -396,6 +399,41 @@ async def test_only_the_extractors_decisions_are_purged(world: _World) -> None:
             ORG, [("team", "someone", "-", "-", "k")], cause="retention", pass_id="p", vectors="now"
         )
     assert world.log == []
+
+
+async def test_keys_of_another_identity_are_purged_without_lineage(world: _World) -> None:
+    shared = ("-", "-", "-")
+    world.instant = True
+    world.versions_left = {"proven_query:q:1"}
+    keys = [("team", *shared, "proven_query:q:1"), ("team", *shared, "proven_query:q:2")]
+    with pytest.raises(ValueError):
+        await app.purge_keys(
+            ORG,
+            [*keys, _key("team", "decision:a")],
+            identity=shared,
+            lineage=False,
+            cause="erasure",
+            pass_id="s1",
+            vectors="now",
+        )
+    assert world.log == []
+    confirmed = await app.purge_keys(
+        ORG,
+        keys,
+        identity=shared,
+        lineage=False,
+        cause="erasure",
+        pass_id="s1",
+        vectors="now",
+        tag="erasure:s1:step",
+    )
+    # Both keys' rows read clean once the history's mutation ran; no edge is read or
+    # written and no page is queued. Every mutation carries the caller's tag.
+    assert confirmed == keys
+    assert world.tags and set(world.tags) == {"erasure:s1:step"}
+    assert not {"edges", "set_edge_state", "focus_resting"} & set(world.log)
+    assert world.edge_writes == [] and world.focused == []
+    assert {step[1] for step in world.identities if step[0] == "incarnations"} == {shared}
 
 
 async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _World) -> None:
@@ -1417,6 +1455,26 @@ async def test_one_mutation_a_table_takes_what_it_holds_of_every_writers_rows() 
     assert history.sql.startswith("ALTER TABLE loom.memory_versions DELETE")
     assert "(agent, user_id, session_id, memory_key) IN {rows:" in history.sql
     assert history.params["rows"] == sorted([c, d])
+
+
+async def test_a_tagged_call_s_mutations_carry_the_tag_in_their_predicate() -> None:
+    """The tag rides each statement's predicate as a tautology, which `system.mutations`
+    keeps in the command for the caller to find its own; an untagged call binds none."""
+    rows = {("agent-x", "-", "-", "note:a"): {"m-a"}, ("agent-y", "-", "-", "note:b"): set()}
+    for tag in ("erasure:e1:step", ""):
+        ch = (
+            RecordingCH()
+            .on("system.mutations", [])
+            .on("FROM loom.entity_edge_rows", [{"id": "m-a"}])
+            .on("FROM loom.entity_triple_rows", [])
+            .on("FROM loom.memory_versions", _history_of(set(rows)))
+        )
+        sent = await store.send_mutations(ORG, "team", rows, tag=tag, ch=ch)
+        assert sent == ["entity_edge_rows", "memory_versions"]
+        for statement in ch.statements(kind="execute"):
+            carried = statement.sql.endswith(" AND ({tag:String} = {tag:String})")
+            assert carried is bool(tag)
+            assert statement.params.get("tag") == (tag or None)
 
 
 async def test_rows_wider_than_one_field_take_one_mutation_a_call() -> None:

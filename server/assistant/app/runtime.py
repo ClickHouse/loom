@@ -60,7 +60,8 @@ from server.assistant.app import (
     turn_keys,
 )
 from server.assistant.app import answer_set as answer_set_app
-from server.assistant.domain import trail
+from server.assistant.app.tools import Receipt, reads_content
+from server.assistant.domain import live_cites, trail
 from server.assistant.domain.answer_set import (
     AnswerSet,
     HomeLeftOut,
@@ -68,6 +69,7 @@ from server.assistant.domain.answer_set import (
     names_to_check,
 )
 from server.assistant.domain.limits import MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS
+from server.assistant.domain.live_cites import LIVE_OP
 from server.assistant.domain.searched import coverage_union, searched
 from server.assistant.domain.steps import LABEL_BY_OP, host_step, step_of, unnamed
 from server.assistant.domain.support import NONE, UNCHECKED, is_abstention
@@ -81,6 +83,7 @@ from server.auth.directory import directory
 from server.auth.jwt import AuthInfo, mint_token, new_jti
 from server.auth.session_protection import protected_for
 from server.core import request_tail, request_work, shielded, tenant_slots
+from server.core.background import create_deferred_task
 from server.core.ch import query_tag, set_query_tag
 from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import private_work
@@ -102,6 +105,8 @@ from server.core.read_envelope import Coverage, coverage_withhold, finish_covera
 from server.identity.domain.read_scope import token_read_narrowed
 from server.knowledge.app import outbound_screen, source_access
 from server.knowledge.app.readable import readable_subset
+from server.live.app import proven as live_proven
+from server.live.domain.proven import cited_statements, read_addresses
 from server.llm.customer import refuse_switched_off
 from server.memory.app import run_reads
 from server.observability import inflight, invocation, metrics
@@ -1339,7 +1344,9 @@ async def _verify(ticket: Ticket, answer: Answer) -> None:
     is marked with the reason, and leaves the answer unsupported unless another citation
     verified; a name the build neither serves nor documents, and that no receipt's result
     holds verbatim, is listed and makes it unsupported. Neither withholds its text. The
-    checks' outcome is the answer's quality trail (`_note_trail`)."""
+    checks' outcome is the answer's quality trail (`_note_trail`). When the answer may
+    keep them (`_may_keep_proven`), the ad hoc statements its verified live citations
+    name are handed on to be kept as proven queries (`_keep_proven`)."""
     text = "".join(answer.text)
     receipts = answer.state.receipts if answer.state else []
     spans = answer.state.spans if answer.state else []
@@ -1350,6 +1357,8 @@ async def _verify(ticket: Ticket, answer: Answer) -> None:
         text, receipts, answer.citations, unknown_names=answer.unknown_names
     )
     _note_trail(text, answer)
+    if _may_keep_proven(ticket, answer.state):
+        _keep_proven(ticket, answer.run_id, receipts, answer.citations)
     if answer.state is not None:
         answer.wrapped_up = answer.state.wrapped
         answer.not_checked = _not_checked(answer.state)
@@ -1433,6 +1442,44 @@ async def _record(ticket: Ticket, answer: Answer) -> bool:
         return False
     _offer_to_judge(ticket, ticket.asker_labeler, answer, event, answered_at)
     return True
+
+
+def _may_keep_proven(ticket: Ticket, state: agent.State | None) -> bool:
+    """Whether the answer may keep proven queries. A record is a shared row of its live
+    source's namespace, which every reader of the namespace recalls, so the answer read
+    nothing beyond what they read: one namespace and no mirror, for no audience narrower
+    than the asker's (`_narrowed`), whose conversation the namespace's other readers do
+    not see, no result that holds the text of another namespace or of none
+    (`State.carried`), and no stored content but its live results, whose reads
+    `live_proven.keep` checks. A memory, document or code read may serve a row of one
+    user or one audience, whose values the model could copy into a statement's
+    literals."""
+    if state is None or ticket.mirrored or len(ticket.members) != 1:
+        return False
+    if _narrowed(ticket.answer_reach):
+        return False
+    if state.carried - {(ticket.org, ticket.namespace)}:
+        return False
+    return not any(r.op != LIVE_OP and reads_content(r.op) for r in state.receipts)
+
+
+def _keep_proven(
+    ticket: Ticket,
+    run_id: str,
+    receipts: Sequence[Receipt],
+    citations: Sequence[AssistantCitation],
+) -> None:
+    """Keep the ad hoc statements the verified live `citations` name as proven queries,
+    after the answer, in the request's context so their records are the asker's
+    (`live_proven.keep`). It is handed the address each live call of `receipts` read rows
+    under: if any of them read as one person or for an operation's own audience, none is
+    kept."""
+    if statements := cited_statements(evidence.cited_live_calls(receipts, citations)):
+        replies = (c for r in receipts if r.op == LIVE_OP for c in live_cites.calls(r.result))
+        create_deferred_task(
+            live_proven.keep(ticket.org, run_id, statements, read_addresses(replies)),
+            name="live.proven.keep",
+        )
 
 
 def _not_checked(state: agent.State) -> list[AssistantNotChecked]:

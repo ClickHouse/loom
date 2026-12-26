@@ -154,12 +154,18 @@ async def skipper(
 async def rejudged[T](write: Callable[[], Awaitable[T]]) -> T:
     """`write`, one batch of an operation over many memories: it reads its heads and the rule,
     leaves the rows the rule protects and commits the rest whole. A commit refused for a row
-    protected since runs it again, which leaves that row too, at most
-    LOOM_PG_ADMISSION_ROUNDS times past the first; then 503 ADMISSION_CONTENDED."""
+    protected since, or on ClickHouse deleted since, runs it again, which leaves that row
+    too, at most LOOM_PG_ADMISSION_ROUNDS times past the first; then 503
+    ADMISSION_CONTENDED."""
     for _ in range(1 + settings.pg_admission_rounds):
-        with suppress(MemoryProtectedError), protection.unanswered():
+        with (
+            suppress(MemoryProtectedError, pg_memory.SourceDeletedError),
+            protection.unanswered(),
+        ):
             return await write()
-    raise pg_memory.AdmissionContendedError("memories of the batch kept turning protected")
+    raise pg_memory.AdmissionContendedError(
+        "memories of the batch kept being protected or deleted while they were written"
+    )
 
 
 async def rejudged_apart[T](
@@ -172,11 +178,12 @@ async def rejudged_apart[T](
     memory its key holds under the other name (`keys_held_apart`). `write` asks the test it
     is given of each head over which it would write a served row, and leaves one the test is
     true for; of a proposal that stays one it does not ask, since that takes no memory's
-    place. The test is true for none until a refused commit has the other names read, so a
-    batch no commit refuses sends no statement more. A head that is protected itself is
-    left by `write`'s own test, where its change is one only a person may make."""
+    place. The test is true for none until a commit the rule refused has the other names
+    read, so a batch it refuses nothing of sends no statement more. A head that is protected
+    itself is left by `write`'s own test, where its change is one only a person may make."""
     heads: list[Any] = []
     apart: set[tuple[str, ...]] = set()
+    judged = False  # the rule is on and judges this caller, as a refusal shows
 
     def held(head: Any) -> bool:
         heads.append(head)
@@ -186,11 +193,15 @@ async def rejudged_apart[T](
         return True
 
     async def once() -> T:
-        nonlocal apart
-        if heads:
+        nonlocal apart, judged
+        if judged:
             apart = await keys_held_apart(heads, ch=ch)
-            heads.clear()
-        return await write(held)
+        heads.clear()
+        try:
+            return await write(held)
+        except MemoryProtectedError:
+            judged = True
+            raise
 
     return await rejudged(once)
 
