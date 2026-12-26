@@ -8,12 +8,12 @@ its reason (`EXEMPT`), so a new op fails the census until it is classified. The 
 ops of a source worker's turn that refuse a caller that is no worker before any row
 (`_TURNS`), and the worker's poll, are sent as that caller and once more as a worker,
 where each answers 503 the same way. ClickHouse answers a live shared copy, a matching
-chunk, a matching document and its clock, an anchor of the configured repository, and
-the caller's open user-correction offers, a correction event and a decline, so a
-demotion, a document search, a grep, a covering read, a move and a user-correction
-decision reach the step that asks Postgres, and no other row. The only ClickHouse write
-allowed is a lease in `loom._migration_lock`, such as the per-key lease a write takes in
-ClickHouse, which the Postgres head replaces.
+chunk and its row of the vector copy, a matching document and its clock, an anchor of
+the configured repository, and the caller's open user-correction offers, a correction
+event and a decline, so a demotion, a document search, a grep, a covering read, a move
+and a user-correction decision reach the step that asks Postgres, and no other row. The
+only ClickHouse write allowed is a lease in `loom._migration_lock`, such as the per-key
+lease a write takes in ClickHouse, which the Postgres head replaces.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from fastapi.testclient import TestClient
 from server.core import ch, instances, pg
 from server.core.leases import LOCK_TABLE
 from server.knowledge.app import source_worker_turns
+from server.knowledge.store import lexical, source_candidates
 from server.memory.app import for_file
 from server.memory.store import user_corrections
 from server.observability import capture_consent
@@ -575,14 +576,21 @@ _CHUNK = {
     "source_class": "",
     "distance": 0.1,
 }
+# The two statements a document search reads a chunk by, each taken from the server's own
+# text, so the fake follows a change to either: the ranking of the chunks' rows of the
+# vector copy, up to its scope, and the read of the ranked keys' chunk rows, from its hit
+# columns on.
+_RANKING = lexical.ranked_sql("", keyed=False, limit="", settings="").partition(" WHERE ")[0]
+_HIT_ROWS = f"{source_candidates.HIT_FIELDS} FROM loom.chunks WHERE"
 
 
 @pytest.fixture
 def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     """A Postgres-authority server whose Postgres refuses every connection, over a
-    ClickHouse that answers a live shared copy, a chunk, a document, its clock, an anchor
-    of the configured repository, the caller's open user-correction offers, a correction
-    event and a decline, and no other row, and records each call."""
+    ClickHouse that answers a live shared copy, a chunk and its row of the vector copy, a
+    document, its clock, an anchor of the configured repository, the caller's open
+    user-correction offers, a correction event and a decline, and no other row, and
+    records each call."""
     import asyncpg
 
     from server.transport import http as http_mod
@@ -602,7 +610,10 @@ def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     recording = (
         RecordingCH(strict=False)
         .on("FROM loom.shared FINAL", [_SHARED])
-        .on(re.compile(r"AS distance\s+FROM loom\.chunks\b"), [_CHUNK])
+        # knowledge.search's ranking of the chunk's row of the vector copy, and its read
+        # of the chunk at the ranked key: without both it has no hit to ask Postgres about.
+        .on(_RANKING, [_CHUNK])
+        .on(_HIT_ROWS, [_CHUNK])
         # knowledge.grep's key, size and text reads of the document.
         .on(re.compile(r"SELECT namespace, source_uri\s+FROM loom\.documents FINAL"), [_DOCUMENT])
         .on("length(content) AS text_bytes", [_DOCUMENT])
