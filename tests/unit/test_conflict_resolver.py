@@ -1598,6 +1598,15 @@ async def test_a_count_and_a_duration_do_not_displace_each_other(
         ("The temperature fell from 40 to 25.", "The temperature fell from 31 to 25."),
         ("The rent rose from 1000 to 1700.", "The rent rose from 1200 to 1700."),
         ("The delay is now 500 ms, previously 200 ms.", "The delay is 500 ms."),
+        (
+            "The meeting is at 10:00 on 2025-04-12.",
+            "The meeting is now at 10:00 instead of 09:00 on 2025-04-12.",
+        ),
+        (
+            "The retry limit is 40 for billing.",
+            "The retry limit is 40 instead of 12 for billing.",
+        ),
+        ("The timeout is 200 ms.", "The timeout is 200 ms, up from 100 ms."),
         ("The current office is now Rome. It moved from Paris.", "The current office is Rome."),
     ],
 )
@@ -1848,6 +1857,18 @@ async def test_a_sign_can_be_the_only_difference_in_a_dispute(
         ("The retry limit is 12.", "The retry limit is 40. It was 12."),
         ("The release owner is Sam.", "We switched the release owner from Sam to Pat."),
         ("The meeting is at 12:30.", "The meeting changed from 12:30 to 12:45."),
+        (
+            "The meeting is March 12 at 09:00.",
+            "The meeting changed from March 12 to March 18 at 09:00.",
+        ),
+        (
+            "The deadline is 2025-04-12 at 10:30.",
+            "The deadline changed from 2025-04-12 to 2025-04-18 at 10:30.",
+        ),
+        (
+            "The meeting is at 09:00 on 2025-04-12.",
+            "The meeting is now at 10:00 instead of 09:00 on 2025-04-12.",
+        ),
     ],
 )
 async def test_a_quoted_change_still_needs_a_decision(
@@ -1862,6 +1883,60 @@ async def test_a_quoted_change_still_needs_a_decision(
     await _resolve("newest_wins")
     assert row_env.acted == ([] if linked else [(cr.FLAG, "m1", "m2")])
     assert row_env.audits[0][0]["reason"] == "different_values"
+
+
+@pytest.mark.parametrize("verdict", ["contradiction", "update"])
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("previous", "change", "disputed"),
+    [
+        (
+            "The meeting is at 09:00 on 2025-04-12.",
+            "The meeting is now at 10:00 instead of 09:00 on 2025-04-12.",
+            True,
+        ),
+        (
+            "The meeting is March 12 at 09:00.",
+            "The meeting changed from March 12 to March 18 at 09:00.",
+            True,
+        ),
+        ("The retry limit is 12.", "The retry limit changed from 12 to 40.", True),
+        (
+            "The meeting is at 09:00 on Tuesday.",
+            "The meeting is now at 10:00 instead of 09:00 on Tuesday.",
+            True,
+        ),
+        (
+            "The meeting is at 09:00 on 2025-04-18.",
+            "The meeting is now at 10:00 instead of 09:00 on 2025-04-12.",
+            False,
+        ),
+        (
+            "The retry limit is 12 for billing.",
+            "The retry limit is 40 instead of 12 for shipping.",
+            False,
+        ),
+        ("The retry limit is 12.", "The retry limit changed from 18 to 40.", False),
+        ("The retry limit is 40.", "The retry limit changed from 12 to 40.", False),
+    ],
+)
+async def test_a_quoted_change_can_only_flag_when_the_judge_missed_the_subject(
+    row_env: NS, reverse: bool, verdict: str, previous: str, change: str, disputed: bool
+) -> None:
+    _pair_values(row_env, *((previous, change) if reverse else (change, previous)))
+    row_env.mem.capture_origin = row_env.heads["m2"].capture_origin = "codex"
+    row_env.captured_settings["captured_conflict_policy"] = "resolver_update"
+    row_env.answer = _answer(
+        {**_entry("p1", verdict, 1.0), "same_entity": False, "same_attribute": False}
+    )
+    await _resolve("newest_wins", captured_policy="resolver_update")
+    if disputed:
+        assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+        (entry,) = row_env.audits[0]
+        assert entry["reason"] == "different_values" and entry["verdict"] == verdict
+        assert entry["same_entity"] is False and entry["same_attribute"] is False
+    else:
+        assert not row_env.acted
 
 
 @pytest.mark.parametrize(
@@ -2046,6 +2121,38 @@ async def test_a_quoted_change_still_needs_a_decision(
             "The limit changed from 20 to 40. The next review is due on March 18.",
         ),
         (
+            "The meeting is now at 10:00 instead of 09:00 on 2025-04-12.",
+            "The meeting is now at 10:00 instead of 09:00 on 2025-04-18.",
+        ),
+        (
+            "The retry limit is 40 instead of 12 for billing.",
+            "The retry limit is 40 instead of 12 for shipping.",
+        ),
+        (
+            "The alarm is at 10:00 instead of 09:00 tomorrow.",
+            "The alarm is at 10:00 instead of 09:00 today.",
+        ),
+        (
+            "The retry limit is 40, up from 12 in Asia.",
+            "The retry limit is 40, up from 12 in Europe.",
+        ),
+        (
+            "The timeout is 12, down from 20 for uploads.",
+            "The timeout is 12, down from 20 for downloads.",
+        ),
+        (
+            "The office is now in Rome. It moved from Paris in June.",
+            "The office is now in Rome. It moved from Paris in July.",
+        ),
+        (
+            "The guide is enabled instead of disabled for writer.",
+            "The guide is enabled instead of disabled for reader.",
+        ),
+        (
+            "Use the backup instead of the primary overnight.",
+            "Use the backup instead of the primary today.",
+        ),
+        (
             "The meeting changed from noon to 09:00 on March 12.",
             "The meeting changed from noon to 09:00 on March 18.",
         ),
@@ -2158,8 +2265,9 @@ async def test_only_a_return_to_different_starting_values_keeps_the_pair_open(
     "mode", ["quote", "cross", "allowed", "ordinary", "weak", "other", "renamed"]
 )
 @pytest.mark.parametrize("reverse", [True, False])
-async def test_a_clear_verdict_cannot_hide_a_named_handoff(
-    row_env: NS, mode: str, reverse: bool
+@pytest.mark.parametrize("verdict", ["unrelated", "update", "contradiction"])
+async def test_a_named_handoff_needs_review_even_if_the_judge_misses_the_subject(
+    row_env: NS, mode: str, reverse: bool, verdict: str
 ) -> None:
     a = "The current lead of the reporting team is Taylor."
     b = "The current lead of the reporting team is now Dana, who took over from Taylor."
@@ -2176,7 +2284,10 @@ async def test_a_clear_verdict_cannot_hide_a_named_handoff(
     if mode == "allowed":
         row_env.exceptions["lead/two"] = ("", "")
     _pair_values(row_env, *((a, b) if reverse else (b, a)))
-    row_env.answer = _answer(_entry("p1", "unrelated", 0.92 if mode == "weak" else 1.0))
+    entry = _entry("p1", verdict, 0.92 if mode == "weak" else 1.0)
+    if verdict != "unrelated":
+        entry["same_entity"] = False
+    row_env.answer = _answer(entry)
     await _resolve("manual_review")
     if mode == "quote":
         assert row_env.acted == [(cr.FLAG, "m1", "m2")]
