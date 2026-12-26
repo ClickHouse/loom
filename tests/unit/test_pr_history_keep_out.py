@@ -292,7 +292,7 @@ async def test_a_pass_with_nothing_to_write_reads_no_keep_out(
     keep = w.KeepOut(CFG, w.WORKER_ACTOR)
     assert await w._sync_repo(CFG, repo, w.CodePrHistoryResult(), keep) is True
     repo.get_state.return_value = "2026-12-01"  # the walk's day cursor
-    repo.pr_numbers_merged_on.return_value = set()
+    repo.prs_merged_on.return_value = set()
     assert (await w.walk_window(CFG, repo, months=1, max_prs=2)).prs == 0
     assert world["reads"] == 0 and written == {}
 
@@ -309,7 +309,7 @@ async def test_the_merged_change_walk_writes_a_kept_out_change_without_its_text(
     monkeypatch.setattr(w, "_searched", {})
     repo, written = _repo()
     repo.get_state.return_value = "2026-12-01"  # the walk's day cursor
-    repo.pr_numbers_merged_on.return_value = set()
+    repo.prs_merged_on.return_value = set()
     step = await w.walk_window(CFG, repo, months=1, max_prs=2)
     assert step.prs == 2
     prs = {r["pr_number"]: r for r in written["code_pr_history"]}

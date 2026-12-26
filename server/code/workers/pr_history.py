@@ -362,7 +362,7 @@ async def walk_window(
         _searched[token] = time.monotonic()
 
     while day >= oldest and taken < max_prs and not stop():
-        held = await repo.pr_numbers_merged_on(org, ns, day)
+        held = await repo.prs_merged_on(org, ns, day)
         read: list[Any] = []
         whole = False
         try:
@@ -519,12 +519,12 @@ async def _refetch(cfg: Any) -> closing.Refetch | None:
 # catch-up derives that change from its excerpt, as one no longer merged. A forge answers
 # 404 too for a repository the token cannot see, so the pass reads descriptions again only
 # after a sync in which the same token read the repository.
-_GONE: Final = frozenset({404, 410})
+GONE: Final = frozenset({404, 410})
 
 
 async def _forge_description(cfg: Any, row: Mapping[str, Any]) -> str | None:
     """The description of the merged PR a ledger row records, from the entry's forge in
-    one read, its files unread; None when the forge holds no such merged PR (`_GONE`).
+    one read, its files unread; None when the forge holds no such merged PR (`GONE`).
     Raises the client's `GitHubError` for any other failure, a rate limit or a refusal of
     the token among them, which stops the pass's reads."""
     from server.clients.github import GitHubError
@@ -535,7 +535,7 @@ async def _forge_description(cfg: Any, row: Mapping[str, Any]) -> str | None:
             repo, cfg.github_token, int(row["pr_number"])
         )
     except GitHubError as e:
-        if e.status in _GONE:
+        if e.status in GONE:
             return None
         raise
     return body

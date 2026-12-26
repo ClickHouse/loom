@@ -235,14 +235,14 @@ async def merged_prs_window(
     day: str,
     *,
     base: str = "",
-    skip: Collection[int] = (),
+    skip: Collection[tuple[int, datetime]] = (),
     pace: Callable[[], Awaitable[None]] = _unpaced,
 ) -> AsyncGenerator[MergedPR, None]:
-    """The PRs merged on one UTC day, via the search API, except the numbers in `skip`,
-    each yielded as it is read, so a caller that stops early or meets an error keeps
-    the ones before. `pace` is awaited before each search request (GitHub allows 30 a
-    minute). A search GitHub did not finish (`incomplete_results`) is a GitHubError,
-    so a caller's day cursor stays on that day.
+    """The PRs merged on one UTC day, via the search API, except those in `skip` (a number
+    and the naive UTC time it merged), each yielded as it is read, so a caller that stops
+    early or meets an error keeps the ones before. `pace` is awaited before each search
+    request (GitHub allows 30 a minute). A search GitHub did not finish
+    (`incomplete_results`) is a GitHubError, so a caller's day cursor stays on that day.
 
     merged_at is immutable, so day windows are a gapless, resumable
     backfill cursor (walk backward one day at a time). GitHub search caps
@@ -269,7 +269,12 @@ async def merged_prs_window(
             return
         for item in items:
             number = int(item.get("number") or 0) if isinstance(item, dict) else 0
-            if not number or number in skip:
+            if not number:
+                continue
+            at = _parse_dt(
+                (item.get("pull_request") or {}).get("merged_at") or item.get("closed_at")
+            )
+            if (number, at) in skip:
                 continue
             pr = await _get_object(f"{_API}/repos/{repo}/pulls/{number}", token)
             merged = _parse_dt(pr.get("merged_at"))

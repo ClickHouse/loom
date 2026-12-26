@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from server.clients.github import GitHubError, MergedPR
 from server.code.app import pr_decisions_state
 from server.code.app.index import erasing
 from server.code.domain.index import repos
@@ -787,31 +788,61 @@ async def test_a_pass_stops_starting_prs_at_three_quarters_of_its_deadline(
     assert budget.stop_after - budget.started == pytest.approx(0.75 * spec.deadline_seconds())
 
 
-@pytest.mark.parametrize(
-    ("theirs", "read"),
-    [(None, []), ("Another change", []), ("Retry with backoff", [7])],
-)
-async def test_a_text_is_read_only_as_the_remotes_own_pull_request(
-    world: World, monkeypatch: pytest.MonkeyPatch, theirs: str | None, read: list[int]
+@pytest.mark.parametrize("theirs", [None, 404, "Another change", "Retry with backoff"])
+async def test_the_remotes_own_pull_request_is_what_is_read(
+    world: World, monkeypatch: pytest.MonkeyPatch, theirs: str | int | None
 ) -> None:
     """An entry named after the original whose remote is the fork: PR 7 of the original,
-    queued before, is no PR 7 of the fork."""
+    queued before, is no PR 7 of the fork, and one the fork states too is read with the
+    fork's files and block."""
     asked: list[str] = []
+    fork = MergedPR(
+        7, str(theirs), "ana", [], "f" * 40, datetime(2026, 9, 1), datetime(2026, 9, 1),
+        files=["fork/new.py"], body=WORDS * 6, author_association="OWNER",
+    )  # fmt: skip
 
-    async def merged_pr(repo: str, _token: str, number: int) -> Any:
+    async def merged_pr(repo: str, _token: str, number: int) -> MergedPR | None:
         asked.append(f"{repo}#{number}")
-        return None if theirs is None else SimpleNamespace(title=theirs, body=WORDS * 6)
+        if isinstance(theirs, int):
+            raise GitHubError("not found", status=theirs)
+        return fork if theirs else None
 
+    texts: list[Any] = []
+    extract = worker.extract_pr
+
+    async def heard(org: str, trunk: str, pr: Any, **kw: Any) -> ExtractReport:
+        texts.append(pr)
+        return await extract(org, trunk, pr, **kw)
+
+    monkeypatch.setattr(worker, "extract_pr", heard)
     monkeypatch.setattr("server.clients.github.merged_pr", merged_pr)
-    fork = "https://github.com/fork/shop.git"
-    world.entries = [replace(world.entries[0], git_remote=fork)]
-    body = strip_for_read_back("Retry with backoff", WORDS * 6)
-    world.queue.add(7, body)
+    remote = "https://github.com/fork/shop.git"
+    world.entries = [replace(world.entries[0], git_remote=remote)]
+    world.queue.add(7, strip_for_read_back("Retry with backoff", WORDS * 6))
     result = await worker.run_pass()
-    assert (asked, world.read, result.errors) == (["fork/shop#7"], read, [])
+    read = theirs == "Retry with backoff"
+    assert (asked, world.read, result.errors) == (["fork/shop#7"], [7] if read else [], [])
+    assert [(t.repo, t.files, t.block_claims, t.author_association) for t in texts] == (
+        [("github.com/fork/shop", ("fork/new.py",), (), "OWNER")] if read else []
+    )
     assert result.prs_skipped_replaced == (0 if read else 1)
     row = world.queue.row(7)
     assert (row.state, row.body) == ("read" if read else "skipped", "")
+
+
+async def test_a_remote_that_does_not_answer_leaves_the_text_queued(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def merged_pr(*_a: Any) -> Any:
+        raise GitHubError("bad gateway", status=502)
+
+    monkeypatch.setattr("server.clients.github.merged_pr", merged_pr)
+    remote = "https://github.com/fork/shop.git"
+    world.entries = [replace(world.entries[0], git_remote=remote)]
+    world.queue.add(7)
+    result = await worker.run_pass()
+    assert (world.read, result.prs_skipped_replaced) == ([], 0)
+    assert (world.queue.row(7).state, world.queue.row(7).attempts) == ("queued", 1)
 
 
 async def test_a_repository_named_as_its_remote_is_not_asked_for_again(
