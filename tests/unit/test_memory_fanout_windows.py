@@ -61,6 +61,7 @@ def _ctx(**input_kw: Any) -> SimpleNamespace:
         identity_by_ns={},
         resolved_dates=[],
         search_plan=SimpleNamespace(planes=["fact"]),
+        type_scope=None,
         graph_expanded_by_ns={},
         graph_paths_by_ns={},
         triple_matched_by_ns={},

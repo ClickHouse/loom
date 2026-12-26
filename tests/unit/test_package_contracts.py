@@ -89,6 +89,9 @@ CORE_IO = (
     "server.core.pg_audit_keys",
     "server.core.vectors.index.staging",
 )
+# Core modules a CORE_IO prefix names by spelling alone, which do no I/O: the bound
+# parameter renderers a domain's SQL builder binds a list with.
+CORE_PURE = frozenset({"server.core.ch_params"})
 
 
 def _module_name(path: Path) -> str:
@@ -143,7 +146,8 @@ def allowed(importer: str, imported: str) -> bool:
                 return True
             return (tlayer or "") in rules.get(ilayer, set()) or (same and ilayer == tlayer)
         if tpkg == "core":
-            return not (ilayer == "domain" and imported.startswith(CORE_IO))
+            io = imported.startswith(CORE_IO) and imported not in CORE_PURE
+            return not (ilayer == "domain" and io)
         if ilayer == "domain":
             return tpkg == "settings"
         if ilayer == "store":
@@ -236,6 +240,8 @@ def test_classify_reads_the_layout() -> None:
     assert classify("server.operations.base") == ("operations", "")
     assert classify("server.workers.registry") == ("workers", "")
     assert not allowed("server.erasure.domain.x", "server.core.ch")
+    assert allowed("server.memory.domain.x", "server.core.ch_params")
+    assert not allowed("server.memory.domain.x", "server.core.ch_writes")
     assert allowed("server.erasure.app.saga", "server.erasure.store.census")
     assert not allowed("server.tasks.app.transitions", "server.erasure.store.census")
     assert not allowed("server.core.budgets", "server.tasks.app.transitions")

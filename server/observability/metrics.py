@@ -1092,10 +1092,11 @@ def _init_ontology_instruments(meter: Any) -> None:
         explicit_bucket_boundaries_advisory=_LEASE_WAIT_BOUNDS,
     )
     # Checked per served row against an anchor's neighbourhood, or bound as the type's
-    # entities on an unanchored facts.list.
+    # entities on an unanchored facts.list or a search's namespace; a search's namespace
+    # checked on its ranked hits alone, and a search's type check past its row cap.
     _type_filter_reads = meter.create_counter(
         name="loom.ontology.type_filter_reads",
-        description="facts reads filtered by entity type, by how the filter was applied",
+        description="reads filtered by entity type, by how the filter was applied",
         unit="1",
     )
 
@@ -2206,16 +2207,11 @@ PROCESS_REFUSAL_CODES = (
 def auth_refusal_reason(error: BaseException | None) -> str:
     """The bounded reason for a refused bearer: `missing` when there was
     none, else the `reason` its TokenError was raised with (a `LoomServerError`'s
-    `detail.reason`). A wait under a reason of its own (a provisioning check that cannot
-    run yet) is `unavailable`, the server's state as every other wait is."""
+    `detail.reason`), or `invalid` for one outside `AUTH_REFUSAL_REASONS`."""
     if error is None:
         return "missing"
     reason = getattr(error, "reason", None) or (getattr(error, "extra", None) or {}).get("reason")
-    if reason in AUTH_REFUSAL_REASONS:
-        return str(reason)
-    from server.auth.jwt import AuthUnavailable
-
-    return "unavailable" if isinstance(error, AuthUnavailable) else "invalid"
+    return str(reason) if reason in AUTH_REFUSAL_REASONS else "invalid"
 
 
 @public_only
@@ -4207,9 +4203,11 @@ def record_oriented_read() -> None:
 
 @public_only
 def record_type_filter(*, kind: str) -> None:
-    """Count one facts read with an entity-type filter, by `kind`: `anchored`, checked per
-    served row, or `set`, an unanchored `facts.list` that binds the type's entities
-    (`server.memory.app.facts`)."""
+    """Count one read with an entity-type filter, by `kind`: a facts read `anchored`,
+    checked per served row, or `set`, an unanchored `facts.list` that binds the type's
+    entities (`server.memory.app.facts`); a namespace a search reads, `set` when its legs
+    bind the type's entities or `ranked` when its ranked hits alone are checked, and a
+    search's type check past its row cap, `capped` (`server.memory.app.search.type_check`)."""
     if _type_filter_reads is None:
         return
     try:

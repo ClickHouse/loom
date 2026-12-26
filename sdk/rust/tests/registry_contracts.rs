@@ -1307,6 +1307,11 @@ fn memory_search() {
         "memory.search:fallback_elapsed_ms"
     );
     assert_eq!(
+        encoded["type_check"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.search:type_check"
+    );
+    assert_eq!(
         encoded["retrieval_plan"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.search:retrieval_plan"

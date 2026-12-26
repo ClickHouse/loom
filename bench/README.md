@@ -711,14 +711,17 @@ Latency, throughput and storage at scale.
   behind, the spend cap or a server with auth off withholds the run. Spends: replayed
   assistant answers call the server's model, so `--spend-cap-usd` is required
   ([results](../docs/benchmarks/results.md#load-mix)).
-- **`graph_read_cost.py`** — what the graph reads cost: writes four namespaces
+- **`graph_read_cost.py`** — what the graph reads cost: writes five namespaces
   straight into ClickHouse with the row builders the write path uses (a hub entity in
   100,000 of 1,000,000 co-occurrence pairs; 10,000,000 relations; both at a tenth of
   the size; a tenth of the rows tombstoned and a tenth revised, every fact linked to
-  the row that states it), then sends `facts.list`, `facts.related`, `facts.traverse`,
-  `facts.path` and a graph-mode `memory.search` 50 times each through a server and
-  reports `read_rows` and `read_bytes` a call (`system.query_log`) and the request's
-  p50 and p95. `python -m bench.graph_read_cost --base-url <url> --org <org>` with
+  the row that states it; 2,000,000 type rows over 500,000 entities of 40 accepted
+  types in three levels), then sends `facts.list`, `facts.related`, `facts.traverse`,
+  `facts.path` and a graph-mode `memory.search` 50 times each through a server, and on
+  the typed fixture `memory.search` with no type, by a type whose names the legs bind
+  and by one checked on the ranked hits, and reports `read_rows` and `read_bytes` a call
+  (`system.query_log`) and the request's p50 and p95, with a line for each statement
+  the type adds. `python -m bench.graph_read_cost --base-url <url> --org <org>` with
   `--build`, `--run` or `--erase`; `--fixture` keeps a command to the named fixtures,
   and with `--baseline` a read over its bar exits 1. Free: the server runs the fake
   providers, and `--build` refuses a ClickHouse that holds another organization's
