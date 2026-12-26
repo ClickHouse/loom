@@ -1430,13 +1430,18 @@ async def test_only_unsettled_inverted_bounds_can_override_a_clear_verdict(
 @pytest.mark.parametrize("verdict", ["contradiction", "update", "unrelated"])
 @pytest.mark.parametrize(
     "text",
-    ["The temperature is 15 degrees at latitude {}45.", "Latitude is {}45, temperature is 15."],
+    [
+        "The temperature is 15 degrees at latitude {}45.",
+        "Latitude is {}45, temperature is 15.",
+        "The temperature at latitude {}45 changed from 10 to 15 degrees.",
+        '{{"latitude": {}45, "temperature": 15}}',
+    ],
 )
 async def test_a_signed_latitude_changes_the_location_of_the_reading(
     row_env: NS, reverse: bool, verdict: str, text: str
 ) -> None:
-    left = text.format("−")
-    right = text.format("")
+    left = text.format("-" if text.startswith("{") else "−")
+    right = text.format("").replace("changed from 10 to", "is")
     row_env.mem.conflict_with = ["m2"]
     _pair_values(row_env, *((left, right) if reverse else (right, left)))
     row_env.answer = _answer(_entry("p1", verdict, 1.0))
@@ -1450,11 +1455,12 @@ async def test_a_signed_latitude_changes_the_location_of_the_reading(
 
 @pytest.mark.parametrize("reverse", [True, False])
 @pytest.mark.parametrize("low", ["-5", "6"])
+@pytest.mark.parametrize("predicate", ["is", "changed from 2 to"])
 @pytest.mark.parametrize("verdict", ["update", "contradiction", "unrelated"])
 async def test_compatible_bounds_do_not_conflict_and_inverted_bounds_need_review(
-    row_env: NS, reverse: bool, low: str, verdict: str
+    row_env: NS, reverse: bool, low: str, verdict: str, predicate: str
 ) -> None:
-    minimum = f"The minimum storage temperature is {low} degrees."
+    minimum = f"The minimum storage temperature {predicate} {low} degrees."
     maximum = "The maximum storage temperature is 5 degrees."
     row_env.mem.conflict_with = ["m2"]
     _pair_values(row_env, *((minimum, maximum) if reverse else (maximum, minimum)))

@@ -440,6 +440,30 @@ async def test_a_signed_value_at_the_same_location_can_still_conflict(env: NS, t
 
 
 @pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        (
+            "The temperature at latitude -45 changed from 10 to 15 degrees.",
+            "The temperature at latitude 45 is 15 degrees.",
+        ),
+        (
+            "The minimum storage temperature changed from 2 to 4 degrees.",
+            "The maximum storage temperature is 5 degrees.",
+        ),
+    ],
+)
+async def test_a_stated_change_at_another_location_or_the_other_bound_can_coexist(
+    env: NS, reverse: bool, a: str, b: str
+) -> None:
+    old, new = (b, a) if reverse else (a, b)
+    env.rows[:] = [_row(_P1, "records/first", json.dumps(old), 0.065)]
+    result = await _check(json.dumps(new), resolved_policy="newest_wins")
+    assert result.verdict == "clear"
+    assert not result.review and not result.peers
+
+
+@pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("distance", [0.01, 0.065, 0.16])
 @pytest.mark.parametrize(("low", "high"), [("-5", "5"), ("−5", "6"), ("0", "0"), ("2.5", "10")])
 async def test_the_ends_of_a_valid_range_can_coexist(
