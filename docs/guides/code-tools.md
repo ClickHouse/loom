@@ -205,8 +205,13 @@ whole code namespace.
 The SDK requests `code.files` with `include_declarations=true` and up to
 500 files. An incomplete or stale listing returns `None`. An empty tuple
 means the commit differs or the catalog could not settle the question.
-A name can identify an implementation file, two named endpoints can
-identify two files, and a topic can match a module and its declarations.
+A name can identify an implementation file. A question such as
+“Where is `read_frame` defined?” uses the same local lookup as
+`read_frame`. The name must contain a capital letter or underscore or
+be qualified, and all matching declarations must belong to one file.
+A condition or follow-up in the question rules out this shortcut.
+Two named endpoints can identify two files. A topic can match a
+module and its declarations.
 For a two-word topic, one word can name the file and the other a declaration.
 A type and an action shared by at least three of its methods can also point
 to one file. Competing filenames or directories can rule out the suggestion.

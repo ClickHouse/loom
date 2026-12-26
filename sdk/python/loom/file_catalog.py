@@ -17,7 +17,7 @@ from loom.file_selection import (
     looks_named,
     repository_path,
 )
-from loom.file_sources import SourceCatalog, source_catalog, source_paths
+from loom.file_sources import SourceCatalog, definition_name, source_catalog, source_paths
 from loom.file_topics import Topic, match, topic
 from loom.pointers import implementation_path
 
@@ -103,8 +103,9 @@ class FileCatalog:
         query = query.strip()
         if self.commit != expected_commit or not query or len(query) > 256 or not query.isascii():
             return ()
-        if looks_named(query):
-            paths = {d.path for d in self._matches(query.replace("::", "."))}
+        name = definition_name(query) or query
+        if looks_named(name):
+            paths = {d.path for d in self._matches(name.replace("::", "."))}
             return tuple(paths) if len(paths) == 1 else ()
         if anchors := _ordered_anchors(query):
             named = self._linked(anchors)

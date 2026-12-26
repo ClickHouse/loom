@@ -79,12 +79,19 @@ _DEFINITION = re.compile(
     r"\b(?:defin(?:e[ds]?|ing|itions?)|declar(?:e[ds]?|ing|ations?)|implement(?:s|ed|ing|ations?)?)\b",
     re.I,
 )
-_DEFINITION_TARGET = re.compile(
-    r"(?:where\s+is\s+([a-z_]\w*)\s+(?:defined|declared|implemented)"
+_DEFINITION_REQUEST = (
+    r"(?:where\s+is\s+({name})\s+(?:defined|declared|implemented)"
     r"|(?:(?:which|what)\s+file\s+(?:defines|declares|implements)"
     r"|(?:show|find|locate|where\s+is)\s+(?:the\s+)?(?:definition|declaration|implementation)\s+of)"
-    r"\s+([a-z_]\w*))(?=\s+(?:for|in|with|when)\b|[.?]?$)",
+    r"\s+({name}))"
+)
+_DEFINITION_TARGET = re.compile(
+    _DEFINITION_REQUEST.format(name=r"[a-z_]\w*") + r"(?=\s+(?:for|in|with|when)\b|[.?]?$)",
     re.I,
+)
+_REFERENCE = r"[a-z_]\w*(?:(?:::|\.)[a-z_]\w*)*(?:\(\))?"
+_DEFINITION_QUESTION = re.compile(
+    _DEFINITION_REQUEST.format(name=rf"(?:`{_REFERENCE}`|{_REFERENCE})") + r"[.?]?", re.I
 )
 _SEPARATOR = re.compile(
     r"(?:,\s*)?\b(?:and|or|plus|while|when|whenever|once|until|if|since|because|as\s+soon\s+as"
@@ -102,6 +109,12 @@ _MULTIPLE = re.compile(
     r"|\b(?:find|locate|identify|show|include|give)\b.*\b(?:and|or)\b",
     re.I,
 )
+
+
+def definition_name(query: str) -> str:
+    """Only a complete definition request can use the name without its surrounding prose."""
+    match = _DEFINITION_QUESTION.fullmatch(query)
+    return (match[1] or match[2]).strip("`").removesuffix("()") if match else ""
 
 
 def _digest(term: str) -> bytes:

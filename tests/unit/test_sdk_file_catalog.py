@@ -111,6 +111,54 @@ def test_overloads_on_one_file_and_conflicting_owners():
     )
 
 
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where is read_frame defined?",
+        "Where is read_frame() declared?",
+        "Which file defines read_frame?",
+        "What file implements ReadFrame?",
+        "Show the definition of `read_frame`",
+        "Locate the implementation of pkg.reader.read_frame.",
+        "WHERE IS pkg.reader::read_frame IMPLEMENTED?",
+    ],
+)
+def test_exact_definition_question_uses_the_unique_declaration_owner(question):
+    reader = _file("pkg/reader.py", _symbol("read_frame"), _symbol("ReadFrame", tier="scip"))
+    catalog = _catalog(reader, _file("lib/decode.py", _symbol("decode", "lib.decode::decode")))
+    assert catalog.shortlist(question, expected_commit=_HEAD) == ("pkg/reader.py",)
+    assert not catalog.shortlist(question, expected_commit="b" * 40)
+
+
+def test_definition_questions_keep_the_qualified_name_and_case():
+    reader = _file("pkg/reader.py", _symbol("read_frame"))
+    other = _file("pkg/other.py", _symbol("read_frame", "pkg.other::read_frame"))
+    catalog = _catalog(reader, other)
+    assert not catalog.shortlist("Where is read_frame defined?", expected_commit=_HEAD)
+    assert not catalog.shortlist("Where is pkg.reader.Read_frame defined?", expected_commit=_HEAD)
+    question = "Which file declares pkg.reader::read_frame?"
+    assert catalog.shortlist(question, expected_commit=_HEAD) == ("pkg/reader.py",)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where is read_frame defined for retries?",
+        "Where is read_frame defined and how does it work?",
+        "Where is read_frame(buffer) defined?",
+        "Which file defines `read_frame?",
+        "Which file defines read_frame for client requests?",
+        "Which file defines read?",
+        "Where is the request defined?",
+        "Who calls read_frame?",
+        "Where is read_frame called?",
+    ],
+)
+def test_a_reference_or_an_extra_condition_is_not_a_definition_lookup(question):
+    reader = _file("pkg/reader.py", _symbol("read_frame"), _symbol("read"), _symbol("request"))
+    assert not _catalog(reader).shortlist(question, expected_commit=_HEAD)
+
+
 def test_a_module_function_and_a_member_with_a_common_verb():
     module = _file("pkg/reader.py", _symbol("read"))
     owner = _file("pkg/stream.py", _symbol("read", "pkg.stream::Stream::read"))
