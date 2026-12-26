@@ -4,6 +4,7 @@ Postgres (server/memory/store/pg_working_memory.py)."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -61,8 +62,8 @@ class NoClickHouse:
 class Store:
     """Postgres with one table of blocks, by key: each transaction works on a copy that
     its commit keeps. `held` makes the refusal try-lock fail, as while an erasure page
-    runs; `fail_at` raises at the statement it names or at COMMIT. `sets` holds the label
-    sets a write's transaction stored."""
+    runs; `fail_at` raises at the statement it names or at COMMIT; `unanswered` lands the
+    commit and never answers it. `sets` holds the label sets a write's transaction stored."""
 
     def __init__(self) -> None:
         self.rows: dict[tuple[str, ...], dict[str, Any]] = {}
@@ -70,6 +71,7 @@ class Store:
         self.sets: list[tuple[Any, ...]] = []
         self.held = False
         self.fail_at = ""
+        self.unanswered = False
 
     def _run(self, sql: str) -> None:
         self.statements.append(sql)
@@ -86,6 +88,12 @@ class Store:
         if self.fail_at == "COMMIT":
             raise pg.PostgresUnavailableError("the commit's answer was lost", outcome_unknown=True)
         self.rows, self.sets = rows, sets
+        if self.unanswered:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError as e:
+                pg.mark_commit_in_flight(e)  # as `pg.transaction` marks a cancel at its COMMIT
+                raise
 
     async def fetch(self, sql: str, *args: Any) -> list[Any]:
         """A block read: every row under the names `$2` holds for the block's pair read,
@@ -202,9 +210,7 @@ def _shapes(store: Store) -> list[str]:
 
 
 async def test_set_append_and_replace_are_one_transaction_with_no_lease(store: Store) -> None:
-    out = await wm.handle_working_memory_set(
-        _input(WorkingMemorySetInput, content="one"), label=_label()
-    )
+    out = await wm._set(_input(WorkingMemorySetInput, content="one"), label=_label())
     write = [
         "BEGIN",
         "try refusal locks",
@@ -218,16 +224,12 @@ async def test_set_append_and_replace_are_one_transaction_with_no_lease(store: S
     assert store.rows[KEY]["content"] == "one" and first > 0
 
     store.statements.clear()
-    out = await wm.handle_working_memory_append(
-        _input(WorkingMemoryAppendInput, addition="two"), label=_label()
-    )
+    out = await wm._append(_input(WorkingMemoryAppendInput, addition="two"), label=_label())
     assert _shapes(store) == write
     assert store.rows[KEY]["content"] == "one\ntwo" and out.version > first
 
     store.statements.clear()
-    await wm.handle_working_memory_replace(
-        _input(WorkingMemoryReplaceInput, old="one", new="1"), label=_label()
-    )
+    await wm._replace(_input(WorkingMemoryReplaceInput, old="one", new="1"), label=_label())
     assert _shapes(store) == write
     assert store.rows[KEY]["content"] == "1\ntwo"
 
@@ -236,15 +238,9 @@ async def test_an_append_and_a_replace_keep_the_label_a_stored_block_carries(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _labelled(monkeypatch)
-    await wm.handle_working_memory_set(
-        _input(WorkingMemorySetInput, content="one"), label=_label("r1#0")
-    )
-    await wm.handle_working_memory_append(
-        _input(WorkingMemoryAppendInput, addition="two"), label=_label()
-    )
-    await wm.handle_working_memory_replace(
-        _input(WorkingMemoryReplaceInput, old="one", new="1"), label=_label()
-    )
+    await wm._set(_input(WorkingMemorySetInput, content="one"), label=_label("r1#0"))
+    await wm._append(_input(WorkingMemoryAppendInput, addition="two"), label=_label())
+    await wm._replace(_input(WorkingMemoryReplaceInput, old="one", new="1"), label=_label())
     assert list(store.rows) == [SHADOW_KEY]
     row = store.rows[SHADOW_KEY]
     assert (row["content"], row["input_namespaces"]) == ("1\ntwo", ["r1#0"])
@@ -252,9 +248,7 @@ async def test_an_append_and_a_replace_keep_the_label_a_stored_block_carries(
 
 
 async def test_a_delete_removes_the_row_and_keeps_no_text(store: Store) -> None:
-    await wm.handle_working_memory_set(
-        _input(WorkingMemorySetInput, content="secret"), label=_label()
-    )
+    await wm._set(_input(WorkingMemorySetInput, content="secret"), label=_label())
     store.statements.clear()
     out = await wm.handle_working_memory_delete(_input(WorkingMemoryDeleteInput))
     assert out.deleted
@@ -270,9 +264,7 @@ async def test_a_delete_of_a_missing_block_rolls_its_placeholder_back(store: Sto
 
 async def test_a_replace_of_a_missing_block_is_a_404_that_writes_nothing(store: Store) -> None:
     with pytest.raises(HTTPException) as e:
-        await wm.handle_working_memory_replace(
-            _input(WorkingMemoryReplaceInput, old="x"), label=_label()
-        )
+        await wm._replace(_input(WorkingMemoryReplaceInput, old="x"), label=_label())
     assert e.value.status_code == 404
     assert store.rows == {}
 
@@ -282,22 +274,18 @@ async def test_the_version_is_over_the_head_and_a_new_block_draws_one(
 ) -> None:
     monkeypatch.setattr(wm, "next_version", lambda: 100)
     monkeypatch.setattr(rows, "next_version", lambda: 100)
-    await wm.handle_working_memory_set(_input(WorkingMemorySetInput, content="a"), label=_label())
+    await wm._set(_input(WorkingMemorySetInput, content="a"), label=_label())
     assert store.rows[KEY]["version"] == 100
     # A head from a clock ahead: the write stamps two above it.
     store.rows[KEY]["version"] = 500
-    out = await wm.handle_working_memory_append(
-        _input(WorkingMemoryAppendInput, addition="b"), label=_label()
-    )
+    out = await wm._append(_input(WorkingMemoryAppendInput, addition="b"), label=_label())
     assert out.version == 502
 
 
 async def test_a_held_erasure_lock_refuses_the_write_before_any_row(store: Store) -> None:
     store.held = True
     with pytest.raises(refusals.RefusalLocked):
-        await wm.handle_working_memory_append(
-            _input(WorkingMemoryAppendInput, addition="x"), label=_label()
-        )
+        await wm._append(_input(WorkingMemoryAppendInput, addition="x"), label=_label())
     assert store.rows == {}
     assert pg_working_memory._LOCK not in store.statements
 
@@ -306,27 +294,21 @@ async def test_a_write_is_accepted_at_its_commit_and_a_lost_commit_is_not(store:
     """loom.write_trace's acceptance: stamped once the commit returned."""
     with request_work.http_owner({}):
         bag = request_work.begin()
-        await wm.handle_working_memory_set(
-            _input(WorkingMemorySetInput, content="one"), label=_label()
-        )
+        await wm._set(_input(WorkingMemorySetInput, content="one"), label=_label())
     assert bag.accepted_at is not None
     assert "working_memory.commit" in bag.span_ms
     store.fail_at = "COMMIT"
     with request_work.http_owner({}):
         bag = request_work.begin()
         with pytest.raises(pg.PostgresUnavailableError):
-            await wm.handle_working_memory_append(
-                _input(WorkingMemoryAppendInput, addition="x"), label=_label()
-            )
+            await wm._append(_input(WorkingMemoryAppendInput, addition="x"), label=_label())
     assert bag.accepted_at is None
 
 
 async def test_a_failure_before_the_commit_is_a_plain_503(store: Store) -> None:
     store.fail_at = pg_working_memory._PUT
     with pytest.raises(pg.PostgresUnavailableError) as e:
-        await wm.handle_working_memory_append(
-            _input(WorkingMemoryAppendInput, addition="x"), label=_label()
-        )
+        await wm._append(_input(WorkingMemoryAppendInput, addition="x"), label=_label())
     assert not e.value.extra.get("outcome_unknown")
     assert store.rows == {}
 
@@ -334,9 +316,7 @@ async def test_a_failure_before_the_commit_is_a_plain_503(store: Store) -> None:
 async def test_a_lost_commit_answer_says_to_read_the_block_before_resending(store: Store) -> None:
     store.fail_at = "COMMIT"
     with pytest.raises(pg.PostgresUnavailableError) as e:
-        await wm.handle_working_memory_append(
-            _input(WorkingMemoryAppendInput, addition="x"), label=_label()
-        )
+        await wm._append(_input(WorkingMemoryAppendInput, addition="x"), label=_label())
     assert e.value.status_code == 503
     assert e.value.extra["outcome_unknown"] is True
     assert "read the block before resending" in e.value.message
@@ -344,11 +324,9 @@ async def test_a_lost_commit_answer_says_to_read_the_block_before_resending(stor
 
 async def test_text_postgres_cannot_store_is_a_422(store: Store) -> None:
     with pytest.raises(ValidationError):
-        await wm.handle_working_memory_append(
-            _input(WorkingMemoryAppendInput, addition="nul \x00 here"), label=_label()
-        )
+        await wm._append(_input(WorkingMemoryAppendInput, addition="nul \x00 here"), label=_label())
     with pytest.raises(ValidationError):
-        await wm.handle_working_memory_set(
+        await wm._set(
             WorkingMemorySetInput(**{**IDENTITY, "user_id": "u\x00"}, block_key="k", content="c"),
             label=_label(),
         )
@@ -365,9 +343,7 @@ async def test_text_postgres_cannot_store_is_a_422(store: Store) -> None:
 
 
 async def test_get_and_render_read_postgres(store: Store) -> None:
-    await wm.handle_working_memory_set(
-        _input(WorkingMemorySetInput, content="hello"), label=_label()
-    )
+    await wm._set(_input(WorkingMemorySetInput, content="hello"), label=_label())
     store.rows[KEY]["updated_at"] = AT
     got = await wm.handle_working_memory_get(_input(WorkingMemoryGetInput))
     assert got.found and got.content == "hello"
@@ -395,9 +371,7 @@ async def test_a_get_answers_a_block_the_label_scope_hides_as_missing(
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, unheld={"n": (entry,)})
 
-    await wm.handle_working_memory_set(
-        _input(WorkingMemorySetInput, content="hello"), label=_label()
-    )
+    await wm._set(_input(WorkingMemorySetInput, content="hello"), label=_label())
     monkeypatch.setattr(label_scope, "_loader", load)
     got = await wm.handle_working_memory_get(_input(WorkingMemoryGetInput))
     assert got.found and got.content == "hello"
@@ -429,9 +403,7 @@ async def test_a_labelled_write_is_one_transaction_that_keeps_one_row(
     """Fails when the block is stored under its namespace, or the namespace keeps a row of
     it once the commit lands."""
     _labelled(monkeypatch)
-    out = await wm.handle_working_memory_set(
-        _input(WorkingMemorySetInput, content="secret"), label=_label("r1#0")
-    )
+    out = await wm._set(_input(WorkingMemorySetInput, content="secret"), label=_label("r1#0"))
     assert _shapes(store) == [
         "BEGIN",
         "try refusal locks",
@@ -453,13 +425,9 @@ async def test_an_append_stores_the_union_set_with_its_row(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     noted = _labelled(monkeypatch)
-    await wm.handle_working_memory_set(
-        _input(WorkingMemorySetInput, content="secret"), label=_label("r1#0")
-    )
+    await wm._set(_input(WorkingMemorySetInput, content="secret"), label=_label("r1#0"))
     store.statements.clear()
-    out = await wm.handle_working_memory_append(
-        _input(WorkingMemoryAppendInput, addition="more"), label=_label("r2#0")
-    )
+    out = await wm._append(_input(WorkingMemoryAppendInput, addition="more"), label=_label("r2#0"))
     union = set_id(["r1#0", "r2#0"])
     assert _shapes(store)[4:6] == ["INSERT label set", "INSERT ... ON CONFLICT DO UPDATE"]
     assert store.sets == [("o", "n~derived", pg_int64(union), ["r1#0", "r2#0"], "", 0, 0)]
@@ -473,20 +441,31 @@ async def test_a_union_set_is_announced_when_stored_or_its_commit_lost_and_not_w
     """Fails when another process is left reading the shadow's sets without a union set
     that may have landed, or a write that stored no set moves the watermark."""
     noted = _labelled(monkeypatch)
-    await wm.handle_working_memory_set(
-        _input(WorkingMemorySetInput, content="secret"), label=_label("r1#0")
-    )
+    await wm._set(_input(WorkingMemorySetInput, content="secret"), label=_label("r1#0"))
     store.fail_at = "COMMIT"
     with pytest.raises(pg.PostgresUnavailableError):
-        await wm.handle_working_memory_append(
-            _input(WorkingMemoryAppendInput, addition="more"), label=_label("r2#0")
-        )
+        await wm._append(_input(WorkingMemoryAppendInput, addition="more"), label=_label("r2#0"))
     assert noted == ["n"]
     store.fail_at = ""
     store.sets = [("o", "n~derived", pg_int64(set_id(["r1#0", "r2#0"])), ["r1#0", "r2#0"], "")]
-    await wm.handle_working_memory_append(
-        _input(WorkingMemoryAppendInput, addition="more"), label=_label("r2#0")
-    )
+    await wm._append(_input(WorkingMemoryAppendInput, addition="more"), label=_label("r2#0"))
+    assert noted == ["n"] and store.rows[SHADOW_KEY]["content"] == "secret\nmore"
+
+
+async def test_a_union_set_is_announced_when_a_timeout_cuts_its_commit(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a commit cut from its COMMIT on by a timeout, which may have stored the
+    union set with the row, leaves every process reading the shadow's sets without it, so
+    the block reads as missing to its own writer."""
+    noted = _labelled(monkeypatch)
+    await wm._set(_input(WorkingMemorySetInput, content="secret"), label=_label("r1#0"))
+    store.unanswered = True
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05):
+            await wm._append(
+                _input(WorkingMemoryAppendInput, addition="more"), label=_label("r2#0")
+            )
     assert noted == ["n"] and store.rows[SHADOW_KEY]["content"] == "secret\nmore"
 
 
@@ -494,13 +473,9 @@ async def test_an_unlabelled_set_moves_the_block_back_to_its_namespace(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _labelled(monkeypatch)
-    await wm.handle_working_memory_set(
-        _input(WorkingMemorySetInput, content="secret"), label=_label("r1#0")
-    )
+    await wm._set(_input(WorkingMemorySetInput, content="secret"), label=_label("r1#0"))
     store.statements.clear()
-    await wm.handle_working_memory_set(
-        _input(WorkingMemorySetInput, content="plain"), label=_label()
-    )
+    await wm._set(_input(WorkingMemorySetInput, content="plain"), label=_label())
     assert _shapes(store)[4:6] == ["INSERT ... ON CONFLICT DO UPDATE", "DELETE"]
     assert list(store.rows) == [KEY] and store.rows[KEY]["label_set_id"] == 0
 
@@ -509,9 +484,7 @@ async def test_a_delete_of_a_hidden_block_removes_it_and_answers_not_deleted(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _labelled(monkeypatch)
-    await wm.handle_working_memory_set(
-        _input(WorkingMemorySetInput, content="secret"), label=_label("r1#0")
-    )
+    await wm._set(_input(WorkingMemorySetInput, content="secret"), label=_label("r1#0"))
     monkeypatch.setattr(label_scope, "_loader", None)  # a reader of `n` alone
     assert not (await wm.handle_working_memory_get(_input(WorkingMemoryGetInput))).found
     out = await wm.handle_working_memory_delete(_input(WorkingMemoryDeleteInput))
@@ -562,9 +535,7 @@ async def test_the_scratchpad_reads_note_a_shadow_block_with_its_set(
 
     monkeypatch.setattr(request_work, "note_served_row", note)
     monkeypatch.setattr(scratchpad, "request_scope", lambda: WHOLE_NAMESPACE)
-    await wm.handle_working_memory_set(
-        _input(WorkingMemorySetInput, content="secret"), label=_label("r1#0")
-    )
+    await wm._set(_input(WorkingMemorySetInput, content="secret"), label=_label("r1#0"))
     out = await scratchpad.load("o", "n", "a", "u", "s", "r", max_chars=2000, ch=object())
     assert out is not None and out.rendered == "## notes\nsecret"
     assert noted == [("n~derived", set_id(["r1#0"]))]
@@ -580,12 +551,12 @@ async def test_a_key_that_fits_only_under_the_namespace_stays_readable_and_writa
     # The key's other columns and `notes` take 10 bytes: the key is at the bound.
     at_bound = {**IDENTITY, "run_id": "r" * (pg.KEY_MAX_BYTES - 10)}
     plain = WorkingMemorySetInput(**at_bound, block_key="notes", content="plain")
-    await wm.handle_working_memory_set(plain, label=_label())
+    await wm._set(plain, label=_label())
     got = await wm.handle_working_memory_get(WorkingMemoryGetInput(**at_bound, block_key="notes"))
     assert got.found and got.content == "plain"
     secret = WorkingMemorySetInput(**at_bound, block_key="notes", content="secret")
     with pytest.raises(ValidationError):
-        await wm.handle_working_memory_set(secret, label=_label("r1#0"))
+        await wm._set(secret, label=_label("r1#0"))
     assert [r["content"] for r in store.rows.values()] == ["plain"]
 
 
@@ -680,9 +651,7 @@ async def test_a_delete_of_a_served_labelled_block_makes_its_request_touch_one(
     ledger row its key (`request_work.touched_labelled`), or the delete of one hidden
     from the caller, which it is served none of, marks it."""
     _labelled(monkeypatch)
-    await wm.handle_working_memory_set(
-        _input(WorkingMemorySetInput, content="secret"), label=_label("r1#0")
-    )
+    await wm._set(_input(WorkingMemorySetInput, content="secret"), label=_label("r1#0"))
     if not admitted:
         monkeypatch.setattr(label_scope, "_loader", None)  # a reader of `n` alone
     with request_work.bind(request_work.RequestWork()):

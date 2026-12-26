@@ -416,12 +416,12 @@ async def test_a_labelled_block_under_postgres_is_hidden_and_erased_with_its_nam
     unlabelled = LabelSet((), (), "person", "personal_agent")
     for key, content in (("notes", "Ship on Friday."), ("plan", "Freeze on Thursday.")):
         block = WorkingMemorySetInput(**IDENTITY, block_key=key, content=content)
-        await wm.handle_working_memory_set(block, label=unlabelled)
+        await wm._set(block, label=unlabelled)
     first = await pg.fetchval(
         "SELECT created_at FROM loom.working_memory WHERE block_key = 'notes'"
     )
     secret = WorkingMemorySetInput(**IDENTITY, block_key="notes", content="After the audit.")
-    wrote = await wm.handle_working_memory_set(secret, label=FROM_R1)
+    wrote = await wm._set(secret, label=FROM_R1)
     stored = [
         dict(r) for r in await pg.fetch("SELECT * FROM loom.working_memory ORDER BY block_key")
     ]

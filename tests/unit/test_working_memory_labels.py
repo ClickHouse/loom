@@ -266,9 +266,7 @@ async def test_a_write_whose_tombstone_is_lost_leaves_its_row_served(
     _env(monkeypatch, ch, admitted=True)
 
     with pytest.raises(BackendUnavailableError) as unknown:
-        await wm.handle_working_memory_append(
-            WorkingMemoryAppendInput(**IDENTITY, addition="more"), label=_label(*R1)
-        )
+        await wm._append(WorkingMemoryAppendInput(**IDENTITY, addition="more"), label=_label(*R1))
 
     assert unknown.value.extra["outcome_unknown"] is True
     (row,) = ch.inserted
@@ -287,7 +285,7 @@ async def test_a_write_is_accepted_once_its_row_lands_though_its_tombstone_is_lo
     with request_work.http_owner({}):
         bag = request_work.begin()
         with pytest.raises(BackendUnavailableError):
-            await wm.handle_working_memory_append(
+            await wm._append(
                 WorkingMemoryAppendInput(**IDENTITY, addition="more"), label=_label(*R1)
             )
     assert len(ch.inserted) == 1 and bag.accepted_at is not None
@@ -319,9 +317,7 @@ async def test_an_append_keeps_the_label_of_the_head_it_was_served(
     ch = _CH([_tombstone(_row("c", 5, "old")), _row(SHADOW, 5, "secret", entries=R1)])
     _env(monkeypatch, ch, admitted=True)
 
-    out = await wm.handle_working_memory_append(
-        WorkingMemoryAppendInput(**IDENTITY, addition="more"), label=_label()
-    )
+    out = await wm._append(WorkingMemoryAppendInput(**IDENTITY, addition="more"), label=_label())
 
     (row,) = ch.inserted  # the namespace's row is a tombstone already
     assert (row["namespace"], row["content"]) == (SHADOW, "secret\nmore")
@@ -337,7 +333,7 @@ async def test_an_append_that_widens_the_label_stores_the_union_set_first(
     ch = _CH([_row(SHADOW, 5, "secret", entries=R1)])
     _env(monkeypatch, ch, admitted=True)
 
-    out = await wm.handle_working_memory_append(
+    out = await wm._append(
         WorkingMemoryAppendInput(**IDENTITY, addition="more"), label=_label("r2#0")
     )
 
@@ -357,7 +353,7 @@ async def test_an_append_that_widens_the_label_past_the_limit_is_refused(
     monkeypatch.setattr(settings, "write_label_max_namespaces", 1)
 
     with pytest.raises(ValidationError) as refused:
-        await wm.handle_working_memory_append(
+        await wm._append(
             WorkingMemoryAppendInput(**IDENTITY, addition="more"), label=_label("r2#0")
         )
 
@@ -374,9 +370,7 @@ async def test_an_unlabelled_set_over_a_labelled_head_moves_it_to_the_namespace(
     ch = _CH([_tombstone(_row("c", 5, "old")), _row(SHADOW, 5, "secret", entries=R1)])
     _env(monkeypatch, ch, admitted=True)
 
-    await wm.handle_working_memory_set(
-        WorkingMemorySetInput(**IDENTITY, content="fresh"), label=_label()
-    )
+    await wm._set(WorkingMemorySetInput(**IDENTITY, content="fresh"), label=_label())
 
     row, retired = ch.inserted
     assert (row["namespace"], row["content"], row["label_set_id"]) == ("c", "fresh", 0)
@@ -391,9 +385,7 @@ async def test_a_writer_the_shadow_head_is_hidden_from_builds_on_its_own_head(
     ch = _CH([_row("c", 5, "mine"), _row(SHADOW, 9, "secret", entries=R1)])
     _env(monkeypatch, ch, admitted=False)
 
-    out = await wm.handle_working_memory_append(
-        WorkingMemoryAppendInput(**IDENTITY, addition="more"), label=_label()
-    )
+    out = await wm._append(WorkingMemoryAppendInput(**IDENTITY, addition="more"), label=_label())
 
     row, retired = ch.inserted
     assert (row["namespace"], row["content"]) == ("c", "mine\nmore")
@@ -678,7 +670,7 @@ async def test_a_replace_refused_over_a_labelled_head_makes_its_request_touch_on
     _env(monkeypatch, ch, admitted=True)
     with request_work.bind(request_work.RequestWork()):
         with pytest.raises(HTTPException) as refused:
-            await wm.handle_working_memory_replace(
+            await wm._replace(
                 WorkingMemoryReplaceInput(**IDENTITY, old="absent", new="x"), label=_label()
             )
         assert refused.value.detail["code"] == "SUBSTRING_NOT_FOUND"

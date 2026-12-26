@@ -41,6 +41,7 @@ from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient
 from server.core.set_ids import set_id
+from server.core.shielded import shielded
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.api.models_working_memory import (
@@ -455,10 +456,11 @@ async def _write_pg(
     from the read to the commit, stores the next row under the name its label selects and
     deletes the block's row under the other, with no lease and no ClickHouse statement
     (`pg_working_memory.write`). A label set the label state may lack commits with the
-    row, and is announced once stored or made live again, or when the commit's answer was
-    lost (`labels.set_stored`). A failure before the commit wrote nothing, so the same call
-    can be sent again; a commit whose answer was lost answers 503 `outcome_unknown`, as the
-    ClickHouse write does, and the block can be read at once."""
+    row, and is announced once stored or made live again, or when the commit may have
+    landed unheard (`labels.set_stored`): its answer lost, or a cancel from its COMMIT on, a
+    timeout's included (`pg.may_have_committed`). A failure before the commit wrote
+    nothing, so the same call can be sent again; a commit whose answer was lost answers 503
+    `outcome_unknown`, as the ClickHouse write does, and the block can be read at once."""
     identity = _identity_storable(input)
     scope = await _scope(input)
     new_sets: list[bool] = []
@@ -471,9 +473,13 @@ async def _write_pg(
 
     try:
         decided = await _pg_write(identity, input, decide)
-    except pg.PostgresUnavailableError as e:
+    except BaseException as e:
         if pg.may_have_committed(e) and any(new_sets):
-            await labels.set_stored(input.org, input.namespace)
+            # Announced to its end, the request cancelled meanwhile or not: a set no process
+            # admits hides the block from its own writer until the sets' TTL.
+            await shielded(
+                labels.set_stored(input.org, input.namespace), name="working_memory.set_stored"
+            )
         raise
     assert decided.row is not None  # `decide` always stores a row
     if decided.set_stored:
@@ -641,14 +647,12 @@ async def handle_working_memory_set_op(
     kept = await private_echo.unechoed(input.org, input.namespace, input.content)
     _trim_to_limit(kept, _set_limit(input))
     label = await _label(input, WORKING_MEMORY_SET)
-    out = await handle_working_memory_set(input.model_copy(update={"content": kept}), label=label)
+    out = await _set(input.model_copy(update={"content": kept}), label=label)
     labels.count_stored(WORKING_MEMORY_SET, label)
     return out
 
 
-async def handle_working_memory_set(
-    input: WorkingMemorySetInput, *, label: LabelSet
-) -> WorkingMemoryMutationOutput:
+async def _set(input: WorkingMemorySetInput, *, label: LabelSet) -> WorkingMemoryMutationOutput:
     """Write the block's content as given, under `label` alone. The op cut what repeats a
     private note, checked the size and stored `label`'s set (`_label`)."""
     char_limit = _set_limit(input)
@@ -665,12 +669,12 @@ async def handle_working_memory_append_op(
     before the lease; the served head's label joins it under the lease. A stored write is
     counted as `set`'s is."""
     label = await _label(input, WORKING_MEMORY_APPEND)
-    out = await handle_working_memory_append(input, label=label)
+    out = await _append(input, label=label)
     labels.count_stored(WORKING_MEMORY_APPEND, label)
     return out
 
 
-async def handle_working_memory_append(
+async def _append(
     input: WorkingMemoryAppendInput, *, label: LabelSet
 ) -> WorkingMemoryMutationOutput:
     """Write head + separator + addition, or the addition alone to a missing block, less what
@@ -698,12 +702,12 @@ async def handle_working_memory_replace_op(
 ) -> WorkingMemoryMutationOutput:
     """working_memory.replace over the wire, labelled and counted as `append` is."""
     label = await _label(input, WORKING_MEMORY_REPLACE)
-    out = await handle_working_memory_replace(input, label=label)
+    out = await _replace(input, label=label)
     labels.count_stored(WORKING_MEMORY_REPLACE, label)
     return out
 
 
-async def handle_working_memory_replace(
+async def _replace(
     input: WorkingMemoryReplaceInput, *, label: LabelSet
 ) -> WorkingMemoryMutationOutput:
     """Replace `old` with `new` in the head, less what `new` repeats of a private note of the
