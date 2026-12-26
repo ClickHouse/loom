@@ -10,6 +10,7 @@ against an in-process fake IdP.
 from __future__ import annotations
 
 import json
+import logging
 import sys
 import time
 from pathlib import Path
@@ -935,6 +936,40 @@ async def test_a_jit_read_that_fails_is_a_retryable_sign_in_failure(monkeypatch)
     monkeypatch.setattr(jit, "accounts_naming", down)
     with pytest.raises(login.SignInUnavailable):
         await jit.jit_provision_for_email("bob@acme.com")
+
+
+@pytest.mark.parametrize("path", ["provision", "finish"])
+async def test_a_tenancy_outage_at_jit_logs_one_warning_and_no_traceback(
+    monkeypatch, caplog, path: str
+) -> None:
+    # Every sign-in during a registry outage meets it: the JIT handler raises
+    # SignInUnavailable (the callback's restart page) and logs one warning line, not an
+    # ERROR with a traceback.
+    from server.auth import tenancy
+    from server.core.errors import BackendUnavailableError
+
+    provisioned = _jit_on(monkeypatch)
+    held = AsyncMock(side_effect=BackendUnavailableError("tenancy unread", operation="tenancy"))
+    monkeypatch.setattr(tenancy, "ensure_held", held)
+    granted = AsyncMock()
+    monkeypatch.setattr(self_signup, "insert_owner_grant", granted)
+    if path == "finish":
+        unfinished = {"namespace": "u-bob", "owner": "u-bob", "active": True, "tags": [jit.JIT_TAG]}
+        monkeypatch.setattr(jit, "accounts_naming", AsyncMock(return_value=[unfinished]))
+        monkeypatch.setattr(jit, "_ever_granted", AsyncMock(return_value=False))
+        sign_in = jit.finish_unfinished_account("bob@acme.com")
+    else:
+        monkeypatch.setattr(jit, "registry_row", _none_registered)
+        sign_in = jit.jit_provision_for_email("bob@acme.com")
+    with caplog.at_level(logging.WARNING, logger=jit.log.name):
+        with pytest.raises(login.SignInUnavailable) as failed:
+            await sign_in
+    assert isinstance(failed.value.__cause__, BackendUnavailableError)
+    held.assert_awaited_once_with("acme", None)
+    assert provisioned == {} and granted.await_count == 0
+    logged = [r for r in caplog.records if r.name == jit.log.name]
+    assert [(r.levelno, r.exc_info) for r in logged] == [(logging.WARNING, None)]
+    assert logged[0].args[:3] == ("bob@acme.com", "acme", "BackendUnavailableError")
 
 
 @pytest.mark.parametrize("granted_before", [False, True])
