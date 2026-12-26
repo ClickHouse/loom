@@ -1509,11 +1509,11 @@ def _register_worker_gauges(meter: Any) -> None:
         unit="s",
     )
 
-    _register_pass_reading_gauges(meter)
+    _register_labelled_purge_stt_repair_quota_gauges(meter)
     _register_governance_gauges(meter)
     _register_decision_cascade_gauges(meter)
     _register_erasure_gauges(meter)
-    _register_lease_holder_gauges(meter)
+    _register_live_and_credential_gauges(meter)
 
     # Breaker state needs no CH round-trip, so it gets its own callback.
     def _breaker(_options: Any) -> Any:
@@ -1537,7 +1537,7 @@ def _register_worker_gauges(meter: Any) -> None:
     )
 
 
-def _register_pass_reading_gauges(meter: Any) -> None:
+def _register_labelled_purge_stt_repair_quota_gauges(meter: Any) -> None:
     """What the `label_upkeep`, `knowledge_document_purge`, `knowledge_transcribe`,
     `conversation_embed_repair` and `org_usage_recount` passes last read, each reported by
     that pass's process for a while after it."""
@@ -1715,7 +1715,7 @@ def _register_erasure_gauges(meter: Any) -> None:
     )
 
 
-def _register_lease_holder_gauges(meter: Any) -> None:
+def _register_live_and_credential_gauges(meter: Any) -> None:
     """What the `live_registration_check` and `credential_upkeep` passes in the
     workers-lease holder last counted."""
 

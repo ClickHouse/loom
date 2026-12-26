@@ -65,7 +65,7 @@ if TYPE_CHECKING:
     from pydantic import BaseModel
 
     from server.auth.jwt import AuthInfo
-    from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+    from server.memory.api.models_search import MemorySearchInput, TypeCheck, _MemorySearchHit
 
 PAGE_PREFIX = "page/"
 # The `memory.search` ranked tail. A search a reply budget cut parks its dropped hits as
@@ -261,6 +261,7 @@ def encode_page(
     date_window: list[str | None] | None = None,
     tag_filter: list[Any] | None = None,
     entity_type: str | None = None,
+    type_check: TypeCheck | None = None,
     reply_cut: bool = False,
     counted_notes: Sequence[str] = (),
     op: str = "",
@@ -274,8 +275,10 @@ def encode_page(
     `[tags, match, exclude]`, null without one; the key is on every page, so a page
     without it was parked by a build that stored no filter. `entity_type`: the type the
     tail was kept by, as the search spelled it, written only when it named one.
-    `reply_cut`: the tail is the hits a reply budget cut from an answer whose call
-    recorded them as served (`served_reads.search_keys`); the key is written only then.
+    `type_check`: how that type applied where the tail's rows were searched, which each
+    page answers again; written only with a type. `reply_cut`: the tail is the hits a
+    reply budget cut from an answer whose call recorded them as served
+    (`served_reads.search_keys`); the key is written only then.
     `counted_notes`: the private notes `candidates_total` counts
     (`MemorySearchOutput._counted_notes`), written only when there are any. `op`: the op
     other than `memory.search` whose answer the hits were cut from, which alone serves the
@@ -304,6 +307,8 @@ def encode_page(
     page["tag_filter"] = tag_filter
     if entity_type is not None:
         page["entity_type"] = entity_type
+    if type_check is not None:
+        page["type_check"] = type_check.model_dump(mode="json")
     if reply_cut:
         page["reply_cut"] = True
     if counted_notes:
@@ -330,6 +335,7 @@ async def park_cut_hits(
     filters: PageFilters,
     degraded: Sequence[str],
     counted_notes: Sequence[str],
+    type_check: TypeCheck | None,
 ) -> NextCall:
     """Park the hits a reply budget's cut dropped from a `memory.search` answer to `input`,
     after the `first_page` it kept, as a page of their own under the input's identity, with
@@ -353,6 +359,7 @@ async def park_cut_hits(
         date_window=filters.date_window,
         tag_filter=filters.tag_filter,
         entity_type=filters.entity_type,
+        type_check=type_check,
         reply_cut=True,
         counted_notes=counted_notes,
     )
@@ -381,7 +388,7 @@ def memory_search_parker(
     async def park(dropped: list[Any], kept: int) -> NextCall | None:
         # The search modules import this one for their pages.
         from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
-        from server.memory.app.search import date_window, output
+        from server.memory.app.search import date_window, output, type_check
 
         if not dropped or not isinstance(result, MemorySearchOutput):
             return None
@@ -395,6 +402,11 @@ def memory_search_parker(
             output.parked_tag_filter(input),
             input.entity_type,
         )
+        # The check as the team's ledger row counts it: the caller's home, named to them
+        # alone (`private.name_home`), is left out.
+        checked = result.type_check
+        if checked is not None:
+            checked = type_check.without(checked, result._looked.home)
         return await park_cut_hits(
             dropped=result.results[kept:],
             first_page=result.results[:kept],
@@ -405,6 +417,7 @@ def memory_search_parker(
             filters=filters,
             degraded=degradations.current(),
             counted_notes=result._counted_notes,
+            type_check=checked,
         )
 
     return park

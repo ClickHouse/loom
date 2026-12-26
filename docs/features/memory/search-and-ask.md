@@ -432,10 +432,12 @@ hits alone; the caller's home is named only to its owner, as their private notes
 request that combines the field with `scope: "shared"` answers 422 `entity_type_scope`
 (type rows exist for private rows only), and one with `recent_first`, `anchor_first`,
 `as_of` or `known_as_of` answers 422 naming the field. Every page of a typed search
-serves the rows its first call kept; a page call that sends another `entity_type`
-answers 422. A server that does not know the field answers hits of every type and names
-it in `ignored_args`: the Python and TypeScript SDKs raise `NotAppliedError`, and
-`loom memory-search --entity-type <type>` prints no hit and exits with status 1.
+serves the rows its first call kept, with the `type_check` of the namespaces those rows
+were searched in, less any the caller no longer reads; a page call that sends another
+`entity_type` answers 422. A server that does not know the field answers hits of every
+type and names it in `ignored_args`: the Python and TypeScript SDKs raise
+`NotAppliedError`, and `loom memory-search --entity-type <type>` prints no hit and exits
+with status 1.
 `search.query` takes the field too and answers its memory section alone
 ([`loom_search`](../unified-search.md#memories-of-one-entity-type)).
 

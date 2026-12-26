@@ -21832,11 +21832,13 @@ in ClickHouse as before.
      `search.query` then searches no other corpus. N-1 does not know the field: it answers
      hits of every type and names `entity_type` in `ignored_args`, which the SDKs raise as
      `NotAppliedError`, `loom memory-search` and the Memories page show as not applied.
-     A page N parked for a typed search holds typed rows only and names the type: N-1
-     serves it as parked, and N refuses a later page sent with another type. A page N-1
-     parked names none, so N refuses a later page of it sent with a type. Nothing is stored
-     in another form, so a rollback needs no step. `tests/unit/test_memory_search_entity_type.py`
-     checks N's side; the mixed-version gate does not check this rule.
+     A page N parked for a typed search holds typed rows only and names the type and its
+     `type_check`: N-1 serves it as parked, without the check, and N answers the check
+     again on each later page and refuses one sent with another type. A page N-1 parked
+     names neither, so N answers no check on it and refuses a later page of it sent with
+     a type. Nothing is stored in another form, so a rollback needs no step.
+     `tests/unit/test_memory_search_entity_type.py` checks N's side; the mixed-version gate
+     does not check this rule.
 
 898. **A document index row carries its chunk's time and retention stamps, and expires
      with it** (`448_vector_index_retention.sql`: `created_at` and the three stamps on

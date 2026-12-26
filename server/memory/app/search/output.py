@@ -219,6 +219,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         abstain_reason=verdict.abstain_reason,
         retrieval_risk=verdict.retrieval_risk,
         score_explanation=verdict.score_explanation,
+        type_check=type_check.parked(payload.get("type_check"), readable),
     )
     # The page's own filters, which the call that reads it need not send again.
     out._page_filters = PageFilters(
@@ -498,9 +499,12 @@ async def _readable_namespaces(org: str, namespace: str, payload: dict[str, Any]
     # anchor rows) count as the addressed one.
     authorized = {"", namespace}
     named = {str(h.get("namespace", "")) for h in payload.get("hits") or []}
+    checked = payload.get("type_check") or {}
     named |= {
         *(payload.get("namespaces_searched") or []),
         *(payload.get("namespaces_skipped") or []),
+        *checked.get("ranked_only", ()),
+        *checked.get("skipped", ()),
     }
     if named <= authorized:
         return authorized
@@ -914,6 +918,9 @@ async def _finish_search_output(
                 date_window=date_window.parked_window(input),
                 tag_filter=parked_tag_filter(input),
                 entity_type=input.entity_type,
+                # Where the tail was searched: the reads beside the search, which add to
+                # the check later (`finish_beside`), park no row.
+                type_check=_output.type_check,
                 counted_notes=_output._counted_notes,
             )
             _blob_key = await _pages.store_page(
