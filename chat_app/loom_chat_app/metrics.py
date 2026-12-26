@@ -123,6 +123,9 @@ AUDIENCE_MAP_FALLBACK = counter("loom.chat_app.audience_map_fallback")
 AUDIENCE_MISMATCH = counter("loom.chat_app.audience_mismatch")
 # Notes telling the asker that sources they may read were left out for the audience.
 WITHHELD_NOTES = counter("loom.chat_app.withheld_notes")
+# Answers whose conversation, read again just before the post, no longer took an answer
+# read for their audience: sent to the asker alone, or not posted for an automation.
+DESTINATION_CHANGED = counter("loom.chat_app.destination_changed")
 # Seconds from a question's intake until its start mark is placed, by where it was asked:
 # im_thread, im_top, public or private.
 FIRST_SIGNAL = histogram(
@@ -148,3 +151,10 @@ HISTORY_CUT = counter("loom.chat_app.history_messages_cut")
 DM_CAP = counter("loom.chat_app.dm_cap")
 # Questions told they wait for the asker's earlier answer in the thread.
 QUEUED_NOTES = counter("loom.chat_app.queued_notes")
+# Answers cut to fit the messages one answer may take (answer_cut), and blocks a
+# platform's renderer cut to its limit (block_cut).
+RENDERER_OMISSIONS = counter("loom.chat_app.renderer_omissions", ("kind",))
+# Home views by result: published (the sources, or that there are none), refused (the
+# person may not use the app), unavailable (the replica is not ready) or failed (Loom or
+# the platform did not answer).
+HOME_VIEWS = counter("loom.chat_app.home_views", ("result",))

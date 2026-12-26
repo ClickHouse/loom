@@ -48,9 +48,10 @@ SDK_COMMANDS = {
     "covers and what a release lets run (`loom holds --help`).",
     "audit": "Check whether and why one document was deleted, and print a team vocabulary "
     "term's history (`loom audit --help`).",
-    "compliance": "Export an org's evidence pack and verify a pack offline (loom compliance "
-    "--help); the operator's loom compliance verify-chain checks the audit chain with "
-    "database access.",
+    "compliance": "Export an org's evidence pack and verify a pack offline; remove "
+    "namespaces from the labels of a target's labelled rows, or mark a run's Declared "
+    "complete writes reviewed, after a dry run (loom compliance --help); the operator's "
+    "loom compliance verify-chain checks the audit chain with database access.",
     "erasure": "Erase what is filed under a user id or namespaces; preview one person's "
     "words and items across a namespace's sources, with the accounts matched, what could not "
     "be checked, names they may appear under and titles that name them, and erase what the "

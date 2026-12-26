@@ -475,7 +475,8 @@ async def _stored_ids(
     if not emails:
         return [], docs.IdentifiedIds(), frozenset(), frozenset()
     await entity_key.ensure()
-    keyed = {k: e for e in emails for k in person_identity.email_keys(org, [e])}
+    # each email's person key -> that email; a blank email has none
+    keyed = {k: e for e in emails if (k := person_identity.email_key(org, e)) is not None}
     (stored, cut), identified = await asyncio.gather(
         docs.stored_ids(org, namespaces, emails), docs.identified_ids(org, namespaces, keyed)
     )

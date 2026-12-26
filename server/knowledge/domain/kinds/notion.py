@@ -219,8 +219,8 @@ def _creator(obj: Mapping[str, Any]) -> str:
 
 def excluded(obj: Mapping[str, Any], ex: Exclusions) -> bool:
     """Whether an exclusion keeps out a page, data source or database read whole: an
-    excluded data source and what it holds (`in_excluded_data_source`), or a page an
-    excluded person or integration created."""
+    excluded data source and what it holds (`in_excluded_data_source`), or a page, data
+    source or database an excluded person or integration created."""
     return in_excluded_data_source(obj, ex) or _creator(obj) in ex.creators
 
 

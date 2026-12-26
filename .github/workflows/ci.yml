@@ -1541,6 +1541,7 @@ jobs:
           tests/integration/test_assistant_options.py
           tests/integration/test_assistant_turn_keys.py
           tests/integration/test_assistant_answer_set.py
+          tests/integration/test_assistant_sink.py
           tests/integration/test_assistant_live.py
           tests/integration/test_answer_feedback.py
           tests/integration/test_answer_defaults.py
@@ -2333,6 +2334,7 @@ jobs:
           tests/integration/test_namespace_registry_columns.py
           tests/integration/test_namespace_grants_head_pg.py
           tests/integration/test_grant_expiry.py
+          tests/integration/test_org_admin_administers_access.py
           tests/integration/test_groups_collections_head_pg.py
           tests/integration/test_runtime_overrides_head_pg.py
           tests/integration/test_provider_configuration_head_pg.py

@@ -43,7 +43,7 @@ import {
   type ReviewCounts,
 } from "../../api";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
-import { settles, type KindCount, type ReviewWork } from "../../api/reviewWork";
+import { LABELLED_KIND, settles, type KindCount, type ReviewWork } from "../../api/reviewWork";
 import {
   countSuggestions,
   SUGGESTION_KIND,
@@ -111,6 +111,7 @@ import {
 } from "../../lib/upstream";
 import { useRestingOn } from "../../lib/useRestingOn";
 import { useMemoryById } from "../../lib/useMemoryById";
+import { isMemoryNamespace } from "../../lib/namespace";
 import { PageContainer } from "../../layout/PageContainer";
 import { docsText } from "../../lib/docsText";
 import { learningSource } from "../../lib/learningWords";
@@ -166,6 +167,9 @@ const SuggestionsPanel = lazy(() => import("./SuggestionsTab").then((m) => ({ de
 // The Other tab's code loads the same way, with the worklist card's sections it shows.
 const OtherDecisionsPanel = lazy(() => import("./OtherDecisions").then((m) => ({ default: m.OtherDecisionsPanel })));
 const LinkAuditsPanel = lazy(() => import("./LinkAudits").then((m) => ({ default: m.LinkAuditsPanel })));
+// The Labelled outputs tab's code loads the same way, with its client and the declassify
+// dialog.
+const LabelledOutputsPanel = lazy(() => import("./LabelledOutputs").then((m) => ({ default: m.LabelledOutputsPanel })));
 
 /**
  * Review queue — what waits for a person in a namespace, in two groups.
@@ -201,6 +205,10 @@ const LinkAuditsPanel = lazy(() => import("./LinkAudits").then((m) => ({ default
  *                  an admin until the extractor's links may be read as strong
  *   - Learnings:   the candidates the seeders proposed for promotion, with the curator's
  *                  drafted answers
+ *   - Labelled outputs: the rows a run derived that stay hidden behind the namespaces it
+ *                  read, for a caller who holds a declassify role or answers for a target,
+ *                  each declassified after a dry run; also the one tab of a namespace that
+ *                  holds no memory
  *   - Other:       what else waits for a decision, by kind, each row opening where it is
  *                  settled
  *
@@ -235,6 +243,7 @@ type QueueTab =
   | "upstream"
   | "link_audits"
   | "entity_suggestions"
+  | "labelled"
   | "other";
 const TAB_HELP: Partial<Record<QueueTab, string>> = {
   auto: "Check why Loom retired a memory and whether to undo the decision. Links open the current version of each available memory.",
@@ -280,6 +289,7 @@ const QUEUE_TABS: Record<QueueTab, string> = {
   upstream: UPSTREAM_TAB,
   link_audits: "Link audits",
   entity_suggestions: "Entity suggestions",
+  labelled: "Labelled outputs",
   other: "Other",
 };
 
@@ -398,6 +408,7 @@ const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName
   { tab: "meetings_chat", kinds: ["discussion_decision"], icon: "chat", own: "decision.review" },
   { tab: "learnings", kinds: ["learning", "curator_draft"], icon: "sparkle" },
   { tab: "link_audits", kinds: ["extractor_audit_due"], icon: "check-in-circle" },
+  { tab: "labelled", kinds: [LABELLED_KIND], icon: "lock" },
   { tab: "other", kinds: OTHER_KINDS, icon: "list-bulleted" },
 ];
 /** The To decide tabs that also show history (exceptions, duplicate repairs and merges,
@@ -411,6 +422,7 @@ const ALSO_BROWSED: readonly QueueTab[] = [
   "reports",
   "meetings_chat",
   "link_audits",
+  "labelled",
 ];
 /** The Browse tabs in order. */
 const BROWSE: readonly { tab: QueueTab; icon: IconName }[] = [
@@ -478,6 +490,14 @@ function ReviewTasks({ onPick }: { onPick: (tab: QueueTab) => void }) {
 
 /** The worklist's answer for the page: null until it is read, `failed` when it could not be. */
 type Work = ReviewWork | "failed" | null;
+
+/** The answer on a namespace that holds no memory, whose worklist is not read: every memory
+ *  queue is shown none. */
+const NO_MEMORY_WORK: ReviewWork = {
+  counts: {},
+  hidden: DECIDE.flatMap((d) => (d.tab === "labelled" ? [] : d.kinds)),
+  unknown: [],
+};
 
 /** What a To decide tab holds by `work`: `hidden` when the caller's role is shown none of
  *  its kinds, `unknown` when no count is known, or the total is a floor of 0 (a read cut
@@ -548,28 +568,41 @@ export function ReviewQueue() {
   // knows: it is not asked, nor are the suggestions counted, and every tab shows with no
   // count. The suggestions' panel reads within the token's scope.
   const wholeNamespace = !memoryReadLimits(storedToken(), whoami).readScope;
+  // A namespace that holds no memory (a collection, a code index) has no memory queue: the
+  // page lists its labelled outputs alone, and reads no worklist count.
+  const myNamespaces = useStore((s) => s.myNamespaces);
+  const memory = isMemoryNamespace(identity.namespace, myNamespaces);
+  // The labelled outputs: counted by the sidebar's poll for a caller whose whoami says it
+  // reviews some, and offered to it and to a namespace's admin, who reaches the targets it
+  // answers for from there.
+  const declassifies = whoami?.declassifies === true;
+  const labelledCount = useStore((s) => s.adminBadges?.labelled);
   // Count with each sidebar refresh and after each decision. Only an admin can see entities.
   const entityReason = callReason("entity.suggestions", queueRole, whoami, identity.namespace);
   const entityAdmin = entityReason === null;
   const [suggested, setSuggested] = useState<(SuggestionCounts & { scope: string; entityAdmin: boolean }) | null>(null);
   useAbortableEffect(
     (_signal, live) => {
-      if (!wholeNamespace) return;
+      if (!wholeNamespace || !memory) return;
       const scope = `${identity.org}/${identity.namespace}`;
       sharedSuggestionCount(identity, entityAdmin).then(
         (counts) => live() && setSuggested({ scope, entityAdmin, ...counts }),
         () => live() && setSuggested({ scope, entityAdmin, links: null, entities: null }),
       );
     },
-    [identity.org, identity.namespace, decisions, wholeNamespace, held, entityAdmin],
+    [identity.org, identity.namespace, decisions, wholeNamespace, held, entityAdmin, memory],
   );
   const here = suggested?.scope === scopeKey && suggested.entityAdmin === entityAdmin ? suggested : null;
   const suggestedHere = here?.links;
   const entityHere = here?.entities;
   const work: Work = useMemo(
     () =>
-      wholeNamespace ? withEntitySuggestions(withSuggestions(held, suggestedHere), entityAdmin, entityHere) : "failed",
-    [wholeNamespace, held, suggestedHere, entityAdmin, entityHere],
+      !memory
+        ? NO_MEMORY_WORK
+        : wholeNamespace
+          ? withEntitySuggestions(withSuggestions(held, suggestedHere), entityAdmin, entityHere)
+          : "failed",
+    [memory, wholeNamespace, held, suggestedHere, entityAdmin, entityHere],
   );
   // The namespace whose counts this visit read: the tab the page opens on is picked from
   // them, not from an answer held from an earlier visit.
@@ -578,11 +611,11 @@ export function ReviewQueue() {
   const [moved, setMoved] = useState("");
   useAbortableEffect(
     (_signal, live) => {
-      if (!wholeNamespace) return;
+      if (!wholeNamespace || !memory) return;
       const settled = () => live() && setReadFor(scopeKey);
       readReviewCounts({ org: identity.org, namespace: identity.namespace }).then(settled, settled);
     },
-    [identity.org, identity.namespace, decisions, wholeNamespace],
+    [identity.org, identity.namespace, decisions, wholeNamespace, memory],
   );
   // The tab lists retirements and reads their Undo records (audit.list): shown to a role
   // known to reach both. A role known not to sees it only when the address asks for it.
@@ -618,7 +651,21 @@ export function ReviewQueue() {
     meetings_chat: callReason("decision.review_queue", queueRole, whoami, identity.namespace) === null,
     link_audits: linkAuditsReason === null,
     entity_suggestions: entityAdmin,
+    labelled: wholeNamespace && (declassifies || role === "admin"),
   };
+  // What the Labelled outputs tab holds, which the worklist's answer does not count: the
+  // sidebar's poll counts it for a caller whose whoami says it reviews some, and nothing
+  // waits for any other caller's review.
+  const labelledWork: ReturnType<typeof tabWork> = !roleKnown
+    ? null
+    : !reads.labelled
+      ? "hidden"
+      : !declassifies
+        ? { n: 0, capped: false, settleRole: "" }
+        : typeof labelledCount === "number"
+          ? { n: labelledCount, capped: false, settleRole: "" }
+          : "unknown";
+  const workOf = (kinds: readonly string[]) => (kinds.includes(LABELLED_KIND) ? labelledWork : tabWork(work, kinds));
   // The name the Definitions tab's differing names are filtered to (`?term=`). Clearing it
   // rewrites the address in place, which draws nothing: the count draws the page again.
   const term = useUrlParam("term");
@@ -688,26 +735,28 @@ export function ReviewQueue() {
   // A To decide tab shows while something of it waits, or while its count is not known to
   // a role not known to be refused it.
   const offered = (d: (typeof DECIDE)[number]) => {
-    const w = tabWork(work, d.kinds);
+    const w = workOf(d.kinds);
     return w === "unknown" ? !(roleKnown && reads[d.tab] === false) : waits(w);
   };
   // A queue that holds more than what waits is under Browse while nothing of it waits, and
   // while the counts are read, for a role that reads it.
   const browses = (t: QueueTab) =>
     ALSO_BROWSED.includes(t) &&
+    (memory || t === "labelled") &&
     roleKnown &&
     reads[t] === true &&
     (t !== "meetings_chat" || t === tab || (marked?.scope === scopeKey && marked.any));
   // The tab that is open stays, so the last decision in it does not take it away: under To
   // decide, unless Browse holds it and nothing waited in it while it was open (`keptOpen`).
-  const decide = DECIDE.map((d) => ({ ...d, work: tabWork(work, d.kinds) })).filter(
+  const decide = DECIDE.map((d) => ({ ...d, work: workOf(d.kinds) })).filter(
     (d) => offered(d) || (d.tab === tab && (!browses(d.tab) || keptOpen === `${scopeKey}/${d.tab}`)),
   );
   const browse = [
     ...BROWSE.filter(
       (b) =>
         b.tab === tab ||
-        (b.tab === "auto" ? autoReadable : b.tab === "curator" ? roleKnown && curatorReason === null : true),
+        (memory &&
+          (b.tab === "auto" ? autoReadable : b.tab === "curator" ? roleKnown && curatorReason === null : true)),
     ),
     ...DECIDE.filter((d) => browses(d.tab) && !decide.some((x) => x.tab === d.tab)),
   ];
@@ -725,8 +774,11 @@ export function ReviewQueue() {
     if (waits(corrections)) return "corrections";
     return corrections === "unknown" && reports !== "unknown" ? "corrections" : "reports";
   };
-  const first = entryView((DECIDE.find((d) => waits(tabWork(work, d.kinds))) ?? DECIDE.find(offered))?.tab ?? null);
-  const counted = !wholeNamespace || readFor === scopeKey;
+  // A namespace that holds no memory opens on Labelled outputs, its one tab.
+  const first =
+    entryView((DECIDE.find((d) => waits(workOf(d.kinds))) ?? DECIDE.find(offered))?.tab ?? null) ??
+    (!memory && roleKnown && reads.labelled ? "labelled" : null);
+  const counted = !memory || !wholeNamespace || readFor === scopeKey;
   useEffect(() => {
     if (!choose || work === null || !counted || queueRole.loading) return;
     setChoose(false);
@@ -1082,6 +1134,13 @@ export function ReviewQueue() {
                 for a namespace admin, and tells any other role what it needs. */}
             <Suspense fallback={<TableSkeleton label="Loading entity suggestions" />}>
               <EntitySuggestionsPanel key={scopeKey} />
+            </Suspense>
+          </Tabs.Content>
+          <Tabs.Content value="labelled" aria-describedby={describedBy}>
+            {/* Keyed by namespace: another namespace's labelled outputs are a new panel. It
+                reads each time the tab opens. */}
+            <Suspense fallback={<TableSkeleton label="Loading labelled outputs" />}>
+              <LabelledOutputsPanel key={scopeKey} />
             </Suspense>
           </Tabs.Content>
           <Tabs.Content value="other">

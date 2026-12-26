@@ -88,6 +88,7 @@ class WhoamiAnswer(_Answer):
     bot_flags: Literal["pending", "enforced"] = "pending"
     sender_constrained: bool = False
     write_labels: Literal["pending", "enforced"] = "pending"
+    declassifies: bool = False
     audience: str | None = None
     private_notes: PrivateNotes | None = None
     flags: BotFlagsAnswer | None = None

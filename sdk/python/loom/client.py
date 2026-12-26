@@ -75,6 +75,15 @@ class AssistantOps:
             "_ops.AssistantAskOutput", await self._agent.call("assistant.ask", body, **options)
         )
 
+    async def feedback_list(
+        self, body: _ops.AssistantFeedbackListBody | None = None, /, **options: Any
+    ) -> _ops.AssistantFeedbackListOutput:
+        """`assistant.feedback.list`."""
+        return cast(
+            "_ops.AssistantFeedbackListOutput",
+            await self._agent.call("assistant.feedback.list", body, **options),
+        )
+
     async def feedback_submit(
         self, body: _ops.AssistantFeedbackSubmitBody | None = None, /, **options: Any
     ) -> _ops.AssistantFeedbackSubmitOutput:
@@ -1622,6 +1631,34 @@ class FactsOps:
         """`facts.traverse`."""
         return cast(
             "_ops.FactsTraverseOutput", await self._agent.call("facts.traverse", body, **options)
+        )
+
+
+class GovernanceOps:
+    """The `governance.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def declassify(
+        self, body: _ops.GovernanceDeclassifyBody | None = None, /, **options: Any
+    ) -> _ops.GovernanceDeclassifyOutput:
+        """`governance.declassify`."""
+        return cast(
+            "_ops.GovernanceDeclassifyOutput",
+            await self._agent.call("governance.declassify", body, **options),
+        )
+
+    async def labelled_list(
+        self, body: _ops.GovernanceLabelledListBody | None = None, /, **options: Any
+    ) -> _ops.GovernanceLabelledListOutput:
+        """`governance.labelled_list`."""
+        return cast(
+            "_ops.GovernanceLabelledListOutput",
+            await self._agent.call("governance.labelled_list", body, **options),
         )
 
 
@@ -5773,6 +5810,7 @@ _GROUPS: dict[str, Any] = {
     "experiment": ExperimentOps,
     "extraction_policy": ExtractionPolicyOps,
     "facts": FactsOps,
+    "governance": GovernanceOps,
     "grants": GrantsOps,
     "help": HelpOps,
     "hypothesis": HypothesisOps,
@@ -5839,6 +5877,7 @@ class OpsClient:
     experiment: ExperimentOps
     extraction_policy: ExtractionPolicyOps
     facts: FactsOps
+    governance: GovernanceOps
     grants: GrantsOps
     help: HelpOps
     hypothesis: HypothesisOps

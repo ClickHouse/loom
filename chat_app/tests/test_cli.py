@@ -356,8 +356,13 @@ def test_preview_prints_an_entry_as_the_named_adapter_posts_it(
     out = capsys.readouterr().out
     shown = json.loads(out)
     assert out == json.dumps(shown, indent=2, sort_keys=True) + "\n"
-    assert shown["blocks"][0] == {"type": "markdown", "text": "Ask &lt;!here&gt;"}
-    assert (shown["unfurl_links"], shown["unfurl_media"]) == (False, False)
+    # The answer previews as the messages a live answer posts.
+    [part] = shown["parts"]
+    assert part["blocks"][0] == {
+        "type": "section",
+        "text": {"type": "mrkdwn", "text": "Ask &lt;!here&gt;", "verbatim": True},
+    }
+    assert (part["unfurl_links"], part["unfurl_media"], part["parse"]) == (False, False, "none")
     assert cli.main(["--json", "preview", "unmapped", "--adapter", "testing"]) == 0
     out = capsys.readouterr().out
     assert out.count("\n") == 1

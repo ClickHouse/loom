@@ -31,11 +31,13 @@ from server.assistant.api.models import (
     NO_OPTIONS,
     NOT_CHECKED_MAX,
     AskOptions,
+    AssistantChart,
     AssistantCitation,
     AssistantCompletion,
     AssistantHistoryUsed,
     AssistantMessage,
     AssistantNotChecked,
+    ChartDropped,
 )
 from server.assistant.app import (
     agent,
@@ -234,6 +236,10 @@ class Answer:
     audience: str | None = None
     # The `live` option it applied, as the request sent it; None when it sent none.
     live: bool | None = None
+    # The charts it declared over its query results, and those left out with why, set
+    # once its checks pass.
+    charts: list[AssistantChart] = field(default_factory=list)
+    charts_dropped: list[ChartDropped] = field(default_factory=list)
 
 
 def read_echo(answer: Answer) -> dict[str, Any]:
@@ -512,6 +518,17 @@ def _narrowed(answer_reach: reach.Reach | None) -> TypeGuard[reach.Reach]:
     """Whether the request's audience cuts what the asker reads (`Reach.narrowed`): the
     answer then reads for that audience, under a token bound to it, and reads no mirror."""
     return answer_reach is not None and answer_reach.narrowed
+
+
+def _destination(answer_reach: reach.Reach | None) -> reach.Audience:
+    """The audience the answer's tool calls read for when it narrows what the asker reads
+    (`_narrowed`), spelled as the answer's token carries it (`answer_token`), which is what
+    each content result read for it echoes; `reach.SELF` for an answer to the asker
+    alone."""
+    if not _narrowed(answer_reach):
+        return reach.SELF
+    audience = answer_reach.audience
+    return replace(audience, sent=reach.parse_audience(audience.wire()).sent)
 
 
 async def answer_token(
@@ -858,7 +875,7 @@ async def _stream(
         reader_digest=ticket.reader_digest,
         options=options,
         members=ticket.members,
-        narrowed=_narrowed(ticket.answer_reach),
+        destination=_destination(ticket.answer_reach),
     )
     step_events = _StepEvents(ticket, answer)
     try:
@@ -871,7 +888,12 @@ async def _stream(
             finally:
                 # However the loop ended: a failed answer's row says what it searched too.
                 answer.searched = searched(state.receipts)
-                answer.coverage = coverage_union(state.receipts, state.extra_legs)
+                answer.coverage = coverage_union(
+                    state.receipts,
+                    state.extra_legs,
+                    audience_withheld=sum(r.withheld for r in state.receipts),
+                    narrowed=_narrowed(ticket.answer_reach),
+                )
                 if (used := state.history_used) is not None:
                     answer.history_used = AssistantHistoryUsed(**asdict(used))
             answer.prompt_tokens, answer.completion_tokens = state.input_tokens, state.output_tokens
@@ -919,6 +941,8 @@ async def _stream(
             turn_key_state=ticket.turn.state,
             answer_set=ticket.answer_set,
             audience=ticket.audience_kind,
+            charts=answer.charts,
+            charts_dropped=answer.charts_dropped,
         )
 
 
@@ -964,16 +988,17 @@ def _relayed(
 async def _ended(
     ticket: Ticket, answer: Answer, checked: bytes, *, progress: bool
 ) -> AsyncGenerator[bytes]:
-    """The stream's last events once the answer passed its checks: `checked` (its
-    `loom.citations`), `loom.done` with the answer's completion and the request's options
-    it did not read (`ignored_args`), then `[DONE]`. The turn key's marker is written
-    first (`turn_keys.complete`): a streamed answer's before `loom.citations` goes out, so
-    a client that leaves once it read the answer's end finds the answer completed when it
-    asks again; a whole answer's once its response was delivered. The answer's record
-    (`_record`) is written after the turn key ended, and after the slot went back unless
-    the answer's response holds it, and before `loom.done`, whose completion says whether
-    the run takes a label: a client that labels the run once `loom.done` arrives finds
-    the record."""
+    """The stream's last events once the answer passed its checks: a `loom.chart` per
+    chart it declared, `checked` (its `loom.citations`), `loom.done` with the answer's
+    completion and the request's options it did not read (`ignored_args`), then `[DONE]`.
+    A whole answer's are read and dropped: its response carries the same. The turn key's
+    marker is written first (`turn_keys.complete`): a streamed answer's before
+    `loom.citations` goes out, so a client that leaves once it read the answer's end
+    finds the answer completed when it asks again; a whole answer's once its response
+    was delivered. The answer's record (`_record`) is written after the turn key ended,
+    and after the slot went back unless the answer's response holds it, and before
+    `loom.done`, whose completion says whether the run takes a label: a client that labels
+    the run once `loom.done` arrives finds the record."""
     done = completion.build(answer, turn_key_checked=ticket.turn.checked)
     try:
         if progress:
@@ -987,6 +1012,8 @@ async def _ended(
         # The slot goes back before the answer's end goes out, so the next question never
         # finds it held; a whole answer's response gives it back with its turn key.
         ticket.release()
+    for chart in answer.charts:
+        yield _event("loom.chart", answer.run_id, chart=chart.model_dump())
     yield checked
     recorded = await _record(ticket, answer)
     done = done.model_copy(
@@ -1015,15 +1042,16 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     """Verify request-owned receipts inside the answer's slot, then emit citations,
     support, what its searches covered (`searched`, `coverage`), whether it wrapped up and
     what it did not check (`not_checked`), what it did with the caller's history
-    (`history_used`) and accumulated tool steps. The slot goes back once the turn key
-    ended (`_ended`), or with the stream on a failed check. A verified
-    citation carries the display fields of the item it matched, completed from its
-    document's live row (`citation_rows.fill`). A citation whose source this answer did
-    not read, or whose provider span quotes text its result does not hold, is marked with
-    the reason, and leaves the answer unsupported unless another citation verified; a name
-    the build neither serves nor documents, and that no receipt's result holds verbatim,
-    is listed and makes it unsupported. Neither withholds its text. The checks' outcome is
-    the answer's quality trail (`_note_trail`)."""
+    (`history_used`), the charts it left out (`charts_dropped`; its charts go out as
+    events of their own, `_ended`) and accumulated tool steps. The slot goes back once the
+    turn key ended (`_ended`), or with the stream on a failed check. A verified citation
+    carries the display fields of the item it matched, completed from its document's live
+    row (`citation_rows.fill`). A citation whose source this answer did not read, or whose
+    provider span quotes text its result does not hold, is marked with the reason, and
+    leaves the answer unsupported unless another citation verified; a name the build
+    neither serves nor documents, and that no receipt's result holds verbatim, is listed
+    and makes it unsupported. Neither withholds its text. The checks' outcome is the
+    answer's quality trail (`_note_trail`)."""
     text = "".join(answer.text)
     receipts = answer.state.receipts if answer.state else []
     spans = answer.state.spans if answer.state else []
@@ -1037,6 +1065,10 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     if answer.state is not None:
         answer.wrapped_up = answer.state.wrapped
         answer.not_checked = _not_checked(answer.state)
+        if (charting := answer.state.charting) is not None:
+            answer.charts, answer.charts_dropped = list(charting.charts), charting.dropped()
+            for dropped in answer.charts_dropped:
+                metrics.record_assistant_chart_dropped(dropped.reason)
     steps = {"steps": _steps(answer)}
     return _event(
         "loom.citations",
@@ -1049,6 +1081,7 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
         wrapped_up=answer.wrapped_up,
         not_checked=[n.model_dump() for n in answer.not_checked],
         history_used=answer.history_used.model_dump(),
+        charts_dropped=[d.model_dump() for d in answer.charts_dropped],
         **read_echo(answer),
         **steps,
     )

@@ -850,6 +850,9 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     # What a write's label reads of the documents it cites.
     await D.head_reach(ORG, NS, ["doc://a"], ch=ch)
     await D.ordinary_live_source_uris(ORG, NS, ["doc://a"], ch=ch)
+    # The addresses of the documents at a list of address hashes: the words-kept-out
+    # list's count of the documents an entry keeps out whole.
+    await D.uris_at_address_sha256(ORG, NS, ["0" * 64], ch=ch)
     # The documents behind a page of search hits, by their addresses.
     await D.page_documents(ORG, [(NS, "doc://a"), ("n2", "doc://b")], ch=ch)
     # What a named document set holds of the documents a page of its order read.
@@ -2328,6 +2331,35 @@ async def _ontology_vocabulary(ch: RecordingCH, c: dict[str, Any]) -> None:
     await ontology.read_type_parents(ORG, NS, ch=ch)
 
 
+async def _ontology_person_kinds(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The accepted entity types of an org whose spec marks their records people."""
+    from server.identity.store import ontology
+
+    await ontology.person_kind_specs(ORG, limit=101, ch=ch)
+
+
+async def _entity_person_records(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The entity record reads that identify a person: the records one origin keyed by
+    upstream account ids, and the served records of person kinds that hold one of the
+    person keys."""
+    from server.memory.store import entity_records as store
+
+    await store.store_id_records(
+        ORG, NS, ["employee"], ["u01", "u02"], origin="stream:directory", history_days=180, ch=ch
+    )
+    await store.person_holders(
+        ORG, [(NS, "employee"), ("n2", "employee")], ["pk1"], history_days=180, pool=20, ch=ch
+    )
+
+
+async def _entity_decisions_among(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A page of the unrevoked decisions of a kind between two of the ends bound."""
+    from server.memory.store import entity_pairs as store
+
+    ends = ["entity:employee/ada", "entity:employee/bo"]
+    await store.decisions_among(ORG, "employee", [(NS, ends), ("n2", ends)], ch=ch)
+
+
 async def _skill_fetches(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The request ledger's answered `skill.get` rows of one published hash, which
     `skill.usage` counts."""
@@ -3289,9 +3321,11 @@ async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
     page by page (S6), the live heads whose older versions an attribution opt-out purges
     (S6v), the map keys of the heads ClickHouse is still owed (S7), the chat member ids
     stored beside the person's emails, a bound a namespace (S8), the text an address still
-    holds below its head, with and without a head (S9), and the labels of the documents an
-    earlier answer listed, deleted ones included. S0 runs bare and over an org admin's
-    view, as an org-wide preview reads it."""
+    holds below its head, with and without a head (S9), the upstream ids of the
+    participants whose stored identity holds one of the person keys, a bound a namespace
+    (S10), and the labels of the documents an earlier answer listed, deleted ones
+    included. S0 runs bare and over an org admin's view, as an org-wide preview reads
+    it."""
     from server.knowledge.store import documents
     from server.knowledge.store import speaker_matches as store
 
@@ -3333,6 +3367,7 @@ async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.titles_naming_org(ORG, [NS, "n2"], needles, limit_by=200, ch=ch)
     await store.owed_map_keys(ORG, NS, [("doc://a", 3), ("doc://b", 1)], ch=ch)
     await store.stored_ids(ORG, [NS, "n2"], ["ana@acme.com"], limit_by=101, ch=ch)
+    await store.identified_ids(ORG, [NS, "n2"], ["pk1", "pk2"], limit_by=101, ch=ch)
     await store.retained_text(
         ORG,
         NS,
@@ -4570,6 +4605,25 @@ def cases() -> list[Case]:
     )
     out.append(
         Case("ontology_vocabulary", "server.identity.store.ontology", _ontology_vocabulary, {})
+    )
+    out.append(
+        Case("ontology_person_kinds", "server.identity.store.ontology", _ontology_person_kinds, {})
+    )
+    out.append(
+        Case(
+            "entity_person_records",
+            "server.memory.store.entity_records",
+            _entity_person_records,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "entity_decisions_among",
+            "server.memory.store.entity_pairs",
+            _entity_decisions_among,
+            {},
+        )
     )
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
     out.append(

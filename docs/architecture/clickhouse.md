@@ -3791,10 +3791,19 @@ longer ago than `knowledge_entity_catalog_history_days`.
   serves as its tokens claim, and the rows it wrote in a unit copied again would go: the
   plan of a pass while the source serves says to use none until the last run lands. In
   the last pass the source no longer changes, so a unit is copied again there only when a
-  run ended inside it. The table name is the unit's, so the inventory test
-  (`tests/unit/test_clickhouse_mutation_inventory.py`), which reads `loom.<table>` in a
-  statement, does not list it
+  run ended inside it. The database and table are the unit's, so the inventory test
+  (`tests/unit/test_clickhouse_mutation_inventory.py`) lists the statement under the
+  replacement field that names the table
   ([deployment moves](deployment-moves.md#absorbing-an-installation)).
+- **A deployment move's partition drops** (`loom deployment move`,
+  `server/cli/move_ch.py`): on the target, of a table it copies, the move drops each
+  partition the source no longer holds, one whose every source row a lightweight delete
+  masked, and, for a table copied whole under another partition layout, each partition
+  the staging copy lacks. `DROP PARTITION ID` is metadata only, and each partition is the
+  move's own copy: a move refuses a target that holds another deployment, and a resume
+  copies only while no process beats on the target
+  ([the ClickHouse copy](deployment-moves.md#the-clickhouse-copy)). The inventory test
+  lists them under the replacement field that names the table, as for the absorb's.
 
 **Classification for erasure.** `server/erasure/store/census.py` puts every table in
 `schemas/schema.sql` in the lists below, and `tests/unit/test_every_table_is_classified.py`

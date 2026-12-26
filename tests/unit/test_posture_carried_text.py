@@ -25,7 +25,7 @@ from server.settings import settings
 
 # the app, imported at collection: its wiring installs the directory `sent` replaces
 from tests.unit import mcp_probe as mcp_probe
-from tests.unit._assistant_script import tool_call
+from tests.unit._assistant_script import tool_call, unlabelled
 from tests.unit.bisect_world import (
     SRC,
     STATS,
@@ -1549,7 +1549,7 @@ async def test_a_result_holding_records_of_a_kind_no_call_noted_is_held(monkeypa
                 endpoint_posture.note_quoted(ORG, namespace, records=records)
             return result
 
-        monkeypatch.setattr(tools.Tools, "_request", request)
+        monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
         state = agent.State()
         native = tools.Tools(ORG, "open", "t", "r")
         checked = native.prepare("c1", tool, {"query": "q"}, origin="model_tool", wrapped=False)
@@ -1639,7 +1639,7 @@ async def test_two_tool_calls_at_once_keep_their_notes_apart(monkeypatch) -> Non
             await asyncio.sleep(0)
         return {"results": []}
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     native = tools.Tools(ORG, "open", "t", "r")
     with customer.for_org(ORG, namespace="open"):
         one, two = await asyncio.gather(

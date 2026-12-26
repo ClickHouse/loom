@@ -1197,7 +1197,8 @@ class KnowledgeSourceRepositoryState(BaseModel):
     # `withdrawn_pending`; '' for `ok`.
     reason: str = ""
     # With `no_access`: since when the next page of its listing has kept failing, asked
-    # again at smaller sizes on every turn, ISO UTC; '' while it is not stuck.
+    # again on every turn, at smaller sizes unless a page stuck before it on that turn, ISO
+    # UTC; '' while it is not stuck.
     stuck_since: str = ""
     # With `stuck_since`: the size that page failed at last; 0 otherwise.
     stuck_size: int = 0
@@ -1228,10 +1229,10 @@ class KnowledgeSourceRepositoryState(BaseModel):
 
 
 class KnowledgeSourceTraversal(BaseModel):
-    """A notion source's reading of its workspace, as its sync passes left it: ids-free
-    counts and times. A generation reads every shared page and data-source row over as
-    many passes as it takes, then retires the stored pages it did not find and whose own
-    lookup says they are gone or kept out."""
+    """A notion source's workspace reading as its sync passes left it: counts and times, no ids.
+    A generation reads every shared page and data-source row over as many passes as it
+    takes, then retires the stored pages it did not find and whose own lookup says they are
+    gone or kept out."""
 
     # The current or last generation, from 1.
     generation: int = 0
@@ -1244,7 +1245,8 @@ class KnowledgeSourceTraversal(BaseModel):
     # The entries left in the queue: databases, data sources, windows of rows, and pages;
     # at most 5,000 of them pages, and pages found past them wait outside it, uncounted.
     queue: int = 0
-    # When the last pass that left work in the queue ended, ISO UTC; '' before one.
+    # When the last pass that left work in the queue ended, ISO UTC; '' before one and
+    # while the queue is empty.
     checkpoint_at: str = ""
     # A query stayed incomplete at its narrowest window, a window's query failed its every
     # try, or a map passed LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS ids: the generation retires
@@ -1314,12 +1316,11 @@ class KnowledgeSourceTranscription(BaseModel):
 
     audio_hours_per_window: float | None = Field(
         default=None,
-        description="Hours of audio the source transcribes in one window: every media file "
-        "each time its copy is derived again (knowledge_source_rolling_margin_hours before "
-        "the rolling window ends), and no more than the daily quota over the window when it "
-        "fits; or a recording window's meetings without a transcript. Null for a Drive source "
-        "that transcribes each file once, as it is new or changed (a strict rolling window, "
-        "or none).",
+        description="Hours of audio one window transcribes. A rolling Drive source: every "
+        "media file each time its copy is derived again, no more than the daily quota over "
+        "the window when it fits. A recording source: the window's meetings without a "
+        "transcript. Null for a Drive source that transcribes each file once, as it is new "
+        "or changed.",
     )
     window_days: int | None = Field(
         default=None,
@@ -1330,11 +1331,10 @@ class KnowledgeSourceTranscription(BaseModel):
         description="Hours the namespace may transcribe a day (knowledge_stt_daily_audio_seconds)."
     )
     fits: bool = Field(
-        description="Whether the daily quota keeps up: it transcribes every media file of a "
-        "rolling Drive source within a copy's life (its window less 24 hours), or a "
-        "recording window's hours within the window. False means copies expire before they "
-        "are transcribed again, or meetings wait longer for a transcript. True for a source "
-        "that transcribes each file once."
+        description="Whether the daily quota transcribes every media file of a rolling Drive "
+        "source within a copy's life (its window less 24 hours), or a recording window's "
+        "hours within the window, so no copy expires and no meeting waits longer before it "
+        "is transcribed; true for a source that transcribes each file once."
     )
     files_counted: int = Field(
         default=0,
@@ -1382,7 +1382,7 @@ class KnowledgeSourceTranscription(BaseModel):
         "remote; none when this deployment has no transcriber for them, so each item is "
         "counted no_extractor and nothing is transcribed; unpriced for a remote one without "
         "knowledge_stt_price_per_minute_usd, so each job ends stt_unpriced; unread when its "
-        "capabilities could not be read."
+        "capabilities, or the deployment's processes, could not be read."
     )
     meeting_transcripts: bool = Field(
         default=False,
@@ -1401,8 +1401,9 @@ _TRANSCRIPTION = (
 )
 _TRANSCRIPTION_UNREAD = (
     "the source transcribes audio or video but its projection could not be read (a listing "
-    "the store refused, or an upstream budget that could not be read), so transcription is "
-    "null; a later dry run or check projects it again."
+    "the store refused, or an upstream budget, the source's retention controls or its "
+    "exclusion rules that could not be read), so transcription is null; a later dry run or "
+    "check projects it again."
 )
 
 
@@ -2072,9 +2073,10 @@ class KnowledgeSourceSync(BaseModel):
     )
     store_deleted_held: int | None = Field(
         default=None,
-        description="Recording source that follows the store: store deletions held because "
-        "they are more than knowledge_source_absent_share_max of the source's copies; none "
-        "is removed. To remove them: turn follow-the-store off, run a store check, then turn "
+        description="Recording source that follows the store: copies (transcripts and "
+        "summaries) of meetings the store deleted or trashed, held because they are more than "
+        "knowledge_source_absent_share_max of the source's copies; none is removed. To remove "
+        "them: turn follow-the-store off, run a store check, then turn "
         "follow-the-store on again and confirm what the check found. The check finds a "
         "meeting transcript the store deleted at once, but a recording in the store's trash "
         "only once the store answers it missing, which may be when the store deletes it for "
@@ -3278,8 +3280,8 @@ _ITEMS_DESCRIPTION = (
     f"data-source row shared with the integration, on a shared source and never beside "
     f"pages or databases) with {{type: exclude_data_source, id (a data source's id or a "
     f"link to it, answered as its dashed id)}} and {{type: exclude_creator, id (a person's "
-    f"or an integration's id)}}, which keep out a data source's rows, the pages a creator "
-    f"made and every page under either; "
+    f"or an integration's id)}}, which keep out a data source's rows, the pages, databases "
+    f"and data sources a creator made, and every page under any of them; "
     f"linear: {{type: project, id (a UUID) or slug_id (the 12 hex characters a project "
     f"link ends with)}}, or {{type: team, id (a UUID) or key (ENG in ENG-12), include}} "
     f"or one {{type: workspace, include}} (every team the credential sees, never beside "

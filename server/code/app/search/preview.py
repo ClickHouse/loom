@@ -12,6 +12,7 @@ from server.code.api.models_common import _safe_path
 from server.code.api.models_read import CodeReadRange
 from server.code.app import read
 from server.code.app.index.denylist import under_prefixes
+from server.code.app.search.preview_delegation import delegate_slot
 from server.code.app.search.state import CodeSearchResult
 from server.code.domain.deadline import Budget
 from server.code.domain.index.repos import repo_for_namespace
@@ -31,11 +32,12 @@ _MAX_BYTES = 2_000_000  # not a setting: all three blob reads share this bound
 
 
 def _locations(
-    org: str, ns: str, units: list[CodeUnit], budget: int, limit: int = _MAX_FILES
+    org: str, ns: str, units: list[CodeUnit], budget: int, result: CodeSearchResult, limit: int
 ) -> tuple[list[CodeUnit], int]:
     cfg = repo_for_namespace(org, ns)
     prefixes = cfg.path_prefixes if cfg else ()
     cards: list[CodeUnit] = []
+    files: list[CodeUnit] = []
     spent = 0
     for u in units:
         if (
@@ -64,11 +66,22 @@ def _locations(
             next="code.read",
         )
         cost = estimate_unit_tokens(card)
+        if len(cards) == limit:
+            slot = delegate_slot(files, u, result.preview_terms)
+            if slot is not None:
+                total = spent - estimate_unit_tokens(cards[slot]) + cost
+                if not budget or total <= budget:
+                    cards.pop(slot)
+                    cards.append(card)
+                    spent = total
+                    result.retrieval_work["preview_delegates"] = 1
+            break
         if budget and spent + cost > budget:
             break
         cards.append(card)
+        files.append(u)
         spent += cost
-        if len(cards) == limit:
+        if len(cards) == limit and not result.preview_terms:
             break
     return cards, spent
 
@@ -145,8 +158,9 @@ async def serve_preview(
 ) -> None:
     # A file shortlist is not a contiguous page of the unit pool.
     res.units, res.tokens_returned = _locations(
-        org, ns, ranked, token_budget, _MAX_PATHS if paths_only else _MAX_FILES
+        org, ns, ranked, token_budget, res, _MAX_PATHS if paths_only else _MAX_FILES
     )
+    res.preview_terms = frozenset()
     if len(res.units) < max(len(ranked), len(res.pool)):
         res.retrieval_work["paths_omitted" if paths_only else "preview_omitted"] = 1
     res.pool = []
