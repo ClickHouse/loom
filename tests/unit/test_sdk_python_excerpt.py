@@ -349,6 +349,42 @@ def third():
     assert "first" in {line.method for line in result.lines}
 
 
+@pytest.mark.parametrize(
+    ("target", "methods"),
+    [
+        ("GET", {"Handler.GET", "metadata"}),
+        ("GET()", {"Handler.GET", "metadata"}),
+        ("Handler", {"Handler.GET", "Handler.POST"}),
+        ("API", {"metadata"}),
+    ],
+)
+def test_a_literal_preserves_a_named_declaration_or_owner(target: str, methods: set[str]) -> None:
+    source = """class Handler:
+    def GET(self):
+        return self.region
+    def POST(self):
+        return self.region
+def metadata():
+    return headers["game-region"]
+"""
+    query = f"How does {target} process the Game-Region?"
+    result = python_edit_excerpt(query, [("a.py", 2)], {"a.py": source})
+    assert {line.method for line in result.lines} == methods
+
+
+def test_a_literal_on_a_homonym_cannot_replace_a_qualified_method() -> None:
+    source = """class Client:
+    def GET(self):
+        return self.headers["game-region"]
+class Handler:
+    def GET(self):
+        return self.region
+"""
+    query = "How does Handler.GET process the Game-Region?"
+    result = python_edit_excerpt(query, [("a.py", 2)], {"a.py": source})
+    assert {line.method for line in result.lines} == {"Handler.GET"}
+
+
 def test_repeated_method_name_needs_the_owner() -> None:
     source = """class Window:
     def save(self):

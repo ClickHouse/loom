@@ -365,10 +365,13 @@ def _methods(
 def _select(ranked: list[_Method], query: _Question) -> list[_Method]:
     if not ranked:
         return []
-    # When the question identifies an implementation, reserve the remaining
-    # lines for its helpers.
-    candidates = [m for m in ranked if m.qualified or _mentioned(m, query)]
-    selected = (candidates or ranked)[:2]
+    qualified = [m for m in ranked if m.qualified]
+    selected = (qualified or ranked)[:2]
+    if not qualified and (clues := [m for m in ranked if _mentioned(m, query)]):
+        # A label in another method must not displace a named type or a
+        # declaration such as GET. An unrelated acronym protects no slot.
+        named = [m for m in selected if m.type_query or m.fn.name in query.specific]
+        selected = (named + [m for m in clues if m not in named])[:2]
     first = selected[0]
     for method in ranked:
         if (
