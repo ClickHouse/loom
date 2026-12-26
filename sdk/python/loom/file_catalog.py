@@ -9,7 +9,13 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
-from loom.file_selection import _complete, _ordered_anchors, looks_named, repository_path
+from loom.file_selection import (
+    _complete,
+    _locations,
+    _ordered_anchors,
+    looks_named,
+    repository_path,
+)
 from loom.file_topics import Topic, match, topic
 from loom.pointers import implementation_path
 
@@ -76,7 +82,7 @@ class FileCatalog:
             paths = {d.path for d in self._matches(query.replace("::", "."))}
             return tuple(paths) if len(paths) == 1 else ()
         if anchors := _ordered_anchors(query):
-            return self._linked(anchors)
+            return _locations(query, self._linked(anchors))
         if query.isidentifier():
             matches = self._matches(query)
             if matches:
@@ -89,7 +95,7 @@ class FileCatalog:
                     and d.qualified == d.path[:-3].replace("/", ".") + "::" + query
                 ]
                 return tuple(top) if len(top) == 1 and len(matches) > 1 else ()
-        return match(self._modules, query)
+        return _locations(query, match(self._modules, query))
 
 
 def _declaration(path: str, loc: int, row: Any) -> _Declaration | None:

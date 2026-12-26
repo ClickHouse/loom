@@ -150,6 +150,16 @@ must show a simple signature and the opening brace. This check skips methods
 and runs only when the question names no symbols and the preview has no
 Python implementation files.
 
+For a question about one behavior, two test files in a three-file preview
+can help identify the implementation. The SDK checks the opening of a
+Python or Go function or method, or a TypeScript module function. The
+tests must use the same language. TypeScript can also have JavaScript
+tests. A word in the question must match the function name or owner and
+the source preview. It must also match a test filename or appear in both
+the test name and its preview. Both search methods must find the function
+and the matching test. This check skips explicit calls, backtick names
+and requests for tests or documentation.
+
 A preview always leaves `path` unset and keeps the server order and trace.
 An empty tuple leaves the choice open. A suggestion can omit relevant files,
 especially for a question that spans modules. Use the full evidence for a
@@ -202,6 +212,9 @@ identify two files, and a topic can match a module and its declarations.
 For a two-word topic, one word can name the file and the other a declaration.
 A type and an action shared by at least three of its methods can also point
 to one file. Competing filenames or directories can rule out the suggestion.
+For common location questions such as “where is” and “where does”, the
+SDK withholds a suggestion when there are fewer paths than questions.
+The count alone cannot tell which path answers each question.
 These are suggestions for what to inspect. Verify the relevant source
 before editing or explaining a dependency.
 
@@ -263,8 +276,21 @@ for line in excerpt.lines:
         print(line.path, line.number, line.method, line.text)
 ```
 
-The helper ranks module functions and methods by names, words and hit
-locations. The display labels each method and marks gaps in its body
+Name the class and method when you know them. The helper selects up to
+two starting points. A qualified method can appear alongside a module
+function that a call or quoted name identifies uniquely. For example,
+`discount()-Savings.rate()` names a function and a method.
+
+In plain language, the helper looks for clues such as a hyphenated
+label in a string literal or a phrase supported by code and a docstring.
+An exact method name on a named class takes priority over those clues.
+The helper reads `Game-Region` as one label. Name `Game` separately to
+refer to that class. The helper also ranks methods by names, words and hit
+locations. If space permits, it can add one helper that the first selected
+method appears to call.
+
+For a long method, the helper chooses a window that covers the most
+distinct query terms. The display labels each method and marks gaps in its body
 with `# ...`. Each line record keeps the one-based number and original
 text without the line ending. `editable` suggests implementation lines.
 Check the source before editing.
