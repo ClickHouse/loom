@@ -48,6 +48,7 @@ WarningCode = Literal[
     "one_cluster",
     "default_not_built",
     "index_rows_expire",
+    "kept_by_upgrade",
 ]
 
 # How every sentence names a method: the dashboard's short method labels.
@@ -97,14 +98,6 @@ RESERVED: Final = (
     "rows. It takes no graph or cluster index."
 )
 BUDGET_UNREAD: Final = "The vector index memory budget could not be read."
-# The namespace's state that refuses clusters (`not_eligible`): partitions that may hold
-# a graph's rows, which nothing drops once the method row names `ivf`, and a state that
-# could not be read.
-GRAPH_IN_PLACE: Final = (
-    "This namespace may still hold an HNSW graph, which IVF would not drop. IVF can be set "
-    "a few minutes after a scan method is set, once the index worker has dropped the graph."
-)
-INDEX_STATE_UNREAD: Final = "This namespace's vector index state could not be read."
 
 # The reasons a scope's status can carry besides the read path's skip words.
 REASON_ERASURE: Final = "erasure"
@@ -113,6 +106,9 @@ REASON_DISABLED: Final = "disabled"
 REASON_ONE_CLUSTER: Final = "one_cluster"
 REASON_DEFAULT_NOT_BUILT: Final = "default_not_built"
 REASON_DELETES_PENDING: Final = "deletes_pending"
+# The warning of a scope the upgrade kept on its scan although it holds the graph
+# minimum's chunks: its class default would serve it a graph.
+KEPT_BY_UPGRADE: Final = "kept_by_upgrade"
 # A ready graph that a ClickHouse replica has not loaded, or read too slowly: the read
 # path's `cold`.
 REASON_WARMING: Final = "warming"
@@ -126,8 +122,9 @@ _DELETES_LEFT: Final = (
     "unapplied for an hour (system.mutations says why); "
 )
 
-# One sentence for each reason a scope's status carries. Placeholders: `{serving}`,
-# `{configured}` (methods, through METHOD_WORDS), `{limit}` (the setting that queues or
+# One sentence for each reason a scope's status carries, and for each warning it carries
+# besides. Placeholders: `{serving}`, `{configured}`, `{default}` (methods, through
+# METHOD_WORDS; `{default}` the class default), `{limit}` (the setting that queues or
 # holds a build), `{recall}` and `{floor}` (a recall check's figure and the bar it
 # missed), `{rows}` and `{setting}` (a class's scan threshold and its setting),
 # `{deletes}` (the deletes an `ivf` build waits for ClickHouse to apply).
@@ -198,7 +195,15 @@ DETAIL: Final[Mapping[str, str]] = {
         "The build waits for ClickHouse to apply {deletes} deletes of the rows it moved "
         "into their clusters."
     ),
+    KEPT_BY_UPGRADE: (
+        "Kept on {configured} by the upgrade although past the minimum size; choose the "
+        "class default ({default}) to adopt it."
+    ),
     "not_built": "The graph is not built; {serving} serves until it is.",
+    "moving": (
+        "The index worker checks the recall of {configured} on this namespace before "
+        "searches move to it; {serving} serves until it passes."
+    ),
     "failed": "The build failed; {serving} keeps serving.",
     "method_not_served": "This release cannot serve {configured} for this class; {serving} serves.",
     "unknown_method": ("The stored method is one this release does not know; {serving} serves."),
@@ -230,7 +235,7 @@ HELD_FOR_SLOT: Final = (
     "under {limit} to build them or check their recall; {serving} serves until it is ready."
 )
 _SLOT_SETTINGS: Final = frozenset({VECTOR_BUILDS_SETTING, VECTOR_ORG_BUILDS_SETTING})
-_METHOD_KEYS: Final = ("serving", "configured")
+_METHOD_KEYS: Final = ("serving", "configured", "default")
 
 
 def words(method: str) -> str:
@@ -361,13 +366,13 @@ class Facts(NamedTuple):
     budget_read: bool
 
 
-def refusal(facts: Facts, method: Method, *, graph_in_place: bool | None) -> str:
-    """Why `method` may not be set for a documents namespace whatever its size, as one
+def refusal(facts: Facts, method: Method) -> str:
+    """Why `method` may not be set for a namespace whatever its size, as one
     sentence; '' when it may. A scan is never refused. `hnsw`: the ClickHouse release,
-    a reserved name, an unread budget, in that order. `ivf`: a reserved
-    name, an unread budget, then a graph that may still be in place (`graph_in_place`,
-    None while the namespace's state could not be read). A budget or share the change
-    would pass depends on the change, so it is no refusal here: the set answers it."""
+    a reserved name, an unread budget, in that order. `ivf`: a reserved name, then an
+    unread budget. A graph in place is none: the move keeps it serving until its check
+    passes, and the index build drops it then. A budget or share the change would pass
+    depends on the change, so it is no refusal here: the set answers it."""
     if method == vi.HNSW:
         if facts.clickhouse_version is None:
             return VERSION_UNREAD
@@ -378,11 +383,6 @@ def refusal(facts: Facts, method: Method, *, graph_in_place: bool | None) -> str
             return RESERVED
         if not facts.budget_read:
             return BUDGET_UNREAD
-    if method == vi.IVF:
-        if graph_in_place is None:
-            return INDEX_STATE_UNREAD
-        if graph_in_place:
-            return GRAPH_IN_PLACE
     return ""
 
 

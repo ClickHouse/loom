@@ -195,6 +195,100 @@ The changes announced or made at a contract:
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: deprecations -->
 
+### Consumer census
+
+A deployment that moves its bots onto Loom keeps a census of what each bot calls: one YAML
+file, kept with the deployment's own CI, that lists each bot and, for each op it calls, when
+it calls it and why the call keeps working across releases. `loom contracts check` holds
+the file against the ops of the build it runs in, and `loom contracts report` holds it
+against the calls each bot made.
+
+```yaml
+version: 1
+principals:
+  - principal: example-support-bot # the bot's name; its subject is sa:example-support-bot
+    org: acme
+    migrated: true # from the bot's cutover on, its report's findings fail
+    ops:
+      - op: search.query
+        disposition: stable
+      - op: knowledge.get # a stable op needs no disposition
+      - op: memory.keys
+        disposition: remapped
+        remapped_to: memory.list
+        parity_check: tests/test_support_bot.py::test_key_listing_answers_alike
+      - op: memory.import
+        use: migration_time
+        disposition: migration_time
+        reason: loads the history once, before the cutover
+        window_end: 2027-01-31
+```
+
+A file holds at most 1 MiB, 200 bots and 500 ops a bot. A bot is listed once, an op once
+a bot, and a key the format does not name is refused. Both commands exit 2 on a file they
+cannot read or refuse, naming the file and each refused field. The fields of an op:
+
+| Field                         | Meaning                                                                                                                        |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `op`                          | The op's name.                                                                                                                 |
+| `use`                         | `run_time` (the default), or `migration_time` for an op only the bot's migration calls, with the disposition of the same name. |
+| `disposition`                 | Why the call keeps working, below. An op that is stable needs none.                                                            |
+| `maturity`                    | `stable` or `experimental`: the maturity the census was written against, checked against the build when given.                 |
+| `remapped_to`, `parity_check` | With `remapped`, and only with it: the stable op the bot calls instead, and the test that shows it answers the same question.  |
+| `reason`, `window_end`        | With `migration_time`, and only with it: what the migration calls the op for, and the last day (UTC) it may.                   |
+
+The dispositions:
+
+- `stable`: the op is stable and carries a contract number, so its schema is pinned.
+- `remapped`: the bot calls a stable op instead, which `parity_check` shows answers the same
+  question. The command checks that the field names a test; it does not run it.
+- `migration_time`: the bot's migration calls the op until `window_end`, and the bot never
+  calls it after.
+- `optional_until_adopted`: the bot calls the op only once it is stable.
+
+`loom contracts check --census FILE` connects to nothing. It prints one line per finding,
+`principal`, `op`, `code` and the message separated by tabs, and exits 1 when there is one:
+
+| Code               | Finding                                                                           |
+| ------------------ | --------------------------------------------------------------------------------- |
+| `unknown_op`       | The build has no op of that name.                                                 |
+| `maturity_stale`   | The entry's `maturity` differs from the build's.                                  |
+| `no_disposition`   | The bot calls an experimental op at run time, and the entry gives no disposition. |
+| `not_stable`       | `stable` names an op that is experimental or carries no contract number.          |
+| `remap_not_stable` | `remapped_to` names an op that is not stable, or no op of the build.              |
+
+`loom contracts report --census FILE` first looks up each bot in the file (or the one
+`--principal` names) in the bot registry. It exits 2, naming the bot, when the registry
+does not hold the bot or holds it in another org than the census names, since a report read
+from the wrong org would find none of the bot's calls and pass. It then reads the calls the
+ledger holds of each bot in its org over the last 14 days (`--days`, at most 90), the calls
+that read a mirror included, in one read of each org's ledger for all of its bots. A call
+is the bot's when the ledger names the bot behind it, or, on a row written before the
+ledger named one, when it came from or acted for the bot's subject (`sa:<name>`, or an
+agent of its CI trust). The report prints a row per op the bot called or the census names,
+its fields separated by tabs, or one JSON document with `--json`: principal, op, maturity,
+disposition, calls, the last call and the verdict. The verdict is `ok`, or the code of the
+row's first finding. A name the build has no op of, such as an MCP connection's
+`mcp.initialize`, is listed with no maturity and no verdict, and not judged. A field with no
+value, such as the last call of an op not called, is `-` in a tab line and `null` in the
+JSON document. A call's findings:
+
+| Code                                               | Finding                                                                                                                                           |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not_in_census`                                    | The bot called an experimental op the census does not name.                                                                                       |
+| `window_passed`                                    | The bot called a `migration_time` op after its `window_end`. The call counts as a run-time call, so an experimental op also has `no_disposition`. |
+| `optional_adopted`                                 | The bot called an `optional_until_adopted` op that is still experimental.                                                                         |
+| `remap_pending`                                    | The bot still calls an experimental op the census remaps.                                                                                         |
+| `no_disposition`, `not_stable`, `remap_not_stable` | As `check` finds them, for an op the bot called.                                                                                                  |
+
+The findings are printed to stderr. Those of a `migrated` bot fail the report with exit
+code 1; before its cutover a bot's findings are printed as warnings. When the bot registry
+or the ledger cannot be read the report exits 2 with `the bot registry could not be read:
+<reason>` or `the call ledger could not be read: <reason>`, and prints no rows. A
+ClickHouse it cannot reach, or another failure before or after the reads, also exits 2 with
+its reason and no rows, except a shutdown that does not complete: as for every connected
+command, that exits 1 with a line naming the command that retires the process left behind.
+
 ## How the table is generated
 
 `scripts/codegen/docs_reference.py` imports `ALL_OPERATIONS`, groups ops by the text before
@@ -217,7 +311,7 @@ python scripts/codegen/docs_reference.py --check  # exit 1 when a region is stal
 <!-- Generated by `python scripts/codegen/docs_reference.py`; edit the source, not this region. -->
 <!-- prettier-ignore-start -->
 
-618 operations in 61 groups. Every op is served at `POST /v1/<op>` and, unless its line says otherwise, as the MCP tool `loom_<op>` (dots become underscores).
+623 operations in 61 groups. Every op is served at `POST /v1/<op>` and, unless its line says otherwise, as the MCP tool `loom_<op>` (dots become underscores).
 
 Columns: **Role** is the minimum role (`viewer` < `writer` < `admin` < `org_admin` < `platform_admin`); **Kind** is `read` (idempotent, viewer, unaudited, writes nothing — MCP `readOnlyHint`), `idempotent` (safe to retry), `idempotent, no replay` (safe to retry, and the server stores no answer of it), `write` or `write, no replay` (the server stores no answer of it); an `idempotent` or `write` op answers a call repeated with one [idempotency key](http-api.md#idempotency) from its stored answer (a dry run of `knowledge.source.update` and a call whose answer was checked against a mirrored document run again), and an op of any other kind runs again; **Listed under `all`** says whether an MCP connection on the `all` toolset lists the op in `tools/list` (`code.*` ops only with `LOOM_MCP_CODE_TOOLS=true`); an op marked `no` is still callable by name or through `loom_op`; an op marked `hidden` is not served over MCP, except where its line on its group's page names the one place that serves it; **Audit** marks ops that leave an `audit_log` row.
 
@@ -246,8 +340,9 @@ Fields for every `assistant` op: [operations/assistant.md](operations/assistant.
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
 | [`assistant.ask`](operations/assistant.md#assistantask) | Ask the Loom assistant one question about this namespace and get one cited answer: what it holds, how it is used, counts over its rows, and how to write it better. | viewer | write, no replay | yes |  |
+| [`assistant.feedback.close`](operations/assistant.md#assistantfeedbackclose) | Close the labeler's label on the run when it waits as an answer report. | admin | idempotent | hidden |  |
 | [`assistant.feedback.list`](operations/assistant.md#assistantfeedbacklist) | One page of the namespace's labelled answers, newest first. | admin | idempotent, no replay | hidden |  |
-| [`assistant.feedback.submit`](operations/assistant.md#assistantfeedbacksubmit) | Label an assistant answer's run: correct, partly_correct, wrong, unsure, or retracted, replacing your earlier label. | viewer | idempotent | hidden |  |
+| [`assistant.feedback.submit`](operations/assistant.md#assistantfeedbacksubmit) | Label an assistant answer's run: correct, partly_correct, wrong, unsure, or retracted, replacing your earlier label. | viewer | idempotent, no replay | hidden |  |
 
 ### audit
 
@@ -370,7 +465,7 @@ Fields for every `collection` op: [operations/collection.md](operations/collecti
 | [`collection.document_rules_set`](operations/collection.md#collectiondocument_rules_set) | Set a collection's rules for its documents: Agent drafts, protected prefixes, automatic anchors and the repository its documents describe. | admin | idempotent | hidden | yes |
 | [`collection.list`](operations/collection.md#collectionlist) | List the collections the caller can read, by name. | viewer | read | no |  |
 | [`collection.move`](operations/collection.md#collectionmove) | Put a collection under another one, or detach it. | admin | idempotent | no | yes |
-| [`collection.settings_set`](operations/collection.md#collectionsettings_set) | Change only the settings sent of a collection: its archive (the date it is archived from, the namespaces that replace it and the factor a down-ranked search multiplies its hits by), its default… | admin | idempotent | no | yes |
+| [`collection.settings_set`](operations/collection.md#collectionsettings_set) | Change only the settings sent of a collection: its archive (the date it is archived from, the namespaces that replace it and the factor a down-ranked search multiplies its hits by), the categories… | admin | idempotent | no | yes |
 
 ### compliance
 
@@ -555,7 +650,7 @@ Fields for every `facts` op: [operations/facts.md](operations/facts.md).
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`facts.expire_by_adapter`](operations/facts.md#factsexpire_by_adapter) | Tombstone graph-level triples emitted by a specific extractor (e.g. a buggy adapter) without touching the parent memories. | admin | write | no | yes |
+| [`facts.expire_by_adapter`](operations/facts.md#factsexpire_by_adapter) | Delete for good one extractor adapter's triples, leaving the memories they came from. | admin | write | no | yes |
 | [`facts.list`](operations/facts.md#factslist) | Facts from the entity graph; relation takes a registered name, alias or inverse, and a type filter includes subtypes. | viewer | read | yes |  |
 | [`facts.path`](operations/facts.md#factspath) | Find how two entities are connected: a bounded bidirectional breadth-first search over the same validity-filtered edge set `facts.traverse` walks, meeting in the middle. | viewer | read | no |  |
 | [`facts.related`](operations/facts.md#factsrelated) | The entities that share a relation with entity, ranked by co-occurrence; neighbor_type takes a type name or alias and includes subtypes. | viewer | read | no |  |
@@ -759,6 +854,8 @@ Fields for every `knowledge` op: [operations/knowledge.md](operations/knowledge.
 | [`knowledge.source.worker_resources`](operations/knowledge.md#knowledgesourceworker_resources) | List or search the resources of the caller's own worker account; nothing is stored. | writer | idempotent, no replay | no |  |
 | [`knowledge.source.worker_unlink`](operations/knowledge.md#knowledgesourceworker_unlink) | Unlink a reader's worker account from a worker source. | viewer | idempotent | no | yes |
 | [`knowledge.suites.add_draft`](operations/knowledge.md#knowledgesuitesadd_draft) | File a draft case for the regression suite that covers a memory key. | writer | idempotent | no | yes |
+| [`knowledge.suites.decision_label`](operations/knowledge.md#knowledgesuitesdecision_label) | Claim, read, label, adjudicate or give back the sampled items of a namespace's decision sample, as a labeller. | writer | idempotent | hidden | yes |
+| [`knowledge.suites.decision_sample`](operations/knowledge.md#knowledgesuitesdecision_sample) | Draw, read or close a namespace's measurement task of mined decisions. | admin | write | hidden | yes |
 | [`knowledge.suites.dismiss_drafts`](operations/knowledge.md#knowledgesuitesdismiss_drafts) | Dismiss pending drafts of one suite. | admin | idempotent | hidden | yes |
 | [`knowledge.suites.get`](operations/knowledge.md#knowledgesuitesget) | One revision of a suite with its cases; the current one by default, and with it the suite's pending drafts, and the ids of its cases whose pinned evidence drifted. | admin | idempotent | hidden |  |
 | [`knowledge.suites.list`](operations/knowledge.md#knowledgesuiteslist) | The current revision of every suite of the namespace and how many drafts of it are pending, with no case text or id. | admin | idempotent | hidden |  |
@@ -935,6 +1032,7 @@ Fields for every `namespace` op: [operations/namespace.md](operations/namespace.
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
+| [`namespace.apply_ontology`](operations/namespace.md#namespaceapply_ontology) | Apply a loom-ontology/1 file as planned now, or as a plan's optional `expect` previewed. | admin | idempotent | no | yes |
 | [`namespace.audit`](operations/namespace.md#namespaceaudit) | Usage report for one namespace: is it being used as a memory, or as an object store? | viewer | read | yes |  |
 | [`namespace.browse`](operations/namespace.md#namespacebrowse) | Discover the namespaces in the org a person can join or ask for: public ones and repositories, each with the caller's standing. | viewer | read | yes |  |
 | [`namespace.cancel_request`](operations/namespace.md#namespacecancel_request) | Withdraw the caller's own pending elevation request. | viewer | idempotent | no | yes |
@@ -957,6 +1055,7 @@ Fields for every `namespace` op: [operations/namespace.md](operations/namespace.
 | [`namespace.list_ontology`](operations/namespace.md#namespacelist_ontology) | List the namespace's vocabulary: its own terms and the seed relations, each at the status every reader reads it with its layer state and warnings, by kind and then name; with `names`, those with one… | viewer | read | no |  |
 | [`namespace.mark_seen`](operations/namespace.md#namespacemark_seen) | Record a visit to a namespace, clearing its new mark. | viewer | idempotent | no |  |
 | [`namespace.ontology_verbs`](operations/namespace.md#namespaceontology_verbs) | Verbs stored in this namespace's facts that its vocabulary does not hold, with their counts. | viewer | read | no |  |
+| [`namespace.plan_ontology`](operations/namespace.md#namespaceplan_ontology) | Preview what applying a loom-ontology/1 file changes in this namespace; writes nothing. | viewer | read | no |  |
 | [`namespace.register`](operations/namespace.md#namespaceregister) | Create a shared memory workspace within an org; on a new name the caller (a delegated token: its creator) becomes admin. | viewer | idempotent | yes | yes |
 | [`namespace.register_category`](operations/namespace.md#namespaceregister_category) | Register a category in a namespace. | writer | write | no | yes |
 | [`namespace.register_ontology`](operations/namespace.md#namespaceregister_ontology) | Register an entity type or relation verb for a namespace. | admin | idempotent | yes | yes |

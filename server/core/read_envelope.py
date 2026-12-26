@@ -171,6 +171,7 @@ REASON_WORDS: Final = {
     "kind": "its kind is not searched live",
     "source_limit": "past the live source limit",
     "access_lists": "too many access lists to check",
+    "namespace_unavailable": "namespaces being restored or erased left out",
     # A part of a composite read.
     "input_unavailable": "a part it reads from did not return",
     "input_empty": "a part it reads from found nothing",
@@ -599,7 +600,9 @@ class Envelope(BaseModel):
     # Request fields this server does not read.
     ignored_args: list[str] | None = None
     # How many namespaces the request named that the read left out because the caller
-    # cannot read them or they do not exist, counted alike and never named.
+    # cannot read them or they do not exist, counted alike and never named. On
+    # `knowledge.get` with `links`: the caller's namespaces past the fan-out cap, whose
+    # links the graph does not read.
     namespaces_unread_count: int | None = Field(default=None, ge=0)
     # True when the set a continuation reads changed since its first page.
     set_changed: bool | None = None

@@ -13,16 +13,16 @@ reply budget, and how `render_next` renders a continuation for each transport.
 
 ## Envelope fields
 
-| Field                     | Type                    | Meaning                                                                                                                                                |
-| ------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `coverage`                | object or null          | What the read covered and what it may leave out ([coverage](#coverage)).                                                                               |
-| `applied`                 | list of objects         | Request options served differently from how they were asked.                                                                                           |
-| `truncated`               | boolean                 | The answer was shortened.                                                                                                                              |
-| `cut`                     | object or null          | Where the reply was cut, what it left out and the call that reads the rest.                                                                            |
-| `ignored_args`            | list of strings or null | Request fields this server does not read.                                                                                                              |
-| `namespaces_unread_count` | integer or null         | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike. Never the names. |
-| `set_changed`             | boolean or null         | The set a continuation reads changed since its first page.                                                                                             |
-| `audience`                | string, absent if none  | The audience a content read was served for, as sent.                                                                                                   |
+| Field                     | Type                    | Meaning                                                                                                                                                                                                                                                                    |
+| ------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `coverage`                | object or null          | What the read covered and what it may leave out ([coverage](#coverage)).                                                                                                                                                                                                   |
+| `applied`                 | list of objects         | Request options served differently from how they were asked.                                                                                                                                                                                                               |
+| `truncated`               | boolean                 | The answer was shortened.                                                                                                                                                                                                                                                  |
+| `cut`                     | object or null          | Where the reply was cut, what it left out and the call that reads the rest.                                                                                                                                                                                                |
+| `ignored_args`            | list of strings or null | Request fields this server does not read.                                                                                                                                                                                                                                  |
+| `namespaces_unread_count` | integer or null         | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike. Never the names. On `knowledge.get` with `links`: the caller's namespaces past the fan-out cap, whose links the graph does not read. |
+| `set_changed`             | boolean or null         | The set a continuation reads changed since its first page.                                                                                                                                                                                                                 |
+| `audience`                | string, absent if none  | The audience a content read was served for, as sent.                                                                                                                                                                                                                       |
 
 An `applied` entry:
 
@@ -165,6 +165,7 @@ slow, else `warm`; it is absent when no vector read ran or none was measured
 | `credential`              | The live source's stored key could not be read.                                 | no      |
 | `upstream_error`          | The live source answered with an error.                                         | no      |
 | `mapping_changed`         | The live source's tool changed and needs approval.                              | no      |
+| `namespace_unavailable`   | Namespaces being restored or erased were left out; `namespaces` names them.     | no      |
 | `input_unavailable`       | A part this composite part reads from did not return.                           | no      |
 | `input_empty`             | A part this composite part reads from found nothing.                            | yes     |
 | `policy`                  | An access rule denies the leg.                                                  | no      |

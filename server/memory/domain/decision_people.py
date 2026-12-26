@@ -184,7 +184,8 @@ def record_basis(
 
 
 _WORD: Final = re.compile(r"[^\W_]+")
-_MONTHS: Final = (
+# The months' names in calendar order, lower case.
+MONTHS: Final = (
     "january",
     "february",
     "march",
@@ -216,7 +217,7 @@ def names_person(text: str, value: str) -> bool:
 def _month(word: str) -> int:
     """The month `word` names in full or by its first three letters (`sept` too); 0 for
     none."""
-    for i, name in enumerate(_MONTHS, start=1):
+    for i, name in enumerate(MONTHS, start=1):
         if word in (name, name[:3]) or (word == "sept" and i == 9):
             return i
     return 0

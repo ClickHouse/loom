@@ -27,10 +27,10 @@ from typing import Final, Literal, cast
 
 from server.auth.authz import readable_among
 from server.auth.context import current_auth
-from server.auth.machines import fleet_at_cached
 from server.core import keyed_hash, namespace_write_marks
 from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
+from server.core.instances import fleet_at_cached
 from server.identity.app.namespace_ontology import kind_namespaces, load_entity_kinds
 from server.knowledge.app.entity_link_reads import AliasRow, context_facets, entity_alias_rows
 from server.knowledge.domain.addresses import EntityRef, key

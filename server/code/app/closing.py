@@ -25,13 +25,13 @@ from itertools import batched
 from typing import Any, Final, Literal
 
 from server.auth.context import current_auth
-from server.auth.machines import fleet_at_cached
 from server.code.domain import pr_links
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS
 from server.code.store.index.pr_history import PrVersion
 from server.core.ch import plain_reads, query_step_tag
 from server.core.hashing import sha256_text
+from server.core.instances import fleet_at_cached
 from server.identity.app.namespace_ontology import load_relations
 from server.knowledge.app import item_links_read, item_links_write
 from server.knowledge.domain.item_links import LINK_STORE_MIGRATION, Authority, ItemRef
@@ -185,9 +185,9 @@ async def _stored(
     REFETCH_PER_PASS cut ones at most, so the cut changes left waiting for a read keep no
     room from the others. `PrVersion.cut` tells a cut excerpt by its size in bytes; one of
     many-byte characters shorter than BODY_EXCERPT_CHARS characters is whole (`_cut`) and
-    gives its slot to the next cut change. Each read takes REFETCH_PER_PASS changes read
-    as cut, however few slots are left, so a run of whole ones costs few reads; a cut one
-    read past the last slot waits for the next pass."""
+    gives its slot to the next cut change. Each read takes up to REFETCH_PER_PASS changes
+    read as cut, however few slots are left, so a run of many-byte whole ones costs few
+    reads; a cut one read past the last slot waits for the next pass."""
     if not rereadable:
         take = [v.pr_number for v in stale[:CATCH_UP_ROWS]]
         return await repo.bodies_for(org, ns, take) if take else {}

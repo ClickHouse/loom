@@ -379,6 +379,122 @@
       "string"
      ]
     },
+    "citations[].decision": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "citations[].decision.decision_maker": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.decision_maker_basis": {
+     "enum": [
+      "stated",
+      "field",
+      "asserted",
+      "reviewed",
+      "self"
+     ],
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "citations[].decision.decision_maker_resolved": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "citations[].decision.line": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.offset_ms": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "citations[].decision.origin": {
+     "enum": [
+      "meeting",
+      "chat",
+      "document",
+      "recorded"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.owner": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.owner_basis": {
+     "enum": [
+      "stated",
+      "field",
+      "asserted",
+      "reviewed",
+      "self"
+     ],
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "citations[].decision.owner_resolved": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "citations[].decision.recording_file": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer"
+     ]
+    },
+    "citations[].decision.said_at": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.source_title": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.speaker": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.version": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "citations[].discussion": {
      "enum": [
       "",
@@ -1705,6 +1821,18 @@
      "required": true,
      "type": [
       "object"
+     ]
+    },
+    "answer_report": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "drafts_opened": {
+     "required": false,
+     "type": [
+      "integer"
      ]
     },
     "label": {
@@ -37609,6 +37737,122 @@
       "string"
      ]
     },
+    "citations[].decision": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "citations[].decision.decision_maker": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.decision_maker_basis": {
+     "enum": [
+      "stated",
+      "field",
+      "asserted",
+      "reviewed",
+      "self"
+     ],
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "citations[].decision.decision_maker_resolved": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "citations[].decision.line": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.offset_ms": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "citations[].decision.origin": {
+     "enum": [
+      "meeting",
+      "chat",
+      "document",
+      "recorded"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.owner": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.owner_basis": {
+     "enum": [
+      "stated",
+      "field",
+      "asserted",
+      "reviewed",
+      "self"
+     ],
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "citations[].decision.owner_resolved": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "citations[].decision.recording_file": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer"
+     ]
+    },
+    "citations[].decision.said_at": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.source_title": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.speaker": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.version": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "citations[].discussion": {
      "enum": [
       "",
@@ -39543,6 +39787,122 @@
       "modified",
       ""
      ],
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "citations[].decision.decision_maker": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.decision_maker_basis": {
+     "enum": [
+      "stated",
+      "field",
+      "asserted",
+      "reviewed",
+      "self"
+     ],
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "citations[].decision.decision_maker_resolved": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "citations[].decision.line": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.offset_ms": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "citations[].decision.origin": {
+     "enum": [
+      "meeting",
+      "chat",
+      "document",
+      "recorded"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.owner": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.owner_basis": {
+     "enum": [
+      "stated",
+      "field",
+      "asserted",
+      "reviewed",
+      "self"
+     ],
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "citations[].decision.owner_resolved": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "citations[].decision.recording_file": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer"
+     ]
+    },
+    "citations[].decision.said_at": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.source_title": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.speaker": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.version": {
      "required": false,
      "type": [
       "string"

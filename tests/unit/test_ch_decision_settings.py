@@ -217,6 +217,7 @@ from server.knowledge.store import (
 )
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import composites as composite_store
+from server.knowledge.store import decision_strata as decision_strata_store
 from server.knowledge.store import facet_query as facet_query_store
 from server.knowledge.store import field_classes as field_class_store
 from server.knowledge.store import group_members as identity_groups
@@ -2152,6 +2153,19 @@ async def _lineage_erase(client: _SettingsRecorder) -> None:
 _LABEL_ITEM = LabelItem("acl-" + "a" * 24, "https://docs.example.com/a")
 
 
+async def _content_placement(client: _SettingsRecorder) -> None:
+    """A content shard's `placement` reads, which decide what a read serves, whether `place`
+    may issue an id and whether a writer's head insert lands."""
+    from server.core import content_directory, content_placement
+
+    entry = content_directory.Entry(
+        "acme", "team", 7, 11, content_directory.one_entry(1, 1), "active", 1, 1
+    )
+    await content_placement.rows(client, 7, [11])
+    await content_directory.held(client, 7, [11])
+    await content_placement.admits(client, entry)
+
+
 # Each decision funnel, driven against the recording client.
 async def _duplicate_preview(client: _SettingsRecorder) -> None:
     from server.memory.api.models_graph import MemoryDedupListInput
@@ -2201,6 +2215,7 @@ async def _assignment_bound_under_lease(client: _SettingsRecorder) -> None:
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
+    "content placement reads": _content_placement,
     "decision purge reads": _decision_purge_reads,
     "derived purge reads": _derived_purge_reads,
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
@@ -3467,6 +3482,29 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # Who may label an assistant answer's run is decided on its answer row.
     "answer run lookup": lambda c: feedback_store.answer_by_run(
         "acme", "assistant-" + "0" * 32, retention=365
+    ),
+    # A draw of a decision sample is refused while the namespace's task is open.
+    "decision sample open task": lambda c: decision_strata_store.latest_task("acme", "policies"),
+    # A get or close of a named task answers 404 for a task of another namespace, and a
+    # close writes only over an open one.
+    "decision sample named task": lambda c: decision_strata_store.task("acme", "policies", "t1"),
+    # A labeller acts only on a set they hold a claim on, and a claim seats a labeller by
+    # the claims read after its own.
+    "decision label sets": lambda c: decision_strata_store.set_rows(
+        "acme", "policies", "t1", ["s1"]
+    ),
+    "decision label item": lambda c: decision_strata_store.item_set_rows(
+        "acme", "policies", "t1", "i1"
+    ),
+    "decision label held": lambda c: decision_strata_store.held_by(
+        "acme", "policies", "t1", "ana@example.com", "labelling", after="", limit=21
+    ),
+    "decision label scan": lambda c: decision_strata_store.claim_scan(
+        "acme", "policies", "t1", kind="labelling", labeller="ana@example.com", seed=7
+    ),
+    # Whether a close settles an answer report is decided on the label it reads.
+    "answer label lookup": lambda c: feedback_store.label_of(
+        "acme", "assistant-" + "0" * 32, "ada@example.com", retention=365
     ),
     # A grant of a collection to the public confirms only its caller's own dry run, and
     # never a collection whose directory row says restricted.

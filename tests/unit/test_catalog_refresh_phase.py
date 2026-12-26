@@ -123,7 +123,7 @@ class _Phase:
         def note_failure(e: BaseException, what: str) -> None:
             self.failures.append((what, type(e).__name__))
 
-        monkeypatch.setattr(catalog_stats.machines, "fleet_state", fleet_state)
+        monkeypatch.setattr(catalog_stats.instances, "fleet_state", fleet_state)
         monkeypatch.setattr(catalog_stats.ch, "get_client", lambda: object())
         monkeypatch.setattr(catalog_stats, "refresh", refresh)
         monkeypatch.setattr(catalog_store, "newest_clocks", newest_clocks)

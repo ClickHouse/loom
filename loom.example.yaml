@@ -359,8 +359,8 @@ settings:
   # read; 0 sends nothing, so the engine's default (163,840) applies. [live]
   # vector_scan_concurrent_read_min_rows: 1024
 
-  # Milliseconds of server time at which one statement of a document search's vector leg
-  # names the leg's read cold (`tier: cold` in coverage). [live]
+  # Milliseconds of server time at which one statement of a document search's vector or
+  # literal leg names the leg's read cold (`tier: cold` in coverage). [live]
   # vector_cold_read_ms: 150
 
   # Seconds between re-reads of which vector columns are coded and which coded tables
@@ -502,7 +502,9 @@ settings:
   # of, a second call of the model reads the report and the text of the first three
   # picks and states the cause in one sentence. The provider's smallest model is the one
   # the pick was measured on. The coding-agent plugins ask for it on every issue-shaped
-  # prompt they search. "" = off: such a request keeps the plain ranking. [restart]
+  # prompt they search, and on none under their `LOOM_PROMPT_PLAN=compact`, where a
+  # search names `rerank: "none"` and a prompt gets at most one pointer. "" = off: such
+  # a request keeps the plain ranking. [restart]
   # code_search_pick_model: ""
 
   # code.bisect_candidates' one-call rerank of the fused top 20. [restart]
@@ -1016,6 +1018,13 @@ settings:
   # the process serves only while its cell's rows accept it
   # (docs/architecture/cells.md). [restart]
   # cell: ""
+
+  # This cell's number in the fleet (1 to 32767), unique among the fleet's cells: the
+  # high bits of every content org and namespace id the cell issues under the Postgres
+  # authority, so no two cells issue one id (docs/architecture/content-directory.md). An
+  # org moved to another cell keeps its ids. 0 = no router (LOOM_CELL unset): with
+  # LOOM_CELL set, the cell issues no content id while this is 0. [restart]
+  # cell_number: 0
 
   # The port of the probe listener, which answers the deployment id and the values under
   # `loom cell prepare`'s nonce keys (docs/architecture/cells.md); 0 = off. [restart]
@@ -3493,6 +3502,10 @@ settings:
   # [live]
   # vocabulary_entries_max: 5000
 
+  # Live terms a namespace's vocabulary holds, every kind together (a seed relation's
+  # row counts unless hidden); a write that would add one past it is refused. [live]
+  # namespace_ontology_entries_max: 5000
+
   # Bytes of compiled vocabularies each server process keeps, least recently used
   # dropped first; read when the cache is first used, so a change takes effect at the
   # next restart. [restart]
@@ -3974,10 +3987,12 @@ settings:
   # `method` row by it, and `hnsw` or `ivf` by the scan: no build begins from it. [live]
   # vector_method_default_documents: "hnsw"
 
-  # The default vector search method of memories: `exact` or `codes_first` (exact on a
-  # table without a codec). The main fact leg reads codes first unless it is `exact`,
-  # and the write-time conflict check's candidate read takes it for a namespace with no
-  # `method` row. [live]
+  # The default vector search method of memories: `exact`, `codes_first` (exact on a
+  # table without a codec) or `hnsw` (`hnsw` once every live process serves it). A
+  # memory search and the write-time conflict check's candidate read rank a scope with
+  # no `method` row by it, and `hnsw` by the scan: a graph is built only for a namespace
+  # whose `method` row says `hnsw`. The main fact leg reads codes first unless it is
+  # `exact`. [live]
   # vector_method_default_memory: "codes_first"
 
   # The default vector search method of a code branch's chunks, summaries and answers:
@@ -4876,6 +4891,16 @@ settings:
   # it the graph is cut with reason `nodes` and a `next` that reads on. [live]
   # knowledge_links_traverse_max_nodes: 2500
 
+  # The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one and
+  # named in `applied`. [live]
+  # knowledge_links_traverse_max_hops: 3
+
+  # The most items one links read starts from, 1 to 200 (the wire bound of `items`); a
+  # `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded`
+  # naming this setting. A step of a derived rule from more items stops the rule's walk
+  # with warning `seeds`. [live]
+  # knowledge_links_traverse_max_seeds: 50
+
   # The most linked items one search hit carries under `expand.links`, 0 to 100; a
   # larger request `limit` is served at this value and named in `applied`, and 0 turns
   # expansion off. [live]
@@ -4915,16 +4940,6 @@ settings:
   # Seconds the entity suggestion pass waits, instead of its interval, after a pass that
   # left a namespace a full window or stopped at its deadline (1 to 300). [restart]
   # knowledge_entity_resolution_behind_interval_seconds: 15
-
-  # The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one and
-  # named in `applied`. [live]
-  # knowledge_links_traverse_max_hops: 3
-
-  # The most items one links read starts from, 1 to 200 (the wire bound of `items`); a
-  # `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded`
-  # naming this setting. A step of a derived rule from more items stops the rule's walk
-  # with warning `seeds`. [live]
-  # knowledge_links_traverse_max_seeds: 50
 
   # The most relation steps a derived rule's path holds, 1 to 4; a longer path is
   # refused at register with 422 `derived_path_too_long`, and a rule stored longer
@@ -7433,7 +7448,8 @@ settings:
   # Comma-separated path regexes the FastAPI instrumentation opens no span for (health
   # polls). "" = instrument every path but the sign-in routes (/oauth/, /v1/connect/ and
   # /worker-connect/), which are always left out: their URLs carry codes. Call spans (an
-  # HTTP op or an MCP `tools/call`) are still recorded on an excluded path. [restart]
+  # HTTP op or an MCP `tools/call`) are still recorded on an excluded path; any other
+  # span that would start a trace there, such as an outbound call, is dropped. [restart]
   # otel_excluded_urls: "/v1/health"
 
   # Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned
@@ -7651,6 +7667,11 @@ settings:
   # without an override for the pair. '' runs no check, which each source's tier_check
   # reports (docs/architecture/security.md#environment-tiers). [live]
   # environment_tier: ""
+
+  # The deployment's time zone, an IANA name such as Europe/Berlin: a relative due date
+  # quoted in a mined conversation ("tomorrow", "by Friday") is read on the day it was
+  # said there. [restart]
+  # deployment_time_zone: "UTC"
 
   # Flush cadence of the loom.events queue (budget violations); also the visibility
   # delay of those rows and the loss window on a process crash. [restart]

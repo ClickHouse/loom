@@ -424,6 +424,8 @@ UNTIMED_CACHES: dict[str, str] = {
     "code.registered": "none: the branches registered",
     "code.unknown_indexer_logged": "none: a registry row read as external, logged once",
     "code.unsandboxed_logged": "none: a skip logged once",
+    "content.directory": "none: the ids, shards and states of an org's namespaces",
+    "content.registry": "none: the shards and warehouses the deployment registers",
     "identity.autoregistered": "none: the namespaces registered",
     "identity.vocabulary_generations": "none: a generation count per namespace",
     "insights.incident_locks": "none: a lock per incident read",
@@ -503,6 +505,7 @@ def test_a_memo_answers_from_no_entry_past_the_entry_life_bound(clock: list[floa
 # code tokens are the code index's stamp (`stamped:`), where a change re-runs extraction
 # in every repository; the erasure docs name it.
 UNTIMED_MEMOS: dict[str, str] = {
+    "server/assistant/app/answer_judge.py::_snapshot": "none: the calibration a setting holds",
     "server/auth/keyring.py::_hmac_usable": "none: the signing secret a setting holds",
     "server/auth/keyring.py::_key_id": "none: a signing key's public PEM",
     "server/auth/keyring.py::_pem_root": "none: the signing secret a setting holds",

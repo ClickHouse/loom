@@ -401,9 +401,11 @@ its latest leg gave them, logged, and counted in `loom.live.breaker_transitions`
 
 A leg runs inside a span named after it, `live <operation>`, `live search <source>` or
 `live adhoc <source>` for an ad hoc statement, with `loom.live.engine`,
-`loom.live.registration` and `loom.live.outcome`. When the span is recorded, the runner
-gets its W3C `traceparent` to send upstream; under private work there is no span and no
-`traceparent`.
+`loom.live.registration` and `loom.live.outcome`. That span is the child of a `live.leg`
+root (`loom.root=live_leg`, `loom.live.kind`), which starts a trace of its own and links
+to the caller's span; neither span is forwarded to Langfuse. When the span is recorded,
+the runner gets its W3C `traceparent` to send upstream; under private work there is no
+span and no `traceparent`.
 
 Each leg leaves one `live.leg` audit row (`live.service_run` for Loom's own legs). Its
 actor is the caller's writer actor, and `system:live` for Loom's own legs and for a run
@@ -1449,7 +1451,7 @@ no card
 ([rolling upgrades](rolling-upgrades.md#the-rules), rule 640).
 
 `loom.live_handles` is written only once every replica runs its migration
-(`machines.fleet_at_cached`), so until then a cut call answers its preview and `cut`
+(`instances.fleet_at_cached`), so until then a cut call answers its preview and `cut`
 with no `next`, and an earlier build's namespace or user erasure, which does not know
 the table, meets no row during a roll forward. A build before the request fields serves a
 request's `handle_ttl_s` as an unknown field, named in `ignored_args`, and refuses a page

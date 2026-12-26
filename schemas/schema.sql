@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 331 tables + 8 views + 29 materialized views.
+-- Counts: 333 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (331)
+-- Tables (333)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2472,6 +2472,46 @@ CREATE TABLE IF NOT EXISTS loom.decision_sources
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, agent, user_id, session_id, memory_key, doc_namespace, source_uri)
 SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
+-- loom.decision_strata
+CREATE TABLE IF NOT EXISTS loom.decision_strata
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `task_id` String,
+    `row_kind` LowCardinality(String),
+    `item_id` String DEFAULT '',
+    `labeller` String DEFAULT '',
+    `item_kind` LowCardinality(String) DEFAULT '',
+    `origin` LowCardinality(String) DEFAULT '',
+    `item_namespace` LowCardinality(String) DEFAULT '',
+    `source_uri` String DEFAULT '',
+    `revision` UInt64 DEFAULT 0,
+    `source_name` LowCardinality(String) DEFAULT '',
+    `set_id` String DEFAULT '',
+    `per_item` UInt8 DEFAULT 0,
+    `memory_id` String DEFAULT '',
+    `memory_key` String DEFAULT '',
+    `body` String DEFAULT '',
+    `state` LowCardinality(String) DEFAULT '',
+    `actor` String DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT 'observed',
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `ts` DateTime64(3) DEFAULT now64(3),
+    `expires_at` DateTime,
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    INDEX source_uri_bloom_idx source_uri TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX labeller_bloom_idx labeller TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX user_id_bloom_idx user_id TYPE bloom_filter(0.01) GRANULARITY 4,
+    CONSTRAINT ordinary_namespaces_only CHECK NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')
+)
+ENGINE = ReplacingMergeTree(version)
+PARTITION BY toYYYYMM(expires_at)
+ORDER BY (org, namespace, task_id, row_kind, item_id, labeller)
+TTL expires_at
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
 -- loom.delegation_consents
 CREATE TABLE IF NOT EXISTS loom.delegation_consents
@@ -6283,6 +6323,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_vectors
     `retention_days` UInt16 DEFAULT 0,
     `org_retention_days` UInt16 DEFAULT 0,
     `warm_days` UInt16 DEFAULT 0,
+    `leg` Enum8('value' = 1, 'key' = 2) DEFAULT 'value',
     INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
 )
 ENGINE = MergeTree
@@ -6307,6 +6348,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_vectors_staging
     `retention_days` UInt16 DEFAULT 0,
     `org_retention_days` UInt16 DEFAULT 0,
     `warm_days` UInt16 DEFAULT 0,
+    `leg` Enum8('value' = 1, 'key' = 2) DEFAULT 'value',
     INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
 )
 ENGINE = MergeTree
@@ -6833,7 +6875,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `clean_up_auto` LowCardinality(String) DEFAULT '',
     `facet_person_grouping` LowCardinality(String) DEFAULT 'allow',
     `writer_proposals` LowCardinality(String) DEFAULT '',
-    `assistant_default_namespaces` Array(String) DEFAULT []
+    `assistant_default_namespaces` Array(String) DEFAULT [],
+    `decision_categories` Array(String) DEFAULT []
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org
@@ -6956,6 +6999,22 @@ CREATE TABLE IF NOT EXISTS loom.ontology_code_refs
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, code_namespace, path, qualified_name, namespace, kind, name, ref_key)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
+-- loom.ontology_files
+CREATE TABLE IF NOT EXISTS loom.ontology_files
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source` String,
+    `commit_sha` String DEFAULT '',
+    `plan_sha256` String DEFAULT '',
+    `terms_written` UInt32 DEFAULT 0,
+    `applied_by` String DEFAULT '',
+    `applied_at` DateTime64(3) DEFAULT now64(3)
+)
+ENGINE = ReplacingMergeTree(applied_at)
+ORDER BY (org, namespace, source)
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
 -- loom.operator_edges
 CREATE TABLE IF NOT EXISTS loom.operator_edges

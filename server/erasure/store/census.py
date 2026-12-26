@@ -86,6 +86,8 @@ from server.erasure.store.predicates import (
     RUN_ROW_CALLER_UP_TO,
     RUN_STATE_CALLER_UP_TO,
     STEWARD_OR_ACTOR,
+    STRATA_NS_EQ,
+    STRATA_PERSON_UP_TO,
     SUGGESTION_ERASED,
     SUGGESTION_PERSON,
     UID,
@@ -140,6 +142,7 @@ from server.erasure.store.steps_pg import (
     pg_census,
     pg_people,
     pg_people_args,
+    pg_people_spellings,
     pg_residue,
 )
 from server.knowledge.domain.legal_holds import HoldsUnreadable
@@ -701,6 +704,19 @@ _CENSUS: tuple[Substrate, ...] = (
         "answer_feedback.delete",
         "answer_feedback.delete",
         ns_pred=FEEDBACK_NS_EQ,
+        sequential=True,
+    ),
+    # A decision stratum's rows name its owner and labellers and the items it sampled; a
+    # label holds spans and dates, never an item's words. The namespace scope counts the
+    # rows of the namespace's tasks and of items stored there (STRATA_NS_EQ), so a
+    # mirror's erasure counts its items of the collection's task. The user scope counts up
+    # to the second the erasure was recorded in, as answer feedback does.
+    Substrate(
+        "loom.decision_strata",
+        STRATA_PERSON_UP_TO,
+        "decision_strata.delete",
+        "decision_strata.delete",
+        ns_pred=STRATA_NS_EQ,
         sequential=True,
     ),
     # A run's record of the namespaces it read names the reader in `subjects`: a
@@ -1791,6 +1807,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "starter that set a term, and the entity kinds' specs: patterns and field names, "
         "no values."
     ),
+    "loom.ontology_files": (
+        "the last applied version per ontology file and namespace: the source label and "
+        "commit id an admin or CI sent, the plan digest, a count, and the applying "
+        "principal; the document is never stored."
+    ),
     "loom.namespace_snapshots": (
         "counts and the source namespace of each snapshot; the payload is returned "
         "to the caller and never stored."
@@ -2404,6 +2425,7 @@ async def _pre_copy_residue(
         if named is None
         else pg_people_args([s for s in spellings if not pg.unstorable(s)], named),
         held=held,
+        widen=pg_people_spellings,
     )
 
 
@@ -2523,9 +2545,9 @@ async def table_residue(
         # entity as link ends name it and their person asserters, and the entity person
         # keys of their verified emails.
         params |= user_params(org, scope_value, spellings, contact_keys)
-        # Where the count of the user's read receipts, code calls and answer feedback stops
-        # (`RECEIPT_READER_UP_TO`, `CODE_CALLER_UP_TO`, `HOOK_CALLER_UP_TO`,
-        # `FEEDBACK_PERSON_UP_TO`).
+        # Where the count of the user's read receipts, code calls, answer feedback and
+        # decision stratum rows stops (`RECEIPT_READER_UP_TO`, `CODE_CALLER_UP_TO`,
+        # `HOOK_CALLER_UP_TO`, `FEEDBACK_PERSON_UP_TO`, `STRATA_PERSON_UP_TO`).
         params["recorded_at"] = recorded_at()
     # The rows a legal hold keeps are not residue: the document steps skipped them. Of a
     # user's upload records, those of an original a held head not yet published names too.

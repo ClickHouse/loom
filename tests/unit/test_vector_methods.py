@@ -6,7 +6,9 @@ which an older build would no longer read; a method this build does not serve, o
 value it does not know, served as itself instead of as the class's scan; a stored
 `brute_force` or a cleared override read as anything but the scan and the class default;
 `codes_first` sent to a table without a Quantized codec; a graph served before its build
-is ready, or the scan served while a build keeps the graph it replaces serving; a build
+is ready, or the scan served while a build keeps the graph it replaces serving; a move
+to a scan or to clusters served before its check passed, by a graph its row keeps no
+figures of, or a move checked for a scope no build checks; a build
 the release before failed for the index cache read as failed rather than held; an unreadable state that serves anything but the scan; a scope that ignores the
 namespace-wide row; a class default setting that admits a method the build cannot serve,
 or one read once and kept; and a migration constant that names no file.
@@ -298,6 +300,181 @@ def test_only_a_build_row_is_read_for_the_graph_it_keeps_serving(
     read = state._State(rows, frozenset({NS}), 0)
 
     assert read.values.serving_graphs == frozenset() and parsed == []
+
+
+@pytest.mark.parametrize("store", ["clickhouse", "postgres"])
+def test_a_method_row_the_upgrade_wrote_reads_source_upgrade(store: str) -> None:
+    """Whether the cached state read the row's detail (ClickHouse) or the flag Postgres's
+    read selects. Any other writer's row is an override, a scope without a row of its own
+    takes the source of the namespace row, and the word in another slot's detail names
+    nothing."""
+    kept = {"namespace": NS, "slot": vi.METHOD, "value": vi.CODES_FIRST}
+    admin = {"namespace": "other", "slot": vi.METHOD, "value": vi.CODES_FIRST}
+    build = {"namespace": NS, "slot": "build/documents/feature/x", "value": vi.QUEUED}
+    if store == "postgres":
+        kept |= {"reason": None, "by_upgrade": True}
+        admin |= {"reason": None, "by_upgrade": False}
+        build |= {"reason": None, "by_upgrade": False}
+    else:
+        kept["detail"] = json.dumps({vi.SOURCE: vi.UPGRADE})
+        admin["detail"] = "{}"
+        build["detail"] = json.dumps({vi.SOURCE: vi.UPGRADE})
+    read = state._State([kept, admin, build], frozenset({NS, "other"}), 0)
+    assert read.values.by_upgrade == {(NS, vi.METHOD)}
+
+    found = methods.method_from(read.values, NS, "documents")
+    assert (found.configured, found.serving, found.phase, found.source, found.reason) == (
+        "codes_first",
+        "codes_first",
+        "ready",
+        "upgrade",
+        None,
+    )
+    assert methods.method_from(read.values, NS, "documents", "feature/x").source == "upgrade"
+    assert methods.method_from(read.values, "other", "documents").source == "override"
+    assert methods.method_from(read.values, "new", "documents").source == "default"
+
+
+@pytest.mark.parametrize(
+    ("upgraded", "method", "clear", "writes", "builds"),
+    [
+        # The method the upgrade's row holds: the row is written again, the admin's.
+        (True, "codes_first", False, True, False),
+        (False, "codes_first", False, False, False),
+        # The class default: the word `default`, and the graph's build.
+        (True, "hnsw", True, True, True),
+    ],
+)
+async def test_a_set_over_the_upgrades_row_makes_the_choice_the_admins(
+    monkeypatch: pytest.MonkeyPatch,
+    upgraded: bool,
+    method: methods.Method,
+    clear: bool,
+    writes: bool,
+    builds: bool,
+) -> None:
+    async def fresh(spec: vi.IndexSpec, org: str) -> state.SlotValues:
+        held = {(NS, vi.METHOD): vi.CODES_FIRST}
+        return state.SlotValues(held, by_upgrade=[(NS, vi.METHOD)] if upgraded else [])
+
+    monkeypatch.setattr(state, "fresh_slot_values", fresh)
+    change = await methods.plan(ORG, NS, "documents", "", method, clear=clear, spec=DOCUMENT_INDEX)
+    assert (change.writes_method, change.builds, change.changed) == (writes, builds, writes)
+
+
+def _moved(
+    store: str, ns: str, value: str, target: str, serving: str, *, graph: bool = True
+) -> dict[str, object]:
+    """A `build` row of a move to `target` with `serving` serving meanwhile, as the cached
+    state reads it from `store`: ClickHouse's with its detail, Postgres's with the
+    columns its read selects. A move from `hnsw` keeps the graph's figures, unless not
+    `graph`."""
+    row: dict[str, object] = {"namespace": ns, "slot": vi.BUILD, "value": value}
+    detail = {"method": target, vi.SERVING: serving}
+    kept = serving == vi.HNSW and graph
+    if kept:
+        detail[vi.GRAPH] = {"rows": 10, vi.GRAPH_BYTES: 10}
+    if store == "postgres":
+        keeps = kept and value != vi.READY
+        return row | {
+            "reason": None,
+            "keeps_old_graph": keeps,
+            "target": target,
+            "serving": serving,
+        }
+    return row | {"detail": json.dumps(detail)}
+
+
+@pytest.mark.parametrize("store", ["clickhouse", "postgres"])
+def test_a_move_serves_the_method_it_moves_from_until_its_check_passes(store: str) -> None:
+    """A move of the documents namespace-wide scope to a scan or to clusters serves what
+    its row names until the row is `ready`: the graph it keeps, a scan, or clusters at
+    their generation, with the move's phase and the reason `moving`, then `failed` with
+    the method moved from still serving. Once ready the target serves."""
+    method = {"slot": vi.METHOD}
+    rows = [
+        {"namespace": "graph", **method, "value": vi.EXACT},
+        _moved(store, "graph", vi.QUEUED, vi.EXACT, vi.HNSW),
+        {"namespace": "scan", **method, "value": vi.IVF},
+        _moved(store, "scan", vi.VERIFYING, vi.IVF, vi.EXACT),
+        {"namespace": "clusters", **method, "value": vi.CODES_FIRST},
+        _moved(store, "clusters", vi.FAILED, vi.CODES_FIRST, vi.IVF),
+        {"namespace": "clusters", "slot": "generation", "value": "4"},
+        {"namespace": "scan", "slot": "generation", "value": "3"},
+        {"namespace": "done", **method, "value": vi.IVF},
+        _moved(store, "done", vi.READY, vi.IVF, vi.IVF),
+    ]
+    values = state._State(rows, frozenset(), 0).values
+
+    def served(ns: str) -> tuple[object, ...]:
+        found = methods.method_from(values, ns, "documents")
+        return found.configured, found.serving, found.phase, found.reason, found.generation
+
+    assert served("graph") == ("exact", "hnsw", "queued", "moving", 0)
+    assert methods.method_from(values, "graph", "documents").table == "loom.chunk_vectors"
+    assert served("scan") == ("ivf", "exact", "verifying", "moving", 0)
+    assert served("clusters") == ("codes_first", "ivf", "failed", "failed", 4)
+    assert served("done") == ("ivf", "ivf", "ready", None, 0)
+
+
+@pytest.mark.parametrize("store", ["clickhouse", "postgres"])
+def test_a_move_from_a_graph_it_keeps_no_figures_of_serves_the_scan(store: str) -> None:
+    """A row the release before this one wrote for a set from `hnsw` to a scan names
+    `hnsw` serving and keeps no graph, which no search may read: the scan serves, as
+    the read plan finds, and the status says so."""
+    rows = [
+        {"namespace": NS, "slot": vi.METHOD, "value": vi.EXACT},
+        _moved(store, NS, vi.QUEUED, vi.EXACT, vi.HNSW, graph=False),
+    ]
+    values = state._State(rows, frozenset(), 0).values
+    found = methods.method_from(values, NS, "documents")
+    scan = methods.class_scan("documents")
+    assert (found.serving, found.phase, found.reason, found.table) == (
+        scan,
+        "queued",
+        "moving",
+        None,
+    )
+
+
+def test_a_move_of_another_scope_or_a_target_already_serving_is_none() -> None:
+    """Only the documents namespace-wide scope's moves are checked: another class's
+    serves its target at once. A queued row whose target already serves, a failed build
+    set again, holds no move; nor does a row that names another method than the
+    `method` row, or a scan word that is not a method this build serves."""
+    rows = [
+        {"namespace": NS, "slot": "method/code/", "value": vi.CODES_FIRST},
+        {
+            "namespace": NS,
+            "slot": "build/code/",
+            "value": vi.QUEUED,
+            "detail": json.dumps({"method": vi.CODES_FIRST, vi.SERVING: vi.EXACT}),
+        },
+        {"namespace": "again", "slot": vi.METHOD, "value": vi.IVF},
+        _moved("clickhouse", "again", vi.QUEUED, vi.IVF, vi.IVF),
+        {"namespace": "other", "slot": vi.METHOD, "value": vi.CODES_FIRST},
+        _moved("clickhouse", "other", vi.QUEUED, vi.IVF, vi.EXACT),
+        {"namespace": "scanned", "slot": vi.METHOD, "value": vi.IVF},
+        _moved("clickhouse", "scanned", vi.FAILED, vi.IVF, vi.BRUTE_FORCE),
+    ]
+    values = state._State(rows, frozenset(), 0).values
+    assert methods.method_from(values, NS, "code").serving == "codes_first"
+    assert (NS, "build/code/") not in values.moves and ("again", vi.BUILD) not in values.moves
+    again = methods.method_from(values, "again", "documents")
+    assert (again.serving, again.reason) == ("ivf", None)
+    assert methods.method_from(values, "other", "documents").serving == "codes_first"
+    scanned = methods.method_from(values, "scanned", "documents")
+    assert (scanned.serving, scanned.phase) == (methods.class_scan("documents"), "failed")
+
+
+def test_configured_reads_a_stored_value_as_method_from_does() -> None:
+    assert methods.configured(vi.DEFAULT, "documents") == methods.class_default("documents")
+    assert methods.configured("", "memory") == methods.class_default("memory")
+    assert methods.configured(vi.BRUTE_FORCE, "documents") == methods.class_scan("documents")
+    assert methods.configured("graph9", "documents") == methods.class_scan("documents")
+    codes_state.set_coded(set())
+    assert methods.configured(vi.CODES_FIRST, "memory") == "exact"
+    assert methods.configured(vi.IVF, "documents") == "ivf"
 
 
 async def test_an_unreadable_state_serves_the_scan(monkeypatch: pytest.MonkeyPatch) -> None:

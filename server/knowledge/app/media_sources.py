@@ -38,11 +38,10 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
 
-from server.auth import machines
 from server.clients import gdrive, recording, upstream_draw
 from server.clients._checked_access import Credential
 from server.clients._vendor import CredentialRefused, VendorError
-from server.core import leases, org_quota
+from server.core import instances, leases, org_quota
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import (
@@ -919,7 +918,7 @@ async def submit(
     older revision still open runs first, since the queue runs an address's jobs one at a
     time, and ends `source_changed` or `superseded`. The row names neither the item nor its
     address outside its media record. A worker original's job holds `worker`."""
-    if not await machines.fleet_at_cached(media.SOURCE_MEDIA_MIGRATION):
+    if not await instances.fleet_at_cached(media.SOURCE_MEDIA_MIGRATION):
         return None
     job_id = str(uuid.uuid4())
     row = ingestions.ingestion_row(

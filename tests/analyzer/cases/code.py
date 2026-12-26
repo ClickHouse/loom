@@ -58,6 +58,19 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, [NS, "other"], MODEL, tokens, path_prefix=prefix, scope=scope
     )
     await repo.vector_search_chunks(ORG, NS, MODEL, SMALL_VEC, path_prefix=prefix, scope=scope)
+    await repo.vector_search_chunks(
+        ORG, NS, MODEL, SMALL_VEC, path_prefix=prefix, scope=scope, locations_only=True
+    )
+    await repo.lexical_search_chunks(
+        ORG,
+        NS,
+        MODEL,
+        tokens,
+        [1.0] * len(tokens),
+        path_prefix=prefix,
+        scope=scope,
+        locations_only=True,
+    )
     await repo.vector_shortlist_ids(
         ORG, NS, MODEL, SMALL_VEC, n=500, path_prefix=prefix, scope=scope
     )
@@ -437,6 +450,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         3,
     )
     await repo.symbols_by_name(ORG, NS, "f")
+    await repo.symbols_by_name(ORG, NS, "Type::f", path="src/a.py")
+    await repo.symbols_by_name(ORG, NS, "f", path_prefix="src/")
     await repo.functions_for_paths(ORG, NS, ["src/a.py"], with_extent_only=tests_flag)
     # code.impact pairs a diff's new side on the parser tier's rows alone
     await repo.functions_for_paths(ORG, NS, ["src/a.py"], source_only=True)
@@ -458,6 +473,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.chunk_hashes_for_symbols(
         ORG, NS, ["s1"], rows=[{"symbol_id": "s1", "path": "src/a.py", "start_line": 3}]
     )
+    await repo.chunk_hashes_for_symbols(ORG, NS, ["s1", "s2"])
     await repo.symbol_ids_for_names(ORG, NS, ["f"])
     # The ids a memory link's callees and callers are read by, with the members of a class
     await repo.ids_at_paths(ORG, NS, [("src/a.py", "m::A")], members=tests_flag)
