@@ -724,7 +724,7 @@ to run the search again, as is a `memory.search` page that answers `page_expired
 
 A `memory.search` reply cut by its budget parks the hits it left out, each with its text,
 its identity and its version, as a page of the same kind as its ranked tail, under the
-filters its hits were kept by (`reviewed_only`, `since` and `until`, the hard tag filter),
+filters its hits were kept by (`reviewed_only`, `since` and `until`, `entity_type`, the hard tag filter),
 and names the call that reads it in `cut.next`: the call with that `page`. The page is read
 with the checks of any `memory.search` page and runs no search, and a page cut again parks
 its own dropped hits under the same filters, so every page of a reviewed-only search checks

@@ -862,6 +862,33 @@ def test_a_listing_with_context_stays_within_its_budget(toolset: str, code: bool
     assert _tok(tools["loom_op"]) <= CONTEXT_OP_END
 
 
+@pytest.mark.parametrize("code", [False, True])
+@pytest.mark.parametrize(
+    ("toolset", "listed"),
+    [
+        ("core", True),
+        ("tracker", True),
+        ("tasks", True),
+        ("readonly", True),
+        ("all", True),
+        ("core+context", True),
+        ("coding", False),
+        ("atomic", False),
+        ("core+coding", False),
+        ("context", False),
+        ("coding+context", False),
+    ],
+)
+def test_loom_search_lists_entity_type_where_the_listing_has_room(
+    toolset: str, listed: bool, code: bool
+):
+    """`entity_type` is a field of `loom_search` on the tiers with room for it; the coding
+    and atomic tiers, `context` alone and a union with coding or atomic leave it out. That
+    every tier serves it when sent is `test_loom_search_mcp_render.py`'s."""
+    search = next(t for t in _listing(toolset, code) if t["name"] == "loom_search")
+    assert ("entity_type" in search["inputSchema"]["properties"]) is listed
+
+
 @pytest.mark.parametrize("profile", [None, "compact", "plugin"])
 def test_the_context_listing_shows_its_tools_in_roster_order(profile: str | None):
     """`context` lists its typed tools in the roster's order, then `loom_op`, on every
@@ -966,6 +993,11 @@ def test_listing_budget_chars_over_four():
     # only the agent can tell that a question is about what held before, and the field lets
     # it say so. The listings with a `context` part leave it out: `context` and
     # `core+context` have no room for it.
+    # `loom_search`'s `entity_type` (26 tokens), on every listing here, the tracker, tasks,
+    # readonly and all ones: an agent asked about one kind of entity reads only the memories
+    # naming one. The `recipe`, `live_deadline_ms` and `explain` descriptions are short
+    # enough to leave it room under the ceilings. The coding and atomic listings,
+    # `context` alone and a union with coding or atomic leave it out.
     assert _tok({"tools": _listing("core", True)}) <= CORE_CODE_CEILING
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).

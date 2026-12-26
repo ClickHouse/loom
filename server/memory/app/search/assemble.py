@@ -9,7 +9,7 @@ from typing import Any
 
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.instruction_hide import count_stated, drop_stated
-from server.memory.app.search import date_window, private
+from server.memory.app.search import date_window, private, type_check
 from server.memory.app.search.anchor_pool import _enforce_agent_scope
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.digest_descent import (
@@ -76,12 +76,12 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     seated canonical is judged too), then the hard tag belt — after the exchange, because
     the canonical a duplicate is exchanged for entered the pool through no leg's WHERE and
     is the row the belt exists to judge — then the date check under `since` or `until`, the
-    agent-scope drop, the review check under `reviewed_only`, the code-removed note, and
-    then, under the quality filter, the hint cap (`keep_one_hint`), so no earlier drop
-    takes the hint it kept. On the whole fused pool, so a dropped row leaves no hole in
-    top_k and a parked page's tail is as clean as the first page. When asked, the facts the
-    found ones replaced join the pool first and take their places once their successors are
-    named (`replaced`)."""
+    type check under `entity_type`, the agent-scope drop, the review check under
+    `reviewed_only`, the code-removed note, and then, under the quality filter, the hint
+    cap (`keep_one_hint`), so no earlier drop takes the hint it kept. On the whole fused
+    pool, so a dropped row leaves no hole in top_k and a parked page's tail is as clean as
+    the first page. When asked, the facts the found ones replaced join the pool first and
+    take their places once their successors are named (`replaced`)."""
     brought = await bring_replaced(ctx)  # first, so every trim below judges these rows too
     _drop_excluded_keys(ctx)
     pooled = len(ctx.all_hits)
@@ -111,6 +111,9 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
         ctx.all_hits = await date_window.enforce_date_window(
             ctx.all_hits, ctx.input, ctx.actual_work
         )
+    if type_check.asked(ctx.input):
+        # On the whole pool, so the window is cut from rows naming an entity of the type.
+        ctx.all_hits = await type_check.enforce_entity_type(ctx, ctx.all_hits)
     # No anchor row another agent wrote either.
     ctx.all_hits = _enforce_agent_scope(ctx.all_hits, ctx.input, ctx.actual_work)
     if getattr(ctx.input, "reviewed_only", False):

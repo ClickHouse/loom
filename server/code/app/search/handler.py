@@ -95,7 +95,9 @@ async def _single_search(
     if not_covered is not None:
         return not_covered
 
-    across = await as_of_watch(repo, org, ns)  # before the first index read
+    # Paths need no blob verification. Other modes keep freshness off the
+    # critical path of a time-bounded source read. Shipments still check both ends.
+    across = await as_of_watch(repo, org, ns, beside=input.bodies == "paths")
     scope = _scope_of(input)
 
     # A continuation is a point read of the pool an earlier call ranked: no thresholds, no
