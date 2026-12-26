@@ -1509,8 +1509,12 @@ def _register_worker_gauges(meter: Any) -> None:
         unit="s",
     )
 
-    _register_labelled_purge_stt_repair_quota_gauges(meter)
     _register_governance_gauges(meter)
+    _register_document_purge_gauge(meter)
+    _register_transcription_gauge(meter)
+    _register_embed_repair_gauge(meter)
+    _register_quota_gauge(meter)
+    _register_source_governance_gauges(meter)
     _register_decision_cascade_gauges(meter)
     _register_erasure_gauges(meter)
     _register_live_and_credential_gauges(meter)
@@ -1537,10 +1541,9 @@ def _register_worker_gauges(meter: Any) -> None:
     )
 
 
-def _register_labelled_purge_stt_repair_quota_gauges(meter: Any) -> None:
-    """What the `label_upkeep`, `knowledge_document_purge`, `knowledge_transcribe`,
-    `conversation_embed_repair` and `org_usage_recount` passes last read, each reported by
-    that pass's process for a while after it."""
+def _register_governance_gauges(meter: Any) -> None:
+    """The labelled outputs waiting for review, as the `label_upkeep` pass last read them,
+    each reported for an hour after that pass by its process."""
 
     meter.create_observable_gauge(
         name="loom.governance.labelled_awaiting_review",
@@ -1560,6 +1563,10 @@ def _register_labelled_purge_stt_repair_quota_gauges(meter: Any) -> None:
         unit="s",
     )
 
+
+def _register_document_purge_gauge(meter: Any) -> None:
+    """The privacy purge's lag, as the `knowledge_document_purge` pass last read it."""
+
     meter.create_observable_gauge(
         name="loom.knowledge.purge.lag_s",
         callbacks=[_aged_lag(_purge_lag)],
@@ -1568,6 +1575,11 @@ def _register_labelled_purge_stt_repair_quota_gauges(meter: Any) -> None:
         "since. 0 with none. Reported for an hour after that pass, by its process.",
         unit="s",
     )
+
+
+def _register_transcription_gauge(meter: Any) -> None:
+    """The age of the transcription queue, as the `knowledge_transcribe` pass last read
+    it."""
 
     meter.create_observable_gauge(
         name="loom.knowledge.stt.queue_age_seconds",
@@ -1582,6 +1594,11 @@ def _register_labelled_purge_stt_repair_quota_gauges(meter: Any) -> None:
         unit="s",
     )
 
+
+def _register_embed_repair_gauge(meter: Any) -> None:
+    """The conversation embedding repair's lag, as the `conversation_embed_repair` pass
+    last left it."""
+
     meter.create_observable_gauge(
         name="loom.conversation.embed_repair_lag_seconds",
         callbacks=[_aged_lag(_conversation_embed_lag)],
@@ -1590,6 +1607,10 @@ def _register_labelled_purge_stt_repair_quota_gauges(meter: Any) -> None:
         "for an hour after that pass, by its process.",
         unit="s",
     )
+
+
+def _register_quota_gauge(meter: Any) -> None:
+    """The orgs near their limits, as the `org_usage_recount` pass last counted them."""
 
     meter.create_observable_gauge(
         name="loom.quota.orgs_near",
@@ -1601,7 +1622,7 @@ def _register_labelled_purge_stt_repair_quota_gauges(meter: Any) -> None:
     )
 
 
-def _register_governance_gauges(meter: Any) -> None:
+def _register_source_governance_gauges(meter: Any) -> None:
     """What the `knowledge_source_governance` pass last counted, each reported for an hour
     after that pass by its process."""
 

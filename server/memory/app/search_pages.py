@@ -381,14 +381,16 @@ def memory_search_parker(
     handler's answer, the caller and the input the handler ran on. Its parker parks the hits
     a cut drops, read from the answer's models by position (`park_cut_hits`), under the
     filters the answer's rows were kept by: a page's own (`_page_filters`), which its call
-    need not send again, else the search's. It names no page with nothing dropped (the
-    answer names the rest of its list in `next_page`), for an answer at another time, whose
-    rows a page read today cannot serve, and for items that are not the answer cut."""
+    need not send again, else the search's, with the type check of the pass that ranked
+    them (`_pass_type_check`), as a page of the ranked tail holds it. It names no page with
+    nothing dropped (the answer names the rest of its list in `next_page`), for an answer
+    at another time, whose rows a page read today cannot serve, and for items that are not
+    the answer cut."""
 
     async def park(dropped: list[Any], kept: int) -> NextCall | None:
         # The search modules import this one for their pages.
         from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
-        from server.memory.app.search import date_window, output, type_check
+        from server.memory.app.search import date_window, output
 
         if not dropped or not isinstance(result, MemorySearchOutput):
             return None
@@ -402,11 +404,6 @@ def memory_search_parker(
             output.parked_tag_filter(input),
             input.entity_type,
         )
-        # The check as the team's ledger row counts it: the caller's home, named to them
-        # alone (`private.name_home`), is left out.
-        checked = result.type_check
-        if checked is not None:
-            checked = type_check.without(checked, result._looked.home)
         return await park_cut_hits(
             dropped=result.results[kept:],
             first_page=result.results[:kept],
@@ -417,7 +414,7 @@ def memory_search_parker(
             filters=filters,
             degraded=degradations.current(),
             counted_notes=result._counted_notes,
-            type_check=checked,
+            type_check=result._pass_type_check,
         )
 
     return park

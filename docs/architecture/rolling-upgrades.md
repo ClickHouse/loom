@@ -21867,7 +21867,10 @@ in ClickHouse as before.
      `type_check`: N-1 serves it as parked, without the check, and N answers the check
      again on each later page and refuses one sent with another type. A page N-1 parked
      names neither, so N answers no check on it and refuses a later page of it sent with
-     a type. Nothing is stored in another form, so a rollback needs no step.
+     a type. A build that knows the field but parks no check writes a page that names the
+     type and holds no check: N serves it with no `type_check` and accepts a later page of
+     it sent with the same type. Nothing is stored in another form, so a rollback needs no
+     step.
      `tests/unit/test_memory_search_entity_type.py` checks N's side; the mixed-version gate
      does not check this rule.
 

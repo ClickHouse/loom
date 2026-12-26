@@ -59,8 +59,8 @@ def _id(key: str, ns: str = HOME) -> IdentityKey:
 class _TypedCH(_FakeCH):
     """The page blob a search parks, the type rows (`labels`, each of agent `a` unless
     `agent_of` names another) and each row's entities; `fail` maps a read (`set`, `vote`,
-    `entities`, or `set:<namespace>` for a set read that names the namespace) to what it
-    raises. Records every statement."""
+    `entities`, or `set:<namespace>` and `vote:<namespace>` for a read of the namespace)
+    to what it raises. Records every statement."""
 
     def __init__(self) -> None:
         self.blob: str | None = None
@@ -102,8 +102,9 @@ class _TypedCH(_FakeCH):
                 if (held := [e for e in entities if self._in_scope(e, at)])
             ]
         if "WITH voting" in sql:
-            if "vote" in self.fail:
-                raise self.fail["vote"]
+            for read in ("vote", f"vote:{at.get('ns')}"):
+                if read in self.fail:
+                    raise self.fail[read]
             return [
                 {"entity": e, "entity_type": self.labels[e], "rows": 1}
                 for e in at["entities"]
@@ -551,13 +552,15 @@ async def test_a_later_page_answers_the_type_check_its_search_parked(
     assert first.type_check == checked and first.next_page
     again = await _search(top_k=2, page=first.next_page)
     assert (_keys(again), again.type_check) == (["acme-0", "acme-1"], checked)
-    # A page parked without a check serves its rows and answers none.
+    # A page that names the type and holds no check serves its rows and answers none, sent
+    # with the same type or with none.
     assert world.ch.blob is not None
     blob = json.loads(world.ch.blob)
     del blob["type_check"]
     world.ch.blob = json.dumps(blob)
-    older = await _search(top_k=2, page=first.next_page)
-    assert (_keys(older), older.type_check) == (["acme-0", "acme-1"], None)
+    for sent in ({}, {"entity_type": "account"}):
+        older = await _search(top_k=2, page=first.next_page, **sent)
+        assert (_keys(older), older.type_check) == (["acme-0", "acme-1"], None)
 
 
 async def test_a_later_page_names_only_the_namespaces_its_reader_still_reads(
@@ -864,6 +867,16 @@ async def test_a_taken_up_namespace_checked_on_its_ranked_hits_is_named(
     assert [h.memory_key for h in out.taken_up_results] == ["billing-acme"]
 
 
+def _reader_reads(monkeypatch: pytest.MonkeyPatch, *namespaces: str) -> None:
+    """The fan-out a later page's reader holds: the addressed namespace and `namespaces`."""
+    from server.auth.fanout import Fanout
+
+    async def fanout(org: str, *_: object) -> Fanout:
+        return Fanout(org=org, namespaces=(HOME, *namespaces), cap=32)
+
+    monkeypatch.setattr("server.auth.fanout.resolve_fanout", fanout)
+
+
 def _billing_taken_up(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     """A taken-up namespace, `billing`, of the same types, with a row of each."""
     world.trees["billing"] = TYPES
@@ -905,6 +918,59 @@ async def test_a_taken_up_type_set_read_past_its_row_cap_checks_the_ranked_hits(
     assert [h.memory_key for h in out.taken_up_results] == ["billing-acme"]
 
 
+async def test_a_later_page_of_a_taken_up_search_names_no_taken_up_namespace(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a later page names a taken-up namespace in `type_check`, as it would were
+    the check parked after the taken-up read adds to it (`finish_beside`): none of that
+    read's rows is on a later page."""
+    _reader_reads(monkeypatch, "billing")
+    monkeypatch.setattr(type_check, "TYPE_SET_MAX", 1)
+    _billing_taken_up(world, monkeypatch)
+    for i in range(3):
+        world.row(f"acme-{i}", 0.5 - i / 100, ["acme"])
+    first = await _search(top_k=2, paging=True, entity_type="account", namespace_scope="taken_up")
+    assert first.type_check == TypeCheck(ranked_only=[HOME, "billing"], skipped=[], partial=False)
+    assert first.next_page
+    again = await _search(top_k=2, page=first.next_page)
+    assert _keys(again) == ["acme-0", "acme-1"]
+    assert again.type_check == TypeCheck(ranked_only=[HOME], skipped=[], partial=False)
+
+
+async def test_a_page_a_reply_cut_parks_from_a_taken_up_search_answers_the_passs_check(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page of the hits a reply budget cut from a typed `taken_up` search names
+    a taken-up namespace, or carries the `partial` of a taken-up vote, in `type_check`: none
+    of its rows was searched there, and a page of the same search's ranked tail answers the
+    check of its own pass alone."""
+    from server.memory.app import search_pages
+
+    _reader_reads(monkeypatch, "billing")
+    monkeypatch.setattr(type_check, "TYPE_SET_MAX", 1)
+    monkeypatch.setattr(search_pages, "get_client", lambda: world.ch)
+    _billing_taken_up(world, monkeypatch)
+    world.ch.fail["vote:billing"] = CAPPED
+    first = await _search(entity_type="account", namespace_scope="taken_up")
+    assert first.type_check == TypeCheck(ranked_only=[HOME, "billing"], skipped=[], partial=True)
+    assert (_keys(first), first.taken_up_results) == (["acme-renewal", "globex-contract"], [])
+    asked = MemorySearchInput(
+        org="o",
+        namespace=HOME,
+        agent="a",
+        query="q",
+        auto_touch=False,
+        entity_type="account",
+        namespace_scope="taken_up",
+    )
+    park = search_pages.memory_search_parker(first, None, asked)
+    parked = await park([first.results[1].model_dump()], 1)
+    assert parked is not None
+    later = await _search(page=parked.arguments["page"])
+    assert _keys(later) == ["globex-contract"]
+    assert later.type_check == TypeCheck(ranked_only=[HOME], skipped=[], partial=False)
+
+
 async def _with_private_notes(world: _World, monkeypatch: pytest.MonkeyPatch, **more: Any) -> Any:
     """A search whose caller keeps private notes about the namespace in `~ada`."""
     from server.memory.app import private_notes
@@ -913,16 +979,16 @@ async def _with_private_notes(world: _World, monkeypatch: pytest.MonkeyPatch, **
         return private_notes.PrivateReach(home="~ada", team=team, person="ada", org=org)
 
     monkeypatch.setattr(private_notes, "held", held)
-    asked = MemorySearchInput(
-        org="o",
-        namespace=HOME,
-        agent="a",
-        query="what did we agree with the customer",
-        top_k=5,
-        auto_touch=False,
-        entity_type="account",
-        **more,
-    )
+    base: dict[str, Any] = {
+        "org": "o",
+        "namespace": HOME,
+        "agent": "a",
+        "query": "what did we agree with the customer",
+        "top_k": 5,
+        "auto_touch": False,
+        "entity_type": "account",
+    }
+    asked = MemorySearchInput(**{**base, **more})
     asked._private_notes = True
     degradations.begin()
     return await handler.handle_memory_search(asked)
@@ -975,13 +1041,9 @@ async def test_a_page_a_reply_cut_parks_answers_the_type_check_less_the_callers_
     `type_check` out, or names the caller's home, which the answer named to them alone:
     a page's answer is counted whole in the team's ledger row, though its caller reads
     the home."""
-    from server.auth.fanout import Fanout
     from server.memory.app import search_pages
 
-    async def fanout(org: str, *_: object) -> Fanout:
-        return Fanout(org=org, namespaces=(HOME, "~ada"), cap=32)
-
-    monkeypatch.setattr("server.auth.fanout.resolve_fanout", fanout)
+    _reader_reads(monkeypatch, "~ada")
     monkeypatch.setattr(type_check, "TYPE_SET_MAX", 1)
     monkeypatch.setattr(search_pages, "get_client", lambda: world.ch)
     world.trees["~ada"] = TYPES
@@ -998,6 +1060,27 @@ async def test_a_page_a_reply_cut_parks_answers_the_type_check_less_the_callers_
     later = await _search(page=parked.arguments["page"])
     assert _keys(later) == ["globex-contract"]
     assert later.type_check == TypeCheck(ranked_only=[HOME], skipped=[], partial=False)
+
+
+async def test_a_later_page_does_not_name_the_callers_home(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search whose caller's notes were checked on their ranked hits alone names their
+    home to them in `type_check`. Fails when a later page names it, as it would were the
+    check parked after the read of the notes adds it (`finish_beside`): no note is on a
+    later page, though its reader reads the home."""
+    _reader_reads(monkeypatch, "~ada")
+    monkeypatch.setattr(type_check, "TYPE_SET_MAX", 1)
+    world.trees["~ada"] = TYPES
+    world.row("note-acme", 0.95, ["acme"], ns="~ada")
+    for i in range(3):
+        world.row(f"acme-{i}", 0.5 - i / 100, ["acme"])
+    first = await _with_private_notes(world, monkeypatch, paging=True, top_k=2)
+    assert first.type_check is not None and first.type_check.ranked_only == [HOME, "~ada"]
+    assert first.next_page
+    again = await _search(top_k=2, page=first.next_page)
+    assert _keys(again) == ["acme-0", "acme-1"]
+    assert again.type_check == TypeCheck(ranked_only=[HOME], skipped=[], partial=False)
 
 
 async def test_a_home_the_fan_out_left_unread_is_named_once_and_to_the_team(

@@ -221,6 +221,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         score_explanation=verdict.score_explanation,
         type_check=type_check.parked(payload.get("type_check"), readable),
     )
+    out._pass_type_check = type_check.parked(payload.get("type_check"), readable)
     # The page's own filters, which the call that reads it need not send again.
     out._page_filters = PageFilters(
         bool(payload.get("reviewed_only")),
@@ -828,6 +829,9 @@ def _build_search_output(
         term_leg=ctx.term_leg_status,
         type_check=None if ctx.type_scope is None else ctx.type_scope.answer(),
     )
+    if ctx.type_scope is not None:
+        # A copy of its own, which the reads beside the pass do not add to.
+        _output._pass_type_check = ctx.type_scope.answer()
     if getattr(input, "render", "") == "reader":
         # in memory.ask's order, not `kinds_first`'s
         _output._reader_rows = tuple(ctx.reader_order or final_hits)
@@ -918,9 +922,7 @@ async def _finish_search_output(
                 date_window=date_window.parked_window(input),
                 tag_filter=parked_tag_filter(input),
                 entity_type=input.entity_type,
-                # Where the tail was searched: the reads beside the search, which add to
-                # the check later (`finish_beside`), park no row.
-                type_check=_output.type_check,
+                type_check=_output._pass_type_check,
                 counted_notes=_output._counted_notes,
             )
             _blob_key = await _pages.store_page(
