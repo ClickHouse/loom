@@ -65,6 +65,7 @@ from server.memory.app.search.tiers import (
     _prepend_anchor,
     _prepend_recent,
 )
+from server.memory.app.search_pages import parked_notes
 from server.memory.app.search_tag_filter import tagged_row_hit
 from server.memory.app.serve_line import drop_unsettled
 from server.memory.app.upstream import RowRef, notes_for_rows, upstream_flag
@@ -510,19 +511,12 @@ async def _review_window(
         await enforce_reviewed_only([h for h in hits if not h.governed], input, {})
 
 
-def _parked_notes(payload: dict[str, Any]) -> list[str]:
-    """The notes a page parked: the ranking's, and the note of a failed head read for the
-    tail."""
-    stored = payload.get("degraded")
-    return [str(note) for note in stored] if isinstance(stored, list) else []
-
-
 def _readable_notes(payload: dict[str, Any], readable: Collection[str]) -> list[str]:
-    """The notes a page parked (`_parked_notes`) less one that names a namespace outside
+    """The notes a page parked (`parked_notes`) less one that names a namespace outside
     `readable`, those the reader still reads, as `type_check` leaves one out."""
     return [
         note
-        for note in _parked_notes(payload)
+        for note in parked_notes(payload)
         if not (ns := taken_up.dropped_namespace(note)) or ns in readable
     ]
 
@@ -543,7 +537,7 @@ async def _readable_namespaces(org: str, namespace: str, payload: dict[str, Any]
         *(payload.get("namespaces_skipped") or []),
         *checked.get("ranked_only", ()),
         *checked.get("skipped", ()),
-        *(taken_up.dropped_namespace(note) for note in _parked_notes(payload)),
+        *(taken_up.dropped_namespace(note) for note in parked_notes(payload)),
     }
     if named <= authorized:
         return authorized
