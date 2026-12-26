@@ -326,7 +326,9 @@ def _recorded_by(ch: Client, filename: str) -> str | None:
     return str(rows[0][0]) if rows else None
 
 
-def _record(ch: Client, filename: str, checksum: str) -> None:
+def _record(ch: Client, filename: str, checksum: str, *, new_deployment: bool = False) -> None:
+    """Record `filename` in the ledger; `new_deployment` marks the first file of a run that
+    found the ledger empty (`upgrade_floor.NEW_DEPLOYMENT`)."""
     # The belt under the lease: re-read the ledger for this filename first. Two appliers
     # that both ran the file (the lease table absent) write one row, not two.
     try:
@@ -341,7 +343,14 @@ def _record(ch: Client, filename: str, checksum: str) -> None:
     # the schema exactly, which it doesn't (no applied_at in our payload).
     ch.insert(
         "loom._migrations",
-        [[filename, checksum, socket.gethostname()[:128]]],
+        [
+            [
+                filename,
+                checksum,
+                socket.gethostname()[:128]
+                + (upgrade_floor.NEW_DEPLOYMENT if new_deployment else ""),
+            ]
+        ],
         column_names=["filename", "checksum", "applied_by"],
     )
 
@@ -942,10 +951,12 @@ def _apply_pending(
     replicated: bool = False,
     baselined: frozenset[str] = frozenset(),
     renamed: frozenset[str] = frozenset(),
+    new_deployment: bool = False,
 ) -> int:
     """Apply `to_apply` in order, recording each; 1 on the first failure. A
     file in `baselined` or `renamed` (its text already ran under an older
-    name) is recorded without running."""
+    name) is recorded without running. On a `new_deployment` the first file's
+    row says so."""
     from server.core import pg
     from server.core.schema.vector_codec_ddl import creates_coded_table
 
@@ -972,7 +983,9 @@ def _apply_pending(
         )
 
     def record(f: Path) -> None:
-        _record(ch, f.name, _checksum(f.read_text()))
+        _record(
+            ch, f.name, _checksum(f.read_text()), new_deployment=new_deployment and f is to_apply[0]
+        )
 
     def apply(f: Path) -> None:
         if precheck := PRECHECKS.get(_unnumbered(f.name)):
@@ -1037,7 +1050,7 @@ def _migration_uses_replicated_mergetree(ch: Client) -> bool:
     return replicated
 
 
-def _lease_wait_ended(lease: Lease) -> str:
+def _lease_wait_refusal(lease: Lease) -> str:
     """Why a run stops when the lease stayed with another process past its wait."""
     return (
         f"migration lease still held by another process after {lease.waited_s:.0f} s; "
@@ -1051,7 +1064,7 @@ def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> i
     waited — then apply what is still pending and release."""
     lease = _acquire_lease(ch)
     if lease.outcome == "timeout":
-        print(f"  ✗ {_lease_wait_ended(lease)}", file=sys.stderr)
+        print(f"  ✗ {_lease_wait_refusal(lease)}", file=sys.stderr)
         lease.release()
         return 1
     try:
@@ -1086,6 +1099,7 @@ def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> i
             replicated=replicated,
             baselined=frozenset(report.baselined),
             renamed=frozenset(new for _old, new in report.renamed),
+            new_deployment=not applied,
         )
         if rc == 0:
             # Migration statements use the same CH client whose schema guard
@@ -1109,7 +1123,7 @@ def _views_under_lease(ch: Client, files: list[Path]) -> int:
     lease = _acquire_lease(ch)
     try:
         if lease.outcome == "timeout":
-            print(f"  ✗ {_lease_wait_ended(lease)}", file=sys.stderr)
+            print(f"  ✗ {_lease_wait_refusal(lease)}", file=sys.stderr)
             return 1
         return _finish_views(ch, ledger_report(applied_migrations(ch), files))
     finally:
@@ -1194,21 +1208,21 @@ def _ledger_refused(
         # database lacks, and recording it would claim their schema.
         return True
     if mig_dir.resolve() == MIGRATIONS_DIR.resolve() and (
-        older := _floor_refusal(ch, applied, dry=args.dry_run)
+        older := _floor_refusal(ch, applied, files[0].name, dry=args.dry_run)
     ):
         print(f"  ✗ {older}", file=sys.stderr)
         return True
     return False
 
 
-def _floor_refusal(ch: Client, applied: dict[str, str], *, dry: bool) -> str | None:
+def _floor_refusal(ch: Client, applied: dict[str, str], first: str, *, dry: bool) -> str | None:
     """Why the upgrade floor refuses this run, or None. The ledger read before the lease
     can be one another process is writing: every process of a new deployment boots this
     step at once, and the one holding the lease records the first files while the others
     read a ledger that stops below the floor. So a run that applies judges a refusal again
     on the ledger read under the lease, which it takes only then, once that process has
     finished; a dry run takes no lease and judges the ledger it read."""
-    older = upgrade_floor.refusal("ClickHouse", applied, upgrade_floor.CLICKHOUSE)
+    older = _below_floor(ch, applied, first)
     if older is None or dry:
         return older
     print(
@@ -1221,10 +1235,21 @@ def _floor_refusal(ch: Client, applied: dict[str, str], *, dry: bool) -> str | N
         return str(e)
     try:
         if lease.outcome == "timeout":
-            return _lease_wait_ended(lease)
-        return upgrade_floor.refusal("ClickHouse", applied_migrations(ch), upgrade_floor.CLICKHOUSE)
+            return _lease_wait_refusal(lease)
+        return _below_floor(ch, applied_migrations(ch), first)
     finally:
         lease.release()
+
+
+def _below_floor(ch: Client, applied: dict[str, str], first: str) -> str | None:
+    """The floor's refusal of the ledger `applied`, unless the row of its first file,
+    `first`, says a new deployment's run began it: that run stopped short, and the store
+    served no release (`upgrade_floor.NEW_DEPLOYMENT`)."""
+    older = upgrade_floor.refusal("ClickHouse", applied, upgrade_floor.CLICKHOUSE)
+    if older is None or not upgrade_floor.started_new(_recorded_by(ch, first)):
+        return older
+    print(f"  · the ledger stops below migration {upgrade_floor.CLICKHOUSE} on a new deployment")
+    return None
 
 
 def main(

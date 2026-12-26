@@ -46,7 +46,7 @@ def _runner(monkeypatch, tmp_path: Path, *, applied_reads: list[dict[str, str]],
         mig, "applied_migrations", lambda ch: reads.pop(0) if len(reads) > 1 else reads[0]
     )
     monkeypatch.setattr(mig, "_apply_file", lambda ch, f, **kw: applied.append(1))
-    monkeypatch.setattr(mig, "_record", lambda ch, name, cs: recorded.append(name))
+    monkeypatch.setattr(mig, "_record", lambda ch, name, cs, **_: recorded.append(name))
     monkeypatch.setattr(mig, "_nlp_available", lambda ch: True)
     monkeypatch.setattr(mig, "_codec_settings", lambda ch: mig.NO_CODEC)
     monkeypatch.setattr(mig, "_acquire_lease", lambda ch: lease)
@@ -61,11 +61,11 @@ def test_main_re_reads_the_ledger_under_the_lease_and_applies_nothing_twice(
     """The waiter's view: pending before the lease, applied by the sibling
     once it holds — nothing runs, one ledger row, the lease is released."""
     lease = FakeLease("held", waited_s=3.2)
-    cs = mig._checksum(
-        "CREATE TABLE IF NOT EXISTS loom.x (a UInt8) ENGINE = MergeTree ORDER BY a;\n"
-    )
     d, applied, recorded = _runner(
-        monkeypatch, tmp_path, applied_reads=[{}, {"1999_itest.sql": cs}], lease=lease
+        monkeypatch,
+        tmp_path,
+        applied_reads=[{}, {"1999_itest.sql": mig._checksum(_ITEST)}],
+        lease=lease,
     )
     assert mig.main(["--migrations-dir", str(d)]) == 0
     assert applied == [] and recorded == []
@@ -216,11 +216,13 @@ BELOW = {"0005_first.sql": mig._checksum(FIRST)}
 WHOLE = {**BELOW, "1999_itest.sql": mig._checksum(_ITEST)}
 
 
-def _below_the_floor(monkeypatch, tmp_path: Path, *, under: dict[str, str]):
+def _below_the_floor(
+    monkeypatch, tmp_path: Path, *, under: dict[str, str], first_by: str = "builder"
+):
     """The runner of `_runner` on a journal the upgrade floor judges, with 1999 its floor:
     a ledger read with no lease held holds only `0005_first.sql`, below the floor, and one
     read under a lease holds `under`."""
-    d, applied, recorded = _runner(monkeypatch, tmp_path, applied_reads=[BELOW], lease=None)
+    d, applied, recorded = _runner(monkeypatch, tmp_path, applied_reads=[], lease=None)
     (d / "0005_first.sql").write_text(FIRST)
     monkeypatch.setattr(mig, "MIGRATIONS_DIR", d)
     monkeypatch.setattr(mig.upgrade_floor, "CLICKHOUSE", 1999)
@@ -235,6 +237,8 @@ def _below_the_floor(monkeypatch, tmp_path: Path, *, under: dict[str, str]):
 
     monkeypatch.setattr(mig, "_acquire_lease", acquire)
     monkeypatch.setattr(mig, "applied_migrations", ledger)
+    # the `applied_by` of the ledger's first file, `0005_first.sql`
+    monkeypatch.setattr(mig, "_recorded_by", lambda ch, name: first_by if name in BELOW else None)
     return d, applied, recorded, leases
 
 
@@ -295,7 +299,65 @@ def test_a_floor_it_cannot_judge_under_the_lease_stops_the_run(
     assert mig.main(["--migrations-dir", str(d)]) == 1
     assert "Loom needs a ClickHouse Keeper" in capsys.readouterr().err
     assert applied == [] and recorded == []
-    assert mig._floor_refusal(object(), {}, dry=False) is None  # a new deployment
+
+
+def test_an_empty_ledger_is_judged_without_the_lock(monkeypatch) -> None:
+    def boom(ch):
+        raise AssertionError("an empty ledger takes no lock for the floor")
+
+    monkeypatch.setattr(mig, "_acquire_lease", boom)
+    assert mig._floor_refusal(object(), {}, "000_migrations.sql", dry=False) is None
+
+
+def test_a_new_deployment_whose_first_run_stopped_short_resumes(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    """Its first run, which began on an empty ledger, marked its first file's row and
+    stopped below the floor (a failed file, a killed boot). The next run applies the rest
+    without judging the floor under the lock: the store has served no release."""
+    d, applied, recorded, leases = _below_the_floor(
+        monkeypatch, tmp_path, under=BELOW, first_by="builder" + mig.upgrade_floor.NEW_DEPLOYMENT
+    )
+    assert mig.main(["--migrations-dir", str(d)]) == 0
+    assert applied == [1] and recorded == ["1999_itest.sql"]
+    assert len(leases) == 1  # the apply's alone
+    out, err = capsys.readouterr()
+    assert "on a new deployment" in out and "older than" not in err
+
+
+def test_a_run_on_an_empty_ledger_marks_its_first_file_alone(monkeypatch, tmp_path) -> None:
+    d, applied, _ = _runner(monkeypatch, tmp_path, applied_reads=[{}], lease=FakeLease("held"))
+    (d / "0005_first.sql").write_text(FIRST)
+    marks: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        mig,
+        "_record",
+        lambda ch, name, cs, new_deployment=False: marks.append((name, new_deployment)),
+    )
+    assert mig.main(["--migrations-dir", str(d)]) == 0
+    assert marks == [("0005_first.sql", True), ("1999_itest.sql", False)]
+
+
+def test_a_run_on_a_ledger_with_rows_marks_nothing(monkeypatch, tmp_path) -> None:
+    held = {"0005_first.sql": mig._checksum(FIRST)}
+    d, applied, _ = _runner(monkeypatch, tmp_path, applied_reads=[held], lease=FakeLease("held"))
+    (d / "0005_first.sql").write_text(FIRST)
+    marks: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        mig,
+        "_record",
+        lambda ch, name, cs, new_deployment=False: marks.append((name, new_deployment)),
+    )
+    assert mig.main(["--migrations-dir", str(d)]) == 0
+    assert marks == [("1999_itest.sql", False)]
+
+
+def test_record_names_a_new_deployment_in_the_first_file_s_row() -> None:
+    ch = LedgerCH(None)
+    mig._record(ch, "000_migrations.sql", "0" * 64, new_deployment=True)
+    mig._record(ch, "002_task_leases.sql", "1" * 64)
+    first, second = (rows[0][2] for _table, rows, _cols in ch.inserted)
+    assert mig.upgrade_floor.started_new(first) and not mig.upgrade_floor.started_new(second)
 
 
 def test_lease_config_reads_settings(monkeypatch) -> None:

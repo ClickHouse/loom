@@ -113,6 +113,13 @@ def test_a_store_older_than_the_release_before_is_refused_with_that_release() ->
     assert f"Upgrade it to {upgrade_floor.UPGRADES_FROM} first" in text
 
 
+def test_only_a_ledger_a_new_deployment_s_run_began_says_so() -> None:
+    assert upgrade_floor.started_new("builder" + upgrade_floor.NEW_DEPLOYMENT)
+    assert not upgrade_floor.started_new("builder")  # a 1.4 build's row
+    assert not upgrade_floor.started_new("")  # an older build's default
+    assert not upgrade_floor.started_new(None)  # no first row
+
+
 def test_the_release_before_names_migrations_this_build_carries() -> None:
     """Each floor is the newest file that release shipped, so this build holds it."""
     for directory, floor in (
@@ -270,6 +277,8 @@ def test_loom_migrate_refuses_a_clickhouse_older_than_the_release_before(
     old = {n: "" for n in REPO if (migration_number(n) or 0) < floor}
     monkeypatch.setattr(migrate, "client", lambda: object())
     monkeypatch.setattr(migrate, "applied_migrations", lambda ch: old)
+    # the first file's row as a 1.4 build wrote it: a host name, no new-deployment mark
+    monkeypatch.setattr(migrate, "_recorded_by", lambda ch, name: "builder")
     assert migrate.main(["--dry-run"], check_server=False) == 1
     assert f"older than Loom {upgrade_floor.UPGRADES_FROM}" in capsys.readouterr().err
 
