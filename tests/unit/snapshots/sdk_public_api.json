@@ -3232,6 +3232,10 @@
           "symbol_id",
           "top_k"
         ],
+        "file_selection": [
+          "query",
+          "namespace"
+        ],
         "files": [
           "glob",
           "stem",

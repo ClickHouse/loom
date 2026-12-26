@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final, Literal
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -31,6 +32,7 @@ class Method:
 _CONVERSATIONS_READ: Final = frozenset({"channels:read", "groups:read", "im:read", "mpim:read"})
 _USERS_READ: Final = frozenset({"users:read", "users:read.email"})
 _HISTORY: Final = frozenset({"channels:history", "groups:history", "im:history"})
+_FILES: Final = frozenset({"files:write"})
 
 # The signals' calls, the marks, the session status and the progress message's update
 # and delete, never wait: the core decides how long a signal may wait, and a clear left
@@ -56,12 +58,19 @@ METHODS: Final[Mapping[str, Method]] = MappingProxyType(
         "conversations.info": Method("bot", _CONVERSATIONS_READ, "GET"),
         "conversations.members": Method("bot", _CONVERSATIONS_READ, "GET"),
         "conversations.replies": Method("bot", _HISTORY, "GET"),
+        # A chart's upload, shared with no conversation, and the delete of an answer's.
+        "files.completeUploadExternal": Method("bot", _FILES, "POST_JSON"),
+        "files.delete": Method("bot", _FILES),
+        "files.getUploadURLExternal": Method("bot", _FILES),
         "reactions.add": Method("bot", frozenset({"reactions:write"}), waits=False),
         "reactions.remove": Method("bot", frozenset({"reactions:write"}), waits=False),
+        # A person and, for a delete, whether they administer the workspace.
         "users.info": Method("bot", _USERS_READ, "GET"),
         "users.list": Method("bot", _USERS_READ, "GET"),
         # A person's Home tab.
         "views.publish": Method("bot", frozenset(), "POST_JSON"),
+        # The feedback dialog a click opens: the app's interactivity, no scope.
+        "views.open": Method("bot", frozenset(), "POST_JSON"),
     }
 )
 
@@ -99,6 +108,19 @@ class WebApi:
         """`call`, raising `PlatformRateLimited` at once on a rate limit whatever the
         method: a signal's call of a method whose other calls wait."""
         return (await self._answer(method, args, waits=False))[0]
+
+    async def send_file(self, upload_url: str, data: bytes) -> None:
+        """The bytes of a file to the upload URL `files.getUploadURLExternal` returned,
+        which takes no token; every failure is `PlatformError`, an upload URL that is not
+        https included, so a chart never leaves over plain text."""
+        if urlsplit(upload_url).scheme != "https":
+            raise PlatformError("invalid_response")
+        try:
+            resp = await self._client.post(upload_url, content=data)
+        except httpx.HTTPError:
+            raise PlatformError("unreachable") from None
+        if resp.status_code != 200:
+            raise PlatformError(f"http_{resp.status_code}", status=resp.status_code)
 
     async def granted_scopes(self) -> frozenset[str]:
         """The bot token's scopes, as `auth.test` names them in its `x-oauth-scopes`

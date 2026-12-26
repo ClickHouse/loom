@@ -10,6 +10,7 @@ from server.operations.reply_shape import ReplyShape
 knowledge_catalog = Operation(
     name="knowledge.catalog",
     maturity="stable",
+    contract=1,
     input_model=KnowledgeCatalogInput,
     output_model=KnowledgeCatalogOutput,
     handler=handle_catalog,
