@@ -83,7 +83,9 @@ _DEFINITION_TARGET = re.compile(
 _SEPARATOR = re.compile(
     r"(?:,\s*)?\b(?:and|or|plus|while|when|whenever|once|until|if|since|because|as\s+soon\s+as"
     r"|assuming|provided|given|in\s+(?:the\s+)?(?:case|event)|on\s+condition|as\s+long\s+as"
-    r"|as\s+well\s+as|as|alongside|(?:along|together)\s+with|in\s+addition\s+to)\b|,",
+    r"|as\s+well\s+as|as|alongside|(?:along|together)\s+with|in\s+addition\s+to|for"
+    # "to retry" introduces another action. "to the balance" names its object.
+    r"|to(?!\s+(?:a|an|the)\b))\b|,",
     re.I,
 )
 _TEMPORAL = re.compile(r"\b(?:before|after|during|on|upon)\b", re.I)
@@ -133,6 +135,10 @@ def _question(query: str) -> bool:
 def _parts(query: str) -> tuple[list[tuple[bytes, ...]], set[bytes]]:
     parts = []
     modifiers: set[bytes] = set()
+    # The target of a definition request must stand on its own. The verb is
+    # verified against declaration metadata, not words in a source passage.
+    if _DEFINITION_TARGET.match(query):
+        query = _DEFINITION.sub(" ", query)
     for item in _SEPARATOR.split(query):
         head, *tail = _TEMPORAL.split(item)
         parts.append(tuple(_terms(head)))
@@ -441,9 +447,8 @@ class SourceCatalog:
             return ()
         if not best.supported or not modifiers.issubset(best.doc.positions):
             return ()
-        # Even without a separator, two adjacent words found only elsewhere are a conflict.
-        missing = {w for w in terms if w in self._weights and w not in best.doc.positions}
-        if any(a in missing and b in missing for a, b in adjacent):
+        # A strong passage cannot explain a term found only in other files.
+        if any(w in self._weights and w not in best.doc.positions for w in terms):
             return ()
         if not self._supports_names(query, terms, anchor, best.doc):
             return ()

@@ -537,6 +537,50 @@ def test_a_second_action_needs_its_own_source_support(condition):
 @pytest.mark.parametrize(
     "question",
     [
+        "Where is refund for checkout invoice currency?",
+        "Where does checkout record invoice currency to resume delayed delivery?",
+        "Where does checkout record invoice currency to resume delivery?",
+        "Where does checkout record invoice currency to resume?",
+        "Where does checkout record invoice currency via the queue?",
+        "Where does checkout record the temporary invoice currency?",
+    ],
+)
+def test_any_query_word_found_only_in_another_source_blocks_the_suggestion(question: str) -> None:
+    sources = {**_SOURCES, "src/other.py": "def refund(): pass\n"}
+    catalog = _catalog(sources)
+    assert not catalog.shortlist(question, expected_commit=_COMMIT)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(question, expected_commit=_COMMIT)
+
+
+def test_an_unknown_adjective_alone_does_not_point_to_another_source() -> None:
+    local = _catalog(_SOURCES).with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert local is not None
+    question = "Where does checkout record international invoice currency?"
+    assert local.shortlist(question, expected_commit=_COMMIT) == ("src/jobs.py",)
+
+
+def test_a_purpose_or_target_needs_support_even_when_its_words_are_missing_or_shared() -> None:
+    sources = {
+        **_SOURCES,
+        "src/jobs.py": _SOURCES["src/jobs.py"] + "    refund()\n",
+        "src/other.py": "def refund(): pass\n",
+    }
+    local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    for question in (
+        "Where is refund for checkout invoice currency?",
+        "Where is rebate for checkout invoice currency?",
+        "Where does checkout record invoice currency to finalize purchases?",
+        "Where does checkout record invoice currency for scheduled settlement?",
+    ):
+        assert not local.shortlist(question, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
         "Where is refund defined for Checkout invoice currency?",
         "Where is refund implemented for Checkout invoice currency?",
         "Which file declares refund for Checkout invoice currency?",
