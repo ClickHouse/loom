@@ -1379,7 +1379,7 @@ async def _registered(
     it as it is now, and a term past the namespace's live terms with the limit. A word
     another relation holds is noted with the command that frees it: the hide of a seed
     relation, never of a decision relation, or, for a stored spelling, the retire of the
-    namespace's own relation. A refused inverse, which no `loom ontology` command sends,
+    namespace's own relation. A refused inverse, which neither `set` nor `restore` sends,
     is noted with the call that sends one."""
     try:
         answer: dict[str, Any] = await agent.call(REGISTER_OP, dict(body))

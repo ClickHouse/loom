@@ -23,6 +23,7 @@ from server.cli._client import (
     print_notes,
     printed_command,
     refusal_code,
+    refusal_detail,
     refused_for_agent,
     renewed,
     run_notes,
@@ -161,16 +162,9 @@ def _type_refusal(args: argparse.Namespace, status: int, raw: bytes) -> str:
     addressed namespace (422 `entity_type_unknown` or `entity_type_pending`), with the ops
     it names and a pending type's accept said as `loom ontology` commands; '' for any other
     answer. The rest of the text, the accepted types among it, is the server's."""
-    import json
-
     if status != 422:
         return ""
-    try:
-        detail = json.loads(raw or b"{}").get("detail")
-    except (ValueError, AttributeError):
-        return ""
-    if not isinstance(detail, dict):
-        return ""
+    detail = refusal_detail(raw)
     if detail.get("reason") not in ("entity_type_unknown", "entity_type_pending"):
         return ""
     session, where = sdk_words(args), option("--namespace", args.namespace)

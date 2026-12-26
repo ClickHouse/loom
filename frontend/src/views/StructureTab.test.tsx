@@ -1367,23 +1367,31 @@ describe("StructureTab team vocabulary", () => {
     expect(toastError).not.toHaveBeenCalled();
   });
 
-  // Fails if an Undo refused as moved leaves the focus on the page's body: its opener, the
-  // toast, left as it ran, and the retired row is not drawn to take it.
-  it("gives the focus of an Undo refused as moved to the row drawn where the retired row was", async () => {
+  // Fails if a refused Undo leaves the focus on the page's body: its opener, the toast, left
+  // as it ran, and the retired row is not drawn to take it. Any refusal moves the focus, not
+  // the 409 alone.
+  const moved = new ApiError({
+    status: 409,
+    code: "PRECONDITION_FAILED",
+    message: "Customer changed since it was read",
+    detail: { reason: "ontology_entry_moved", changed_by: "ann@acme.com", changed_at: "" },
+  });
+  const broken = new ApiError({ status: 500, code: "INTERNAL", message: "boom" });
+  it.each([
+    [
+      "as moved",
+      moved,
+      () => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^ann@acme.com changed Customer/), "info"),
+    ],
+    ["by a server error", broken, () => expect(toastError).toHaveBeenCalledWith("Couldn't change Customer", broken)],
+  ])("gives the focus of an Undo refused %s to the row drawn where the retired row was", async (_, refused, said) => {
     const customer = term("entity_type", "Customer", { sha256: "a".repeat(64) });
     const order = term("entity_type", "Order");
     listed(customer, order);
     signIn("admin");
     vi.mocked(api.registerOntologyTerm)
       .mockResolvedValueOnce({ registered: true, sha256: "b".repeat(64) })
-      .mockRejectedValueOnce(
-        new ApiError({
-          status: 409,
-          code: "PRECONDITION_FAILED",
-          message: "Customer changed since it was read",
-          detail: { reason: "ontology_entry_moved", changed_by: "ann@acme.com", changed_at: "" },
-        }),
-      );
+      .mockRejectedValueOnce(refused);
     render(<StructureTab />);
     const retire = await screen.findByRole("button", { name: "Retire Customer" });
     listed({ ...customer, status: "tombstoned", sha256: "c".repeat(64) }, order);
@@ -1392,9 +1400,7 @@ describe("StructureTab team vocabulary", () => {
     // The toast leaves as its Undo runs.
     (document.activeElement as HTMLElement | null)?.blur();
     toastAction("Retired Customer.").run();
-    await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^ann@acme.com changed Customer/), "info"),
-    );
+    await waitFor(said);
     expect(screen.getByRole("button", { name: "Edit Order" })).toHaveFocus();
   });
 
