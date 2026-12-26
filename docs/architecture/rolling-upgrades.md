@@ -22455,7 +22455,7 @@ in ClickHouse as before.
      check this rule: it runs every build with its workers off, so no chunk build of N
      begins beside N-1.
 
-922. **A label or adjudication with a pointer to an item whose document is gone answers
+923. **A label or adjudication with a pointer to an item whose document is gone answers
      409 `item_changed`** (no migration, nothing stored, no wire field added or removed):
      nothing is gated. N names each such item in `items`, as it names a drifted one. N-1
      answers a pointer to a gone plain document 422 `invalid_labels`, its span outside
