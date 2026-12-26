@@ -636,3 +636,31 @@ def test_a_batch_entry_that_kept_a_proof_stores_no_answer_and_the_next_entry_sto
     assert list(wired.stored.values()) == [{"runs": 1}] and runs == {"kept": 2, "none": 1}
     assert not answers[1][0].get("_meta", {}).get("idempotentReplay")
     assert answers[1][1]["_meta"]["idempotentReplay"] is True
+
+
+def test_a_revocation_in_an_org_a_move_fences_keeps_no_record(
+    reads: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store's fence refuses an idempotency row filed under a `moving` org: a
+    revocation, which the fence lets write there, runs without one, and a write still
+    claims its key."""
+    from server.auth import tenancy
+    from server.core import org_registry
+
+    states = {"acme": "moving", "other": "draining"}
+    monkeypatch.setattr(
+        org_registry,
+        "listing",
+        lambda org: SimpleNamespace(state=states[org]) if org in states else None,
+    )
+
+    async def _go(call: str, target: gates.Target = TARGET) -> gates.Replay:
+        tenancy.serving(call)
+        return await gates.idempotency_check(
+            _op(idempotent=False), None, target, "k", _In(), transport="http"
+        )
+
+    assert asyncio.run(_go("narrows")) == gates.Replay() and reads == []
+    assert asyncio.run(_go("write")).scope is not None and len(reads) == 1
+    draining = gates.Target(org="other", namespace="n", named_namespace="n", register_namespace="n")
+    assert asyncio.run(_go("narrows", draining)).scope is not None and len(reads) == 2

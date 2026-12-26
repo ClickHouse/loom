@@ -83,6 +83,7 @@ def _scenario(kind):
     rows = [
         {
             "cell": "other",
+            "state": "serving",
             "current_fp": other,
             "next_fp": None,
             "keys_fp": "",
@@ -120,6 +121,11 @@ def _scenario(kind):
     elif kind == "not-fits":
         rows[0].update(current_fp=None, next_fp=None, values_fit=False)
         reason = "pair value or keys_fp exceeds"
+    elif kind == "retired":
+        # A retired cell's issuer reserves nothing: a new cell may list it.
+        other["fields"]["bearer_issuers"] = ["https://target.example"]
+        rows[0]["state"] = "retired"
+        reason = ""
     elif kind == "null-pair":
         rows[0].update(current_fp=None, next_fp=None)
         reason = ""
@@ -144,6 +150,7 @@ def _scenario(kind):
         "too-large",
         "not-fits",
         "disjoint",
+        "retired",
         "null-pair",
     ],
 )

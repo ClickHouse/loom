@@ -3615,11 +3615,11 @@ which Slack limits to one history request a minute.
 ### A cell's org triggers
 
 `bench/cell_trigger_cost.py` measures what a [cell](../architecture/cells.md)'s org
-triggers and its move fence (`tenancy_fence`) add to writes of a guarded table
-(`loom.scope_generations`), in a database of its own on a local Postgres 16 in Docker on a
-shared host, its data on `tmpfs` with `fsync` off, with the cell in `enforced` and the
-written org held. Triggers on is every trigger `ensure` creates on the table; off is none.
-It needs no provider and no server:
+triggers and the fence a move puts beside them (`tenancy_fence`) add to writes of a guarded
+table (`loom.scope_generations`), in a database of its own on a local Postgres 16 in Docker
+on a shared host, its data on `tmpfs` with `fsync` off, with the cell in `enforced` and the
+written org held. Triggers on is the org triggers `ensure` creates on the table and the
+fence as a move creates it; off is none. It needs no provider and no server:
 
 ```bash
 PYTHONPATH=$PWD LOOM_PG_DSN=postgresql://... .venv/bin/python bench/cell_trigger_cost.py
@@ -3642,10 +3642,11 @@ and the harness then tries again, as a later boot would). Each `COPY` round time
 sessions with the triggers off and on, in an order that rotates, and the cost is the
 difference within the round. The org triggers' `WHEN` skips a marked session, which every
 Loom process with `LOOM_CELL` set opens, so a marked session's cost is the move fence's:
-about 10 µs a row for its read of the org's tenancy row, which it makes in every session.
-An unmarked one pays that and the org triggers' state read and `loom.tenancy` lookup, 23 to
-25 µs a row. These statement timings do not establish the `memory.set` p99 or
-delivery-throughput gates. Those require the end-to-end acceptance workload below.
+about 10 µs a row for its read of the org's tenancy row, which it makes in every session. A
+cell pays it only while a move has put the fence on its tables. An unmarked session pays
+that and the org triggers' state read and `loom.tenancy` lookup, 23 to 25 µs a row. These
+statement timings do not establish the `memory.set` p99 or delivery-throughput gates. Those
+require the end-to-end acceptance workload below.
 
 A small local diagnostic on an attached first cell records 400 sequential `memory.set`
 calls per run and 1,000-row statement inserts from marked and unmarked sessions, three

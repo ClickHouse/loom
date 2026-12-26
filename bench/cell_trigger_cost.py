@@ -1,8 +1,9 @@
-"""The cost of a cell's org triggers and its move fence (server/core/cell_triggers.py) on
-writes to a guarded table, in a database of its own on the Postgres LOOM_PG_DSN names, on
-a cell in `enforced` with the written org held: single-row inserts from a marked session
-(Loom's own) and an unmarked one, triggers off and on, and bulk COPYs, marked with the
-triggers on and off in turn, and unmarked. Needs no provider and no server.
+"""The cost of a cell's org triggers and of the fence a move puts beside them
+(server/core/cell_triggers.py) on writes to a guarded table, in a database of its own on
+the Postgres LOOM_PG_DSN names, on a cell in `enforced` with the written org held:
+single-row inserts from a marked session (Loom's own) and an unmarked one, triggers off
+and on, and bulk COPYs, marked with the triggers on and off in turn, and unmarked. Needs
+no provider and no server.
 
     PYTHONPATH=$PWD LOOM_PG_DSN=postgresql://... .venv/bin/python bench/cell_trigger_cost.py
 """
@@ -27,7 +28,7 @@ from tests.integration._pg_database import create_database, drop_database
 
 INSERT = "INSERT INTO loom.scope_generations (org, scope, generation) VALUES ($1, $2, 1)"
 RUNS, CALLS = 5, 2000
-# The org triggers and the move fence: every trigger `ensure` puts on a guarded table.
+# The org triggers, which `ensure` puts on a guarded table, and the fence a move puts there.
 TRIGGERS = [*cell_triggers.ORG_TRIGGERS, cell_triggers.FENCE_TRIGGER]
 _ENABLED = (
     "SELECT tgenabled::text AS e FROM pg_trigger "
@@ -68,9 +69,13 @@ async def _triggers(conn: Any, on: bool) -> None:
         # bulk load holds one), as a boot does: try again until the triggers are there.
         for _ in range(100):
             await cell_triggers.ensure(conn)
-            if len(await conn.fetch(_ENABLED, TRIGGERS)) == len(TRIGGERS):
+            org_triggers = list(cell_triggers.ORG_TRIGGERS)
+            if len(await conn.fetch(_ENABLED, org_triggers)) == len(org_triggers):
                 break
             await asyncio.sleep(0.2)
+        # The fence, as a move puts it on for its length.
+        fence = cell_triggers.create_statement("scope_generations", cell_triggers.FENCE_TRIGGER)
+        await conn.execute(fence)
     else:
         for name in TRIGGERS:
             await conn.execute(f"DROP TRIGGER IF EXISTS {name} ON loom.scope_generations")

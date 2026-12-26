@@ -1472,9 +1472,10 @@ async def idempotency_check(
 ) -> Replay:
     """For an op sent with a key, once the call is admitted: the replay cache holds
     nothing for a read-only op (its retry just reads again), one with `replays=False`
-    (its answer must not outlive what it names) or a dry run of one with
-    `dry_run_replays=False` (it answers a read under the caller's access now), so none
-    costs a lookup or an in-progress claim. Otherwise the key scoped to the verified caller,
+    (its answer must not outlive what it names), a dry run of one with
+    `dry_run_replays=False` (it answers a read under the caller's access now), or a
+    revocation in an org a move fences (`tenancy.unrecorded`), so none costs a lookup or
+    an in-progress claim. Otherwise the key scoped to the verified caller,
     the end user its token is pinned to and the parties its call runs through
     (`acting_parties`) included (an anonymous call to the target's org), and
     the op, the validated input's hash — `unset` names fields the transport filled for the
@@ -1518,6 +1519,8 @@ async def idempotency_check(
         return Replay()
 
     keyed_org = auth.org if auth is not None else (target.org or "")
+    if tenancy.unrecorded(keyed_org):
+        return Replay()
     scope = idempotency.scope(
         client_key,
         org=keyed_org,

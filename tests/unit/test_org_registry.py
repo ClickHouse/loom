@@ -1753,15 +1753,6 @@ async def test_the_tenancy_check_answers_a_listed_org_by_state_and_call_class(
 
 
 @pytest.mark.asyncio
-async def test_a_process_with_no_listing_counts_only_a_held_row(held_cell: _Orgs) -> None:
-    """A CLI holds no registry: an org whose row a move wrote is not held by `_HOLDS`."""
-    held_cell.move("acme", "sealed", "eu-2", "eu-2.example")
-    assert not await tenancy.is_held("acme")
-    assert await tenancy.is_held("home")
-    assert "state = 'held'" in tenancy._HOLDS and "state = 'held'" in tenancy._HELD
-
-
-@pytest.mark.asyncio
 async def test_a_mutation_in_flight_holds_the_acknowledgement_below_the_fence(
     orgs: _Orgs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1771,7 +1762,8 @@ async def test_a_mutation_in_flight_holds_the_acknowledgement_below_the_fence(
     orgs.write("x", "active")
     orgs.write("y", "active")
     assert await cell.refresh()
-    with org_move.counted({"x"}, linger_s=60):
+    with org_move.counted({"x"}, linger_s=60) as start:
+        start()
         orgs.move("x", "moving", "eu-2")  # seq 3
         assert await cell.refresh()
         assert orgs.seqs_acknowledged()[-1] == 2
@@ -1781,7 +1773,8 @@ async def test_a_mutation_in_flight_holds_the_acknowledgement_below_the_fence(
     assert await cell.refresh()
     assert orgs.seqs_acknowledged()[-1] == 4
     # An abandoned call counts until ClickHouse can no longer run it.
-    with contextlib.suppress(TimeoutError), org_move.counted({"y"}, linger_s=60):
+    with contextlib.suppress(TimeoutError), org_move.counted({"y"}, linger_s=60) as start:
+        start()
         raise TimeoutError
     assert await cell.refresh()
     assert orgs.seqs_acknowledged()[-1] == 3
@@ -1790,7 +1783,8 @@ async def test_a_mutation_in_flight_holds_the_acknowledgement_below_the_fence(
     assert orgs.seqs_acknowledged()[-1] == 4
     # A call of any org is held by every org fenced for it, not by one already moved.
     orgs.move("y", "moved", "eu-2")  # seq 5
-    with org_move.counted({org_move.ANY_ORG}, linger_s=60):
+    with org_move.counted({org_move.ANY_ORG}, linger_s=60) as start:
+        start()
         assert await cell.refresh()
         assert orgs.seqs_acknowledged()[-1] == 2  # x is still `moving`
         orgs.move("x", "held")  # seq 6

@@ -70,10 +70,10 @@ CREATE TABLE IF NOT EXISTS loom.cell_move_units (
     PRIMARY KEY (org, move_id, source_table, namespace, partition_id, unit)
 );
 
--- The function behind `tenancy_fence`, which a cell's boot puts on every org table its org
--- triggers guard and on the idempotency tables (server/core/cell_triggers.py), with no
--- WHEN, so it judges every session, and no arguments, so it has one definition on every
--- table. It reads the row's org's tenancy row by key and decides by its state:
+-- The function behind `tenancy_fence`, which a move puts on its cell's org tables and
+-- idempotency tables for its length (server/core/cell_triggers.py, `create_statement`),
+-- with no WHEN, so it judges every session, and no arguments, so it has one definition on
+-- every table. It reads the row's org's tenancy row by key and decides by its state:
 --
 --   no row, `held`   everything passes;
 --   `draining`       everything but an INSERT into knowledge_jobs;

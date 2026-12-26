@@ -327,9 +327,10 @@ export class IdempotentInProgress extends BackendUnavailable {
 }
 /**
  * 503 with code ORG_MOVING: the org the call acts in is moving between cells and the cell
- * refuses the call for now; nothing was written. Retry after `retryAfterS`, the server's
- * `detail.retry_after_s`: once the move ends the call is served, or answers `WrongCell`
- * naming the org's new cell. `state` names the move's step.
+ * refuses the call for now. The refused write was not made, though what the call wrote
+ * before it may have landed. Retry after `retryAfterS`, the server's `detail.retry_after_s`:
+ * once the move ends the call is served, or answers `WrongCell` naming the org's new cell.
+ * `state` names the move's step.
  */
 export class OrgMoving extends BackendUnavailable {
   get retryAfterS(): number {

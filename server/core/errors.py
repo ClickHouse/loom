@@ -1761,9 +1761,10 @@ class OrgMovingError(LoomServerError):
     """503 — the org a call acts in is moving between cells and this cell refuses the call
     for now (docs/architecture/cells.md, "Moving an org"): a job, import or bulk load while
     its writes drain, any write but a revocation while it is fenced, and every call once it
-    is sealed. Nothing was written. Retry after `retry_after_s`: once the move ends, the
-    call is served here or answers `WRONG_CELL` naming the org's new cell. `detail.state`
-    names the move's step."""
+    is sealed. The refused write was not made, though what the call wrote before it, or
+    other orgs' rows in the same insert, may have landed. Retry after `retry_after_s`: once
+    the move ends, the call is served here or answers `WRONG_CELL` naming the org's new
+    cell. `detail.state` names the move's step."""
 
     code = "ORG_MOVING"
     status_code = 503

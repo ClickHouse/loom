@@ -432,9 +432,9 @@ class WrongCell(PreconditionFailed):
 
 class OrgMoving(BackendUnavailable):
     """503 ORG_MOVING: the org the call acts in is moving between cells and the cell refuses
-    the call for now; nothing was written. Retry after `.retry_after_s`: once the move ends
-    the call is served, or answers `WrongCell` naming the org's new cell. `.state` names the
-    move's step."""
+    the call for now. The refused write was not made, though what the call wrote before it
+    may have landed. Retry after `.retry_after_s`: once the move ends the call is served, or
+    answers `WrongCell` naming the org's new cell. `.state` names the move's step."""
 
     code = "ORG_MOVING"
     retry_after_s: float = DEFAULT_RETRY_AFTER_S

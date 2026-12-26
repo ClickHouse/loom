@@ -16,12 +16,12 @@ import dataclasses
 import itertools
 import math
 import time
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 
 # The ClickHouse migration whose build reads a tenancy row's move state: every step of a
 # move that writes a state waits for every live process of both cells at it or later
 # (`instances.every_live_replica_at`). Tied to the file by tests/unit/test_org_move.py.
-READER_MIGRATION = 435
+READER_MIGRATION = 444
 
 HELD = "held"
 STATES = (HELD, "draining", "moving", "sealed", "moved", "incoming")
@@ -57,16 +57,23 @@ def _reset_for_tests() -> None:
 
 
 @contextlib.contextmanager
-def counted(orgs: Collection[str], linger_s: float) -> Iterator[None]:
-    """Count the block in flight for `orgs` (`ANY_ORG` for a call that names none) until it
-    returns; one that raises stays counted `linger_s` more, the longest ClickHouse may still
-    run what it was sent."""
+def counted(orgs: Collection[str], linger_s: float) -> Iterator[Callable[[], None]]:
+    """Count the block in flight for `orgs` (`ANY_ORG` for a call that names none) from the
+    first call of the function it yields, which an attempt makes once its check passed, until
+    the block returns. A block that raises once counted stays counted `linger_s` more, the
+    longest ClickHouse may still run what it was sent; one refused before any attempt was
+    counted sent nothing and is not counted."""
     call = next(_ids)
-    _in_flight[call] = (frozenset(orgs), math.inf)
+    named = frozenset(orgs)
+
+    def start() -> None:
+        _in_flight.setdefault(call, (named, math.inf))
+
     try:
-        yield
+        yield start
     except BaseException:
-        _in_flight[call] = (frozenset(orgs), _now() + linger_s)
+        if call in _in_flight:
+            _in_flight[call] = (named, _now() + linger_s)
         raise
     _in_flight.pop(call, None)
 

@@ -121,16 +121,28 @@ _HOLDS = "SELECT 1 FROM loom.tenancy WHERE org = $1 AND state = 'held'"
 # The states in which this cell serves an org a move lists.
 _SERVED = frozenset({"draining", "moving"})
 # The request paths that only take access away, served while an org's writes are fenced.
+# The store's fence passes their writes there (schemas/pg_migrations/174_org_move.sql),
+# and refuses the widening a call of them may also ask for (a model-call switch-on).
 REVOCATIONS = frozenset(
     {
         "/v1/grants.revoke",
         "/v1/delegation.revoke",
+        "/v1/delegation.admin_consent.revoke",
         "/v1/admin/revoke_subject",
         "/v1/admin/bots.disable",
         "/v1/admin/sso.unlink",
         "/v1/me/service_accounts.revoke",
+        "/v1/org.scim.revoke",
+        "/v1/org.set_model_calls",
         "/oauth/revoke",
     }
+)
+# The SCIM calls that only take access away, by method and path prefix: a group's removal
+# or change, whose added members and new name the store's fence refuses. A person's
+# deactivation writes `scim_users`, which the fence does not pass, so it waits for the move.
+SCIM_REVOCATIONS = (
+    ("PATCH", "/scim/v2/Groups/"),
+    ("DELETE", "/scim/v2/Groups/"),
 )
 # Records the org only while the mode is `recording`; the mode row is read FOR SHARE, so
 # attach's write of `enforced` waits for a running insert and a later insert reads it. The
@@ -164,7 +176,9 @@ def call_class(path: str, method: str = "POST") -> str:
     refused by the store's fence while the org drains."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
-    if path in REVOCATIONS:
+    if path in REVOCATIONS or any(
+        method == m and path.startswith(prefix) for m, prefix in SCIM_REVOCATIONS
+    ):
         return "narrows"
     op = OPERATIONS_BY_NAME.get(path.removeprefix("/v1/")) if path.startswith("/v1/") else None
     if op is None:
@@ -185,6 +199,14 @@ def serving(call: str) -> None:
     _call.set(call)
 
 
+def unrecorded(org: str) -> bool:
+    """Whether this task's call runs without an idempotency record filed under `org`: a
+    revocation while a move fences the org's writes, where the store refuses the record. A
+    revocation applied again is the same revocation."""
+    listed = org_registry.listing(org)
+    return listed is not None and listed.state == "moving" and _call.get() == "narrows"
+
+
 async def held_orgs() -> list[str]:
     """Every org this cell holds, one for each `held` `loom.tenancy` row: an org with no
     namespace yet and a deleted org, whose row is kept, among them. No org, and no read,
@@ -200,12 +222,16 @@ async def held_orgs() -> list[str]:
 
 def attributable(org: str) -> bool:
     """Whether a request row may name `org`: never a deleting or deleted org, and on a cell
-    only an org this process has seen held."""
+    only an org this process has seen held, or one a move lists that this cell still serves."""
     if org in ORG_FREE:
         return True
     if org_registry.retired(org):
         return False
-    return not settings.cell or org in _held
+    if not settings.cell:
+        return True
+    if (listed := org_registry.listing(org)) is not None:
+        return listed.state in _SERVED
+    return org in _held
 
 
 async def is_held(org: str, *, unread_raises: bool = False) -> bool:

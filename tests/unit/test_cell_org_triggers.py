@@ -865,11 +865,11 @@ async def test_restore_trigger_backstop_refuses_a_mode_it_did_not_write(is_first
         )
 
 
-# The move's fence (`tenancy_fence`, migration 171): on every guarded table and the
-# idempotency tables, with no WHEN.
+# The move's fence (`tenancy_fence`, migration 174): a move puts it on its cell's tables
+# with no WHEN; a boot puts it on none.
 
 
-def test_ensure_puts_the_move_fence_on_the_guarded_and_idempotency_tables(
+def test_ensure_puts_no_fence_and_a_move_puts_it_with_no_when(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class _Enforced(_Cell):
@@ -877,7 +877,7 @@ def test_ensure_puts_the_move_fence_on_the_guarded_and_idempotency_tables(
             if "pg_attribute" in sql:
                 return [
                     {"relname": name, "relkind": "r", "owned": True}
-                    for name in ("memory_current", "idempotency", "idempotency_fences", "tenancy")
+                    for name in ("memory_current", "idempotency", "tenancy")
                 ]
             return [
                 {"relname": "memory_current", "tgname": name, "enabled": "O"}
@@ -891,18 +891,17 @@ def test_ensure_puts_the_move_fence_on_the_guarded_and_idempotency_tables(
 
     monkeypatch.setattr(cell_triggers, "_run_ddl", _run)
     asyncio.run(cell_triggers.ensure(_Enforced(RuntimeError("unused"))))
-    fence = cell_triggers.FENCE_TRIGGER
     assert statements == [
-        ("memory_current", cell_triggers.create_statement("memory_current", fence)),
-        ("idempotency", cell_triggers.create_statement("idempotency", fence)),
-        ("idempotency_fences", cell_triggers.create_statement("idempotency_fences", fence)),
-        ("tenancy", cell_triggers.create_statement("tenancy", cell_triggers.TENANCY_TRIGGER)),
+        ("tenancy", cell_triggers.create_statement("tenancy", cell_triggers.TENANCY_TRIGGER))
     ]
-    created = cell_triggers.create_statement("memory_current", fence)
-    assert "WHEN" not in created and "AFTER INSERT OR UPDATE OR DELETE" in created
+    created = cell_triggers.create_statement("memory_current", cell_triggers.FENCE_TRIGGER)
+    assert created == (
+        'CREATE TRIGGER tenancy_fence AFTER INSERT OR UPDATE OR DELETE ON loom."memory_current" '
+        "FOR EACH ROW EXECUTE FUNCTION loom.tenancy_fence()"
+    )
 
 
-def test_missing_names_an_absent_fence_and_an_edited_fence_function() -> None:
+def test_missing_names_an_edited_fence_function_and_no_absent_fence() -> None:
     class _Catalog:
         def transaction(self) -> Any:
             class _Tx:
@@ -946,24 +945,11 @@ def test_missing_names_an_absent_fence_and_an_edited_fence_function() -> None:
             return {"oid": 1, "volatile": "v", "definer": False, "body": body, "config": config}
 
     defects = {(d.kind, d.text) for d in asyncio.run(cell_triggers.missing(_Catalog()))}
-    assert ("absent", "loom.memory_current: no tenancy_fence trigger") in defects
-    assert (
-        "function",
-        "loom.tenancy_fence() has a body or settings no migration writes",
-    ) in defects
-    assert not [d for d in defects if "tenancy_insert" in d[1] or "tenancy_update" in d[1]]
-
-
-def test_the_fence_is_a_name_an_earlier_build_never_reads() -> None:
-    """An earlier build reads only the triggers it names, so the fence is no defect of its
-    `missing`, and no trigger name it knows changed."""
-    known = (
-        *cell_triggers.ORG_TRIGGERS,
-        cell_triggers.TENANCY_TRIGGER,
-        *cell_triggers.CELL_FIRST_TRIGGERS,
+    assert ("function", "loom.tenancy_fence() has a body or settings no migration writes") in (
+        defects
     )
-    assert cell_triggers.FENCE_TRIGGER not in known
-    assert "t.tgname = ANY($1::text[])" in cell_triggers._TRIGGERS
+    assert not [d for d in defects if "tenancy_fence trigger" in d[1]]
+    assert not [d for d in defects if "tenancy_insert" in d[1] or "tenancy_update" in d[1]]
 
 
 def test_the_fence_function_is_read_from_its_migration() -> None:

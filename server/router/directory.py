@@ -660,7 +660,7 @@ class Registration:
 
 _REGISTRATION_RESERVATIONS = """
 WITH candidates AS MATERIALIZED (
-    SELECT cell, current_fp, next_fp, keys_fp,
+    SELECT cell, state, current_fp, next_fp, keys_fp,
            coalesce(octet_length(current_fp::text), 0) AS current_bytes,
            coalesce(octet_length(next_fp::text), 0) AS next_bytes,
            octet_length(keys_fp) AS keys_bytes
@@ -674,7 +674,7 @@ WITH candidates AS MATERIALIZED (
 ), bounds AS (
     SELECT *, count_fits AND total_fits AND values_fit AS fits FROM checks
 )
-SELECT cell, CASE WHEN fits THEN current_fp END AS current_fp,
+SELECT cell, state, CASE WHEN fits THEN current_fp END AS current_fp,
        CASE WHEN fits THEN next_fp END AS next_fp,
        CASE WHEN fits THEN keys_fp END AS keys_fp,
        count_fits, total_fits, values_fit
@@ -985,6 +985,8 @@ async def _refuse_registration(conn: Any, reg: Registration) -> None:
                 raise OperatorRefused(
                     f"cell {other['cell']!r} records the same root-secret fingerprint (keys_fp)"
                 )
+            if other["state"] == RETIRED:
+                continue  # a retired cell serves no issuer or org: its values reserve nothing
             pair = [value for value in (other["current_fp"], other["next_fp"]) if value is not None]
             if reason := fingerprints.reservation_refusal(accepted, pair):
                 raise OperatorRefused(f"cell {other['cell']!r}: {reason}")

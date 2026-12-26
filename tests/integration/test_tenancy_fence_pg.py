@@ -1,10 +1,11 @@
-"""A move's store fence against a real Postgres (`loom.tenancy_fence`, migration 171,
-server/core/cell_triggers.py): its verdict by the org's tenancy state, table and operation,
-its refusal answered as 503 `ORG_MOVING`, the rows it marks dirty, and the waits a move
-relies on: a writer whose trigger read `draining` before the fence write, under READ
-COMMITTED or REPEATABLE READ, is outlasted by the transaction wait
-(`cell_attach_pg.wait_transactions`), and a dirty mark racing a pass's claim loses no key.
-Each test runs in a database of its own (`_pg_database`)."""
+"""A move's store fence against a real Postgres (`loom.tenancy_fence`, migration 174,
+server/core/cell_triggers.py), put on the tables a test writes as a move puts it: its
+verdict by the org's tenancy state, table and operation, its refusal answered as 503
+`ORG_MOVING`, the rows it marks dirty, and the waits a move relies on: a writer whose
+trigger read `draining` before the fence write, under READ COMMITTED or REPEATABLE READ,
+is outlasted by the transaction wait (`cell_attach_pg.wait_transactions`), and a dirty
+mark racing a pass's claim loses no key. Each test runs in a database of its own
+(`_pg_database`)."""
 
 from __future__ import annotations
 
@@ -50,10 +51,17 @@ _OWN = {"v": 1, "fields": {}}
 _LOOM = {"loom.tenancy_checked": "on", "default_transaction_isolation": "read committed"}
 
 
+# The tables these tests write, which a move puts its fence on.
+_FENCED = ("scope_generations", "knowledge_jobs")
+_FENCES = (
+    "SELECT c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE t.tgname = $1"
+)
+
+
 @contextlib.asynccontextmanager
 async def _cell() -> AsyncIterator[tuple[str, Any]]:
-    """A migrated database of an `enforced` cell holding `x` and `y`, its triggers and
-    fences created, with an administrator's connection."""
+    """A migrated database of an `enforced` cell holding `x` and `y`, its triggers created
+    and the move's fence put on `_FENCED`, with an administrator's connection."""
     import asyncpg
 
     async with own_database() as dsn:
@@ -67,6 +75,12 @@ async def _cell() -> AsyncIterator[tuple[str, Any]]:
             )
             await conn.execute("INSERT INTO loom.tenancy (org) VALUES ('x'), ('y')")
             await cell_triggers.ensure(conn)
+            # The boot puts no fence on any table: a move does, for its length.
+            assert await conn.fetch(_FENCES, cell_triggers.FENCE_TRIGGER) == []
+            for table in _FENCED:
+                await conn.execute(
+                    cell_triggers.create_statement(table, cell_triggers.FENCE_TRIGGER)
+                )
             yield dsn, conn
         finally:
             await conn.close()
@@ -98,14 +112,6 @@ async def _refused(conn: Any, sql: str, *args: Any) -> dict[str, Any]:
 async def test_the_fence_judges_each_write_by_the_orgs_state() -> None:
     async with _cell() as (dsn, admin):
         assert await cell_triggers.missing(admin) == []
-        fenced = await admin.fetch(
-            "SELECT c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
-            "WHERE t.tgname = $1",
-            cell_triggers.FENCE_TRIGGER,
-        )
-        assert {"scope_generations", "idempotency", "idempotency_fences"} <= {
-            r["relname"] for r in fenced
-        }
         writer = await _session(dsn)
         try:
             # held: everything passes, nothing is marked.

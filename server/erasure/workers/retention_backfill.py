@@ -155,6 +155,7 @@ async def backfill_step(ch: Any, marker: store.Marker) -> str:
     with statement_timeout(settings.ch_timeout_ddl_s):
         await submit_mutation(
             marker.table,
+            orgs=None,  # a range of every org's namespaces
             mutation=f"UPDATE {set_clause}",
             where=where,
             params=params,

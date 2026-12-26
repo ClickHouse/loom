@@ -1,6 +1,6 @@
 -- No statement: this file raises the build's schema version past the first build whose
 -- processes read a tenancy row's move state (`server.core.org_move`, Postgres migration
--- 171). Every `loom cell move` step that writes a state waits until every live process of
+-- 174). Every `loom cell move` step that writes a state waits until every live process of
 -- both cells reports this version or later
 -- (`instances.every_live_replica_at(org_move.READER_MIGRATION)`), so no process that reads
 -- every tenancy row as held still serves.

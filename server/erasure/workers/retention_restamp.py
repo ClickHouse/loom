@@ -39,7 +39,7 @@ from typing import Any
 
 from server.core import backup_points, patch_parts, replicas
 from server.core.backup_groups import groups_holding
-from server.core.ch import get_client, statement_timeout
+from server.core.ch import get_client, mutations_bounded, statement_timeout
 from server.core.ch_errors import error_code
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendTimeoutError
@@ -294,7 +294,13 @@ async def _submit(
     await recalc_store.record(table, _issued(statement.entries, now, tag), ch=ch)
     with statement_timeout(settings.ch_timeout_ddl_s):
         await submit_mutation(
-            table, mutation=f"UPDATE {set_clause}", where=where, params=params, tag=tag, ch=ch
+            table,
+            orgs={e.org for e in statement.entries},
+            mutation=f"UPDATE {set_clause}",
+            where=where,
+            params=params,
+            tag=tag,
+            ch=ch,
         )
 
 
@@ -399,7 +405,8 @@ async def _send(
     """Send one statement: 'sent', 'fold' when the guard or ClickHouse refused it for
     patch size until the table's patches are folded, 'held' when it would write into a
     partition of `patches.held`, or 'submitted' when it went out as a mutation. A statement
-    that times out is sent again as two halves; one entry alone that still times out, or
+    that times out is sent again as two halves, or on a cell, where its update runs under
+    `ch.write_limit_s()`, one namespace at a time; one entry alone that still times out, or
     one partition too large for the guard even with no patches, takes the mutation path."""
     set_clause, where, params = store.restamp_sql(
         statement, retention=RETENTION in columns, warm=WARM in columns
@@ -421,8 +428,11 @@ async def _send(
         if len(statement.entries) == 1:
             await _submit(ch, table, statement, columns, now)
             return "submitted"
-        for half in plan.halves(statement):
-            outcome = await _send(ch, table, half, columns, patches, now)
+        # On a cell the update runs under the write limit a move counts on
+        # (`mutate_org`), so it goes on one namespace at a time, not by halves.
+        parts = plan.by_namespace(statement) if mutations_bounded() else plan.halves(statement)
+        for part in parts:
+            outcome = await _send(ch, table, part, columns, patches, now)
             if outcome != "sent":
                 return outcome
         return "sent"

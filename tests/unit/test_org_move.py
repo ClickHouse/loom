@@ -19,6 +19,7 @@ import pytest
 from server.auth import tenancy
 from server.core import ch, governance_journal, instances, org_move, org_registry, pg
 from server.core.errors import (
+    BackendTimeoutError,
     BackendUnavailableError,
     GovernanceOutboxUnavailable,
     OrgMovingError,
@@ -45,31 +46,55 @@ def test_the_reader_migration_is_the_marker_file() -> None:
 def test_a_counted_call_lingers_only_when_it_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     now = [100.0]
     monkeypatch.setattr(org_move, "_now", lambda: now[0])
-    with org_move.counted({"x"}, linger_s=30):
+    with org_move.counted({"x"}, linger_s=30) as start:
+        assert org_move.in_flight() == frozenset()  # counted from its start
+        start()
         assert org_move.in_flight() == {"x"}
     assert org_move.in_flight() == frozenset()
-    with pytest.raises(TimeoutError), org_move.counted({"y", "z"}, linger_s=30):
+    with pytest.raises(TimeoutError), org_move.counted({"y", "z"}, linger_s=30) as start:
+        start()
         raise TimeoutError
     assert org_move.in_flight() == {"y", "z"}
     now[0] += 30
+    assert org_move.in_flight() == frozenset()
+    # Refused before its start: nothing was sent, so nothing lingers.
+    with pytest.raises(OrgMovingError), org_move.counted({"w"}, linger_s=30):
+        raise OrgMovingError("w", "moving")
     assert org_move.in_flight() == frozenset()
 
 
 class _Client:
     """A ClickHouse client whose `execute` sends `attempts` attempts, checking each as the
-    client's retry ladder does, and records what each attempt saw."""
+    client's retry ladder does, and records what each attempt saw; `query_one` answers
+    a waited mutation's reads with `polls` in turn, then with `then` (done)."""
 
-    def __init__(self, attempts: int = 1) -> None:
+    def __init__(
+        self,
+        attempts: int = 1,
+        polls: tuple[dict[str, Any], ...] = (),
+        then: dict[str, Any] | None = None,
+    ) -> None:
         self.attempts = attempts
+        self.then = then or {"done": 1}
         self.calls: list[tuple[str, Any, Any]] = []
         self.seen: list[tuple[frozenset[str], float]] = []
+        self.polls = list(polls)
+        self.reads: list[tuple[dict[str, Any], frozenset[str]]] = []
 
-    async def execute(self, sql: str, params: Any = None, *, settings: Any = None) -> int:
+    async def execute(
+        self, sql: str, params: Any = None, *, settings: Any = None, form_params: bool = False
+    ) -> int:
         self.calls.append((sql, params, settings))
         for _ in range(self.attempts):
             ch._check_attempt()
             self.seen.append((org_move.in_flight(), ch.statement_timeout_var.get()))
         return 0
+
+    async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+        if "system.databases" in sql:
+            return {}  # the cluster read: the connected server alone
+        self.reads.append((params, org_move.in_flight()))
+        return self.polls.pop(0) if self.polls else self.then
 
 
 @pytest.mark.asyncio
@@ -110,30 +135,70 @@ async def test_on_a_cell_each_attempt_is_checked_and_counted(
     await ch.mutate_org(["x"], "DELETE FROM loom.code_answers WHERE org = 'x'", client=client)  # type: ignore[arg-type]
     assert on_a_cell == [frozenset({"x"})] * 2  # the retry is checked again
     assert client.seen == [(frozenset({"x"}), 60.0)] * 2
+    assert client.calls[0][2] == {
+        "mutations_sync": 0,
+        "lightweight_deletes_sync": 0,
+        "max_execution_time": 60.0,
+        "lock_acquire_timeout": 60.0,
+    }
+    assert client.reads == []  # asked for no wait: nothing is waited for
     assert org_move.in_flight() == frozenset()
     await ch.mutate_org(None, "DELETE FROM loom.code_answers WHERE 1", client=client)  # type: ignore[arg-type]
     assert on_a_cell[-1] == {org_move.ANY_ORG}
 
 
 @pytest.mark.asyncio
-async def test_a_mutation_that_waits_keeps_its_class_bound(
-    on_a_cell: list[frozenset[str]],
+async def test_a_waited_mutation_is_registered_under_the_write_limit_then_waited_for(
+    on_a_cell: list[frozenset[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A sync mutation waits until it has run: the write bound would end a large one."""
-    client = _Client()
+    """A sync mutation is sent with no wait under the write limit, the bound a move's
+    window counts, then waited for outside the count until every replica has run it."""
+    monkeypatch.setattr(ch, "_MUTATION_POLL_S", 0)
     waits = (
         ("ALTER TABLE loom.memory UPDATE a = 1 WHERE 1 SETTINGS mutations_sync = 2", None),
         ("DELETE FROM loom.sources WHERE 1", {"lightweight_deletes_sync": 2}),
     )
-    for sql, sent in waits:
-        await ch.mutate_org(["x"], sql, settings=sent, client=client)  # type: ignore[arg-type]
-    assert [bound for _, bound in client.seen] == [float(settings.ch_timeout_ddl_s)] * 2
+    for sql, asked in waits:
+        client = _Client(polls=({"done": 0},))
+        await ch.mutate_org(["x"], sql, settings=asked, client=client)  # type: ignore[arg-type]
+        ((statement, params, sent),) = client.calls
+        tag = params[ch._TAG_PARAM]
+        assert "sync = 2" not in statement and "{loom_mutation_tag:String}" in statement
+        assert (sent["mutations_sync"], sent["lightweight_deletes_sync"]) == (0, 0)
+        assert sent["lock_acquire_timeout"] == sent["max_execution_time"] == 60.0
+        assert client.seen == [(frozenset({"x"}), 60.0)]
+        # Two reads of system.mutations by the tag, neither counted in flight.
+        assert [(read["tag"], counted) for read, counted in client.reads] == [
+            (tag, frozenset())
+        ] * 2
+    tagged = ch._tagged("ALTER TABLE t DELETE WHERE a IN (SELECT 1 SETTINGS b = 1)")
+    assert tagged.endswith("{loom_mutation_tag:String})\n")  # not inside the subquery
+
+
+@pytest.mark.asyncio
+async def test_a_waited_mutation_keeps_its_class_bound_and_reports_a_failure(
+    on_a_cell: list[frozenset[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ch, "_MUTATION_POLL_S", 0)
+    sql = "ALTER TABLE loom.memory DELETE WHERE 1 SETTINGS mutations_sync = 2"
+    failing = _Client(polls=({"done": 0, "failure": "Code: 241"},))
+    with pytest.raises(BackendUnavailableError, match="Code: 241"):
+        await ch.mutate_org(["x"], sql, client=failing)  # type: ignore[arg-type]
+    monkeypatch.setattr(settings, "ch_timeout_ddl_s", 0.05)
+    late = _Client(then={"done": 0})
+    with pytest.raises(BackendTimeoutError):
+        await ch.mutate_org(["x"], sql, client=late)  # type: ignore[arg-type]
+    # A class with no bound (0) waits as long as the mutation runs.
+    monkeypatch.setattr(settings, "ch_timeout_ddl_s", 0)
+    slow = _Client(polls=({"done": 0},) * 5)
+    await ch.mutate_org(["x"], sql, client=slow)  # type: ignore[arg-type]
+    assert len(slow.reads) == 6 and slow.calls[0][2]["max_execution_time"] == 60.0
     await ch.mutate_org(
         ["x"],
         "ALTER TABLE loom.skills DELETE WHERE 1 SETTINGS mutations_sync = 0",
-        client=client,  # type: ignore[arg-type]
+        client=slow,  # type: ignore[arg-type]
     )
-    assert client.seen[-1][1] == 60.0
+    assert len(slow.reads) == 6  # asked for no wait
 
 
 @pytest.mark.asyncio
@@ -148,6 +213,7 @@ async def test_a_refused_attempt_is_not_sent(
     with pytest.raises(OrgMovingError):
         await ch.mutate_org(["x"], "DELETE FROM loom.code_answers WHERE 1", client=client)  # type: ignore[arg-type]
     assert client.seen == []
+    assert org_move.in_flight() == frozenset()  # never sent, so not held in flight
 
 
 @pytest.mark.asyncio
@@ -167,49 +233,183 @@ async def test_a_process_with_no_map_reads_the_rows_before_it_mutates(
     assert client.seen == [(frozenset({"x"}), 60.0)] * 2
 
 
-# The modules that mutate an org's ClickHouse rows on a request or worker path: each sends
-# them through `ch.mutate_org`, never through `execute` itself.
-_MUTATING_MODULES = (
-    "server/knowledge/store/sources.py",
-    "server/knowledge/store/connected_accounts.py",
-    "server/knowledge/store/datasets.py",
-    "server/identity/store/skills.py",
-    "server/memory/store/redaction.py",
-    "server/erasure/store/retention_restamp.py",
+# Modules that send a ClickHouse mutation through `execute`, each with why. Every other
+# module sends them through `ch.mutate_org`. Statements with `$1`-style placeholders, and
+# the modules named `pg_*` or `*_pg` and the router's, are Postgres and are not read.
+_POSTGRES = "Postgres statements the scan cannot tell by their placeholders"
+_NO_ORG = "tables with no org column"
+_OPERATOR = "an operator command, not a request or worker path"
+_ERASURE = (
+    "erasure steps: from `moving` the fence refuses an erasure's first write, its ledger"
+    " row, and the drain waits until every erasure of the org has completed"
 )
+_CLEARED = (
+    "one delete of every row of a table no path reads under the Postgres authority, which"
+    " every cell runs"
+)
+_INVENTORY = (
+    "mutations of org rows that move onto `mutate_org` with the copy engine's table"
+    " inventory, which classes each table a move fences"
+)
+_RAW_MUTATIONS = {
+    "server/auth/claims.py": _NO_ORG,
+    "server/auth/keyring.py": _NO_ORG,
+    "server/cli/authority_mover.py": _OPERATOR,
+    "server/cli/authority_switch.py": _OPERATOR,
+    "server/cli/cell_control.py": _OPERATOR,
+    "server/code/store/coverage_watches.py": _CLEARED,
+    "server/core/audit_keys.py": _NO_ORG,
+    "server/core/control_state.py": _NO_ORG,
+    "server/core/instances.py": _NO_ORG,
+    "server/core/leases.py": _NO_ORG,
+    "server/core/org_registry.py": _POSTGRES,
+    "server/erasure/store/mutations.py": _ERASURE,
+    "server/erasure/store/steps_lineage.py": _ERASURE,
+    "server/erasure/store/steps_living_documents.py": _ERASURE,
+    "server/erasure/store/steps_memory.py": _ERASURE,
+    "server/identity/store/instance_transfers.py": _NO_ORG,
+    "server/identity/store/org_replica.py": _POSTGRES,
+    "server/insights/store/provider_participants.py": _NO_ORG,
+    "server/knowledge/store/ingestions.py": _CLEARED,
+    "server/memory/store/webhooks.py": _CLEARED,
+    "server/code/store/index/answers.py": _INVENTORY,
+    "server/code/store/index/base.py": _INVENTORY,
+    "server/code/store/index/paths_staging.py": _INVENTORY,
+    "server/core/authority_copy.py": _INVENTORY,
+    "server/core/tombstone_purge.py": _INVENTORY,
+    "server/identity/store/ontology_refs.py": _INVENTORY,
+    "server/insights/store/audit_markers.py": _INVENTORY,
+    "server/knowledge/app/state_restore.py": _INVENTORY,
+    "server/knowledge/app/state_retention.py": _INVENTORY,
+    "server/knowledge/store/blobs.py": _INVENTORY,
+    "server/knowledge/store/catalog.py": _INVENTORY,
+    "server/knowledge/store/chunk_terms.py": _INVENTORY,
+    "server/knowledge/store/conversation_batches.py": _INVENTORY,
+    "server/knowledge/store/discussion_turns.py": _INVENTORY,
+    "server/knowledge/store/document_drafts.py": _INVENTORY,
+    "server/knowledge/store/document_purge.py": _INVENTORY,
+    "server/knowledge/store/document_removals.py": _INVENTORY,
+    "server/knowledge/store/gaps.py": _INVENTORY,
+    "server/knowledge/store/held_items.py": _INVENTORY,
+    "server/knowledge/store/item_links.py": _INVENTORY,
+    "server/knowledge/store/legal_holds.py": _INVENTORY,
+    "server/knowledge/store/link_checks.py": _INVENTORY,
+    "server/knowledge/store/reports.py": _INVENTORY,
+    "server/knowledge/store/restore.py": _INVENTORY,
+    "server/knowledge/store/retired_purge.py": _INVENTORY,
+    "server/knowledge/store/source_controls.py": _INVENTORY,
+    "server/knowledge/store/source_rules.py": _INVENTORY,
+    "server/knowledge/store/source_unread.py": _INVENTORY,
+    "server/knowledge/store/vector_centroids.py": _INVENTORY,
+    "server/knowledge/store/vector_copy.py": _INVENTORY,
+    "server/memory/app/blacklist_guard.py": _INVENTORY,
+    "server/memory/app/entity_communities.py": _INVENTORY,
+    "server/memory/app/extraction_queue.py": _INVENTORY,
+    "server/memory/app/facts.py": _INVENTORY,
+    "server/memory/app/projection_failures.py": _INVENTORY,
+    "server/memory/app/projections.py": _INVENTORY,
+    "server/memory/app/reembed.py": _INVENTORY,
+    "server/memory/store/blacklist.py": _INVENTORY,
+    "server/memory/store/change_requests.py": _INVENTORY,
+    "server/memory/store/code_links.py": _INVENTORY,
+    "server/memory/store/conflicts.py": _INVENTORY,
+    "server/memory/store/decision_reviews.py": _INVENTORY,
+    "server/memory/store/decision_sources.py": _INVENTORY,
+    "server/memory/store/edge_row_links.py": _INVENTORY,
+    "server/memory/store/entity_pairs.py": _INVENTORY,
+    "server/memory/store/entity_records.py": _INVENTORY,
+    "server/memory/store/entity_repair.py": _INVENTORY,
+    "server/memory/store/instructions.py": _INVENTORY,
+    "server/memory/store/learnings.py": _INVENTORY,
+    "server/memory/store/lifecycle.py": _INVENTORY,
+    "server/memory/store/read_receipts.py": _INVENTORY,
+    "server/memory/store/refusals.py": _INVENTORY,
+    "server/memory/store/term_freq.py": _INVENTORY,
+    "server/tasks/store/inbox_notices.py": _INVENTORY,
+    "server/tasks/store/reminders.py": _INVENTORY,
+    "server/tasks/store/repo.py": _INVENTORY,
+    "server/tasks/store/runs.py": _INVENTORY,
+    "server/tracker/store/github_feed.py": _INVENTORY,
+}
 _MUTATION = re.compile(
     r"^\s*(?:ALTER\s+TABLE\s+\S+\s+(?:UPDATE|DELETE)\b|DELETE\s+FROM\b|UPDATE\s+\S+\s+SET\b)",
     re.IGNORECASE,
 )
+_PG_PLACEHOLDER = re.compile(r"\$\d")
 
 
-def _leading_text(node: ast.expr) -> str:
-    """The literal text a statement argument starts with, its formatted parts left out."""
+def _leading_text(node: ast.expr, named: dict[str, ast.expr]) -> str:
+    """The literal text a statement argument starts with, its formatted parts left out,
+    reading a module-level constant (`named`) by its name."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.JoinedStr):
         return "".join(v.value if isinstance(v, ast.Constant) else "{}" for v in node.values)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        return _leading_text(node.left)
+        return _leading_text(node.left, named)
+    if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "format":
+        return _leading_text(node.func.value, named)  # type: ignore[attr-defined]
+    if isinstance(node, ast.Name) and node.id in named:
+        return _leading_text(named[node.id], named)
+    if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+        table = named.get(node.value.id)
+        texts = (
+            [_leading_text(v, named) for v in table.values] if isinstance(table, ast.Dict) else []
+        )
+        return next((t for t in texts if _MUTATION.match(t)), "")
     return ""
 
 
-def test_every_named_mutation_goes_through_mutate_org() -> None:
-    raw: list[str] = []
-    routed = 0
-    for path in _MUTATING_MODULES:
-        tree = ast.parse((_ROOT / path).read_text())
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            name = getattr(node.func, "attr", getattr(node.func, "id", ""))
-            args = [*node.args, *(k.value for k in node.keywords if k.arg == "sql")]
-            if name == "execute" and args and _MUTATION.match(_leading_text(args[0])):
-                raw.append(f"{path}:{node.lineno}")
-            if name == "mutate_org":
-                routed += 1
-    assert raw == []
-    assert routed >= len(_MUTATING_MODULES)
+def _raw_mutations(path: Path) -> list[int]:
+    """The lines of `path` that pass a ClickHouse mutation to `execute` itself."""
+    tree = ast.parse(path.read_text())
+    named: dict[str, ast.expr] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target, value = node.targets[0], node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            target, value = node.target, node.value
+        else:
+            continue
+        if isinstance(target, ast.Name):
+            named[target.id] = value
+    lines = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or getattr(node.func, "attr", "") != "execute":
+            continue
+        args = [*node.args, *(k.value for k in node.keywords if k.arg == "sql")]
+        text = _leading_text(args[0], named) if args else ""
+        if _MUTATION.match(text) and not _PG_PLACEHOLDER.search(text):
+            lines.append(node.lineno)
+    return lines
+
+
+def test_every_mutation_goes_through_mutate_org_or_says_why_not() -> None:
+    raw: dict[str, list[int]] = {}
+    for path in sorted((_ROOT / "server").rglob("*.py")):
+        name = path.relative_to(_ROOT).as_posix()
+        if path.name.startswith("pg_") or path.stem.endswith("_pg") or "/router/" in name:
+            continue
+        if lines := _raw_mutations(path):
+            raw[name] = lines
+    assert {m: lines for m, lines in raw.items() if m not in _RAW_MUTATIONS} == {}
+    assert sorted(set(_RAW_MUTATIONS) - set(raw)) == []  # a listed module that no longer does
+
+
+def test_the_mutation_scan_reads_literals_constants_and_tables(tmp_path: Path) -> None:
+    module = tmp_path / "planted.py"
+    module.write_text(
+        "_SQL = 'ALTER TABLE loom.a DELETE WHERE 1'\n"
+        "_BY = {'b': f'DELETE FROM loom.b WHERE {_SQL}'}\n"
+        "async def f(ch, t):\n"
+        "    await ch.execute(f'DELETE FROM {t} WHERE org = 1')\n"
+        "    await ch.execute(_SQL)\n"
+        "    await ch.execute(_BY[t])\n"
+        "    await ch.execute('DELETE FROM loom.c WHERE org = $1')\n"
+        "    await ch.execute('SELECT 1')\n"
+        "    await ch.mutate_org(['o'], 'DELETE FROM loom.d WHERE 1')\n"
+    )
+    assert _raw_mutations(module) == [4, 5, 6]
 
 
 def test_call_classes() -> None:
@@ -221,11 +421,77 @@ def test_call_classes() -> None:
     assert tenancy.call_class("/oauth/revoke") == "narrows"
     assert tenancy.call_class("/healthz", "GET") == "read"
     assert tenancy.call_class("/v1/not.an.op") == "write"
+    assert tenancy.call_class("/scim/v2/Groups/g1", "PATCH") == "narrows"
+    assert tenancy.call_class("/scim/v2/Groups/g1", "DELETE") == "narrows"
+    assert tenancy.call_class("/scim/v2/Users/u1", "DELETE") == "write"  # writes scim_users
     from server.operations.registry import OPERATIONS_BY_NAME
 
-    # Every revocation path is a route of this build.
-    ops = [p.removeprefix("/v1/") for p in tenancy.REVOCATIONS if p.startswith("/v1/")]
-    assert {"grants.revoke", "delegation.revoke"} <= {o for o in ops if o in OPERATIONS_BY_NAME}
+    # Every revocation op is an op of this build (`/v1/admin/` and `/v1/me/` are routes).
+    ops = {p.removeprefix("/v1/") for p in tenancy.REVOCATIONS if p.startswith("/v1/")}
+    assert {o for o in ops if not o.startswith(("admin/", "me/"))} <= set(OPERATIONS_BY_NAME)
+
+
+# The tables whose narrowing writes the store's fence passes while an org is `moving`, each
+# with the revocation calls that write them, and the revocation calls that write no table
+# the fence judges (org-less Postgres tables or ClickHouse). A call "METHOD /prefix" is a
+# SCIM route.
+_SCIM_GROUPS = {"PATCH /scim/v2/Groups/", "DELETE /scim/v2/Groups/"}
+_GRANT_CHANGES = {"/v1/grants.revoke", "/v1/admin/sso.unlink", *_SCIM_GROUPS}
+_NARROWING_WRITERS = {
+    "service_accounts": {"/v1/me/service_accounts.revoke"},
+    "org_scim_tokens": {"/v1/org.scim.revoke"},
+    "machine_identities": {"/v1/admin/bots.disable"},
+    "org_model_calls": {"/v1/org.set_model_calls"},
+    "namespace_grants": {"/v1/grants.revoke", *_SCIM_GROUPS},
+    "principal_groups": _SCIM_GROUPS,
+    "principal_group_members": _SCIM_GROUPS,
+    "sso_links": {"/v1/admin/sso.unlink"},
+    "cache_generations": _GRANT_CHANGES,
+    "scope_generations": _GRANT_CHANGES,
+    "governance_outbox": {
+        *_GRANT_CHANGES,
+        "/v1/admin/bots.disable",
+        "/v1/me/service_accounts.revoke",
+    },
+}
+_NARROWING_UNFENCED = {
+    "/oauth/revoke",
+    "/v1/admin/revoke_subject",
+    "/v1/delegation.revoke",
+    "/v1/delegation.admin_consent.revoke",
+}
+
+
+def test_the_fences_narrowing_writes_and_the_revocation_calls_agree() -> None:
+    """Fails when the fence passes a narrowing write no revocation call makes, or when a
+    revocation call is classed otherwise than `narrows`, so the gate would refuse a call
+    whose writes the fence passes, or admit one no list names."""
+    text = (PG_MIGRATIONS_DIR / "174_org_move.sql").read_text()
+    narrowing = text.split("-- The narrowing writes", 1)[1].split("ELSE false", 1)[0]
+    assert set(re.findall(r"WHEN '(\w+)'", narrowing)) == set(_NARROWING_WRITERS)
+    calls = set().union(*_NARROWING_WRITERS.values()) | _NARROWING_UNFENCED
+    for call in calls:
+        method, _, path = call.rpartition(" ")
+        assert tenancy.call_class(path + ("x" if path.endswith("/") else ""), method or "POST") == (
+            "narrows"
+        ), call
+    named = set(tenancy.REVOCATIONS) | {f"{m} {p}" for m, p in tenancy.SCIM_REVOCATIONS}
+    assert named == calls
+
+
+def test_a_listed_org_is_attributable_while_the_cell_serves_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    states = {"d": "draining", "m": "moving", "s": "sealed", "o": "moved", "i": "incoming"}
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(org_registry, "retired", lambda _org: False)
+    monkeypatch.setattr(
+        org_registry,
+        "listing",
+        lambda org: org_move.Listing(states[org], "eu-2", "") if org in states else None,
+    )
+    assert [org for org in states if tenancy.attributable(org)] == ["d", "m"]
+    assert not tenancy.attributable("never-read")  # neither listed nor seen held
 
 
 class _PgError(Exception):
@@ -310,18 +576,16 @@ async def test_a_batch_a_move_refuses_is_sent_again_split_by_org(
     client = object.__new__(ch.CHClient)
     rows = [{"org": "x", "n": 1}, {"org": "y", "n": 2}, {"org": "x", "n": 3}]
     token = {"insert_deduplication_token": "t1"}
-    with pytest.raises(ch.OrgRowsRefused) as refused:
-        await client._insert_by_org("loom.memory_usage_events", rows, token, frozenset())
-    assert refused.value.orgs == ["x"] and refused.value.status_code == 503
+    refused = await client._insert_by_org("loom.memory_usage_events", rows, token, frozenset())
+    assert refused == {"x"}
     assert sent == [
         (["x", "y"], token),
         (["x"], {"insert_deduplication_token": "t1:x"}),
         (["y"], {"insert_deduplication_token": "t1:y"}),
     ]
-    # One org's batch, or another error, is raised as it came.
+    # One org's batch names that org; another error is raised as it came.
     sent.clear()
-    with pytest.raises(Exception, match="loom_out_m1"):
-        await client._insert_by_org("t", [{"org": "x"}], None, frozenset())
+    assert await client._insert_by_org("t", [{"org": "x"}], None, frozenset()) == {"x"}
     assert len(sent) == 1
 
     async def _other(*_: Any) -> None:
@@ -330,6 +594,43 @@ async def test_a_batch_a_move_refuses_is_sent_again_split_by_org(
     monkeypatch.setattr(ch.CHClient, "_insert_batch", _other)
     with pytest.raises(Exception, match="c_kind"):
         await client._insert_by_org("t", rows, None, frozenset())
+
+
+@pytest.mark.asyncio
+async def test_an_insert_a_move_refuses_marks_the_rows_that_landed_and_answers_org_moving(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import retention_stamps, rmt_carry, unconfirmed
+
+    marked: list[list[dict[str, Any]]] = []
+
+    async def _passes(_sql: Any, _table: Any, extra: Any) -> Any:
+        return extra
+
+    async def _no_schema(*_: Any, **__: Any) -> None:
+        return None
+
+    async def _unstamped(*_: Any) -> None:
+        return None
+
+    async def _mark(_table: str, rows: list[dict[str, Any]]) -> None:
+        marked.append(list(rows))
+
+    async def _refuse_x(*_: Any) -> set[str]:
+        return {"x"}
+
+    monkeypatch.setattr(ch, "_guard_statement", _passes)
+    monkeypatch.setattr(ch.CHClient, "_guard_schema", _no_schema)
+    monkeypatch.setattr(retention_stamps, "stamp_rows", _unstamped)
+    monkeypatch.setattr(rmt_carry, "carries", lambda _t: False)
+    monkeypatch.setattr(unconfirmed, "mark_direct", _mark)
+    monkeypatch.setattr(ch.CHClient, "_insert_by_org", _refuse_x)
+    client = object.__new__(ch.CHClient)
+    rows = [{"org": "x", "n": 1}, {"org": "y", "n": 2}]
+    with pytest.raises(ch.OrgRowsRefused) as refused:
+        await client.insert("loom.memory_usage_events", rows)
+    assert refused.value.orgs == ["x"] and refused.value.code == "ORG_MOVING"
+    assert marked == [[{"org": "y", "n": 2}]]
 
 
 # Every statement that reads `loom.tenancy` and names no state, with why it counts every
@@ -363,7 +664,7 @@ def _statements(path: Path) -> list[str]:
     if path.suffix == ".sql":
         return text.split(";")
     return [
-        _leading_text(node)
+        _leading_text(node, {})
         for node in ast.walk(ast.parse(text))
         if isinstance(node, (ast.Constant, ast.JoinedStr))
     ]
@@ -395,7 +696,7 @@ _MOVE_TABLES = ("cell_move_dirty", "cell_move_claimed", "cell_move_objects", "ce
 
 
 def test_every_text_key_column_of_the_move_tables_is_collated_c() -> None:
-    sql = (PG_MIGRATIONS_DIR / "171_org_move.sql").read_text()
+    sql = (PG_MIGRATIONS_DIR / "174_org_move.sql").read_text()
     for table in _MOVE_TABLES:
         m = re.search(rf"CREATE TABLE IF NOT EXISTS loom\.{table} \((.*?)\n\);", sql, re.DOTALL)
         assert m, table

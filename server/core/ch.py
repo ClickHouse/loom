@@ -2494,20 +2494,25 @@ class CHClient:
         # Every row of a table under namespace retention leaves with its target's stamps.
         send_by = await retention_stamps.stamp_rows(self, table, rows)
         token = retention_stamps.send_by(send_by)
+        refused: set[str] = set()
         try:
             if not rmt_carry.carries(table):
-                await self._insert_by_org(table, rows, settings, required)
+                refused |= await self._insert_by_org(table, rows, settings, required)
             else:
                 async with rmt_carry.writing():
                     # A version row keeps the columns a newer build's migration added.
                     for batch in await rmt_carry.carry_unknown_columns(self, table, rows):
-                        await self._insert_by_org(table, batch, settings, required)
+                        refused |= await self._insert_by_org(table, batch, settings, required)
         finally:
             retention_stamps.reset_send_by(token)
-        # Once per call, after the last batch; a marker that fails fails the write.
+        # Once per call, after the last batch, for the rows that landed; a marker that fails
+        # fails the write.
         from server.core import unconfirmed
 
-        await unconfirmed.mark_direct(table, rows)
+        landed = [r for r in rows if _row_org(r) not in refused] if refused else rows
+        await unconfirmed.mark_direct(table, landed)
+        if refused:
+            raise OrgRowsRefused(table, sorted(refused))
 
     async def _insert_by_org(
         self,
@@ -2515,28 +2520,28 @@ class CHClient:
         rows: list[dict[str, Any]],
         settings: dict[str, Any] | None,
         required_columns: frozenset[str],
-    ) -> None:
-        """`_insert_batch`; once a move's constraint refuses a batch holding rows of more
-        than one org, each org's rows are sent again apart, so the other orgs' rows land and
-        `OrgRowsRefused` names the orgs whose rows were refused."""
+    ) -> set[str]:
+        """`_insert_batch`, returning the orgs whose rows a move's constraint refused: once
+        it refuses a batch holding rows of more than one org, each org's rows are sent again
+        apart, so the other orgs' rows land."""
+        by_org = _rows_by_org(rows)
         try:
             await self._insert_batch(table, rows, settings, required_columns)
-            return
+            return set()
         except Exception as e:
-            by_org = _rows_by_org(rows)
-            if not _move_refusal(e) or len(by_org) < 2:
+            if not _move_refusal(e):
                 raise
-            first = e
-        refused = []
+            if len(by_org) == 1:
+                return set(by_org)
+        refused = set()
         for org, some in by_org.items():
             try:
                 await self._insert_batch(table, some, _org_token(settings, org), required_columns)
             except Exception as e:
                 if not _move_refusal(e):
                     raise
-                refused.append(org)
-        if refused:
-            raise OrgRowsRefused(table, refused) from first
+                refused.add(org)
+        return refused
 
     async def _insert_batch(
         self,
@@ -3065,9 +3070,9 @@ def get_client() -> CHClient:
 
 
 class OrgRowsRefused(OrgMovingError):
-    """A move's constraint refused the rows of `orgs` in a batch into `table`; every other
-    org's rows landed. A caller that buffers rows drops the named orgs' rows, never sends
-    the batch again whole."""
+    """A move's constraint refused the rows of `orgs` in an insert into `table`; every other
+    org's rows landed, and were marked as a direct write's are. A caller that buffers rows
+    drops the named orgs' rows, never sends the insert again whole."""
 
     def __init__(self, table: str, orgs: list[str]) -> None:
         super().__init__(orgs[0], "moving")
@@ -3080,10 +3085,14 @@ def _move_refusal(e: BaseException) -> bool:
     return error_code(e) == VIOLATED_CONSTRAINT_CODE and ("loom_out_" in text or "loom_in_" in text)
 
 
+def _row_org(row: dict[str, Any]) -> str:
+    return str(row.get("org", ""))
+
+
 def _rows_by_org(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     out: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
-        out.setdefault(str(row.get("org", "")), []).append(row)
+        out.setdefault(_row_org(row), []).append(row)
     return out
 
 
@@ -3097,7 +3106,8 @@ def _org_token(settings: dict[str, Any] | None, org: str) -> dict[str, Any] | No
 
 
 class _Executes(Protocol):
-    """What `mutate_org` sends a mutation through: a client's `execute`."""
+    """What `mutate_org` sends a mutation through: a client's `execute`, and `query_one` for
+    the wait of a mutation that asks to be waited for."""
 
     async def execute(
         self,
@@ -3105,7 +3115,20 @@ class _Executes(Protocol):
         params: dict[str, Any] | None = ...,
         *,
         settings: dict[str, Any] | None = ...,
+        form_params: bool = ...,
     ) -> int: ...
+
+    async def query_one(
+        self, sql: str, params: dict[str, Any] | None = ...
+    ) -> dict[str, Any] | None: ...
+
+
+def mutations_bounded() -> bool:
+    """Whether `mutate_org` checks this process's mutations and bounds each attempt by
+    `write_limit_s()`: on a cell (LOOM_CELL set, under the Postgres authority)."""
+    from server.core import pg
+
+    return bool(settings.cell) and pg.enabled()
 
 
 async def mutate_org(
@@ -3114,54 +3137,141 @@ async def mutate_org(
     params: dict[str, Any] | None = None,
     *,
     settings: dict[str, Any] | None = None,
+    form_params: bool = False,
     client: _Executes | None = None,
 ) -> int:
     """Send a mutation (`ALTER TABLE ... UPDATE|DELETE`, `DELETE FROM`, `UPDATE ... SET`) of
     the rows of `orgs` (None: any org) through `client` (else the serving client), as
-    `execute`. Off a cell (LOOM_CELL unset, or no Postgres authority) it is exactly
-    `execute`. On a cell each attempt is checked just before it is sent: refused (503
-    `ORG_MOVING`) unless this process's last read lists every org `held` or `draining` (for
-    any org: none `moving`, `sealed` or `incoming`) and the cell gate is open
-    (`org_registry.check_mutation`); the call runs under `write_limit_s()`, or its class's
-    bound when it waits for the mutation to finish (`_waits_for_mutation`), and counts in
-    flight for its orgs (`org_move.counted`), so this process's acknowledgement of a change
-    that fenced one of them waits for it."""
-    from server.core import org_move, org_registry, pg
-    from server.settings import settings as server_settings
+    `execute` (`form_params` as there). Off a cell (LOOM_CELL unset, or no Postgres
+    authority) it is exactly `execute`.
+
+    On a cell each attempt is checked just before it is sent: refused (503 `ORG_MOVING`)
+    unless this process's last read lists every org `held` or `draining` (for any org: none
+    `moving`, `sealed` or `incoming`) and the cell gate is open
+    (`org_registry.check_mutation`). An attempt that passed counts in flight for its orgs
+    (`org_move.counted`), so this process's acknowledgement of a change that fenced one of
+    them waits for it. Every attempt runs under `write_limit_s()`, the bound a move's window
+    counts, as its client deadline, `max_execution_time` and `lock_acquire_timeout`, and
+    asks ClickHouse for no wait (`mutations_sync` and `lightweight_deletes_sync` 0), so it
+    ends once the mutation is registered. A mutation that asked to be waited for is then
+    waited for outside the count, until every replica lists it done, under its statement
+    class's bound (`_wait_until_done`)."""
+    from server.core import org_move, org_registry
 
     ch: _Executes = client or get_client()
     # Only the arguments the caller gave: off a cell the call is exactly its `execute`.
-    given = {k: v for k, v in (("params", params), ("settings", settings)) if v is not None}
-    if not (server_settings.cell and pg.enabled()):
-        return await ch.execute(sql, **given)
+    options: dict[str, Any] = {"form_params": True} if form_params else {}
+    given: dict[str, Any] = {
+        k: v for k, v in (("params", params), ("settings", settings)) if v is not None
+    }
+    if not mutations_bounded():
+        return await ch.execute(sql, **given, **options)
     named = frozenset(orgs) if orgs is not None else frozenset({org_move.ANY_ORG})
     held = org_registry.holds()
     if not held:
         await org_registry.check_mutation_read(named)
-
-    def check() -> None:
-        if held:
-            org_registry.check_mutation(named)
-
+    waits = _waits_for_mutation(sql, settings)
+    wait_s = class_timeout_s(statement_class(sql))  # the caller's bound, read before the scope
     limit = write_limit_s()
-    if _waits_for_mutation(sql, settings):
-        limit = max(limit, class_timeout_s(statement_class(sql)))
-    with org_move.counted(named, limit), statement_timeout(limit), checked_attempts(check):
-        return await ch.execute(sql, **given)
+    sent = {
+        **(settings or {}),
+        "mutations_sync": 0,
+        "lightweight_deletes_sync": 0,
+        "max_execution_time": limit,
+        "lock_acquire_timeout": limit,
+    }
+    tag = f"loom-mutation:{uuid.uuid4().hex}" if waits else ""
+    statement = _SYNC_SETTING.sub(r"\1 = 0", sql)
+    if tag:
+        statement = _tagged(statement)
+        params = {**(params or {}), _TAG_PARAM: tag}
+    with org_move.counted(named, limit) as count:
+
+        def check() -> None:
+            if held:
+                org_registry.check_mutation(named)
+            count()
+
+        with statement_timeout(limit), checked_attempts(check):
+            written = await ch.execute(statement, params=params, settings=sent, **options)
+    if tag:
+        await _wait_until_done(ch, sql, tag, wait_s)
+    return written
 
 
-_SYNC_SETTING = re.compile(r"\b(?:mutations_sync|lightweight_deletes_sync)\s*=\s*[1-9]")
+# A sync setting in a mutation's own SETTINGS clause, which wins over a sent one.
+_SYNC_SETTING = re.compile(r"\b(mutations_sync|lightweight_deletes_sync)(\s*=\s*)(\d+)")
+# The statement leads that register a mutation ClickHouse can be asked to wait for: a
+# lightweight `UPDATE ... SET` writes its patch parts within the statement.
+_MUTATION_LEAD = re.compile(
+    LEADING_COMMENTS + r"(?:ALTER\s+TABLE|DELETE\s+FROM)\s+([^\s(]+)", re.IGNORECASE
+)
+# The parameter naming a waited mutation in its WHERE, so system.mutations shows which
+# entry is its own: `({p} = {p})` holds for every row and reaches `command` as a literal.
+_TAG_PARAM = "loom_mutation_tag"
+# The statement's own SETTINGS clause: the last, with no parenthesis after it.
+_OWN_SETTINGS = re.compile(r"\bSETTINGS\b(?=[^()]*$)", re.IGNORECASE)
+_MUTATION_POLL_S = 0.5  # not a setting: how often a waited mutation's entries are read
+_MUTATION_DONE = """
+SELECT count() = {servers} AND min(is_done) = 1 AS done,
+       anyIf(latest_fail_reason, latest_fail_reason != '') AS failure
+FROM {mutations}
+WHERE database = {{db:String}} AND table = {{t:String}} AND position(command, {{tag:String}}) > 0
+"""
 
 
 def _waits_for_mutation(sql: str, settings: dict[str, Any] | None) -> bool:
-    """Whether a mutation asks to wait until it has run (`mutations_sync`,
-    `lightweight_deletes_sync`), in `settings` or its own `SETTINGS`: that wait keeps the
-    statement's class bound, since the write bound would end it before a large mutation
-    finished."""
+    """Whether a mutation asks to be waited for until it has run (`mutations_sync`,
+    `lightweight_deletes_sync` above 0, in `settings` or its own `SETTINGS`)."""
+    if not _MUTATION_LEAD.match(sql):
+        return False
     named = settings or {}
     if any(int(named.get(k) or 0) for k in ("mutations_sync", "lightweight_deletes_sync")):
         return True
-    return _SYNC_SETTING.search(sql) is not None
+    return any(int(m.group(3)) for m in _SYNC_SETTING.finditer(sql))
+
+
+def _tagged(sql: str) -> str:
+    """`sql` with its tag's tautology ANDed to its WHERE, the last clause before any
+    SETTINGS."""
+    tautology = f"\nAND ({{{_TAG_PARAM}:String}} = {{{_TAG_PARAM}:String}})\n"
+    if m := _OWN_SETTINGS.search(sql):
+        return sql[: m.start()] + tautology + sql[m.start() :]
+    return sql + tautology
+
+
+async def _wait_until_done(ch: _Executes, sql: str, tag: str, bound_s: float) -> None:
+    """Wait until every replica lists the mutation `sql` registered under `tag` done, for
+    `bound_s` (0: no bound), as ClickHouse waits for one sent with `mutations_sync = 2`:
+    504 past the bound, and 503 once a replica reports it failing."""
+    from server.core import replicas
+
+    m = _MUTATION_LEAD.match(sql)
+    assert m is not None  # `_waits_for_mutation` read the lead
+    table = m.group(1)
+    db, name = split_table(table)
+    query, params = replicas.read(
+        await replicas.cluster(ch), _MUTATION_DONE, {"db": db, "t": name, "tag": tag}
+    )
+    deadline = time.monotonic() + bound_s if bound_s > 0 else math.inf
+    while True:
+        row = await ch.query_one(query, params) or {}
+        if row.get("done"):
+            return
+        if row.get("failure"):
+            raise BackendUnavailableError(
+                f"a mutation of {table} failed on a replica: {row['failure']}",
+                operation="mutate_org",
+            )
+        if time.monotonic() >= deadline:
+            from server.core.errors import BackendTimeoutError
+
+            raise BackendTimeoutError(
+                f"a mutation of {table} was not done on every replica within {bound_s:g} s",
+                statement_class="ddl",
+                timeout_s=bound_s,
+            )
+        await asyncio.sleep(_MUTATION_POLL_S)
 
 
 _analyst: AnalystCHClient | None = None
