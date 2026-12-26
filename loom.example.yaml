@@ -1280,9 +1280,10 @@ settings:
   # (Loom behind an aggregator). Deployment-specific; never hardcode. [restart]
   # dashboard_redirect_url: ""
 
-  # Comma-separated subjects allowed to send `X-Loom-On-Behalf-Of` (a trusted aggregator
-  # passing each end-user's identity under one service token). Empty disables the
-  # header. [restart]
+  # Comma-separated subjects allowed to send `X-Loom-On-Behalf-Of`: any subject a Loom
+  # token carries, a bot's or not. An op call or a download a caller carries for another
+  # subject shows a field class only where the caller's own grants list it too. Empty
+  # disables the header. [restart]
   # trusted_callers: ""
 
   # Comma-separated custom field classes, beside the built-in contact, customer_id and
@@ -1581,6 +1582,20 @@ settings:
   # The online answer judge's input token budget, which its fingerprint names
   # (`answer_judge.fingerprint_in_force`). [live]
   # answer_judge_max_input_tokens: 32000
+
+  # Share of finished, recorded answers the online answer judge grades, 0 to 1; 0 (off)
+  # starts no new judgment once the settings refresh adopts it. [live]
+  # answer_judge_sample_rate: 0.0
+
+  # The online answer judge's calibration, as bench/judge_calibration.py --mode snapshot
+  # writes it; empty, unparsable, another fingerprint's or failing judges nothing.
+  # [live]
+  # answer_judge_calibration: ""
+
+  # Share of a namespace's daily model cost cap the online answer judge may spend there,
+  # 0 to 1; an unreadable spend judges nothing; with no cap, the sample rate alone
+  # bounds the judge. [live]
+  # answer_judge_cap_share: 0.05
 
   # Characters one answer-feedback note may hold; a longer note is refused (422), never
   # cut, and 0 refuses every note. [live]
@@ -3959,10 +3974,12 @@ settings:
   # `method` row by it, and `hnsw` or `ivf` by the scan: no build begins from it. [live]
   # vector_method_default_documents: "hnsw"
 
-  # The default vector search method of memories: `exact` or `codes_first` (exact on a
-  # table without a codec). The main fact leg reads codes first unless it is `exact`,
-  # and the write-time conflict check's candidate read takes it for a namespace with no
-  # `method` row. [live]
+  # The default vector search method of memories: `exact`, `codes_first` (exact on a
+  # table without a codec) or `hnsw` (`hnsw` once every live process serves it). A
+  # memory search and the write-time conflict check's candidate read rank a scope with
+  # no `method` row by it, and `hnsw` by the scan: a graph is built only for a namespace
+  # whose `method` row says `hnsw`. The main fact leg reads codes first unless it is
+  # `exact`. [live]
   # vector_method_default_memory: "codes_first"
 
   # The default vector search method of a code branch's chunks, summaries and answers:
@@ -7418,7 +7435,8 @@ settings:
   # Comma-separated path regexes the FastAPI instrumentation opens no span for (health
   # polls). "" = instrument every path but the sign-in routes (/oauth/, /v1/connect/ and
   # /worker-connect/), which are always left out: their URLs carry codes. Call spans (an
-  # HTTP op or an MCP `tools/call`) are still recorded on an excluded path. [restart]
+  # HTTP op or an MCP `tools/call`) are still recorded on an excluded path; any other
+  # span that would start a trace there, such as an outbound call, is dropped. [restart]
   # otel_excluded_urls: "/v1/health"
 
   # Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned

@@ -325,7 +325,6 @@ self-published; with it on, an administrator other than the author does.
   - The batch changes no row but its own: it retires, supersedes and flags no other
     row, links no value update (`value_updates_linked` is 0), and its proposals are
     not announced to webhooks.
-  - `dry_run=true` answers the same lists and stores nothing.
 - **What an extraction and an import answer.** Both write through the bulk write:
   [extraction](./extraction.md#under-the-review-rule) lists the proposals in `proposed` and
   the skipped keys in `refused`, and an

@@ -53,11 +53,6 @@ fn memory_set() {
         "memory.set:label_checked"
     );
     assert_eq!(
-        encoded["label_unchecked_reason"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "memory.set:label_unchecked_reason"
-    );
-    assert_eq!(
         encoded["input_namespaces"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.set:input_namespaces"
@@ -190,11 +185,6 @@ fn memory_pin() {
         encoded["label_checked"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.pin:label_checked"
-    );
-    assert_eq!(
-        encoded["label_unchecked_reason"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "memory.pin:label_unchecked_reason"
     );
     assert_eq!(
         encoded["input_namespaces"],
@@ -5243,11 +5233,6 @@ fn knowledge_upsert() {
         "knowledge.upsert:label_checked"
     );
     assert_eq!(
-        encoded["label_unchecked_reason"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "knowledge.upsert:label_unchecked_reason"
-    );
-    assert_eq!(
         encoded["input_namespaces"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.upsert:input_namespaces"
@@ -8790,9 +8775,9 @@ fn knowledge_links_audit() {
         "knowledge.links.audit:upper_bound"
     );
     assert_eq!(
-        encoded["labels_to_pass"],
+        encoded["labels_to_promote"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.links.audit:labels_to_pass"
+        "knowledge.links.audit:labels_to_promote"
     );
     assert_eq!(
         encoded["samples"],
@@ -16794,11 +16779,6 @@ fn working_memory_set() {
         "working_memory.set:label_checked"
     );
     assert_eq!(
-        encoded["label_unchecked_reason"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "working_memory.set:label_unchecked_reason"
-    );
-    assert_eq!(
         encoded["input_namespaces"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "working_memory.set:input_namespaces"
@@ -16824,11 +16804,6 @@ fn working_memory_append() {
         encoded["label_checked"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "working_memory.append:label_checked"
-    );
-    assert_eq!(
-        encoded["label_unchecked_reason"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "working_memory.append:label_unchecked_reason"
     );
     assert_eq!(
         encoded["input_namespaces"],
@@ -16859,11 +16834,6 @@ fn working_memory_replace() {
         encoded["label_checked"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "working_memory.replace:label_checked"
-    );
-    assert_eq!(
-        encoded["label_unchecked_reason"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "working_memory.replace:label_unchecked_reason"
     );
     assert_eq!(
         encoded["input_namespaces"],
@@ -17308,6 +17278,11 @@ fn procedure_evolve() {
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "procedure.evolve:retention"
     );
+    assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "procedure.evolve:source_class"
+    );
 }
 #[test]
 fn procedure_locate() {
@@ -17391,6 +17366,11 @@ fn procedure_locate() {
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "procedure.locate:for_agent"
     );
+    assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "procedure.locate:source_class"
+    );
 }
 #[test]
 fn procedure_revise() {
@@ -17418,6 +17398,11 @@ fn procedure_revise() {
         serde_json::from_str::<serde_json::Value>("\"opened\"").unwrap(),
         "procedure.revise:outcome"
     );
+    assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "procedure.revise:source_class"
+    );
 }
 #[test]
 fn procedure_fork() {
@@ -17443,6 +17428,11 @@ fn procedure_fork() {
         encoded["forked_from"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "procedure.fork:forked_from"
+    );
+    assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "procedure.fork:source_class"
     );
 }
 #[test]
@@ -26186,6 +26176,58 @@ fn knowledge_suites_results() {
         encoded["kinds"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "knowledge.suites.results:kinds"
+    );
+}
+#[test]
+fn knowledge_suites_decision_sample() {
+    let value: clickhouse_loom::DecisionSampleInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"action\":\"draw\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::DecisionSampleOutput =
+        serde_json::from_str("{\"state\":\"open\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["task_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.suites.decision_sample:task_id"
+    );
+    assert_eq!(
+        encoded["rule"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.suites.decision_sample:rule"
+    );
+    assert_eq!(
+        encoded["rule_text"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.suites.decision_sample:rule_text"
+    );
+    assert_eq!(
+        encoded["drawn_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.suites.decision_sample:drawn_at"
+    );
+    assert_eq!(
+        encoded["origins"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "knowledge.suites.decision_sample:origins"
+    );
+    assert_eq!(
+        encoded["items"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.suites.decision_sample:items"
+    );
+    assert_eq!(
+        encoded["hidden_items"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.suites.decision_sample:hidden_items"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.suites.decision_sample:next_cursor"
     );
 }
 #[test]

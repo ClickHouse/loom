@@ -35,6 +35,7 @@ from server.auth.sharing import PERSONAL_ALIAS, is_collection, is_personal
 from server.core import (
     governance_journal,
     grant_cache,
+    instances,
     pg,
     pg_grants,
     pg_namespace_types,
@@ -1882,8 +1883,8 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         memory_protection=review_policy.served(row.get("memory_protection")),
         clean_up_auto=clean_up_auto_of(row.get("clean_up_auto")),
         writer_proposals_exempt=admin and reviewers.own_call(),
-        writer_proposals_ready=await machines.fleet_at_cached(WRITER_PROPOSALS_MIGRATION),
-        memory_protection_ready=await machines.fleet_at_cached(
+        writer_proposals_ready=await instances.fleet_at_cached(WRITER_PROPOSALS_MIGRATION),
+        memory_protection_ready=await instances.fleet_at_cached(
             protection.MEMORY_PROTECTION_MIGRATION
         ),
         protected_counts=(

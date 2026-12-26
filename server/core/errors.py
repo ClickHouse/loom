@@ -6,11 +6,12 @@ server `code` is a class the SDK deserializes via `errors.from_response`.
 
 from __future__ import annotations
 
+import difflib
 import itertools
 import json
 import logging
 import time
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
 from server.core.listed_names import KEY_NOT_SHOWN, quoted_name, quoted_names, shown_loc
@@ -253,6 +254,9 @@ class ValidationError(LoomServerError):
     audience grants, and `public_grant_restricted` for `public` on a restricted
     repository; nothing was written. A list of more than 16 audience grants, or an entry
     empty or past 140 characters, fails the input model and carries no reason.
+    `knowledge.suites.decision_sample` answers it for a `draw` with `reason` `window` for an
+    item-time window that is empty or wider than 366 days, and `unknown_source` with
+    `source` for a source name the namespace does not hold; nothing was written.
     `live.query` answers it with `reason` `limit_exceeded`, `setting`
     `live_query_max_calls` and `limit` for a request with more calls than that setting
     allows; nothing was run. A page read of a `live.query` handle answers it with `reason`
@@ -768,6 +772,22 @@ def unknown_source(
         index=index,
         nearest=list(nearest),
     )
+
+
+def refuse_unknown_source(
+    names: Sequence[str],
+    known: Collection[str],
+    *,
+    among: Iterable[str] | None = None,
+    kinds: Sequence[str] = (),
+) -> None:
+    """Refuse the first of `names` not in `known` (`unknown_source` of field `sources`,
+    with `kinds`), with the names of `among`, `known` when not given, close to it."""
+    for index, name in enumerate(names):
+        if name not in known:
+            pool = sorted(known if among is None else among)
+            nearest = difflib.get_close_matches(name, pool, n=NEAREST_SOURCES_MAX)
+            raise unknown_source("sources", index, nearest, kinds=kinds)
 
 
 def _of_kinds(kinds: Sequence[str]) -> str:
@@ -1394,6 +1414,8 @@ class PreconditionFailedError(LoomServerError):
     was rewritten or removed; and a `cancel_job` of an undo with `reason:
     "undo_not_cancellable"`: wait for it to end, then import the archive again to bring
     its documents back. Nothing was written.
+    `knowledge.suites.decision_sample` answers a `draw` with `reason: "task_open"` and the
+    open task's `task_id` while the namespace has an open task: close it first.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -2197,7 +2219,11 @@ class OverloadedError(LoomServerError):
     `knowledge.suites.publish` while a live replica runs a build that serves no suite, or
     that drops or does not check what the publish carries (a document selection, the
     requirement, a case's pin), its text naming what that replica lacks (`retry_after_s`
-    30; nothing was written); a write
+    30; nothing was written); a `knowledge.suites.decision_sample` `draw` or `close` while
+    a live replica lacks the decision strata table (`reason: "rollout_incomplete"`,
+    `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written), and a
+    `draw` while another draw of the namespace holds its claim (`reason: "draw_busy"`,
+    `retry_after_s` 5; nothing was written); a write
     that waits until every live replica runs its build (`reason: "rollout_incomplete"`,
     `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written): a
     source rule or control, a source card, a `github` source's repository item `boards`

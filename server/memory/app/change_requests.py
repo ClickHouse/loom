@@ -22,7 +22,7 @@ from datetime import date
 from typing import Any, Final
 
 from server.auth.authz import row_reach
-from server.auth.machines import fleet_at_cached, require_fleet_cached
+from server.auth.machines import require_fleet_cached
 from server.auth.single_user import single_user_person
 from server.code.app.member_writes import admitted_as_code_member
 from server.core import label_scope
@@ -41,6 +41,7 @@ from server.core.errors import (
 )
 from server.core.hashing import sha256_value
 from server.core.ifc import copied_class
+from server.core.instances import fleet_at_cached
 from server.core.logging_config import request_id_var
 from server.core.naming import SENTINEL, is_shadow, named, target_of
 from server.core.read_envelope import NextCall

@@ -536,6 +536,10 @@ stores only declared identity columns, and the read stores nothing of the record
 entry, and no read receipt, since the record is no document. The one row it can leave is the
 audit row of a restricted namespace that holds the record, below. A `fields` that leaves the
 record out, as a cut graph's `next` does, reads neither the records joined to it nor its masking.
+The answer's `source_class` is the one the record's writer stored, as a document's answer names
+its own: `imported` for a catalogue's record and `external` for an identity stream's, so its label
+in `_meta.ifc` says it holds copied text with no live call run. The rows of a
+[fresh read](#fresh-reads-of-an-entity) make it `external`.
 
 The record's names and identity attributes are masked by the field classes its namespace hides
 from the reader, by each attribute's own name and by the column of the catalogue's live
@@ -612,8 +616,9 @@ The answer's `fresh` holds the rows the operation read, one object per row keyed
 broker served them to the caller (field classes masked, within the registration's byte bound), cut
 to what the reply budget leaves beside the record with `rows_cut` set, before the mentions take the
 rest. `state` is `present` when there are rows and `unknown` when there are none, and `changed` is
-false: there is no stored copy to compare. Rows make the answer's `source_class` `external`, so its
-label says the answer holds upstream text and MCP fences every text value. A call that does not read
+false: there is no stored copy to compare. Rows make the answer's `source_class` `external`,
+whatever class the record stores, so its label says the answer holds upstream text and MCP fences
+every text value. A call that does not read
 answers `fresh_unavailable`, never an error: `no_binding` for a kind with no binding, a binding
 whose registration or operation is gone, or an operation that refuses the key before the call
 starts; `not_permitted`; `rate_limited`; `deadline`; or `unavailable` (a breaker open, an upstream

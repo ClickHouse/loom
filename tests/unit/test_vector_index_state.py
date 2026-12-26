@@ -45,13 +45,18 @@ S = index_state.sql(DOCUMENT_INDEX)
 # Postgres statements, `write_purge` and `write_purge_due`, have names of their own: core's
 # state module sends the document index's purge requests to them under its authority.
 SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
-    # the switch of a scope's method, which the op that sets it calls; core's state
-    # module sends the document index's to Postgres under its authority
+    # the switch of a scope's method, which the op that sets it calls, and the upgrade,
+    # which writes one for a namespace from before the staging build that holds none;
+    # core's state module sends the document index's to Postgres under its authority
     vi.METHOD: {
         "write_method": {
             "server/core/vectors/index/methods.py",
             "server/core/vectors/index/state.py",
-        }
+        },
+        "write_unset_methods": {
+            "server/core/vectors/index/state.py",
+            "server/knowledge/app/vector_index_upgrade.py",
+        },
     },
     vi.RESET: {
         # the statements, called by the app module that owns the slot
@@ -145,6 +150,7 @@ def test_each_slot_has_its_writers() -> None:
     assert writing == {PG_STORE}
     inserts = {
         S.write_method: vi.METHOD,
+        S.write_unset_methods: vi.METHOD,
         S.write_reset: vi.RESET,
         S.write_reset_every_index: vi.RESET,
         S.write_build: vi.BUILD,
@@ -163,6 +169,7 @@ def test_each_slot_has_its_writers() -> None:
     # Beside them, the boot's copy inserts the rows ClickHouse held.
     pg_inserts = {
         pg_state.WRITE_METHOD: vi.METHOD,
+        pg_state.WRITE_UNSET_METHODS: vi.METHOD,
         pg_state.WRITE_RESET: vi.RESET,
         pg_state.WRITE_RESET_EVERY_INDEX: vi.RESET,
         pg_state.WRITE_RESTORE_RESET: vi.RESET,

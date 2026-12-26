@@ -54687,7 +54687,7 @@
             "list": {
              "prog": "loom knowledge source list",
              "usage": null,
-             "description": null,
+             "description": "List the namespace's sources, items and sync state (knowledge.source.list).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -54711,6 +54711,7 @@
                 "server_url",
                 "token",
                 "profile",
+                "json",
                 "progress",
                 "unread"
                ]
@@ -54720,6 +54721,7 @@
               {
                "required": false,
                "dests": [
+                "json",
                 "progress",
                 "unread"
                ]
@@ -54817,6 +54819,21 @@
                "required": false,
                "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
                "metavar": "NAME"
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print the answer as JSON, as the command does without --progress or --unread",
+               "metavar": null
               },
               {
                "option_strings": [
@@ -62416,7 +62433,7 @@
            "choices_help": [
             {
              "dest": "list",
-             "help": "List the namespace's sources, items and sync state.",
+             "help": "List the namespace's sources, items and sync state (knowledge.source.list).",
              "metavar": "list"
             },
             {
@@ -74909,6 +74926,252 @@
       }
      ]
     },
+    "contracts": {
+     "prog": "loom contracts",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "subcommand"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "subcommand",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": null,
+       "subcommands": {
+        "check": {
+         "prog": "loom contracts check",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.contracts:_cmd_check"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "census"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--census"
+           ],
+           "dest": "census",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": true,
+           "help": "The census, a YAML file",
+           "metavar": "FILE"
+          }
+         ]
+        },
+        "report": {
+         "prog": "loom contracts report",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.contracts:_cmd_report"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "census",
+            "days",
+            "principal",
+            "json"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--census"
+           ],
+           "dest": "census",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": true,
+           "help": "The census, a YAML file",
+           "metavar": "FILE"
+          },
+          {
+           "option_strings": [
+            "--days"
+           ],
+           "dest": "days",
+           "action": "_StoreAction",
+           "default": 14,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "server.cli.contracts:_days",
+           "required": false,
+           "help": "How far back the ledger is read, 1 to 90 days",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--principal"
+           ],
+           "dest": "principal",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Report this bot alone",
+           "metavar": "NAME"
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "One JSON document on stdout",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "check": "loom contracts check",
+        "report": "loom contracts report"
+       },
+       "choices_help": [
+        {
+         "dest": "check",
+         "help": "Check a census file against this build's operations, with no connection. Exits 1 with a line per finding, such as an experimental op called at run time with no disposition.",
+         "metavar": "check"
+        },
+        {
+         "dest": "report",
+         "help": "List each op every census bot called in its org, from the ledger, with its maturity, disposition and verdict. Exits 1 when a migrated bot's calls have a finding, and 2 when a bot is not registered in the org the census names or the bot registry or the ledger cannot be read.",
+         "metavar": "report"
+        }
+       ]
+      }
+     ]
+    },
     "identity": {
      "prog": "loom identity",
      "usage": null,
@@ -84436,6 +84699,7 @@
     "revoke-token": "loom revoke-token",
     "sso": "loom sso",
     "bot": "loom bot",
+    "contracts": "loom contracts",
     "identity": "loom identity",
     "doctor": "loom doctor",
     "report": "loom report",
@@ -84924,6 +85188,11 @@
      "dest": "bot",
      "help": "Bots and CI jobs that sign in with a key or their CI's identity.",
      "metavar": "bot"
+    },
+    {
+     "dest": "contracts",
+     "help": "Hold a census of bots' operations against the stable contracts.",
+     "metavar": "contracts"
     },
     {
      "dest": "identity",

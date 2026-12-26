@@ -609,7 +609,9 @@ async def test_output_outside_the_closed_sets_is_no_opinion(assist: _Assist) -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("version", [1, 2])
 async def test_a_contradiction_neither_reaches_reviewers_nor_blocks_a_fresh_opinion(
+    version: int,
     assist: _Assist,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -627,12 +629,12 @@ async def test_a_contradiction_neither_reaches_reviewers_nor_blocks_a_fresh_opin
         for n, reason in [(1, "sensitive"), (2, "in_scope")]
     ]
     row = await run.open_pass(ORG, NS, int(assist.world.clock.time()), {})
-    metadata = {"prompt_version": 1, "opinions": stored}
+    metadata = {"prompt_version": version, "opinions": stored}
     await run.close_pass(row, failed=False, metadata=metadata)
     assert opinions.answered(metadata) == 1
     current = await opinions.current_opinions(ORG, NS)
     assert [o.memory_id for o in current.items] == [_id(2)]
-    assert current.items[0].prompt_version == 1
+    assert current.items[0].prompt_version == version
     assert not current.withheld
 
     assist.model.default = '{"reason": "sensitive"}'

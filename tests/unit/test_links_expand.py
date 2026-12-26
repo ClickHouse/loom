@@ -1260,9 +1260,11 @@ def test_a_build_without_expand_names_it_ignored(model: Any) -> None:
     }
     before = create_model("Before", **fields)  # type: ignore[call-overload]
     args = {"org": ORG, "namespace": "pub", "query": "q", "expand": {"links": {}}}
+    op = next(o for o in OPERATIONS_BY_NAME.values() if o.input_model is model)
+    older = dataclasses.replace(op, input_model=before)
 
-    assert ignored_block(SimpleNamespace(input_model=before), args)["ignored_args"] == ["expand"]
-    assert ignored_block(SimpleNamespace(input_model=model), args) == {}
+    assert ignored_block(older, args)["ignored_args"] == ["expand"]
+    assert ignored_block(op, args) == {}
 
 
 def test_the_expansion_leg_finishes_into_the_answer_coverage() -> None:

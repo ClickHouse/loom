@@ -2344,8 +2344,8 @@ async def list_rows_at(
     ch: _CHClient | None = None,
 ) -> list[DocumentListRow]:
     """The list rows, with chunk counts, of the documents at these `(namespace,
-    source_uri)` addresses in one keyed read; an address with no row (no live row unless
-    `include_superseded`) is absent. No address, no read."""
+    source_uri)` addresses in keyed reads (`_rows_at`); an address with no row (no live
+    row unless `include_superseded`) is absent. No address, no read."""
     ch = ch or _default_client()
     page = await _rows_at(ch, _LIST_COLUMNS, org, addresses, live=not include_superseded)
     return await _with_chunk_counts(org, page, ch)
@@ -2355,16 +2355,29 @@ async def owner_rows_at(
     org: str, addresses: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> list[DocumentOwnerRow]:
     """What decides where the text of each live document at these `(namespace,
-    source_uri)` addresses is changed, in one keyed read of the owner columns alone: no
-    preview, no chunk count. No address, no read."""
+    source_uri)` addresses is changed, in keyed reads of the owner columns alone
+    (`_rows_at`): no preview, no chunk count. No address, no read."""
     rows = await _rows_at(ch or _default_client(), _OWNER_COLUMNS, org, addresses, live=True)
     return cast(list[DocumentOwnerRow], rows)
+
+
+async def admitted_at(
+    org: str, addresses: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> set[tuple[str, str]]:
+    """The `(namespace, source_uri)` addresses among `addresses` whose newest document,
+    live or deleted, the request's label condition admits: keyed reads of the key columns
+    alone (`_rows_at`). No address, no read."""
+    rows = await _rows_at(
+        ch or _default_client(), "namespace, source_uri", org, addresses, live=False
+    )
+    return {(str(r["namespace"]), str(r["source_uri"])) for r in rows}
 
 
 async def _rows_at(
     ch: _CHClient, columns: str, org: str, addresses: Sequence[tuple[str, str]], *, live: bool
 ) -> list[dict[str, Any]]:
-    """`columns` of the rows at `addresses` (the live ones when `live`), one keyed read."""
+    """`columns` of the rows at `addresses` (the live ones when `live`), keyed reads of a
+    form field's worth of addresses each."""
     wanted = sorted(set(addresses))
     if not wanted:
         return []
@@ -2373,7 +2386,8 @@ async def _rows_at(
     names = await label_scope.where(params, org=org, targets={ns for ns, _ in wanted})
     # No LIMIT: the addresses bound the answer at one row each, and with a LIMIT
     # ClickHouse reads the wide columns in a second pass over the same granules.
-    return await ch.query_all(
+    return await query_all_sliced(
+        ch,
         f"""
         SELECT {columns}
         FROM loom.documents FINAL
@@ -2381,7 +2395,8 @@ async def _rows_at(
           AND (namespace, source_uri) IN {{addresses:Array(Tuple(String, String))}}
           AND {names}{current}
         """,
-        params=params,
+        params,
+        "addresses",
     )
 
 

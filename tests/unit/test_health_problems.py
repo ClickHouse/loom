@@ -1870,6 +1870,41 @@ def test_the_audit_problem_names_five_event_types_and_counts_them_all(
     assert "(skill.save 3, grants.create 2, memory.set 2)" in message
 
 
+def test_no_trace_orphan_problem_without_a_census_or_an_orphan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = _settings(monkeypatch)
+    for state in (HealthState(env={}), HealthState(trace_orphans=0, env={})):
+        assert "trace_orphans" not in _codes(collect_problems(s, state))
+
+
+def test_orphan_trace_roots_are_a_warn_that_names_only_their_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`/v1/health` answers anyone: the problem names a count, never a span, scope or
+    tenant, and every request it counts was served, so it never degrades the status."""
+    s = _settings(monkeypatch)
+    problems = collect_problems(s, HealthState(trace_orphans=3, env={}))
+    assert _codes(problems).count("trace_orphans") == 1
+    p = _by_code(problems, "trace_orphans")
+    assert (p.severity, p.source) == ("warn", "runtime")
+    assert p.message == (
+        "This process exported 3 trace roots in the last hour that no request, worker pass "
+        "or registered origin opened: their spans show apart from the work that caused them."
+    )
+    assert p.fix == (
+        "Find them in the trace store your exporter writes to (otel_exporter: the ClickHouse "
+        "otel_traces table or the OTLP endpoint), by the span attribute `loom.trace.orphan` = "
+        "true; the span name and instrumentation scope name the code that opened them, which "
+        "needs a root or to run untraced. The count is this process's; LoomTraceOrphans "
+        "fires on it above the chart's traceOrphansThreshold and clears an hour after the "
+        "last one."
+    )
+    one = _by_code(collect_problems(s, HealthState(trace_orphans=1, env={})), "trace_orphans")
+    assert one.message.startswith("This process exported 1 trace root in the last hour")
+    assert derive_status(True, [p]) == "ok"
+
+
 _EMB = "http://emb.internal:8080/v1"
 
 
@@ -1983,3 +2018,37 @@ def test_a_closed_sql_surface_is_a_warning_that_names_its_cause_where_shown(
         f"The SQL surface's views admit no row: {cause}",
     )
     assert shown.fix.startswith("Act on the cause above, then run `loom migrate`")
+
+
+def test_an_unready_answer_judge_is_a_warning_naming_what_clears_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every reason the judge gives is a warning in words with a fix; the calibration
+    fixes lead with the docs section that says how to calibrate, which exists."""
+    from pathlib import Path
+
+    from server.assistant.app import answer_judge
+    from server.observability import problems as problems_mod
+
+    s = _settings(monkeypatch)
+    assert "answer_judge_unready" not in _codes(collect_problems(s, HealthState(env={})))
+    assert set(problems_mod._JUDGE_WHY) == set(problems_mod._JUDGE_FIX) == set(answer_judge.UNREADY)
+    found = _by_code(
+        collect_problems(s, HealthState(env={}, answer_judge_unready="no_calibration")),
+        "answer_judge_unready",
+    )
+    assert (found.severity, found.source) == ("warn", "runtime")
+    assert (
+        found.message == "The online answer judge judges nothing: it has no calibration snapshot."
+    )
+    assert "--mode online-judge" in found.fix and "answer_judge_calibration" in found.fix
+    no_key = problems_mod._JUDGE_FIX["no_key"]
+    assert "API key" in no_key and "answer_judge_model" in no_key
+    doc = (Path(__file__).resolve().parents[2] / "docs/architecture/assistant.md").read_text()
+    headings = set(re.findall(r"^#+ (.+)$", doc, re.MULTILINE))
+    assert {"Online answer judge", "Calibrate the judge"} <= headings
+    for reason in ("no_calibration", "calibration_mismatch", "calibration_failing"):
+        fix = problems_mod._JUDGE_FIX[reason]
+        assert fix.startswith("Follow docs/architecture/assistant.md#calibrate-the-judge")
+    for fix in problems_mod._JUDGE_FIX.values():
+        assert fix[0].isupper() and fix.endswith("."), fix

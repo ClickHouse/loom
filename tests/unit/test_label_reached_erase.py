@@ -25,10 +25,10 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, machines, namespace_labels
+from server.auth import authz, namespace_labels
 from server.auth import context as auth_context
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets
-from server.core import label_scope, naming, pg
+from server.core import instances, label_scope, naming, pg
 from server.core.errors import BackendUnavailableError, OverloadedError
 from server.core.label_scope import LabelScope
 from server.erasure.api.erasure import ErasureRequestInput
@@ -141,7 +141,7 @@ async def test_an_admin_check_that_could_not_be_read_refuses_the_erasure(
     async def fleet_at_cached(migration: int) -> bool:
         return True
 
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     caller["unread"] = {unread}
     with pytest.raises(BackendUnavailableError) as refused:
         await labels.reach_plan("acme", REACHED)
@@ -177,7 +177,7 @@ async def test_a_refused_plan_starts_no_saga(
     monkeypatch.setattr(handlers, "_admin_of_scope_namespace", admin_of_scope)
     monkeypatch.setattr(authz, "is_platform_admin", lambda auth: False)
     monkeypatch.setattr(hold_waits, "require_holds_rollout", no_holds)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     caller["unread"] = {"d"}
     with pytest.raises(BackendUnavailableError) as refused:
         if via == "erasure.request":
@@ -224,7 +224,7 @@ def loaded(caller: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str,
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
     monkeypatch.setattr(namespace_labels, "facts", facts)
     monkeypatch.setattr(label_scope, "scope", scope)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     return world
 
 
@@ -287,7 +287,7 @@ async def test_a_plan_that_reaches_a_row_waits_for_every_build_to_run_the_step(
         assert migration == label_scope.DERIVED_LABEL_MIGRATION
         return ready
 
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     caller["org_wide"] = True
     if not ready:
         with pytest.raises(OverloadedError) as refused:

@@ -21,7 +21,7 @@ import pydantic
 from pydantic_core import ErrorDetails
 
 from server.auth import authz, machines
-from server.core import ch, leases
+from server.core import ch, instances, leases
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import (
     BackendUnavailableError,
@@ -569,7 +569,7 @@ class CompositeCards:
         found = await _approved(org, [namespace])
         if not found:
             return []
-        ready = await machines.fleet_state_cached(COMPOSITES_MIGRATION)
+        ready = await instances.fleet_state_cached(COMPOSITES_MIGRATION)
         if ready is None:
             raise BackendUnavailableError("the Loom servers' versions are not read yet")
         if not ready:

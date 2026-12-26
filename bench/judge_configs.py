@@ -471,7 +471,8 @@ NOT_A_JUDGE: Final[Mapping[str, str]] = {
     "bench.goal_report": "reports from stored judged labels and the judge's recorded calibration;"
     " calls no model",
     "bench.judge_calibration": "calibrates the locomo_qa judge through its judge_label and "
-    "the longmemeval judge through its _llm_judge",
+    "the longmemeval judge through its _llm_judge; --mode online-judge grades through the "
+    "online_answer_judge (answer_judge.grade)",
     "bench.judge_configs": "this registry; calls no model",
     "bench.judges:FAKE_JUDGE_PREFIXES": "the stand-in model names a judged run refuses; calls "
     "no model",
