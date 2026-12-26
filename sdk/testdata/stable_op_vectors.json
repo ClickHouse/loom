@@ -370,7 +370,8 @@
           "x"
         ],
         "namespaces_unread_count": 1,
-        "live": true
+        "live": true,
+        "screen_withheld": "block"
       }
     },
     {
