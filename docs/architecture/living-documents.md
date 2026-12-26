@@ -700,7 +700,10 @@ claim, on the head read there:
 A text write runs the same checks once before it embeds, on a read with sequential
 consistency, and answers from there when they settle it, without an embedding call or a
 claim; under the claim it runs them again only when the head moved since. An unguarded
-write reads before the claim without sequential consistency: that read decides nothing.
+write reads before the claim without sequential consistency: that read decides nothing,
+except under the Postgres authority, where it and a read of the head's version before it
+and after it refuse a write over a head ClickHouse does not hold
+([knowledge documents](storage-authority.md#knowledge-documents)).
 
 Of any number of guarded text writes that name revision `N`, the first to hold the claim
 reads `N`, stores `N + 1` and releases; every later one reads `N + 1` under the claim and
