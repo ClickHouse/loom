@@ -354,6 +354,9 @@ async def test_file_question_keeps_all_preview_rows_in_one_scoped_request(target
     [
         "What does message dispatch do?",
         "Which files implement message dispatch and why?",
+        "Which files implement message dispatch including callers?",
+        "Which files implement message dispatch plus its documentation?",
+        "Which files implement asynchronous message dispatch?",
         "Which file defines put? Explain the body.",
         "Which file defines put. Explain the body",
         "Which tests define put?",

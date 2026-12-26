@@ -63,9 +63,9 @@ retrying a different scope. Memory tools still address the Agent's memory namesp
 
 ## Find files with the Python code tool
 
-When a `search` target asks which files define or implement a name or short
-topic, the Python tool requests one file preview. For example, with the
-`tools` above, use
+The Python code tool requests one file preview for a question such as
+“Which files implement message dispatch?” or “Which file defines Reader?”
+Use `search` with a single name or a two-word topic.
 
 ```python
 result = await tools.execute(
@@ -83,8 +83,8 @@ The optional `candidate_result_indexes` lists zero-based positions in
 `data.results` that the [shortlist](#select-implementation-files-in-a-python-host)
 suggests checking first. Other files may matter. The tool preserves the ranking,
 warnings and trace. It omits the suggestions when the full reply and indexes
-would exceed the character limit. For behavior or a mixed question, the tool
-uses ordinary search.
+would exceed the character limit. Longer requests and questions about behavior
+use ordinary search.
 
 ## Select implementation files in a Python host
 

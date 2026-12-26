@@ -60,11 +60,10 @@ CODE_TOOL_SPEC: dict[str, Any] = {
 _REFERENCE = re.compile(r"[\w$~][\w$~.:/<>,()\[\]*&+=!%|^-]*\Z", re.ASCII)
 
 
-# Only a question about the file itself can trade full bodies for opening lines.
-_TOPIC_WORD = r"\w+(?:(?:[.-]|::)\w+)*"
+# A longer subject can include a second request that needs full bodies.
 _FILE_QUESTION = re.compile(
     r"(?:which|what) (?:source )?files? (?:define|implement)s? "
-    rf"(?P<quote>`?)(?P<topic>{_TOPIC_WORD}(?: {_TOPIC_WORD}){{0,7}})(?P=quote)\??",
+    r"(?P<quote>`?)(?P<topic>\w+(?:(?:[.-]|::)\w+)*|\w+ \w+)(?P=quote)\??",
     re.IGNORECASE,
 )
 _OTHER_INTENT = re.compile(r"\b(and|or|why|how|in|with|tests?|docs?|examples?)\b", re.IGNORECASE)
