@@ -130,10 +130,10 @@ class Runner:
     # -- events -----------------------------------------------------------------------------
 
     async def until_held(self) -> None:
-        end = time.monotonic() + 120
+        end = time.monotonic() + schedule.HELD_S
         while not any(s.ch and s.ch.held.is_set() for s in self.d.servers.values()):
             if time.monotonic() > end:
-                raise GateError("F3: no publication insert was held in 120 s")
+                raise GateError(f"F3: no publication insert was held in {schedule.HELD_S:.0f} s")
             await asyncio.sleep(0.05)
 
     async def until_delivery_pass(self) -> None:
