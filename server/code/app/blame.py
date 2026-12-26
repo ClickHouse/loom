@@ -39,6 +39,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 from server.code.api.models_history import CodeBlameRangeOutput
+from server.code.app import closing
 from server.code.app import search_fanout as fanout
 from server.code.app.common import (
     new_trace_run_id,
@@ -486,13 +487,13 @@ async def _ledger_leg(
     )
     rows: list[dict[str, Any]] = []
     ok = True
-    for res in results:
+    for n, res in zip(namespaces, results, strict=True):
         if isinstance(res, BaseException):
             degradations.partial("code_index", "merge_ledger_unread", res)  # beside `failed`
             logger.info("blame_range: ledger read failed: %s", res)
             ok = False
             continue
-        rows.extend(res)
+        rows.extend(await closing.attach(org, n, list(res)))
     return rows, ok, skipped
 
 

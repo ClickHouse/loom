@@ -63,6 +63,43 @@ async def test_github_error_is_logged_and_counted(caplog: pytest.LogCaptureFixtu
     repo.set_state.assert_not_called()
 
 
+@pytest.mark.asyncio
+async def test_each_pass_links_the_rows_without_closing_links_last() -> None:
+    order: list[str] = []
+    repo = AsyncMock()
+
+    async def _state(org: str, ns: str, key: str) -> str:
+        return "a" * 40 if key == "git_head" else ""
+
+    repo.get_state.side_effect = _state
+
+    def step(name: str) -> AsyncMock:
+        return AsyncMock(side_effect=lambda *_a, **_k: order.append(name))
+
+    catch_up, resolve = step("catch_up"), step("resolve_pending")
+    with (
+        patch("server.code.store.index.CodeRepo", return_value=repo),
+        patch("server.code.domain.index.repos.configured_repos", return_value=[_Cfg()]),
+        patch.object(w, "_sync_repo", step("sync")),
+        patch.object(w, "_sync_items", step("items")),
+        patch.object(w, "_fill_pr_heads", step("heads")),
+        patch.object(w.closing, "catch_up", catch_up),
+        patch.object(w.run_links, "resolve_pending", resolve),
+        patch.object(w, "_backfill_windows", AsyncMock()),
+    ):
+        result = await w.run_pass()
+
+    assert result.errors == [] and order == [
+        "sync",
+        "items",
+        "heads",
+        "resolve_pending",
+        "catch_up",
+    ]
+    (cfg, read, fetch), _ = catch_up.call_args
+    assert (cfg.namespace, read, fetch) == ("code-x", repo, w.merged_pr)
+
+
 def test_pr_assignees_union_requested_minus_author_and_dupes() -> None:
     from server.clients.github import pr_assignees
 
@@ -543,16 +580,21 @@ async def test_sync_repo_links_the_issues_of_the_entrys_repository() -> None:
         "Fixes https://github.com/other/project/issues/6"
     )
     prs = [replace(pr, body=body) for pr in _two_merged()[:1]]
+    record = AsyncMock()
+    cfg = _Cfg()
     with (
         patch.object(w, "_merged_prs", AsyncMock(return_value=prs)),
         patch.object(w.run_links, "record_trailers", trailers),
         patch.object(w.pr_decision_queue, "enqueue_reads", queue),
         patch.object(w, "_sync_reviews", AsyncMock(return_value=0)),
+        patch.object(w.closing, "record", record),
     ):
         result = w.CodePrHistoryResult()
-        assert await w._sync_repo(_Cfg(), repo, result, w.KeepOut(_Cfg(), w.WORKER_ACTOR)) is True
+        assert await w._sync_repo(cfg, repo, result, w.KeepOut(cfg, w.WORKER_ACTOR)) is True
     table, rows = repo.insert_rows.call_args.args
     assert table == "code_pr_history" and [r["linked_issues"] for r in rows] == [[5]]
+    # The closing links are read from the full description beside the rows just written.
+    record.assert_awaited_once_with(cfg, rows, {7: body})
 
 
 @pytest.mark.asyncio

@@ -24,9 +24,17 @@ from server.code.app.history import (
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
 from server.settings import settings
+from tests.unit.closing_stub import Closes, among
 
 # The scalar code repository these tests model (none is configured by default).
 pytestmark = pytest.mark.usefixtures("scalar_code_repo")
+
+
+@pytest.fixture(autouse=True)
+def closes(monkeypatch: pytest.MonkeyPatch) -> Closes:
+    """The changes the stub's closing links say close issue 117585."""
+    return Closes({117600: [117585], 117590: [117585]}).install(monkeypatch)
+
 
 # ---- classifier: table-driven --------------------------------------------------------
 
@@ -157,13 +165,16 @@ class _Repo:
                 "author": "a",
                 "merged_at": "2026-01-01 00:00:00",
                 "files": ["src/Functions/gate.cpp", "tests/q.sql"],
-                "linked_issues": [],
             }
         }
 
-    async def prs_linking_issue(self, org: str, ns: str, nums: list[int], **k: Any) -> list[Any]:
-        self.calls.append("prs_linking_issue")
+    async def prs_among(self, org: str, ns: str, nums: list[int], **k: Any) -> list[Any]:
+        self.calls.append("prs_among")
         self.kw["linking"] = k
+        return among(self._closing, nums)
+
+    @property
+    def _closing(self) -> list[dict[str, Any]]:
         return [
             {
                 "pr_number": 117600,
@@ -171,7 +182,6 @@ class _Repo:
                 "author": "b",
                 "merged_at": "2026-02-01 00:00:00",
                 "files": ["src/Functions/base58.cpp"],
-                "linked_issues": [117585],
                 "is_revert": 0,
             },
             {
@@ -180,7 +190,6 @@ class _Repo:
                 "author": "b",
                 "merged_at": "2026-01-20 00:00:00",
                 "files": ["src/Functions/base58.cpp"],
-                "linked_issues": [117585],
                 "is_revert": 1,
             },
         ]
@@ -226,12 +235,14 @@ class _Repo:
         ]
 
 
-def test_number_section_lists_items_then_own_pr_then_closing_prs_newest_first() -> None:
+def test_number_section_lists_items_then_own_pr_then_closing_prs_newest_first(
+    closes: Closes,
+) -> None:
     repo = _Repo()
     section = asyncio.run(
         ch.history_for_numbers(repo, "o", "n", [117585, 114783], max_prs=3)
     ).section
-    assert sorted(repo.calls) == ["items_by_number", "prs_by_number", "prs_linking_issue"]
+    assert sorted(repo.calls) == ["items_by_number", "prs_among", "prs_by_number"]
     assert section["intent"] == "number" and section["numbers"] == [117585, 114783]
     assert [i["kind"] for i in section["items"]] == ["issue", "pr"]
     assert section["items"][0]["state"] == "closed"
@@ -241,6 +252,10 @@ def test_number_section_lists_items_then_own_pr_then_closing_prs_newest_first() 
     assert prs[0]["role"] == "pr" and prs[1]["role"] == "fixes #117585"
     assert prs[2]["is_revert"] is True and "body_excerpt" not in prs[0]
     assert prs[0]["files_total"] == 2
+    # Closure is the caller's read of the closing links, each row with the issues it closes
+    assert ("closing_changes", [117585, 114783], True) in closes.calls
+    assert "linked_issues" not in prs[0] and prs[1]["linked_issues"] == [117585]
+    assert repo.kw["linking"] == {"limit": 6}
 
 
 def test_number_section_respects_max_prs_and_unknown_numbers() -> None:
@@ -251,7 +266,7 @@ def test_number_section_respects_max_prs_and_unknown_numbers() -> None:
         async def prs_by_number(self, *a: Any, **k: Any) -> dict[int, Any]:
             return {}
 
-        async def prs_linking_issue(self, *a: Any, **k: Any) -> list[Any]:
+        async def prs_among(self, *a: Any, **k: Any) -> list[Any]:
             return []
 
     section = asyncio.run(ch.history_for_numbers(_Empty(), "o", "n", [5], max_prs=1)).section
@@ -395,8 +410,8 @@ def test_number_route_serves_the_section_lifts_absent_files_and_pays_for_it() ->
     assert sorted(repo.calls) == [
         "chunks_for_paths",
         "items_by_number",
+        "prs_among",
         "prs_by_number",
-        "prs_linking_issue",
     ]
     # only src/ files anchor, PR order then file order, one unit per file
     assert repo.kw["paths"] == ["src/Functions/gate.cpp", "src/Functions/base58.cpp"]
@@ -447,8 +462,8 @@ def test_section_budget_is_reserved_before_bodies_and_the_ceiling_holds() -> Non
 
 def test_route_failure_degrades_to_the_two_legs_and_says_so() -> None:
     class _Broken(_SearchRepo):
-        async def prs_linking_issue(self, *a: Any, **k: Any) -> list[Any]:
-            raise RuntimeError("column linked_issues does not exist")
+        async def prs_among(self, *a: Any, **k: Any) -> list[Any]:
+            raise RuntimeError("the ledger is unreachable")
 
     res = _search(_Broken(), "what fixed issue 117585", route_setting="number")
     assert [u.unit_id for u in res.units] == ["a", "c", "b"]
@@ -513,28 +528,28 @@ def _repo() -> tuple[CodeRepo, _Client]:
     return repo, client
 
 
-def test_prs_linking_issue_reads_the_column_under_plain_where_with_bots_excluded() -> None:
+def test_prs_among_reads_the_numbers_by_key_under_plain_where_with_bots_excluded() -> None:
     repo, client = _repo()
-    asyncio.run(repo.prs_linking_issue("o", "n", [117585, 5, 117585], limit=6))
+    asyncio.run(repo.prs_among("o", "n", [117585, 5, 117585], limit=6))
     sql, params = client.sql[0], client.params[0]
-    assert "PREWHERE" not in sql.upper()
-    assert "hasAny(linked_issues, {nums:Array(UInt32)})" in sql
+    assert "PREWHERE" not in sql.upper() and "linked_issues" not in sql
+    assert "pr_number IN {nums:Array(UInt32)}" in sql
     assert "FROM loom.code_pr_history FINAL" in sql and "ORDER BY merged_at DESC" in sql
     assert "NOT endsWith(author, '[bot]')" in sql and "LIMIT {limit:UInt32}" in sql
-    assert params["nums"] == [5, 117585] and params["limit"] == 6
+    assert params["nums"] == [117585, 5] and params["limit"] == 6
     assert params["revert_re"] == r"(?i)^\s*revert\b"
     # the revert marker is a parameter: nothing for the SQL lexer to unescape
     assert "match(title, {revert_re:String})" in sql
 
 
-def test_prs_by_number_now_carries_files_and_linked_issues() -> None:
+def test_prs_by_number_carries_files_and_not_the_linked_issues_column() -> None:
     repo, client = _repo()
     asyncio.run(repo.prs_by_number("o", "n", [3]))
-    assert "any(files) AS files, any(linked_issues) AS linked_issues" in client.sql[0]
+    assert "any(files) AS files" in client.sql[0] and "linked_issues" not in client.sql[0]
     assert "PREWHERE" not in client.sql[0].upper()
 
 
 def test_empty_numbers_read_nothing() -> None:
     repo, client = _repo()
-    assert asyncio.run(repo.prs_linking_issue("o", "n", [0, -1])) == []
+    assert asyncio.run(repo.prs_among("o", "n", [0, -1])) == []
     assert client.sql == []

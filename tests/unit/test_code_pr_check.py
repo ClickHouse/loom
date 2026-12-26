@@ -21,6 +21,7 @@ from server.memory.domain import pr_block
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from tests.unit.closing_stub import Closes
 
 ORG, NS = "acme", "code-app"
 
@@ -267,12 +268,12 @@ class _Repo:
         self._maybe("text")
         return [{"pr_number": 700}]
 
-    async def prs_linking_issue(
+    async def prs_among(
         self, org: str, ns: str, numbers: list[int], *, limit: int, within_head: bool
     ) -> list[dict[str, Any]]:
         self.within_head.append(within_head)
         self._maybe("issues")
-        return [{"pr_number": 600}]
+        return [{"pr_number": n} for n in numbers if n == 600]
 
     async def merged_prs_full(self, org: str, ns: str, numbers: list[int]) -> list[dict[str, Any]]:
         self._maybe("hydrate")
@@ -285,7 +286,6 @@ class _Repo:
                 "files": ["pkg/store/quota.go", "pkg/store/quota_test.go"],
                 "merged_at": datetime(2026, 9, 1),
                 "opened_at": datetime(2026, 8, 30),
-                "linked_issues": [],
                 "lexemes": "fix double count in quotastore quota store reserve",
             },
             600: {
@@ -296,11 +296,16 @@ class _Repo:
                 "files": ["pkg/store/quota.go"],
                 "merged_at": datetime(2024, 1, 1),
                 "opened_at": datetime(2023, 12, 20),
-                "linked_issues": [120],
                 "lexemes": "quota reservations fix double count reserve quotastore store",
             },
         }
         return [rows[n] for n in numbers if n in rows]
+
+
+@pytest.fixture(autouse=True)
+def closes(monkeypatch: pytest.MonkeyPatch) -> Closes:
+    """Change 600 has a strong `fixes` link to issue 120."""
+    return Closes({600: [120]}).install(monkeypatch)
 
 
 @pytest.fixture
@@ -328,7 +333,9 @@ def _input(**kw: Any) -> CodePrCheckInput:
 
 
 @pytest.mark.asyncio
-async def test_handler_finds_the_open_and_merged_duplicates_and_caps_closed_and_old(stub) -> None:
+async def test_handler_finds_the_open_and_merged_duplicates_and_caps_closed_and_old(
+    stub, closes: Closes
+) -> None:
     out = await h.handle_code_pr_check(_input(pr_number=950))
     assert out.verdict == "duplicate_of" and out.epistemic == "heuristic"
     by = {it["pr_number"]: it for it in out.items}
@@ -348,6 +355,10 @@ async def test_handler_finds_the_open_and_merged_duplicates_and_caps_closed_and_
     assert out.legs["open"] == 3 and out.legs["merged_hydrated"] == 2
     assert out.items[0]["score"] >= out.items[-1]["score"]
     assert out.draft["issues"] == [120] and out.thresholds == {"duplicate": 0.55, "related": 0.2}
+    # The issue leg and each merged candidate's issues are the caller's closing links.
+    assert by[600]["linked_issues"] == [120] and by[700]["linked_issues"] == []
+    assert ("closing_changes", [120], True) in closes.calls
+    assert ("closed_issues", [700, 600], True) in closes.calls
 
 
 @pytest.mark.asyncio

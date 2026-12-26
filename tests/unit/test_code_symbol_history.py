@@ -22,6 +22,7 @@ from server.code.domain.index import symbol_history as sh
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.tracker.domain.errors import TrackerUnavailable
+from tests.unit.closing_stub import Closes
 
 ORG, NS, QA = "clickhouse", "code-clickhouse", "tracker-clickhouse"
 REPO = "ClickHouse/ClickHouse"
@@ -359,7 +360,7 @@ class _Repo:
 
     async def pr_history_for(self, org, ns, *, paths=None, symbol_names=None, limit=5, before=None):
         assert paths == [PATH]
-        return [p for p in PRS if before is None or p["merged_at"] < before]
+        return [dict(p) for p in PRS if before is None or p["merged_at"] < before]
 
     async def review_comments_for(
         self, org, ns, paths, *, exclude_pr=0, limit=30, humans_only=True, before=None
@@ -413,10 +414,12 @@ class _Source:
 
 @pytest.fixture
 def wired(monkeypatch):
+    # The issues each change closes are the caller's closing links: 900 closes 100.
+    wired_closes = Closes({900: [100]}).install(monkeypatch)
     monkeypatch.setattr(h, "CodeRepo", lambda: _Repo())
     monkeypatch.setattr(h, "require_code_intel", lambda: None)
     monkeypatch.setattr(h, "schedule_code_trace", lambda **kw: None)
-    state: dict[str, Any] = {"seeds": [SEED], "src": _Source(), "qa": QA}
+    state: dict[str, Any] = {"seeds": [SEED], "src": _Source(), "qa": QA, "closes": wired_closes}
 
     async def _resolve(repo, org, ns, *, symbol_id, name):
         return list(state["seeds"])
@@ -474,6 +477,7 @@ async def test_handler_assembles_loom_and_tracker(wired) -> None:
         "title": "Crash on restart",
         "state": "closed",
     }
+    assert ("closed_issues", [900, 850, 800, 700], True) in wired["closes"].calls
     assert out.review_comments == [
         {
             "pr_number": 900,

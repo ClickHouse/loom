@@ -8,8 +8,9 @@ Two narrow shapes, classified deterministically and unit-tested like
             "what fixed #104969". `code_gh_items` says what the number is
             (issue / PR, state, title); `code_pr_history` supplies the PR's
             own files (a PR number) or the merged PRs that close the issue
-            (`has(linked_issues, N)`, pruned by its bloom
-            index). A bare `#N` fires only next to a history phrase
+            (its strong `fixes` links, `closing.closing_changes`, the
+            caller's own reads of a `github` source's included). A bare
+            `#N` fires only next to a history phrase
             or in a very short query: mined issue titles say "regression
             after #104969" and backport titles say "Backport #95164 to
             25.10" — neither is a question about that number.
@@ -37,6 +38,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
+from server.code.app import closing
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo
 from server.core import bm25
@@ -165,15 +167,23 @@ async def history_for_numbers(
 ) -> NumberedHistory:
     """The section for explicit number mentions: item facts for every
     number, the PR row for a PR number, the merged PRs closing an issue
-    number (newest first). Three small reads, run together."""
+    number (newest first), each PR with the issues it closes. Read as the
+    caller: the closing links of the `github` sources the caller reads count."""
     nums = [int(n) for n in numbers if int(n) > 0][:_MAX_NUMBERS]
     if not nums:
         return NumberedHistory({}, "")
-    items, own, linking = await asyncio.gather(
+    items, own, closers = await asyncio.gather(
         repo.items_by_number(org, ns, nums),
         repo.prs_by_number(org, ns, nums),
-        repo.prs_linking_issue(org, ns, nums, limit=max(max_prs, 1) * len(nums)),
+        closing.closing_changes(org, ns, nums, as_caller=True),
     )
+    linking = await repo.prs_among(
+        org,
+        ns,
+        sorted({c for found in closers.values() for c in found}),
+        limit=max(max_prs, 1) * len(nums),
+    )
+    await closing.attach(org, ns, [*own.values(), *linking], as_caller=True)
     prs: list[dict[str, Any]] = []
     seen: set[int] = set()
     for n in nums:
@@ -184,9 +194,9 @@ async def history_for_numbers(
     # PRs closing each issue, in the order the issues were named, newest first
     by_issue: dict[int, list[dict[str, Any]]] = {n: [] for n in nums}
     for r in linking:
-        linked = {int(x) for x in (r.get("linked_issues") or [])}
+        pr = int(r.get("pr_number") or 0)
         for n in nums:
-            if n in linked:
+            if pr in closers.get(n, ()):
                 by_issue[n].append(r)
     for n in nums:
         for r in by_issue[n]:
@@ -259,8 +269,8 @@ async def history_for_phrase(
     min_prs: int = 0,
 ) -> dict[str, Any]:
     """The section for a history phrasing: the top merged PRs by the history leg's
-    lexical score over the change text (the history leg's statement, pool = max_prs).
-    Two reads."""
+    lexical score over the change text (the history leg's statement, pool = max_prs),
+    each with the issues the code namespace's links say it closes. Three reads."""
     if not tokens:
         return {}
     dfs, n_prs = await repo.pr_corpus_stats(
@@ -280,11 +290,8 @@ async def history_for_phrase(
         pool=max(max_prs, 1),
         before=before,
     )
-    return {
-        "intent": "phrase",
-        "items": [],
-        "prs": [_pr_row(r, role="matched") for r in rows[: max(max_prs, 1)]],
-    }
+    top = await closing.attach(org, ns, list(rows[: max(max_prs, 1)]))
+    return {"intent": "phrase", "items": [], "prs": [_pr_row(r, role="matched") for r in top]}
 
 
 def section_tokens(section: dict[str, Any]) -> int:

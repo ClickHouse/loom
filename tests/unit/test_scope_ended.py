@@ -415,7 +415,7 @@ async def test_head_ref_from_github_and_forgejo(monkeypatch: pytest.MonkeyPatch)
         pr = await client._hydrate_pr("o/r", "t", _pr(7), merged, None)
         assert pr.head_ref == "feat/x" and pr.target_branch == "main"
         # The PR history worker stores it.
-        (row,) = await pr_rows(None, "o", "code-ns", [pr], repository="o/r")
+        (row,), _bodies = await pr_rows(None, "o", "code-ns", [pr], repository="o/r")
         assert row["head_ref"] == "feat/x"
 
 
@@ -426,7 +426,7 @@ async def test_fork_pr_ends_nothing(world: World, monkeypatch: pytest.MonkeyPatc
     assert github.pr_head_ref({"head": {"ref": "feat/x"}}) == ""
     monkeypatch.setattr(forgejo, "pr_files", _no_files)
     fork = await forgejo._hydrate_pr("o/r", "t", _pr(8), NOW, None)
-    (row,) = await pr_rows(None, "o", "code-ns", [fork], repository="o/r")
+    (row,), _bodies = await pr_rows(None, "o", "code-ns", [fork], repository="o/r")
     assert row["head_ref"] == ""
     # The merge read asks for the row's branch by name, which a row with no head branch
     # never matches: the branch stays served.

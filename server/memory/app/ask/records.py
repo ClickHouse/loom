@@ -91,7 +91,10 @@ async def _gh_items_fallback_answer(
         # issues the items table does not; a number found there answers from
         # that record first.
         try:
+            from server.code.app import closing
+
             prs = await repo.prs_by_number(code_org, code_ns, numbers)
+            await closing.attach(code_org, code_ns, list(prs.values()))
         except Exception as e:  # noqa: BLE001 — items alone still answer
             degradations.partial("memory.ask", "pr_history_dropped", e)
             logger.warning("memory.ask pr-history fallback failed (open): %s", e)

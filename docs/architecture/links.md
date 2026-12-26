@@ -140,13 +140,10 @@ not accepted, for a preview.
 ### Structure scans
 
 `prepare` reads each structure on first use and keeps it for every rule of the item.
-Code and HTML comments are read in one pass, whichever opens first, as
-`server/code/domain/markdown_code.py` reads them: a fence or a backtick inside a comment
-hides nothing, and a `<!--` inside code opens no comment. Fences are read as CommonMark
-reads them, which `markdown_code` does more loosely: it takes a fence at any indent and
-a closing fence with text after it, so in ` ```\nFixes #1\n``` x\nFixes #2 ` it
-hides only `#1`, where reference rules hide both. The CommonMark reading is the one reference
-rules keep.
+Code and HTML comments are read in one pass, whichever opens first: a fence or a
+backtick inside a comment hides nothing, and a `<!--` inside code opens no comment.
+Fences are read as CommonMark reads them, so a closing fence with text after it closes
+nothing: in ` ```\nFixes #1\n``` x\nFixes #2 ` both references are hidden.
 
 - Fenced blocks: a fence of three or more backticks or tildes opens a block, and a line
   of the same character, at least as long, with nothing after it, closes it

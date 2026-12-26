@@ -1,5 +1,5 @@
 """A PR question the memory pool cannot answer is answered
-from the merged-PR record, linked issues included."""
+from the merged-PR record, the issues its closing links name included."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from typing import Any
 
 from server.memory.app import code_grounding as g
 from server.memory.app.ask import records
+from tests.unit.closing_stub import Closes
 
 
 def test_describe_pr_renders_state_title_and_linked_issues() -> None:
@@ -36,10 +37,10 @@ def test_injected_pr_fact_carries_linked_issues(monkeypatch) -> None:
         ) -> dict[int, Any]:
             return {
                 119663: {
+                    "pr_number": 119663,
                     "author": "a",
                     "title": "t",
                     "merged_at": datetime(2026, 9, 14),
-                    "linked_issues": [119651, 119652],
                 }
             }
 
@@ -48,6 +49,7 @@ def test_injected_pr_fact_carries_linked_issues(monkeypatch) -> None:
 
     import server.code.store.index as cr
 
+    closes = Closes({119663: [119651, 119652]}).install(monkeypatch)
     monkeypatch.setattr(cr, "CodeRepo", _Repo)
     monkeypatch.setattr(g, "_resolve_code_target", lambda si, st: ("clickhouse", "code-clickhouse"))
     hits = asyncio.run(
@@ -55,6 +57,8 @@ def test_injected_pr_fact_carries_linked_issues(monkeypatch) -> None:
     )
     assert len(hits) == 1
     assert "links issues #119651, #119652" in hits[0].content_excerpt
+    # Read as the namespace's own links: the hit is the same for every caller.
+    assert closes.calls == [("closed_issues", [119663], False)]
 
 
 def test_fallback_answers_from_the_pr_record_before_the_items_row(monkeypatch) -> None:
@@ -75,15 +79,16 @@ def test_fallback_answers_from_the_pr_record_before_the_items_row(monkeypatch) -
         ) -> dict[int, Any]:
             return {
                 119663: {
+                    "pr_number": 119663,
                     "author": "dev-river",
                     "title": "t",
                     "merged_at": datetime(2026, 9, 14),
-                    "linked_issues": [119651],
                 }
             }
 
     import server.code.store.index as cr
 
+    Closes({119663: [119651]}).install(monkeypatch)
     monkeypatch.setattr(cr, "CodeRepo", _Repo)
     monkeypatch.setattr(g, "_resolve_code_target", lambda si, st: ("clickhouse", "code-clickhouse"))
     from server.settings import settings

@@ -427,11 +427,13 @@ async def _inject_pr_facts(
     if not code_ns:
         return []  # no explicit repo/branch bound — never guess
     try:
+        from server.code.app import closing
         from server.code.app.reads import code_index
         from server.memory.api.models_search import _MemorySearchHit
 
         repo = code_index()
         facts = await repo.prs_by_number(code_org, code_ns, numbers)
+        await closing.attach(code_org, code_ns, list(facts.values()))
     except Exception as e:  # noqa: BLE001 — additive, never fatal
         degradations.partial("memory.ask", "pr_facts_dropped", e)
         _warn_once("pr-fact grounding failed: %s", e)

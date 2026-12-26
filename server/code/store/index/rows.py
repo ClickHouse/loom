@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
-from server.code.domain.pr_lexemes import linked_issues, pr_lexemes
+from server.code.domain.pr_lexemes import pr_lexemes
 from server.core.datetimes import naive_utc_now as _now
 
 # ---------------------------------------------------------------------------
@@ -525,15 +525,15 @@ def pr_history_row(
     deletions: int = 0,
     merge_commit_sha: str = "",
     opened_at: Any = None,
-    linked: list[int] | None = None,
+    linked: Iterable[int] = (),
     issue_titles: Iterable[str] = (),
     target_branch: str = "",
     head_ref: str = "",
 ) -> dict[str, Any]:
-    """One full `code_pr_history` row (every persisted column) with lexemes
-    and linked_issues derived here. `linked` overrides the numbers parsed
-    from the excerpt — the fetch path passes what it saw in the full body."""
-    numbers = list(linked) if linked is not None else linked_issues(body_excerpt)
+    """One full `code_pr_history` row (every persisted column) with lexemes derived
+    here. `linked` is the issues the full description closes (`pr_links.closing_numbers`),
+    which the row keeps for a build that reads them from the ledger: the excerpt is not
+    parsed."""
     return build_row(
         "code_pr_history",
         org=org,
@@ -551,7 +551,7 @@ def pr_history_row(
         merged_at=merged_at,
         **({"opened_at": opened_at} if opened_at is not None else {}),
         lexemes=pr_lexemes(title, body_excerpt, issue_titles),
-        linked_issues=[int(n) for n in numbers],
+        linked_issues=[int(n) for n in linked],
         target_branch=str(target_branch or ""),
         head_ref=str(head_ref or ""),
     )

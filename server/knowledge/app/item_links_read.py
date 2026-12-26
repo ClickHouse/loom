@@ -2396,3 +2396,30 @@ async def owned_ends(
             )
         )
     return out
+
+
+@dataclass(frozen=True, slots=True)
+class Derivation:
+    """A writer's derivation record of one owner: the revision it read and the digest
+    parts of the rules it read it by (`source_profile.digest_parts`), and its state."""
+
+    revision: int
+    digest: str
+    state: str
+
+
+async def derivations(org: str, namespace: str, prefix: str) -> dict[str, Derivation]:
+    """The derivation record of each owner in `namespace` whose address starts with
+    `prefix`, by address: a writer's read of the owners it derived, all of one prefix no
+    document address takes. ValueError for an empty prefix, which would read every
+    record of the namespace."""
+    if not prefix:
+        raise ValueError("derivations: an empty prefix reads every owner's record")
+    with query_step_tag("knowledge.links.derivations"):
+        rows = await store.derivations_by_prefix(org, namespace, prefix)
+    return {
+        str(r["source_uri"]): Derivation(
+            int(r["revision"]), str(r["profile_digest"]), str(r["state"])
+        )
+        for r in rows
+    }

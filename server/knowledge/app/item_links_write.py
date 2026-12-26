@@ -966,10 +966,13 @@ ASSERT_BATCH_OWNERS: Final = 500  # not a setting: the owners one keyed read and
 
 @dataclass(frozen=True, slots=True)
 class Asserted:
-    """One owner's whole set of links of a batch's asserter class: () retracts its rows."""
+    """One owner's whole set of links of a batch's asserter class: () retracts its rows.
+    `content_sha256` is the hash of the text the set was read from, which its derivation
+    record keeps."""
 
     item: ItemRef
     assertions: Sequence[LinkAssertion]
+    content_sha256: str = ""
 
 
 def _summed(counts: Iterable[WriteCounts]) -> WriteCounts:
@@ -983,15 +986,23 @@ def _summed(counts: Iterable[WriteCounts]) -> WriteCounts:
 
 
 async def assert_batch(
-    owned: Sequence[Asserted], *, writer: Writer, asserters: AsserterClass
+    owned: Sequence[Asserted],
+    *,
+    writer: Writer,
+    asserters: AsserterClass,
+    digests: Mapping[str, str] | None = None,
 ) -> WriteCounts:
     """`assert_links` for many owners of one (org, namespace), every row written as
     `writer`: ASSERT_BATCH_OWNERS owners at a time, each chunk one `plan` (one keyed read
     of its owners' live rows) and one `_write`, so its rows, versions and counters are
     `assert_links`'s. Each owner's `ItemRef` carries its head's label columns, and a live
-    row of the class written under others is written again with them (`relabel`). The
-    counts summed. Raises OverloadedError(rollout_incomplete) before the gate, and any
-    store error, as `assert_links` does."""
+    row of the class written under others is written again with them (`relabel`). With
+    `digests`, the digests of the rules the sets were read by, each chunk's owners then
+    get a derivation record at their revision holding them (`_batch_record`), after their
+    rows: a write cut between the two leaves a record that is not current, and the next
+    write of the owner finds nothing to change and lands it. The counts summed. Raises
+    OverloadedError(rollout_incomplete) before the gate, and any store error, as
+    `assert_links` does."""
     if not owned:
         return WriteCounts()
     if not await links_open():
@@ -1013,8 +1024,34 @@ async def assert_batch(
                 relabel=True,
             )
             await _write(p, records=None)
+            if digests:
+                now_ns = time.time_ns()
+                await store.insert_derivations(
+                    [_batch_record(o, p.counts, writer, digests, now_ns) for o in chunk]
+                )
             counts += p.counts.values()
     return _summed(counts)
+
+
+def _batch_record(
+    o: Asserted,
+    counts: Mapping[str, WriteCounts],
+    writer: Writer,
+    digests: Mapping[str, str],
+    version: int,
+) -> dict[str, Any]:
+    """The derivation record of one owner of a batch: `current` for an owner that states
+    links, `retracted` for one that states none, its rows of the class tombstoned."""
+    return store.derivation_row(
+        o.item,
+        writer,
+        content_sha256=o.content_sha256,
+        profile_version=0,
+        profile_digest=digest_text(digests),
+        state="current" if o.assertions else "retracted",
+        counts=counts[o.item.owner_uri].derivation(),
+        version=version,
+    )
 
 
 async def assert_exact(

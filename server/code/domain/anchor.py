@@ -253,9 +253,9 @@ class Span(NamedTuple):
 
 
 # what quotes code and names none: a fenced block (an unclosed one runs to the end), a
-# URL, a quoted string (an apostrophe inside a word opens none). The fence is not
-# `markdown_code`'s, which reads "```a``` b" as a code span and closes a longer fence
-# only on as long a line: a change to what this parse yields raises
+# URL, a quoted string (an apostrophe inside a word opens none). The fence is read
+# loosely: "```a``` b" opens one, and a longer fence closes on a line that opens with
+# three of its characters. A change to what this parse yields raises
 # `anchor_grammar.PARSE_VERSION` and the `code_rename_edits` rule's version.
 _FENCED = re.compile(r"^[ \t]*(```|~~~)[^\n]*\n.*?(?:^[ \t]*\1[^\n]*$|\Z)", re.M | re.S)
 _URL = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s`]+")

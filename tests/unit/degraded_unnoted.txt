@@ -24,6 +24,7 @@ server/code/app/ask.py::handle_code_ask::2                                      
 server/code/app/ask.py::handle_code_ask::3                                             telemetry
 server/code/app/bisect.py::_time_window::1                                             logged_only_nonanswer
 server/code/app/branch_diff.py::_definitions_outside_head::timeout::1                  fail_closed  # a source blob read past the divergence budget counts as an unfinished publish: heads_stable is false
+server/code/app/closing.py::record::1                                                  write
 server/code/app/commit_cache.py::CommitCache._read::1                                  cache_fallback
 server/code/app/commit_cache.py::CommitCache._write::1                                 write
 server/code/app/common.py::_trace_as_of::1                                             telemetry

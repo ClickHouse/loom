@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.code.api.models_review import CodePrCheckOutput
+from server.code.app import closing
 from server.code.app.common import (
     new_trace_run_id,
     require_code_intel,
@@ -91,6 +92,25 @@ async def _leg(status: dict[str, Any], name: str, coro: Any) -> list[dict[str, A
     return list(rows)
 
 
+async def _closing_prs(
+    repo: CodeRepo, org: str, ns: str, issues: list[int]
+) -> list[dict[str, Any]]:
+    """The merged PRs, in the whole ledger, with a strong `fixes` link to one of the first
+    _ISSUE_POOL of `issues` the caller reads, newest first."""
+    closers = await closing.closing_changes(org, ns, issues[:_ISSUE_POOL], as_caller=True)
+    numbers = sorted({n for found in closers.values() for n in found})
+    rows: list[dict[str, Any]] = await repo.prs_among(
+        org, ns, numbers, limit=_ISSUE_POOL, within_head=False
+    )
+    return rows
+
+
+async def _hydrated(repo: CodeRepo, org: str, ns: str, numbers: list[int]) -> list[dict[str, Any]]:
+    """The full ledger rows of the merged candidates, each with the issues it closes."""
+    rows: list[dict[str, Any]] = await repo.merged_prs_full(org, ns, numbers)
+    return await closing.attach(org, ns, rows, as_caller=True)
+
+
 async def _merged_candidates(
     repo: CodeRepo,
     org: str,
@@ -127,11 +147,7 @@ async def _merged_candidates(
             status["merged_text"] = f"unavailable: {type(e).__name__}"
             degradations.partial("code_index", "merged_text_leg_dropped", e)
     if draft.issues:
-        for r in await _leg(
-            status,
-            "merged_issues",
-            repo.prs_linking_issue(org, ns, draft.issues, limit=_ISSUE_POOL, within_head=False),
-        ):
+        for r in await _leg(status, "merged_issues", _closing_prs(repo, org, ns, draft.issues)):
             legs.setdefault(int(r["pr_number"]), set()).add("issue")
     # merged PRs older than the window are history, not a duplicate (the paths
     # leg is newest-first already; the text and issue legs are not)
@@ -221,7 +237,7 @@ async def handle_code_pr_check(input: Any) -> Any:
             c = _cand_from_item(r, "closed", "closed")
             cands.setdefault(("closed", c.number), c)
         hydrated = await _leg(
-            status, "merged_hydrated", repo.merged_prs_full(org, ns, list(merged_legs))
+            status, "merged_hydrated", _hydrated(repo, org, ns, list(merged_legs))
         )
         for r in hydrated:
             c = _cand_from_merged(r, merged_legs.get(int(r["pr_number"]), set()))

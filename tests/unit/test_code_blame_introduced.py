@@ -20,6 +20,7 @@ from server.code.app.index.gitrepo import GitError, GitTimedOut
 from server.code.domain.index import blame_introduced as intro
 from server.code.domain.index import blame_range as br
 from server.settings import settings
+from tests.unit.closing_stub import Closes
 from tests.unit.test_code_blame_range import mirror_on_disk
 
 ORG, NS, QA = "clickhouse", "code-clickhouse", "tracker-clickhouse"
@@ -448,10 +449,12 @@ def wired(monkeypatch, tmp_path):
         return ""
 
     monkeypatch.setattr(binding, "authorized_tracker_namespace", _unbound)
+    # The issues the ledger's changes close are the namespace's closing links.
+    Closes({300: [555], 900: [777]}).install(monkeypatch)
     git.diffs[S400] = IN_FUNCTION  # #400's hunks land inside loadDataParts
     repo.rows = [
         _row(100, "Refactor loading", M1, datetime(2026, 2, 1), body_excerpt="moves code around"),
-        _row(300, "Touch the file only", S300, datetime(2026, 1, 25), linked_issues=[555]),
+        _row(300, "Touch the file only", S300, datetime(2026, 1, 25)),
         _row(
             400,
             "Add loading of parts",
@@ -544,9 +547,7 @@ async def test_ledger_and_diff_demotions_and_the_mentions_promotion(wired) -> No
         _row(600, "Backport #123 to 26.3: Fix y", "6" * 40, datetime(2026, 2, 16)),
         _row(700, "Rename a helper", "7" * 40, datetime(2026, 2, 17)),
         _row(800, "Reformat", "8" * 40, datetime(2026, 2, 18)),
-        _row(
-            900, "Fix crash on restart", "9" * 39 + "a", datetime(2026, 2, 19), linked_issues=[777]
-        ),
+        _row(900, "Fix crash on restart", "9" * 39 + "a", datetime(2026, 2, 19)),
     ]
     git.diffs["7" * 40] = RENAME
     git.diffs["8" * 40] = ""

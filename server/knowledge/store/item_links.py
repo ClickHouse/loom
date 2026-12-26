@@ -690,6 +690,26 @@ async def derivation_records(
     return out
 
 
+# The records of the owners whose address starts with a prefix: the range of the table's
+# key that prefix names.
+_RECORDS_BY_PREFIX: Final = (
+    "SELECT source_uri, revision, profile_digest, toString(state) AS state "
+    f"FROM {DERIVATION_TABLE} FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND startsWith(source_uri, {prefix:String})"
+)
+
+
+async def derivations_by_prefix(
+    org: str, namespace: str, prefix: str, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The newest record of each owner in `namespace` whose address starts with
+    `prefix`: its address, revision, profile digest and state."""
+    return await (ch or _default_client()).query_all(
+        _RECORDS_BY_PREFIX, params={"org": org, "ns": namespace, "prefix": prefix}
+    )
+
+
 # The items a removal of a source retracts: those whose record the source wrote and that
 # are not retracted yet.
 _OF_SOURCE: Final = (

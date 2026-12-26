@@ -237,6 +237,10 @@ async def _owned_ends(ch: RecordingCH, _c: dict[str, Any]) -> None:
         ch=ch,
     )
     await source_boards.read(ORG, NS, "widgets", _SOURCE, ch=ch)
+    # A writer's read of the records of the owners under its prefix
+    await item_links.derivations_by_prefix(
+        ORG, NS, "code:closing/github://acme/widgets/pull/", ch=ch
+    )
 
 
 def cases() -> list[Case]:

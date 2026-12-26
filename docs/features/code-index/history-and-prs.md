@@ -58,13 +58,8 @@ and from the trailer. Which clients begin a run at all is in the runs page's
 | `loom.code_backport_gaps`     | the nightly set-wide backport report                                                                               | the `code_backport_gaps` worker                                                                                                                                                                                                  |
 | `loom.code_run_links`         | the commits runs made and the pull requests they resolved to, one row a commit                                     | `run.progress` and `run.complete`; the `code_pr_history` worker resolves pending commits to merged PRs and records the runs a PR's `Loom-Run:` trailer names ([commits and pull requests](../runs.md#commits-and-pull-requests)) |
 
-A PR's linked issues are the issues its description closes in the entry's repository: a
-closing keyword (close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved),
-then `#123`, or `owner/name#123` or `https://github.com/owner/name/issues/123` when
-`owner/name` is the entry's `repo`, ignoring case. An entry whose `repo` is
-`host/owner/name` links `#123` alone. A reference with no keyword before it, or inside a
-fenced block, a code span or an HTML comment, links nothing; one in an indented code block
-or in a fence inside a blockquote still links.
+A PR's linked issues are the issues its description closes in the entry's repository
+([which changes close an issue](#which-changes-close-an-issue)).
 
 The worker uses `LOOM_CODE_GITHUB_TOKEN` or the entry's `github_token`, else GitHub's
 anonymous rate limit. A release-branch namespace holds the PRs merged into that branch,
@@ -96,6 +91,50 @@ references, mentions, URLs and emoji shortcodes are written with a zero-width sp
 them, and each dollar sign inside a `<span>`, which keeps GitHub from rendering math. The
 anchor parser reads the block's markers as Loom's, with no `unknown_marker` warning
 ([code anchors](../knowledge.md#code-anchors)).
+
+### Which changes close an issue
+
+The worker links each merged PR it writes to the issues its description closes: one
+`fixes` link from the PR to each issue, stored in the code namespace beside the ledger
+row. `code.history` and code.search's history section answer "which PRs fix #12" from
+these links, and `code.pr_check`, `code.symbol_history`, `code.blame_range` and the
+memory plane's PR records read a PR's closed issues from them.
+
+The description is read by Loom's shipped closing rule, `closing_references`
+([reference rules](../../architecture/links.md#reference-rules)). A line or list item
+that starts with `close`, `fix` or `resolve` in any form (`closes`, `fixed`, `resolved`),
+then `#12`, `owner/name#12` or the issue's URL, closes that issue. Nothing else does:
+
+- `Adds a test fixture #12` names no keyword.
+- `This change does not close #12` and `We never fixed #12` are negated, and a keyword in
+  the middle of a sentence does not start its line.
+- A reference inside a fenced block, a code span, an HTML comment or a quoted line
+  (`> Fixes #12`) is an example, not a claim.
+- `Fixes other/project#12` and `https://github.com/other/project/issues/12` close issue 12
+  of `other/project`, never the entry's issue 12. Such a link is a lead, and no code
+  plane answer reads it as closure.
+
+A bare `#12` names the entry's own repository, its `owner/name` (a Forgejo entry's
+`host/owner/name` without the host). A reference to the entry's own repository is a
+strong link, and only strong links answer. The ledger's `linked_issues` column holds the
+same numbers.
+
+A caller who also reads a `github` knowledge source of the same repository gets the
+strong `fixes` links that source states as well
+([a GitHub source's links](../../guides/source-profiles.md#a-github-sources-links)), in
+`code.history`, code.search's number questions, `code.symbol_history` and
+`code.pr_check`. A source the caller cannot read adds nothing. An answer Loom keeps for
+every caller of the namespace reads the code namespace's links only.
+
+The links are read from the full description the sync fetched. Each pass of the worker
+also links the ledger's rows that have no links yet, or were linked under an older rule:
+rows a backfill or another build wrote, and every row after an upgrade that changes the
+rule. It takes 500 rows of an entry a pass. Where the ledger keeps only the first 2,000
+characters of a description, it reads the full description again from the forge, at most
+50 a pass, so a reference past the cut is kept. A `git` entry's description is its merge
+commit's message. Until an entry's catch-up completes, an older PR may be missing from
+the PRs that close an issue. While a rolling upgrade is still running, no link is
+written, and the first pass after it links the whole ledger.
 
 ### History stays inside the indexed head
 

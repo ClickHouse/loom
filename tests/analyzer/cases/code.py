@@ -240,14 +240,15 @@ async def _prs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.pr_history_search(ORG, NS, ["quota", "key"], [1.2, 0.4], pool=30, before=before)
     await repo.pr_corpus_stats(ORG, NS, ["quota", "key"], before=before)
     await repo.prs_by_number(ORG, NS, [1, 2])
-    await repo.prs_linking_issue(ORG, NS, [1, 2])
+    # The changes the closing links name, read by key
+    await repo.prs_among(ORG, NS, [1, 2])
     await repo.pr_history_for(ORG, NS, paths=["src/a.py"] if c["before"] else None)
     # code.symbol_history's read of the record as it stood at `before`
     await repo.pr_history_for(ORG, NS, paths=["src/a.py"], before=before)
     # code.pr_check reads the whole ledger: the same four reads without the head bound
     await repo.pr_history_search(ORG, NS, ["quota", "key"], [1.2, 0.4], pool=30, within_head=False)
     await repo.pr_corpus_stats(ORG, NS, ["quota", "key"], within_head=False)
-    await repo.prs_linking_issue(ORG, NS, [1, 2], within_head=False)
+    await repo.prs_among(ORG, NS, [1, 2], within_head=False)
     await repo.pr_history_for(ORG, NS, paths=["src/a.py"], within_head=False)
     # Where the indexed head sits in the ledger's clock
     await repo.newest_merge_among(ORG, NS, ["a" * 40])
@@ -259,6 +260,10 @@ async def _prs(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, state="closed", tokens=["quota"], paths=[], days=180, limit=400
     )
     await repo.merged_prs_full(ORG, NS, [1, 2])
+    # The closing-link catch-up: the ledger's generation, its versions and the bodies
+    await repo.pr_history_generation(ORG, NS)
+    await repo.pr_versions(ORG, NS)
+    await repo.bodies_for(ORG, NS, [1, 2])
     # The ledger leg of code.blame_range, with and without the namespace's branch predicate
     branch = "master" if c["before"] else ""
     await repo.pr_history_in_window(
