@@ -441,7 +441,7 @@ describe("StructureTab", () => {
     vi.mocked(api.applyOntology).mockResolvedValue({ ...planned, applied: { written: 2, skipped: [] } });
     render(<StructureTab />);
     expect(await screen.findByText("2 terms from engineering@1 are pending.")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Accept all 2" }));
+    await userEvent.click(screen.getByRole("button", { name: "Accept all 2 terms from engineering@1" }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Accepted 2 terms from engineering@1.", "ok"));
     expect(vi.mocked(api.planOntology).mock.calls[0][1].keepSource).toBe(true);
     await waitFor(() => expect(screen.getByRole("heading", { name: /^Team vocabulary/ })).toHaveFocus());

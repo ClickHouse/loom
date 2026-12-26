@@ -2,10 +2,12 @@
  * Settings → Structure → More → Add starter vocabulary: the starters listed with their
  * words, the picked one planned, a refused term unticked and locked so "Add 11 terms"
  * stays available, the ticks sent as `only` with Add as, a pick and a re-plan on Add as
- * that leave the focus on their radio and a Retry that moves it to the summary, only the
- * latest plan's answer shown, the first-types line and the types warning following the
- * ticks, a term the apply refuses put back in the table, busy file checks on the plan and
- * the apply and a busy vocabulary said, the newer version line, also over rows a bulk
+ * that leave the focus on their radio and a Retry that moves it to the summary, no Add
+ * while the plan of a new Add as has not answered, only the latest plan's answer shown,
+ * the first-types line and the types warning following the ticks, a term the apply
+ * refuses put back in the table, a busy plan tried once more after the server's wait
+ * unless a newer plan was asked for, busy vocabulary checks on the plan and the apply and
+ * a busy vocabulary said, the newer version line, also over rows a bulk
  * Accept kept, only for a version that adds terms and counting a seed relation the
  * namespace stores no row of, the list's loading, failure and
  * absent states, a plan or an apply a server without starters refused, a viewer's preview,
@@ -24,6 +26,7 @@ import {
   planOntology,
 } from "../../api/structure";
 import { ApiError } from "../../lib/errors";
+import { wait } from "../../lib/wait";
 import { axeViolations } from "../../test/axe";
 import { StarterDialog, newerLines } from "./StarterDialog";
 
@@ -100,6 +103,8 @@ const OLDER = new ApiError({
   },
 });
 const UNSUPPORTED = "This server does not support starter vocabularies yet; try again after its upgrade.";
+const BUSY = new ApiError({ status: 429, code: "RATE_LIMITED", detail: { retry_after_s: 3 } });
+const PENDING = "Pending (extraction uses them once accepted)";
 
 const entry = (name: string, source = ""): OntologyEntry =>
   ({ kind: "entity_type", name, status: "accepted", source }) as OntologyEntry;
@@ -186,7 +191,7 @@ describe("StarterDialog", () => {
     vi.mocked(applyOntology).mockResolvedValue({ ...planned, applied: { written: 2, skipped: [] } });
     const { onApplied } = show();
     await pick(/^Engineering/);
-    await userEvent.click(screen.getByRole("radio", { name: "Pending (accept each first)" }));
+    await userEvent.click(screen.getByRole("radio", { name: PENDING }));
     await waitFor(() =>
       expect(planOntology).toHaveBeenLastCalledWith(scope, { starter: "engineering@1", status: "pending" }),
     );
@@ -212,7 +217,7 @@ describe("StarterDialog", () => {
       vi.mocked(applyOntology).mockResolvedValue({ ...planned, applied: { written: rows.length, skipped: [] } });
       const { onApplied } = show();
       await pick(/^Engineering/);
-      await userEvent.click(screen.getByRole("radio", { name: "Pending (accept each first)" }));
+      await userEvent.click(screen.getByRole("radio", { name: PENDING }));
       await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(2));
       await userEvent.click(await screen.findByRole("button", { name: /^Add \d+ terms?$/ }));
       await waitFor(() => expect(onApplied).toHaveBeenCalled());
@@ -257,11 +262,30 @@ describe("StarterDialog", () => {
     expect(screen.getByRole("radio", { name: /^Customer/ })).toHaveFocus();
     await userEvent.click(retry);
     await waitFor(() => expect(screen.getByText("Add 1 · Refused 0 · 0 same")).toHaveFocus());
-    const pending = screen.getByRole("radio", { name: "Pending (accept each first)" });
+    const pending = screen.getByRole("radio", { name: PENDING });
     await userEvent.click(pending);
     await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(4));
     await frame();
     expect(pending).toHaveFocus();
+  });
+
+  // Fails when the plan of the other Add as is still shown while its re-plan runs or after
+  // it failed, so Add writes the new status under rows and a first-types line that read the
+  // old one.
+  it("shows no Add or first-types line until the plan of a new Add as answers", async () => {
+    vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
+    const first = "billing has no entity types yet: after this, extraction types entities and steers verbs.";
+    vi.mocked(planOntology)
+      .mockResolvedValueOnce(plan([row("service", "add", { type_delta: 1 })], { first_types: first }))
+      .mockRejectedValueOnce(new ApiError({ status: 500, code: "INTERNAL" }));
+    show();
+    await pick(/^Engineering/);
+    expect(screen.getByText(first)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("radio", { name: PENDING }));
+    expect(await screen.findByText("Could not check the starter vocabulary.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add 1 term" })).toBeNull();
+    expect(screen.queryByText(first)).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
   });
 
   // Fails when an earlier plan answering last replaces the table, so Add sends one starter
@@ -379,21 +403,24 @@ describe("StarterDialog", () => {
     ]);
   });
 
-  // Fails when a busy plan or apply is said as anything but the file checks both spend.
-  it("says when file checks are busy, and sends a lease-busy apply once more before saying so", async () => {
-    const busy = new ApiError({ status: 429, code: "RATE_LIMITED", detail: { retry_after_s: 3 } });
+  // Fails when a busy plan waits for a Retry, or tries a third time, or when a busy plan or
+  // apply names a file, which a starter has none of.
+  it("plans a busy starter once more, then says the vocabulary checks are busy, also on the apply", async () => {
     vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
     vi.mocked(planOntology)
-      .mockRejectedValueOnce(busy)
+      .mockRejectedValueOnce(BUSY)
+      .mockRejectedValueOnce(BUSY)
       .mockResolvedValue(plan([row("service", "add")]));
     vi.mocked(applyOntology)
-      .mockRejectedValueOnce(busy)
+      .mockRejectedValueOnce(BUSY)
       .mockRejectedValue(new ApiError({ status: 503, code: "OVERLOADED", detail: {} }));
     show();
     await userEvent.click(await screen.findByRole("radio", { name: /^Engineering/ }));
-    const said = "Too many file checks in billing right now; try again in 3 s";
+    const said = "Too many vocabulary checks in billing right now; try again in 3 s";
     expect(await screen.findByText(said)).toBeInTheDocument();
     expect(screen.getByText("Could not check the starter vocabulary.")).toBeInTheDocument();
+    expect(planOntology).toHaveBeenCalledTimes(2);
+    expect(wait).toHaveBeenCalledWith(3000);
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     const add = await screen.findByRole("button", { name: "Add 1 term" });
     await userEvent.click(add);
@@ -407,6 +434,26 @@ describe("StarterDialog", () => {
       ),
     ).toBeInTheDocument();
     expect(applyOntology).toHaveBeenCalledTimes(3);
+  });
+
+  // Fails when the second try of a busy plan replaces the plan of a starter picked during
+  // the wait, so Add sends one starter with another's terms.
+  it("drops a busy plan's second try when another starter is picked during the wait", async () => {
+    vi.mocked(listStarters).mockResolvedValue([ENGINEERING, CUSTOMER]);
+    let resume: () => void = () => {};
+    vi.mocked(wait).mockReturnValueOnce(new Promise((resolve) => (resume = resolve)));
+    vi.mocked(planOntology)
+      .mockRejectedValueOnce(BUSY)
+      .mockResolvedValue(plan([row("account", "add")], { version: "customer@1" }));
+    show();
+    await userEvent.click(await screen.findByRole("radio", { name: /^Engineering/ }));
+    const retrying = "Too many vocabulary checks in billing right now; trying again in 3 s";
+    expect(await screen.findByText(retrying)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("radio", { name: /^Customer/ }));
+    await screen.findByRole("checkbox", { name: "Add account" });
+    await act(async () => resume());
+    expect(planOntology).toHaveBeenCalledTimes(2);
+    expect(planOntology).toHaveBeenLastCalledWith(scope, { starter: "customer@1", status: "accepted" });
   });
 
   it("says a newer version is available from the listed sources, rows a bulk Accept kept included", () => {

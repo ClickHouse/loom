@@ -874,6 +874,25 @@ def test_a_starter_s_apply_sends_the_version_its_plan_previewed(
     assert sent == ["engineering", "engineering@1"]
 
 
+def test_a_busy_starter_plan_is_said_as_vocabulary_checks(
+    server: Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a starter's busy plan names a file, which a starter has none of."""
+
+    async def sleep(s: float) -> None:
+        pass
+
+    monkeypatch.setattr("loom.cli_ontology.asyncio.sleep", sleep)
+    limited = {"detail": {"code": "RATE_LIMITED", "retry_after_s": 3}}
+    # more 429s than the client's pacing and the command's one retry send
+    server.plans = [httpx.Response(429, headers={"Retry-After": "3"}, json=limited)] * 50
+    assert _run(capsys, "apply", "--starter", "engineering") == (
+        1,
+        "",
+        "loom ontology apply: Too many vocabulary checks in billing right now; try again in 3 s\n",
+    )
+
+
 @pytest.mark.parametrize(
     ("argv", "said"),
     [
