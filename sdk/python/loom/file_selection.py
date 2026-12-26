@@ -284,15 +284,17 @@ def _checked_files(namespace: str, preview: Mapping[str, Any]) -> dict[str, str]
     return _preview_files(rows, namespace, commit)
 
 
+_WHERE = re.compile(
+    r"(?<!\.)(?<!::)\bwhere\s+(?:is|are|was|were|do|does|did|can|could|should|would|will|"
+    r"may|might|has|have|to)\b",
+    re.IGNORECASE,
+)
+
+
 def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
     """Hold back a short list when the query asks for more locations."""
     # Count question phrases so a SQL keyword or Query.where cannot add a question.
-    questions = re.finditer(
-        r"(?<!\.)(?<!::)\bwhere\s+(?:is|are|was|were|do|does|did|can|could|should|would|will|"
-        r"may|might|has|have|to)\b",
-        query,
-        re.IGNORECASE,
-    )
+    questions = _WHERE.finditer(query)
     for count, _ in enumerate(questions, start=1):
         if count > len(paths):
             return ()
