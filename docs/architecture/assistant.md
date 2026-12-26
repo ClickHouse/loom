@@ -324,6 +324,7 @@ same fields.
 | `date`, `date_kind`         | The modified date, else the created one, and which one it is. |
 | `synced_at`                 | When its source last confirmed the copy current.              |
 | `source`, `source_kind`     | The source that wrote the copy, and its kind.                 |
+| `discussion`, `topic`       | `chat` or `meeting` for a discussion, and its topic, if any.  |
 | `status`                    | Its lifecycle status, as its read served it.                  |
 | `authority`                 | How far readers may rely on its source, as graded.            |
 | `complete`                  | Whether the read covered the item whole.                      |
@@ -347,8 +348,14 @@ each prefix stripped and named once), each empty or false when not sent: `predic
 when it sent neither bound). From the answer it has `documents`, `truncated` and `cut`
 (the cut's reason).
 
+A citation of a discussion takes `discussion` and `topic`, such as a channel, from the
+hit's `discussion` block, so a client can show a chat citation as a conversation rather
+than a document. A server one release behind sends neither, and such a citation reads as
+a document.
+
 A document citation whose read carried no title, link or date, such as a
 `knowledge.grep` line, takes them from the document's live row, in one read per answer.
+The row also says whether the document is a discussion, but names no topic.
 That read runs only at addresses a verified receipt named and only in the answer's
 namespace, which is never a mirror's, so no mirror row is read. A failed read leaves the
 fields the receipt gave and notes the degradation; the citation stays verified. Nothing

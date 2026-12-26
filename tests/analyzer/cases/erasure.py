@@ -857,7 +857,8 @@ async def _outside_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _speaker_items(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A speaker saga's write-ahead lists, a page at a time from the first and after an
     item, in one namespace and in every one, the values of a page's addresses, the
-    preview record a confirmation reads (its marker, then its documents by address), what
+    preview record a confirmation reads (its marker, then its documents by address, and
+    the person hashes it found by a participant's stored identity), what
     its rollout gate reads (a per-item derived row, a copy of the person's), and what a
     person export reads of it (the markers of its namespaces, the namespaces that hold a
     derived row, the keys it holds as a row that covers, in a covering state and not built
@@ -870,6 +871,7 @@ async def _speaker_items(ch: RecordingCH, c: dict[str, Any]) -> None:
             await store.page(ORG, _ID, "document", ns, after, 1000, requested_at=at, ch=ch)
     await store.values(ORG, _ID, "held", "n", ["doc://a", "doc://b"], ch=ch)
     await store.read_preview(ORG, _ID, "n", ch=ch)
+    await store.read_identified(ORG, _ID, ["n", "n2"], limit=21, ch=ch)
     await store.preview_page(ORG, _ID, store.PREVIEW_DOC, "n", "doc://a", 1000, ch=ch)
     await store.preview_values(ORG, _ID, store.PREVIEW_RUNS, "n", ["doc://a", "doc://b"], ch=ch)
     await store.preview_markers(ORG, _ID, ["n", "n2"], younger_than=timedelta(days=1), ch=ch)

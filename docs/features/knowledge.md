@@ -6112,9 +6112,11 @@ source's details: its title, status (`ok`, `pending`, `no_permission`, `no_acces
 `too_large` or `failed`), when its last complete listing started, its carried fields'
 names by id, the counts, and the withheld items by repository. A board approved since
 the last turn is no longer proposed. A board whose links the link writer refuses reads
-`failed`, its error naming the reasons: a namespace's own `member_of` that declares
-attributes of its own is served as registered, so it must declare `status` and
-`field.*` as well for board links to be written under it.
+`failed`, its error naming the reasons. A namespace's own `member_of` that sets any
+relation field (an inverse, a direction, an authority class, endpoint types, attributes
+or aliases) is served as registered, without the seed's attributes, so it must declare
+`status` and `field.*` as well for board links to be written under it: one registered
+with endpoint types alone fails every board with `attribute_unknown`.
 
 In the dashboard, Edit items shows a **Boards** field on each repository: its selected
 boards with their titles and statuses, the boards proposed for its owner, and **Another
@@ -6344,8 +6346,9 @@ unchanged record is left as it is. The first row of a key wins; a later one is c
 `duplicate_key`.
 
 A failed run is recorded with its code: more rows than the bound (`row_cap`), a read cut short
-of it by a bound of the operation's own, such as a mapped operation's `max_rows`
-(`operation_cap`), an answer past a size bound, the live answer's or a mapped operation's
+of it by a bound of the operation's own, such as a mapped operation's `max_rows`, or its rows
+trimmed to its `max_result_bytes` by its source worker (`operation_cap`), an answer whose body
+was past a size bound as it was read, the live answer's or a mapped operation's
 `max_result_bytes` (`too_large`), more than 1,000 partitions, counting those the
 [removal guard](#a-held-partition) holds (`too_many_partitions`), an upstream refusal or a row
 estimate past the operation's `estimate_max_rows` (`refused`), an operation the upstream no

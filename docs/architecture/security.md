@@ -1359,7 +1359,9 @@ that row's label (`row_labels`). `audit.list`, a namespace snapshot's audit tail
 label scope admits the label, as a read of the row would, and no answer carries the label.
 A label that cannot be read lists the row to nobody, and a scope that cannot be loaded
 fails the call
-([audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows)).
+([audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows)). The request
+ledger row of a request that wrote, removed or was served such a row keeps no payload
+([the request ledger of labelled rows](labels.md#the-request-ledger-of-labelled-rows)).
 
 `credentials.list` and `delegation.list` list rows that each name several namespaces, and
 `delegation.revoke` names a consent by its id alone. All three declare

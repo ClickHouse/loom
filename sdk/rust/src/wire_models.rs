@@ -15912,6 +15912,17 @@ pub enum AssistantCitationDateKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum AssistantCitationDiscussion {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "meeting")]
+    Meeting,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum CitationDocSetMatch {
     #[serde(rename = "any")]
     Any,
@@ -16012,6 +16023,10 @@ pub struct AssistantCitation {
     pub source: String,
     #[serde(default = "default_assistant_citation_source_kind")]
     pub source_kind: String,
+    #[serde(default = "default_assistant_citation_discussion")]
+    pub discussion: AssistantCitationDiscussion,
+    #[serde(default = "default_assistant_citation_topic")]
+    pub topic: String,
     #[serde(default = "default_assistant_citation_tags")]
     pub tags: Vec<String>,
     #[serde(default = "default_assistant_citation_snippet")]
@@ -161382,6 +161397,12 @@ fn default_assistant_citation_source() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_assistant_citation_source_kind() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_discussion() -> AssistantCitationDiscussion {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_topic() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_assistant_citation_tags() -> Vec<String> {

@@ -83,6 +83,7 @@ UNBOUNDED: dict[str, str] = {
     "server/auth/keyring.py::_warned": _CODE_KEYED,
     "server/auth/machines.py::_discovered": "code-keyed: the issuers of the trusts an operator registered",
     "server/auth/namespace_labels.py::_unread_at": "per-org: an org whose label removals were unread, dropped at its next good read",
+    "server/auth/namespace_labels.py::_sets_unread_at": "per-org: an org whose label sets were unread, dropped at its next good read",
     "server/auth/oauth.py::_exchanging": _IN_FLIGHT,
     "server/auth/oauth.py::_refused_logged_at": _CODE_KEYED,
     "server/auth/tenancy.py::_held": _PER_ORG,

@@ -845,6 +845,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.knowledge.domain.docset:facet_sql": _FACET_TERM,
     "server.tracker.domain.store_loom:_render_bound": _BUILDER,
+    "server.tracker.store.source.items:located": (
+        "runs `store_loom.located_sql` under the label condition of the request's read scope "
+        "(`SourceBase.read_scope`), which the gate takes from `label_scope.namespaces_sql` "
+        "(`loom_gate.read_scope`)"
+    ),
     "server.knowledge.store.document_facets:facets_record": _ADMITTED,
     **dict.fromkeys(
         (

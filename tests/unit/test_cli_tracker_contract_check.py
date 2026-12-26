@@ -284,7 +284,7 @@ def test_a_binding_on_loom_s_store_is_checked_from_its_spec(
     async def _read(*args: Any, **kw: Any) -> None:
         raise AssertionError("the CLI has no caller to count the health under")
 
-    good = store_loom.spec_json(store_loom.default_spec(["team"]))
+    good = store_loom.default_spec(["team"]).stored
     bound = SimpleNamespace(database="", org="acme", store="loom", store_spec_json=good)
     eps = {"bound": bound}
     monkeypatch.setattr(sources, "endpoints", lambda: eps)
