@@ -151,6 +151,7 @@ _revalidation: Any = None
 _change_requests_written: Any = None
 _board_items: Any = None
 _decision_cascade: Any = None
+_decision_lineage: Any = None
 _turn_map_writes: Any = None
 _person_identified: Any = None
 _person_address: Any = None
@@ -215,6 +216,7 @@ _answer_feedback: Any = None
 _assistant_charts_dropped: Any = None
 _assistant_sink_withheld: Any = None
 _answer_judgments: Any = None
+_quote_checks: Any = None
 _agents_provisioned: Any = None
 _delegation: Any = None
 _security_events: Any = None
@@ -244,6 +246,7 @@ _live_handle_refusals: Any = None
 _live_registrations_unsafe: Any = None
 _live_registrations_tier_held: Any = None
 _live_owner_notices: Any = None
+_live_proven: Any = None
 _live_verifies: Any = None
 _fetch_fresh: Any = None
 _live_cancels: Any = None
@@ -1133,13 +1136,20 @@ def _init_ontology_write_instruments(meter: Any) -> None:
 
 
 def _init_lineage_instruments(meter: Any) -> None:
-    """The instrument of the decision cascade."""
-    global _decision_cascade
+    """The instruments of the decision cascade and of a mined decision's placement."""
+    global _decision_cascade, _decision_lineage
     _decision_cascade = meter.create_counter(
         name="loom.decision.cascade",
         description="Mined decisions the decision_cascade pass acted on after their document "
         "left every read or came back, by action: retired, deleted (purged), kept (a person "
         "stood behind it), restored",
+        unit="1",
+    )
+    _decision_lineage = meter.create_counter(
+        name="loom.decision.lineage",
+        description="Mined decisions placed among the extractor's decisions of their scope, "
+        "by outcome: restated (a lineage edge), version, history, proposal, new (written "
+        "under its own key) or deferred (left for the next mining)",
         unit="1",
     )
 
@@ -1683,7 +1693,7 @@ def _init_outbound_screen_instruments(meter: Any) -> None:
     _outbound_screen_unavailable = meter.create_counter(
         name="loom.outbound_screen.unavailable",
         description="Outbound screens that could not run, so their text was withheld, by "
-        "reason (load, over_limit, timeout, classifier, too_long)",
+        "reason (load, over_limit, timeout, classifier, llm_disabled, too_long)",
         unit="1",
     )
 
@@ -1965,7 +1975,7 @@ def _init_live_instruments(meter: Any) -> None:
     work, such as a connected source's search, is not counted (`public_only`)."""
     global _live_legs, _live_leg_duration, _live_breaker_transitions, _live_cache
     global _live_check_failures, _live_registrations_unsafe, _live_registrations_tier_held
-    global _live_owner_notices
+    global _live_owner_notices, _live_proven
     global _live_verifies, _live_cancels, _live_handle_refusals, _fetch_fresh
     _live_legs = meter.create_counter(
         name="loom.live.legs",
@@ -2024,6 +2034,16 @@ def _init_live_instruments(meter: Any) -> None:
         "(refused), or operations whose golden-parameter probe turned failing (probe_failing)",
         unit="1",
     )
+    # A rising share of `skipped` beside `kept` says cited statements leave no record:
+    # their answers read live results not every reader of the namespace reads, their
+    # askers may not write the namespace, their sources are gone or not ClickHouse, or
+    # their records cannot be stored.
+    _live_proven = meter.create_counter(
+        name="loom.live.proven",
+        description="Proven queries, by result: a cited statement kept as a record (kept) or "
+        "not (skipped), or a record a refused statement was offered (returned)",
+        unit="1",
+    )
     # Every `fresh.verify` outside private work. A rising share of `unavailable` or
     # `rate_limited` beside the item states says more fresh reads end with no current
     # state read: the upstream fails, or its budget holds the calls.
@@ -2078,7 +2098,7 @@ def _init_assistant_instruments(meter: Any) -> None:
     global _assistant_turn_key_unchecked, _assistant_duplicate_turns
     global _assistant_wrap_ups, _assistant_recoverable, _answer_record_failures
     global _answer_support, _answer_feedback, _assistant_charts_dropped
-    global _assistant_sink_withheld, _answer_judgments
+    global _assistant_sink_withheld, _answer_judgments, _quote_checks
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -2199,6 +2219,16 @@ def _init_assistant_instruments(meter: Any) -> None:
             " and the reason it left one"
         ),
         unit="{answer}",
+    )
+    # Each check of a citation's quote (a provider citation span's included), and each
+    # citation `require_quotes` refused for carrying none: a rise of `not_found` says
+    # answers quote what they did not read.
+    _quote_checks = meter.create_counter(
+        name="loom.assistant.quote_checks",
+        description=(
+            "Assistant citation quotes checked, by result (found, not_found, length, required)"
+        ),
+        unit="1",
     )
 
 
@@ -2483,6 +2513,18 @@ def record_answer_judgment(*, outcome: str, reason: str) -> None:
                 "reason": "" if judged else (reason if reason in _JUDGE_SKIPS else "error"),
             },
         )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_quote_check(result: str) -> None:
+    """One tick of `loom.assistant.quote_checks`; `result` is `found`, `not_found`,
+    `length` or `required`. Never raises."""
+    if _quote_checks is None:
+        return
+    try:
+        _quote_checks.add(1, attributes={"result": result})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -3404,6 +3446,18 @@ def record_live_owner_notice(*, kind: str) -> None:
 
 
 @public_only
+def record_live_proven(*, result: str, n: int = 1) -> None:
+    """`n` ticks of `loom.live.proven`: `kept`, `skipped` or `returned`, outside private
+    work, such as a refusal inside a mirrored answer. Never raises."""
+    if _live_proven is None:
+        return
+    try:
+        _live_proven.add(n, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_live_cache(*, outcome: str) -> None:
     """One tick of `loom.live.cache`: `hit`, `miss`, `shared`, `left` or `stored`. Never
     raises."""
@@ -4183,6 +4237,16 @@ def record_decision_cascade(action: str, n: int) -> None:
         return
     try:
         _decision_cascade.add(n, attributes={"action": action})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_decision_lineage(outcome: str) -> None:
+    """Count one mined decision placed with `outcome`. Never raises."""
+    if _decision_lineage is None:
+        return
+    try:
+        _decision_lineage.add(1, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

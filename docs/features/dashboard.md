@@ -2937,10 +2937,17 @@ the tooltip says whether it was created or last changed then), linking to its pa
 source in a new tab when it has an https link, else to the document in the Library (in
 place for the header's namespace, otherwise loading the Library on the namespace it was read
 in), a help citation found in the build's
-docs linking its section on the docs site, and any citation not found reading "not
+docs linking its section on the docs site, a citation that quotes what it rests on showing
+its verified quote in quotation marks under its row
+([quotes](../architecture/assistant.md#quotes)), and any citation not found reading "not
 confirmed" with why, linking nowhere, and a label for the answer's
 [support](../architecture/assistant.md#support), none on an answer that makes no claim,
-such as a greeting or an abstention. An answer that wrapped up before a hard budget says
+such as a greeting or an abstention. When a citation or name fails its check, the answer
+writes its text once more
+([the correction turn](../architecture/assistant.md#the-correction-turn)): the text
+streamed so far is cleared, the steps stay, and the text that follows replaces it: the
+corrected text, or the first one again when the correction turn cannot finish. An answer
+that wrapped up before a hard budget says
 so next, "I stopped early; not checked: Searching memories." or, when no call was refused,
 "I stopped early." ([wrap-up](../architecture/assistant.md#wrap-up)). An abstention lists,
 before any sources, what it
@@ -3218,7 +3225,11 @@ with **Undo**, which has no clock: the rejects are held while it shows, and Undo
 nothing and gives the drafts their buttons back. They are sent when the notice leaves (its
 close button, or pushed off by later notices), before the card is read again (the card
 says "Sending 1 reject…"), when the card closes, and as the page goes; a reject that fails
-gives its draft its buttons back and says why. Each ontology draft shows its drafted
+gives its draft its buttons back and says why. As the page goes, each namespace's held
+rejects are sent as one `namespace.apply_ontology`, which stores each draft rejected, keeps
+a name stored since the drafts were read as it is, and skips one it refuses; with no page
+to say so, a reject past the page's keepalive budget, or refused, comes back as a draft on
+the next read. Each ontology draft shows its drafted
 **Description** ("No description drafted" when empty). All of this is unavailable, with
 the reason, to a role below admin. **Draft from code**, a toggle drawn pressed while on,
 reads the card again with entity types drafted from the domain types in the namespace's

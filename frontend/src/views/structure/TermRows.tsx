@@ -1,7 +1,7 @@
-import { memo, useId, useLayoutEffect, useRef } from "react";
+import { type CSSProperties, memo, useId, useLayoutEffect, useRef } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
-import type { ConfirmAnswer, InheritedAction, OntologyEntry } from "../../api/structure";
+import { type ConfirmAnswer, type InheritedAction, type OntologyEntry, starterOf } from "../../api/structure";
 import { ListRow, ListTime, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { RowMenu, type RowMenuItem } from "../../components/ui/RowMenu";
@@ -34,7 +34,8 @@ export type RowAction = "accept" | "reject" | "retire" | "restore" | "restore_pe
  *  or starter set. */
 export function sourceLine(source: string | undefined): string {
   if (!source) return "";
-  if (source.startsWith("starter:")) return docsText("ui.structure.source_starter", { starter: source.slice(8) });
+  const starter = starterOf(source);
+  if (starter !== null) return docsText("ui.structure.source_starter", { starter });
   if (!source.startsWith("file:")) return "";
   const label = source.slice(5);
   if (!label) return docsText("ui.structure.source_file_unnamed");
@@ -204,7 +205,7 @@ export const TermRow = memo(function TermRow({
       })),
   ];
   return (
-    <li style={depth ? { paddingInlineStart: `${depth * 1.5}rem` } : undefined}>
+    <li className="term-depth" style={depth ? ({ "--depth": depth } as CSSProperties) : undefined}>
       <ListRow
         trailing={
           <div className="list-row-control flex shrink-0 items-center gap-2">
