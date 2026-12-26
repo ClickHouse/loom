@@ -257,7 +257,9 @@ class _Turn:
             )
         if held is None:
             raise GenerationGone(f"generation {g} of the build is gone")
-        return ivf_routers.centroids_of(held, g, {**self.detail, "fresh_rows": fresh_rows})
+        return ivf_routers.centroids_of(
+            held, g, {**self.detail, vector_ivf_maintenance.FRESH_ROWS: fresh_rows}
+        )
 
     async def still_stored(self) -> None:
         """GenerationGone when an erasure deleted the build's generation since the turn
@@ -1051,7 +1053,7 @@ async def serve_generation(
     `facts` and the fresh tier's rows (`sizes`): reads of an `ivf` namespace route by
     it, and its writers assign by it, from then on."""
     record = {key: facts.get(key) for key in SERVED_FACTS}
-    record["fresh_rows"] = sizes.get(0, 0)
+    record[vector_ivf_maintenance.FRESH_ROWS] = sizes.get(0, 0)
     await index_state.write_slot(
         DOCUMENT_INDEX,
         org,

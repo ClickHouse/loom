@@ -19,7 +19,7 @@ module ClickHouse
         "assistant.ask" => OpSpec.new("assistant.ask", "assistant", "ask", false, false, "viewer", "stable", %w[audience org namespace question history answer_chars turn_key history_budget_chars effort namespaces live charts include_per_item].freeze, %w[org namespace question].freeze, false),
         "assistant.feedback.close" => OpSpec.new("assistant.feedback.close", "assistant", "feedback_close", true, false, "admin", "experimental", %w[org run_id labeler].freeze, %w[org run_id labeler].freeze),
         "assistant.feedback.list" => OpSpec.new("assistant.feedback.list", "assistant", "feedback_list", true, false, "admin", "experimental", %w[audience org namespace since until labels labeler_kind run_id include_notes open_only limit cursor include_per_item].freeze, %w[org namespace].freeze, false),
-        "assistant.feedback.submit" => OpSpec.new("assistant.feedback.submit", "assistant", "feedback_submit", true, false, "viewer", "stable", %w[org run_id label note].freeze, %w[org run_id label].freeze),
+        "assistant.feedback.submit" => OpSpec.new("assistant.feedback.submit", "assistant", "feedback_submit", true, false, "viewer", "stable", %w[org run_id label note].freeze, %w[org run_id label].freeze, false),
         "audit.list" => OpSpec.new("audit.list", "audit", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace event_type resolver_memory_ids actor since until limit cursor fields document document_source document_day term_kind term_name mirror_purges].freeze, %w[org].freeze),
         "audit.reads" => OpSpec.new("audit.reads", "audit", "reads", true, true, "viewer", "experimental", %w[reply_chars org namespace actor bot person source_id item request_id run since until limit cursor].freeze, %w[org].freeze),
         "blacklist.add" => OpSpec.new("blacklist.add", "blacklist", "add", true, false, "writer", "experimental", %w[org namespace pattern pattern_type scope reason created_by sweep].freeze, %w[org namespace pattern].freeze),
@@ -1167,7 +1167,7 @@ module ClickHouse
           call_op("assistant.feedback.list", body, fields, request_options)
         end
 
-        # `assistant.feedback.submit` (viewer, Idempotency-Key).
+        # `assistant.feedback.submit` (viewer, Idempotency-Key, no replay).
         # Required: org, run_id, label.
         def feedback_submit(body = nil, request_options: nil, **fields)
           call_op("assistant.feedback.submit", body, fields, request_options)
@@ -2241,7 +2241,7 @@ module ClickHouse
       # The `facts.*` operations.
       class FactsOps < OpGroup
         # `facts.expire_by_adapter` (admin, experimental).
-        # Tombstone graph-level triples emitted by a specific extractor
+        # Delete for good one extractor adapter's triples, leaving the memories they came from.
         # Required: org, namespace, adapter_name.
         def expire_by_adapter(body = nil, request_options: nil, **fields)
           call_op("facts.expire_by_adapter", body, fields, request_options)

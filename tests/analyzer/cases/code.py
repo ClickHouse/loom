@@ -473,6 +473,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.chunk_hashes_for_symbols(
         ORG, NS, ["s1"], rows=[{"symbol_id": "s1", "path": "src/a.py", "start_line": 3}]
     )
+    await repo.chunk_hashes_for_symbols(ORG, NS, ["s1", "s2"])
     await repo.symbol_ids_for_names(ORG, NS, ["f"])
     # The ids a memory link's callees and callers are read by, with the members of a class
     await repo.ids_at_paths(ORG, NS, [("src/a.py", "m::A")], members=tests_flag)
