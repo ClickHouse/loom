@@ -540,6 +540,17 @@ def test_the_wide_statement_keeps_as_many_rows_of_a_key_as_the_window(
     assert wide["per_key"] == per_key
 
 
+@pytest.mark.parametrize("entities", [["vendor"], []])
+def test_exact_key_carries_its_own_entities_privately(entities: list[str]) -> None:
+    from server.memory.app.search.key_match import _key_match_hit
+
+    row = {"memory_key": "billing/review", "entities": entities}
+    hit = _key_match_hit("n", row, 1.0, 0.3, exact_key=True)
+    assert hit._row_entities == tuple(entities)
+    assert not hit.entities
+    assert "_row_entities" not in hit.model_dump()
+
+
 def test_exact_key_keeps_speaker_and_subject_when_the_vector_pool_missed_the_row() -> None:
     from server.memory.app.search.key_match import _key_match_hit
 
@@ -616,6 +627,7 @@ async def test_a_named_key_keeps_the_newest_row_of_each_session(
     row = {
         **identity,
         "version": exact,
+        "entities": ["vendor"],
         "strength": 1,
         "status": "active",
         "tags": ["speaker:riley", "about:other"],
@@ -628,6 +640,7 @@ async def test_a_named_key_keeps_the_newest_row_of_each_session(
     await _run_key_match_pool(ctx)
     kept, other = ctx.all_hits
     assert kept.version == max(exact, pooled)
+    assert kept._row_entities == (("vendor",) if exact >= pooled else None)
     assert other is second
     if exact > pooled or (exact == pooled and source != "fact"):
         assert (kept.source, kept.status, kept.speaker, kept.about_other) == (

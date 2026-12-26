@@ -127,6 +127,71 @@ async def test_only_the_memory_section_answers_with_the_typed_rows() -> None:
     ), legs
 
 
+@pytest.mark.parametrize("has_account", [True, False])
+async def test_an_exact_key_uses_the_entities_of_the_unpublished_version(has_account: bool) -> None:
+    """The matching row can be outside the vector window. Only its new entities count,
+    even when the published copy still names an account."""
+    from types import SimpleNamespace
+
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.retrieval import gap_leg
+    from server.memory.app.search import type_check
+    from server.memory.app.search.key_match import _run_key_match_pool
+    from server.memory.store.rows import build_embedding_row
+
+    key = "billing/review"
+    published = {"directory": ("about vendor monthly payments", "account")}
+    if not has_account:
+        published[key] = ("about vendor old payment terms", "account")
+    org, ns = await _namespace("gap-type", published)
+    vector = [0.1] * 3072
+    row = build_embedding_row(
+        org=org,
+        namespace=ns,
+        agent=AGENT,
+        user_id="-",
+        session_id="-",
+        memory_key=key,
+        memory_type="semantic",
+        content_excerpt="New payment terms",
+        entities=["vendor"] if has_account else [],
+        embedding_model="m",
+        embedding_dim=len(vector),
+        embedding=vector,
+        version=12,
+    )
+    inp = MemorySearchInput(
+        org=org,
+        namespace=ns,
+        agent=AGENT,
+        query=key,
+        entity_type="account",
+        key_match_mode="always",
+        search_mode="semantic",
+        top_k=1,
+    )
+    scope = await type_check.settle(inp, [ns])
+    if not has_account:
+        # A large type checks the rows after ranking, without narrowing the leg.
+        scope.names[ns] = None
+    ctx = SimpleNamespace(
+        input=inp,
+        namespaces=[ns],
+        all_hits=[],
+        actual_work={},
+        query_vec=vector,
+        embedder=SimpleNamespace(model_name="m"),
+        endpoint=None,
+        query_shape="",
+        overlays={ns: gap_leg.overlay([row], {(AGENT, "-", "-", key): 12})},
+        type_scope=scope,
+    )
+    await _run_key_match_pool(ctx)
+    assert [(h.memory_key, h.version) for h in ctx.all_hits] == [(key, 12)]
+    kept = await type_check.enforce_entity_type(ctx, ctx.all_hits)
+    assert [h.memory_key for h in kept] == ([key] if has_account else [])
+
+
 async def test_a_name_cannot_promote_an_untyped_row_over_the_requested_accounts() -> None:
     """The same key can be a lookup and a reference in an account's notes."""
     key = "payments/invoices/retry"

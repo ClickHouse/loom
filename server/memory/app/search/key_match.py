@@ -513,6 +513,8 @@ def _key_match_hit(
         score_components={} if exact_key else {"key_match": strength},
     )
     _stamp_row_tags(hit, row.get("tags"))
+    if (entities := row.get("entities")) is not None:
+        hit._row_entities = tuple(entities)
     hit._row_identity = row_identity(row)
     hit._row_namespace = row_namespace(row)
     hit._row_content_sha256 = hash_text(row.get("content_sha256"))
@@ -555,6 +557,9 @@ def _merge_named(ctx: SearchContext, rows: _NamespaceRows, floor: float) -> int:
             hits.append(hit)
         elif _row_priority(hit) > _row_priority(hits[slot]):
             hits[slot] = hit
+        elif hits[slot].version == hit.version and hits[slot]._row_entities is None:
+            # Keep the ranked slot and the entities this read found for that version.
+            hits[slot]._row_entities = hit._row_entities
 
     name = ctx.input.query.strip()
     for h in ctx.all_hits:
