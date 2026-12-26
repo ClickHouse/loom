@@ -59,9 +59,9 @@ interface Props {
 /**
  * Namespace-level settings, on the General, Answers, Governance and Vector search tabs for
  * a caller who manages the namespace, a repository's included. Below that the dialog is one
- * pane with no tab bar: General with every field locked, then the vector search method
- * read-only. SEPARATE from MembersDialog so admins don't accidentally flip namespace-wide
- * knobs while doing per-person invitations.
+ * pane with no tab bar: General with every field locked, then the vector search methods
+ * of every class and scope, read-only. SEPARATE from MembersDialog so admins don't
+ * accidentally flip namespace-wide knobs while doing per-person invitations.
  *
  * Members dialog = "people in this namespace + their roles"
  * Settings dialog = "what is this namespace"

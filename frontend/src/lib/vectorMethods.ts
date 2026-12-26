@@ -140,6 +140,14 @@ export const CLASS_LABEL: Record<VectorClass, string> = {
   other: "Other",
 };
 
+// A method or class a later server adds reads as it is sent, in every place that names it.
+/** A method's name. */
+export const methodLabel = (method: string): string => METHOD_LABEL[method as VectorSearchMethod] ?? method;
+/** A method's name in a sentence. */
+export const methodWord = (method: string): string => METHOD_SHORT[method as VectorSearchMethod] ?? method;
+/** A vector class's name. */
+export const classLabel = (vectorClass: string): string => CLASS_LABEL[vectorClass as VectorClass] ?? vectorClass;
+
 /** Where a scope's index stands, as the status answers it. */
 export type VectorPhase =
   | "ready"
@@ -180,12 +188,15 @@ const TRANSIENT: ReadonlySet<string> = new Set([
   "warming",
 ]);
 
-/** Whether a scope follows a class default of a graph or clusters that no build reads: it
- *  waits for no build until the method is set for it, whatever its phase says. */
-export const followsUnbuilt = (s: Pick<VectorScopeStatus, "reason">): boolean => s.reason === "default_not_built";
+/** Whether a scope follows a class default of a graph or clusters, which no build reads:
+ *  its phase says `queued` for a build that begins only once the method is set for it,
+ *  whatever reason the server gives for its scan. The command line's `follows_unbuilt`
+ *  (server/cli/knowledge_vector_search.py) is tested against the same scopes. */
+export const followsUnbuilt = (s: Pick<VectorScopeStatus, "source" | "configured" | "phase">): boolean =>
+  s.source === "default" && (s.configured === "hnsw" || s.configured === "ivf") && s.phase === "queued";
 
 /** Whether the scope's phase moves on by itself. */
-export const transient = (s: Pick<VectorScopeStatus, "phase" | "reason">): boolean =>
+export const transient = (s: Pick<VectorScopeStatus, "source" | "configured" | "phase">): boolean =>
   TRANSIENT.has(s.phase) && !followsUnbuilt(s);
 
 /** The phase with the server's whole percent where it sends one, never rounded or
@@ -200,7 +211,7 @@ export function progressText(s: Pick<VectorScopeStatus, "phase" | "progress">): 
  *  cluster, whose sentence says why) is left out. */
 export function servingText(s: Pick<VectorScopeStatus, "serving" | "clusters">): string {
   const clusters = s.serving === "ivf" && s.clusters ? `, ${fmtInt(s.clusters)} clusters` : "";
-  return `Serving ${METHOD_SHORT[s.serving] ?? s.serving}${clusters}`;
+  return `Serving ${methodWord(s.serving)}${clusters}`;
 }
 
 /** A class's coded copy, with the status's own progress figure:
@@ -268,12 +279,12 @@ export function methodAlert(
   const past = t.threshold_state === "report" || t.threshold_state === "over";
   if (!past && !notHelping) return null;
   const bound = t.binding
-    ? bindingText(t.binding, t.share, METHOD_SHORT[t.evaluated_method], t.filtered_share ?? null)
+    ? bindingText(t.binding, t.share, methodWord(t.evaluated_method), t.filtered_share ?? null)
     : null;
   const advice = t.recommended.length
-    ? `Recommended: ${t.recommended.map((m) => METHOD_LABEL[m]).join(", ")}.`
+    ? `Recommended: ${t.recommended.map(methodLabel).join(", ")}.`
     : noRecommendationText(s.scope, t.pending_build, t.graph_refused);
-  const head = `${CLASS_LABEL[vectorClass]} · ${scopeLabel(s)}: `;
+  const head = `${classLabel(vectorClass)} · ${scopeLabel(s)}: `;
   if (!past) {
     const why = bound && (t.binding === "filtered_share" || t.binding === "below_minimum") ? `: ${bound}` : "";
     return `${head}the graph is not helping its searches${why}. ${advice}`;

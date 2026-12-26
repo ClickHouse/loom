@@ -436,7 +436,9 @@ describe("NamespaceVectorSearchControl", () => {
     expect(within(dialog()).getByRole("radio", { name: "Compressed scan" })).toBeChecked();
     expect(sets()).toEqual([]);
     cleanup();
-    await show(answer({ documents: [scope({ configured: "hnsw", reason: "default_not_built", refused })] }));
+    await show(
+      answer({ documents: [scope({ configured: "hnsw", phase: "queued", reason: "default_not_built", refused })] }),
+    );
     await change(WHOLE);
     const radio = within(dialog()).getByRole("radio", { name: "Graph index (HNSW)" });
     expect(radio).toBeChecked();
@@ -583,28 +585,52 @@ describe("NamespaceVectorSearchControl", () => {
   });
 
   // Fails when a scope that follows a graph default no build reads says it waits for a
-  // build, is read again for ever, or cannot be set to the method that builds it.
-  it("sets a scope that follows an unbuilt default to that default's own method", async () => {
-    const waits =
-      "No build begins for a scope that follows the class default, HNSW; compressed scan serves until HNSW is set for it.";
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    await show(
-      answer({
-        documents: [scope({ configured: "hnsw", phase: "queued", reason: "default_not_built", detail: waits })],
-      }),
-    );
-    const cell = row("Documents", "Whole namespace");
-    expect(within(cell).getByText(waits)).toBeInTheDocument();
-    expect(within(cell).queryByText("Waiting for a build slot")).toBeNull();
-    await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
-    expect(sent("knowledge.vector_search_status")).toHaveLength(1);
-    await change(WHOLE);
-    expect(within(dialog()).getByRole("radio", { name: "Graph index (HNSW)" })).toBeChecked();
-    expect(sets()).toEqual([{ org: "dev", namespace: "docs", method: "hnsw", dry_run: true }]);
-    expect(confirm()).toHaveTextContent("Confirm");
-    expect(confirm()).not.toHaveAttribute("aria-disabled");
-    expect(await axeViolations(dialog())).toEqual([]);
-  });
+  // build, is read again for ever, or cannot be set to the method that builds it, for any
+  // reason the server gives for its scan: the documents whole namespace's, memory's, or
+  // every index switched off.
+  it.each([
+    [
+      "documents",
+      "default_not_built",
+      WHOLE,
+      "No build begins for a scope that follows the class default, HNSW; compressed scan serves until HNSW is set for it.",
+      null,
+    ],
+    ["memory", "not_built", MEMORY, "The graph is not built; compressed scan serves until it is.", null],
+    [
+      "documents",
+      "disabled",
+      WHOLE,
+      "Graph and cluster indexes are switched off on this deployment (vector_index_memory_budget_bytes is 0); compressed scan serves.",
+      "Graph and cluster indexes are switched off on this deployment (vector_index_memory_budget_bytes is 0). Ask a platform admin to turn them back on.",
+    ],
+  ] as const)(
+    "reads a %s scope on an unbuilt default (%s) once, and sets it to that default's method",
+    async (cls, reason, button, waits, refusal) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const refused = refusal ? { hnsw: refusal } : {};
+      await show(answer({ [cls]: [scope({ configured: "hnsw", phase: "queued", reason, detail: waits, refused })] }));
+      const cell = row(cls === "memory" ? "Memory" : "Documents", "Whole namespace");
+      expect(within(cell).getByText(waits)).toBeInTheDocument();
+      expect(within(cell).queryByText("Waiting for a build slot")).toBeNull();
+      await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
+      expect(sent("knowledge.vector_search_status")).toHaveLength(1);
+      await change(button);
+      expect(within(dialog()).getByRole("radio", { name: "Graph index (HNSW)" })).toBeChecked();
+      expect(within(dialog()).queryByText(/Waiting for a build slot/)).toBeNull();
+      if (refusal) {
+        // Every index switched off refuses the graph: nothing to weigh.
+        expect(sets()).toEqual([]);
+        expect(confirm()).toHaveAttribute("aria-disabled", "true");
+        return;
+      }
+      const target = cls === "memory" ? { vector_class: "memory" } : {};
+      expect(sets()).toEqual([{ org: "dev", namespace: "docs", method: "hnsw", ...target, dry_run: true }]);
+      expect(confirm()).toHaveTextContent("Confirm");
+      expect(confirm()).not.toHaveAttribute("aria-disabled");
+      expect(await axeViolations(dialog())).toEqual([]);
+    },
+  );
 
   // Fails when a dry run of clusters below the threshold claims a cluster count.
   it("shows no clusters for an ivf dry run read as one cluster, and its warning", async () => {

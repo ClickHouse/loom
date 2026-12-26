@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { VectorScopeThreshold, VectorSearchStatus } from "../api";
+import type { VectorScopeStatus, VectorScopeThreshold, VectorSearchStatus } from "../api";
 import fixture from "./vectorBindingText.fixture.json";
 import progress from "./vectorStatusProgress.fixture.json";
 import { loadHref } from "./state";
@@ -12,9 +12,13 @@ import {
   PHASE_TEXT,
   bindingText,
   budgetText,
+  classLabel,
   copyText,
   durationText,
+  followsUnbuilt,
   methodAlert,
+  methodLabel,
+  methodWord,
   noRecommendationText,
   percent,
   progressText,
@@ -87,6 +91,16 @@ describe("vector method words", () => {
     expect(Object.keys(CLASS_LABEL)).toHaveLength(7);
   });
 
+  // Fails when a method or class a later server adds renders as "undefined".
+  it("name a method or class a later server adds by its id", () => {
+    expect([methodLabel("hnsw"), methodWord("hnsw"), classLabel("memory")]).toEqual([
+      "Graph index (HNSW)",
+      "HNSW",
+      "Memory",
+    ]);
+    expect([methodLabel("later"), methodWord("later"), classLabel("later")]).toEqual(["later", "later", "later"]);
+  });
+
   it("name each scope, its label first, and a viewer's agent scope by its place", () => {
     expect(scopeLabel({ scope: "" })).toBe("Whole namespace");
     expect(scopeLabel({ scope: "private" })).toBe("Private memories");
@@ -131,8 +145,21 @@ describe("a scope's phase, progress and serving line", () => {
   // from one fixture.
   it("word every phase as the command line does, and poll only one that moves by itself", () => {
     expect(PHASE_TEXT).toEqual(progress.phase_text);
-    const moving = Object.keys(PHASE_TEXT).filter((phase) => transient({ phase }));
+    const moving = Object.keys(PHASE_TEXT).filter((phase) =>
+      transient({ phase, source: "override", configured: "hnsw" }),
+    );
     expect(moving).toEqual(["queued", "building", "verifying", "backfilling", "clustering", "warming"]);
+  });
+
+  // Fails when a scope that follows a graph or clusters default no build reads is taken
+  // to wait for a build by one reason it is scanned for, or read again for ever, or when
+  // the command line words it apart: test_cli_vector_search_progress.py reads the same scopes.
+  it("take a queued scope on a graph or clusters default for one that waits for no build", () => {
+    for (const { follows, scope } of progress.follows_unbuilt) {
+      const s = scope as unknown as VectorScopeStatus;
+      expect(followsUnbuilt(s), JSON.stringify(scope)).toBe(follows);
+      if (follows) expect(transient(s)).toBe(false);
+    }
   });
 
   // Fails when a percentage is printed where the server sent none, or changed on the way.

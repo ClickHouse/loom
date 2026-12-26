@@ -47,7 +47,8 @@ is `hnsw`, a namespace that follows it gets its graph past that size with no set
 class the namespace holds, each scope's method, state and figures.
 `loom knowledge vector-search status` prints the same, a block per class that holds a
 scope (`--class` prints one class whatever it holds), except that a scope that follows
-the class default, for which no build begins (`default_not_built`), names no phase:
+a class default of `hnsw` or `ivf`, which no build reads, names no phase, as the
+dashboard shows none: its sentence, on the next line, says why it is scanned.
 
 ```bash
 loom knowledge vector-search status --namespace docs
@@ -291,9 +292,12 @@ follows the class default; the method searches read now, with the clusters of a 
 read; and the state. The state is the phase with its progress, as in
 **Waiting for a build slot**, **Clustering 42%** or **Loading on replicas**, then the
 server's sentence, each warning, the clusters line the command prints, and for a ready
-graph its checked recall, its sizes and one line per replica. Under each class's name the
-coded copy reads as the command prints it, `Vector copy: backfilling 42% (1,234,567 of
-2,939,445 rows)`. Above the tables are the org's share of the vector index budget and each
+graph its checked recall, its sizes and one line per replica. A scope that follows a class
+default of `hnsw` or `ivf`, which no build reads, shows no phase: its status says `queued`
+for a build that begins only once the method is set for it, whatever its `reason`, and
+its sentence says why it is scanned. Under each class's name the coded copy reads as the
+command prints it, `Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows)`. Above
+the tables are the org's share of the vector index budget and each
 class's default, read-only; a platform admin gets a link to the default on
 **Deployment settings**. The status is read again every ten seconds while a copy fills or
 a scope waits for a build slot, builds, verifies, backfills, clusters or loads, and a
@@ -310,9 +314,9 @@ before. **Confirm** sends the change once the dry run has answered, and **Cancel
 nothing. A method the class does not serve, as **Clusters (IVF)** for memory, or one the
 server refuses now is unavailable with its sentence and sends no dry run; a failed build
 offers **Retry build**, and Confirm stays disabled when the server did not take the class
-or the scope sent. A scope that follows a default no build reads (`default_not_built`)
-takes the default's own method like any other, and opens on it with no dry run while the
-server refuses it. Anyone else reads the same tables with no **Change**.
+or the scope sent. A scope that follows a default no build reads takes the default's own
+method like any other, and opens on it with no dry run while the server refuses it.
+Anyone else reads the same tables with no **Change**.
 
 Health links here: each row of the current org on the **Index methods** tab opens the
 Vector search tab of the namespace that sets it, and for an admin of the namespace, the

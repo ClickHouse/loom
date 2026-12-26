@@ -1036,11 +1036,11 @@ vector index budget and every class's default, read-only; a platform admin gets 
 to the default on **Deployment settings**. The status is read again every ten seconds
 while a copy fills or a scope's build moves on, and a screen reader hears each scope whose
 phase changed. An admin gets **Change** on each row a set reaches, which opens on the
-method the threshold report recommends: picking another method sends a dry run and shows
-what the change would cost, one figure a line, with each warning and its setting;
-**Confirm** applies it, **Cancel** changes nothing, a method the class does not serve or
-the server refuses now is unavailable with its sentence, and a failed build offers
-**Retry build**
+first method the threshold report recommends that the server does not refuse now, else on
+the one the scope holds: picking another method sends a dry run and shows what the change
+would cost, one figure a line, with each warning and its setting; **Confirm** applies it,
+**Cancel** changes nothing, a method the class does not serve or the server refuses now is
+unavailable with its sentence, and a failed build offers **Retry build**
 ([in the dashboard](document-vector-search.md#in-the-dashboard)). The address
 `?settings=open&settings_tab=vector_search` on Namespaces in your org opens this tab, and
 `settings_tab=vector_search` beside a Library address's `collection=` opens a collection's;

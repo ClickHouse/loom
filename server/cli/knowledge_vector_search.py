@@ -53,7 +53,6 @@ from server.knowledge.api.models_vector_search import VectorSearchReportInput
 from server.knowledge.domain.vector_search_option import (
     MIRROR_SCOPE,
     NOTHING_TO_SET,
-    REASON_DEFAULT_NOT_BUILT,
     binding_text,
     duration_text,
     no_recommendation,
@@ -198,23 +197,33 @@ def scope_name(scope: dict[str, Any]) -> str:
     return scope.get("label") or scope.get("scope") or "whole namespace"
 
 
+def follows_unbuilt(scope: dict[str, Any]) -> bool:
+    """Whether a scope follows a class default of a graph or clusters, which no build
+    reads: its phase says `queued` for a build that begins only once the method is set
+    for it, whatever reason the server gives for its scan. The dashboard's
+    `followsUnbuilt` is tested against the same scopes."""
+    return (
+        scope.get("source") == "default"
+        and scope["configured"] in ("hnsw", "ivf")
+        and scope["phase"] == "queued"
+    )
+
+
 def scope_line(scope: dict[str, Any]) -> str:
     """`<scope>: configured <m>; serving <m>[, <n> clusters][; <phase>[ <p>%]][; fallback
     <f>]`, the fallback on a documents scope whose method is `hnsw`, set or the class
-    default, the one method it applies to. A scope that follows the class default gets
-    no build until its method is set for it, so its line names no phase: the server's
-    sentence below it says why."""
+    default, the one method it applies to. A scope that follows a default no build reads
+    (`follows_unbuilt`) names no phase: its sentence under the line says why it is
+    scanned, as the dashboard's state does."""
     serving = scope["serving"]
     if scope.get("clusters"):
         serving += f", {scope['clusters']:,} clusters"
     line = f"{scope_name(scope)}: configured {scope['configured']}; serving {serving}"
-    if scope.get("reason") == REASON_DEFAULT_NOT_BUILT:
-        return line
-    word = PHASE_TEXT.get(scope["phase"], scope["phase"])
-    phase = word[:1].lower() + word[1:]
-    if scope.get("progress") is not None:
-        phase += f" {scope['progress']}%"
-    line = f"{line}; {phase}"
+    if not follows_unbuilt(scope):
+        word = PHASE_TEXT.get(scope["phase"], scope["phase"])
+        line += f"; {word[:1].lower()}{word[1:]}"
+        if scope.get("progress") is not None:
+            line += f" {scope['progress']}%"
     if scope.get("fallback") and scope["configured"] == "hnsw":
         line += f"; fallback {scope['fallback']}"
     return line

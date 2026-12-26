@@ -17,11 +17,11 @@ import { isOpAbsent } from "../lib/opAbsent";
 import { useStore } from "../lib/state";
 import { useOpReason } from "../lib/useOpReason";
 import {
-  CLASS_LABEL,
-  METHOD_LABEL,
   budgetText,
+  classLabel,
   copyText,
   followsUnbuilt,
+  methodLabel,
   phaseWord,
   progressText,
   scopeLabel,
@@ -183,7 +183,7 @@ function ClassTable({
   onChange: ((scope: VectorScopeStatus) => void) | null;
 }) {
   const captionId = useId();
-  const name = CLASS_LABEL[cls.vector_class] ?? cls.vector_class;
+  const name = classLabel(cls.vector_class);
   return (
     <section className="min-w-0 space-y-1" aria-labelledby={captionId}>
       <p id={captionId} className="m-0 text-sm font-medium text-text">
@@ -217,7 +217,7 @@ function ClassTable({
             {
               label: (
                 <span className="whitespace-normal">
-                  {METHOD_LABEL[scope.configured] ?? scope.configured}
+                  {methodLabel(scope.configured)}
                   {scope.source === "default" && <span className="block text-xs text-text-muted">Class default</span>}
                 </span>
               ),
@@ -254,10 +254,10 @@ function ClassDefaults({ status }: { status: VectorSearchStatus }) {
   return (
     <ul className="m-0 list-none space-y-0.5 p-0 text-xs text-text-muted" aria-label="Class defaults">
       {status.classes.map((c) => {
-        const name = (CLASS_LABEL[c.vector_class] ?? c.vector_class).toLowerCase();
+        const name = classLabel(c.vector_class).toLowerCase();
         return (
           <li key={c.vector_class}>
-            Default for {name}: {METHOD_LABEL[c.default] ?? c.default} (deployment setting)
+            Default for {name}: {methodLabel(c.default)} (deployment setting)
             {status.can_change_defaults && (
               <>
                 {" · "}
@@ -299,7 +299,7 @@ function phaseChanges(before: Map<string, string>, status: VectorSearchStatus): 
     .flatMap((c) =>
       c.scopes
         .filter((s) => before.has(rowKey(c, s)) && before.get(rowKey(c, s)) !== s.phase)
-        .map((s) => `${CLASS_LABEL[c.vector_class] ?? c.vector_class}, ${scopeLabel(s)}: ${phaseWord(s.phase)}`),
+        .map((s) => `${classLabel(c.vector_class)}, ${scopeLabel(s)}: ${phaseWord(s.phase)}`),
     )
     .join(". ");
 }

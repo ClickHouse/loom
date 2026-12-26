@@ -19,11 +19,11 @@ import { fmtInt } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
 import { notApplied } from "../lib/notApplied";
 import {
-  CLASS_LABEL,
   METHODS,
-  METHOD_LABEL,
+  classLabel,
   durationText,
   followsUnbuilt,
+  methodLabel,
   percent,
   progressText,
   scopeLabel,
@@ -198,7 +198,7 @@ export function VectorSearchChangeDialog({
     }
   };
 
-  const name = `${CLASS_LABEL[cls.vector_class] ?? cls.vector_class}, ${scopeLabel(scope)}`;
+  const name = `${classLabel(cls.vector_class)}, ${scopeLabel(scope)}`;
   return (
     <Modal
       open
@@ -209,7 +209,7 @@ export function VectorSearchChangeDialog({
     >
       <div className="space-y-3">
         <p className="m-0 text-sm text-text-muted">
-          {`Now: ${METHOD_LABEL[scope.configured] ?? scope.configured}; ${servingText(scope)}`}
+          {`Now: ${methodLabel(scope.configured)}; ${servingText(scope)}`}
           {followsUnbuilt(scope) ? "." : `; ${progressText(scope)}.`}
         </p>
         <ChoiceGroup<Choice>
@@ -221,14 +221,14 @@ export function VectorSearchChangeDialog({
               ? [
                   {
                     value: "default" as const,
-                    label: `Class default (${METHOD_LABEL[cls.default] ?? cls.default})`,
+                    label: `Class default (${methodLabel(cls.default)})`,
                     hint: "Clears this scope's method, so it follows the class default.",
                   },
                 ]
               : []),
             ...METHODS.map((m) => ({
               value: m,
-              label: METHOD_LABEL[m],
+              label: methodLabel(m),
               hint: DOES[m],
               unavailable: refusal(m),
             })),

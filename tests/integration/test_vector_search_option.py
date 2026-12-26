@@ -521,13 +521,16 @@ async def test_the_command_line_prints_the_ops_dry_run_and_status(
     assert op_figures["memory_bytes"] > 0 and op_figures["storage_bytes"] > 0, op_figures
     assert whole_scope(await ns.op("knowledge.vector_search_status"))["source"] == "default"
 
-    # The status, a block of the class with its copy line and a line of the scope ending
-    # in the phase the op answers, in the dashboard's word for it.
+    # The status, a block of the class with its copy line and a line of the scope. The
+    # scope follows the graph default no build reads: its line names no phase, as the
+    # dashboard's state shows none, and its sentence says why it is scanned.
     lines = _cli(control_plane_url, _token(ns), "status", *at, "--class", "documents")
     status = await ns.op("knowledge.vector_search_status", vector_class="documents")
     assert lines == cli.status_lines(status, "documents"), lines
-    word = cli.PHASE_TEXT[whole_scope(status)["phase"]]
-    assert any(line.endswith(f"; {word[:1].lower()}{word[1:]}") for line in lines), lines
+    scope = whole_scope(status)
+    assert cli.follows_unbuilt(scope), scope
+    assert f"  whole namespace: configured hnsw; serving {scope['serving']}" in lines, lines
+    assert f"    {scope['detail']}" in lines, lines
 
 
 def _as_missing(r: httpx.Response, name: str) -> tuple[int, Any]:
