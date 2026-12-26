@@ -195,22 +195,21 @@ label written while another read pinned it again): it is out of every figure, an
 label or adjudication of it answers 409 `item_changed`, as does one with a pointer to it,
 of any origin, naming it in `items`: no read serves its pinned revision for the pointer's
 span to be checked in, so point to another item of the set that states the decision. A
-sampled decision keeps the revision it was mined from. A label or adjudication of an item, or with a pointer to
-one, now pinned at another revision than its `revisions` names answers 409
-`item_changed` too, whoever's read pinned it again, with each pinned revision by item in
-`revisions`, since its spans were read in other text: read the item again and label it
-at that revision. Every row an action writes names its item's address, and pinning an
-item again or marking it drifted copies its row, with the person who drew it. So an
-action that would write a row answers 409 `ERASURE_RUNNING` while an erasure of the
+sampled decision keeps the revision it was mined from. A label or adjudication of an
+item, or with a pointer to one, now pinned at another revision than its `revisions` names
+answers 409 `item_changed` too, whoever's read pinned it again, with each pinned revision
+by item in `revisions`, since its spans were read in other text: read the item again and
+label it at that revision. Every row an action writes names its item's address, and
+pinning an item again or marking it drifted copies its row, with the person who drew it.
+So an action that would write a row answers 409 `ERASURE_RUNNING` while an erasure of the
 namespace or of the item's namespace, or for a copy of the person who drew it, runs or
 has finished since the action began. A claim writes its copies and its claims in one
 insert, so a claim refused this way claims nothing. A label holds spans, pointers and
 dates, never an item's words. The labeller is the person the credential stands for; a
 credential with no person behind it is refused with 403 `person_required`. Every other
-suite operation that reads a suite back keeps the admin role. Each origin's progress
-also counts the items a labeller holds, those both labellers labelled, and those the
-set's adjudicator wrote an adjudication of, which still count if the two labels later
-agree.
+suite operation that reads a suite back keeps the admin role. Each origin's progress also
+counts the items a labeller holds, those both labellers labelled, and those the set's
+adjudicator wrote an adjudication of, which still count if the two labels later agree.
 
 ## The report
 
@@ -281,14 +280,14 @@ fires on it; closing the task, or its expiry, takes its namespace out of the cou
 A task's rows expire 180 days after its draw. An erasure of a user removes the tasks they
 drew, their claims, labels and adjudications, and the reports they computed: the sets they
 held return to the pool. An erasure of the namespace removes its tasks, and one of a
-mirror it reads through removes the items drawn from the mirror, with their labels. A privacy removal of a
-document deletes the rows pinned to its address, its claims and labels among them, and a
-partial removal deletes the rows pinned to a removed revision only. A claim row names the
-revision its item was pinned at when the claim was written, after the claim pinned a
-moved item again, and keeps it when a later read pins the item again: a partial removal
-of that revision takes the claim, and its holder keeps the set by their claims on its
-other items, or holds it no more and may claim it again. The erasure census counts the
-rows before and after.
+mirror it reads through removes the items drawn from the mirror, with their labels. A
+privacy removal of a document deletes the rows pinned to its address, its claims and
+labels among them, and a partial removal deletes the rows pinned to a removed revision
+only. A claim row names the revision its item was pinned at when the claim was written,
+after the claim pinned a moved item again, and keeps it when a later read pins the item
+again: a partial removal of that revision takes the claim, and its holder keeps the set
+by their claims on its other items, or holds it no more and may claim it again. The
+erasure census counts the rows before and after.
 
 `draw`, `report`, `close` and every labelling action answer 503 `rollout_incomplete` until
 every live server runs the migration that adds the table: an older server's erasure and
