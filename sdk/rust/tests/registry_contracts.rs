@@ -5886,6 +5886,11 @@ fn knowledge_get() {
         "knowledge.get:facet_explain"
     );
     assert_eq!(
+        encoded["entity_record"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:entity_record"
+    );
+    assert_eq!(
         encoded["audience_label"],
         serde_json::from_str::<serde_json::Value>("\"unknown\"").unwrap(),
         "knowledge.get:audience_label"
@@ -7380,6 +7385,21 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:tier_check"
     );
     assert_eq!(
+        encoded["proposed_boards"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.inspect:proposed_boards"
+    );
+    assert_eq!(
+        encoded["boards"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.inspect:boards"
+    );
+    assert_eq!(
+        encoded["proposals_capped"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.inspect:proposals_capped"
+    );
+    assert_eq!(
         encoded["unfurl"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:unfurl"
@@ -7676,6 +7696,16 @@ fn knowledge_source_update() {
         encoded["tier_check"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.update:tier_check"
+    );
+    assert_eq!(
+        encoded["boards_added"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.update:boards_added"
+    );
+    assert_eq!(
+        encoded["boards_removed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.update:boards_removed"
     );
 }
 #[test]

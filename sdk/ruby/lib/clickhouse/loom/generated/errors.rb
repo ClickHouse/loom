@@ -245,6 +245,11 @@ module ClickHouse
       CODE = "BLOCK_PROMOTION_REFUSED"
     end
 
+    # `BOARDS_MAX`: Server code
+    class BoardsMax < Error
+      CODE = "BOARDS_MAX"
+    end
+
     # `BRIEF_KEY_REQUIRED`: Server code
     class BriefKeyRequired < Error
       CODE = "BRIEF_KEY_REQUIRED"
@@ -1715,6 +1720,7 @@ module ClickHouse
       "BLACKLIST_PATTERN_INVALID" => BlacklistPatternInvalid,
       "BLOB_GONE" => BlobGone,
       "BLOCK_PROMOTION_REFUSED" => BlockPromotionRefused,
+      "BOARDS_MAX" => BoardsMax,
       "BRIEF_KEY_REQUIRED" => BriefKeyRequired,
       "BRIEF_REVISION_MISMATCH" => BriefRevisionMismatch,
       "BRIEF_SELECTOR_REQUIRED" => BriefSelectorRequired,

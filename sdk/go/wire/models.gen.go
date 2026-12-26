@@ -993,6 +993,18 @@ type BlockRule struct {
 	Authors  *[]string                `json:"authors,omitempty"`
 }
 
+// BoardView is a model used by Loom operations.
+type BoardView struct {
+	Board                string             `json:"board"`
+	Title                *string            `json:"title,omitempty"`
+	Status               *string            `json:"status,omitempty"`
+	Error                *string            `json:"error,omitempty"`
+	ListedAt             *string            `json:"listed_at,omitempty"`
+	Fields               *map[string]string `json:"fields,omitempty"`
+	Counts               *map[string]int64  `json:"counts,omitempty"`
+	WithheldByRepository *map[string]int64  `json:"withheld_by_repository,omitempty"`
+}
+
 // BoilerplateRule is a model used by Loom operations.
 type BoilerplateRule struct {
 	ID      string           `json:"id"`
@@ -9084,6 +9096,30 @@ type EntityHistoryOutput struct {
 	NextCursor             Optional[string]                `json:"next_cursor,omitempty"`
 }
 
+// EntityLive is a model used by Loom operations.
+type EntityLive struct {
+	Registration string            `json:"registration"`
+	Operation    string            `json:"operation"`
+	Params       map[string]string `json:"params"`
+}
+
+// EntityOut is a model used by Loom operations.
+type EntityOut struct {
+	Address    string               `json:"address"`
+	Kind       string               `json:"kind"`
+	Key        string               `json:"key"`
+	Namespace  string               `json:"namespace"`
+	Names      []string             `json:"names"`
+	Attributes map[string]string    `json:"attributes"`
+	State      string               `json:"state"`
+	RetiredAt  Optional[string]     `json:"retired_at,omitempty"`
+	FirstSeen  string               `json:"first_seen"`
+	LastSeen   string               `json:"last_seen"`
+	Origin     string               `json:"origin"`
+	Joined     []string             `json:"joined"`
+	Live       Optional[EntityLive] `json:"live,omitempty"`
+}
+
 // EntityResolution is a model used by Loom operations.
 type EntityResolution struct {
 	Targets  *[]string        `json:"targets,omitempty"`
@@ -10142,6 +10178,7 @@ type FetchItemOut struct {
 	HoldIds          Optional[[]string]                   `json:"hold_ids,omitempty"`
 	Facets           Optional[map[string][]string]        `json:"facets,omitempty"`
 	FacetExplain     Optional[[]KnowledgeFacetExplain]    `json:"facet_explain,omitempty"`
+	EntityRecord     Optional[EntityOut]                  `json:"entity_record,omitempty"`
 	AudienceLabel    *string                              `json:"audience_label,omitempty"`
 	MachineAuthored  *bool                                `json:"machine_authored,omitempty"`
 	Meta             *ItemMeta                            `json:"_meta,omitempty"`
@@ -10528,19 +10565,20 @@ type GraphEdge struct {
 
 // GraphNode is a model used by Loom operations.
 type GraphNode struct {
-	Address       string            `json:"address"`
-	Title         *string           `json:"title,omitempty"`
-	Kind          string            `json:"kind"`
-	Namespace     *string           `json:"namespace,omitempty"`
-	SourceClass   Optional[string]  `json:"source_class,omitempty"`
-	State         string            `json:"state"`
-	Hop           int64             `json:"hop"`
-	MovedFrom     Optional[string]  `json:"moved_from,omitempty"`
-	Hub           Optional[bool]    `json:"hub,omitempty"`
-	Degree        Optional[int64]   `json:"degree,omitempty"`
-	DegreeBounded Optional[bool]    `json:"degree_bounded,omitempty"`
-	Truncated     Optional[bool]    `json:"truncated,omitempty"`
-	Cut           Optional[NodeCut] `json:"cut,omitempty"`
+	Address       string               `json:"address"`
+	Title         *string              `json:"title,omitempty"`
+	Kind          string               `json:"kind"`
+	Namespace     *string              `json:"namespace,omitempty"`
+	SourceClass   Optional[string]     `json:"source_class,omitempty"`
+	State         string               `json:"state"`
+	Hop           int64                `json:"hop"`
+	MovedFrom     Optional[string]     `json:"moved_from,omitempty"`
+	Hub           Optional[bool]       `json:"hub,omitempty"`
+	Degree        Optional[int64]      `json:"degree,omitempty"`
+	DegreeBounded Optional[bool]       `json:"degree_bounded,omitempty"`
+	Truncated     Optional[bool]       `json:"truncated,omitempty"`
+	Cut           Optional[NodeCut]    `json:"cut,omitempty"`
+	Live          Optional[EntityLive] `json:"live,omitempty"`
 }
 
 // GrepDependency is a model used by Loom operations.
@@ -12521,6 +12559,7 @@ type KnowledgeGetOutput struct {
 	HoldIds               Optional[[]string]                   `json:"hold_ids,omitempty"`
 	Facets                Optional[map[string][]string]        `json:"facets,omitempty"`
 	FacetExplain          Optional[[]KnowledgeFacetExplain]    `json:"facet_explain,omitempty"`
+	EntityRecord          Optional[EntityOut]                  `json:"entity_record,omitempty"`
 	AudienceLabel         *string                              `json:"audience_label,omitempty"`
 	MachineAuthored       *bool                                `json:"machine_authored,omitempty"`
 	Meta                  *ItemMeta                            `json:"_meta,omitempty"`
@@ -14233,6 +14272,9 @@ type KnowledgeSourceInspectOutput struct {
 	Derivation              Optional[KnowledgeSourceDerivation]         `json:"derivation,omitempty"`
 	Tier                    Optional[string]                            `json:"tier,omitempty"`
 	TierCheck               Optional[TierCheckView]                     `json:"tier_check,omitempty"`
+	ProposedBoards          *[]ProposedBoard                            `json:"proposed_boards,omitempty"`
+	Boards                  *[]BoardView                                `json:"boards,omitempty"`
+	ProposalsCapped         *int64                                      `json:"proposals_capped,omitempty"`
 	Unfurl                  Optional[UnfurlView]                        `json:"unfurl,omitempty"`
 }
 
@@ -14245,6 +14287,7 @@ type KnowledgeSourceKindOptions struct {
 	PrivateChannels             Optional[KnowledgeSourcePrivateAccess] `json:"private_channels,omitempty"`
 	AudienceAttested            Optional[bool]                         `json:"audience_attested,omitempty"`
 	PrivateRepositoriesAttested Optional[bool]                         `json:"private_repositories_attested,omitempty"`
+	BoardRules                  Optional[[]string]                     `json:"board_rules,omitempty"`
 	UnshareBoundS               Optional[int64]                        `json:"unshare_bound_s,omitempty"`
 	Archived                    Optional[string]                       `json:"archived,omitempty"`
 	PrivateTeams                Optional[KnowledgeSourcePrivateAccess] `json:"private_teams,omitempty"`
@@ -14989,6 +15032,8 @@ type KnowledgeSourceUpdateOutput struct {
 	GroupEvidence    Optional[KnowledgeSourceGroupEvidencePreview] `json:"group_evidence,omitempty"`
 	Derivation       Optional[KnowledgeSourceDerivation]           `json:"derivation,omitempty"`
 	TierCheck        Optional[TierCheckView]                       `json:"tier_check,omitempty"`
+	BoardsAdded      *[]string                                     `json:"boards_added,omitempty"`
+	BoardsRemoved    *[]string                                     `json:"boards_removed,omitempty"`
 }
 
 // KnowledgeSourceWorker is a model used by Loom operations.
@@ -25192,6 +25237,15 @@ type ProposalSource struct {
 	Kind        *string   `json:"kind,omitempty"`
 	Refs        *[]string `json:"refs,omitempty"`
 	State       *string   `json:"state,omitempty"`
+}
+
+// ProposedBoard is a model used by Loom operations.
+type ProposedBoard struct {
+	Owner     string `json:"owner"`
+	Number    int64  `json:"number"`
+	Title     string `json:"title"`
+	Rule      string `json:"rule"`
+	FirstSeen string `json:"first_seen"`
 }
 
 // ProtectedCounts is a model used by Loom operations.

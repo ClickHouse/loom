@@ -25,6 +25,7 @@ import {
 import { fmtInt, listTimeTitle, utcDay } from "../../lib/format";
 import { progressText } from "../../lib/sourceColumns";
 import { derivationLine, unprocessedReasons } from "../../lib/sourceDerivation";
+import { boardLine, withheldLine, type KnowledgeSourceBoard } from "../../lib/sourceBoards";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import {
@@ -372,6 +373,7 @@ export function Coverage({
       )}
       {!hidden && !!detail.teams?.length && <TrackerTeams detail={detail} />}
       {!hidden && !!detail.sync.repositories?.length && <Repositories repositories={detail.sync.repositories} />}
+      {!hidden && !!detail.boards?.length && <Boards boards={detail.boards} />}
     </div>
   );
 }
@@ -396,6 +398,27 @@ function Repositories({ repositories }: { repositories: KnowledgeSourceRepositor
                   <p>{STUCK_HINT}</p>
                 </div>
               )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+/** A github source's selected boards: each one's title, how its last listing went and its
+ *  items by state, and the repositories outside the installation whose items it withheld. */
+function Boards({ boards }: { boards: KnowledgeSourceBoard[] }) {
+  return (
+    <section>
+      <SectionHeading label="Boards" count={boards.length} />
+      <ul className="space-y-1 text-sm">
+        {boards.map((b) => {
+          const withheld = withheldLine(b);
+          return (
+            <li key={b.board}>
+              <span className="font-medium">{b.title ? `${b.title} (${b.board})` : b.board}</span>: {boardLine(b)}
+              {withheld && <p className="text-xs text-text-muted">{withheld}</p>}
             </li>
           );
         })}

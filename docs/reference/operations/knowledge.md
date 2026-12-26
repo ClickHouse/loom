@@ -707,7 +707,7 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `source_uri` | `str` | `''` | The document to fetch; `catalog://<namespace>/<card>` reads a source's catalogue card as Markdown, and `catalog://<namespace>/<type>/<card>` a provider's, such as `registration/<live source>`. |
+| `source_uri` | `str` | `''` | The document to fetch; `catalog://<namespace>/<card>` reads a source's catalogue card as Markdown, and `catalog://<namespace>/<type>/<card>` a provider's, such as `registration/<live source>`; `entity:<kind>/<key>` reads an entity record… |
 | `items` | `list[FetchItem] \| None` | `None` | Several documents in one call, answered in `items` in this order, each read as current and whole or by its own `lines` or `chars`, at most `knowledge_fetch_max_items` (reason `limit_exceeded`); with `links`, at most… |
 | `include_superseded` | `bool` | `False` | Also return a soft-deleted or superseded version; False returns only the live one. |
 | `known_as_of` | `datetime \| None` | `None` | Record time: the document as it was recorded at that instant, with a `history_coverage` block; a document changed since answers its passages of then. |
@@ -801,6 +801,7 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `hold_ids` | `list[str] \| None` | The holds that preserve it ("H-7"), lowest first. |
 | `facets` | `dict[str, list[str]] \| None` | The item's current facet values by field, each list sorted: the values its source's profile read of it, but none read from text the answer leaves out, and `["masked"]` for a field whose class your access does not include. |
 | `facet_explain` | `list[KnowledgeFacetExplain] \| None` | With `explain: "facets"`: one entry per facet value, naming its rule and where it came from. |
+| `entity_record` | `EntityOut \| None` | For an `entity:<kind>/<key>` address: the entity record you read there, which has no text, revision or draft. |
 | `audience_label` | `str` | The audience the namespace that stores the document's row declares, read from its reach settings: `public`, `internal`, `members`, `personal`, `restricted:<namespace>`, `item_access` or `labelled`; `unknown` when they could not be read. |
 | `machine_authored` | `bool` | True when the document's stored author kind is a bot's or an agent's, or a turn of a meeting or chat that shares a character with `range` was written by a bot, an app or an agent, as its turn map stores the author. |
 | `_meta` | `ItemMeta \| None` | `{"ifc": {source_class, audience_label, machine_authored}}`: the document's information-flow label (`server.core.ifc`), `source_class` `unknown` when empty. |
@@ -2114,6 +2115,9 @@ One document source: its items, sync state, documents and who reads its copies.
 | `derivation` | `KnowledgeSourceDerivation \| None` | The re-derivation of the source's stored items after a profile change: its state and profile version, and where the source's other sync counts are shown its done, total and unprocessed counts; null for a worker source, before every live… |
 | `tier` | `str \| None` | The source's environment tier as stored (production, staging or development); absent when it takes the deployment's. |
 | `tier_check` | `TierCheckView \| None` | The source's tier against this deployment's: unchecked (the deployment sets no tier), inherited, match, override (a namespace admin recorded an override for this pair of tiers, its reason shown to namespace admins only) or mismatch (the… |
+| `proposed_boards` | `list[ProposedBoard]` | github only, to a caller shown the source's details: the boards its `board_rules` propose, as the last listing of the owners' boards found them; [] otherwise. |
+| `boards` | `list[BoardView]` | github only, to a caller shown the source's details: each board its repository items select, in board order; [] otherwise. |
+| `proposals_capped` | `int` | github only: the matching boards left out of `proposed_boards` past the room selection leaves under knowledge_boards_per_source_max; 0 otherwise. |
 | `unfurl` | `UnfurlView \| None` | The source's unfurl option, for a source that takes one: the hosts whose pages its items quote and the limits in force; absent when none is stored. |
 
 ## `knowledge.source.list`
@@ -2565,6 +2569,8 @@ Add items to a registered document source or remove them, change a gdrive source
 | `group_evidence` | `KnowledgeSourceGroupEvidencePreview \| None` | With group_evidence and dry_run: what the change admits; left out otherwise. |
 | `derivation` | `KnowledgeSourceDerivation \| None` | The re-derivation after a call that sent derivation, or after an applied profile change that started one; left out otherwise. |
 | `tier_check` | `TierCheckView \| None` | The source's tier against this deployment's after the call: unchecked, inherited, match, override or mismatch (the source does not sync until resolved); null when the call set no tier. |
+| `boards_added` | `list[str]` | github only: the boards the call selected that no item selected before, each `<owner>/<number>`, sorted; [] otherwise. |
+| `boards_removed` | `list[str]` | github only: the boards no item selects any more after the call, each `<owner>/<number>`, sorted; the next sync retracts their member links. |
 
 ## `knowledge.source.worker.claim`
 

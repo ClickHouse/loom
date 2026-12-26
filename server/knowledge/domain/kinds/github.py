@@ -68,6 +68,7 @@ from server.knowledge.domain.source_contract import FRESHNESS_TARGET_S, Terms
 from server.knowledge.domain.source_fields import DOCUMENT_ID_KEY
 from server.knowledge.domain.source_profile import BackportRule, SourceProfile
 from server.knowledge.domain.sources import (
+    GITHUB_BOARDS_MIGRATION,
     GITHUB_SOURCE_MIGRATION,
     IGNORE_LISTS,
     ITEM_FIELDS,
@@ -86,6 +87,9 @@ PULL_SEGMENT = "pull"  # a pull request's address segment, where an issue's is `
 ITEM_TYPE = "issue_thread"
 # The installation permission whose read a repository item's `pulls` needs.
 PULLS_PERMISSION = "pull_requests"
+# The installation permission whose read a repository item's `boards` and the kind's
+# `board_rules` need: the owners' boards (`kinds.github_boards`).
+BOARDS_PERMISSION = "organization_projects"
 MAX_DOCUMENT_ID_CHARS = 128  # not a setting: a node id is far shorter
 REPOSITORY_TAG, STATE_TAG, LABEL_TAG = "repository:", "state:", "label:"
 MAX_LABELS = 100  # not a setting: the API's own ceiling on an issue's labels
@@ -194,6 +198,11 @@ def takes_pulls(item: Mapping[str, Any]) -> bool:
 def pulls_readable(permissions: Mapping[str, str]) -> bool:
     """Whether an installation's permissions read pull requests."""
     return permissions.get(PULLS_PERMISSION) == "read"
+
+
+def boards_readable(permissions: Mapping[str, str]) -> bool:
+    """Whether an installation's permissions read the owners' boards."""
+    return permissions.get(BOARDS_PERMISSION) == "read"
 
 
 def node_metadata(node_id: Any) -> dict[str, str]:
@@ -569,6 +578,45 @@ PRIVATE_REPOSITORIES_ATTESTED = OptionSpec(
 )
 
 
+BOARD_RULES_MAX: Final = 20  # not a setting: the add and update ops' wire contract
+BOARD_RULE_CHARS: Final = 100  # not a setting: as BOARD_RULES_MAX
+BOARD_RULES_FORM: Final = (
+    f"a list of at most {BOARD_RULES_MAX} name patterns of 1 to {BOARD_RULE_CHARS} characters"
+)
+
+
+def parse_board_rules(raw: Any) -> tuple[str, ...]:
+    """The option `board_rules` as stored: at most BOARD_RULES_MAX patterns of 1 to
+    BOARD_RULE_CHARS printable characters, each once, in the order sent; [] clears them.
+    ValueError for any other value."""
+    if not isinstance(raw, list) or len(raw) > BOARD_RULES_MAX:
+        raise ValueError(BOARD_RULES_FORM)
+    for rule in raw:
+        if not isinstance(rule, str) or not 0 < len(rule) <= BOARD_RULE_CHARS:
+            raise ValueError(BOARD_RULES_FORM)
+        if not rule.isprintable():
+            raise ValueError(BOARD_RULES_FORM)
+    return tuple(dict.fromkeys(raw))
+
+
+def answer_board_rules(stored: Any) -> list[str] | None:
+    """The stored rules as a source's entry answers them; None while none is set."""
+    return list(stored) if stored else None
+
+
+# Name patterns over the titles of the repositories' owners' open boards: a board whose
+# title one matches is proposed for approval, and read only once an admin adds its number
+# to a repository item's `boards` (`github_boards.matching_rule`).
+BOARD_RULES = OptionSpec(
+    key="board_rules",
+    default=(),
+    parse=parse_board_rules,
+    expects=BOARD_RULES_FORM,
+    gate=GITHUB_BOARDS_MIGRATION,
+    answer=answer_board_rules,
+)
+
+
 def _backport_refused(i: int, part: str, text: str) -> ValidationError:
     where = f"profile.backports[{i}].{part}"
     return ValidationError(f"{where}: {text}", reason="backport_rule_invalid", field=where)
@@ -820,7 +868,7 @@ SPEC = KindSpec(
     kind="github",
     item_types=tuple(ITEM_FIELDS["github"]),
     document_item_types=frozenset({ITEM_TYPE}),
-    options=(AUTHOR_TAGS, PRIVATE_REPOSITORIES_ATTESTED),
+    options=(AUTHOR_TAGS, PRIVATE_REPOSITORIES_ATTESTED, BOARD_RULES),
     author_tags_default=frozenset({ITEM_TYPE}),
     ceiling=Terms("allowed"),
     capabilities=capabilities(
@@ -858,6 +906,11 @@ __all__ = [
     "ADDRESS_ROOT",
     "BACKPORTS_RULE",
     "BACKPORT_ASSERTER",
+    "BOARDS_PERMISSION",
+    "BOARD_RULES",
+    "BOARD_RULES_FORM",
+    "BOARD_RULES_MAX",
+    "BOARD_RULE_CHARS",
     "CHANGE_STATE_KEY",
     "CLOSED_BY_KEY",
     "CLOSED_UNMERGED",
@@ -880,11 +933,13 @@ __all__ = [
     "AppCredential",
     "CompiledBackport",
     "address",
+    "answer_board_rules",
     "attestation",
     "attested",
     "attested_ids",
     "attested_sha256",
     "backport_links",
+    "boards_readable",
     "check_backports",
     "comment_of",
     "commit_address",
@@ -907,6 +962,7 @@ __all__ = [
     "nodes_of",
     "non_human",
     "parse_attested",
+    "parse_board_rules",
     "parse_credential",
     "pull_address",
     "pulls_readable",

@@ -302,6 +302,34 @@ async def abort(ch: Any) -> int:
 # ---- the switch --------------------------------------------------------------------------
 
 
+async def _already_switched(ch: Any, authority: str, deployment: str, *, apply: bool) -> bool:
+    """If Postgres already holds the authority, finish only the ClickHouse record."""
+    from server.core import pg_profile
+
+    held = await _pg_record()
+    if authority == "postgres":
+        if held and held["authority"] == "postgres" and held["deployment_id"] == deployment:
+            print("✓ the memory authority is already Postgres")
+            return True
+        raise Refused("ClickHouse records the Postgres authority, and this Postgres does not")
+    if authority == "migrating" and held and held["authority"] == "postgres":
+        # Cut off after step 5: ClickHouse's record alone is left.
+        if held["deployment_id"] != deployment:
+            raise Refused(f"this Postgres records deployment {held['deployment_id']}")
+        if not apply:
+            print(
+                f"✓ Postgres holds the authority (epoch {held['epoch']}) and ClickHouse still "
+                "records `migrating`; run again with --apply to finish the switch"
+            )
+            return True
+        await pg_profile.write_ch_record(
+            ch, "postgres", int(held["epoch"]), deployment, quorum=True
+        )
+        print(f"✓ the memory authority is Postgres (epoch {held['epoch']})")
+        return True
+    return False
+
+
 async def switch(ch: Any, threads: int, *, apply: bool, forget_deleted: bool) -> int:
     from server.cli import authority_mover as mover
     from server.core import authority_copy, pg_profile
@@ -314,26 +342,7 @@ async def switch(ch: Any, threads: int, *, apply: bool, forget_deleted: bool) ->
             "LOOM_BOOT_MIGRATE on before switching it"
         )
     deployment = str(recorded["deployment_id"])
-    held = await _pg_record()
-    if recorded["authority"] == "postgres":
-        if held and held["authority"] == "postgres" and held["deployment_id"] == deployment:
-            print("✓ the memory authority is already Postgres")
-            return 0
-        raise Refused("ClickHouse records the Postgres authority, and this Postgres does not")
-    if recorded["authority"] == "migrating" and held and held["authority"] == "postgres":
-        # Cut off after step 5: ClickHouse's record alone is left.
-        if held["deployment_id"] != deployment:
-            raise Refused(f"this Postgres records deployment {held['deployment_id']}")
-        if not apply:
-            print(
-                f"✓ Postgres holds the authority (epoch {held['epoch']}) and ClickHouse still "
-                "records `migrating`; run again with --apply to finish the switch"
-            )
-            return 0
-        await pg_profile.write_ch_record(
-            ch, "postgres", int(held["epoch"]), deployment, quorum=True
-        )
-        print(f"✓ the memory authority is Postgres (epoch {held['epoch']})")
+    if await _already_switched(ch, str(recorded["authority"]), deployment, apply=apply):
         return 0
     if recorded["authority"] not in ("clickhouse", "migrating"):
         raise Refused(f"this ClickHouse records the authority {recorded['authority']}")
@@ -490,21 +499,23 @@ async def _pages(
 _IDEMPOTENCY = (
     "SELECT idempotency_key, org, subject, body_hash, toString(operation) AS operation, "
     "status_code, response_body, response_headers, created_at, expires_at, row_namespace, "
-    "handler_checks, served_namespaces FROM loom.idempotency FINAL WHERE expires_at > now()"
+    "handler_checks, served_namespaces, served_items FROM loom.idempotency FINAL "
+    "WHERE expires_at > now()"
 )
 # A done answer as `idempotency._pg_store` leaves it: a claim's lease and a committed
 # answer's revisions keep their defaults. Each answer's served namespaces travel as one
-# JSON array, since `unnest` takes no array of lists of different lengths.
+# JSON array, since `unnest` takes no array of lists of different lengths, and its served
+# items as the JSON `_pg_store` writes.
 _IDEMPOTENCY_INSERT = (
     "INSERT INTO loom.idempotency (org, key_hash, subject, operation, request_digest, state, "
     "status_code, response_body, response_headers, created_at, expires_at, row_namespace, "
-    "handler_checks, served_namespaces) SELECT o, k, s, op, d, 'done', c, b::jsonb, h::jsonb, "
-    "ca, ea, rn, hc::jsonb, (SELECT array_agg(n ORDER BY i) FROM "
-    "jsonb_array_elements_text(sn::jsonb) WITH ORDINALITY AS e(n, i)) "
+    "handler_checks, served_namespaces, served_items) SELECT o, k, s, op, d, 'done', c, "
+    "b::jsonb, h::jsonb, ca, ea, rn, hc::jsonb, (SELECT array_agg(n ORDER BY i) FROM "
+    "jsonb_array_elements_text(sn::jsonb) WITH ORDINALITY AS e(n, i)), si::jsonb "
     "FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], "
     "$6::integer[], $7::text[], $8::text[], $9::timestamptz[], $10::timestamptz[], "
-    "$11::text[], $12::text[], $13::text[]) AS t(o, k, s, op, d, c, b, h, ca, ea, rn, hc, sn) "
-    "ON CONFLICT DO NOTHING"
+    "$11::text[], $12::text[], $13::text[], $14::text[]) "
+    "AS t(o, k, s, op, d, c, b, h, ca, ea, rn, hc, sn, si) ON CONFLICT DO NOTHING"
 )
 
 
@@ -526,10 +537,11 @@ def _json_or_none(text: str) -> str | None:
 
 async def _copy_idempotency(ch: Any, conn: Any) -> int:
     """The stored answers unexpired at the read, in the columns `idempotency._pg_store`
-    writes but plain: the first boot seals them. One whose body, checks or served
-    namespaces Postgres cannot store is left out, and a retry of its key runs the op again,
-    as after an answer never stored. A decision read: the copy is what a retry replays,
-    behind the roles its handler checked, and records the namespaces it served from."""
+    writes but plain: the first boot seals them. One whose body, checks, served namespaces
+    or items Postgres cannot store is left out, and a retry of its key runs the op again,
+    as after an answer never stored. A decision read: the copy is what a retry
+    replays, behind the roles its handler checked, and records the namespaces and the
+    mirrored documents it served."""
     from server.core import pg
     from server.core.ch import decision_reads
     from server.core.datetimes import as_aware_utc
@@ -537,15 +549,16 @@ async def _copy_idempotency(ch: Any, conn: Any) -> int:
     n = 0
     with decision_reads():
         async for page in _pages(ch, _IDEMPOTENCY, (("idempotency_key", "String"),), {}):
-            out: list[list[Any]] = [[] for _ in range(13)]
+            out: list[list[Any]] = [[] for _ in range(14)]
             for r in page:
                 body = _json_or_none(str(r["response_body"] or ""))
                 headers = _json_or_none(str(r["response_headers"] or "{}")) or "{}"
                 checks = {_text(k): _text(v) for k, v in (r["handler_checks"] or {}).items()}
                 served = [_text(name) for name in r["served_namespaces"] or ()]
+                items = [[_text(m), _text(u)] for m, u in r["served_items"] or ()]
                 kept = [r["org"], r["idempotency_key"], r["subject"], r["row_namespace"] or ""]
                 if (r["response_body"] and body is None) or pg.unstorable(
-                    [*kept, *checks, *checks.values(), *served]
+                    [*kept, *checks, *checks.values(), *served, *items]
                 ):
                     continue
                 values = (
@@ -563,6 +576,7 @@ async def _copy_idempotency(ch: Any, conn: Any) -> int:
                     # Null records none, as `_pg_store` writes the empty map and list.
                     json.dumps(checks) if checks else None,
                     json.dumps(served) if served else None,
+                    json.dumps(items) if items else None,
                 )
                 for col, v in zip(out, values, strict=True):
                     col.append(v)

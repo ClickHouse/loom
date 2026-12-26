@@ -75,6 +75,19 @@ from tests.integration._resources import (
     unique_org,
 )
 from tests.integration.test_entity_catalog import live_catalogue_stub as live_catalogue_stub
+from tests.integration.test_knowledge_github_boards import BOARD as GITHUB_BOARD
+from tests.integration.test_knowledge_github_boards import ISSUE as GITHUB_BOARD_ISSUE
+from tests.integration.test_knowledge_github_boards import ITEM as GITHUB_BOARD_ITEM
+from tests.integration.test_knowledge_github_boards import NAME as GITHUB_BOARDS_SOURCE
+from tests.integration.test_knowledge_github_boards import _member_edges
+from tests.integration.test_knowledge_github_boards import _ok as _ok_in_process
+from tests.integration.test_knowledge_github_boards import _post as _post_in_process
+from tests.integration.test_knowledge_github_boards import _seed as _seed_github_boards
+from tests.integration.test_knowledge_github_boards import gate_open as gate_open  # the fixture
+from tests.integration.test_knowledge_github_boards import (  # the fixture
+    github_app_key as github_app_key,
+)
+from tests.integration.test_knowledge_github_boards import hub as hub  # the fixture
 from tests.integration.test_label_lapse_reads import _ADOPTED_S as _REMOVALS_ADOPTED_S
 from tests.integration.test_private_notes import ANN, HOME, TEAM, _Team
 from tests.integration.test_private_notes import team as team  # the fixture
@@ -2105,6 +2118,54 @@ def test_a_withheld_private_team_s_issue_is_found_by_no_principal(
         else:
             assert r.status_code in (403, 404), f"{who} {r.status_code}: {r.text[:200]}"
         assert private not in r.text
+
+
+@pytest.mark.usefixtures("ch_target_required", "gate_open", "hub")
+async def test_a_boards_source_and_its_member_links_reach_no_reader_of_another_namespace(
+    ch_client: Any,
+    github_app_key: tuple[str, Any],
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A github source whose item selects a board, synced in this process over the GitHub
+    fake: a viewer of another namespace calling `knowledge.source.inspect` on it gets the
+    role gate's 403 on the source's namespace, which its token does not name, and the 404
+    of a missing source on its own, and its `knowledge.get` of the board's address names
+    no member link and no member. The control: a viewer of the source's namespace reads
+    the issue's member link."""
+    from server.knowledge.app.source_sync import run_sync
+
+    org, ns = unique_org("leak-github-boards"), f"gb-{uuid.uuid4().hex[:8]}"
+    other_ns = f"gb-other-{uuid.uuid4().hex[:8]}"
+    _seed_github_boards(ch_client, github_app_key[0], org, ns)
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ana")
+    viewer = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="vic")
+    outsider = mint_test_token(org=org, namespaces=[other_ns], roles=["viewer"], subject="bob")
+    links = {"authority": "all", "relations": ["member_of"]}
+    async with _in_process.served(monkeypatch) as client:
+        # The first turn stores the issue; the board, selected after it, links it at the next.
+        done = await run_sync(org=org, namespace=ns, only=GITHUB_BOARDS_SOURCE)
+        assert done.failed == 0, done.errors
+        source = {"org": org, "namespace": ns, "name": GITHUB_BOARDS_SOURCE}
+        board = {**GITHUB_BOARD_ITEM, "boards": [7]}
+        update = {**source, "add_items": [board]}
+        await _ok_in_process(client, admin, "knowledge.source.update", update)
+        done = await run_sync(org=org, namespace=ns, only=GITHUB_BOARDS_SOURCE)
+        assert done.failed == 0, done.errors
+        asked = {"org": org, "namespace": ns, "source_uri": GITHUB_BOARD_ISSUE, "links": links}
+        read = await _ok_in_process(client, viewer, "knowledge.get", asked)
+        assert [e["to"] for e in _member_edges(read)] == [GITHUB_BOARD]
+        for at in (ns, other_ns):
+            named = {**source, "namespace": at}
+            found = await _post_in_process(client, outsider, "knowledge.source.inspect", named)
+            assert found.status_code == (403 if at == ns else 404), found.text[:300]
+            assert "Roadmap" not in found.text
+            body = {"org": org, "namespace": at, "source_uri": GITHUB_BOARD, "links": links}
+            got = await _post_in_process(client, outsider, "knowledge.get", body)
+            assert got.status_code in _OK_STATUSES, got.text[:300]
+            assert GITHUB_BOARD_ISSUE not in got.text
+            if got.status_code == 200:
+                assert _member_edges(got.json()) == []
 
 
 def _store_links(
@@ -19745,7 +19806,7 @@ async def test_catalogue_records_reach_no_reader_of_another_namespace(
     live_catalogue_stub: Any, mint_test_token: Any
 ) -> None:
     """`catalogue_records`: the records an entity catalogue wrote into the live source's
-    namespace A. A viewer of B alone describes A's record as a missing one, resolves its
+    namespace A. A viewer of B alone reads A's record as a missing one, resolves its
     address to nothing, and is refused A's catalogue cards as a namespace it holds no
     grant on; a viewer of A and B reads the record with its live binding (the positive
     control). Fails when a catalogue's records, their binding or its state reach a reader
@@ -19772,7 +19833,7 @@ async def test_catalogue_records_reach_no_reader_of_another_namespace(
         held = current_auth_var.set(reader)
         try:
             return (
-                await entity_read.describe(stub.org, address),
+                (await entity_read.served_records(stub.org, [address])).get(address),
                 await entity_read.resolve(stub.org, [address]),
             )
         finally:
@@ -19782,7 +19843,7 @@ async def test_catalogue_records_reach_no_reader_of_another_namespace(
     assert hidden is None
     assert unresolved[address] == entity_read.UNRESOLVED
     shown, resolved = await as_viewer(NS, other)
-    assert shown is not None and shown.namespace == NS and shown.live is not None
+    assert shown is not None and shown.record.namespace == NS and shown.live is not None
     assert resolved[address] != entity_read.UNRESOLVED
     outsider = _live_targets.token(mint_test_token, stub.org, other, "viewer")
     refused = await _live_targets.post(
@@ -20657,7 +20718,7 @@ async def test_an_entity_address_resolves_only_through_the_namespaces_the_caller
     """A viewer of Z resolves `entity:` addresses through Z alone. Alias rows for the same
     address in A, which sorts first and holds more of them than one address's bound,
     change neither the targets nor the outcome, an address only A's records hold stays
-    unresolved, and A's record describes as a missing one. Fails when an unreadable
+    unresolved, and A's record reads as a missing one. Fails when an unreadable
     namespace's rows reach the read, crowd Z's out of it or show in the answer."""
     from server.auth import machines
     from server.auth.context import current_auth_var
@@ -20720,14 +20781,106 @@ async def test_an_entity_address_resolves_only_through_the_namespaces_the_caller
         alone = await as_viewer(entity_read.resolve(org, asked))
         await put(hidden, *(f"r-{i:02}" for i in range(ENTITY_ALIASES_PER_KEY + 8)))
         crowded = await as_viewer(entity_read.resolve(org, asked))
-        hidden_view = await as_viewer(entity_read.describe(org, "entity:service/r-00"))
-        shown_view = await as_viewer(entity_read.describe(org, "entity:service/billing"))
+        views = await as_viewer(
+            entity_read.served_records(org, ["entity:service/r-00", "entity:service/billing"])
+        )
     billing = entity_read.Resolution(("entity:service/billing",), "strong", "exact")
     assert alone["entity:service/pay"] == billing == alone["entity:service/billing"]
     assert crowded == alone
     assert crowded["entity:service/r-00"] == entity_read.UNRESOLVED
-    assert hidden_view is None
-    assert shown_view is not None and shown_view.namespace == shown
+    assert "entity:service/r-00" not in views
+    assert views["entity:service/billing"].record.namespace == shown
+
+
+@pytest.mark.usefixtures("ch_target_required")
+def test_an_entity_held_only_in_an_unreadable_namespace_fetches_as_an_unknown_address(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An entity record held only in `restricted`, which an item of `pub` mentions. A
+    viewer of `pub` gets `knowledge.get` of its address answered byte for byte as an
+    unknown address, with no mention reached through it, and the item's links name the
+    mention's end with no record. A viewer of both reads the record and walks to the item
+    from it (the positive control). Fails when the fetch confirms the record, names it or
+    reaches its mentions for a reader of `pub` alone."""
+    from server.auth import machines
+    from server.core import keyed_hash
+    from server.core.datetimes import naive_utc_now_ms
+    from server.knowledge.app import item_links_write
+    from server.knowledge.domain.item_links import (
+        STATED_ASSERTER,
+        Authority,
+        Basis,
+        ItemRef,
+        LinkAssertion,
+        Writer,
+    )
+    from server.knowledge.store.item_links import link_row
+    from server.memory.app import entity_records
+    from server.memory.domain.entity_kinds import EntitySpec, record_input
+    from server.memory.domain.provenance import cli_actor
+    from tests.integration._links import insert_links
+
+    async def opened(*_: Any) -> bool:
+        return True
+
+    # The gates are their own tests'; a test key keeps the deployment's out of this one.
+    monkeypatch.setattr(machines, "fleet_at_cached", opened)
+    monkeypatch.setattr(item_links_write, "links_open", opened)
+    monkeypatch.setattr(keyed_hash, "_label_keys", {})
+    keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
+    o = LinkOrg(control_plane_url, mint_test_token, ch_client, "leak-entity-fetch")
+    key, name = _canary(), _canary()
+    address, item = f"entity:service/{key}", f"kb://notes/{key}.md"
+    spec = EntitySpec(key_pattern="[a-z][a-z0-9-]{1,62}", names=["title"])
+    ch_client.insert(
+        "loom.namespace_ontology",
+        [[o.org, o.restricted, "entity_type", "service", "accepted", spec.model_dump_json()]],
+        column_names=["org", "namespace", "kind", "name", "status", "entity_spec"],
+    )
+
+    async def put() -> None:
+        await entity_records.put_records(
+            o.org,
+            o.restricted,
+            "service",
+            "catalog:inventory/services",
+            [record_input(o.org, "service", spec, key=key, names=[name])],
+            actor=cli_actor("entity-import"),
+            source_class="external",
+        )
+
+    _in_process.run(put)
+    o.docs(o.pub, [item])
+    mention = LinkAssertion(
+        "mentions", item, address, Basis.STATED, Authority.LEAD, STATED_ASSERTER
+    )
+    writer = Writer(actor="human:ana", source_class="derived", user_id="ana")
+    at = naive_utc_now_ms() - timedelta(minutes=1)
+    insert_links(
+        ch_client,
+        [link_row(ItemRef(o.org, o.pub, item, 1), mention, writer, asserted_at=at, version=1)],
+    )
+
+    def fetch(token: str, uri: str, **body: Any) -> httpx.Response:
+        r = o.post(token, "knowledge.get", namespace=o.pub, source_uri=uri, **body)
+        assert r.status_code == 200, r.text[:300]
+        return r
+
+    viewer, both = o.reader(o.pub), o.reader(o.pub, o.restricted)
+    unknown = fetch(viewer, f"entity:service/{_canary()}").json()
+    hidden = fetch(viewer, address)
+    assert hidden.json() == {**unknown, "source_uri": address}
+    assert name not in hidden.text and o.restricted not in hidden.text
+    walked = fetch(viewer, address, links={"relations": ["mentions"], "authority": "all"})
+    assert walked.json() == hidden.json() and item not in walked.text
+    links = {"relations": ["mentions"], "authority": "all"}
+    seen = fetch(viewer, item, links=links)
+    [end] = [n for n in seen.json()["graph"]["nodes"] if n["address"] == address]
+    assert end["state"] == "unresolved" and name not in seen.text and o.restricted not in seen.text
+
+    shown = fetch(both, address).json()
+    assert (shown["found"], shown["entity_record"]["namespace"]) == (True, o.restricted)
+    assert hops(shown["graph"]) == {address: 0, item: 1}
 
 
 def test_a_catalogue_search_names_no_card_of_a_namespace_the_caller_cannot_read(

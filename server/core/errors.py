@@ -212,7 +212,10 @@ class ValidationError(LoomServerError):
     admin raise the setting.
     `knowledge.get` with `links` answers it with `reason` `relation_unknown` and `field`
     `links.relations` for a relation the namespace does not register, naming the ones it
-    does; nothing was read. `knowledge.links.audit` answers it with `reason` `audit_args`
+    does; nothing was read. `knowledge.get` of an entity address answers it with `reason`
+    `entity_option` and `fields` for the fields of a document's read it was sent (`lines`,
+    `chars`, `revision` and the like), which an entity record has none of; nothing was
+    read. `knowledge.links.audit` answers it with `reason` `audit_args`
     for `sample_id` or `label` sent with an action other than `label`, and for action
     `label` sent without both; nothing was written.
     `knowledge.suites.publish` answers it with `field` and `case_id` for a case's pin:
@@ -2172,9 +2175,10 @@ class OverloadedError(LoomServerError):
     30; nothing was written); a write
     that waits until every live replica runs its build (`reason: "rollout_incomplete"`,
     `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written): a
-    source rule or control, a source card, a legal hold on a mirrored source or a
-    repository's documents, a repository documents option with a collection, link rules,
-    path facets or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
+    source rule or control, a source card, a `github` source's repository item `boards`
+    or kind option `board_rules`, a legal hold on a mirrored source or a repository's
+    documents, a repository documents option with a collection, link rules, path facets
+    or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
     `collection.settings_set` that sets an archive field (`archived_on`,
     `preferred_namespaces`, `archived_down_rank_factor`), turns `memory_protection` on,
     changes the attribution opt-out list (its dry run too) or changes

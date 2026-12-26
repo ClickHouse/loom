@@ -96,6 +96,7 @@ _extractor_matches: Any = None
 _entity_resolutions: Any = None
 _entity_suggestions: Any = None
 _label_summary_repaired: Any = None
+_entity_fetches: Any = None
 _instruction_plans: Any = None
 _suggestion_events: dict[str, Any] = {}
 _anchoring: Any = None
@@ -146,6 +147,7 @@ _source_redactions: Any = None
 _source_profile_refused: Any = None
 _revalidation: Any = None
 _change_requests_written: Any = None
+_board_items: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
 _person_identified: Any = None
@@ -717,6 +719,7 @@ def _init_document_instruments(meter: Any) -> None:
     _init_source_field_instruments(meter)
     _init_facet_instruments(meter)
     _init_revalidation_instruments(meter)
+    _init_board_instruments(meter)
     _init_hidden_text_instruments(meter)
     _init_screen_instruments(meter)
     _init_unfurl_instruments(meter)
@@ -987,6 +990,16 @@ def _init_revalidation_instruments(meter: Any) -> None:
     )
 
 
+def _init_board_instruments(meter: Any) -> None:
+    """The instrument of the board items a sync turn's board listing sees."""
+    global _board_items
+    _board_items = meter.create_counter(
+        name="loom.board.items",
+        description="Board items seen by a complete board listing, by state: member or withheld",
+        unit="1",
+    )
+
+
 def _init_document_purge_instruments(meter: Any) -> None:
     """The instrument of the purge of documents removed for privacy."""
     global _document_purge
@@ -1019,8 +1032,9 @@ def _init_entity_instruments(meter: Any) -> None:
     """Entity links resolved per served link, by `outcome` (exact, verified, suggested,
     tied, unresolved); and entity suggestions by the state they entered: `open` and
     `dropped` from the suggestion pass, `decided` when a decision on entity addresses
-    settles one, `reopened` when that decision's revoke opens it again."""
-    global _entity_resolutions, _entity_suggestions
+    settles one, `reopened` when that decision's revoke opens it again; and the reads of an
+    entity address by `outcome` (found, missing)."""
+    global _entity_resolutions, _entity_suggestions, _entity_fetches
     _entity_resolutions = meter.create_counter(
         name="loom.entity.resolution",
         description="Entity links resolved per served link, by outcome",
@@ -1032,6 +1046,11 @@ def _init_entity_instruments(meter: Any) -> None:
             "Entity suggestions by the state they entered: opened or dropped by the suggestion "
             "pass, decided by a decision on entity addresses, reopened by its revoke"
         ),
+        unit="1",
+    )
+    _entity_fetches = meter.create_counter(
+        name="loom.entity.fetch",
+        description="Reads of an entity address by knowledge.get, by outcome: found or missing",
         unit="1",
     )
 
@@ -3351,6 +3370,18 @@ def record_entity_resolution(outcome: str, n: int = 1) -> None:
 
 
 @public_only
+def record_entity_fetch(outcome: str) -> None:
+    """One tick of `loom.entity.fetch` for a `knowledge.get` of an entity address: `found`
+    or `missing`. It carries no kind, so its series stay few. Never raises."""
+    if _entity_fetches is None:
+        return
+    try:
+        _entity_fetches.add(1, attributes={"outcome": str(outcome)[:16]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_entity_suggestions(state: str, n: int) -> None:
     """Count `n` entity suggestions that entered `state`: `open` or `dropped` by the
     suggestion pass, `decided` by a decision on entity addresses, `reopened` by its revoke.
@@ -3760,6 +3791,20 @@ def record_change_request_written() -> None:
     try:
         if _change_requests_written is not None:
             _change_requests_written.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+BOARD_ITEM_STATES = frozenset({"member", "withheld"})
+
+
+@public_only
+def record_board_items(state: str, n: int) -> None:
+    """Add `n` items a complete board listing saw in `state` (BOARD_ITEM_STATES), a
+    closed set: no board, source or org is a label. Never raises."""
+    try:
+        if _board_items is not None and n > 0 and state in BOARD_ITEM_STATES:
+            _board_items.add(n, attributes={"state": state})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

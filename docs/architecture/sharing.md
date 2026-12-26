@@ -499,8 +499,8 @@ classed in the whole namespace, and a field carries one class there: a rule that
 another is refused 422 `field_class_conflict`, naming the rule that holds the first. A
 removed source's rules keep their classes, as its documents can stay: the refusal names
 such a rule's source as removed, and the first profile a source added again under its name
-applies replaces them. An entity kind's spec declares no class: no read serves an entity
-record's names or attributes, so a class there would mask nothing.
+applies replaces them. An entity kind's spec declares no class: an entity record is masked
+by the names its namespace hides, below.
 
 | Reader                                               | Reads unmasked                                                 |
 | ---------------------------------------------------- | -------------------------------------------------------------- |
@@ -552,7 +552,18 @@ hidden value:
   a fetch, a list's `drafts` and a draft decision's answer; a fetch that answers a
   mirrored copy serves no draft;
 - in a live leg's rows, every cell under a column or JSON key of the field's name, a list
-  as `["masked"]` there too, and each other string by the row's own hidden values.
+  as `["masked"]` there too, and each other string by the row's own hidden values;
+- in the entity record `knowledge.get` of an `entity:` address serves, as in a live row,
+  under the names the record's namespace hides: an identity attribute whose name, or the
+  column of the catalogue's live operation it is read from, is the field's reads
+  `masked`, the names read `["masked"]` when one of the catalogue's name columns is, the
+  joined records read `["masked"]` when its key column is, since each joined address holds
+  that record's key, and every other name and attribute masks the spellings of those
+  values. A record of a catalogue its live source's approved spec no longer declares reads
+  `masked` in every name, attribute and joined record wherever its namespace hides a name,
+  since which column filled each is not known; one whose catalogue cannot be read is not
+  served (503 `field_classes_unavailable`). Its own address, key and live call name the
+  address the caller sent.
 
 Offsets and hashes follow the masked text. A span, a turn and a hidden passage point into
 it; a hit whose item may be masked answers no `text_range`, as where its chunk sits in the

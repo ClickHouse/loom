@@ -278,6 +278,9 @@ type BlockLink = wire.BlockLink
 // BlockRule is a model used by Loom operations.
 type BlockRule = wire.BlockRule
 
+// BoardView is a model used by Loom operations.
+type BoardView = wire.BoardView
+
 // BoilerplateRule is a model used by Loom operations.
 type BoilerplateRule = wire.BoilerplateRule
 
@@ -2002,6 +2005,12 @@ type EntityHistoryInput = wire.EntityHistoryInput
 
 // EntityHistoryOutput is the response from entity.history.
 type EntityHistoryOutput = wire.EntityHistoryOutput
+
+// EntityLive is a model used by Loom operations.
+type EntityLive = wire.EntityLive
+
+// EntityOut is a model used by Loom operations.
+type EntityOut = wire.EntityOut
 
 // EntityResolution is a model used by Loom operations.
 type EntityResolution = wire.EntityResolution
@@ -5713,6 +5722,9 @@ type ProposalPolicy = wire.ProposalPolicy
 
 // ProposalSource is a model used by Loom operations.
 type ProposalSource = wire.ProposalSource
+
+// ProposedBoard is a model used by Loom operations.
+type ProposedBoard = wire.ProposedBoard
 
 // ProtectedCounts is a model used by Loom operations.
 type ProtectedCounts = wire.ProtectedCounts

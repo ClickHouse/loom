@@ -809,6 +809,19 @@ def _sides(args: argparse.Namespace) -> tuple[Side, Side, Steps]:
     return source, target, steps
 
 
+def _prepare_authority(target: Side, steps: Steps, args: argparse.Namespace) -> None:
+    if steps.switch_authority:
+        # Run as the mover runs: under the ClickHouse authority, naming the Postgres.
+        env = _target_env(target, "clickhouse", steps)
+        env["LOOM_PG_DSN"] = target.pg_dsn
+        forget = [authority_switch.FORGET_DELETED] if args.forget_deleted_orgs else []
+        switch = ["authority", "switch", "--apply", *forget]
+        _run(switch, env, "switch the memory authority to Postgres")
+    if target.shape == POSTGRES:
+        env = _target_env(target, "postgres", steps)
+        _run(["migrate"], env, "run the Postgres authority's first boot steps")
+
+
 def _move(args: argparse.Namespace) -> int:
     source, target, steps = _sides(args)
     print(f"Move this deployment ({source.shape} → {target.shape})")
@@ -870,16 +883,7 @@ def _move(args: argparse.Namespace) -> int:
         return 0
     if steps.copy_postgres and not taken:
         _copy_postgres(tgt, source, target, args)
-    if steps.switch_authority:
-        # Run as the mover runs: under the ClickHouse authority, naming the Postgres.
-        env = _target_env(target, "clickhouse", steps)
-        env["LOOM_PG_DSN"] = target.pg_dsn
-        forget = [authority_switch.FORGET_DELETED] if args.forget_deleted_orgs else []
-        switch = ["authority", "switch", "--apply", *forget]
-        _run(switch, env, "switch the memory authority to Postgres")
-    if target.shape == POSTGRES:
-        env = _target_env(target, "postgres", steps)
-        _run(["migrate"], env, "run the Postgres authority's first boot steps")
+    _prepare_authority(target, steps, args)
     record(tgt, target.clickhouse.database, role="target", state="moved")
     if steps.copy_clickhouse:
         # The source's ClickHouse is the target's when only Postgres moved: the epoch

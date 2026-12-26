@@ -10894,6 +10894,28 @@ export interface KnowledgeFacetExplain {
   snapshot?: string | null;
 }
 
+export interface EntityOut {
+  address: string;
+  kind: string;
+  key: string;
+  namespace: string;
+  names: string[];
+  attributes: Record<string, string>;
+  state: "live" | "retired";
+  retired_at?: string | null;
+  first_seen: string; // date-time
+  last_seen: string; // date-time
+  origin: string;
+  joined: string[];
+  live?: EntityLive | null;
+}
+
+export interface EntityLive {
+  registration: string;
+  operation: string;
+  params: Record<string, string>;
+}
+
 export interface ItemMeta {
   ifc: IfcLabel;
 }
@@ -10976,6 +10998,7 @@ export interface FetchItemOut {
   hold_ids?: string[] | null;
   facets?: Record<string, string[]> | null;
   facet_explain?: KnowledgeFacetExplain[] | null;
+  entity_record?: EntityOut | null;
   audience_label?: string;
   machine_authored?: boolean;
   _meta?: ItemMeta | null;
@@ -11004,6 +11027,7 @@ export interface GraphNode {
   degree_bounded?: boolean | null;
   truncated?: boolean | null;
   cut?: NodeCut | null;
+  live?: EntityLive | null;
 }
 
 export interface NodeCut {
@@ -11118,6 +11142,7 @@ export interface KnowledgeGetOutput {
   hold_ids?: string[] | null;
   facets?: Record<string, string[]> | null;
   facet_explain?: KnowledgeFacetExplain[] | null;
+  entity_record?: EntityOut | null;
   audience_label?: string;
   machine_authored?: boolean;
   _meta?: ItemMeta | null;
@@ -13161,6 +13186,8 @@ export interface KnowledgeSourceKindOptions {
   audience_attested?: boolean | null;
   /** github: a person states that the namespace's readers are the intended audience of the source's private repositories, required when the probe finds one it does n */
   private_repositories_attested?: boolean | null;
+  /** github only: name patterns over the titles of the open boards of the source's repository owners (`*` any run, `?` one character, `[...]` one of a set, case fold */
+  board_rules?: string[] | null;
   /** notion only: the longest, in seconds, a page unshared from the integration is still served, 900 to 604,800; one below the smallest its sync turns and rate budge */
   unshare_bound_s?: number | null;
   /** linear team and workspace sources: keep an archived issue with status archived (keep, the default) or retire it (retire); null keeps the stored value. */
@@ -14628,6 +14655,25 @@ export interface KnowledgeSourceDerivation {
   finished_at?: string;
 }
 
+export interface ProposedBoard {
+  owner: string;
+  number: number;
+  title: string;
+  rule: string;
+  first_seen: string;
+}
+
+export interface BoardView {
+  board: string;
+  title?: string;
+  status?: "ok" | "pending" | "no_permission" | "no_access" | "too_large" | "failed";
+  error?: string;
+  listed_at?: string;
+  fields?: Record<string, string>;
+  counts?: Record<string, number>;
+  withheld_by_repository?: Record<string, number>;
+}
+
 export interface UnfurlView {
   /** The hosts whose pages the source's items quote. */
   hosts: string[];
@@ -14805,6 +14851,12 @@ export interface KnowledgeSourceInspectOutput {
   tier?: string | null;
   /** The source's tier against this deployment's: unchecked (the deployment sets no tier), inherited, match, override (a namespace admin recorded an override for thi */
   tier_check?: TierCheckView | null;
+  /** github only, to a caller shown the source's details: the boards its `board_rules` propose, as the last listing of the owners' boards found them; [] otherwise. */
+  proposed_boards?: ProposedBoard[];
+  /** github only, to a caller shown the source's details: each board its repository items select, in board order; [] otherwise. */
+  boards?: BoardView[];
+  /** github only: the matching boards left out of `proposed_boards` past the room selection leaves under knowledge_boards_per_source_max; 0 otherwise. */
+  proposals_capped?: number;
   /** The source's unfurl option, for a source that takes one: the hosts whose pages its items quote and the limits in force; absent when none is stored. */
   unfurl?: UnfurlView | null;
 }
@@ -15849,6 +15901,10 @@ export interface KnowledgeSourceUpdateOutput {
   derivation?: KnowledgeSourceDerivation | null;
   /** The source's tier against this deployment's after the call: unchecked, inherited, match, override or mismatch (the source does not sync until resolved); null wh */
   tier_check?: TierCheckView | null;
+  /** github only: the boards the call selected that no item selected before, each `<owner>/<number>`, sorted; [] otherwise. */
+  boards_added?: string[];
+  /** github only: the boards no item selects any more after the call, each `<owner>/<number>`, sorted; the next sync retracts their member links. */
+  boards_removed?: string[];
 }
 
 export interface KnowledgeSourceWorkerClaimInput {

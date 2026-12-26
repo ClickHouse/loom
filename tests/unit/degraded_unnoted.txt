@@ -377,6 +377,7 @@ server/knowledge/app/source_sync.py::open_listing::timeout::1                   
 server/knowledge/app/source_sync.py::purge_replaced::1                                 logged_only_nonanswer  # the sync worker's rolling purge: a failed purge, or holds unread beside it, must not lose the turn's state; the queue keeps its heads for the next turn
 server/knowledge/app/source_sync.py::purging::2                                        logged_only_nonanswer  # the sync worker's purge after a raised turn: logged so the turn records its own error; an address is purged at its next write
 server/knowledge/app/source_sync_crawl.py::turn::timeout::1                            logged_only_nonanswer  # the sync worker's crawl turn; marked pass-bound and listed again next pass
+server/knowledge/app/source_sync_github.py::_boards::1                                 logged_only_nonanswer  # the sync worker's board step: noted on the turn and logged, the repositories' state stands and the next turn lists the boards again
 server/knowledge/app/source_sync_github.py::_installation::timeout::1                  logged_only_nonanswer  # the sync worker's GitHub turn; recorded as credential_invalid
 server/knowledge/app/source_sync_github.py::_write::1                                  logged_only_nonanswer  # the sync worker's issue write; it waits for a later pass
 server/knowledge/app/source_sync_github.py::_write_pull::1                             logged_only_nonanswer  # the sync worker's pull request write; it waits for a later pass

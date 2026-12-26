@@ -8143,6 +8143,43 @@ pub struct KnowledgeFacetExplain {
     pub snapshot: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum EntityOutState {
+    #[serde(rename = "live")]
+    Live,
+    #[serde(rename = "retired")]
+    Retired,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct EntityLive {
+    pub registration: String,
+    pub operation: String,
+    pub params: std::collections::HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct EntityOut {
+    pub address: String,
+    pub kind: String,
+    pub key: String,
+    pub namespace: String,
+    pub names: Vec<String>,
+    pub attributes: std::collections::HashMap<String, String>,
+    pub state: EntityOutState,
+    #[serde(default = "default_entity_out_retired_at")]
+    pub retired_at: Option<String>,
+    pub first_seen: String,
+    pub last_seen: String,
+    pub origin: String,
+    pub joined: Vec<String>,
+    #[serde(default = "default_entity_out_live")]
+    pub live: Option<EntityLive>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct IfcLabel {
@@ -8362,6 +8399,8 @@ pub struct FetchItemOut {
     pub facets: Option<std::collections::HashMap<String, Vec<String>>>,
     #[serde(default = "default_fetch_item_out_facet_explain")]
     pub facet_explain: Option<Vec<KnowledgeFacetExplain>>,
+    #[serde(default = "default_fetch_item_out_entity_record")]
+    pub entity_record: Option<EntityOut>,
     #[serde(default = "default_fetch_item_out_audience_label")]
     pub audience_label: String,
     #[serde(default = "default_fetch_item_out_machine_authored")]
@@ -8430,6 +8469,8 @@ pub struct GraphNode {
     pub truncated: Option<bool>,
     #[serde(default = "default_graph_node_cut")]
     pub cut: Option<NodeCut>,
+    #[serde(default = "default_graph_node_live")]
+    pub live: Option<EntityLive>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -8737,6 +8778,8 @@ pub struct KnowledgeGetOutput {
     pub facets: Option<std::collections::HashMap<String, Vec<String>>>,
     #[serde(default = "default_knowledge_get_output_facet_explain")]
     pub facet_explain: Option<Vec<KnowledgeFacetExplain>>,
+    #[serde(default = "default_knowledge_get_output_entity_record")]
+    pub entity_record: Option<EntityOut>,
     #[serde(default = "default_knowledge_get_output_audience_label")]
     pub audience_label: String,
     #[serde(default = "default_knowledge_get_output_machine_authored")]
@@ -71092,6 +71135,8 @@ pub struct KnowledgeSourceKindOptions {
     pub audience_attested: Option<bool>,
     #[serde(default = "default_knowledge_source_kind_options_private_repositories_attested")]
     pub private_repositories_attested: Option<bool>,
+    #[serde(default = "default_knowledge_source_kind_options_board_rules")]
+    pub board_rules: Option<Vec<String>>,
     #[serde(default = "default_knowledge_source_kind_options_unshare_bound_s")]
     pub unshare_bound_s: Option<Integer>,
     #[serde(default = "default_knowledge_source_kind_options_archived")]
@@ -71371,6 +71416,12 @@ pub struct KnowledgeSourceAddInputKnowledgeSourceKindOptions {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub board_rules: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub unshare_bound_s: Option<Option<Integer>>,
     #[serde(
         default,
@@ -71406,6 +71457,7 @@ impl KnowledgeSourceAddInputKnowledgeSourceKindOptions {
             private_channels: None,
             audience_attested: None,
             private_repositories_attested: None,
+            board_rules: None,
             unshare_bound_s: None,
             archived: None,
             private_teams: None,
@@ -71469,6 +71521,14 @@ impl KnowledgeSourceAddInputKnowledgeSourceKindOptions {
     }
     pub fn private_repositories_attested_null(mut self) -> Self {
         self.private_repositories_attested = Some(None);
+        self
+    }
+    pub fn board_rules(mut self, board_rules: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.board_rules = Some(Some(board_rules.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn board_rules_null(mut self) -> Self {
+        self.board_rules = Some(None);
         self
     }
     pub fn unshare_bound_s(mut self, unshare_bound_s: impl Into<Integer>) -> Self {
@@ -76745,6 +76805,53 @@ pub struct KnowledgeSourceDerivation {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct ProposedBoard {
+    pub owner: String,
+    pub number: Integer,
+    pub title: String,
+    pub rule: String,
+    pub first_seen: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum BoardViewStatus {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "no_permission")]
+    NoPermission,
+    #[serde(rename = "no_access")]
+    NoAccess,
+    #[serde(rename = "too_large")]
+    TooLarge,
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct BoardView {
+    pub board: String,
+    #[serde(default = "default_board_view_title")]
+    pub title: String,
+    #[serde(default = "default_board_view_status")]
+    pub status: BoardViewStatus,
+    #[serde(default = "default_board_view_error")]
+    pub error: String,
+    #[serde(default = "default_board_view_listed_at")]
+    pub listed_at: String,
+    #[serde(default = "default_board_view_fields")]
+    pub fields: std::collections::HashMap<String, String>,
+    #[serde(default = "default_board_view_counts")]
+    pub counts: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_board_view_withheld_by_repository")]
+    pub withheld_by_repository: std::collections::HashMap<String, Integer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct UnfurlLimitsView {
     pub per_item: Integer,
     pub timeout_s: Integer,
@@ -76969,6 +77076,12 @@ pub struct KnowledgeSourceInspectOutput {
     pub tier: Option<String>,
     #[serde(default = "default_knowledge_source_inspect_output_tier_check")]
     pub tier_check: Option<TierCheckView>,
+    #[serde(default = "default_knowledge_source_inspect_output_proposed_boards")]
+    pub proposed_boards: Vec<ProposedBoard>,
+    #[serde(default = "default_knowledge_source_inspect_output_boards")]
+    pub boards: Vec<BoardView>,
+    #[serde(default = "default_knowledge_source_inspect_output_proposals_capped")]
+    pub proposals_capped: Integer,
     #[serde(default = "default_knowledge_source_inspect_output_unfurl")]
     pub unfurl: Option<UnfurlView>,
 }
@@ -79567,6 +79680,10 @@ pub struct KnowledgeSourceUpdateOutput {
     pub derivation: Option<KnowledgeSourceDerivation>,
     #[serde(default = "default_knowledge_source_update_output_tier_check")]
     pub tier_check: Option<TierCheckView>,
+    #[serde(default = "default_knowledge_source_update_output_boards_added")]
+    pub boards_added: Vec<String>,
+    #[serde(default = "default_knowledge_source_update_output_boards_removed")]
+    pub boards_removed: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79648,6 +79765,12 @@ pub struct KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub board_rules: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub unshare_bound_s: Option<Option<Integer>>,
     #[serde(
         default,
@@ -79683,6 +79806,7 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
             private_channels: None,
             audience_attested: None,
             private_repositories_attested: None,
+            board_rules: None,
             unshare_bound_s: None,
             archived: None,
             private_teams: None,
@@ -79746,6 +79870,14 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
     }
     pub fn private_repositories_attested_null(mut self) -> Self {
         self.private_repositories_attested = Some(None);
+        self
+    }
+    pub fn board_rules(mut self, board_rules: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.board_rules = Some(Some(board_rules.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn board_rules_null(mut self) -> Self {
+        self.board_rules = Some(None);
         self
     }
     pub fn unshare_bound_s(mut self, unshare_bound_s: impl Into<Integer>) -> Self {
@@ -158854,6 +158986,15 @@ fn default_knowledge_facet_explain_snapshot() -> Option<String> {
 fn default_knowledge_get_output_facet_explain() -> Option<Vec<KnowledgeFacetExplain>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_entity_out_retired_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_entity_out_live() -> Option<EntityLive> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_entity_record() -> Option<EntityOut> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_get_output_audience_label() -> String {
     serde_json::from_str("\"unknown\"").expect("schema default")
 }
@@ -159073,6 +159214,9 @@ fn default_fetch_item_out_facets() -> Option<std::collections::HashMap<String, V
 fn default_fetch_item_out_facet_explain() -> Option<Vec<KnowledgeFacetExplain>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_fetch_item_out_entity_record() -> Option<EntityOut> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_fetch_item_out_audience_label() -> String {
     serde_json::from_str("\"unknown\"").expect("schema default")
 }
@@ -159116,6 +159260,9 @@ fn default_node_cut_remaining() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_graph_node_cut() -> Option<NodeCut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_graph_node_live() -> Option<EntityLive> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_graph_edge_attributes() -> std::collections::HashMap<String, String> {
@@ -169419,6 +169566,9 @@ fn default_knowledge_source_kind_options_audience_attested() -> Option<bool> {
 fn default_knowledge_source_kind_options_private_repositories_attested() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_kind_options_board_rules() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_kind_options_unshare_bound_s() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -171120,6 +171270,36 @@ fn default_knowledge_source_inspect_output_tier() -> Option<String> {
 fn default_knowledge_source_inspect_output_tier_check() -> Option<TierCheckView> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_proposed_boards() -> Vec<ProposedBoard> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_board_view_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_board_view_status() -> BoardViewStatus {
+    serde_json::from_str("\"pending\"").expect("schema default")
+}
+fn default_board_view_error() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_board_view_listed_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_board_view_fields() -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_board_view_counts() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_board_view_withheld_by_repository() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_boards() -> Vec<BoardView> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_proposals_capped() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_unfurl_view_readable() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
@@ -172006,6 +172186,12 @@ fn default_knowledge_source_update_output_derivation() -> Option<KnowledgeSource
 }
 fn default_knowledge_source_update_output_tier_check() -> Option<TierCheckView> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_update_output_boards_added() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_update_output_boards_removed() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_worker_claim_output_retry_after_s() -> Integer {
     serde_json::from_str("0").expect("schema default")
