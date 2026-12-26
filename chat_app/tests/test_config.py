@@ -588,10 +588,17 @@ def test_the_commands_load_with_their_words_and_two_may_be_off(
     assert load(write(tmp_path, off)).ui.commands.sources == "sources"
 
 
+TABLE = "| a | b |\n| - | - |\n| 1 | 2 |"
+
+
 @pytest.mark.parametrize(
     ("text", "code"),
     [
         ("x" * 3001, "home_markdown_too_long"),
+        # The help command posts it in one message of 50 blocks, with its own line.
+        ("\n\n".join(["Ask."] * 50), "home_markdown_too_long"),
+        # A message shows one table.
+        (f"{TABLE}\n\nAnd:\n\n{TABLE}", "home_markdown_too_long"),
         (b"\xff\xfe", "home_markdown_unreadable"),
         (None, "home_markdown_unreadable"),
     ],
@@ -619,3 +626,8 @@ def test_the_welcome_is_the_home_file_else_the_default(
     home.write_text("\n" + "é" * 3000 + "\n", encoding="utf-8")
     cfg = load(write(tmp_path, {**valid(files), "ui": {"home_markdown_file": str(home)}}))
     assert cfg.ui.welcome_text == "é" * 3000
+    # One message's blocks, one line left for the help command, and one table.
+    most = "\n\n".join([TABLE, *["Ask."] * 48])
+    home.write_text(most, encoding="utf-8")
+    cfg = load(write(tmp_path, {**valid(files), "ui": {"home_markdown_file": str(home)}}))
+    assert cfg.ui.welcome_text == most

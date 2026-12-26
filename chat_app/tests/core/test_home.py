@@ -142,14 +142,17 @@ async def test_a_view_the_platform_refuses_counts_failed(
     assert (platform.homes, home_views) == ([], ["failed"])
 
 
-async def test_a_bot_gets_no_home(
+@pytest.mark.parametrize("automations", [[], ["B1"]])
+async def test_a_bot_gets_no_home_even_one_the_config_lists_as_an_automation(
     platform: MemoryPlatform,
     fake_loom: FakeLoom,
     make_runner: Callable[..., Runner],
     home_views: list[str],
+    automations: list[str],
 ) -> None:
     platform.people["member-1"] = member("member-1", is_bot=True, bot_id="B1")
-    await make_runner().home.home_opened(home_opened(platform))
+    runner = make_runner(identity={"automations": automations})
+    await runner.home.home_opened(home_opened(platform))
     assert (platform.homes, home_views, fake_loom.ops) == ([], ["refused"], [])
 
 

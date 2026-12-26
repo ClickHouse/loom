@@ -1,6 +1,6 @@
 """The sources reply lists the public channels the asker is in that wait for
-confirmation before Loom reads them, with how long each has waited; a channel whose
-membership cannot be read, or that may be private, is left out."""
+confirmation before Loom reads them, with how long each has waited when Loom recorded
+it; a channel whose membership cannot be read, or that may be private, is left out."""
 
 from __future__ import annotations
 
@@ -54,6 +54,20 @@ async def test_a_public_channel_the_asker_is_in_is_listed_with_its_age(
         "• #launch, waiting 1 day",
         "• #standup, waiting since today",
     ]
+
+
+async def test_a_channel_whose_wait_has_no_recorded_start_is_listed_last_with_no_age(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+) -> None:
+    pending = [
+        waiting("C1", "launch", T0, pending_since=None),
+        waiting("C2", "design", days_ago(3)),
+    ]
+    fake_loom.catalogs[ASKER] = answer(card("Team chat", pending=pending))
+    for channel in ("C1", "C2"):
+        platform.members_of[channel] = ["member-1"]
+    reply = await sources(store, platform, make_runner(), "m1")
+    assert reply.endswith(f"{HEADING}\n• #design, waiting 3 days\n• #launch, waiting")
 
 
 async def test_a_channel_the_asker_is_not_in_is_left_out(

@@ -45,6 +45,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import secrets
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -167,6 +168,7 @@ class Runner:
         holder: str,
         directory: audience.Directory | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self.cfg = cfg
         self.store = store
@@ -184,7 +186,9 @@ class Runner:
         self.directory = directory or audience.Directory(adapter, cfg.audience)
         self.membership = audience.MembershipCheck(adapter, self.directory, loom, cfg.audience)
         self.progress = Progress(self)
-        self.catalog = Catalog(cfg, loom, self.directory, now=clock)
+        # A kept catalogue view ends by `monotonic`, which a step of the wall clock never
+        # moves.
+        self.catalog = Catalog(cfg, loom, self.directory, now=clock, clock=monotonic)
         self.home = Home(cfg, adapter, loom, readiness, self.catalog, self.grants)
 
     def answer_target(self, turn: Turn) -> Target:
@@ -495,11 +499,7 @@ class Runner:
 
     def _vars(self, entry: str, turn: Turn) -> dict[str, str]:
         """The vars a note's entry fills, of those every note may name."""
-        known = {
-            "help": inventory.help_text(self.cfg.ui.help_pointer),
-            "request_id": turn.request_id,
-        }
-        return {name: known[name] for name in inventory.var_names(entry)}
+        return inventory.note_vars(entry, self.cfg.ui.help_pointer, turn.request_id)
 
     async def expire(self, turn: Turn) -> None:
         """Refuse a turn whose wait for a slot ran out, leased by `expire_queued`: the
@@ -926,12 +926,13 @@ class Runner:
         kind: ConversationKind | None = None,
         place: ir.Place | None = None,
     ) -> Posted | None:
-        """Where a running turn posts all but its answer: the fence, the inventory entry
-        rendered for the adapter, for its own visibility or `place`, the post with the
-        metadata that marks it as the app's, then its record in `marks.posted`. A
-        `private` entry is a reply in the question's thread of a direct conversation
-        (`kind`; when unknown, the turn's event kind tells), and elsewhere a message only
-        the asker sees, which carries no metadata, is not recorded and returns None."""
+        """Where a running turn posts every message but a composed answer, which goes
+        through `post_parts`: the fence, the inventory entry rendered for the adapter, for
+        its own visibility or `place`, the post with the metadata that marks it as the
+        app's, then its record in `marks.posted`. A `private` entry is a reply in the
+        question's thread of a direct conversation (`kind`; when unknown, the turn's event
+        kind tells), and elsewhere a message only the asker sees, which carries no
+        metadata, is not recorded and returns None."""
         if not await self.store.fence(turn.turn_id, self.holder, self.cfg.store.lease_ttl_s):
             raise LeaseLost(turn.turn_id)
         payload = inventory.render(self.adapter, entry_id, vars, place=place)

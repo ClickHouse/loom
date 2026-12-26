@@ -413,7 +413,7 @@ class LoomClient:
                     "GET", "/v1/whoami", params=params, headers=headers, request_id=request_id
                 )
         except LoomError as e:
-            raise LoomFailure.of(e, request_id) from e
+            raise self._failure(e, request_id) from e
 
     async def health_ready(self, *, request_id: str) -> int:
         """The status `/v1/health/ready` answers; `LoomFailure` when Loom answered an
@@ -424,7 +424,7 @@ class LoomClient:
                     "GET", "/v1/health/ready", request_id=request_id
                 )
         except LoomError as e:
-            raise LoomFailure.of(e, request_id) from e
+            raise self._failure(e, request_id) from e
         return resp.status_code
 
     async def call(

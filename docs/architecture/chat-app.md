@@ -939,33 +939,34 @@ parsed as markup.
 
 A channel waiting for confirmation before Loom reads it comes from a card's
 `pending_notice`. Only one whose `private` is `false` is a candidate, a missing field
-counting as private, and of those the 10 that have waited longest. Each is listed only
+counting as private, and of those the 10 that have waited longest; one whose wait has no
+recorded start comes after the dated ones and is listed with no age. Each is listed only
 once the platform says the asker is a member (`audience.Directory.member_ids`, kept per
 conversation for `audience.membership_cache_s`, the cache the audience reads). A lookup
 that fails leaves the channel out and is not kept, so the list fails closed: no one
 learns of a channel they are not in. An automation has no membership, and lists none.
 
-The view is kept per process for 600 seconds, at most 10,000 views, the oldest dropped
-first; a failed read is not kept. Its key is the platform person (workspace and member
-id) and whom Loom reads for (the asker's kind and subject or member id), never a subject
-alone: two platform people who map to one subject keep a view each, and one person's
-view is never shown to another. A process serves one answer set, so the key needs none.
-A source the asker gains or loses, or a channel an admin confirms, shows within ten
-minutes.
+The view is kept per process for 600 seconds by a monotonic clock, which a step of the
+wall clock does not move, at most 10,000 views, the oldest dropped first; a failed read
+is not kept. Its key is the platform person (workspace and member id) and whom Loom
+reads for (the asker's kind and subject or member id), never a subject alone: two
+platform people who map to one subject keep a view each, and one person's view is never
+shown to another. A process serves one answer set, so the key needs none. A source the
+asker gains or loses, or a channel an admin confirms, shows within ten minutes.
 
-**The Home and the welcome** are platform events that are not turns: intake
-acknowledges each, then hands it to `home.Home`, which runs it as a task of its own,
-eight at a time per replica. Opening the Home checks the replica's readiness, the
-identity decision and, for a mapped person, Loom's confirmation that it acts for them,
-reads the person's catalogue view, the one the sources command reads, and publishes the
-`home` entry, or `home_limited` with why the sources are not listed
-(`Adapter.publish_home`). A view is no message: it carries no metadata and is never part
-of a conversation's history. A bot gets none. A new conversation in the platform's agent
-view gets the configured suggested prompts (`Adapter.set_prompts`, at most four) and the
-`welcome` entry, posted with no turn (`inventory.post_untracked`), once per conversation
-within an hour on a replica, with no Loom call. A redelivery that reaches another
-replica may post a second welcome: no row is stored for a message that holds no
-question.
+**The Home and the welcome** are platform events that are not turns: intake acknowledges
+each, then hands it to `home.Home`, which runs it as a task of its own, eight at a time
+per replica. Opening the Home checks the replica's readiness, the identity decision and,
+for a mapped person, Loom's confirmation that it acts for them, reads the person's
+catalogue view, the one the sources command reads, and publishes the `home` entry, or
+`home_limited` with why the sources are not listed (`Adapter.publish_home`). A view is
+no message: it carries no metadata and is never part of a conversation's history. A bot
+gets none, an automation `identity.automations` lists included. A new conversation in
+the platform's agent view gets the configured suggested prompts (`Adapter.set_prompts`,
+at most four) and the `welcome` entry, posted with no turn (`inventory.post_untracked`),
+once per conversation within an hour on a replica, with no Loom call. A redelivery that
+reaches another replica may post a second welcome: no row is stored for a message that
+holds no question.
 
 **Only stable ops that read.** `knowledge.catalog` is the only op these call, besides
 the `/v1/whoami` confirmation every question makes. `chat_app/tests/test_ops_contract.py`
@@ -975,7 +976,10 @@ and the command set to these three reads.
 The welcome text, `ui.home_markdown_file` or the inventory's `welcome_default`, is the
 one text outside an answer the app reads as Markdown: an inventory `markdown` node fills
 only `{welcome}`, and keeps the operator's links. A source's name and description and a
-channel's name fill plain nodes.
+channel's name fill plain nodes. Nothing splits a command reply or the welcome, so the
+config load refuses a welcome whose blocks, with the help reply's one line more, exceed
+one message of the platform (`split.Limits.blocks_per_message`), or that holds two
+tables, which one message cannot show.
 
 ## Adapters
 
@@ -1166,7 +1170,8 @@ message: `omitted`, `omitted_link`, `sources_heading`, the `source_*` lines, the
 and `cost_footer_unknown` ([Sources and support lines](#sources-and-support-lines)). The
 lines of the command replies and the Home are too: `welcome_default`, `command_words`,
 `status_answer_set`, `status_answer_set_unread`, `sources_card`, `sources_more`,
-`sources_more_nolink`, `sources_waiting` and `sources_waiting_channel`.
+`sources_more_nolink`, `sources_waiting`, `sources_waiting_channel` and
+`sources_waiting_channel_undated`.
 
 `chat-app preview <id>` prints the payload an adapter posts for an entry, from the
 entry's example or `--var k=v`, with no credential and no network call

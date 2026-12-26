@@ -35,6 +35,8 @@ from pydantic_core import PydanticCustomError
 from loom_chat_app import adapters, inventory
 from loom_chat_app.adapters.base import PROMPTS_MAX, Prompt
 from loom_chat_app.limits import MAX_HISTORY
+from loom_chat_app.renderer import ir, markdown
+from loom_chat_app.renderer.split import Limits
 
 ConfigCode = Literal[
     "unreadable",
@@ -153,6 +155,11 @@ class LoomConfig(_Strict):
                 "must be an address without user:password@; an @ in its path is written %40",
             ) from None
         return url
+
+    @property
+    def answer_set(self) -> tuple[str, ...]:
+        """The namespaces an answer reads: the home one, then `namespaces`, each once."""
+        return tuple(dict.fromkeys((self.namespace, *self.namespaces)))
 
     @model_validator(mode="after")
     def _one_credential(self) -> LoomConfig:
@@ -372,7 +379,8 @@ class MarksConfig(_Strict):
         return self
 
 
-# The most characters of the Home's welcome text: the platform's bound on one block's.
+# The most characters of the Home's welcome text: the platform's bound on one block's. At
+# load it must also fit one message (`_welcome_fits`).
 HOME_MARKDOWN_MAX: Final = 3000
 
 
@@ -718,7 +726,18 @@ def load(path: Path) -> ChatAppConfig:
         if name not in cfg.platform.credential_files:
             key = f"platform.credential_files.{name}"
             raise ConfigError("missing_key", key, "the adapter needs this credential file")
+    _welcome_fits(cfg.ui.welcome_text, adapters.limits(cfg.platform.adapter))
     return cfg
+
+
+def _welcome_fits(text: str, limits: Limits) -> None:
+    """Refuse a welcome text one message cannot hold: the help command posts it with one
+    line more and nothing splits it, and a message shows one table."""
+    blocks = markdown.parse_operator(text)
+    most = limits.blocks_per_message - 1
+    if len(blocks) > most or sum(isinstance(b, ir.Table) for b in blocks) > 1:
+        detail = f"at most {most} blocks and one table, which one message holds"
+        raise ConfigError("home_markdown_too_long", "ui.home_markdown_file", detail)
 
 
 def unmapped_service_problem(

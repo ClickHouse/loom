@@ -42,6 +42,9 @@
     "config": {
       "type": "object"
     },
+    "homeMarkdown": {
+      "type": "string"
+    },
     "secrets": {
       "type": "object",
       "additionalProperties": false,

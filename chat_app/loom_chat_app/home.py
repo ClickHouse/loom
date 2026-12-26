@@ -92,8 +92,8 @@ class Home:
         metrics.HOME_VIEWS.add(1, {"result": result})
 
     async def _home(self, ev: PlatformEvent) -> HomeResult:
-        """Publish the person's Home, and how it went. A bot has no Home to see: it gets
-        none, and counts refused."""
+        """Publish the person's Home, and how it went. A bot, an automation the config
+        lists included, has no Home to see: it gets none, and counts refused."""
         request_id = "home-" + secrets.token_hex(6)
         limited = inventory.words("home_limited")
         if not self._readiness().ready:
@@ -101,7 +101,7 @@ class Home:
             return await self._publish(ev, "home_limited", note, "unavailable")
         person = await self._adapter.person(ev.requester)
         who: identity.Decision | Retry = identity.decide(person, self._cfg.identity)
-        if isinstance(who, identity.Skip):
+        if isinstance(who, identity.Skip | identity.Automation):
             return "refused"
         if isinstance(who, identity.Mapped):
             who = await identity.confirm_grant(
@@ -127,9 +127,8 @@ class Home:
 
     def _sentence(self, refused: Refused, request_id: str) -> str:
         """The refusal's sentence, as a question of the person reads it."""
-        known = {"help": inventory.help_text(self._cfg.ui.help_pointer), "request_id": request_id}
-        names = inventory.var_names(refused.entry)
-        return inventory.text(refused.entry, {name: known[name] for name in names})
+        vars = inventory.note_vars(refused.entry, self._cfg.ui.help_pointer, request_id)
+        return inventory.text(refused.entry, vars)
 
     async def _publish(
         self, ev: PlatformEvent, entry: str, vars: dict[str, str], result: HomeResult

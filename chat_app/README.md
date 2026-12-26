@@ -72,7 +72,7 @@ a `delegation.state_key_file` it cannot read (`unreadable`) or that holds under 
 | `ui.commands.help`                 | `help`                       | the word a direct message holds alone to get the welcome and the commands; `""` turns it off; one word of at most 32   |
 | `ui.commands.sources`              | `sources`                    | the word that lists the sources the asker can search, by the same rule                                                 |
 | `ui.commands.status`               | `status`                     | the word that says whether answers run normally, by the same rule                                                      |
-| `ui.home_markdown_file`            | none                         | the welcome text of the Home, a new conversation and `help`: Markdown, UTF-8, at most 3,000 characters, read at start  |
+| `ui.home_markdown_file`            | none                         | the welcome text of the Home, a new conversation and `help`: Markdown, UTF-8, at most 3,000 characters and one message |
 | `ui.suggested_prompts`             | `[]`, at most 4              | prompts a new conversation in the agent view offers, each a `title` of at most 40 and a `message` of at most 300       |
 | `threads.history_messages`         | 50 (1–50)                    | the newest messages of its thread a follow-up sends; above 50 is refused with `history_messages_over_cap`              |
 | `threads.dm_message_cap`           | 50 (1–500)                   | human messages in a thread of a direct conversation after which a question gets the cap note                           |

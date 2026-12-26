@@ -491,7 +491,6 @@ ui:
     help: help
     sources: sources
     status: status
-  home_markdown_file: /etc/loom-chat-app/home.md
   suggested_prompts:
     - title: Deploys
       message: When are deploys frozen?
@@ -510,11 +509,12 @@ counts the commands, by command as the reason.
   acting for them: the first 20, each with the first sentence of its description, and
   how many more, linked to `ui.dashboard_url` when it is set. Under them it lists the
   public channels the asker is in that wait for an admin's confirmation before Loom
-  reads them, with how many days each has waited; a channel whose membership the
-  platform does not answer is left out.
+  reads them, with how many days each has waited, or no age when Loom did not record
+  when the wait began; a channel whose membership the platform does not answer is left
+  out.
 - `status` says "Answering normally.", "Answers are slow right now." while questions
-  wait for a slot over half of `limits.queue_wait_s` or Loom had no room for one in the
-  last 5 minutes, or "Answers are unavailable right now.", then the namespaces the
+  wait for a slot over half of `limits.queue_wait_s` or Loom refused a request of the
+  replica for want of room in the last 5 minutes, or "Answers are unavailable right now.", then the namespaces the
   asker's sources are in.
 
 Each word is one word of at most 32 characters, and `""` turns its command off; a word
@@ -523,17 +523,30 @@ with a space is refused with `command_word_space`, and two commands with one wor
 
 Opening the app's Home shows the welcome text and the person's sources as `sources`
 lists them; a person the app does not answer reads why instead, as a question of theirs
-would, and a replica that is not ready, or a catalogue Loom did not answer, says so.
-`loom.chat_app.home_views{result}` counts the views: `published`, `refused`,
-`unavailable`, or `failed` when Loom or the platform did not answer. A person starting
-a conversation with the app in the agent view gets `ui.suggested_prompts`, at most four,
-each a title of at most 40 characters and a message of at most 300, and the welcome text,
-once per conversation. Neither asks Loom anything.
+would, and a replica that is not ready, or a catalogue Loom did not answer, says so. A
+bot gets no Home. `loom.chat_app.home_views{result}` counts the views: `published`,
+`refused`, `unavailable`, or `failed` when Loom or the platform did not answer. A person
+starting a conversation with the app in the agent view gets `ui.suggested_prompts`, at
+most four, each a title of at most 40 characters and a message of at most 300, and the
+welcome text, once per conversation. Neither asks Loom anything.
 
-The welcome text is `ui.home_markdown_file`, read once at start: Markdown, UTF-8, at most
-3,000 characters, its links kept. Without it the app says "Ask me about your
-organisation's sources. I answer with dated citations." A file that cannot be read is
-refused with `home_markdown_unreadable`, a longer one with `home_markdown_too_long`.
+The welcome text is `ui.home_markdown_file`, read once at start: Markdown, UTF-8, at
+most 3,000 characters, its links kept. Without it the app says "Ask me about your
+organisation's sources. I answer with dated citations." The help command posts the text
+in one message with one line more, so it holds at most one table and one block fewer
+than a message of the platform takes: 49 paragraphs, headings, lists, quotes and the
+like on the first platform. A file that cannot be read is refused with
+`home_markdown_unreadable`, a longer one, or one that does not fit one message, with
+`home_markdown_too_long`.
+
+With the chart, the values' `homeMarkdown` holds the text: the chart mounts it beside the
+config file, sets `ui.home_markdown_file` to it, and refuses a `config` that sets the key.
+A new text rolls the Pods.
+
+```yaml
+homeMarkdown: |
+  Ask me about the **handbook** and the runbooks. I answer with dated citations.
+```
 
 A replica keeps each person's sources for 10 minutes and never shows them to anyone
 else, so a source a person gains or loses, or a channel an admin confirms, shows within

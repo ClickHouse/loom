@@ -57,6 +57,13 @@ def help_text(pointer: str) -> str:
     return f" For help: {pointer}." if pointer else ""
 
 
+def note_vars(entry_id: str, help_pointer: str, request_id: str) -> dict[str, str]:
+    """The vars a note's entry fills, of those every note may name: `{help}` and
+    `{request_id}`."""
+    known = {"help": help_text(help_pointer), "request_id": request_id}
+    return {name: known[name] for name in var_names(entry_id)}
+
+
 def _vars(template: str) -> Iterator[str]:
     """The var names a template text fills, each a plain `{name}`."""
     for _, name, spec, conversion in string.Formatter().parse(template):

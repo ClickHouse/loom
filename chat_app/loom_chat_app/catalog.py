@@ -5,8 +5,9 @@ naming an unmapped person), lists the sources of the answer set they may search,
 the first sentence of each description, and the channels waiting for confirmation before
 Loom reads them. A waiting channel is listed only when it is public and the person is a
 member: its membership is looked up on the platform, kept as long as a conversation's
-members are (`audience.Directory`), and a lookup that fails leaves the channel out. The
-read never follows the answer's cursor: it shows the first page and how many more.
+members are (`audience.Directory`), and a lookup that fails leaves the channel out. One
+whose wait has no recorded start shows no age. The read never follows the answer's
+cursor: it shows the first page and how many more.
 
 The view is kept per person for `CATALOG_CACHE_S` in this process, never shared between
 people: two platform people who map to one Loom subject keep one each. A failed read is
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -40,6 +42,8 @@ SENTENCE_CHARS: Final = 160
 # The most namespaces past the home one that one `knowledge.catalog` read takes.
 CATALOG_NAMESPACES_MAX: Final = 20
 _DAY_S: Final = 86_400
+# Where a wait with no recorded start sorts: after every dated one.
+_UNDATED: Final = datetime.max.replace(tzinfo=UTC)
 _SENTENCE_END: Final = re.compile(r"[.!?](?=\s|$)")
 
 
@@ -54,7 +58,7 @@ class Card:
 class Waiting:
     channel_id: str
     name: str
-    pending_since: datetime
+    pending_since: datetime | None  # None when Loom recorded no start of the wait
 
 
 @dataclass(frozen=True)
@@ -92,16 +96,14 @@ def _since(value: object) -> datetime | None:
 
 def _pending(card: Mapping[str, Any]) -> Iterator[Waiting]:
     """The card's public channels waiting for confirmation. One whose `private` is not
-    false, its field missing included, is left out, and so is one whose wait has no
-    recorded start, since its age cannot be told."""
+    false, its field missing included, is left out."""
     for item in card.get("pending_notice") or ():
         if not isinstance(item, Mapping) or item.get("private") is not False:
             continue
         kind, _, channel = str(item.get("item_key") or "").partition(":")
-        since = _since(item.get("pending_since"))
-        if kind == "channel" and channel and since is not None:
+        if kind == "channel" and channel:
             name = str(item.get("name") or channel).removeprefix("#")
-            yield Waiting(channel, name, since)
+            yield Waiting(channel, name, _since(item.get("pending_since")))
 
 
 class Catalog:
@@ -114,22 +116,24 @@ class Catalog:
         directory: Directory,
         *,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._cfg = cfg
         self._loom = loom
         self._directory = directory
-        self._now = now
-        self.answer_set = tuple(dict.fromkeys((cfg.loom.namespace, *cfg.loom.namespaces)))
+        self._now = now  # what a waiting channel's age is measured by
+        self._answer_set = cfg.loom.answer_set
         self._body = {
             "org": cfg.loom.org,
             "namespace": cfg.loom.namespace,
-            "namespaces": list(self.answer_set[1 : CATALOG_NAMESPACES_MAX + 1]),
+            "namespaces": list(self._answer_set[1 : CATALOG_NAMESPACES_MAX + 1]),
             "include_items": False,
             "fields": ["pending_notice"],
         }
-        # One process reads one answer set, so whom a view is read for keys it.
+        # One process reads one answer set, so whom a view is read for keys it. A view
+        # ends by `clock`, which a step of the wall clock never moves.
         self._views: TtlCache[Reader, CatalogView] = TtlCache(
-            CATALOG_CACHE_S, CACHE_MAX_ENTRIES, clock=lambda: now().timestamp()
+            CATALOG_CACHE_S, CACHE_MAX_ENTRIES, clock=clock
         )
 
     async def view(self, reader: Reader, *, request_id: str) -> CatalogView | None:
@@ -161,7 +165,7 @@ class Catalog:
         view = CatalogView(
             cards[:CARDS_SHOWN],
             max(len(cards) - CARDS_SHOWN, 0),
-            tuple(ns for ns in self.answer_set if ns in listed),
+            tuple(ns for ns in self._answer_set if ns in listed),
             await self._waiting(sources, reader),
         )
         self._views.put(reader, view)
@@ -170,12 +174,14 @@ class Catalog:
     async def _waiting(
         self, sources: Sequence[Mapping[str, Any]], reader: Reader
     ) -> tuple[Waiting, ...]:
-        """The oldest `WAITING_LOOKUPS` public waiting channels, each once, kept when the
-        reader is a member. An automation is no platform person, so it has none."""
+        """The oldest `WAITING_LOOKUPS` public waiting channels, each once, the undated
+        last, kept when the reader is a member. An automation is no platform person, so
+        it has none."""
         if reader.asker.kind == "automation":
             return ()
         by_channel = {w.channel_id: w for card in sources for w in _pending(card)}
-        oldest = sorted(by_channel.values(), key=lambda w: w.pending_since)[:WAITING_LOOKUPS]
+        oldest = sorted(by_channel.values(), key=lambda w: w.pending_since or _UNDATED)
+        oldest = oldest[:WAITING_LOOKUPS]
         members = await asyncio.gather(*(self._member(reader, w) for w in oldest))
         return tuple(w for w, member in zip(oldest, members, strict=True) if member)
 
@@ -190,7 +196,8 @@ class Catalog:
     def sources_vars(self, view: CatalogView) -> dict[str, str]:
         """The vars of a sources list: a line per card, its namespace named when the
         cards span several; how many more, linked under `ui.dashboard_url`; and the
-        waiting channels with how many whole days each has waited."""
+        waiting channels with how many whole days each has waited, when Loom recorded
+        when the wait began."""
         spans = len({card.namespace for card in view.cards}) > 1
         lines = [
             inventory.text(
@@ -211,16 +218,21 @@ class Catalog:
         waiting = ""
         if view.waiting:
             now = self._now()
-            channels = [
-                inventory.text("sources_waiting_channel", {"name": w.name, "age": _age(w, now)})
-                for w in view.waiting
-            ]
+            channels = [_channel_line(w, now) for w in view.waiting]
             waiting = "\n".join([inventory.text("sources_waiting", {}), *channels])
         return {"sources": "\n".join(lines), "more": more, "waiting": waiting}
 
 
-def _age(waiting: Waiting, now: datetime) -> str:
-    days = int((now - waiting.pending_since).total_seconds() // _DAY_S)
+def _channel_line(waiting: Waiting, now: datetime) -> str:
+    """A waiting channel's line, with its age when Loom recorded when the wait began."""
+    if waiting.pending_since is None:
+        return inventory.text("sources_waiting_channel_undated", {"name": waiting.name})
+    age = _age(waiting.pending_since, now)
+    return inventory.text("sources_waiting_channel", {"name": waiting.name, "age": age})
+
+
+def _age(since: datetime, now: datetime) -> str:
+    days = int((now - since).total_seconds() // _DAY_S)
     words = inventory.words("sources_waiting_channel")
     if days <= 0:
         return words["today"]

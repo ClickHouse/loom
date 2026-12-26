@@ -345,6 +345,8 @@ def make_runner(
             readiness,
             holder=holder,
             clock=clock,
+            # The test's clock ends kept views too, so moving it moves both.
+            monotonic=lambda: clock().timestamp(),
         )
 
     return make

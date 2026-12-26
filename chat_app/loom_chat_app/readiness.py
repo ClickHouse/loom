@@ -249,7 +249,7 @@ class Readiness:
         self._adapter = adapter
         self._clock = clock
         self._interval_s = cfg.readiness.check_interval_s
-        self._answer_set = tuple(dict.fromkeys((cfg.loom.namespace, *cfg.loom.namespaces)))
+        self._answer_set = cfg.loom.answer_set
         self._ask_fields = (*ASK_FIELDS, "namespaces") if cfg.loom.namespaces else ASK_FIELDS
         self._state: State | None = None
         self._warned_on = ""  # the UTC day the warnings were last logged
