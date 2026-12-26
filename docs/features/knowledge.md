@@ -4850,6 +4850,8 @@ document whose extraction fails. One whose label cannot be stored yet (a live bu
 does not keep a decision's removals) or read is tried again on a later pass, with no
 failed try counted. When the document carries no label of its own, every document of the
 namespace waits with it, so the source's turn stops there; otherwise the turn goes on.
+A document written again while the run read it waits the same way, alone: a later pass
+mines the new revision under its own label.
 
 A source added with a shared credential is mined unless its `mine_decisions` is off.
 `mine_decisions: false` on `knowledge.source.add` (`--no-mining` on
@@ -5036,10 +5038,10 @@ while the switch cannot be read are left the same way, with no try counted. A de
 with no usable model mines nothing. A source left for a later pass shows why in
 `extract_error`: `over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`,
 `held:<code>`, `pass_bound` (the pass had no time or document left for it) or
-`label:<reason>`, a document whose decisions' label cannot be stored or read yet:
+`label:<reason>`, a document whose decisions cannot be labelled yet:
 `label:rollout_incomplete` waits until every live build stores the label and keeps a
 decision's removals on its record, `label:derivation_pending` until the label state can be
-read.
+read, and `label:document_revised` marks a document written again while the run read it.
 
 Each decision's writes run whole with their audit row: a pass cancelled mid-write
 finishes the write it is in, and shutdown waits for it. Before each write the run checks

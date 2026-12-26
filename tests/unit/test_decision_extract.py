@@ -146,11 +146,17 @@ def _doc(
 
 def _read(get: Callable[[Any], Awaitable[Any]]) -> Callable[[Any], Awaitable[tuple[Any, Any]]]:
     """`document_reads.ordinary_read` over a fake of the document's answer: the row it
-    serves, when found, is a plain row of the namespace."""
+    serves, when found, is a plain row of the namespace at the answer's revision."""
 
     async def read(inp: Any) -> tuple[Any, Any]:
         doc = await get(inp)
-        head = SimpleNamespace(namespace=inp.namespace, input_namespaces=[], reach_removed=[])
+        head = SimpleNamespace(
+            namespace=inp.namespace,
+            input_namespaces=[],
+            reach_removed=[],
+            label_set_id=0,
+            revision=doc.revision,
+        )
         return doc, head if doc.found else None
 
     return read
@@ -1140,6 +1146,50 @@ async def test_a_label_wait_is_the_documents_own_only_when_it_carries_a_label(mo
     report = await _run()
     assert report.label_wait and report.label_wait_own
     assert world.prompts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("moved", ["nothing", "revision", "removal", "chunk", "gone"])
+async def test_a_document_written_again_while_it_is_read_waits(monkeypatch, moved: str) -> None:
+    """Fails when a run mines the text of a document written again after the read its
+    label came from: a new revision's text, or a new removal, mined under the old row's
+    label would serve its decisions to the readers that removal leaves out. The run waits
+    before any model call, as the document's own wait: the next run reads the new
+    revision."""
+    from server.knowledge.app import document_reads
+
+    world = _World(monkeypatch, [_candidate()])
+    plain = document_reads.ordinary_read
+    reads = 0
+
+    async def read(inp: Any) -> tuple[Any, Any]:
+        nonlocal reads
+        doc, head = await plain(inp)
+        reads += 1
+        if reads == 1 or moved in ("nothing", "chunk"):
+            return doc, head
+        if moved == "gone":
+            return doc, None
+        if moved == "revision":
+            head.revision += 1
+        else:
+            head.reach_removed = ["h#1:hr"]
+        return doc, head
+
+    async def chunks(org: str, ns: str, uri: str) -> list[CorpusChunk]:
+        written = 4 if moved == "chunk" else 3
+        return [CorpusChunk(uri, 0, BODY, ("Spilling", "Final DISTINCT"), revision=written)]
+
+    monkeypatch.setattr(document_reads, "ordinary_read", read)
+    monkeypatch.setattr(document_reads, "document_chunks", chunks)
+    report = await _run()
+    if moved == "nothing":
+        assert (report.label_wait, report.error) == ("", "")
+        assert world.prompts and world.recorded
+        return
+    assert (report.label_wait, report.label_wait_own) == ("document_revised", True)
+    assert report.error.startswith("could not label its decisions yet (document_revised): ")
+    assert world.prompts == [] and world.recorded == []
 
 
 @pytest.mark.asyncio

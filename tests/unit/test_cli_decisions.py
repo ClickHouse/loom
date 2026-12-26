@@ -368,7 +368,9 @@ def _extract_copy(
         doc = SimpleNamespace(
             found=True, metadata=metadata, content="# Plan", title="Plan", tags=[], revision=1
         )
-        head = SimpleNamespace(namespace="docs", input_namespaces=[], reach_removed=[])
+        head = SimpleNamespace(
+            namespace="docs", input_namespaces=[], reach_removed=[], label_set_id=0, revision=1
+        )
         return doc, head
 
     async def chunks(org: str, namespace: str, uri: str) -> list[Any]:

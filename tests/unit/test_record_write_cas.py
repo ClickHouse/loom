@@ -297,11 +297,16 @@ async def test_under_postgres_the_version_is_checked_in_the_commit(
     assert committed[0].record["source_class"] == "asserted"
 
 
+# The writer of the head `_under_postgres` writes over.
+_HEAD_WRITER = "scribe"
+
+
 def _under_postgres(
     monkeypatch: pytest.MonkeyPatch, label: dict[str, Any] | None = None
 ) -> list[Any]:
     """Postgres record writes over one head of a `contact` record holding a copied name and
-    an email, whose writer's memory row carries `label`; what each commits."""
+    an email, written by `_HEAD_WRITER`, whose memory row carries `label`; what each
+    commits."""
     import json
     from datetime import datetime
 
@@ -319,6 +324,9 @@ def _under_postgres(
             "record_json": json.dumps({"name": _COPIED, "email": "a"}),
             "created_at": datetime(2030, 1, 1),
             "source_class": "external",
+            "identity_agent": _HEAD_WRITER,
+            "user_id": "-",
+            "session_id": "-",
         }
         written = build(pg_records.Prior(head, [], label), 13)
         committed.append(written)
@@ -385,7 +393,6 @@ async def test_under_postgres_a_head_is_judged_by_its_writers_row(
     [written] = committed
     assert written.conflicts == [] and out.conflicts == 0
     if not hidden:
-        assert out.fold["filled_from_prior"] == ["email"]
         assert out.superseded_record_id == "22222222-2222-2222-2222-222222222222"
         return
     # Read as no head: nothing of it is folded, answered or kept.
@@ -395,6 +402,31 @@ async def test_under_postgres_a_head_is_judged_by_its_writers_row(
         await records.write_record(_input(if_record_version="12"))
     assert refused.value.extra["current_version"] == ""
     await records.write_record(_input(if_record_version="absent"))
+
+
+@pytest.mark.parametrize("agent", [_HEAD_WRITER, "editor"])
+async def test_under_postgres_a_labelled_head_keeps_its_values_for_its_own_writer_alone(
+    monkeypatch: pytest.MonkeyPatch, agent: str
+) -> None:
+    """Fails when a Postgres write keeps values of a head whose writer's memory row carries
+    a removal in another writer's record: reads judge the new record by its own writer's
+    row, which carries no such removal, so a reader the removal leaves out would be served
+    the head's values through it. The head's own writer keeps them, under the same row.
+    Either way the caller is served the head, so it is superseded and the answer quotes
+    the change."""
+    import json
+
+    label = {"input_namespaces": (), "label_set_id": 0, "reach_removed": ("k#3:default_label",)}
+    committed = _under_postgres(monkeypatch, label)
+    out = await records.write_record(_input(agent=agent, fields={"name": {"value": "Grace"}}))
+    [written] = committed
+    kept = agent == _HEAD_WRITER
+    assert out.superseded_record_id == "22222222-2222-2222-2222-222222222222"
+    assert out.fold["changed"] == [{"field": "name", "prior": _COPIED, "incoming": "Grace"}]
+    assert out.fold["filled_from_prior"] == (["email"] if kept else [])
+    stored = json.loads(written.record["record_json"])
+    assert stored == ({"name": "Grace", "email": "a"} if kept else {"name": "Grace"})
+    assert written.record["source_class"] == ("external" if kept else "asserted")
 
 
 async def test_a_record_stores_its_writer_s_class_and_text_it_folds_the_stricter(

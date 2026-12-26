@@ -237,7 +237,7 @@ class CallGraph:
             for n in tree.body
             if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
         }
-        inserts = _inserts(tree, rel) if may_insert(source, imports.values()) else {}
+        inserts = _inserts(tree, rel) if may_insert(source, imports.values(), self.root) else {}
         return _Module(rel, functions, imports, inserts)
 
     def function(self, module: str, name: str, hops: int = 4) -> Fn | None:
@@ -563,15 +563,28 @@ def test_a_write_the_leg_reaches_another_way_is_seen(tmp_path: Path, source: str
     assert writes_content(graph, ("server.synthetic.leg", "derive"))
 
 
-def test_a_module_is_searched_for_inserts_only_where_it_may_hold_one() -> None:
+def test_a_module_is_searched_for_inserts_only_where_it_may_hold_one(tmp_path: Path) -> None:
     """Fails when the walk skips the insert search in a module where it would find one: a
     module whose text names no insert may still run a statement it imports as a constant
     of another server module."""
-    assert not may_insert("rows = await read(ch)\n", [("server.auth.pg_revocation", None)])
-    assert may_insert("await ch.insert(table, rows)\n", [])
-    imported = ("server.auth.pg_revocation", "NEXT_SEQ")  # a statement that inserts
-    assert may_insert("await conn.fetchval(NEXT_SEQ)\n", [imported])
-    assert not may_insert("joined(kind, key)\n", [("server.auth.pg_revocation", "joined")])
+    statements = tmp_path / "server" / "synthetic" / "statements.py"
+    statements.parent.mkdir(parents=True)
+    statements.write_text(
+        'NEXT = "INSERT INTO loom.memory SELECT * FROM loom.memory"\n'
+        'READ = "SELECT * FROM loom.memory"\n\n\n'
+        "def joined(kind, key):\n"
+        "    return kind + key\n"
+    )
+    module = "server.synthetic.statements"
+
+    def may(source: str, name: str | None) -> bool:
+        return may_insert(source, [(module, name)], tmp_path)
+
+    assert not may("rows = await read(ch)\n", None)
+    assert may_insert("await ch.insert(table, rows)\n", [], tmp_path)
+    assert may("await conn.fetchval(NEXT)\n", "NEXT")
+    assert not may("await conn.fetch(READ)\n", "READ")
+    assert not may("joined(kind, key)\n", "joined")
 
 
 def test_a_dry_run_of_a_write_entry_writes_nothing(tmp_path: Path) -> None:

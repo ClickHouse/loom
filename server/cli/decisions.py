@@ -274,7 +274,8 @@ def exit_code(report: ExtractReport) -> int:
     """1 when the run could not go ahead (no document, a document of an access mirror, a
     copy of a rolling source, a label for its decisions that names a namespace or cannot
     be computed, or that cannot be stored or read yet (`rollout_incomplete`,
-    `derivation_pending`), no chunks, no usable model, model calls held for the org, which
+    `derivation_pending`), the document written again while the run read it
+    (`document_revised`), no chunks, no usable model, model calls held for the org, which
     stops the run where it is and retires nothing, an unknown --repo or a namespace it may
     not use, --into without --repo or source on another repository's namespace, a --repo
     with no remote to tag rows with, the dashboard's repositories unread, the extractor's

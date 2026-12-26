@@ -107,7 +107,7 @@ from collections import defaultdict
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, tzinfo
-from typing import Any, Final, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -156,7 +156,7 @@ from server.memory.domain.decision_scope import scope_of
 from server.memory.domain.decision_statement import alternatives, collapse_ws
 from server.memory.domain.delete_marks import DELETE_VERSION_TRACE
 from server.memory.domain.files import detect_value_files, normalize_files
-from server.memory.domain.labels import LabelSet, labelled, row_label
+from server.memory.domain.labels import LabelSet, RowLabel, labelled, row_label
 from server.memory.domain.lineage import (
     DISCUSSION_ORIGINS,
     EXTRACTOR_AGENT,
@@ -193,6 +193,9 @@ from server.observability import degradations
 from server.observability.genai import llm_stage
 from server.operations.base import Role
 from server.settings.budgets import llm_max_tokens
+
+if TYPE_CHECKING:
+    from server.knowledge.api.models_knowledge import KnowledgeGetInput
 
 log = logging.getLogger(__name__)
 
@@ -363,9 +366,10 @@ class ExtractReport:
     write_stopped: bool = False
     # The reason of the 503 the document's label answered (`_label`): `rollout_incomplete`
     # until every live build applies removals and keeps a decision's on its record,
-    # `derivation_pending` while the label state cannot be read; '' for none. The run read
-    # and wrote nothing; a caller that retries waits for it, as for a hold, rather than
-    # count a failed try.
+    # `derivation_pending` while the label state cannot be read; `document_revised` when
+    # the document was written again while the run read it (`_moved`); '' for none. The
+    # run wrote nothing and called no model; a caller that retries waits for it, as for a
+    # hold, rather than count a failed try.
     label_wait: str = ""
     # Whether the wait may be this document's alone: its own label carries an entry or a
     # removal. One that carries none waits with every document of its namespace.
@@ -691,7 +695,8 @@ async def extract_document(
     members were not told that a model reads it (`slack_sources.copy_mining_hold`), unless
     `notice_checked`: the sync worker's leg left such copies out already. A document of an
     access mirror is refused before any read, and one whose decisions cannot take the
-    label derived from it (`_label`) before any chunk read."""
+    label derived from it (`_label`) before any chunk read. One written again while the run
+    read it waits (`_moved`)."""
     from server.knowledge.api.models_knowledge import KnowledgeGetInput
     from server.knowledge.app.document_reads import document_chunks, ordinary_read, rolling_window
     from server.knowledge.app.slack_sources import copy_mining_hold
@@ -711,9 +716,8 @@ async def extract_document(
         if isinstance(t, str):
             report.error = t
             return report
-        doc, head = await ordinary_read(
-            KnowledgeGetInput(org=org, namespace=namespace, source_uri=source_uri)
-        )
+        address = KnowledgeGetInput(org=org, namespace=namespace, source_uri=source_uri)
+        doc, head = await ordinary_read(address)
         if head is None or not doc.found:
             report.error = f"no live document {source_uri!r} in {org}/{namespace}"
             return report
@@ -739,6 +743,9 @@ async def extract_document(
             report.error, report.label_wait, report.label_wait_own = label
             return report
         chunks = await document_chunks(org, namespace, source_uri)
+        if moved := await _moved(address, head, chunks):
+            report.error, report.label_wait, report.label_wait_own = moved
+            return report
         if not chunks:
             report.error = (
                 f"{source_uri!r} has no chunks for the current embedding model; run "
@@ -800,23 +807,57 @@ async def extract_document(
 
 
 class _Unlabelled(NamedTuple):
-    """Why a document's decisions are not mined (`ExtractReport.error`); the reason of the
-    503 a caller waits out rather than count a failed try (`ExtractReport.label_wait`),
-    and whether that wait is the document's own (`ExtractReport.label_wait_own`)."""
+    """Why a document's decisions are not mined (`ExtractReport.error`); the reason a
+    caller waits out rather than count a failed try (`ExtractReport.label_wait`), and
+    whether that wait is the document's own (`ExtractReport.label_wait_own`)."""
 
     error: str
     wait: str = ""
     own: bool = False
 
 
-# What a label that cannot be stored or read yet waits for, by the reason its 503 names.
+# What a label that cannot be stored or read yet waits for, by the reason its 503 names,
+# and what a document written again while the run read it waits for (`_moved`).
 _LABEL_WAITS: Final[dict[str, str]] = {
     "rollout_incomplete": (
         "a live build does not store this label or keep it on a decision's record; "
         "run it again once every build runs this version"
     ),
     "derivation_pending": "the label state could not be read; run it again shortly",
+    "document_revised": "the document was written again while it was read; run it again",
 }
+
+
+class _ServedRow(labels.SourceRef, Protocol):
+    """A document's served row, as `_moved` compares two reads of it."""
+
+    @property
+    def revision(self) -> int: ...
+
+
+async def _moved(
+    address: KnowledgeGetInput, head: _ServedRow, chunks: Sequence[CorpusChunk]
+) -> _Unlabelled | None:
+    """The wait of a document written again between the read of `head`, the row its
+    decisions' label is derived from, and the read of its `chunks`: a chunk of a later
+    revision, or a served row whose revision or label moved since. Mined under `head`'s
+    label, the newer text would reach the readers a newer label leaves out. The wait is
+    the document's own: the next run reads the new revision. None when nothing moved."""
+    from server.knowledge.app.document_reads import ordinary_read
+
+    newest = max((c.revision for c in chunks), default=0)
+    _doc, now = await ordinary_read(address)
+    if newest <= head.revision and now is not None and _served_as(now) == _served_as(head):
+        return None
+    reason = "document_revised"
+    return _Unlabelled(
+        f"could not label its decisions yet ({reason}): {_LABEL_WAITS[reason]}", reason, True
+    )
+
+
+def _served_as(row: _ServedRow) -> tuple[int, int, RowLabel]:
+    """What of a document's served row its decisions' label and text are read from."""
+    return row.revision, row.label_set_id, row_label(row)
 
 
 async def _label(org: str, t: Target, head: labels.SourceRef) -> LabelSet | _Unlabelled | None:

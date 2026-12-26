@@ -340,10 +340,10 @@ def constants(tree: ast.Module) -> dict[str, str]:
 
 
 @functools.cache
-def _insert_constants(rel: str) -> frozenset[str]:
-    """The names of the string constants at the top of the module at `rel` that hold an
-    INSERT; the module is parsed only when its text names one."""
-    path = ROOT / rel
+def _insert_constants(rel: str, root: Path = ROOT) -> frozenset[str]:
+    """The names of the string constants at the top of the module at `rel` under `root`
+    that hold an INSERT; the module is parsed only when its text names one."""
+    path = root / rel
     if not path.is_file() or "INSERT" not in (source := path.read_text()):
         return frozenset()
     return frozenset(
@@ -351,18 +351,19 @@ def _insert_constants(rel: str) -> frozenset[str]:
     )
 
 
-def may_insert(source: str, imports: Iterable[tuple[str, str | None]]) -> bool:
+def may_insert(source: str, imports: Iterable[tuple[str, str | None]], root: Path = ROOT) -> bool:
     """Whether `statements` may find an insert in the module of `source`, which imports
     `imports` (each a module and the name taken from it, None for the module itself): its
-    text names an insert, or it imports a server module's constant that holds one, which
-    it may run by name (`constants`). A walk skips the search in the other modules."""
+    text names an insert, or it imports a constant of a server module under `root` that
+    holds one, which it may run by name (`constants`). A walk skips the search in the
+    other modules."""
     if "insert" in source or "INSERT" in source:
         return True
     return any(
         name is not None
         and module.startswith("server")
         and any(
-            name in _insert_constants(f"{module.replace('.', '/')}{end}")
+            name in _insert_constants(f"{module.replace('.', '/')}{end}", root)
             for end in ("/__init__.py", ".py")
         )
         for module, name in imports

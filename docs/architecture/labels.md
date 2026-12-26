@@ -1276,26 +1276,31 @@ that names the function the leg enters at and how its rows are labelled:
   Under the Postgres memory authority a record head holds no label column: a live record
   read judges a record by its writer's row (`pg_records`), and a record write judges the
   head it replaces by that row too. It folds onto the head only when the request is
-  served the row, and quotes it in no conflict row when the row carries a label. The
-  record history served from ClickHouse carries no removals. A decision the document
-  still states is revised, the next time the document is mined, when its row lacks one of
+  served the row, keeps none of the head's values when the row carries a label and
+  belongs to another writer, since reads judge the new record by its own writer's row,
+  and quotes the head in no conflict row when the row carries a label. The record
+  history served from ClickHouse carries no removals. A decision the document still
+  states is revised, the next time the document is mined, when its row lacks one of
   those removals. The source sync does not mine a document again for this alone: on a
   document unchanged since, `loom decisions extract` revises its decisions. A row the run
   leaves as it is (pinned, attested, edited or restored by a person, or with a recorded
-  outcome) keeps the label columns it has. When the label names a namespace (the document's own label does, or the
-  decisions go to another namespace whose readers do not all read the document's),
-  nothing is mined and the run reports why: a decision's record is kept only beside its
-  writer's row in the namespace itself, so a decision stored in the derived shadow would
-  lose its record. A label that cannot be stored yet (`rollout_incomplete`) or read
-  (`derivation_pending`) stops the run too, as a wait (`ExtractReport.label_wait`), and
-  so do removals until every live build keeps them on a decision's record
-  (`decision_gates.removals_ready`, migration 464 with no statement): an older build's
-  rewrite of the decision would write its record without them. The run's error names the
-  reason and what it waits for. The source sync counts no failed try for a wait and tries
-  the document again on a later pass. A document that carries no label of its own takes
-  the label its namespace gives every document, so its wait holds for the source's other
-  documents too and stops the source's turn; the wait of a document that carries its own
-  label (`ExtractReport.label_wait_own`) leaves the turn to go on.
+  outcome) keeps the label columns it has. When the label names a namespace (the
+  document's own label does, or the decisions go to another namespace whose readers do
+  not all read the document's), nothing is mined and the run reports why: a decision's
+  record is kept only beside its writer's row in the namespace itself, so a decision
+  stored in the derived shadow would lose its record. A label that cannot be stored yet
+  (`rollout_incomplete`) or read (`derivation_pending`) stops the run too, as a wait
+  (`ExtractReport.label_wait`), and so do removals until every live build keeps them on
+  a decision's record (`decision_gates.removals_ready`, migration 464 with no
+  statement): an older build's rewrite of the decision would write its record without
+  them. So does a document written again between the read of its row, which its label
+  comes from, and the read of its chunks (`document_revised`): its newer text would take
+  the older label. The run's error names the reason and what it waits for. The source
+  sync counts no failed try for a wait and tries the document again on a later pass. A
+  document that carries no label of its own takes the label its namespace gives every
+  document, so its label's wait holds for the source's other documents too and stops the
+  source's turn. The turn goes on past the wait of a document that carries its own
+  label, or of one written again (`ExtractReport.label_wait_own`).
 - `carries`: the rows carry the label columns of the rows they were built from
   (`labels.removals_of`, `labels.joined`).
 - `skips_shadow`: the leg leaves out every shadow row and every row that carries removals

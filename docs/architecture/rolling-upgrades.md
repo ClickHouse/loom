@@ -22692,15 +22692,15 @@ in ClickHouse as before.
      `decision.record` or its own miner) keeps the removals on the row, which takes those
      of the version it replaces, and writes a record that every reader of the namespace
      reads. So until `machines.fleet_at` says every live process runs migration 464
-     (`decision_gates.removals_ready`), N's miner answers a document whose decisions would
-     carry removals with 503 `OVERLOADED`, reason `rollout_incomplete`, before any chunk
-     read or model call (`ExtractReport.label_wait`): `loom decisions extract` exits 1,
-     and the source sync counts no try and tries the document again on a later pass. It
-     stops the source's turn at a document that carries no label of its own, since every
-     document of its namespace waits with it. A document whose decisions carry no removal
-     is mined as before. **Rollback**: below the migration the rows and records N wrote
-     stay, and N-1 reads them by their label columns; N-1's rewrite of such a decision
-     writes the new record version without the removals.
+     (`decision_gates.removals_ready`), N's miner stops on a document whose decisions
+     would carry removals before any chunk read or model call and reports
+     `rollout_incomplete` as a wait (`ExtractReport.label_wait`): `loom decisions extract`
+     exits 1, and the source sync counts no try and tries the document again on a later
+     pass. It stops the source's turn at a document that carries no label of its own,
+     since every document of its namespace waits with it. A document whose decisions
+     carry no removal is mined as before. **Rollback**: below the migration the rows and
+     records N wrote stay, and N-1 reads them by their label columns; N-1's rewrite of
+     such a decision writes the new record version without the removals.
      `tests/unit/test_decision_gates.py` checks the gate and ties the constant to the
      file, and `tests/unit/test_decision_extract.py` checks that the miner waits for it;
      the mixed-version gate does not check this rule.

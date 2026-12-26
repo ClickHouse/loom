@@ -53,7 +53,7 @@ from server.memory.app.past_time_records import query_at
 from server.memory.app.read_coverage import present_read_coverage
 from server.memory.domain import record_constraints
 from server.memory.domain.decision_people import served_record
-from server.memory.domain.labels import Pair, labelled, row_label
+from server.memory.domain.labels import Pair, column, labelled, row_label
 from server.memory.domain.provenance import fenced_class, source_class_for, strictest_of
 from server.memory.domain.record_kinds import (
     ASSESSED_FIELDS,
@@ -519,16 +519,18 @@ def _fold_onto_active_record(
     version: int,
     now: datetime,
     removals: Sequence[str] = (),
+    restated: bool = False,
 ) -> _RecordFold:
     """Field-level fold onto `prior_row`, the active record for this key: an empty incoming
     field keeps the survivor's value, spelling variants are agreement, lists union, and a
     real disagreement is recorded with both values before the incoming one wins. A record
     of a kind (decision, requirement, hypothesis, experiment) keeps nothing of the
     survivor, which for a requirement, hypothesis or experiment is its own writer's
-    record. A record that keeps a value of the survivor, and each conflict row, which
-    quotes both, take the strictest of the two records' classes. A conflict row has no
-    label columns and is read namespace-wide (`memory.record.conflicts`), so a fold where
-    either record carries a label, `removals` for the incoming one, records none."""
+    record, and neither does one written `restated` (`_foreign_label`). A record that
+    keeps a value of the survivor, and each conflict row, which quotes both, take the
+    strictest of the two records' classes. A conflict row has no label columns and is read
+    namespace-wide (`memory.record.conflicts`), so a fold where either record carries a
+    label, `removals` for the incoming one, records none."""
     own = _record_class(input)
     if prior_row is None:
         return _RecordFold(record_json, {}, "", [], [], source_class=own, fold_class=own)
@@ -541,11 +543,11 @@ def _fold_onto_active_record(
     # A kind's record is one writer's statement, and a decision's survivor may be another
     # writer's: keeping its fields would serve them past their writer's delete, and an
     # emptied field could never clear.
-    combine = restate if input.schema_name in KINDS else fold
+    combine = restate if restated or input.schema_name in KINDS else fold
     result = combine(prior_json, record_json)
     # Text from both records: the strictest of the two classes (`strictest_of`).
     both = strictest_of(own, prior_row.source_class)
-    quoted = not removals and not labelled(row_label(prior_row)) and not prior_row.label_set_id
+    quoted = not removals and not _carries_label(prior_row)
     conflict_rows = [
         {
             "org": input.org,
@@ -579,6 +581,12 @@ def _fold_onto_active_record(
         fold_class=both,
         prior_json=prior_json,
     )
+
+
+def _carries_label(row: Any) -> bool:
+    """Whether a stored row (a mapping or an object with the columns as attributes)
+    carries a label entry, a removal or a label set."""
+    return labelled(row_label(row)) or bool(column(row, "label_set_id"))
 
 
 def _record_field_rows(
@@ -734,8 +742,9 @@ async def write_record(
     Under Postgres the write is one transaction on the key's head (`_write_in_postgres`),
     and both flags apply there alone. A Postgres head holds no label column: its reads
     judge a record by its writer's row (`pg_records`), so the write judges the head it
-    folds onto by that row too; `removals` is stored on ClickHouse alone, and leaves out
-    the conflict rows in both modes.
+    folds onto by that row too, and keeps no value of another writer's head that row
+    labels; `removals` is stored on ClickHouse alone, and leaves out the conflict rows in
+    both modes.
     `retire_unless_live` retires the record in that transaction when its writer has no
     live row of the kind at the key, which the output's `_retired` says; the decision and
     kind record ops set it, since they write the record after their row. A send that fails
@@ -995,8 +1004,10 @@ async def _write_in_postgres(
     """The record write under Postgres. A keyed record is one transaction under the key's
     record lock (`pg_records.write`): the head it replaces read (its writer's own, for a
     requirement, hypothesis or experiment), what that head keeps (`_over_prior`) and the
-    fold, in Python, over the head only when the request is served it (`_served_head`),
-    then the head replaced; a record with no key commits its rows alone.
+    fold, in Python, over the head only when the request is served it (`_served_head`)
+    and keeping none of its values when it is another writer's whose row carries a label
+    (`_foreign_label`), then the head replaced; a record with no key commits its rows
+    alone.
     Then the writer sends what the commit owes ClickHouse (`record_publish.send_held`). Once
     that send is in, the next memory.record.query sees the record; a write with
     `raise_pending` False also answers when the send failed, and the query finds the record
@@ -1031,6 +1042,7 @@ async def _write_in_postgres(
             version=version,
             now=now,
             removals=removals,
+            restated=_foreign_label(prior, input),
         )
         rows = _record_field_rows(given, field_map, record_id=record_id, version=version, now=now)
         if prior is not None and fold.filled_fields:
@@ -1107,6 +1119,19 @@ def _served_head(
         **(prior.label or {}),
     )
     return head if label_scope.admits(head, scope) else None
+
+
+def _foreign_label(prior: pg_records.Prior | None, input: MemoryRecordWriteInput) -> bool:
+    """Whether the head a Postgres write replaces is another writer's whose memory row
+    carries a label (`pg_records.Prior.label`). Reads judge the new record by its own
+    writer's row, so a value it kept of that head would reach the readers the head's label
+    leaves out: it keeps none (`restate`), as a kind's record does."""
+    if prior is None or not prior.label:
+        return False
+    held = prior.record
+    theirs = (held["identity_agent"], held["user_id"], held["session_id"])
+    mine = (input.agent, input.user_id, input.session_id)
+    return theirs != mine and _carries_label(prior.label)
 
 
 def _record_row(
