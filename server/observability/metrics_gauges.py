@@ -1507,8 +1507,8 @@ def _register_worker_gauges(meter: Any) -> None:
         name="loom.after_write.oldest_step_seconds",
         callbacks=[_oldest_steps],
         description="Age of this process's oldest unfinished step of each kind that "
-        "after_write.schedule queued (not detached), most after a request's answer, from its "
-        "queueing; no point for a step with none running.",
+        "after_write.schedule queued (not detached), from its queueing; no point for a step "
+        "with none running.",
         unit="s",
     )
 
@@ -2448,8 +2448,7 @@ def set_repair_walk_started(worker: str, started: float) -> None:
 
 
 def note_step_queued(task: object, step: str) -> None:
-    """Publish that `task`, a step `after_write.schedule` queued, was queued now. Never
-    raises."""
+    """Publish that `after_write.schedule` just queued the step `task`. Never raises."""
     try:
         with _worker_failure_lock:
             _steps_running[task] = (_short_label(step), time.monotonic())

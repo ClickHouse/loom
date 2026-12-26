@@ -236,12 +236,12 @@ A process has a task of the alert's `step` that `after_write.schedule` queued mo
 minutes ago and that has not ended, for 10 minutes (`loom.after_write.oldest_step_seconds`).
 A request queues most such steps to run after its answer, and a background pass queues some
 of the same beside its own work (a publication lane's `loom-bm25-late-rows`, the expiry
-sweep's `loom-graph-settle-held`). Its caller does not wait for it; what it writes is late.
-For a write, that is its search document, its near-duplicate verdict or its entity graph
-rows, and a search may not find or rank the write until it lands; for a read, its trace or
-its bookkeeping (`memory.search.trace_log`, `memory.served`, `memory.ask.*`). A detached
-task, which drains a queue such as the read batch's, is not counted. The steps run in the
-process that queued them, beside its requests or its passes, and wait on what their
+sweep's `loom-graph-settle-held`). A step's caller does not wait for it; what it writes is
+late. For a write, that is its search document, its near-duplicate verdict or its entity
+graph rows, and a search may not find or rank the write until it lands; for a read, its
+trace or its bookkeeping (`memory.search.trace_log`, `memory.served`, `memory.ask.*`). A
+detached task, which drains a queue such as the read batch's, is not counted. The steps run
+in the process that queued them, beside its requests or its passes, and wait on what their
 statements and model calls wait on: the process's ClickHouse pool, the service's inserts, a
 provider.
 

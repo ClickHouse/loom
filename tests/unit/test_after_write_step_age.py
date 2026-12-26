@@ -12,6 +12,7 @@ from server.core import background
 from server.core.ch import current_query_tag, query_tag
 from server.memory.app import after_write
 from server.observability import metrics_gauges
+from server.operations.registry import ALL_OPERATIONS
 from tests.unit.clock_fake import ManualClock
 
 
@@ -50,7 +51,8 @@ async def test_a_scheduled_step_is_reported_until_it_ends(monkeypatch, fails: bo
         if fails:
             raise RuntimeError("the step's insert failed")
 
-    assert after_write.schedule(step(), name="loom-set-verdict") is not None
+    task = after_write.schedule(step(), name="loom-set-verdict")
+    assert task is not None
     assert list(_ages()) == ["loom-set-verdict"]
     release.set()
     await after_write.drain(timeout_s=1.0)
@@ -113,3 +115,21 @@ async def test_a_steps_statements_carry_its_name_after_its_requests_tag() -> Non
         await asyncio.gather(step, detached)
         assert current_query_tag() == "memory.set 7f3a"
     assert tags == {"step": "memory.set 7f3a loom-set-verdict", "detached": ""}
+
+
+@pytest.mark.asyncio
+async def test_a_long_callers_tag_keeps_the_steps_whole_name() -> None:
+    """The longest op name and a kept 64-character request id, with a step's tag after them
+    and another step's name, keep each whole: the runbook matches the name as a word."""
+    tags: list[str] = []
+
+    async def tagged() -> None:
+        tags.append(current_query_tag())
+
+    longest = max(len(op.name) for op in ALL_OPERATIONS)
+    caller = f"{'o' * longest} {'r' * 64} memory.suggestion_decide.follow"
+    with query_tag(caller):
+        task = after_write.schedule(tagged(), name="memory.suggestion_decide.follow")
+        assert task is not None
+        await task
+    assert tags == [f"{caller} memory.suggestion_decide.follow"]

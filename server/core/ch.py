@@ -121,7 +121,8 @@ async def _guard_statement(
     return extra
 
 
-_QUERY_TAG_MAX = 120
+# The longest op name and a kept 64-character request id, with two step names after them.
+_QUERY_TAG_MAX = 200
 
 
 def set_query_tag(tag: str) -> None:
@@ -144,11 +145,18 @@ def query_tag(tag: str) -> Iterator[None]:
         query_tag_var.reset(token)
 
 
+def step_tag(step: str) -> str:
+    """The current tag with `step` after it, so the query log tells a step's statements from
+    the rest of its request, and the operation and the request id stay first, where
+    `insights.store.usage_measures` reads them. Past `_QUERY_TAG_MAX` the current tag loses
+    its end rather than `step` its name, which a reader matches whole."""
+    head = current_query_tag()[: max(0, _QUERY_TAG_MAX - len(step) - 1)]
+    return f"{head} {step}".lstrip()
+
+
 def query_step_tag(step: str) -> AbstractContextManager[None]:
-    """`query_tag` with `step` after the current tag, for the block only: the query log
-    tells a step's statements from the rest of its request, and the operation and the
-    request id stay first, where `insights.store.usage_measures` reads them."""
-    return query_tag(f"{current_query_tag()} {step}".lstrip())
+    """`query_tag(step_tag(step))`, for the block only."""
+    return query_tag(step_tag(step))
 
 
 # The ClickHouse `quota_key` of the current read: `<org>:<subject>` for a verified

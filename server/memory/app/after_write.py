@@ -31,7 +31,7 @@ from typing import Any
 
 from server.core import lease_writes, pg
 from server.core.background import register_deferred_task
-from server.core.ch import current_query_tag, set_query_tag
+from server.core.ch import set_query_tag, step_tag
 from server.observability import metrics_gauges, write_trace
 
 log = logging.getLogger("server.memory.app.after_write")
@@ -77,8 +77,8 @@ def schedule(
         task = loop.create_task(coro, name=name, context=contextvars.Context())
     else:
         context = lease_writes.leave_refusal_block(pg.leave_request(contextvars.copy_context()))
-        # Its statements carry its name after its caller's tag, as `query_step_tag` does.
-        context.run(set_query_tag, f"{current_query_tag()} {name}".lstrip())
+        # Its statements carry its name after its caller's tag.
+        context.run(set_query_tag, step_tag(name))
         task = loop.create_task(write_trace.timed_step(coro, step=name), name=name, context=context)
         # A step cancelled before it started never awaits `coro`; closing it then keeps it
         # from being collected unawaited, and does nothing to one that ran.
