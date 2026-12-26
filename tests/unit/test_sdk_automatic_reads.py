@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import functools
 import json
 import warnings
 from collections.abc import Iterator
@@ -107,6 +108,7 @@ CONTENT_READS = frozenset(
 )
 
 
+@functools.cache
 def _typed_reads() -> dict[tuple[str, str], frozenset[str]]:
     """(attribute, method) → the content reads a typed client method posts: the generated
     method of each op (`agent.client.memory.user_corrections_list`) and each method of a
@@ -122,7 +124,6 @@ def _typed_reads() -> dict[tuple[str, str], frozenset[str]]:
     return {name: frozenset(ops) for name, ops in typed.items()}
 
 
-TYPED_READS = _typed_reads()
 # The senders that post the op they are given as it is, and the one that marks it.
 PLAIN_CALLS = frozenset({"call", "_call", "call_with_meta", "post", "post_with_meta"})
 AUTOMATIC_READ = frozenset({"automatic_read"})
@@ -255,11 +256,12 @@ def _reads(
     through a typed client method, called or handed on, and `plain` through `call` and its
     kin or a function that posts its op through one."""
     automatic, plain = _senders(tree, AUTOMATIC_READ), _senders(tree, PLAIN_CALLS)
+    typed_reads = _typed_reads()
     for fn in fns:
         for node in ast.walk(fn):
             # A typed client read, called or handed on (`self._run(agent.memory.search, ...)`).
             if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Attribute):
-                typed = TYPED_READS.get((node.value.attr, node.attr))
+                typed = typed_reads.get((node.value.attr, node.attr))
                 if typed:
                     yield "typed", set(typed), node.lineno
             if not isinstance(node, ast.Call):

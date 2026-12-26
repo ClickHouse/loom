@@ -1162,11 +1162,11 @@ def run_list(args: argparse.Namespace, base_url: str | None) -> int:
         )
         return 2
     try:
-        incomplete, sentence, said, left_out = asyncio.run(_list(args, base_url))
+        incomplete, sentence, said, left_out_said = asyncio.run(_list(args, base_url))
     except PastTimeNotAnswered:
         return _not_answered("list", args.fail_incomplete)
     if not args.json:
-        for line in left_out:
+        for line in left_out_said:
             print(line)
         print(_line(sentence))
         print_note_lines(said)

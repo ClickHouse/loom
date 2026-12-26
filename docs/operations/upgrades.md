@@ -899,8 +899,8 @@ collection's `bulk_per_item` limit. A list prints the count of keys an answer sa
 left out for want of the flag, and names a collection limit that withheld keys.
 
 No migration runs. During the rollout a replica of the previous build serves the pack's
-mirrored passages as before and names `include_per_item` in `ignored_args`. A rollback
-leaves nothing behind.
+mirrored passages, and the copies the adapters' knowledge readers leave out, as before,
+and names `include_per_item` in `ignored_args`. A rollback leaves nothing behind.
 
 ## Writes drawn from per-item reads
 
