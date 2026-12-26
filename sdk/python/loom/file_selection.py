@@ -302,6 +302,30 @@ def _root(word: str) -> str:
     return word.removesuffix("e") if len(word) > 4 else word
 
 
+def _python_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
+    if not row["path"].endswith(".py") or row.get("kind") not in (
+        "function",
+        "method",
+        "class",
+        "class_skeleton",
+    ):
+        return None
+    parts = row["symbol"].split("::")
+    leaf = parts[-1]
+    if not leaf.isascii() or not leaf.isidentifier():
+        return None
+    lines = (line.partition("\t")[2] for line in row["body"].split("\n"))
+    source = next((line for line in lines if not line.lstrip().startswith("@")), "")
+    owner = parts[-2] if len(parts) > 2 else ""
+    if len(leaf) > len(source) or bool(owner) != source.startswith((" ", "\t")):
+        return None
+    if row["kind"].startswith("class"):
+        pattern = rf"class {leaf}[ \t]*[(:]"
+    else:
+        pattern = rf"(?:async )?def {leaf}[ \t]*\("
+    return (owner, leaf) if re.match(pattern, source.lstrip()) else None
+
+
 def _python_stub(lines: list[str]) -> bool:
     """Only a pass or ellipsis alone after an optional docstring marks a stub."""
     source = "\n".join(lines)
@@ -324,45 +348,6 @@ def _python_stub(lines: list[str]) -> bool:
         and isinstance(stmt.value, ast.Constant)
         and stmt.value.value is Ellipsis
     )
-
-
-def _python_names(row: Mapping[str, Any], *, require_colon: bool = False) -> tuple[str, str] | None:
-    if not row["path"].endswith(".py") or row.get("kind") not in (
-        "function",
-        "method",
-        "class",
-        "class_skeleton",
-    ):
-        return None
-    parts = row["symbol"].split("::")
-    leaf = parts[-1]
-    if (
-        len(parts) < 2
-        or parts[0] != row["path"][:-3].replace("/", ".")
-        or not leaf.isascii()
-        or any(not name.isidentifier() or iskeyword(name) for name in parts[1:])
-        or not row["body"].startswith(f"{row['start_line']}\t")
-    ):
-        return None
-    lines = [line.partition("\t")[2] for line in row["body"].split("\n")]
-    while lines and lines[0].lstrip().startswith("@"):
-        if re.match(r"@(?:\w+\.)*overload\b", lines.pop(0).lstrip()):
-            return None
-    if not lines:
-        return None
-    source = lines[0]
-    if require_colon and not source.rstrip().endswith(":"):
-        return None
-    owner = parts[-2] if len(parts) > 2 else ""
-    if len(leaf) > len(source) or bool(owner) != source.startswith((" ", "\t")):
-        return None
-    if row["kind"].startswith("class"):
-        pattern = rf"class {leaf}[ \t]*[(:]"
-    else:
-        if _python_stub(lines):
-            return None
-        pattern = rf"(?:async )?def {leaf}[ \t]*\("
-    return (owner, leaf) if re.match(pattern, source.lstrip()) else None
 
 
 # Only a simple signature with a visible body. A Go prototype can also be a
@@ -389,12 +374,24 @@ def _function_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
     if row.get("kind") not in ("function", "method"):
         return None
     path = row["path"]
-    if path.endswith(".py"):
-        return _python_names(row, require_colon=True)
     scope, _, leaf = row["symbol"].partition("::")
     number, _, source = row["body"].partition("\n")[0].partition("\t")
     if number != str(row["start_line"]):
         return None  # The preview can omit a long first line.
+    if path.endswith(".py"):
+        # Only the test-backed suggestion needs a complete opening. A partial
+        # declaration still competes with other matches in prose questions.
+        if scope != path[:-3].replace("/", ".") or any(
+            not name.isidentifier() or iskeyword(name) for name in leaf.split("::")
+        ):
+            return None
+        lines = [line.partition("\t")[2] for line in row["body"].split("\n")]
+        while lines and lines[0].lstrip().startswith("@"):
+            if re.match(r"@(?:\w+\.)*overload\b", lines.pop(0).lstrip()):
+                return None
+        if not lines or not lines[0].rstrip().endswith(":") or _python_stub(lines):
+            return None
+        return _python_names(row)
     if path.endswith(".go"):
         directory, _, package = scope.rpartition(".")
         if (
@@ -521,7 +518,12 @@ def _tested_function(query: str, rows: list[Any], files: dict[str, str]) -> tupl
     if any(c in query for c in "`()") or any(word != "I" and word.istitle() for word in tokens[1:]):
         return ()
     words = {word.lower() for word in tokens}
-    if words & (TEST_WORDS | DOC_WORDS) or {"from", "to"} <= words or "?" in query[:-1]:
+    singular = {word.removesuffix("es" if word.endswith("sses") else "s") for word in words}
+    if (
+        (words | singular) & (TEST_WORDS | DOC_WORDS)
+        or {"from", "to"} <= words
+        or "?" in query[:-1]
+    ):
         return ()
     if re.search(
         r"\b(?:and|or|both|between|across|through|trace|follow|files|calls?|callers?"

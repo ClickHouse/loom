@@ -482,6 +482,29 @@ async def test_two_matching_declarations_leave_the_choice_open(
 
 
 @pytest.mark.parametrize(
+    ("symbol", "body"),
+    [
+        # The preview can omit a long decorator or end before the return.
+        ("pkg.io::frameparser", "2\tdef frameparser(data):\n3\t    return parse(data)\n"),
+        (
+            "pkg.io::frameparser",
+            '1\tdef frameparser(data):\n2\t    """Parse a frame."""\n3\t    pass\n',
+        ),
+        ("pkg.io::frameparser", "1\t@overload\n2\tdef frameparser(data):\n3\t    ...\n"),
+        ("other.io::frameparser", "1\tdef frameparser(data):\n"),
+    ],
+)
+async def test_a_partial_python_opening_cannot_make_a_rival_unique(symbol: str, body: str) -> None:
+    preview = _python_preview(
+        ("pkg/io.py", symbol, "def frameparser(data):"),
+        ("pkg/api.py", "pkg.api::frameparser", "def frameparser(*args):"),
+    )
+    preview["results"][0]["body"] = body
+    result = await CodeClient(_agent(preview)).file_selection("frame parsers", namespace="code-lib")
+    assert not result.shortlist and result.preview is preview
+
+
+@pytest.mark.parametrize(
     "warning", [{"degraded": {"index": "partial"}}, {"note": "Incomplete index"}]
 )
 async def test_file_selection_preserves_warnings_without_a_shortlist(
@@ -770,6 +793,17 @@ async def test_a_test_filename_can_back_a_typescript_function() -> None:
 async def test_test_hits_do_not_settle_other_questions(query: str) -> None:
     preview = _preview_with_tests()
     result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert not result.shortlist and result.preview is preview
+
+
+@pytest.mark.parametrize(
+    "noun", ["guides", "tutorials", "manuals", "pytests", "suites", "harnesses"]
+)
+async def test_requests_for_docs_or_tests_do_not_suggest_an_implementation(noun: str) -> None:
+    preview = _preview_with_tests("pkg/io.py")
+    result = await CodeClient(_agent(preview)).file_selection(
+        f"Find the {noun} on partial records", namespace="code-lib"
+    )
     assert not result.shortlist and result.preview is preview
 
 
