@@ -265,7 +265,9 @@ async def _applied(
         if not upgrade_floor.stopped_short(aim, applied):
             raise SystemExit(older)
         if announce:
-            log.info("the Postgres ledger is a new deployment's first run, short of %s", aim)
+            log.info(
+                "the Postgres ledger is a new deployment's first run, short of migration %s", aim
+            )
     return applied
 
 
