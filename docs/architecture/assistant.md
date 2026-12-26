@@ -916,6 +916,7 @@ A tool message holds the call's result without the time its read took
 - from each coverage leg: `ms` and `tier` (`cold` once one of the leg's vector statements
   took `LOOM_VECTOR_COLD_READ_MS`);
 - from each `doc_sets` entry: `resolve_ms`;
+- from the `stats` of each call of a live request: `elapsed_ms`;
 - nothing inside JSON a writer shaped (a memory's `value`, a document's `metadata` and
   `properties`), whatever its keys are named.
 

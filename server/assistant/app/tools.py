@@ -457,14 +457,7 @@ class Tools:
             raise AssistantUpstreamError(
                 "a tool requested an input outside its bounded schema", reason="tool_outside_plan"
             )
-        if live:
-            # A model filling in defaults may send an input as null: a null `handle` is no
-            # page read. `deadline_ms` is the host's alone.
-            raw = {
-                k: v
-                for k, v in raw.items()
-                if k != _LIVE_DEADLINE and (v is not None or k not in self.inputs(op) | _LIVE_PAGE)
-            }
+        raw = _live_inputs(raw, self.inputs(op)) if live else raw
         args = {k: v for k, v in raw.items() if k not in dropped}
         if _connection_namespace(op.name):
             args.pop("namespace", None)
@@ -507,26 +500,36 @@ class Tools:
             raise AssistantUpstreamError(
                 "the answer exceeded its tool budget", reason="tool_budget"
             )
-        counted, timing = 1, {}
+        timing: dict[str, int] = {}
+        counted = 1
         if live:
-            # Read once: the refusal and the deadline sent judge the same time left.
-            left_ms = self._live_time_ms()
-            if refusal := self._live_refusal(args, left_ms):
-                # Refused unsent, it counts as one call; held by what it sent, as a refusal
-                # of the op is, so only an identical resend repeats it.
-                self.seen[sent_key(op.name, args)] = Sent(call_id, key)
-                self.calls_used += 1
-                metrics.record_assistant_recoverable(refusal.code)
-                return _refused(record, "recoverable", refusal)
-            counted = _counted(args)
-            # A page read of a stored result runs nothing upstream and takes no deadline.
-            if "handle" not in args:
-                timing = {_LIVE_DEADLINE: _live_deadline_ms(left_ms)}
+            checked = self._live_checked(record, args, key)
+            if isinstance(checked, CallRecord):
+                return checked
+            counted, timing = checked
         handle = _live_handle(args) if live else page_handle(args)
         search = self.pages.get(handle, key) if handle else key
         self.seen[key] = Sent(call_id, search)
         self.calls_used += counted
         return Prepared(record, name, key, search, timing=timing)
+
+    def _live_checked(
+        self, record: CallRecord, args: dict[str, Any], key: str
+    ) -> tuple[int, dict[str, int]] | CallRecord:
+        """A live request checked before it is sent (`_live_refusal`): the tool calls it
+        counts and what the host adds as it sends it, or the record of its refusal. Refused
+        unsent, it counts as one call, held by what it sent, as a refusal of the op is, so
+        only an identical resend repeats it."""
+        # Read once: the refusal and the deadline sent judge the same time left.
+        left_ms = self._live_time_ms()
+        if refusal := self._live_refusal(args, left_ms):
+            self.seen[sent_key(record.op, args)] = Sent(record.call_id, key)
+            self.calls_used += 1
+            metrics.record_assistant_recoverable(refusal.code)
+            return _refused(record, "recoverable", refusal)
+        # A page read of a stored result runs nothing upstream and takes no deadline.
+        timing = {} if "handle" in args else {_LIVE_DEADLINE: _live_deadline_ms(left_ms)}
+        return _counted(args), timing
 
     def _live_time_ms(self) -> int | None:
         """The time a live request may use: what is left before the answer ends, less the
@@ -881,6 +884,17 @@ def _text_of(result: Mapping[str, Any]) -> str:
     return " ".join(
         str(c.get("text") or "") for c in result.get("content") or [] if isinstance(c, dict)
     )
+
+
+def _live_inputs(raw: Mapping[str, Any], offered: AbstractSet[str]) -> dict[str, Any]:
+    """A live request's inputs without `deadline_ms`, the host's alone, or a null input it
+    is offered or a null page input: a model filling in defaults may send one, and a null
+    `handle` is no page read."""
+    return {
+        k: v
+        for k, v in raw.items()
+        if k != _LIVE_DEADLINE and (v is not None or k not in offered | _LIVE_PAGE)
+    }
 
 
 def _runs_or_pages(args: Mapping[str, Any]) -> bool:
