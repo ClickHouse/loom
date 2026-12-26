@@ -732,15 +732,17 @@ answer keeps one record per statement shape of each source. The tags `live-sourc
 and `live-table:<db.table>` name the source and its tables, 16 tags at most.
 
 Every reader of the namespace recalls a record, so it is kept only for an asker who holds
-`writer` on the namespace, and it takes the label `memory.set` gives that asker's write in
-the same request. An answer keeps one only when it read nothing beyond what the
-namespace's readers read: one namespace and no mirror, no audience narrower than the
-asker's, no result that holds another namespace's text, and no stored content but its
-live results, each read as its live source's registration by every reader of the
-namespace. An answer that also read memories, documents or code keeps none, since such a
-read may serve a row of one user or one audience, whose values a statement's literals
-could repeat. So does an answer with a live result read as one person (a source or
-operation whose credential mode is `connected` or `obo`), from an operation with an
+`writer` on the namespace, and only when the label `memory.set` gives that asker's write
+in the same request names nothing: a label that names a person or a namespace not every
+reader of the namespace reaches would store the record in the namespace's derived shadow,
+a person's under their handle, where no refusal offers it. An answer keeps one only when
+it read nothing beyond what the namespace's readers read: one namespace and no mirror, no
+audience narrower than the asker's, no result that holds another namespace's text, and no
+stored content but its live results, each read as its live source's registration by every
+reader of the namespace. An answer that also read memories, documents or code keeps none,
+since such a read may serve a row of one user or one audience, whose values a statement's
+literals could repeat. So does an answer with a live result read as one person (a source
+or operation whose credential mode is `connected` or `obo`), from an operation with an
 `audience` of its own, or from a source or operation that is gone by the time the record
 is written. The literals can still come from the question and the earlier messages the
 caller sent. None is kept until every live process runs the migration that indexes the
@@ -748,18 +750,17 @@ records' writers for erasure. The server alone writes the record's `source_trace
 `live.proven:<12 hex of the run>`.
 
 A statement refused as `sql_refused` on a ClickHouse source then offers, in its rewrite's
-`proven_queries`, up to three of the source's proven queries over the tables it names:
-one per shape, the most tables in common first, then the most recently written. Each
-holds `statement`, `params`, `example`, `tables`, `as_of` and `memory_key`, and the
-request's read receipts name each record offered, at its version. A record written for a
-live source of the same name that was removed since is not offered, nor is one the
-reader's labels hide, or one `memory.set` stored in the namespace's derived shadow under a
-label narrower than the namespace's ([labels](../architecture/labels.md)). The namespace's
-readers read the records as any memory row: `memory.list` with
-`memory_type: "proven_query"`, `memory.get` and search. A record classed `high` is never
-offered. A record leaves by `memory.delete`, by retention, or by the erasure of the
-person who wrote it, which removes every record no other writer wrote a version of
-([the saga](memory/retention-and-erasure.md#the-saga)).
+`proven_queries`, up to three of the source's proven queries over the tables it names: one
+per shape, the most tables in common first, then the most recently written. Each holds
+`statement`, `params`, `example`, `tables`, `as_of` and `memory_key`, and the request's
+read receipts name each record offered, at its version. A record written for a live source
+of the same name that was removed since is not offered, nor is one the reader's labels
+hide, or one stored in the namespace's derived shadow
+([labels](../architecture/labels.md)). The namespace's readers read the records as any
+memory row: `memory.list` with `memory_type: "proven_query"`, `memory.get` and search. A
+record classed `high` is never offered. A record leaves by `memory.delete`, by retention,
+or by the erasure of the person who wrote it, which removes every record no other writer
+wrote a version of ([the saga](memory/retention-and-erasure.md#the-saga)).
 
 ## PromQL sources
 

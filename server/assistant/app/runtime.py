@@ -1344,9 +1344,9 @@ async def _verify(ticket: Ticket, answer: Answer) -> None:
     is marked with the reason, and leaves the answer unsupported unless another citation
     verified; a name the build neither serves nor documents, and that no receipt's result
     holds verbatim, is listed and makes it unsupported. Neither withholds its text. The
-    checks' outcome is the answer's quality trail (`_note_trail`), and the ad hoc
-    statements its verified live citations name are kept as proven queries
-    (`_keep_proven`)."""
+    checks' outcome is the answer's quality trail (`_note_trail`). When the answer may
+    keep them (`_may_keep_proven`), the ad hoc statements its verified live citations
+    name are handed on to be kept as proven queries (`_keep_proven`)."""
     text = "".join(answer.text)
     receipts = answer.state.receipts if answer.state else []
     spans = answer.state.spans if answer.state else []

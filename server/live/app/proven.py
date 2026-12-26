@@ -7,9 +7,11 @@ statement names (`examples`), noted as served once the refusal lists them
 A record is written by its asker (`writer_actor`), who must hold `writer` on the source's
 namespace, under the label `memory.set` gives the asker's write in the same request, so
 the asker's user erasure removes it. Every reader of the namespace recalls it, so an
-answer that read a live result only some of them read keeps none. No log line holds a
-statement, a literal, a table name or a run id: a record is named by its live source and
-the start of its shape.
+answer that read a live result only some of them read keeps none, and so does a write
+whose label names anything: `memory.set` would store it in the namespace's derived
+shadow, under the person's handle for a person's entry, where no refusal offers it. No
+log line holds a statement, a literal, a table name or a run id: a record is named by its
+live source and the start of its shape.
 """
 
 from __future__ import annotations
@@ -45,8 +47,9 @@ from server.live.domain.proven import (
 )
 from server.live.store import proven as store
 from server.memory.api.models_crud import MemorySetInput
+from server.memory.app import labels
 from server.memory.app.query import MemoryRow, note_shared_served, shared_rows
-from server.memory.app.write import handle_memory_set
+from server.memory.app.write import MEMORY_SET, handle_memory_set
 from server.memory.domain.delete_marks import proven_trace
 from server.memory.domain.memory_types import PROVEN_QUERY
 from server.observability import metrics
@@ -66,7 +69,8 @@ async def keep(
     addresses they read rows under (`reads`), read what not every reader of the namespace
     reads (`_namespace_wide`) is skipped, and so is a statement in a namespace the asker
     may not write, on a source that is gone or not ClickHouse, that is not a query or
-    names none of the source's tables, or whose record cannot be stored. A key already
+    names none of the source's tables, whose write's label names anything (`_stored`),
+    or whose record cannot be stored. A key already
     kept (a retry of the task) counts as kept. Nothing is kept until every live replica
     runs `PROVEN_QUERY_MIGRATION`, whose erasure step removes the records. Runs in the
     request's context, as its asker, after the answer: it never raises."""
@@ -193,12 +197,23 @@ def _read(sql: str, row: SourceRow) -> tuple[sqltext.Parameterized | None, list[
 
 async def _stored(write: MemorySetInput) -> bool:
     """Whether the record is stored: written now, or already at its key. It takes the label
-    `memory.set` computes for the asker's write in the request (`labelled`): from what the
-    asker's runs and token read, and for whom. Any other refusal of the write (its value
-    too large, a blocked pattern, a derivation the asker must declare) is logged and skips
+    `memory.set` computes for the asker's write in the request (`labels.label_for_write`):
+    from what the asker's runs and token read, and for whom. A label that names anything
+    writes nothing: `memory.set` stores such a row in the namespace's derived shadow, under
+    the person's handle for a person's entry (`labels.file_under_person`), and the
+    candidates read takes the namespace's own rows of no user (`store.example_keys`), so
+    no refusal would offer it. A refusal of the label or of the write (its value too
+    large, a blocked pattern, a derivation the asker must declare) is logged and skips
     it; a failure of a store raises."""
     try:
-        await handle_memory_set(write, labelled=True)
+        ctx = labels.WriteContext.current(write.org, write.namespace, MEMORY_SET)
+        label = await labels.label_for_write(ctx, labels.Declared.of(write, ()))
+        if label.entries:
+            log.info("proven query not kept: its label names %d entries", len(label.entries))
+            return False
+        # Computed once: the write stores the label as `memory.set` stores its own.
+        write._label = label
+        await handle_memory_set(write)
     except (HTTPException, LoomServerError) as e:
         code = wire_code(e, "")
         if code == "PRECONDITION_FAILED":

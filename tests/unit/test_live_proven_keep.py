@@ -2,8 +2,9 @@
 shape of each live source it cited, written through the memory write path as its asker,
 under the label `memory.set` computes, with the server's reserved trace, a key already
 kept counting as kept, and no statement text in a log line; nothing is kept before every
-live process runs the migration, for an asker who may not write the namespace, from a
-source that is gone or not ClickHouse, or from an answer that read a mirror, more than
+live process runs the migration, for an asker who may not write the namespace, under a
+label that names a person or a namespace or that is refused, from a source that is gone
+or not ClickHouse, or from an answer that read a mirror, more than
 one namespace, for a narrowed audience, another namespace's text, stored content, or a
 live result read as one person or for an operation's own audience; and a refusal offers
 at most three records of the same registration over the tables it names, the store order
@@ -44,6 +45,7 @@ from server.live.domain.sqltext import parameterize
 from server.live.store import proven as proven_store
 from server.memory import store as memory_store
 from server.memory.app import query as memory_query
+from server.memory.domain.labels import LabelSet
 from server.operations.base import Role
 from tests.fixtures.live.clickhouse import ch_operation
 from tests.unit._proven_rows import NAME, NS, RUN, proven_value, source_row
@@ -81,6 +83,10 @@ class _World:
         self.counted: list[tuple[str, int]] = []
         self.reach_asked: list[tuple[str, str, Role]] = []
         self.noted: list[tuple[str, str, str, list[str]]] = []
+        # The label `memory.set` computes for the asker's write, or the refusal of it.
+        self.label = LabelSet((), (), "person", "person")
+        self.label_refusal: Exception | None = None
+        self.labelled: list[tuple[str, str, str]] = []
 
 
 @pytest.fixture
@@ -110,6 +116,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
         asker = current_auth()
         return asker is None or any(r.value >= role.value for r in asker.roles)
 
+    async def label_for_write(ctx: Any, declared: Any) -> LabelSet:
+        w.labelled.append((ctx.org, ctx.target, ctx.op.name))
+        if w.label_refusal is not None:
+            raise w.label_refusal
+        return w.label
+
     def record(*, result: str, n: int = 1) -> None:
         w.counted.append((result, n))
 
@@ -121,6 +133,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
     monkeypatch.setattr(proven.registrations, "row", row)
     monkeypatch.setattr(proven.registrations, "active_spec", active_spec)
     monkeypatch.setattr(proven, "handle_memory_set", handle_memory_set)
+    monkeypatch.setattr(proven.labels, "label_for_write", label_for_write)
     monkeypatch.setattr(proven.authz, "row_reach", row_reach)
     monkeypatch.setattr(proven.metrics, "record_live_proven", record)
     monkeypatch.setattr(proven, "note_shared_served", note_shared_served)
@@ -150,8 +163,9 @@ def test_a_cited_statement_is_kept_as_a_shared_record_with_the_server_s_trace(
     )
     assert write.tags == ["live-source:orders", "live-table:shop.orders"]
     assert write._trace == f"live.proven:{run_tag(RUN)}"
-    # The label `memory.set` computes for the asker's write in the request.
-    assert world.written_as == [{"labelled": True}]
+    # The label `memory.set` computes for the asker's write in the request, computed once.
+    assert world.labelled == [("acme", NS, "memory.set")]
+    assert write._label is world.label and world.written_as == [{}]
     assert world.reach_asked == [("acme", NS, Role.WRITER)]
     assert write.value == {
         "statement": (
@@ -208,6 +222,34 @@ def test_a_source_that_is_gone_or_a_refused_write_skips_and_a_failed_store_never
     world.refusal = HTTPException(503, detail={"code": "BACKEND_UNAVAILABLE"})
     _keep(_cited())
     assert world.counted == [("skipped", 1), ("skipped", 1)]
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [("user:ana@example.com/claude",), ("finance",)],
+    ids=["person", "namespace"],
+)
+def test_a_record_whose_label_names_a_person_or_a_namespace_writes_nothing(
+    world: _World, entries: tuple[str, ...]
+) -> None:
+    """Fails when a record whose label names a person's entry or a namespace is written:
+    `memory.set` stores it in the namespace's derived shadow, a person's under their
+    handle, where the candidates read never finds it, so it would be kept for no
+    refusal."""
+    world.label = dataclasses.replace(world.label, entries=entries)
+    _keep(_cited())
+    assert world.labelled == [("acme", NS, "memory.set")]
+    assert world.writes == [] and world.counted == [("skipped", 1)]
+
+
+def test_a_refused_label_writes_nothing_and_a_failed_label_read_never_raises(
+    world: _World,
+) -> None:
+    world.label_refusal = HTTPException(422, detail={"code": "LABEL_TOO_WIDE"})
+    _keep(_cited())
+    world.label_refusal = HTTPException(503, detail={"code": "BACKEND_UNAVAILABLE"})
+    _keep(_cited())
+    assert world.writes == [] and world.counted == [("skipped", 1)]
 
 
 @pytest.mark.parametrize(
