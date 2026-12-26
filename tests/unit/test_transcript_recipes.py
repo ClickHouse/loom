@@ -1,20 +1,22 @@
-"""Speech-to-text output read as an upload: files in the shapes the services document, a
-local Whisper model's real output of a recorded meeting and real Zoom and Teams exports,
-each JSON one converted by the guide's recipe as printed (docs/guides/transcript-uploads.md),
-then read by the upload parser. Pins each file's turns, their speakers and the words
-reported below the threshold; tests/fixtures/transcripts/README.md says where each file
-comes from.
+"""Speech-to-text output read as an upload: files in the shapes the services and Meet's
+REST API document, a local Whisper model's real output of a recorded meeting and real Zoom
+and Teams exports, each JSON one converted by the guide's recipe as printed
+(docs/guides/transcript-uploads.md), then read by the upload parser. Pins each file's
+turns, their speakers and the words reported below the threshold;
+tests/fixtures/transcripts/README.md says where each file comes from.
 
 A defect these fail on: a recipe that drops a field its service sends (a word's score, a
 speaker's name), a cue whose voice tag, settings or tags reach the text, overlapping cues
-out of order, a scored word of real output left unreported or reported wrongly, and a
-real export's cue identifier, organisation or line end misread.
+out of order, a scored word of real output left unreported or reported wrongly, a real
+export's cue identifier, organisation or line end misread, and a Meet entry timed from
+anything but its transcript's start or named by anything but its participant's name.
 """
 
 from __future__ import annotations
 
 import json
 import re
+from datetime import UTC, datetime
 from functools import cache
 from typing import Any
 
@@ -118,6 +120,22 @@ DOCUMENTED = {
         ],
         [],
     ),
+    # Times from the transcript's start; two entries of one participant in a row are one
+    # turn, and an entry that starts before the one above it ends follows it.
+    "meet.json": (
+        [
+            (
+                "Ana Ruiz: Thanks for joining. The vendor sent the revised quote this "
+                "morning. It is under the cap.",
+                1130,
+                7880,
+            ),
+            ("Ben Ode: By how much?", 7753, 9000),
+            ("Ana Ruiz: About four percent.", 9480, 10_890),
+            ("+1 555-***-**42: Sorry, I joined late. Could you repeat the total?", 16_003, 18_380),
+        ],
+        [],
+    ),
 }
 
 
@@ -200,6 +218,24 @@ def test_every_output_has_a_case() -> None:
     on_disk = sorted(p.name for p in files.DIR.iterdir() if p.suffix in {".json", ".vtt"})
     assert on_disk == sorted(files.OUTPUTS)
     assert on_disk == sorted([*CASES, f"{WHISPER}.json", f"{WHISPER}.vtt"])
+
+
+def test_meet_turns_are_said_at_their_entries_utc_start_by_their_participants() -> None:
+    # The entries' times carry 0, 3, 6 and 9 decimals, as the API writes a time. Each
+    # speaker is the participant of that name: a phone user, an anonymous one and a
+    # signed-in one, as the conference lists them.
+    c = _converted("meet.json")
+    turns, people = c.turn_map.turns, c.turn_map.participants
+    assert c.turn_map.recording_start == datetime(2026, 3, 2, 9, 30, 4, 120_000, tzinfo=UTC)
+    assert [t.said_at for t in turns] == [
+        datetime(2026, 3, 2, 9, 30, 5, 250_000, tzinfo=UTC),
+        datetime(2026, 3, 2, 9, 30, 11, 873_000, tzinfo=UTC),
+        datetime(2026, 3, 2, 9, 30, 13, 600_000, tzinfo=UTC),
+        datetime(2026, 3, 2, 9, 30, 20, 123_000, tzinfo=UTC),
+    ]
+    assert [p.name for p in people] == ["+1 555-***-**42", "Ben Ode", "Ana Ruiz"]
+    assert [t.speaker_ref for t in turns] == [2, 1, 2, 0]
+    assert [people[t.speaker_ref].name for t in turns] == [t.speaker for t in turns]
 
 
 def test_the_teams_export_keeps_its_line_ends() -> None:

@@ -100,6 +100,11 @@ DEFAULT_NOT_BUILT: Final = (
     "No graph or clusters are built yet for a scope that follows the class default, "
     "{default}: it is read by a scan of its vectors, and a graph it holds is dropped."
 )
+INDEX_ROWS_EXPIRE: Final = (
+    "The graph's rows expire with their chunks, {window} after they are written: a TTL "
+    "merge of the graph table removes them, and a row still there {grace} past its expiry "
+    "starts a rebuild within {audit} more."
+)
 
 
 class Caution(NamedTuple):
@@ -144,9 +149,11 @@ class Scope(NamedTuple):
     """What a dry run reads of the scope: its class and id, its live rows and the rows
     written in the last 7 days (each counted as superseding an older version), the
     vector width, quantization and connectivity of its graphs, its graph's parts now,
-    the active parts of the table the method's index lives in, and the dead-row rule of
-    its plane (a share of the graph's rows, and an age past which any dead row rebuilds
-    it, or None)."""
+    the active parts of the table the method's index lives in, the dead-row rule of its
+    plane (a share of the graph's rows, and an age past which any dead row rebuilds it,
+    or None), the days after their time its graph's rows expire (0: never) and how long
+    one may stay past its expiry for the graph table's TTL merge
+    (`build.read_ttl_grace_s`, read only when they expire)."""
 
     cls: VectorClass
     scope: str
@@ -159,6 +166,8 @@ class Scope(NamedTuple):
     table_parts: int
     dead_rows_share: float
     dead_rows_seconds: int | None
+    expiry_days: int
+    ttl_grace_s: int
 
 
 def reference(*, chunks: int, dims: int) -> ReferenceRow | None:
@@ -319,4 +328,11 @@ def _cautions(
     if method == vi.IVF and dry.clusters is None:
         text = ONE_CLUSTER.format(rows=f"{scan_rows:,}")
         warnings.append(Caution("one_cluster", scan_setting, text))
+    if method == vi.HNSW and scope.expiry_days:
+        text = INDEX_ROWS_EXPIRE.format(
+            window=duration_text(scope.expiry_days * 86400),
+            grace=duration_text(scope.ttl_grace_s),
+            audit=duration_text(vi.AUDIT_SECONDS),
+        )
+        warnings.append(Caution("index_rows_expire", None, text))
     return tuple(warnings)
