@@ -127,10 +127,10 @@ export interface TransportOptions {
    */
   requireWriteLabels?: boolean;
   /**
-   * What a read the client makes on its own asks of per-item content (`Agent.automaticRead`,
-   * `per-item.ts`): `"own"` (the default) serves no per-item document and only the per-item
-   * rows the caller wrote, `false` none, `true` every one the caller's per-item check admits,
-   * within each collection's limit. Another value is refused when the transport is built.
+   * What a read the client makes on its own sends as `include_per_item` (`Agent.automaticRead`,
+   * `per-item.ts`): `"own"` (the default) or `false`, which a document search answers with no
+   * per-item document, or `true`, with every one the caller's per-item check admits, within
+   * each collection's limit. Another value is refused when the transport is built.
    */
   automaticPerItem?: AutomaticPerItem;
   apiKey?: string;

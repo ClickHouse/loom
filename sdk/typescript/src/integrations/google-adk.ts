@@ -20,9 +20,9 @@ export interface LoomMemoryServiceOptions {
  * ADK's BaseMemoryService. Sessions become extracted facts; search returns the
  * user's memories and the app namespace's documents. The service adds no store. Both
  * searches are reads the client makes on its own (`Agent.automaticRead`), whether ADK
- * preloads memory or the model asks for it: per-item content comes back as the client's
- * `automaticPerItem` says, and a document search that left out per-item documents the
- * caller may read warns once per process (`LoomPerItemWarning`).
+ * preloads memory or the model asks for it, and send the client's `automaticPerItem`; a
+ * document search that left out per-item documents the caller may read warns once per
+ * process (`LoomPerItemWarning`).
  */
 export class LoomMemoryService implements BaseMemoryService {
   private readonly topK: number;

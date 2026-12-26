@@ -7,10 +7,10 @@
 ``dspy.Prediction`` whose ``passages`` are the texts, with ``sources``, ``scores``
 and ``metadata`` alongside so the program can cite what it used. ``as_tool()``
 hands the same search to ``dspy.ReAct``. Every search is a read the client makes
-on its own (``Agent.automatic_read``), also through the tool: per-item content comes
-back as the client's ``automatic_per_item`` says (``loom.per_item``), and a
-knowledge search that left out per-item documents the caller may read warns once
-per process (``loom.LoomPerItemWarning``).
+on its own (``Agent.automatic_read``), also through the tool, and sends the
+client's ``automatic_per_item`` (``loom.per_item``); a knowledge search that left
+out per-item documents the caller may read warns once per process
+(``loom.LoomPerItemWarning``).
 
 Usage::
 

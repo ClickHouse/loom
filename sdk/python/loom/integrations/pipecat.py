@@ -75,8 +75,8 @@ class LoomMemoryService:
     """Pipecat recall and capture processors over a Loom ``Agent``.
 
     ``recall_processor`` runs ``memory.search`` with the turn's latest user
-    text, as a read the client makes on its own (``Agent.automatic_read``: per-item
-    rows come back as the client's ``automatic_per_item`` says, ``loom.per_item``),
+    text, as a read the client makes on its own (``Agent.automatic_read``, which
+    sends the client's ``automatic_per_item``, ``loom.per_item``),
     and inserts the matches into the context; ``capture_processor`` sends
     the user and assistant text of the completed turn to
     ``memory.set_from_messages``. The mapping is in

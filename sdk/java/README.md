@@ -81,10 +81,10 @@ printable ASCII.
 `automaticRead(op, input)` is `call` for a read the client makes on its own rather than
 one a person asked for, such as a recall before each turn: the body carries
 `include_per_item` set to the client's `Builder.automaticPerItem` and the request
-`X-Loom-Read: automatic`. `AutomaticPerItem.OWN`, the default, serves no document read
-through its own access list and only the per-item rows the caller wrote; `NONE` serves
-none; `ADMITTED` serves every one the caller's per-item check admits, within each
-collection's `recall_per_item` limit
+`X-Loom-Read: automatic`. `AutomaticPerItem.OWN` sends `"own"` and is the default,
+`NONE` sends `false` and `ADMITTED` sends `true`. At `OWN` and `NONE` a document search
+serves no document read through its own access list; at `ADMITTED` it serves every one
+the caller's per-item check admits, within each collection's `recall_per_item` limit
 ([which reads serve per-item
 content](../../docs/architecture/access-lists.md#which-reads-serve-per-item-content)).
 

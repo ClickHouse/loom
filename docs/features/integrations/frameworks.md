@@ -191,21 +191,23 @@ out. `abstain` judges the team's memories alone, so a private note can come with
 ## Per-item content in automatic reads
 
 A per-item document is one Loom serves through its own access list, as each copy of a
-mirrored source; a per-item row is a memory drawn from such a document ([which reads
-serve per-item content](../../architecture/access-lists.md#which-reads-serve-per-item-content)).
-The recall callbacks and knowledge readers of the adapters in the table below read on
-the application's behalf, not at a model's or a person's choice, so they read through
+mirrored source ([which reads serve per-item
+content](../../architecture/access-lists.md#which-reads-serve-per-item-content)). The
+recall callbacks and knowledge readers of the adapters in the table below read on the
+application's behalf, not at a model's or a person's choice, so they read through
 `Agent.automatic_read` (`agent.automaticRead` in TypeScript): each read sends
 `include_per_item` set to the client's `automatic_per_item` and the header
 `X-Loom-Read: automatic`, with the body the SDK's own search method would send. The
 framework stores and sessions (LangGraph, Strands, OpenAI Agents, Agno and Mastra) read
 without the mark.
 
-| `automatic_per_item` | What the adapters' reads serve                                                                                                                                                                        |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `"own"` (default)    | no per-item document, and only the per-item rows the caller wrote                                                                                                                                     |
-| `False`              | no per-item document or row                                                                                                                                                                           |
-| `True`               | every per-item document and row the caller's per-item check admits, within the collection's `recall_per_item` limit ([per-item limits](../namespaces-and-sharing.md#per-item-limits-of-a-collection)) |
+| `automatic_per_item` | What a knowledge reader serves                                                                                                                                                                |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"own"` (default)    | no per-item document                                                                                                                                                                          |
+| `False`              | no per-item document                                                                                                                                                                          |
+| `True`               | every per-item document the caller's per-item check admits, within the collection's `recall_per_item` limit ([per-item limits](../namespaces-and-sharing.md#per-item-limits-of-a-collection)) |
+
+The memory recalls send the same value and mark.
 
 Set it where the client is built: `Agent(..., automatic_per_item=True)` (also
 `SyncAgent`, `Datapack` and `Transport`), `new LoomClient({ automaticPerItem: true })` or

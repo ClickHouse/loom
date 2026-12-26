@@ -13,10 +13,9 @@
  *
  * Identity and isolation come from the Loom `Agent`: the retriever reads only
  * what its token may read. Every search is a read the client makes on its own
- * (`Agent.automaticRead`), also through a retriever tool: per-item content comes
- * back as the client's `automaticPerItem` says, and a knowledge search that left
- * out per-item documents the caller may read warns once per process
- * (`LoomPerItemWarning`).
+ * (`Agent.automaticRead`), also through a retriever tool, and sends the client's
+ * `automaticPerItem`; a knowledge search that left out per-item documents the caller
+ * may read warns once per process (`LoomPerItemWarning`).
  */
 
 import type { CallbackManagerForRetrieverRun } from "@langchain/core/callbacks/manager";

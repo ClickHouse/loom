@@ -54,8 +54,8 @@ class LoomContextProvider(ContextProvider):
     """Agent Framework ``ContextProvider`` over a Loom ``Agent``.
 
     ``before_run`` runs ``memory.search`` with the run's latest user message, as a
-    read the client makes on its own (``Agent.automatic_read``: per-item rows come
-    back as the client's ``automatic_per_item`` says, ``loom.per_item``), and adds
+    read the client makes on its own (``Agent.automatic_read``, which sends the
+    client's ``automatic_per_item``, ``loom.per_item``), and adds
     the matches as instructions; ``after_run`` sends the user text of the
     run's new turn and the assistant text of its response to
     ``memory.set_from_messages``.

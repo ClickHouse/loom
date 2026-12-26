@@ -178,8 +178,8 @@ class LoomCrewMemory(Memory):
     ) -> list[MemoryMatch]:
         """The memories that match ``query``, read as the client's own read
         (``Agent.automatic_read``) whether the crew runs it before a task or the
-        model runs it through the memory tool: per-item rows come back as the
-        client's ``automatic_per_item`` says (``loom.per_item``)."""
+        model runs it through the memory tool, sending the client's
+        ``automatic_per_item`` (``loom.per_item``)."""
         bound = self.agent.transport.session_protection
         self._protection.remember(bound)
         if not query.strip():

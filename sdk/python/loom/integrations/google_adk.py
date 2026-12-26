@@ -93,12 +93,12 @@ class LoomMemoryService(BaseMemoryService):
     reads the ADK user's memories first, then fills its remaining slots from the app
     namespace's knowledge documents. Both searches are reads the client makes on its own
     (``Agent.automatic_read``), whether ``preload_memory`` runs them or the model does
-    through ``load_memory``: per-item content comes back as the client's
-    ``automatic_per_item`` says (``loom.per_item``), and a document search that left out
-    per-item documents the caller may read warns once per process
-    (``loom.LoomPerItemWarning``). A fact's ``id`` names it for ``delete_memory``. ADK
-    awaits its memory service, so the service takes a ``loom.Agent``. The mapping of each
-    method is in ``docs/features/integrations/frameworks.md`` (Google ADK).
+    through ``load_memory``, and send the client's ``automatic_per_item``
+    (``loom.per_item``); a document search that left out per-item documents the caller
+    may read warns once per process (``loom.LoomPerItemWarning``). A fact's ``id`` names
+    it for ``delete_memory``. ADK awaits its memory service, so the service takes a
+    ``loom.Agent``. The mapping of each method is in
+    ``docs/features/integrations/frameworks.md`` (Google ADK).
     """
 
     def __init__(

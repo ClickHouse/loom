@@ -276,7 +276,7 @@ class LoomRetriever:
                 search_mode=self.search_mode,
                 top_k=100,
             )
-            warn_left_out(self, hits)
+            warn_left_out(self, hits, setting_on="its LoomDocumentStore")
             found: dict[str, Document] = {}
             for hit in hits.get("results", []):
                 uri = hit["source_uri"]

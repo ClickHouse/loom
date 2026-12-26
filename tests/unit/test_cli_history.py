@@ -343,10 +343,10 @@ def _per_item(left_out: int | None, reason: str = "left_out") -> dict[str, Any]:
     }
 
 
-def test_history_list_counts_the_keys_it_left_out_and_lists_them_when_asked(
+def test_history_list_prints_the_count_of_keys_left_out_and_sends_the_field_when_asked(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The keys every page left out of its own window because the list was not sent
+    """The keys every page says it left out of its own window for want of
     `--include-per-item` are summed on one line before the coverage sentence;
     `--include-per-item` sends the field, a page that left out none or whose count failed
     prints no line, and `--json` prints the answers alone. A list that hid the count, or
@@ -368,7 +368,7 @@ def test_history_list_counts_the_keys_it_left_out_and_lists_them_when_asked(
     assert (code, err) == (0, "")
     assert out.splitlines()[-2:] == [
         "left out: 3 keys you may read, drawn from documents read through their own access "
-        "lists (listed with --include-per-item)",
+        "lists (ask for them with --include-per-item)",
         COVERAGE["summary"],
     ]
     assert cli_history.left_out_line(1).startswith("left out: 1 key you may read,")
@@ -1120,6 +1120,8 @@ def test_history_list_records_prints_coverage(
     assert code == 2 and "--known-as-of or --as-of" in err
     code, _, err = _run_list(capsys, *args, "--prefix", "svc/", "--all")
     assert code == 2 and "without --prefix, --all" in err
+    code, _, err = _run_list(capsys, *args, "--include-per-item")
+    assert code == 2 and "without --include-per-item" in err
     code, _, err = _run_list(capsys, *args, "--filter", "tier")
     assert code == 2 and "FIELD=VALUE, not tier" in err
     code, _, err = _run_list(capsys, *_THEN[2:], "--filter", "tier=gold")
@@ -1199,6 +1201,8 @@ def test_history_list_definitions_prints_coverage(
     assert code == 2 and "name a time with --known-as-of, without --as-of" in err
     code, _, err = _run_list(capsys, "--definitions", *_THEN[2:], "--records", "service_owner")
     assert code == 2 and "without --definitions" in err
+    code, _, err = _run_list(capsys, "--definitions", *_THEN[2:], "--include-per-item")
+    assert code == 2 and "without --include-per-item" in err
     assert wire.calls == []
 
 

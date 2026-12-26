@@ -5,7 +5,8 @@ reader whose answer left out per-item documents the caller may read warns once p
 
 The scan reads each callback's source with the methods of its class it reaches: a callback
 that read through a typed client method (`agent.memory.search`) or a plain `call` would
-send no mark and serve per-item rows as a deliberate read does."""
+send no mark and be served as a deliberate read. Every other content read of the
+integrations is classified in `NOT_AUTOMATIC`, so a new one fails until it is."""
 
 from __future__ import annotations
 
@@ -23,6 +24,10 @@ import pytest
 from loom import Agent, Datapack, LoomError, LoomPerItemWarning, SyncAgent, per_item
 from loom.knowledge import search_body, search_hits
 from loom.memory import recall_body
+from loom.ops import OPS
+
+from server.core.per_item_scope import CensusClass
+from server.operations.content import CENSUS
 
 ROOT = Path(__file__).resolve().parents[2]
 INTEGRATIONS = ROOT / "sdk/python/loom/integrations"
@@ -71,11 +76,36 @@ WARNS: list[tuple[str, str]] = [
     ("google_adk", "LoomMemoryService"),
 ]
 
-# A typed client read sends no mark: `<agent>.memory.search`, `<agent>.recall(...)`.
-TYPED_READS = {("memory", "search"), ("knowledge", "search"), ("knowledge", "get")}
-# A call that posts the op it names as it is.
-PLAIN_CALLS = {"call", "_call", "call_with_meta", "post", "post_with_meta"}
-CONTENT_READS = {"memory.search", "memory.list", "memory.get", "knowledge.search", "knowledge.get"}
+# Every other content read of the integrations, by module and function, and why it sends
+# no mark. A read anywhere else fails until it goes through `automatic_read` or is listed.
+STORE = "a framework store or session reading its own scope back"
+TOOL = "a tool the model calls"
+DIRECT = "a method the application calls itself"
+NOT_AUTOMATIC: dict[tuple[str, str], str] = {
+    ("agno", "LoomMemoryDb._rows"): STORE,
+    ("agno", "LoomMemoryDb.get_user_memory"): STORE,
+    ("autogen", "LoomMemory.query"): DIRECT,
+    ("claude_memory", "AsyncLoomMemoryTool._text"): TOOL,
+    ("claude_memory", "AsyncLoomMemoryTool._under"): TOOL,
+    ("haystack", "LoomDocumentStore._documents"): STORE,
+    ("haystack", "LoomDocumentStore._get"): STORE,
+    ("langgraph", "LoomStore._get"): STORE,
+    ("langgraph", "LoomStore._items"): STORE,
+    ("langgraph", "LoomStore._key_pages"): STORE,
+    ("langgraph", "LoomStore._search"): STORE,
+    ("openai_agents", "LoomSession._latest"): STORE,
+    ("openai_agents", "LoomSession._value"): STORE,
+    ("strands", "LoomMemoryStore.search"): STORE,
+}
+
+# The ops that read content, each of which takes `include_per_item`: a typed client method
+# of one (`<agent>.memory.search`) sends no mark.
+CONTENT_READS = frozenset(
+    op for op, kind in CENSUS.items() if kind is not CensusClass.RENDERED and OPS[op].read_only
+)
+# The senders that post the op they are given as it is, and the one that marks it.
+PLAIN_CALLS = frozenset({"call", "_call", "call_with_meta", "post", "post_with_meta"})
+AUTOMATIC_READ = frozenset({"automatic_read"})
 
 
 def _tree(module: str) -> ast.Module:
@@ -126,10 +156,10 @@ def _class_ops(tree: ast.Module) -> set[str]:
     }
 
 
-def _wrappers(tree: ast.Module) -> set[str]:
-    """The module's functions and methods that post their first parameter as an automatic
-    read (`haystack.LoomDocumentStore._read`)."""
-    found = set()
+def _senders(tree: ast.Module, through: frozenset[str]) -> frozenset[str]:
+    """`through` and the module's functions and methods that post their first parameter
+    through one of them (`haystack.LoomDocumentStore._read` through `automatic_read`)."""
+    found = set(through)
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -138,14 +168,26 @@ def _wrappers(tree: ast.Module) -> set[str]:
             if (
                 isinstance(call, ast.Call)
                 and isinstance(call.func, ast.Attribute)
-                and call.func.attr == "automatic_read"
+                and call.func.attr in through
                 and call.args
                 and isinstance(call.args[0], ast.Name)
                 and params
                 and call.args[0].id == params[0]
             ):
                 found.add(node.name)
-    return found
+    return frozenset(found)
+
+
+def _functions(tree: ast.Module) -> Iterator[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]]:
+    """Each function of the module by name, a method as `Class.method`; a function defined
+    inside one is part of it."""
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            yield node.name, node
+        elif isinstance(node, ast.ClassDef):
+            for item in node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    yield f"{node.name}.{item.name}", item
 
 
 def _closure(
@@ -184,40 +226,48 @@ def _op_of(node: ast.expr, class_ops: set[str]) -> set[str] | None:
 
 
 def _reads(
-    fns: list[ast.FunctionDef | ast.AsyncFunctionDef], class_ops: set[str], wrappers: set[str]
+    fns: list[ast.FunctionDef | ast.AsyncFunctionDef],
+    class_ops: set[str],
+    tree: ast.Module,
 ) -> Iterator[tuple[str, set[str] | None, int]]:
-    """(kind, ops, line) for each read the functions make: `automatic`, `typed` or `plain`."""
+    """(kind, ops, line) for each content read the functions make: `automatic` through
+    `automatic_read` or a function of the module that posts its op through it, `typed`
+    through a typed client method, called or handed on, and `plain` through `call` and its
+    kin or a function that posts its op through one."""
+    automatic, plain = _senders(tree, AUTOMATIC_READ), _senders(tree, PLAIN_CALLS)
     for fn in fns:
         for node in ast.walk(fn):
             # A typed client read, called or handed on (`self._run(agent.memory.search, ...)`).
-            if (
-                isinstance(node, ast.Attribute)
-                and isinstance(node.value, ast.Attribute)
-                and (node.value.attr, node.attr) in TYPED_READS
-            ):
-                yield "typed", None, node.lineno
-        for call in ast.walk(fn):
-            if not isinstance(call, ast.Call):
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Attribute):
+                typed = f"{node.value.attr}.{node.attr}"
+                if typed in CONTENT_READS:
+                    yield "typed", {typed}, node.lineno
+            if not isinstance(node, ast.Call):
                 continue
-            func = call.func
-            attr = func.attr if isinstance(func, ast.Attribute) else None
-            # `self._run(self.agent.automatic_read, "memory.search", ...)` hands it on.
+            attr = node.func.attr if isinstance(node.func, ast.Attribute) else None
+            # `self._run(self.agent.automatic_read, "memory.search", ...)` hands a sender on.
             handed = [
-                i
-                for i, arg in enumerate(call.args)
-                if isinstance(arg, ast.Attribute) and arg.attr == "automatic_read"
+                (i, arg.attr)
+                for i, arg in enumerate(node.args)
+                if isinstance(arg, ast.Attribute) and arg.attr in automatic | plain
             ]
-            if attr == "automatic_read" or attr in wrappers:
-                op = call.args[0] if call.args else None
-                yield "automatic", (_op_of(op, class_ops) if op else None), call.lineno
-            elif handed and len(call.args) > handed[0] + 1:
-                yield "automatic", _op_of(call.args[handed[0] + 1], class_ops), call.lineno
-            elif attr == "recall":
-                yield "typed", None, call.lineno
-            elif attr in PLAIN_CALLS and call.args:
-                op = _op_of(call.args[0], class_ops)
-                if op and op & CONTENT_READS:
-                    yield "plain", op, call.lineno
+            if attr in automatic:
+                yield (
+                    "automatic",
+                    (_op_of(node.args[0], class_ops) if node.args else None),
+                    node.lineno,
+                )
+            elif handed and len(node.args) > handed[0][0] + 1:
+                (at, sender), *_ = handed
+                ops = _op_of(node.args[at + 1], class_ops)
+                if sender in automatic:
+                    yield "automatic", ops, node.lineno
+                elif ops and ops & CONTENT_READS:
+                    yield "plain", ops, node.lineno
+            elif attr in plain and node.args:
+                ops = _op_of(node.args[0], class_ops)
+                if ops and ops & CONTENT_READS:
+                    yield "plain", ops, node.lineno
 
 
 @pytest.mark.parametrize(
@@ -233,7 +283,7 @@ def test_every_recall_callback_reads_through_automatic_read(
     for name in names:
         assert name in methods, f"{module}.{cls}.{name} is gone: update CALLBACKS"
         fns = _closure(methods[name], methods)
-        reads = list(_reads(fns, _class_ops(tree), _wrappers(tree)))
+        reads = list(_reads(fns, _class_ops(tree), tree))
         where = f"{module}.{cls}.{name}"
         wrong = [(kind, line) for kind, _, line in reads if kind != "automatic"]
         assert not wrong, f"{where} reads without the automatic mark at lines {wrong}"
@@ -259,7 +309,8 @@ def test_every_knowledge_reader_warns_of_what_it_left_out(module: str, cls: str)
 
 
 def test_the_scan_sees_a_typed_read_and_a_plain_call() -> None:
-    """The scan itself: a callback that searches through the typed client or `call` fails."""
+    """The scan itself: a callback that reads through the typed client, `call`, a helper
+    that posts its op through `call`, or a handed `call` fails, and a write is no read."""
     tree = ast.parse(
         "class R:\n"
         "    def a(self):\n"
@@ -268,10 +319,51 @@ def test_the_scan_sees_a_typed_read_and_a_plain_call() -> None:
         "        self.agent.memory.search('q')\n"
         "        self.agent.call('knowledge.search', {})\n"
         "        self.agent.automatic_read('memory.search', {})\n"
+        "        self._post('memory.list')\n"
+        "        self._run(self.agent.call, 'memory.get')\n"
+        "        self.agent.call('memory.set', {})\n"
+        "    def _post(self, op):\n"
+        "        return self.agent.call(op, {})\n"
     )
     methods = _methods(tree, "R")
-    kinds = [kind for kind, _, _ in _reads(_closure(methods["a"], methods), set(), set())]
-    assert sorted(kinds) == ["automatic", "plain", "typed"]
+    reads = _reads(_closure(methods["a"], methods), set(), tree)
+    assert sorted((kind, sorted(ops or ())) for kind, ops, _ in reads) == [
+        ("automatic", ["memory.search"]),
+        ("plain", ["knowledge.search"]),
+        ("plain", ["memory.get"]),
+        ("plain", ["memory.list"]),
+        ("typed", ["memory.search"]),
+    ]
+
+
+def _not_automatic() -> dict[tuple[str, str], set[str]]:
+    """Each function of the integrations that reads content other than through
+    `automatic_read`, with the ops it reads."""
+    found: dict[tuple[str, str], set[str]] = {}
+    for path in sorted(INTEGRATIONS.glob("*.py")):
+        tree = _tree(path.stem)
+        class_ops = _class_ops(tree)
+        for name, fn in _functions(tree):
+            for kind, ops, _ in _reads([fn], class_ops, tree):
+                if kind != "automatic":
+                    found.setdefault((path.stem, name), set()).update(ops or ())
+    return found
+
+
+def test_every_other_content_read_of_the_integrations_is_classified() -> None:
+    """A read added anywhere in the integrations, a new adapter's recall callback or a new
+    reader of an existing module, goes through `automatic_read` or is listed with why."""
+    found = _not_automatic()
+    unlisted = {
+        f"{m}.{f}": sorted(ops) for (m, f), ops in found.items() if (m, f) not in NOT_AUTOMATIC
+    }
+    assert not unlisted, (
+        f"reads without the automatic mark: {unlisted}; send them through automatic_read, "
+        "or list them in NOT_AUTOMATIC with why they are not automatic"
+    )
+    assert set(NOT_AUTOMATIC) <= set(found), (
+        f"NOT_AUTOMATIC lists functions that no longer read: {sorted(set(NOT_AUTOMATIC) - set(found))}"
+    )
 
 
 # ---------------------------------------------------------------- Agent.automatic_read
@@ -452,5 +544,5 @@ def test_a_reader_warns_once_per_process_for_its_class(monkeypatch: pytest.Monke
     assert [w.category for w in caught] == [LoomPerItemWarning, LoomPerItemWarning]
     first, second = (str(w.message) for w in caught)
     assert first.startswith("Reader left out 2 documents you may read")
-    assert "automatic_per_item=True" in first
+    assert "set automatic_per_item=True on the client" in first
     assert second.startswith("Other left out 1 document you may read")

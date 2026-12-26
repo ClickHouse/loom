@@ -64,8 +64,8 @@ class LoomRecallPolicy:
 
     Before each model call it runs ``memory.search`` of the namespace it is
     bound to with the latest user message, as a read the client makes on its own
-    (``Agent.automatic_read``), and adds the matches as one prompt block: per-item
-    rows come back as the client's ``automatic_per_item`` says (``loom.per_item``).
+    (``Agent.automatic_read``, which sends the client's ``automatic_per_item``,
+    ``loom.per_item``), and adds the matches as one prompt block.
     With ``honour_abstain`` it leaves out memories below Loom's floor and adds
     nothing when Loom abstains. It only reads: memories are written
     through ``loom_tools`` (``loom_remember``) or the SDK. Put it before a

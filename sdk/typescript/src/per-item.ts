@@ -3,14 +3,14 @@
  * `loom.per_item`).
  *
  * A per-item document is one Loom serves through its own access list, as each copy of a
- * source whose items say who may open them; a per-item row is a memory drawn from such a
- * document, or kept in one person's own scope because it drew on one. A read the client
- * makes on its own, not at a model's or a person's choice (a framework's recall callback,
- * a retriever), goes through `Agent.automaticRead`: it sends `include_per_item` with the
- * client's `automaticPerItem` and the header `X-Loom-Read: automatic`. `"own"`, the
- * default, serves no per-item document and only the per-item rows the caller's principal
- * wrote; `false` serves none; `true` serves every one the caller's per-item check admits,
- * within each collection's `recall_per_item` limit.
+ * source whose items say who may open them. A read the client makes on its own, not at a
+ * model's or a person's choice (a framework's recall callback, a retriever), goes through
+ * `Agent.automaticRead`: it sends `include_per_item` with the client's `automaticPerItem`
+ * and the header `X-Loom-Read: automatic`. At `"own"`, the default, and at `false` a
+ * document search serves no per-item document; at `true` it serves every one the caller's
+ * per-item check admits, within each collection's `recall_per_item` limit. What each value
+ * asks of other reads is in docs/architecture/access-lists.md ("Which reads serve per-item
+ * content").
  *
  * A reader of documents whose answer left out per-item documents the caller may read says
  * so once per process (`warnLeftOut`): a `LoomPerItemWarning` process warning where the
@@ -37,9 +37,9 @@ export function asAutomaticPerItem(value: unknown): AutomaticPerItem | undefined
 }
 
 /**
- * How many per-item documents and rows the caller may read an answer left out by the
- * request's own `include_per_item`: its `include_per_item` entry's count, 0 when it has
- * none, when the count failed, or when a collection limit left them out (`clamped`).
+ * What an answer's `include_per_item` entry counts as left out by the request's own
+ * `include_per_item` that the caller may read: 0 when it has no such entry, when the count
+ * failed, or when a collection limit left the content out (`clamped`).
  */
 export function leftOut(answer: unknown): number {
   const applied = (answer as { applied?: unknown } | null | undefined)?.applied;
