@@ -20,7 +20,7 @@ from clickhouse_connect.driver.external import ExternalData
 from pydantic import BaseModel, ConfigDict
 
 from server.core import ch_params, label_scope, rmt_carry
-from server.core.ch import late_send, start_guard, write_limit_s
+from server.core.ch import late_send, mutate_org, start_guard, write_limit_s
 from server.core.ch_writes import mirrored_insert_settings
 from server.core.hashing import sha256_document_text
 from server.core.repo_base import _CHClient, _default_client
@@ -1077,16 +1077,20 @@ async def delete_versions(
     client = ch or _default_client()
     rows = {"rows": [(u, int(v)) for u, v in versions]}
     params = {"org": org, "ns": namespace, **rows}
-    await client.execute(
+    await mutate_org(
+        [org],
         f"DELETE FROM loom.chunks {_OF_DOC_VERSIONS} SETTINGS lightweight_deletes_sync = 2",
         params=params,
+        client=client,
     )
     await vector_recentre.delete_recorded(
         org,
         namespace,
-        lambda: client.execute(
+        lambda: mutate_org(
+            [org],
             f"DELETE FROM loom.chunk_ivf {_OF_DOC_VERSIONS} SETTINGS lightweight_deletes_sync = 2",
             params=params,
+            client=client,
         ),
         where=_DOC_VERSIONS,
         params=rows,

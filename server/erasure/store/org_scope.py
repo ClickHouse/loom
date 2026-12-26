@@ -502,6 +502,7 @@ PG_ORG_KEPT: dict[str, str] = {
     "loom.erased_documents": "deletion evidence, no content; swept to its window.",
     "loom.erased_messages": "deletion evidence, no content; goes with its erasure_ledger row.",
     "loom.authority_mover_scopes": "counts and hashes, truncated at the authority switch.",
+    "loom.cell_move_units": "a move's units: counts and hashes, deleted at the move's end.",
     "loom.org_deletions": "the deletion's own record, kept with the tombstone.",
     "loom.code_repos_changes": (
         "the repository registry's last change number per org, no content; kept so a "

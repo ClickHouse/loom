@@ -19,7 +19,7 @@ from typing import Any, NamedTuple, NotRequired, TypedDict, cast
 from pydantic import BaseModel, ConfigDict
 
 from server.core import label_scope, org_registry, pg, pg_registry, request_work
-from server.core.ch import own_write_reads, sequential_reads
+from server.core.ch import mutate_org, own_write_reads, sequential_reads
 from server.core.ch_errors import WIDTH_MISMATCH_CODE, error_code
 from server.core.ch_params import chunks
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
@@ -658,7 +658,8 @@ async def mark_message_saved(
         with sequential_reads():
             await ch.execute(sql, params)
         return
-    await ch.execute(
+    await mutate_org(
+        [org],
         f"""
         ALTER TABLE {table}
         UPDATE is_saved = true, user_id = {{uid:String}},
@@ -671,6 +672,7 @@ async def mark_message_saved(
         SETTINGS mutations_sync = 2
         """,
         params=params,
+        client=ch,
     )
 
 
@@ -768,7 +770,8 @@ async def unsave_message(
         # claim covered, which keep the user their writer wrote. A saved head holds no
         # tombstone, so the rows' stamp is the whole liveness test.
         if remove:
-            await ch.execute(
+            await mutate_org(
+                [org],
                 f"""
                 DELETE FROM loom.conversations
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -778,6 +781,7 @@ async def unsave_message(
                 SETTINGS lightweight_deletes_sync = 2
                 """,
                 params=params,
+                client=ch,
             )
         return
     deleting = remove and table == "loom.conversations"
@@ -789,7 +793,8 @@ async def unsave_message(
     )
     sync = "lightweight_deletes_sync" if deleting else "mutations_sync"
     live = "" if removing_embedding else "AND tombstoned_at IS NULL"
-    await ch.execute(
+    await mutate_org(
+        [org],
         f"""
         {statement}
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -799,6 +804,7 @@ async def unsave_message(
         SETTINGS {sync} = 2
         """,
         params=params,
+        client=ch,
     )
 
 
@@ -1715,7 +1721,8 @@ async def tombstone_messages(
     ch = ch or _default_client()
     await tombstone_embeddings(org, namespace, agent, thread_id, msg_ids=msg_ids, when=when, ch=ch)
     for part in chunks(msg_ids):
-        await ch.execute(
+        await mutate_org(
+            [org],
             """
             ALTER TABLE loom.conversations
             UPDATE tombstoned_at = {now:DateTime}
@@ -1735,6 +1742,7 @@ async def tombstone_messages(
                 "tid": thread_id,
                 "ids": part,
             },
+            client=ch,
         )
     await tombstone_embeddings(org, namespace, agent, thread_id, msg_ids=msg_ids, when=when, ch=ch)
 

@@ -11,6 +11,12 @@ itself, `tenancy_record` with `loom.tenancy_refuse_unmarked()` (migration 012), 
 unmarked session's tenancy row in every state but a first cell still recording: a tenancy
 row makes an org held.
 
+A move's fence, `tenancy_fence` with `loom.tenancy_fence()` (migration 175), judges every
+session's write of an org's row, marked or not, by the state of the org's tenancy row
+(docs/architecture/cells.md, "Moving an org"). A move puts it on its cell's tables for its
+length (`create_statement`), so no cell pays for it outside a move; `missing` names an
+edited function.
+
 `ensure` creates the triggers on a fully prepared cell in `enforced` at a migrating boot,
 the guard with them, and `missing` names what a cell's triggers lack for `loom doctor`.
 """
@@ -35,6 +41,8 @@ ORG_TRIGGERS = (INSERT_TRIGGER, UPDATE_TRIGGER)
 TENANCY_FUNCTION = "loom.tenancy_refuse_unmarked"
 TENANCY_TRIGGER = "tenancy_record"
 CELL_FIRST_TRIGGERS = ("cell_first_immutable", "cell_first_no_truncate")
+FENCE_FUNCTION = "loom.tenancy_fence"
+FENCE_TRIGGER = "tenancy_fence"
 # Org-keyed tables the org triggers skip: the cell's own tenancy rows (`tenancy_record`
 # guards them instead), the idempotency rows and answer keys, filed under the org a call
 # acted in, which is its caller's token org where the call acts in none (a platform admin's
@@ -210,12 +218,19 @@ def _function_sql(function: str) -> re.Pattern[str]:
 
 
 def create_statement(table: str, name: str) -> str:
-    """The CREATE TRIGGER for `name` on `loom.<table>`, as `ensure` writes it."""
+    """The CREATE TRIGGER for `name` on `loom.<table>`, as `ensure` writes it, or as a move
+    puts its fence on its cell's tables (`FENCE_TRIGGER`)."""
     return _create(f"loom.{_ident(table)}", name)
 
 
 def _create(qualified: str, name: str) -> str:
     """The CREATE TRIGGER for `name` on the table `qualified` names."""
+    if name == FENCE_TRIGGER:
+        # No WHEN: a marked session is judged too.
+        return (
+            f"CREATE TRIGGER {name} AFTER INSERT OR UPDATE OR DELETE ON {qualified} "
+            f"FOR EACH ROW EXECUTE FUNCTION {FENCE_FUNCTION}()"
+        )
     if name == TENANCY_TRIGGER:
         # The marker alone: a WHEN on INSERT cannot read OLD, so the function itself passes
         # an update that keeps the row's org.
@@ -460,6 +475,7 @@ async def missing(conn: Any) -> list[Defect]:
     present = await _triggers(conn, (*ORG_TRIGGERS, TENANCY_TRIGGER))
     fn = await conn.fetchrow(_FUNCTION, f"{FUNCTION}()")
     tenancy_fn = await conn.fetchrow(_FUNCTION, f"{TENANCY_FUNCTION}()")
+    fence_fn = await conn.fetchrow(_FUNCTION, f"{FENCE_FUNCTION}()")
     # Compared whole, as this server prints them; a trigger whose function is absent has
     # nothing to compare with. A role that may not create a temporary table cannot compare:
     # named, with every other defect kept.
@@ -516,6 +532,7 @@ async def missing(conn: Any) -> list[Defect]:
                 )
     found += _function_defects(FUNCTION, fn)
     found += _function_defects(TENANCY_FUNCTION, tenancy_fn)
+    found += _function_defects(FENCE_FUNCTION, fence_fn)
     first = await _triggers(conn, CELL_FIRST_TRIGGERS)
     for name in CELL_FIRST_TRIGGERS:
         row = first.get(("cell_first", name))

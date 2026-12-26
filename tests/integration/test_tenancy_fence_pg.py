@@ -1,0 +1,249 @@
+"""A move's store fence against a real Postgres (`loom.tenancy_fence`, migration 175,
+server/core/cell_triggers.py), put on the tables a test writes as a move puts it: its
+verdict by the org's tenancy state, table and operation, its refusal answered as 503
+`ORG_MOVING`, the rows it marks dirty, and the waits a move relies on: a writer whose
+trigger read `draining` before the fence write, under READ COMMITTED or REPEATABLE READ,
+is outlasted by the transaction wait (`cell_attach_pg.wait_transactions`), and a dirty
+mark racing a pass's claim loses no key. Each test runs in a database of its own
+(`_pg_database`)."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+
+from server.cli import cell_attach_pg
+from server.core import cell_triggers, pg
+from server.core.errors import OrgMovingError
+from tests.integration._pg_database import own_database
+
+_INSERT = "INSERT INTO loom.scope_generations (org, scope, generation) VALUES ($1, $2, 1)"
+_BUMP = (
+    "UPDATE loom.scope_generations SET generation = generation + 1 WHERE org = $1 AND scope = $2"
+)
+_DELETE = "DELETE FROM loom.scope_generations WHERE org = $1 AND scope = $2"
+_JOB = (
+    "INSERT INTO loom.knowledge_jobs (org, namespace, ingestion_id, source_uri, state, "
+    "next_attempt_at, created_at, updated_at, user_id, version, row) "
+    "VALUES ($1, 'ns', $2, 'uri', 'pending', now(), now(), now(), '-', 1, '{}'::jsonb)"
+)
+_STATE = (
+    "UPDATE loom.tenancy SET state = $2, move_id = 'm1', owner = 'token-1', "
+    "peer_cell = 'eu-2', peer_host = 'eu-2.example' WHERE org = $1"
+)
+_MARKS = (
+    "SELECT pk ->> 'scope' AS scope, marks FROM loom.cell_move_dirty "
+    "ORDER BY convert_to(pk ->> 'scope', 'UTF8')"
+)
+_CLAIM = (
+    "WITH d AS (DELETE FROM loom.cell_move_dirty WHERE move_id = 'm1' RETURNING tbl, pk) "
+    "INSERT INTO loom.cell_move_claimed (move_id, pass, tbl, pk) SELECT 'm1', 1, tbl, pk "
+    "FROM d ON CONFLICT (move_id, tbl, pk) DO UPDATE SET pass = EXCLUDED.pass "
+    "RETURNING pk ->> 'scope' AS scope"
+)
+_OWN = {"v": 1, "fields": {}}
+# Loom's own sessions: marked as having run the tenancy check, read committed.
+_LOOM = {"loom.tenancy_checked": "on", "default_transaction_isolation": "read committed"}
+
+
+# The tables these tests write, which a move puts its fence on.
+_FENCED = ("scope_generations", "knowledge_jobs")
+_FENCES = (
+    "SELECT c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE t.tgname = $1"
+)
+
+
+@contextlib.asynccontextmanager
+async def _cell() -> AsyncIterator[tuple[str, Any]]:
+    """A migrated database of an `enforced` cell holding `x` and `y`, its triggers created
+    and the move's fence put on `_FENCED`, with an administrator's connection."""
+    import asyncpg
+
+    async with own_database() as dsn:
+        conn = await asyncpg.connect(dsn, server_settings=_LOOM)
+        await pg.init_connection(conn)
+        try:
+            await conn.execute("INSERT INTO loom.cell_first (is_first, cell) VALUES (true, 'eu-1')")
+            await conn.execute("INSERT INTO loom.tenancy_mode (mode) VALUES ('enforced')")
+            await conn.execute(
+                "INSERT INTO loom.cell_self (current_fp, next_fp) VALUES ($1::jsonb, NULL)", _OWN
+            )
+            await conn.execute("INSERT INTO loom.tenancy (org) VALUES ('x'), ('y')")
+            await cell_triggers.ensure(conn)
+            # The boot puts no fence on any table: a move does, for its length.
+            assert await conn.fetch(_FENCES, cell_triggers.FENCE_TRIGGER) == []
+            for table in _FENCED:
+                await conn.execute(
+                    cell_triggers.create_statement(table, cell_triggers.FENCE_TRIGGER)
+                )
+            yield dsn, conn
+        finally:
+            await conn.close()
+
+
+async def _session(dsn: str, **settings: str) -> Any:
+    import asyncpg
+
+    conn = await asyncpg.connect(dsn, server_settings={**_LOOM, **settings})
+    await pg.init_connection(conn)
+    return conn
+
+
+async def _refused(conn: Any, sql: str, *args: Any) -> dict[str, Any]:
+    """The DETAIL of the fence's refusal of `sql`, after checking the server's answer."""
+    import asyncpg
+
+    with pytest.raises(asyncpg.PostgresError) as refused:
+        await conn.execute(sql, *args)
+    e = refused.value
+    assert e.sqlstate == pg.ORG_MOVING_SQLSTATE, e
+    with pytest.raises(OrgMovingError) as answered:
+        pg._raise_if_unavailable(e)
+    assert (answered.value.status_code, answered.value.headers()) == (503, {"Retry-After": "5"})
+    return json.loads(e.detail)
+
+
+@pytest.mark.asyncio
+async def test_the_fence_judges_each_write_by_the_orgs_state() -> None:
+    async with _cell() as (dsn, admin):
+        assert await cell_triggers.missing(admin) == []
+        writer = await _session(dsn)
+        try:
+            # held: everything passes, nothing is marked.
+            await writer.execute(_INSERT, "x", "s1")
+            await writer.execute(_INSERT, "x", "*")
+            assert await admin.fetch(_MARKS) == []
+
+            # draining: everything but a new knowledge job, each row passed marked.
+            await admin.execute(_STATE, "x", "draining")
+            await writer.execute(_INSERT, "x", "s2")
+            await writer.execute(_BUMP, "x", "s2")
+            detail = await _refused(writer, _JOB, "x", "j1")
+            assert detail == {
+                "org": "x",
+                "state": "draining",
+                "peer_cell": "eu-2",
+                "peer_host": "eu-2.example",
+            }
+            await writer.execute(_JOB, "y", "j1")  # another org is not fenced
+            assert [tuple(r) for r in await admin.fetch(_MARKS)] == [("s2", 2)]
+
+            # moving: only the narrowing writes, here a bump of the org-wide generation.
+            await admin.execute(_STATE, "x", "moving")
+            await writer.execute(_BUMP, "x", "*")
+            assert (await _refused(writer, _INSERT, "x", "s3"))["state"] == "moving"
+            await _refused(writer, _BUMP, "x", "s1")
+            await _refused(writer, _DELETE, "x", "s1")
+            await writer.execute(_INSERT, "y", "s3")
+            assert [tuple(r) for r in await admin.fetch(_MARKS)] == [("*", 1), ("s2", 2)]
+
+            # sealed, moved, incoming: only the move's own session.
+            for state in ("sealed", "moved", "incoming"):
+                await admin.execute(_STATE, "x", state)
+                assert (await _refused(writer, _BUMP, "x", "*"))["state"] == state
+                await writer.execute(_INSERT, "y", f"y-{state}")
+            own = await _session(dsn, **{"loom.move_id": "m1", "loom.move_owner": "token-1"})
+            stale = await _session(dsn, **{"loom.move_id": "m1", "loom.move_owner": "token-0"})
+            try:
+                await own.execute(_INSERT, "x", "copied")
+                # A session of a move no row of this cell names under its owner.
+                assert (await _refused(stale, _INSERT, "y", "s4"))["state"] == "superseded"
+            finally:
+                await own.close()
+                await stale.close()
+
+            # held again: everything passes.
+            await admin.execute(_STATE, "x", "held")
+            await writer.execute(_DELETE, "x", "s1")
+        finally:
+            await writer.close()
+
+
+async def _horizon(conn: Any) -> int:
+    return int(await conn.fetchval("SELECT pg_snapshot_xmax(pg_current_snapshot())::text"))
+
+
+async def _outlasts(dsn: str, write: Any) -> None:
+    """The fence write `moving`, then the transaction wait from a watcher: it must not
+    return before `write` (the writer's commit) has run."""
+    watcher = await _session(dsn)
+    try:
+        await watcher.execute(_STATE, "x", "moving")
+        horizon = await _horizon(watcher)
+        waiting = asyncio.ensure_future(
+            cell_attach_pg.wait_transactions(watcher, horizon, cell_attach_pg.Wait(30))
+        )
+        await asyncio.sleep(1.0)
+        assert not waiting.done(), "the wait returned while the writer was open"
+        await write()
+        await asyncio.wait_for(waiting, 30)
+    finally:
+        await watcher.close()
+
+
+@pytest.mark.asyncio
+async def test_a_read_committed_writer_that_read_draining_is_waited_out() -> None:
+    async with _cell() as (dsn, admin):
+        await admin.execute(_STATE, "x", "draining")
+        writer = await _session(dsn)
+        try:
+            tx = writer.transaction()
+            await tx.start()
+            await writer.execute(_INSERT, "x", "rc")  # judged at `draining`: passed, marked
+            await _outlasts(dsn, tx.commit)
+        finally:
+            await writer.close()
+        assert [tuple(r) for r in await admin.fetch(_MARKS)] == [("rc", 1)]
+
+
+@pytest.mark.asyncio
+async def test_a_repeatable_read_writer_whose_snapshot_predates_the_fence_is_waited_out() -> None:
+    async with _cell() as (dsn, admin):
+        await admin.execute(_STATE, "x", "draining")
+        writer = await _session(dsn)
+        try:
+            tx = writer.transaction(isolation="repeatable_read")
+            await tx.start()
+            await writer.fetchval("SELECT 1")  # its snapshot, before the fence write
+
+            async def write_then_commit() -> None:
+                # Its snapshot still shows `draining`: the fence passes and marks the row.
+                await writer.execute(_INSERT, "x", "rr")
+                await tx.commit()
+
+            await _outlasts(dsn, write_then_commit)
+        finally:
+            await writer.close()
+        assert [tuple(r) for r in await admin.fetch(_MARKS)] == [("rr", 1)]
+
+
+@pytest.mark.asyncio
+async def test_a_mark_racing_a_claim_loses_no_key() -> None:
+    """A writer bumps a marked row and marks a new one while a pass claims: the claim waits
+    for the bumped mark's lock and takes it once the write commits, and the new mark, which
+    the claim's snapshot does not see, stays for the next pass."""
+    async with _cell() as (dsn, admin):
+        await admin.execute(_STATE, "x", "draining")
+        writer = await _session(dsn)
+        claimer = await _session(dsn)
+        try:
+            await writer.execute(_INSERT, "x", "k1")
+            tx = writer.transaction()
+            await tx.start()
+            await writer.execute(_BUMP, "x", "k1")
+            await writer.execute(_INSERT, "x", "k2")
+            claim = asyncio.ensure_future(claimer.fetch(_CLAIM))
+            await asyncio.sleep(1.0)
+            assert not claim.done(), "the claim took a mark a running write holds"
+            await tx.commit()
+            claimed = await asyncio.wait_for(claim, 30)
+        finally:
+            await writer.close()
+            await claimer.close()
+        assert [r["scope"] for r in claimed] == ["k1"]
+        assert [tuple(r) for r in await admin.fetch(_MARKS)] == [("k2", 1)]

@@ -33301,6 +33301,7 @@ export const CODE_STATUS: ReadonlyMap<string, number> = new Map([
   ["LOCKED", 423],
   ["MEMORY_MOVED", 409],
   ["NOT_PROTECTED", 409],
+  ["ORG_MOVING", 503],
   ["OVERLOADED", 503],
   ["OVERRIDE_NOT_STORED", 409],
   ["PRECONDITION_FAILED", 409],

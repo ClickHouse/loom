@@ -327,6 +327,10 @@ PG_EXEMPT: dict[str, str] = {
         "deleted with its loom.erasure_ledger row"
     ),
     "loom.authority_mover_scopes": "a pre-copy's progress per scope; holds no content",
+    "loom.cell_move_units": (
+        "each unit an org move copied: a table, bounds and a fingerprint, no content; "
+        "deleted at the move's end"
+    ),
     "loom.job_memories": "which memories a job names; its job's own namespace is read",
     "loom.record_fields": "a record head's field rows; held through their head, which is read",
     "loom.run_claims": "a run id claimed until its run row is written; ids, no content",

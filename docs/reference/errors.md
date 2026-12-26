@@ -1418,6 +1418,10 @@ HTTP 409, raised as `server.core.errors.OrgExistsError`. 409 — `org.create` na
 
 Raised in `server/transport/mcp_auth.py`. Category `auth`, retryable: no.
 
+#### `ORG_MOVING`
+
+HTTP 503, raised as `server.core.errors.OrgMovingError`. 503 — the org a call acts in is moving between cells and this cell refuses the call for now (docs/architecture/cells.md, "Moving an org"): a job, import or bulk load while its writes drain, any write… Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
+
 #### `ORG_NAME_RETIRED`
 
 HTTP 409, raised as `server.core.errors.OrgNameRetiredError`. 409 — `org.create`, a sign-up or an import names an org that was deleted or is being deleted: a deleted org's name is never used again (docs/architecture/cells.md, "Deleting an org"). Category `input`, retryable: no.

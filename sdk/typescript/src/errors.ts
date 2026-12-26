@@ -187,7 +187,10 @@ export class IdempotentConflict extends PreconditionFailed {}
 /**
  * 409 with code WRONG_CELL: the org the call acts in lives in another cell of this
  * deployment, and nothing was written. `cell` names that cell when the server knows it
- * ('' otherwise), `org` the org; `GET /cells/lookup?org=` on the router gives its host.
+ * ('' otherwise), `org` the org, `host` the host to call where the server knows it, and
+ * `reason` why the org is not here: `moved` (it moved to that cell), `incoming` (it is
+ * moving here and is still served there), '' otherwise. `GET /cells/lookup?org=` on the
+ * router gives a cell's host.
  */
 export class WrongCell extends PreconditionFailed {
   get org(): string {
@@ -195,6 +198,12 @@ export class WrongCell extends PreconditionFailed {
   }
   get cell(): string {
     return String(this.detail.cell ?? "");
+  }
+  get host(): string {
+    return String(this.detail.host ?? "");
+  }
+  get reason(): string {
+    return String(this.detail.reason ?? "");
   }
 }
 /**
@@ -317,6 +326,25 @@ export class IdempotentInProgress extends BackendUnavailable {
   }
 }
 /**
+ * 503 with code ORG_MOVING: the org the call acts in is moving between cells and the cell
+ * refuses the call for now. The refused write was not made, though what the call wrote
+ * before it may have landed. Retry after `retryAfterS`, the server's `detail.retry_after_s`:
+ * once the move ends the call is served, or answers `WrongCell` naming the org's new cell.
+ * `state` names the move's step.
+ */
+export class OrgMoving extends BackendUnavailable {
+  get retryAfterS(): number {
+    const hint = Number(this.detail.retry_after_s);
+    return Number.isFinite(hint) && hint >= 0 ? hint : DEFAULT_RETRY_AFTER_S;
+  }
+  get org(): string {
+    return String(this.detail.org ?? "");
+  }
+  get state(): string {
+    return String(this.detail.state ?? "");
+  }
+}
+/**
  * `code` of a `BackendUnavailable` whose request got no complete response. Its message
  * names the base URL, which holds no `user:password@`, query or fragment:
  * `<op>: cannot reach <baseUrl>: …` (the connection failed),
@@ -370,6 +398,7 @@ export function errorFromResponse(
   if (status === 409 || status === 412) return new PreconditionFailed(message, opts);
   if (status === 423) return new Locked(message, opts);
   if (status === 503 && code === "IDEMPOTENT_IN_PROGRESS") return new IdempotentInProgress(message, retryAfterS, opts);
+  if (status === 503 && code === "ORG_MOVING") return new OrgMoving(message, opts);
   if (status >= 500) return new BackendUnavailable(message, opts);
   return new LoomError(message, opts);
 }

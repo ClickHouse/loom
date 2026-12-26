@@ -6,7 +6,7 @@ from dataclasses import asdict
 from typing import Any
 
 from server.core import pg, pg_mirrors
-from server.core.ch import own_write_reads
+from server.core.ch import mutate_org, own_write_reads
 from server.core.grant_sql import LIVE_GRANT
 from server.core.pg_registry import each_spelling, equals, folded
 from server.core.repo_base import _CHClient, _default_client
@@ -118,11 +118,13 @@ async def erase(
 ) -> None:
     """Delete every historical secret/identity version after writers have been fenced."""
     if subjects:
-        await (ch or _default_client()).execute(
+        await mutate_org(
+            [org],
             f"DELETE FROM {TABLE} WHERE org = {{org:String}} "
             "AND subject IN {subjects:Array(String)} AND kind = {kind:String}",
             params={"org": org, "subjects": subjects, "kind": kind},
             settings={"lightweight_deletes_sync": 2},
+            client=ch or _default_client(),
         )
 
 

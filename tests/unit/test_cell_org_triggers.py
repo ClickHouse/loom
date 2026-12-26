@@ -863,3 +863,96 @@ async def test_restore_trigger_backstop_refuses_a_mode_it_did_not_write(is_first
         await cell_triggers.ensure_restore_missing_own_table(
             State(), "tenancy", cell_name="c1", is_first=is_first
         )
+
+
+# The move's fence (`tenancy_fence`, migration 175): a move puts it on its cell's tables
+# with no WHEN; a boot puts it on none.
+
+
+def test_ensure_puts_no_fence_and_a_move_puts_it_with_no_when(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Enforced(_Cell):
+        async def fetch(self, sql: str, *_a: Any) -> list[dict[str, Any]]:
+            if "pg_attribute" in sql:
+                return [
+                    {"relname": name, "relkind": "r", "owned": True}
+                    for name in ("memory_current", "idempotency", "tenancy")
+                ]
+            return [
+                {"relname": "memory_current", "tgname": name, "enabled": "O"}
+                for name in cell_triggers.ORG_TRIGGERS
+            ]
+
+    statements: list[tuple[str, str]] = []
+
+    async def _run(_c: Any, table: str, sqls: list[str]) -> None:
+        statements.extend((table, s) for s in sqls)
+
+    monkeypatch.setattr(cell_triggers, "_run_ddl", _run)
+    asyncio.run(cell_triggers.ensure(_Enforced(RuntimeError("unused"))))
+    assert statements == [
+        ("tenancy", cell_triggers.create_statement("tenancy", cell_triggers.TENANCY_TRIGGER))
+    ]
+    created = cell_triggers.create_statement("memory_current", cell_triggers.FENCE_TRIGGER)
+    assert created == (
+        'CREATE TRIGGER tenancy_fence AFTER INSERT OR UPDATE OR DELETE ON loom."memory_current" '
+        "FOR EACH ROW EXECUTE FUNCTION loom.tenancy_fence()"
+    )
+
+
+def test_missing_names_an_edited_fence_function_and_no_absent_fence() -> None:
+    class _Catalog:
+        def transaction(self) -> Any:
+            class _Tx:
+                async def start(self) -> None:
+                    return None
+
+                async def rollback(self) -> None:
+                    return None
+
+            return _Tx()
+
+        async def execute(self, sql: str, *_a: Any) -> None:
+            if "TEMP TABLE" in sql:
+                raise PermissionError("permission denied to create temporary tables")
+
+        async def fetch(self, sql: str, *_a: Any) -> list[dict[str, Any]]:
+            if "pg_attribute" in sql:
+                return [{"relname": "memory_current", "relkind": "r", "owned": True}]
+            if "tgname = ANY" not in sql:
+                return []
+            org_triggers = ((cell_triggers.INSERT_TRIGGER, 5), (cell_triggers.UPDATE_TRIGGER, 17))
+            return [
+                {
+                    "relname": "memory_current",
+                    "tgname": name,
+                    "enabled": "O",
+                    "tgtype": tgtype,
+                    "function_oid": 1,
+                    "function": f"{cell_triggers.FUNCTION}()",
+                    "definition": "",
+                    "clones_off": [],
+                }
+                for name, tgtype in org_triggers
+            ]
+
+        async def fetchrow(self, _sql: str, function: str) -> dict[str, Any]:
+            name = function.removesuffix("()")
+            body, config = cell_triggers.expected_functions(name)[-1]
+            if name == cell_triggers.FENCE_FUNCTION:
+                body = body.replace("RETURN NULL;", "RETURN NULL; -- edited", 1)
+            return {"oid": 1, "volatile": "v", "definer": False, "body": body, "config": config}
+
+    defects = {(d.kind, d.text) for d in asyncio.run(cell_triggers.missing(_Catalog()))}
+    assert ("function", "loom.tenancy_fence() has a body or settings no migration writes") in (
+        defects
+    )
+    assert not [d for d in defects if "tenancy_fence trigger" in d[1]]
+    assert not [d for d in defects if "tenancy_insert" in d[1] or "tenancy_update" in d[1]]
+
+
+def test_the_fence_function_is_read_from_its_migration() -> None:
+    (body, config), *rest = cell_triggers.expected_functions(cell_triggers.FENCE_FUNCTION)
+    assert not rest and "USING ERRCODE = 'LT002'" in body and "$$" not in body
+    assert config == ["search_path=pg_catalog, loom, pg_temp"]

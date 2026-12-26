@@ -581,6 +581,7 @@ async def authorize(
         raise PermissionError(RESERVED_REFUSED)
     # A cell serves only the orgs it holds: checked before anything below provisions
     # or writes for the call (docs/architecture/cells.md).
+    tenancy.serving(tenancy.call_class(f"/v1/{op.name}"))
     await tenancy.acted_for_and_held(target.org, auth)
     if auth is None:
         _note_admitted(target)
@@ -1469,18 +1470,18 @@ async def idempotency_check(
     transport: str,
     unset: tuple[str, ...] = (),
 ) -> Replay:
-    """For an op sent with a key, once the call is admitted: the replay cache holds
-    nothing for a read-only op (its retry just reads again), one with `replays=False`
-    (its answer must not outlive what it names) or a dry run of one with
-    `dry_run_replays=False` (it answers a read under the caller's access now), so none
-    costs a lookup or an in-progress claim. Otherwise the key scoped to the verified caller,
-    the end user its token is pinned to and the parties its call runs through
-    (`acting_parties`) included (an anonymous call to the target's org), and
-    the op, the validated input's hash — `unset` names fields the transport filled for the
-    caller, the audience the call reads for stands in its `audience` field, and a private
-    note's team and session in the fields that sent them — and what the replay cache holds
-    for them. The row is filed under the org the call acted in (`target.org`), and under
-    the caller's where the call has none.
+    """For an op sent with a key, once the call is admitted: the replay cache holds nothing
+    for a read-only op (its retry just reads again), one with `replays=False` (its answer
+    must not outlive what it names), a dry run of one with `dry_run_replays=False` (it
+    answers a read under the caller's access now), or a revocation whose row would be filed
+    under an org a move fences (`tenancy.unrecorded`), so none costs a lookup or an
+    in-progress claim. Otherwise the key scoped to the verified caller, the end user its
+    token is pinned to and the parties its call runs through (`acting_parties`) included (an
+    anonymous call to the target's org), and the op, the validated input's hash — `unset`
+    names fields the transport filled for the caller, the audience the call reads for stands
+    in its `audience` field, and a private note's team and session in the fields that sent
+    them — and what the replay cache holds for them. The row is filed under the org the call
+    acted in (`target.org`), and under the caller's where the call has none.
     A store that cannot answer refuses the call under either authority (503
     BACKEND_UNAVAILABLE, `idempotency.unanswered()`), since running it could apply its
     write twice. Under ClickHouse a miss binds the key the revision of a row-replayed op
@@ -1517,6 +1518,9 @@ async def idempotency_check(
         return Replay()
 
     keyed_org = auth.org if auth is not None else (target.org or "")
+    filed_under = target.org or keyed_org
+    if tenancy.unrecorded(filed_under):
+        return Replay()
     scope = idempotency.scope(
         client_key,
         org=keyed_org,
@@ -1524,7 +1528,7 @@ async def idempotency_check(
         operation=op.name,
         pinned_user=pinned_user(auth),
         acting_parties=acting_parties(auth),
-        filed_under=target.org or keyed_org,
+        filed_under=filed_under,
     )
     bound = reach.current()
     note = private_notes.addressed()

@@ -39,6 +39,7 @@
   "OPS",
   "OP_BY_NAME",
   "OlderReplicaError",
+  "OrgMoving",
   "PUSH_CONTRACT",
   "PUSH_PROFILE_DIGEST",
   "PUSH_READER",

@@ -81,13 +81,15 @@ pub enum ErrorKind {
     /// `IDEMPOTENT_CONFLICT`: an Idempotency-Key was reused with a different body.
     IdempotentConflict,
     /// `WRONG_CELL`: the org lives in another cell of the deployment. Nothing
-    /// was written; [`ApiError::org`] and [`ApiError::cell`] name where to call.
+    /// was written; [`ApiError::org`], [`ApiError::cell`] and [`ApiError::host`] name
+    /// where to call, and [`ApiError::reason`] why the org is not here.
     WrongCell,
     /// HTTP 429.
     RateLimited,
     /// `IDEMPOTENT_IN_PROGRESS`: the first request with this key still runs.
     IdempotentInProgress,
-    /// HTTP 5xx.
+    /// HTTP 5xx, `ORG_MOVING` (the org is moving between cells: resend after the
+    /// server's Retry-After) among them.
     BackendUnavailable,
     /// Any other code on any other status, such as `OVERRIDE_NOT_STORED` or 423 `LOCKED`.
     Other,
@@ -148,7 +150,8 @@ impl ErrorKind {
             | "OVERLOADED"
             | "BACKEND_TIMEOUT"
             | "SCHEMA_PENDING"
-            | "CODED_WIDTH_MISMATCH" => Self::BackendUnavailable,
+            | "CODED_WIDTH_MISMATCH"
+            | "ORG_MOVING" => Self::BackendUnavailable,
             _ => match status {
                 400 | 422 => Self::Validation,
                 401 | 403 => Self::Auth,
@@ -376,6 +379,19 @@ impl ApiError {
     /// for every other class and when the server named none.
     pub fn cell(&self) -> Option<&str> {
         self.detail_of(ErrorKind::WrongCell, "cell")
+    }
+
+    /// The host to call for the org of a [`ErrorKind::WrongCell`] answer; `None`
+    /// for every other class and when the server named none.
+    pub fn host(&self) -> Option<&str> {
+        self.detail_of(ErrorKind::WrongCell, "host")
+    }
+
+    /// Why the org of a [`ErrorKind::WrongCell`] answer is not here: `moved` (it
+    /// moved to that cell) or `incoming` (it is moving here and is still served
+    /// there); `None` for every other class and when the server named none.
+    pub fn reason(&self) -> Option<&str> {
+        self.detail_of(ErrorKind::WrongCell, "reason")
     }
 
     /// The SDK's class for a body that names none: a code it never retries
@@ -1078,6 +1094,20 @@ mod tests {
             json!({"code": "PRECONDITION_FAILED", "org": "acme", "cell": "eu"}),
         );
         assert_eq!((home.org(), home.cell()), (None, None));
+        let moved = api(
+            409,
+            json!({"code": "WRONG_CELL", "host": "acme.example.com", "reason": "moved"}),
+        );
+        assert_eq!(
+            (moved.host(), moved.reason()),
+            (Some("acme.example.com"), Some("moved"))
+        );
+        let moving = api(
+            503,
+            json!({"code": "ORG_MOVING", "org": "acme", "state": "moving"}),
+        );
+        assert_eq!(moving.kind(), ErrorKind::BackendUnavailable);
+        assert!(moving.retryable());
 
         let mut error = api(503, json!({"code": "OVERLOADED"}));
         error.mark_maybe_applied(false);

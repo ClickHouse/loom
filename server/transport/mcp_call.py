@@ -344,6 +344,7 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
     try:
         # The screen refused an org the token may not act in (ORG_MISMATCH), so this
         # checks only the subject and the org's cell.
+        tenancy.serving("read")
         await tenancy.acted_for_and_held(org, auth)
         fanout = await resolve_fanout(org)
     except PermissionError:
@@ -1159,6 +1160,7 @@ async def _another_cells_org(
     try:
         # The sign-up org, served to an org-wide or org-less token, is checked with no
         # principal, as the middleware checks it: recorded or refused, never placed.
+        tenancy.serving(tenancy.call_class(f"/v1/{op.name}"))
         await tenancy.acted_for_and_held(org, auth, principal=org == auth.org)
     except PermissionError as e:
         emit_token_refusal(op.name, auth, error_code=gates.ROLE_REFUSAL_CODE, org=org)
@@ -1188,6 +1190,7 @@ async def _bind_code_source(
     if source is None or source.basis != "none" or not source.unindexed:
         return source
     try:
+        tenancy.serving(tenancy.call_class(f"/v1/{op.name}"))
         await tenancy.acted_for_and_held(
             gates.org_for_op(op.name, arguments.get("org"), auth), auth
         )

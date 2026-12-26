@@ -96,6 +96,7 @@ class RegistrationConnection(_CountingConnection):
         return [
             {
                 "cell": self.first,
+                "state": "serving",
                 "current_fp": None,
                 "next_fp": None,
                 "keys_fp": "",

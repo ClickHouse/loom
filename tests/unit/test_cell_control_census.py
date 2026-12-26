@@ -144,7 +144,7 @@ GUARDED_WRITERS = {
 # audit rows only. Trigger setup only enables/installs guards under the migration lock.
 EXEMPT_WRITERS = {
     "server/core/cell_triggers.py": {
-        ("_create", "CREATE TRIGGER", "{qualified}"): 2,
+        ("_create", "CREATE TRIGGER", "{qualified}"): 3,
         ("ensure", "ALTER TABLE", "loom.cell_first"): 1,
         ("_table_statements", "ALTER TABLE", "loom.{_ident(table)}"): 1,
     },
@@ -856,6 +856,8 @@ MIGRATION_WRITERS = {
     "schemas/router_migrations/011_org_domains.sql": {
         ("CREATE TABLE IF NOT EXISTS", "loom_router.org_domains"): 1,
     },
+    # A cell's `retired` state: the state check dropped and added again.
+    "schemas/router_migrations/012_cell_retired.sql": {("ALTER TABLE", "loom_router.cells"): 2},
 }
 
 

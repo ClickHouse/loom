@@ -55,7 +55,7 @@ from server.core import (
     pg_grants,
     pg_registry,
 )
-from server.core.ch import decision_reads, own_write_reads, sequential_reads
+from server.core.ch import decision_reads, mutate_org, own_write_reads, sequential_reads
 from server.core.datetimes import (
     as_aware_utc,
     iso_utc_ms,
@@ -272,10 +272,12 @@ async def _reseal_crawl_approval(
         "AND credential_mode = 'crawl' AND approval_enc = {old:String}"
     )
     params = {"org": org, "ns": namespace, "id": source_id, "old": before, "new": after}
-    await ch.execute(
+    await mutate_org(
+        [org],
         f"ALTER TABLE loom.knowledge_sources UPDATE approval_enc = {{new:String}} WHERE {where}",
         params=params,
         settings={"mutations_sync": 2},
+        client=ch,
     )
     residue = await ch.query_one(f"SELECT count() AS n FROM {TABLE} WHERE {where}", params=params)
     if residue is None or residue["n"]:
@@ -346,11 +348,13 @@ async def _invalidate_crawl_approvals(org: str, *, ch: _CHClient) -> None:
         return
     where = "org = {org:String} AND credential_mode = 'crawl'"
     stale = " AND (active OR approval_enc != '' OR crawl_generation != '')"
-    await ch.execute(
+    await mutate_org(
+        [org],
         "ALTER TABLE loom.knowledge_sources UPDATE "
         f"active = 0, approval_enc = '', crawl_generation = '' WHERE {where}",
         params={"org": org},
         settings={"mutations_sync": 2},
+        client=ch,
     )
     residue = await ch.query_one(
         f"SELECT count() AS n FROM {TABLE} WHERE {where}{stale}", params={"org": org}
@@ -1138,11 +1142,13 @@ async def erase_connected_owner(
     first boot copied."""
     if pg.enabled():
         await pg_sources.erase_connected_owner(org, namespace, subject, kind)
-    await (ch or _default_client()).execute(
+    await mutate_org(
+        [org],
         f"DELETE FROM {TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
         f"AND owner_subject = {{owner:String}} AND {NATIVE_ACCOUNT_BINDING}",
         params={"org": org, "ns": namespace, "owner": subject, "kind": kind},
         settings={"lightweight_deletes_sync": 2},
+        client=ch or _default_client(),
     )
 
 
@@ -1221,10 +1227,12 @@ async def erase_worker_owner(
     copied."""
     if pg.enabled():
         await pg_sources.erase_worker_owner(org, namespace, subject, before=before)
-    await (ch or _default_client()).execute(
+    await mutate_org(
+        [org],
         f"DELETE FROM {TABLE} WHERE namespace = {{ns:String}} AND {worker_owner_rows(before)}",
         params={"org": org, "ns": namespace, "owner": subject, "before": before},
         settings={"lightweight_deletes_sync": 2},
+        client=ch or _default_client(),
     )
 
 
@@ -3885,10 +3893,12 @@ async def erase_worker_accounts(
     if pg.enabled():
         await pg_sources.erase_worker_accounts(org, namespace, connections)
     for part in ch_params.chunks(list(connections)):
-        await (ch or _default_client()).execute(
+        await mutate_org(
+            [org],
             f"DELETE FROM {TABLE} WHERE namespace = {{ns:String}} AND {WORKER_ACCOUNT_ROWS}",
             params={"org": org, "ns": namespace, "connections": part},
             settings={"lightweight_deletes_sync": 2},
+            client=ch or _default_client(),
         )
 
 

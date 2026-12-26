@@ -985,6 +985,11 @@ module ClickHouse
       CODE = "ORG_MISMATCH"
     end
 
+    # `ORG_MOVING`: HTTP 503. 503 — the org a call acts in is moving between cells and this cell refuses the call for now (docs/architecture/cells.md, "Moving an org"): a job, import or bulk load while its writes drain, any write…
+    class OrgMoving < Error
+      CODE = "ORG_MOVING"
+    end
+
     # `ORG_NAME_RETIRED`: HTTP 409. 409 — `org.create`, a sign-up or an import names an org that was deleted or is being deleted: a deleted org's name is never used again (docs/architecture/cells.md, "Deleting an org").
     class OrgNameRetired < Error
       CODE = "ORG_NAME_RETIRED"
@@ -1868,6 +1873,7 @@ module ClickHouse
       "ORG_DELETE_GRACE" => OrgDeleteGrace,
       "ORG_EXISTS" => OrgExists,
       "ORG_MISMATCH" => OrgMismatch,
+      "ORG_MOVING" => OrgMoving,
       "ORG_NAME_RETIRED" => OrgNameRetired,
       "ORG_NOT_FOUND" => OrgNotFound,
       "ORG_NOT_PLACED" => OrgNotPlaced,

@@ -1802,6 +1802,104 @@ migration `166_org_registry_gate.sql` (`org_registry.GATE_MIGRATION`) marks it, 
 `required_at` waits until every live replica reports that version or later
 (`instances.every_live_replica_at`). The marker covers the call gate only.
 
+## Moving an org
+
+A cell's processes read the state of an org move on the cell's own `loom.tenancy` row
+(`server/core/org_move.py`, Postgres migration `175_org_move.sql`). This build writes no
+state but `held`, the default every row reads, so it answers every org as before; the states
+below are what a cell answers once a move writes them.
+
+| `loom.tenancy.state` | The cell answers the org                                                                                                                             |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `held`               | everything                                                                                                                                           |
+| `draining`           | everything but a call that starts work the drain waits for (an op that is not `interactive`: an import, a bulk load, an ingestion), 503 `ORG_MOVING` |
+| `moving`             | reads and revocations; every other call 503 `ORG_MOVING`                                                                                             |
+| `sealed`             | 503 `ORG_MOVING`                                                                                                                                     |
+| `moved`              | 409 `WRONG_CELL` with `detail.cell`, `detail.host` and `detail.reason` `moved`                                                                       |
+| `incoming`           | 409 `WRONG_CELL` naming the cell that still serves it, `detail.reason` `incoming`                                                                    |
+
+- **The listing.** A process that holds the org registry also holds every tenancy row that
+  is not `held`, loaded with the map and read past the same cursor: a write of a row's state
+  takes its `change_seq` from `loom.orgs_change_seq` under the registry's writer lock, so
+  the delta applies both tables' changes in one order. A row back to `held` leaves the
+  listing. The tenancy check (`server/auth/tenancy.py`) answers a listed org by its state
+  before any cache and before the registry; a state that serves is then judged by the
+  registry as a held org is. The class of a call is set by the transport before its check,
+  so a check its handler makes for another org judges the same call. Each read evicts every
+  org whose listing changed from the process's caches, and an org placed on another cell is
+  cached for `LOOM_TENANCY_MODE_CACHE_S`, since a move changes its placement. A process that
+  holds no registry (a CLI) counts only a `held` row as held; the store's fence and the
+  mutation check refuse what it would write of a fenced org. A request row may name a listed
+  org while the cell serves it (`draining`, `moving`).
+- **Revocations.** In `moving` the calls that only take access away are served: grant,
+  delegation, service-account and token revokes, a bot disable, an SSO unlink, the revoke of
+  the org's SCIM token, `org.set_model_calls`, and the SCIM calls that remove or change a
+  group (`tenancy.REVOCATIONS`, `tenancy.SCIM_REVOCATIONS`). Their writes are the ones the
+  store's fence passes there, and it refuses the widening a call of them may also ask for,
+  such as a model-call switch-on or a group's new member. They run without an idempotency
+  record, which the fence refuses in `moving`: a revocation applied again is the same
+  revocation.
+- **The store's fence.** `tenancy_fence`, a trigger with no `WHEN`, judges every session,
+  marked or not, by the row's org's tenancy row: `held` and no row pass everything;
+  `draining` refuses an insert into `knowledge_jobs`; `moving` passes only a delivery's
+  bookkeeping and the writes that take access away (a token or bot revoke, a grant or SCIM
+  token revoke, an SSO unlink, a model-call switch-off, a cache generation bump, a
+  restrictive governance record); `sealed`, `moved` and `incoming` pass only the move's own
+  session (whose `loom.move_id` and `loom.move_owner` match the row) and a sweep's delete of
+  `memory_unconfirmed` or `memory_vector_stage` rows. A refusal raises SQLSTATE `LT002`,
+  answered 503 `ORG_MOVING` with `Retry-After`. A row it passes in `draining` or `moving` is
+  marked in `loom.cell_move_dirty` by its table and primary key. The migration creates only
+  its function: a move puts the trigger on its cell's org tables and `idempotency` and
+  `idempotency_fences` for its length (`cell_triggers.create_statement`), so no cell pays
+  its per-row read of `loom.tenancy` outside a move, and `loom doctor` names an altered
+  function.
+- **ClickHouse mutations.** `ch.mutate_org` sends a mutation of an org's rows. Off a cell it
+  is the plain statement. On a cell each attempt is refused unless the process's last read
+  lists every org it touches `held` or `draining` and the cell gate is open; a statement
+  that names no org is refused while any org is `moving`, `sealed` or `incoming` (a `moved`
+  org's rows here are residue that no reader is served). Each attempt runs under
+  `ch.write_limit_s()`, as its client deadline, `max_execution_time` and
+  `lock_acquire_timeout`, and is sent with `mutations_sync` and `lightweight_deletes_sync`
+  at 0, so it ends once ClickHouse has registered the mutation. An attempt counts in flight
+  for its orgs from its check until it answers, or for that bound more once it fails without
+  an answer; a refused attempt was never sent and does not count. A process acknowledges no
+  change that fenced an org a counted call may still mutate, so an acknowledgement at or
+  past that change means none is in flight. A mutation that asked to be waited for, as
+  ClickHouse reads it (an `ALTER TABLE` with `mutations_sync` above 0, a `DELETE FROM` with
+  `lightweight_deletes_sync` above 0 or unset), carries a tag in its `WHERE`, and is then
+  waited for outside the count until every replica lists each `system.mutations` entry under
+  the tag done (a resent attempt registers a second), under its statement class's bound: 503
+  once a replica reports one failing or once none is listed 15 s after the wait began
+  (killed), 504 past the bound. Inside a removal's quorum scope a replica that does not
+  answer is left out and every active replica is enough, as for a synchronous one. A
+  lightweight `UPDATE ... SET` writes its patch parts within its attempt, so the write limit
+  bounds all of it: the retention restamp worker splits a statement that times out by
+  namespace on a cell (by halves elsewhere), so each part fits the limit. A test reads the
+  statement each module passes to `execute` (a literal, a module or class constant, a local
+  or loop variable, or a tuple one of the module's functions returns) and lists every
+  module that sends a mutation that way, each with why.
+- **Reader rows.** Each `loom.cell_readers` row carries `window_s`, its writer's own
+  `org_registry.fence_window()` plus `ch.write_limit_s()`, so a move judges a row that has
+  not acknowledged by the settings of the process that wrote it.
+- **Workers.** `org_registry.work_refused` lists, beside the orgs that are not active, every
+  org listed `moving`, `sealed`, `moved` or `incoming`, from the listing with no read, and
+  `takes_work` refuses their items.
+- **Inserts.** A waited batch that a move's constraint refuses with `VIOLATED_CONSTRAINT` is
+  sent again one org at a time, so the other orgs' rows land. The insert then raises 503
+  `ORG_MOVING` naming the orgs whose rows were refused, one org's batch included, after
+  marking the rows that landed as any direct write's are.
+- **A retired cell.** The router reads a cell state `retired`: such a cell's host and
+  issuers leave the routing table, `loom cell each` and the fingerprint reservations skip
+  it, and its name is never registered again.
+
+The ClickHouse migration `452_org_move_readers.sql` (`org_move.READER_MIGRATION`) marks the
+build that reads these states: a step of a move that writes one waits until every live
+process of both cells reports that version or later. It waits as well for the build that
+sends every mutation of an org's rows through `ch.mutate_org`
+(`org_move.MUTATIONS_MIGRATION`), since neither the mutation check nor the in-flight count
+sees a mutation a process sends itself. Modules of this build still send some, so no build
+reaches that marker yet and no move starts.
+
 ## The org directory
 
 The router's directory is the platform's one registry of orgs, because it already holds

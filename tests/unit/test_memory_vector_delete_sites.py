@@ -121,7 +121,9 @@ def test_each_purge_site_requests_the_purge_after_its_delete() -> None:
         source = inspect.getsource(function)
         request = re.search(r"request_purge(_within)?\(", source)
         assert request is not None
-        assert source.index("execute(") < request.start()
+        # The delete is sent by `execute`, or by `mutate_org` where it mutates an org's rows.
+        delete = re.search(r"\b(execute|mutate_org)\(", source)
+        assert delete is not None and delete.start() < request.start()
 
 
 def test_the_tombstones_set_only_tombstoned_at() -> None:

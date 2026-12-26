@@ -418,11 +418,28 @@ _LOCKED_FIELDS = (
 class WrongCell(PreconditionFailed):
     """The org the call acts in lives in another cell of this deployment: nothing was
     written. `.cell` names that cell when the server knows it ('' otherwise), `.org` the
-    org; `GET /cells/lookup?org=` on the router gives the cell's host to call instead."""
+    org, `.host` the host to call where the server knows it, and `.reason` why the org is
+    not here: `moved` (it moved to that cell), `incoming` (it is moving here and is still
+    served there), '' otherwise. `GET /cells/lookup?org=` on the router gives a cell's
+    host."""
 
     code = "WRONG_CELL"
     org: str = ""
     cell: str = ""
+    host: str = ""
+    reason: str = ""
+
+
+class OrgMoving(BackendUnavailable):
+    """503 ORG_MOVING: the org the call acts in is moving between cells and the cell refuses
+    the call for now. The refused write was not made, though what the call wrote before it
+    may have landed. Retry after `.retry_after_s`: once the move ends the call is served, or
+    answers `WrongCell` naming the org's new cell. `.state` names the move's step."""
+
+    code = "ORG_MOVING"
+    retry_after_s: float = DEFAULT_RETRY_AFTER_S
+    org: str = ""
+    state: str = ""
 
 
 class AnswerAlreadyStarted(PreconditionFailed):
@@ -433,6 +450,15 @@ class AnswerAlreadyStarted(PreconditionFailed):
 
     code = "ANSWER_ALREADY_STARTED"
     run_id: str = ""
+
+
+#: The `detail` fields `from_response` copies onto each of these errors as text.
+_TEXT_FIELDS: dict[type[LoomError], tuple[str, ...]] = {
+    WrongCell: ("org", "cell", "host", "reason"),
+    OrgMoving: ("org", "state"),
+    AnswerAlreadyStarted: ("run_id",),
+    DelegationRequired: ("consent_link",),
+}
 
 
 ERROR_CODES: dict[str, type[LoomError]] = {
@@ -466,6 +492,7 @@ ERROR_CODES: dict[str, type[LoomError]] = {
     "CHANGE_REQUEST_LIMIT": RateLimited,
     "MEMORY_MOVED": PreconditionFailed,
     "WRONG_CELL": WrongCell,
+    "ORG_MOVING": OrgMoving,
     "ANSWER_ALREADY_STARTED": AnswerAlreadyStarted,
     # The store refused an override: no precondition, and not retried.
     "OVERRIDE_NOT_STORED": LoomError,
@@ -549,13 +576,10 @@ def from_response(
         err.retry_after_s = float(retry_after_s)
     if "current_sha256" in err.detail and hasattr(err, "current_sha256"):
         err.current_sha256 = str(err.detail["current_sha256"])
-    if isinstance(err, WrongCell):
-        err.org = str(err.detail.get("org") or "")
-        err.cell = str(err.detail.get("cell") or "")
-    if isinstance(err, AnswerAlreadyStarted):
-        err.run_id = str(err.detail.get("run_id") or "")
-    if isinstance(err, DelegationRequired):
-        err.consent_link = str(err.detail.get("consent_link") or "")
+    for kind, names in _TEXT_FIELDS.items():
+        if isinstance(err, kind):
+            for name in names:
+                setattr(err, name, str(err.detail.get(name) or ""))
     if isinstance(err, LabelRefused):
         listed = err.detail.get("namespaces")
         err.namespaces = tuple(str(n) for n in listed) if isinstance(listed, list) else ()
