@@ -229,6 +229,53 @@ of 8,192 declaration rows across both tiers before duplicates are combined.
 Check that the response is complete and every file has the field before using
 the declarations. A filtered listing says nothing about files outside the filter.
 
+## Inspect Python methods in a checkout
+
+If the host already has the source, use `python_edit_excerpt` to inspect up
+to 42 source lines, with at most 32 per file. Choose one to three distinct
+`(path, start_line)` pairs from `choice.preview["results"]` in rank order
+when [`file_selection`](#select-implementation-files-in-a-python-host)
+returns a preview. Check the warnings, access and checkout commit
+before supplying the corresponding files. The helper works on strings in memory. It cannot
+check the revision, read files, run the source or send it anywhere.
+
+```python
+from loom.python_excerpt import python_edit_excerpt
+
+hits = [("reader.py", 4), ("codec.py", 1)]
+sources = {
+    "reader.py": """from codec import decode
+
+class Reader:
+    def read(self, data):
+        value = decode(data)
+        return value.strip()
+""",
+    "codec.py": "def decode(data):\n    return data.decode()\n",
+}
+excerpt = python_edit_excerpt("How does Reader.read decode data?", hits, sources)
+print(excerpt.context)
+for line in excerpt.lines:
+    if line.editable:
+        print(line.path, line.number, line.method, line.text)
+```
+
+The helper ranks module functions and methods by names, words and hit
+locations. The display labels each method and marks gaps in its body
+with `# ...`. Each line record keeps the one-based number and original
+text without the line ending. `editable` suggests implementation lines.
+Check the source before editing.
+
+A single call matching a helper declaration hit can shorten the caller
+to its signature and call site. Names alone cannot establish a call
+relationship. Pass `compress_callers=False` to keep more of the caller.
+
+Supply exactly the named repository-relative `.py` files, each at most
+256 KiB in UTF-8, and a question of at most 4,096 characters. The parser
+limits each file to 65,536 tokens and each logical line to 1,024 tokens.
+Invalid inputs raise `ValueError`. An empty excerpt means no eligible
+function with a separate body line fit the limits.
+
 ## Read bounded results
 
 The returned JSON contains `op`, `request_id`, `scope` and the server's `data`. Request IDs
