@@ -118,14 +118,11 @@ async def project(
 ) -> KnowledgeSourceTranscription | None:
     """The projection of `src`, a source that transcribes (`media_sources.transcribes`),
     read with its shared `credential` from what `probe` read and within its deadline; None
-    for a recording config this build does not read, and when a read failed but for the
-    deadline, a rate limit, a refused page token or a Drive item the store no longer
-    finds. A Drive source's gate is `governance`, the retention controls and exclusion
-    rules an add sets, else the stored source's."""
-    recorded = src.kind == "recording"
-    rs = recording_scope.stored_or_none(src.config) if recorded else None
-    if recorded and rs is None:
-        return None
+    when a read failed but for the deadline, a rate limit, a refused page token or a Drive
+    item the store no longer finds. A Drive source's gate is `governance`, the retention
+    controls and exclusion rules an add sets, else the stored source's."""
+    # A recording source that transcribes holds a config this build reads (`transcribes`).
+    rs = recording_scope.parse(src.config)[0] if src.kind == "recording" else None
     read = _Read()
     route: Route = "unread"
     backend = ""
@@ -280,7 +277,8 @@ async def _drive(
     drive and filter, each of files changed since the source's retention cutoff when it
     keeps older files out, then each file item's metadata, until `PROJECTION_FILES`. A
     recursive folder's subfolders are not walked: the count is cut. A shared drive or file
-    the account no longer finds counts nothing, as a turn notes it and lists the rest."""
+    item the account no longer finds counts nothing, as a turn notes it and lists the
+    rest; any other listing it does not find fails the projection, as it fails a turn."""
     token = await gdrive.access_token(gdrive.parse_service_account(credential))
     include = include_in(src.config)
     read.cut = any(i["type"] == "folder" and i.get("recursive") for i in src.items)
@@ -300,6 +298,8 @@ async def _drive(
                 limit=left,
             )
         except gdrive.NotFound:
+            if not drive_id:
+                raise
             continue  # a shared drive the account left
         # More than `left` files: the listing may have stopped with pages left, which a
         # count of files not yet seen can stay under.

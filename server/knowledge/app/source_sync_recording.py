@@ -67,7 +67,12 @@ from urllib.parse import unquote, urlsplit
 from server.auth import machines
 from server.clients import recording
 from server.core.ch import own_write_reads, sequential_reads
-from server.core.errors import ChecksRequiredError, QuotaExceededError, ValidationError
+from server.core.errors import (
+    ChecksRequiredError,
+    QuotaExceededError,
+    SecretRefusedError,
+    ValidationError,
+)
 from server.knowledge.app import (
     discussion_writes,
     document_removals,
@@ -1364,12 +1369,11 @@ async def summary_step(
             result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
             return False
         copies = {d["source_uri"]: d for d in (prior, kept) if d is not None}
-    run.left -= 1
     judged = await _write_summary(
         src, source, f, meta, result, turn_map=written_map, copies=copies, permissions=permissions
     )
-    if judged == "held":
-        run.left += 1  # held for room before its read, as a stored meeting's is above
+    if judged != "held":
+        run.left -= 1
     if judged == "settled":
         source.judged[f["id"]] = key
     else:
@@ -1396,10 +1400,10 @@ async def _write_summary(
     source's copy holds. A summary never undoes its transcript's write: a rate limit or a
     refused token fails the turn, so the next request is not sent; the org's documents
     limit, reached since its room was read, holds it back as `sync.room_for_new` does; a
-    write that refuses it (`ValidationError`: the secret policy, its `derived_from`) is
-    logged and settles the meeting, as a refused transcript is given up; any other
-    failure, participants that cannot be read included, is logged and read again on a
-    later turn."""
+    secret policy that refuses its text settles the meeting, as a refused transcript is
+    given up; any other failure, participants that cannot be read included, is logged and
+    read again on a later turn (a `derived_from` refused by a replica the transcript's
+    write has not reached yet among them)."""
     if meta.starts_at is None:
         return ""  # no start to date or title the summary by
     if permissions is None and not recording_mirrored(src):
@@ -1423,7 +1427,7 @@ async def _write_summary(
         result.fail("rate_limited", "rate_limited")
     except QuotaExceededError:  # the org reached its limit since its room was read
         sync.hold_for_quota(result)
-    except ValidationError as e:  # the write refuses this summary whatever the turn
+    except SecretRefusedError as e:  # the same text is refused on every turn
         _summary_failed(f, e)
         return "settled"
     except recording.VendorError as e:

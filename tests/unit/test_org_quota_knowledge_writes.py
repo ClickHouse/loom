@@ -27,20 +27,21 @@ from server.knowledge.domain.document_gate import NO_NEW_TEXT
 from server.knowledge.store import documents as documents_repo
 from server.settings import settings
 from tests.unit.document_admission import admitting
+from tests.unit.document_store_fake import DocumentStore
 from tests.unit.embedder_tokens import set_windows
-from tests.unit.test_bulk_add_replace import _entry, _load, _Store
+from tests.unit.test_bulk_add_replace import _entry, _load
 from tests.unit.test_knowledge_source_sync import DOCS, _file, _source
 
-# The real funnel: `_Store` replaces it with its own.
+# The real funnel: `DocumentStore` replaces it with its own.
 real_insert_many = documents_repo.insert_many
 NOW = datetime(2026, 1, 1, tzinfo=UTC).isoformat()
 
 
 @pytest.fixture
-def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
+def store(monkeypatch: pytest.MonkeyPatch) -> DocumentStore:
     """The ClickHouse fakes, with a documents limit of 2 by default."""
     org_quota.reset()
-    store = _Store(monkeypatch)  # the ClickHouse authority
+    store = DocumentStore(monkeypatch)  # the ClickHouse authority
 
     async def publish(rows: list[Any], *, retire_older: Any = frozenset(), ch: Any = None) -> None:
         await store.insert_many(rows, admission=NO_NEW_TEXT, over={}, retire_older=retire_older)
@@ -68,7 +69,7 @@ def counted(monkeypatch: pytest.MonkeyPatch, n: int) -> list[str]:
 
 
 def test_under_postgres_a_load_past_a_hinted_orgs_limit_is_refused_before_it_is_embedded(
-    store: _Store, monkeypatch: pytest.MonkeyPatch
+    store: DocumentStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _load(_entry("doc-a"), replace=False)
     reads = counted(monkeypatch, 1)
@@ -90,7 +91,7 @@ def test_under_postgres_a_load_past_a_hinted_orgs_limit_is_refused_before_it_is_
 
 
 def test_clickhouse_only_admits_a_load_past_any_limit_and_reads_none(
-    store: _Store, monkeypatch: pytest.MonkeyPatch
+    store: DocumentStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A ClickHouse-only deployment holds no documents limit: a load of more new sources
     than the default is written whole, and no limit or count is read."""
@@ -105,7 +106,7 @@ def test_clickhouse_only_admits_a_load_past_any_limit_and_reads_none(
 
 
 def test_one_entry_past_the_chunk_cap_refuses_the_load_before_any_is_embedded(
-    store: _Store, monkeypatch: pytest.MonkeyPatch
+    store: DocumentStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     set_windows(monkeypatch, 32, 1.0)
     monkeypatch.setattr(settings, "knowledge_ingest_max_chunks", 2)

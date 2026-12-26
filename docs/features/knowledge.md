@@ -5496,8 +5496,9 @@ spoke in the meeting, and otherwise judged with the store's participants at the 
 listing. The source's next full turn finds every such summary; with summaries on, another
 turn looks at most once an hour and judges up to 100 of them a look, the latest rewrites
 first, so an erasure that rewrote more transcripts of one source takes an hour for each
-further 100 unless a full turn comes first. One whose meeting names the person nowhere Loom can read (a person
-who never spoke, and no participant scope) stays; exclude its address to retire it.
+further 100 unless a full turn comes first. One whose meeting names the person nowhere
+Loom can read (a person who never spoke, and no participant scope) stays; exclude its
+address to retire it.
 
 Probe, check, list and inspect answer `missing_scopes`, one `{feature, scope}` entry for
 each option the credential cannot serve (`meeting_transcripts` or `summaries`), beside the

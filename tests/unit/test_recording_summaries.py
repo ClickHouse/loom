@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,7 +20,7 @@ import pytest
 
 from server.clients import recording
 from server.core.datetimes import parse_iso_aware
-from server.core.errors import ValidationError
+from server.core.errors import SecretRefusedError, ValidationError
 from server.core.secrets_at_rest import seal
 from server.erasure.app import speaker_entries
 from server.erasure.domain import scopes
@@ -1031,18 +1032,29 @@ def test_a_listed_summary_with_no_change_time_is_read_once(
     assert store.summary_listings() == [ADA] and store.asked("meeting_summary") == []
 
 
-# Fails when a summary the write refuses is left to be judged again: each turn whose
-# summaries listing names it then downloads and refuses it once more.
-def test_a_summary_the_write_refuses_is_not_read_again_while_it_stays_the_same(
+# Fails when a summary the secret policy refuses is left to be judged again: each turn whose
+# summaries listing names it then downloads and refuses it once more. A `derived_from` a
+# replica refused before the transcript's write reached it is read again on the next turn.
+@pytest.mark.parametrize(
+    ("refusal", "read_again"),
+    [
+        (lambda: SecretRefusedError(kinds=["api_key"]), False),
+        (lambda: ValidationError("no source", reason="derived_from_unknown"), True),
+    ],
+    ids=["secret_refused", "derived_from_unknown"],
+)
+def test_a_summary_the_secret_policy_refuses_settles_and_one_an_unknown_source_refuses_does_not(
     world: _World,  # noqa: F811
     store: RecordingStore,
     monkeypatch: pytest.MonkeyPatch,
+    refusal: Callable[[], ValidationError],
+    read_again: bool,
 ) -> None:
     write_document = source_sync.write_document
 
     async def refusing(src: KnowledgeSource, f: Any, uri: str, content: str, **kw: Any) -> bool:
         if summary_address(transcript_address(uri) or "") == uri:
-            raise ValidationError("the secret policy refused it", reason="secret_refused")
+            raise refusal()
         return await write_document(src, f, uri, content, **kw)
 
     monkeypatch.setattr(source_sync, "write_document", refusing)
@@ -1055,7 +1067,8 @@ def test_a_summary_the_write_refuses_is_not_read_again_while_it_stays_the_same(
         asyncio.run(source_sync.run_sync())
     store.requests.clear()
     asyncio.run(source_sync.run_sync())
-    assert store.summary_listings() == [ADA] and store.asked("meeting_summary") == []
+    assert store.summary_listings() == [ADA]
+    assert store.asked("meeting_summary") == (["m-1"] if read_again else [])
     assert len(world.docs) == 1
 
 

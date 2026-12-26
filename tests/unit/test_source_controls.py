@@ -226,25 +226,22 @@ class TestBackfillWindow:
             self.ADDED, now
         ) == sc.retention_cutoff(30, now)
 
-    def test_an_upload_is_kept_out_past_retention_or_before_the_window_with_no_copy(self) -> None:
-        """Fails when an upload past retention is stored, one before the window with no copy
-        is stored, or one with a copy is kept out by the window, which deletes nothing."""
+    def test_an_item_is_past_retention_or_before_the_window_by_its_own_floor(self) -> None:
+        """Fails when an item time inside retention counts as past it, one before the
+        cut-off does not, or the window's floor is not the one that counts back from the
+        source's creation; a source with neither keeps nothing out."""
         now = datetime(2026, 12, 1, tzinfo=UTC)
         old = self.ADDED - timedelta(days=100)
         window = Controls(SID, backfill_days=30)
-        assert window.keeps_out(old, held=False, anchor=self.ADDED, now=now)
-        assert not window.keeps_out(old, held=True, anchor=self.ADDED, now=now)
-        assert not window.keeps_out(
-            self.ADDED - timedelta(days=29), held=False, anchor=self.ADDED, now=now
-        )
+        assert window.before_window(old, self.ADDED)
+        assert not window.before_window(self.ADDED - timedelta(days=29), self.ADDED)
+        assert not window.past_retention(old, now)
         retention = Controls(SID, 30)
-        past = now - timedelta(days=31)
-        assert retention.keeps_out(past, held=False, anchor=self.ADDED, now=now)
-        assert retention.keeps_out(past, held=True, anchor=self.ADDED, now=now)
-        assert not retention.keeps_out(
-            now - timedelta(days=29), held=False, anchor=self.ADDED, now=now
-        )
-        assert not Controls(SID).keeps_out(old, held=False, anchor=self.ADDED, now=now)
+        assert retention.past_retention(now - timedelta(days=31), now)
+        assert not retention.past_retention(now - timedelta(days=29), now)
+        assert not retention.before_window(old, self.ADDED)
+        assert not Controls(SID).past_retention(old, now)
+        assert not Controls(SID).before_window(old, self.ADDED)
 
     def test_a_save_keeps_the_window_sends_one_or_clears_it(self) -> None:
         """Fails when a retention change drops the window, `backfill_all` keeps it, or a sent

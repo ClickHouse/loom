@@ -456,7 +456,8 @@ def test_a_file_past_a_transcription_bound_counts_nothing(
 
 
 # Fails when a shared drive the account left makes the whole projection unread: a turn
-# notes that item and lists the others.
+# notes that item and lists the others. Fails too when a folder listing it does not find
+# counts nothing, which fails a turn.
 def test_a_shared_drive_the_account_left_counts_nothing_and_the_rest_are_counted(
     drive: Drive, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -472,6 +473,8 @@ def test_a_shared_drive_the_account_left_counts_nothing_and_the_rest_are_counted
     items = [{"type": "folder", "id": "f1"}, {"type": "shared_drive", "id": "d-left"}]
     got = _project(_drive(items=items))
     assert got is not None and (got.files_counted, got.backfill_hours) == (1, 1.0)
+    drive.error = gdrive.NotFound("folder f1: http_404")
+    assert _project(_drive(items=items)) is None
 
 
 def test_a_media_type_route_takes_a_drive_sources_kind(

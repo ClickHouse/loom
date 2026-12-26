@@ -2900,25 +2900,27 @@ async def screen_policy(turn: Turn) -> screening.ScreenPolicy:
     return (await turn_controls(turn)).policy
 
 
-async def kept_by_controls(turn: Turn, date: str, *, held: Callable[[], Awaitable[bool]]) -> bool:
+async def kept_by_controls(
+    turn: Turn, date: str, *, holds_copy: Callable[[], Awaitable[bool]]
+) -> bool:
     """Whether the source's retention or first-run window keeps out an upload whose stored
     source date is `date` ('' for none): its item time is past retention, or before the
-    window with no copy stored (`held` answers false). `held` is awaited only for an
-    upload before the window and within retention, so a put inside the window reads no
-    copy here. An upload with no item time, or one of a source that takes no retention (a
-    mirrored one, whatever controls row it kept from before an access switch), is never
-    kept out. PreconditionFailedError `retention_unreadable` when the controls cannot be
-    read (`turn_controls`)."""
+    window with no copy stored (`holds_copy` answers false). `holds_copy` is awaited only
+    for an upload before the window and within retention, so a put inside the window
+    reads no copy here. An upload with no item time, or one of a source that takes no
+    retention (a mirrored one, whatever controls row it kept from before an access
+    switch), is never kept out. PreconditionFailedError `retention_unreadable` when the
+    controls cannot be read (`turn_controls`)."""
     if not domain.retention_governed(turn.src):
         return False
     controls = (await turn_controls(turn)).controls
     if (at := lineage.item_time_of({DATE_KEY: date})) is None:
         return False
     now = utc_now()
+    if controls.past_retention(at, now):
+        return True
     anchor = window_anchor(turn.src.created_at, now)
-    if controls.keeps_out(at, held=True, anchor=anchor, now=now):
-        return True  # past retention, which no stored copy changes
-    return controls.keeps_out(at, held=False, anchor=anchor, now=now) and not await held()
+    return controls.before_window(at, anchor) and not await holds_copy()
 
 
 def turn_profiles(turn: Turn) -> source_profile.ProfileMemo:
@@ -3349,7 +3351,7 @@ async def _store_upload(
         or await kept_by_controls(
             turn,
             upload.date,
-            held=functools.partial(holds_copy, src, home, uri, input.moved_from),
+            holds_copy=functools.partial(holds_copy, src, home, uri, input.moved_from),
         )
         or (kept := await keep_out(turn, address, uri, upload.title, text)).held
     ):
