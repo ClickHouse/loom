@@ -157,8 +157,9 @@ class _World(_AuthorityWorld):
             return {"role": role.name.lower()}
         return await super().query_one(query, params, **kw)
 
-    async def active(self, org: str, spellings: list[str]) -> bool:
-        assert org == "team" and all(self.row_owner(s) in self.roles for s in spellings)
+    async def active(self, org: str, owners: list[str], holders: list[str]) -> bool:
+        assert org == "team" and owners == holders
+        assert all(self.row_owner(s) in self.roles for s in owners)
         return self.account_active
 
     async def deactivated(self, email: str, *, org: str = "") -> bool:

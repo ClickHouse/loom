@@ -587,7 +587,7 @@ def _owner_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     async def reader(org: str, subject: str) -> ReaderIdentity:
         return ReaderIdentity(subject, frozenset(), frozenset())
 
-    async def active(org: str, subjects: list[str]) -> bool:
+    async def active(org: str, owners: list[str], holders: list[str]) -> bool:
         return True
 
     async def admitted(subject: str, **_kw: Any) -> bool:

@@ -28,7 +28,7 @@ from server.auth import (
     namespace_rows,
     working,
 )
-from server.auth.aliases import lowered, subject_aliases, verified_owner
+from server.auth.aliases import grant_spellings, lowered, subject_aliases, verified_owner
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
 from server.auth.sharing import PERSONAL_ALIAS, is_collection, is_personal
@@ -834,9 +834,9 @@ async def owners_complete(org: str, rows: dict[str, dict[str, Any]], caller: str
     ]
     if not asked:
         return set()
-    held = await grants_repo.held_by_others(
-        org, asked, await subject_aliases(org, caller), ch=get_client()
-    )
+    # A row under `public` is the public principal's: another holder, whoever asks.
+    own = grant_spellings(caller, await subject_aliases(org, caller))
+    held = await grants_repo.held_by_others(org, asked, own, ch=get_client())
     return set(asked) - held
 
 
@@ -2274,7 +2274,7 @@ async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str
     their spellings, the rows `namespace.join` counts as theirs (`holds_live_row`; under
     their own spelling alone when the directory cannot be read, `subject_aliases`):
     `member` with the highest role for an active grant, `pending` for a request alone."""
-    subjects = lowered(await subject_aliases(org, subject))
+    subjects = lowered(grant_spellings(subject, await subject_aliases(org, subject)))
     if pg.enabled():
         rows = await pg.fetch_rows(_PG_STANDING, org, subjects)
     else:

@@ -302,7 +302,7 @@ def clickhouse_beside(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ch.CHClient, "query_one", query_one)
     monkeypatch.setattr(ch.get_client(), "_client", object())  # connected
     monkeypatch.setattr(me_callers, "caller_identity", caller)
-    monkeypatch.setattr(me_callers, "lowered_aliases", spellings)
+    monkeypatch.setattr(me_callers, "lowered_grant_aliases", spellings)
     monkeypatch.setattr(served_reads, "served_7d_by_namespace", none_served)
     monkeypatch.setattr(agents, "account_change", held)
 

@@ -14,8 +14,9 @@ server both read, carrying the claim a bot's row gives it:
 - a strict bot acting for a person reads only what that person may read, within its own
   roles, a repository included;
 - `public` holds no grant on a plain namespace and is no name self-signup gives, and a
-  grant an older account of that handle holds stays its person's, through their verified
-  email, until it is revoked.
+  grant row under it is the public principal's alone: it serves no person an account made
+  before the handle was reserved ties to it, and a revoke of that person's email leaves
+  it.
 
 The server counts each refusal in `loom.auth.refusals`, a counter of its own process:
 tests/unit/test_request_metrics.py reads it."""
@@ -734,13 +735,12 @@ def test_public_holds_no_grant_on_a_plain_namespace(
     assert "public" not in {str(g["subject"]).lower() for g in grants}
 
 
-def test_a_grant_an_older_account_named_public_holds_is_its_persons_until_revoked(
+def test_a_grant_row_under_public_is_not_an_older_accounts_persons(
     control_plane_url: str, mint_test_token: Mint
 ) -> None:
-    """Fails when a grant under the handle `public`, which an account made before the
-    handle was reserved holds, stops serving its person's verified email before it is
-    revoked, survives a revoke of that email, or when a new grant to the email is written
-    under the handle."""
+    """Fails when a grant row under `public` serves the person of an account made before
+    the handle was reserved, when a revoke of that person's email or their own leave takes
+    the row, or when a new grant to the email is written under the handle."""
     base, org = control_plane_url, unique_org("bot-tie")
     team, other, email = f"team-{_hex()}", f"other-{_hex()}", f"x-{_hex()}@example.com"
 
@@ -756,14 +756,11 @@ def test_a_grant_an_older_account_named_public_holds_is_its_persons_until_revoke
     admin = mint_test_token(org=org, namespaces=[team, other], roles=["admin"])
     fact = {"org": org, "namespace": team, "agent": "itest", "memory_key": "fact/1"}
     wrote = _post(base, person, "memory.set", {**fact, "value": _FACT})
-    assert wrote.status_code == 200, wrote.text[:300]
+    assert wrote.status_code == 403, wrote.text[:300]
     revoked = _post(base, admin, "grants.revoke", {"org": org, "namespace": team, "subject": email})
-    assert revoked.status_code == 200 and revoked.json()["revoked"] is True, revoked.text[:300]
-    wait_until(
-        lambda: _post(base, person, "memory.set", {**fact, "value": "x"}).status_code == 403,
-        max_wait=30,
-        description="the revoked grant refuses the write",
-    )
+    assert revoked.status_code == 200 and revoked.json()["revoked"] is False, revoked.text[:300]
+    left = _post(base, person, "namespace.leave", {"org": org, "namespace": team})
+    assert left.status_code == 200 and left.json()["left"] is False, left.text[:300]
     r = _post(
         base,
         admin,
@@ -772,8 +769,14 @@ def test_a_grant_an_older_account_named_public_holds_is_its_persons_until_revoke
     )
     assert r.status_code == 422, r.text[:300]
     assert r.json()["detail"]["reason"] == "public_reserved"
+    # The two namespaces under test alone: the person's own place is not this case's.
     grants = _stores(base, lambda ch: stored_grants(ch, org))
-    assert [g for g in grants if g["namespace"] == other] == []
+    held = {
+        (g["namespace"], str(g["subject"]), g["revoked_at"])
+        for g in grants
+        if g["namespace"] in (team, other)
+    }
+    assert held == {(team, "public", None)}
 
 
 @pytest.mark.slow

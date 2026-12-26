@@ -592,8 +592,13 @@ async def creator_best_grant(org: str, creator: str) -> Role | None:
 
 
 async def _creator_account(org: str, creator: str) -> _Account:
-    """Cached for the revocation refresh interval; a failed read is not cached."""
-    from server.auth.aliases import lowered, subject_aliases
+    """Cached for the revocation refresh interval; a failed read is not cached. The
+    creator's accounts are those any spelling the directory ties to it owns, and its
+    grants the rows under the spellings that hold an account's
+    (`aliases.account_grant_spellings`). A creator with no spelling but `public` holds no
+    grant, and no token carries its name: it is not active, whatever namespaces it owns,
+    and no statement is sent."""
+    from server.auth.aliases import account_grant_spellings, lowered, subject_aliases
 
     key = (org, creator)
     hit = _account_active.get(key)
@@ -602,11 +607,14 @@ async def _creator_account(org: str, creator: str) -> _Account:
     started = time.monotonic()
     try:
         subjects = await subject_aliases(org, creator)
+        owners, holders = lowered(subjects), lowered(account_grant_spellings(subjects))
+        if not holders:
+            return _Account(active=False, best_grant=None)
         if pg.enabled():
-            found = await pg.fetch_rows(_PG_ACCOUNT, org, lowered(subjects))
+            found = await pg.fetch_rows(_PG_ACCOUNT, org, owners, holders)
             row = found[0] if found else None
         else:
-            row = await _clickhouse_account(org, lowered(subjects))
+            row = await _clickhouse_account(org, owners, holders)
     except Exception as e:  # noqa: BLE001 — an unreadable account counts as disabled (closed)
         log.warning(
             "account lookup failed for %s/%s: %s", log_value(org), log_value(creator), log_value(e)
@@ -620,8 +628,11 @@ async def _creator_account(org: str, creator: str) -> _Account:
     return account
 
 
-async def _clickhouse_account(org: str, subjects: list[str]) -> dict[str, Any] | None:
-    """The creator's registry rows and grants, counted in ClickHouse."""
+async def _clickhouse_account(
+    org: str, owners: list[str], holders: list[str]
+) -> dict[str, Any] | None:
+    """The creator's registry rows, owned under any of `owners`, and its grants, held
+    under any of `holders`, counted in ClickHouse; both lists lower-cased."""
     from server.core.ch import get_client
 
     with pg_mirrors.reading(pg_mirrors.orgs([org])):
@@ -632,38 +643,44 @@ async def _clickhouse_account(org: str, subjects: list[str]) -> dict[str, Any] |
                 FROM (
                     SELECT count() AS owned, countIf(active = 1) AS owned_live
                     FROM loom.namespaces FINAL
-                    WHERE org = {{org:String}} AND lower(owner_email) IN {{subs:Array(String)}}
+                    WHERE org = {{org:String}} AND lower(owner_email) IN {{owners:Array(String)}}
                 ) AS o
                 CROSS JOIN (
                     SELECT countIf(status = 'active') AS granted,
                            maxIf({GRANT_RANK_SQL}, {LIVE_GRANT}) AS best_rank
                     FROM loom.namespace_grants FINAL
-                    WHERE org = {{org:String}} AND lower(subject) IN {{subs:Array(String)}}
+                    WHERE org = {{org:String}} AND lower(subject) IN {{holders:Array(String)}}
                 ) AS g
                 """,
-            params={"org": org, "subs": subjects},
+            params={"org": org, "owners": owners, "holders": holders},
         )
     return row
 
 
-# `_clickhouse_account` on the Postgres heads, summed over one probe of each person index
-# per spelling (`each_spelling`).
+# `_clickhouse_account` on the Postgres heads: `$2` the owners, `$3` the holders, each
+# list summed over one probe of its person index per spelling (`each_spelling`).
 _PG_ACCOUNT = f"""
-SELECT coalesce(sum(o.owned), 0)::bigint AS owned,
-       coalesce(sum(o.owned_live), 0)::bigint AS owned_live,
-       coalesce(sum(g.granted), 0)::bigint AS granted,
-       coalesce(max(g.best_rank), 0) AS best_rank
-FROM {each_spelling("$2::text[]")} AS s
-CROSS JOIN LATERAL (
-    SELECT count(*) AS owned, count(*) FILTER (WHERE active) AS owned_live
-    FROM loom.namespaces
-    WHERE org = $1 AND {equals(folded("owner_email"), "s.spelling")}
+SELECT o.owned, o.owned_live, g.granted, g.best_rank
+FROM (
+    SELECT coalesce(sum(p.owned), 0)::bigint AS owned,
+           coalesce(sum(p.owned_live), 0)::bigint AS owned_live
+    FROM {each_spelling("$2::text[]")} AS s
+    CROSS JOIN LATERAL (
+        SELECT count(*) AS owned, count(*) FILTER (WHERE active) AS owned_live
+        FROM loom.namespaces
+        WHERE org = $1 AND {equals(folded("owner_email"), "s.spelling")}
+    ) AS p
 ) AS o
-CROSS JOIN LATERAL (
-    SELECT count(*) FILTER (WHERE status = 'active') AS granted,
-           coalesce(max({pg_grants.RANK}) FILTER (WHERE {LIVE_GRANT}), 0) AS best_rank
-    FROM loom.namespace_grants
-    WHERE org = $1 AND lower(subject) = s.spelling
+CROSS JOIN (
+    SELECT coalesce(sum(p.granted), 0)::bigint AS granted,
+           coalesce(max(p.best_rank), 0) AS best_rank
+    FROM {each_spelling("$3::text[]")} AS s
+    CROSS JOIN LATERAL (
+        SELECT count(*) FILTER (WHERE status = 'active') AS granted,
+               coalesce(max({pg_grants.RANK}) FILTER (WHERE {LIVE_GRANT}), 0) AS best_rank
+        FROM loom.namespace_grants
+        WHERE org = $1 AND lower(subject) = s.spelling
+    ) AS p
 ) AS g
 """
 

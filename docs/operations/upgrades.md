@@ -1202,13 +1202,16 @@ reason `public_reserved`). An account whose login handle is already `public` sig
 nothing: a password sign-in answers 403 `AUTH_INSUFFICIENT`, reason `public_reserved`, an
 SSO or device sign-in shows a denied page, an OAuth token or refresh request answers
 `invalid_grant`, and its tokens, and the tokens delegated from them, are refused as a
-token for `everyone` is. Its subject stays revocable by name in each org (`loom
-revoke-token --subject public --org <org>`, `POST /v1/admin/revoke_subject`), which ends
-the tokens a replica of the previous release still serves. A new grant to its verified
-email is refused, since it would be written under the handle, and so is that person's
-`namespace.join` where it would write over a row the handle holds; the grants it holds
-keep serving its email, read through the directory as before. An instance import and a
-snapshot restore leave out a grant they would write under `public` and count it as
+token for `everyone` is. Its subject stays revocable by name in each org
+(`loom revoke-token --subject public --org <org>`, `POST /v1/admin/revoke_subject`),
+which ends the tokens a replica of the previous release still serves. A new grant to its
+verified email is refused, since it would be written under the handle. A grant row under
+the handle is not that person's grant, and no read of the person's grants counts it:
+their `namespace.join`, `namespace.leave` and `namespace.cancel_request` leave it as it
+is, and their namespace lists name no role from it. A service account made under the
+handle inherits no grant, and with no verified email the account is not active for a
+consent, an invitation link or a connected account that names it. An instance import and
+a snapshot restore leave out a grant they would write under `public` and count it as
 `grants_public_reserved`. No migration is involved.
 
 Before upgrading, list such accounts and their live grant rows, and give each person an

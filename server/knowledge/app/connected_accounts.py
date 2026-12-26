@@ -177,7 +177,11 @@ async def _standing(org: str, subject: str, since: int, keys: tuple[str, ...] = 
     if identity is None or identity.subject != subject:
         raise OwnerUnavailable()
     spellings = await aliases.verified_spellings(org, subject)
-    if not await store.account_active(org, spellings):
+    # The owner's accounts under any spelling; its grants under those that hold an
+    # account's. An owner with no spelling but `public` holds no grant, and no token
+    # carries its name: it is not in standing, whatever namespaces it owns.
+    holders = aliases.account_grant_spellings(spellings)
+    if not holders or not await store.account_active(org, spellings, holders):
         raise OwnerUnavailable()
     if await scim.refuses_subject(subject, org=org, also=tuple(sorted(identity.emails))):
         raise OwnerUnavailable()

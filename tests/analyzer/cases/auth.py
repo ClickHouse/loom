@@ -1,7 +1,8 @@
 """The auth plane's own reads and writes (server/auth/): the grants a token's
 claim is capped at, the subject revocations a mint reads, the sign-in state's
 compare-and-set in Keeper and the copy's drop of its keys, the signing keyring's
-copy and its delete, the JIT registry reads, SCIM's user, subject and
+copy and its delete, the JIT registry reads, the standing of a delegated token's creator
+and of a connected account's owner, the token list, SCIM's user, subject and
 revocation reads, the ClickHouse statements of the Postgres authority's paths for the
 tokens and bots, the bots listing's read of each bot's use on the ledger, and the label
 state of the namespaces a request names (their settings and incarnations). The OAuth
@@ -22,8 +23,9 @@ from tests.analyzer.corpus import Case, RecordingCH
 async def _auth(ch: RecordingCH, c: dict[str, Any]) -> None:
     import contextlib
 
-    from server.auth import claims, jit, keyring, revocation, service_accounts
+    from server.auth import claims, delegation, jit, keyring, revocation, service_accounts
     from server.core import grant_cache
+    from server.knowledge.store import connected_accounts
 
     await grant_cache._read(ORG, "alice@x.io")
     await revocation._read_revocations(["alice"])
@@ -35,6 +37,13 @@ async def _auth(ch: RecordingCH, c: dict[str, Any]) -> None:
     await jit.accounts_naming(ORG, "alice@x.io")
     await jit._ever_granted(ORG, {"namespace": NS, "owner": "alice"})
     await service_accounts.inheriting_tokens_of(ORG, "alice@x.io")
+    # An account's standing: its registry rows by owner, and its grants by the spellings
+    # that hold them. A delegated token's creator, then a connected account's owner.
+    spellings, holders = ["alice", "alice@x.io"], ["alice@x.io"]
+    await delegation._clickhouse_account(ORG, spellings, holders)
+    await connected_accounts._clickhouse_standing(ORG, spellings, holders, ch)
+    # The token list: the tokens a person made, and those of the namespaces they administer.
+    await me_service_accounts._listed_clickhouse(ORG, spellings, holders)
     # Sign-in state: a new key (its insert, then the undo of one whose read-back
     # never showed it), and a swap from a known value.
     with contextlib.suppress(claims.Busy):

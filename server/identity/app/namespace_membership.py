@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple, cast
 
 from server.auth import namespace_labels
-from server.auth.aliases import lowered
+from server.auth.aliases import account_grant_spellings, grant_spellings, lowered
 from server.auth.authz import CachedGate
 from server.auth.fail_closed import noting_failures
 from server.auth.grant_claims import admins_change, grant_change
@@ -104,8 +104,10 @@ async def handle_namespace_join(
     stored under any of their spellings (`_caller_rows`), and writes over one of them
     rather than file a second one under the spelling they signed in by: a row that
     already holds a request, which a new request replaces, then the highest active grant,
-    then the row spelled as the caller. A join that would write over a row stored under
-    the reserved subject `public` is refused.
+    then the row spelled as the caller. A row stored under the reserved subject `public`
+    is the public principal's and no person's (`_row_spellings`): the join neither counts
+    it nor writes over it, and a join as `public`, which only a server with sign-in off
+    takes, writes nothing.
 
     Idempotent where the namespace takes the join: asking for a role at or below one held,
     or again for the role a request waits on while that join still waits, changes nothing.
@@ -171,18 +173,26 @@ def _unverified(input: NamespaceJoinInput) -> AuthInsufficientError:
     )
 
 
+async def _row_spellings(org: str, subject: str) -> list[str]:
+    """The spellings whose grant rows are `subject`'s: the login handle and verified
+    emails the directory ties (`verified_spellings`), less the reserved subject `public`,
+    whose rows are the public principal's (`grant_spellings`). Raises when the directory
+    cannot be read."""
+    from server.auth.aliases import verified_spellings
+
+    return grant_spellings(subject, await verified_spellings(org, subject))
+
+
 async def _caller_rows(org: str, namespace: str, subject: str) -> list[tuple[str, GrantState]]:
     """The caller's live rows on `namespace`, each with the subject it is stored under,
-    those spelled as `subject` first: under each of their spellings, the login handle and
-    verified emails the directory ties (`verified_spellings`), matched in any case as the
-    gate matches them (`grants_repo.stored_spellings`). Read past a write another replica
-    just made, as the reads under a grant's claim are; raises when the directory cannot
-    be read."""
-    from server.auth.aliases import verified_spellings
+    those spelled as `subject` first: under each of their spellings (`_row_spellings`),
+    matched in any case as the gate matches them (`grants_repo.stored_spellings`). Read
+    past a write another replica just made, as the reads under a grant's claim are; raises
+    when the directory cannot be read."""
     from server.identity.store import grants as grants_repo
 
     with own_write_reads():
-        spellings = await verified_spellings(org, subject)
+        spellings = await _row_spellings(org, subject)
         stored = await grants_repo.stored_spellings(org, namespace, spellings)
         rows = [
             (s, await grants_repo.find_any_grant(org, namespace, s))
@@ -195,10 +205,9 @@ async def holds_live_row(org: str, namespace: str, subject: str) -> bool:
     """Whether `subject` holds a grant or a pending request on `namespace` under any of
     their spellings, the rows the join counts as the caller's (`_caller_rows`). Raises
     when the directory or the grants cannot be read."""
-    from server.auth.aliases import verified_spellings
     from server.identity.store import grants as grants_repo
 
-    spellings = await verified_spellings(org, subject)
+    spellings = await _row_spellings(org, subject)
     return bool(await grants_repo.stored_spellings(org, namespace, spellings))
 
 
@@ -343,11 +352,9 @@ async def _join(
     if standing is not None:
         return standing, None
     if is_public(subject):
-        # A row an account made before `public` was reserved holds under that handle.
-        raise public_reserved(
-            f"your row on {quoted_name(input.namespace)} is held under the reserved name "
-            "public, so the join writes no grant over it"
-        )
+        # Only a caller named `public` gets here, with sign-in off: no token carries it,
+        # and a row under it is no other caller's (`_row_spellings`).
+        raise public_reserved()
 
     if gated:
         # Every admin by grant is counted on a restricted namespace too: each decides there on
@@ -496,7 +503,9 @@ async def _inherited_role(input: NamespaceJoinInput, subject: str) -> GrantRole 
     """The role `subject` holds on the namespace through its creator's live grant, where
     it is a service account that inherits (`authz._lookup_grant`); None for anyone else.
     A failed read raises, as the join's other reads do: taken for no role, it would write
-    the account a grant of its own, which replaces its creator's."""
+    the account a grant of its own, which replaces its creator's. The creator is an
+    account, whose rows are those under its spellings but `public`
+    (`account_grant_spellings`)."""
     from server.auth.aliases import verified_spellings
     from server.auth.authz import read_grant_role
     from server.auth.service_accounts import RegistryUnreadable, read_inheriting_creator
@@ -510,7 +519,7 @@ async def _inherited_role(input: NamespaceJoinInput, subject: str) -> GrantRole 
         ) from e
     if creator is None:
         return None
-    spellings = await verified_spellings(input.org, creator)
+    spellings = account_grant_spellings(await verified_spellings(input.org, creator))
     role = await read_grant_role(input.org, input.namespace, spellings)
     return cast(GrantRole, role.name.lower()) if role is not None else None
 
@@ -996,7 +1005,7 @@ async def _inherited_rows(ch: Any, org: str, caller: str, skip: set[str]) -> lis
         from server.auth.aliases import subject_aliases
         from server.identity.app.namespace_classification import restricted_set
 
-        subjects = await subject_aliases(org, creator, ch=ch)
+        subjects = account_grant_spellings(await subject_aliases(org, creator, ch=ch))
         rows = await _membership_rows(ch, org, subjects)
         try:
             restricted = await restricted_set(org)
@@ -1062,7 +1071,9 @@ async def handle_namespace_list_mine(
     from server.auth.context import current_auth, named_claims
 
     auth = current_auth()
-    subjects = await subject_aliases(input.org, caller, ch=ch)
+    # A row under the reserved subject `public` is the public principal's, which the gate
+    # counts for no person: the list names none as the caller's (`grant_spellings`).
+    subjects = grant_spellings(caller, await subject_aliases(input.org, caller, ch=ch))
     # With sign-in off no owned row is read: a single-user server's first write grants its
     # user admin, so the namespace is among the grant rows, and `namespace.get` offers
     # nothing to complete either.
@@ -1399,18 +1410,18 @@ def hook_reads_kind(kind: str) -> bool:
 class _Grants:
     """What `taken_up` reads of one subject's grants."""
 
-    subjects: tuple[str, ...]  # the subject's spellings (`subject_aliases`)
-    live: frozenset[str]  # namespaces with a live grant under any spelling
+    subjects: tuple[str, ...]  # the subject's spellings that hold its grants (`grant_spellings`)
+    live: frozenset[str]  # namespaces with a live grant under any of them
     acknowledged: frozenset[str]  # of those, the ones `namespace.list_mine` does not flag new
 
 
 async def _grant_state(ch: Any, org: str, subject: str) -> _Grants:
-    """The namespaces `subject` holds a live grant on, under any spelling, and those of
-    them `namespace.list_mine` does not flag new: a grant its subject made, or one opened
-    since. A pending request is no live grant."""
+    """The namespaces `subject` holds a live grant on, under any spelling that holds its
+    grants (`grant_spellings`), and those of them `namespace.list_mine` does not flag new:
+    a grant its subject made, or one opened since. A pending request is no live grant."""
     from server.auth.aliases import subject_aliases
 
-    subjects = tuple(await subject_aliases(org, subject, ch=ch))
+    subjects = tuple(grant_spellings(subject, await subject_aliases(org, subject, ch=ch)))
     rows = await _membership_rows(ch, org, list(subjects))
     live = frozenset(r["namespace"] for r in rows if (r.get("status") or "active") == "active")
     seen = frozenset(r["namespace"] for r in _one_per_namespace(rows) if not r.get("is_new"))

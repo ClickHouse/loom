@@ -210,8 +210,9 @@ what may reach anyone a reply goes to. Its grant opens the shared collection it 
 and none of that collection's children, and at most to read: a `public` grant above
 `viewer` counts as `viewer`. It opens no personal collection. No grant is written under
 `public` but such a public grant, no token is ever `public`, and no account takes it as
-its login handle. A person's grant ranks a row under `public` as no grant of theirs,
-and revoking a person never takes the public principal's rows.
+its login handle. A row under `public` is the public principal's alone: no read of a
+person's grants counts it, a person's join, leave or withdrawn request leaves it as it
+is, and revoking a person never takes it.
 
 The public's grant stops at its collection because a person decided it on that
 collection's dry run, which counts that collection alone. A child created or moved under

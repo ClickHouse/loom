@@ -1140,7 +1140,12 @@ async def _grants(run: _Run) -> None:
     does. A user erasure's rewrite of a grant under the Postgres authority takes one
     version above its row, so one made after the read does not: where it blanked the
     granter, this run's row, which names the import as granter, replaces it."""
-    from server.auth.aliases import canonical_subject, spellings, verified_spellings
+    from server.auth.aliases import (
+        canonical_subject,
+        grant_spellings,
+        spellings,
+        verified_spellings,
+    )
     from server.core.principals import is_public
 
     have, asked, read, ends = await _target_grants(run)
@@ -1160,8 +1165,9 @@ async def _grants(run: _Run) -> None:
             continue
         if (d.target_org, subject) not in spelled:
             stored = await canonical_subject(d.target_org, subject)
-            verified = await verified_spellings(d.target_org, subject)
-            every = await spellings(d.target_org, subject)
+            # The target's rows under `public` are the public principal's, not the person's.
+            verified = grant_spellings(subject, await verified_spellings(d.target_org, subject))
+            every = grant_spellings(subject, await spellings(d.target_org, subject))
             spelled[(d.target_org, subject)] = (
                 stored,
                 {k for n in (stored, *verified) for k in gate_keys(n)},
