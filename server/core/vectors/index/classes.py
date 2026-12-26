@@ -143,6 +143,12 @@ VECTOR_COLUMNS: Final[Mapping[tuple[str, str], VectorClass | Excluded]] = Mappin
         ("memory_vectors_staging", "embedding"): Excluded(
             "the memory staging table: a build's copy of memory_embeddings.embedding"
         ),
+        ("memory_chunk_vectors", "embedding"): Excluded(
+            "the memory chunk graph table: a copy of memory_chunks.embedding"
+        ),
+        ("memory_chunk_vectors_staging", "embedding"): Excluded(
+            "the memory chunk staging table: a build's copy of memory_chunks.embedding"
+        ),
         **{
             (f"{cls}_{kind}", "embedding"): Excluded(
                 f"the {cls} {what}: a copy of the vectors of the class's indexed base tables"
@@ -479,7 +485,7 @@ CLASS_TABLES: Final[Mapping[VectorClass, tuple[ClassTables, ...]]] = MappingProx
         ),
         "memory": (
             ClassTables("loom.memory_embeddings", _MEMORY_STATE, ("loom.memory_vectors",)),
-            ClassTables("loom.memory_chunks", _MEMORY_STATE),
+            ClassTables("loom.memory_chunks", _MEMORY_STATE, ("loom.memory_chunk_vectors",)),
         ),
         "code": _shared(
             "code", "code_chunks", "code_chunks_prefix", "code_summaries", "code_answers"
@@ -520,9 +526,26 @@ _GRAPHS_OF: Final[Mapping[VectorClass, tuple[str, ...]]] = MappingProxyType(
 
 
 def graph_tables(cls: VectorClass) -> tuple[str, ...]:
-    """Every graph table of `cls`, `loom.`-qualified, the first first: an index with no
-    graph slot row is in it. Empty for a class that builds no graph."""
+    """Every graph table of `cls`, those of each of its indexes (`index_graphs`),
+    `loom.`-qualified, the first first. Empty for a class that builds no graph."""
     return _GRAPHS_OF[cls]
+
+
+# The graph tables of each index, by its first (`IndexSpec.index_table`): those of the
+# base table it indexes (`ClassTables.graph`).
+_INDEX_GRAPHS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
+    {t.graph[0]: t.graph for entries in CLASS_TABLES.values() for t in entries if t.graph}
+)
+
+
+def index_graphs(index_table: str) -> tuple[str, ...]:
+    """Every graph table the index whose first graph table is `index_table` may be placed
+    in, `loom.`-qualified, the first first: an index with no graph slot row is in it.
+    Raises ValueError for a table that leads no index's graph tables."""
+    found = _INDEX_GRAPHS.get(index_table)
+    if found is None:
+        raise ValueError(f"{index_table} leads no graph tables of a vector index")
+    return found
 
 
 # The class of each graph table, `loom.`-qualified.
@@ -538,14 +561,6 @@ def graph_class(table: str) -> VectorClass:
     if found is None:
         raise ValueError(f"{table} is no graph table of a vector class")
     return found
-
-
-def placed_table(cls: VectorClass, placed: str) -> str:
-    """The graph table a namespace's index of `cls` is in, from the value of its
-    `graph/<cls>` slot (`placed`, '' with no row): that table when it is one of the
-    class's, else the class's first, where an index with no slot row is."""
-    graph = graph_tables(cls)
-    return placed if placed in graph else graph[0]
 
 
 def columns_of(cls: VectorClass) -> list[tuple[str, str]]:

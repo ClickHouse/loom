@@ -55,6 +55,7 @@ from server.memory.app import graph_write_marks, webhooks
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import ERASURE_CAUSE, MemoryKey
 from server.memory.domain.set_chunk_session import set_chunk_session_id
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import decision_purge as store
 from server.memory.store import (
@@ -577,6 +578,10 @@ async def _delete(
             identity=identity,
             derived=derived,
             kept=kept,
+        )
+        # After the chunks' delete: a purge rebuild that began before it would copy them.
+        await store.request_index_purge(
+            MEMORY_CHUNK_INDEX, org, namespace, vectors=vectors, due_by=due_by
         )
         unshared = [k for k in part if k not in shared]
         for pair in store.GRAPH_PAIRS:

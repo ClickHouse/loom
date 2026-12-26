@@ -13536,6 +13536,83 @@ def test_a_memory_graph_serves_no_other_users_row(control_plane_url, mint_test_t
     assert nonce not in json.dumps(mine).replace(theirs, "")
 
 
+def test_a_chunk_graph_serves_no_other_users_row(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Fails when a memory search's chunk leg, reading its namespace's chunk graph, serves
+    a chunk of another user. Each of two users holds a long memory, cut into chunks, and
+    the namespace's chunk graph holds both users' chunks, so the nearest chunk it proposes
+    to u-a's query of a passage deep in u-b's memory is u-b's; stage 1 ranks the proposed
+    chunks under the read's own identity terms, and u-a, under a token pinned to it, gets
+    its own memory alone and no word of u-b's. Positive control: u-b finds its memory by
+    the same passage, and both searches read the chunk graph."""
+    from server.memory.app.vector_index_build import MEMORY_CHUNKS
+    from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
+    from tests.integration import _op_timing, _vector_index
+
+    org, tag = unique_org("leak-chunk-graph"), uuid.uuid4().hex[:6]
+    ns = f"chunk-graph-{tag}"
+    ident = {"org": org, "namespace": ns, "agent": "a"}
+    nonce = _canary()
+    deep = f"The {nonce} vault ledger closes on the third weekday of each month."
+    lines = {
+        "u-a": "Minutes of the rowing club are kept in the boathouse beside the oars",
+        "u-b": "Receipts of the harbour office are filed in the archive by quarter",
+    }
+
+    def long_value(user: str) -> str:
+        """Forty lines, well past the excerpt a memory's own vector holds; u-b's
+        thirty-first is the canary's, which only a chunk of u-b's holds."""
+        out = [f"{lines[user]}, entry {n}." for n in range(40)]
+        if user == "u-b":
+            out[30] = deep
+        return " ".join(out)
+
+    tokens = {
+        user: mint_test_token(
+            org=org,
+            namespaces=[ns],
+            roles=["writer"],
+            subject=user,
+            read_scope="own_user",
+            read_user_id=user,
+        )
+        for user in lines
+    }
+    for user in lines:
+        row = {**ident, "user_id": user, "memory_key": f"ledger-{user}", "value": long_value(user)}
+        written = _post(control_plane_url, tokens[user], "memory.set", row)
+        assert written.status_code == 200, written.text
+
+    def search(user: str) -> tuple[dict[str, Any], bool]:
+        """The answer to `user`'s search of the canary's line, and whether it read the
+        chunk graph."""
+        body = {**ident, "user_id": user, "query": deep, "search_mode": "semantic"}
+        r = _post(control_plane_url, tokens[user], "memory.search", body)
+        assert r.status_code == 200, r.text[:300]
+        rid = r.headers["X-Request-Id"]
+        ran = _op_timing.statements_by_call(ch_client, "memory.search", [rid])[rid]
+        return dict(r.json()), _op_timing.count(ran, "Select", MEMORY_CHUNK_INDEX.index_table) > 0
+
+    def theirs_found(through_graph: bool) -> dict[str, Any] | None:
+        answer, read = search("u-b")
+        keys = [h["memory_key"] for h in answer["results"]]
+        return answer if keys[:1] == ["ledger-u-b"] and (read or not through_graph) else None
+
+    # u-b's chunks are in the rows the chunk scan ranks before the build copies them.
+    model = wait_until(lambda: theirs_found(False), max_wait=30, interval=0.5)["embedding_model"]
+    _in_process.run(lambda: _vector_index.set_method(org, ns, spec=MEMORY_INDEX))
+    _in_process.run(
+        lambda: _vector_index.build_until_ready(org, ns, model=model, plane=MEMORY_CHUNKS)
+    )
+    # The server reads the method row and the chunk build once its cached state expires.
+    wait_until(lambda: theirs_found(True), max_wait=90, interval=2.0, description="u-b's chunk")
+    mine, read = search("u-a")
+    assert read, "u-a's search read no chunk graph"
+    assert {h["memory_key"] for h in mine["results"]} <= {"ledger-u-a"}, mine["results"]
+    assert nonce not in json.dumps(mine).replace(deep, "")
+
+
 def test_the_postings_leg_returns_no_row_of_another_scope(
     control_plane_url, mint_test_token
 ) -> None:

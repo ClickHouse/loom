@@ -9,7 +9,7 @@ writer, so no writer overwrites another's fact:
   holds the reason.
 - `graph/<class>`: the graph table the namespace's index is placed in, written once
   by the build when it first begins (`server/core/vectors/index/placement.py`). A
-  namespace with no such row is in the class's first table.
+  namespace with no such row is in the index's first table.
 - `build`: what the index build did: `queued`, `building`, `held`, `ready`, `failed`
   or `off`. Its `detail` names the reset, the model and the width the build is of,
   holds the walk's cursor, the counts of its last checks, the sampled keys a cut recall
@@ -103,13 +103,26 @@ class IndexSpec:
     # rows always carried it.
     stamped_migration: int = 0
     # The migration that creates the graph tables after `index_table`: no namespace's
-    # index is placed in one of them while a process below it is live. 0: the class has
+    # index is placed in one of them while a process below it is live. 0: the index has
     # one graph table.
     tables_migration: int = 0
+    # For an index that shares its state table with another, the `<class>/<scope>` its
+    # own slots end in (`slot`): its `build` row and its purge requests are its own, and
+    # it follows the namespace's `method` row and every `reset` of the bare names, which
+    # the other index's writers write. '' for an index whose slots are the bare names.
+    own_slots: str = ""
+
+    def slot(self, kind: str) -> str:
+        """The name of the index's `kind` row in its state table: the bare name, or
+        `<kind>/<own_slots>` for a `build`, `purge` or `purge_due` row of an index that
+        has its own (`methods.slot`)."""
+        if not self.own_slots or kind in (METHOD, RESET):
+            return kind
+        return f"{kind}/{self.own_slots}"
 
     @functools.cached_property
     def vector_class(self) -> VectorClass:
-        """The class whose graph tables `index_table` leads."""
+        """The class whose graph tables include `index_table`."""
         from server.core.vectors.index import classes  # it imports this module
 
         return classes.graph_class(self.index_table)
@@ -117,10 +130,10 @@ class IndexSpec:
     @functools.cached_property
     def tables(self) -> tuple[str, ...]:
         """Every graph table a namespace's index may be placed in, `index_table` first
-        (`classes.graph_tables`), each `loom.`-qualified."""
+        (`classes.index_graphs`), each `loom.`-qualified."""
         from server.core.vectors.index import classes  # it imports this module
 
-        return classes.graph_tables(self.vector_class)
+        return classes.index_graphs(self.index_table)
 
     @functools.cached_property
     def graph_slot(self) -> str:
@@ -129,8 +142,8 @@ class IndexSpec:
 
     def table_of(self, placed: str) -> str:
         """The graph table a namespace's index is in, from its `graph_slot` value
-        (`placed`, '' with no row), as `classes.placed_table` reads it: that table when
-        it is one of `tables`, else the first, where an index with no slot row is."""
+        (`placed`, '' with no row): that table when it is one of `tables`, else the
+        first, where an index with no slot row is."""
         return placed if placed in self.tables else self.tables[0]
 
     def checked_table(self, table: str) -> str:
@@ -1006,30 +1019,34 @@ def recall(hits: int, wanted: int) -> float:
     return hits / wanted if wanted else 1.0
 
 
-def indexed_namespaces(rows: Iterable[Mapping[str, Any]]) -> frozenset[str]:
+def indexed_namespaces(rows: Iterable[Mapping[str, Any]], build: str = BUILD) -> frozenset[str]:
     """The namespaces whose index takes rows, from an org's state rows (the newest row of
     each slot, as a `FINAL` read returns them): those whose `method` row says `hnsw`,
-    and those whose `build` row keeps a graph serving (`keeps_old_graph`), as a move to
-    another method does until its check passes."""
+    and those whose `build` row (the slot `build` names, `IndexSpec.slot`) keeps a graph
+    serving (`keeps_old_graph`), as a move to another method does until its check
+    passes."""
     return frozenset(
         str(r["namespace"])
         for r in rows
-        if (r.get("slot") == METHOD and r.get("value") == HNSW) or keeps_old_graph(r)
+        if (r.get("slot") == METHOD and r.get("value") == HNSW) or keeps_old_graph(r, build)
     )
 
 
-def build_targets(rows: Iterable[Mapping[str, Any]]) -> dict[str, tuple[str, int]]:
+def build_targets(
+    rows: Iterable[Mapping[str, Any]], build: str = BUILD
+) -> dict[str, tuple[str, int]]:
     """The model and width a write copies into each namespace's index, from an org's
-    state rows: the namespaces whose `method` row says `hnsw` and whose `build` row names
-    a model and a width. A namespace with no such build row yet takes no index row: the
-    build's walk copies what was written before it."""
+    state rows: the namespaces whose `method` row says `hnsw` and whose `build` row (the
+    slot `build` names, `IndexSpec.slot`) names a model and a width. A namespace with no
+    such build row yet takes no index row: the build's walk copies what was written
+    before it."""
     method: dict[str, str] = {}
     built: dict[str, tuple[str, int]] = {}
     for r in rows:
         namespace, slot = str(r.get("namespace")), r.get("slot")
         if slot == METHOD:
             method[namespace] = str(r.get("value") or "")
-        elif slot == BUILD:
+        elif slot == build:
             try:
                 detail = json.loads(r.get("detail") or "{}")
             except ValueError:
@@ -1068,11 +1085,11 @@ def copy_tables(spec: IndexSpec, rows: Iterable[Mapping[str, Any]]) -> dict[str,
     state rows: of each namespace whose `method` row says `hnsw` and whose `build` row
     may hold partitions (`holds_partitions`), and of each whose move to another method
     keeps its graph serving (`row_move`, `keeps_old_graph`), the table its graph slot
-    names (`IndexSpec.table_of`). A namespace whose build has not begun (no `build` row,
-    `off`, `queued`, or held before it was placed) takes no index row: its build drops
-    the namespace's partitions of every graph table when it begins, and its walk copies
-    what was written before."""
-    graph_slot = spec.graph_slot
+    names (`IndexSpec.table_of`). The `build` row is the index's own (`IndexSpec.slot`).
+    A namespace whose build has not begun (no `build` row, `off`, `queued`, or held
+    before it was placed) takes no index row: its build drops the namespace's partitions
+    of every graph table when it begins, and its walk copies what was written before."""
+    graph_slot, build = spec.graph_slot, spec.slot(BUILD)
     indexed: set[str] = set()
     begun: set[str] = set()
     moving: set[str] = set()
@@ -1082,10 +1099,10 @@ def copy_tables(spec: IndexSpec, rows: Iterable[Mapping[str, Any]]) -> dict[str,
         if slot == METHOD:
             if value == HNSW:
                 indexed.add(namespace)
-        elif slot == BUILD:
+        elif slot == build:
             if holds_partitions(value, row_reason(r) if value == HELD else None):
                 begun.add(namespace)
-            if row_move(r) is not None and keeps_old_graph(r):
+            if row_move(r) is not None and keeps_old_graph(r, build):
                 moving.add(namespace)
         elif slot == graph_slot:
             placed[namespace] = value
@@ -1120,13 +1137,14 @@ def slot_value(row: Mapping[str, Any]) -> str:
     return HELD if row_reason(row) == CACHE_TOO_SMALL else value
 
 
-def keeps_old_graph(row: Mapping[str, Any]) -> bool:
+def keeps_old_graph(row: Mapping[str, Any], build: str = BUILD) -> bool:
     """Whether a state row is a `build` row, not `ready`, of a build that keeps the graph
     it replaces serving (`IndexState.serving_graph`): by the `keeps_old_graph` the read
-    selects (Postgres's) or else its `detail`'s (ClickHouse's). The detail of a row of
-    any other slot is never parsed."""
+    selects (Postgres's) or else its `detail`'s (ClickHouse's). The `build` row is the
+    index's own (`IndexSpec.slot`); the detail of a row of any other slot is never
+    parsed."""
     value = str(row.get("value") or "")
-    if row.get("slot") != BUILD or value in ("", READY):
+    if row.get("slot") != build or value in ("", READY):
         return False
     if "keeps_old_graph" in row:
         return bool(row["keeps_old_graph"])

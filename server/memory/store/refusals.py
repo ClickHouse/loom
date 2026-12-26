@@ -53,6 +53,7 @@ from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.erasure.domain.scopes import may_cover_intake
 from server.memory.domain import refusals
 from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.store import chunk_vector_index
 from server.settings import settings
 
 # Protocol constant: a deletion takes every stripe of its scopes, a publication one stripe
@@ -1705,10 +1706,15 @@ def raw_content_policy_row(row: Mapping[str, Any]) -> dict[str, Any]:
 async def insert_content_rows(ch: _CHClient, table: str, rows: Sequence[Mapping[str, Any]]) -> None:
     """Refuse raw content under the same policy checks as canonical memory. Under Postgres
     the send commits a content delivery row (`content_deliveries`) and takes no fence;
-    under ClickHouse alone it holds the refusal fence."""
+    under ClickHouse alone it holds the refusal fence. Memory chunks send their copies
+    in the namespace's chunk index first (`chunk_vector_index.write_index_rows`): a write
+    whose copies cannot be sent fails before its chunks are findable."""
     if table not in {"loom.memory_evidence", "loom.memory_chunks", "loom.memory_user_corrections"}:
         raise ValueError("unsupported refusal-protected content table")
     policy = [raw_content_policy_row(row) for row in rows]
+    if policy and table == "loom.memory_chunks":
+        # Warms each org's cached state before the publication takes its locks.
+        await chunk_vector_index.read_targets(rows)
     if policy:
         async with publication(ch, policy, content=True):
             if table == "loom.memory_evidence":
@@ -1718,6 +1724,9 @@ async def insert_content_rows(ch: _CHClient, table: str, rows: Sequence[Mapping[
                     settings=batched_insert_settings(),
                 )
             elif table == "loom.memory_chunks":
+                # Taken again right before the index insert, as a memory write's are.
+                targets = await chunk_vector_index.read_targets(rows)
+                await chunk_vector_index.write_index_rows(rows, targets, ch=ch)
                 await ch.insert(
                     "loom.memory_chunks",
                     [dict(r) for r in rows],

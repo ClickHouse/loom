@@ -11,8 +11,7 @@ from server.code.app.search import delivery, preview_index
 from server.code.app.search.calibrate import _calibrate
 from server.code.app.search.fusion import _fuse
 from server.code.app.search.gather import _gather_legs
-from server.code.app.search.preview import _MAX_FILES
-from server.code.app.search.preview_delegation import preview_terms
+from server.code.app.search.preview import _MAX_FILES, set_preview_intent
 from server.code.app.search.priors import _is_long, asks_for_docs, asks_for_tests
 from server.code.app.search.rank import _rank_units
 from server.code.app.search.rerank import _cause_stage
@@ -199,8 +198,7 @@ async def search(
         abstain_threshold=abstain_threshold,
         confident_similarity=confident_similarity,
     )
-    # The units are this namespace's code, judged by it: a search over several namespaces
-    # or for a bound index (memory.ask's code grounding) is made for another namespace.
+    # Judge each namespace's code under its own endpoint policy, even in a fan-out.
     with endpoint_posture.carrying([(org, ns)]):
         ranked = await _rank_units(
             repo,
@@ -219,6 +217,7 @@ async def search(
             risk_prefetch=risk_prefetch,
             rerank_endpoint=rerank_endpoint,
             user_recent_dirs=user_recent_dirs,
+            preview=preview and not track_path,
         )
         ranked = await _order_window(
             repo,
@@ -238,7 +237,7 @@ async def search(
             ),
         )
         if preview:
-            result.preview_terms = preview_terms(st, asked, report)
+            set_preview_intent(st, asked, report, extra_terms, kind_prior, connectivity)
         section_tokens = await _serve_page(
             repo,
             org,

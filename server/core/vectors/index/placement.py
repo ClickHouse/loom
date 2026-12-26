@@ -1,18 +1,18 @@
-"""Which of its class's graph tables a namespace's index is placed in, within the part
-budget.
+"""Which of its graph tables a namespace's index is placed in, within the part budget.
 
-A class can have several graph tables (`classes.CLASS_TABLES`, `IndexSpec.tables`), so
-the active parts of its graphs spread over several tables, each within
+An index can have several graph tables, those of the base table it indexes
+(`classes.CLASS_TABLES`, `IndexSpec.tables`), so the active parts of its graphs spread
+over several tables, each within
 `vector_index_part_budget`. A build that begins from nothing places the namespace's
 index once, in the table with the most room under the budget, the first of those on a
 tie (`choose`), and writes the choice to the namespace's graph slot
 (`IndexSpec.graph_slot`, `record`). The namespace stays there: every later build, writer
 and search reads that table, and so does a build begun again after the method was turned
-off. A namespace with no slot row is in the class's first table, until a build begins
+off. A namespace with no slot row is in the index's first table, until a build begins
 from nothing for it again: once its index has been turned off and dropped, it is placed
 like a new one.
 
-The tables offered are the first `vector_index_tables_per_class` of the class. A build
+The tables offered are the first `vector_index_tables_per_class` of the index. A build
 is held (`Placement.table` None) when every table offered is at the part budget, when a
 managed service holds four times the budget over all its tables
 (`Placement.service_parts`), or when `vector_index_parts_per_org_max` is below 1 and the
@@ -21,7 +21,7 @@ build holds no partition, no write copies a row for it (`domain.copy_tables`), a
 namespace's searches scan. Inserts never read any of this: a write is never refused for
 the part budget.
 
-While a process below the migration that creates the class's other tables is live
+While a process below the migration that creates the index's other tables is live
 (`IndexSpec.tables_migration`), every build is placed in the first table with no part
 count read, and no slot row is written: such a process reads, writes and erases that
 table alone, holds no build for the part budget, and would begin a build held before it
@@ -97,7 +97,7 @@ class Placement:
 
 def offered(spec: IndexSpec) -> tuple[str, ...]:
     """The graph tables a new index of `spec` may be placed in: the first
-    `vector_index_tables_per_class` of the class."""
+    `vector_index_tables_per_class` of its graph tables (`IndexSpec.tables`)."""
     tables = spec.tables
     return tables[: max(1, min(settings.vector_index_tables_per_class, len(tables)))]
 
@@ -113,7 +113,7 @@ async def choose(
     """The table a new index of the org would be placed in now, read only: the offered
     table (`offered`) with the fewest active parts under the part budget, the first of
     those on a tie, within the org's share of the budget; else a held placement naming
-    the setting. A class with one graph table, and any class while a process below
+    the setting. An index with one graph table, and any index while a process below
     `spec.tables_migration` is live (`fleet_ready` false), is placed in its first table
     with no read. `counted` keeps the counts read, for a caller that places several
     indexes at once."""
@@ -151,7 +151,7 @@ async def record(
     actor: str,
 ) -> None:
     """Record `table`, which `choose` gave, as the namespace's graph slot: once every live
-    process knows the class's graph tables (`fleet_ready`), and for a class with more
+    process knows the index's graph tables (`fleet_ready`), and for an index with more
     than one. Before that the namespace is in the first table, where a namespace with no
     slot row is read."""
     if fleet_ready and len(spec.tables) > 1:

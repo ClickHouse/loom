@@ -77,7 +77,6 @@ from server.core.vectors.index.classes import (
     VECTOR_CLASSES,
     Method,
     VectorClass,
-    placed_table,
     scanned_columns,
 )
 from server.settings import settings
@@ -126,6 +125,11 @@ SERVED: Final[Mapping[VectorClass, frozenset[Method]]] = MappingProxyType(
 # The memory scopes whose rows one graph table holds, a partition each: one build of the
 # namespace fills both, under the namespace-wide `build` row.
 _MEMORY_GRAPH_SCOPES: Final = frozenset({"private", "shared"})
+# The memory scope of the chunk index, whose `build` and purge rows are its own
+# (`IndexSpec.own_slots`).
+MEMORY_CHUNK_SCOPE: Final = "chunks"
+# The scopes whose graph indexes a base table other than their class's first.
+_SCOPE_BASES: Final = {("memory", MEMORY_CHUNK_SCOPE): "loom.memory_chunks"}
 # The prefix of a conversation's agent scope, whose partition one build of the namespace
 # fills beside every other agent's (`classes.BaseSpec.agent_scoped`).
 AGENT_SCOPE: Final = "agent:"
@@ -287,7 +291,7 @@ class MethodState:
     source: Source
     # Why `serving` differs from what the stored row asked for; None when it does not.
     reason: Reason | None
-    # The graph table a scope serving `hnsw` reads (`classes.placed_table`); None otherwise.
+    # The graph table a scope serving `hnsw` reads (`_graph_table`); None otherwise.
     table: str | None = None
     # The centroid generation an `ivf` scope reads; 0 otherwise, and for an `ivf` scope
     # read as one cluster.
@@ -382,11 +386,22 @@ def method_from(
         phase=phase,
         source=source,
         reason=reason,
-        table=placed_table(cls, values.get((ns, vi.graph_slot(cls)), ""))
+        table=_graph_table(cls, scope, values.get((ns, vi.graph_slot(cls)), ""))
         if serving == "hnsw"
         else None,
         generation=generation,
     )
+
+
+def _graph_table(cls: VectorClass, scope: str, placed: str) -> str:
+    """The graph table a scope serving `hnsw` reads: of the graph tables of the scope's
+    base table (`_SCOPE_BASES`, else the class's first), the one the namespace's graph
+    slot names (`placed`, '' with no row), else the first, where an index with no slot
+    row is."""
+    tables = CLASS_TABLES[cls]
+    base = _SCOPE_BASES.get((cls, scope), tables[0].base)
+    graph = next(t.graph for t in tables if t.base == base)
+    return placed if placed in graph else graph[0]
 
 
 def configured(raw: str, cls: VectorClass) -> Method:

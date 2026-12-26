@@ -955,8 +955,19 @@ for related lessons. Use `bodies: "auto"` to page the ranking.
 To locate implementation files in one namespace, call `code.search` with
 `{"query":"where does the queue process jobs","bodies":"preview","top_k":8}`.
 The reply takes the first hit per file from the ranked page, up to three
-files in rank order. For a plain question about an implementation, a Python
-function that forwards a call to an earlier method can give up its slot.
+files in rank order. A plain question about an implementation can change
+which files fit.
+
+If all three files are tests and you ask where the code does something,
+Loom keeps the highest-ranked test and looks at the next two distinct files
+on the page. A function that both lexical and vector search found in a
+source file can replace a lower-ranked test if its location fits the budget.
+If one function and two tests already fit, Loom keeps both tests unless
+you ask for two locations, as in `Where does a job enter the queue, and
+where is it dispatched?` Requests for tests or documentation keep their
+ranked files.
+
+A Python function that forwards a call to an earlier method can give up its slot.
 Both must have the same name and matching documentation. The next distinct
 file on the page must contain a method on a class the question names, and
 its location must fit the budget. In that case `retrieval_work.preview_delegates`
@@ -968,6 +979,15 @@ the file's `expected_commit` when a preview was verified. An unchanged file
 can have an older revision than the index head in `as_of`. For an exact
 symbol match, the definition's revision must match the file's revision
 before Loom quotes source.
+
+For a plain score-ordered preview without a reranker, Loom picks the
+strongest hit in each file before it considers caller counts. A hit can
+gain rank from its callers only if both lexical and vector search put it
+in their first `top_k` results. The boost uses the largest count among
+those eligible hits. Loom skips the lookup when only the first result
+could gain rank. Test questions, searches with named definitions and
+long reports that rank functions first skip the boost. Explicit
+`sort_by: "fan_in"` and `min_fan_in` still use counts across the candidate pool.
 
 When every file in a preview of two or more files has the same verified
 revision, the compact MCP reply gives the shared read hint once in

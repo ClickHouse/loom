@@ -581,8 +581,10 @@ _PATHS: dict[str, PathRule] = {
                 "loom.chunk_vectors_3",
                 "loom.chunk_vectors_4",
                 "loom.memory_vectors",
+                "loom.memory_chunk_vectors",
                 "loom.chunk_vectors_staging",
                 "loom.memory_vectors_staging",
+                "loom.memory_chunk_vectors_staging",
                 "loom.knowledge_catalog_index",
             }
         )
@@ -826,7 +828,7 @@ _PATHS: dict[str, PathRule] = {
     ),
     # Every partition drop of a vector index build, of a graph table or its staging
     # table, and its sweep's delete of a build row, the document index's, the memory
-    # index's and each vector class's alike (`server/core/vectors/index/build.py`).
+    # indexes' and each vector class's alike (`server/core/vectors/index/build.py`).
     "vector_index.build": PathRule(
         "housekeeping",
         frozenset(
@@ -836,8 +838,10 @@ _PATHS: dict[str, PathRule] = {
                 "loom.chunk_vectors_3",
                 "loom.chunk_vectors_4",
                 "loom.memory_vectors",
+                "loom.memory_chunk_vectors",
                 "loom.chunk_vectors_staging",
                 "loom.memory_vectors_staging",
+                "loom.memory_chunk_vectors_staging",
                 "loom.chunk_vector_state",
                 "loom.memory_vector_state",
             }
@@ -932,8 +936,11 @@ _PATHS: dict[str, PathRule] = {
         "housekeeping",
         _MEMORY
         | {
-            # A memory index build's staging copies leave with its index's at the rebuild.
+            # A memory index build's staging copies leave with its index's at the rebuild,
+            # and the chunk index's copies of the purged chunks the same way.
             "loom.memory_vectors_staging",
+            "loom.memory_chunk_vectors",
+            "loom.memory_chunk_vectors_staging",
             "loom.memory_versions",
             "loom.memory_chunks",
             "loom.memory_records",

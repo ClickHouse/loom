@@ -28,7 +28,7 @@ from server.core.vectors.index import arena, budget
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index.classes import CLASS_INDEXES
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_INDEX
+from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.settings import settings
 from tests.unit import clickhouse_local
 
@@ -487,9 +487,9 @@ def test_an_orgs_parts_are_those_of_its_own_partitions_whatever_its_name(
 
 def test_every_index_spec_is_counted_by_the_budget() -> None:
     """Every `IndexSpec(...)` constructed under server/ is in `INDEX_SPECS`, whose
-    graphs the budget sums: the document and memory indexes, and the one constructor of
-    the class indexes (`classes.CLASS_INDEXES`). Its graph tables and its staging table
-    are ones the schema declares an index on."""
+    graphs the budget sums: the document index, the memory index and the memory chunk
+    index, and the one constructor of the class indexes (`classes.CLASS_INDEXES`). Its
+    graph tables and its staging table are ones the schema declares an index on."""
     built = Counter()
     for path in sorted((ROOT / "server").rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text())):
@@ -497,10 +497,15 @@ def test_every_index_spec_is_counted_by_the_budget() -> None:
                 built[str(path.relative_to(ROOT))] += 1
     assert built == {
         "server/knowledge/domain/vector_index.py": 1,
-        "server/memory/domain/vector_index.py": 1,
+        "server/memory/domain/vector_index.py": 2,
         "server/core/vectors/index/classes.py": 1,
     }
-    assert INDEX_SPECS == (DOCUMENT_INDEX, MEMORY_INDEX, *CLASS_INDEXES.values())
+    assert INDEX_SPECS == (
+        DOCUMENT_INDEX,
+        MEMORY_INDEX,
+        MEMORY_CHUNK_INDEX,
+        *CLASS_INDEXES.values(),
+    )
     names = (
         *(s.index_name for s in INDEX_SPECS),
         *(s.staging_name for s in INDEX_SPECS),

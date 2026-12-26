@@ -230,8 +230,13 @@ _EXPECTED_MUTATIONS = Counter(
         ("server/erasure/store/steps_index_vectors.py", "chunk_vectors_2", "DROP PARTITION"): 1,
         ("server/erasure/store/steps_index_vectors.py", "chunk_vectors_3", "DROP PARTITION"): 1,
         ("server/erasure/store/steps_index_vectors.py", "chunk_vectors_4", "DROP PARTITION"): 1,
-        # The same for the memory index table.
+        # The same for the memory index table and the memory chunk index table.
         ("server/erasure/store/steps_index_vectors.py", "memory_vectors", "DROP PARTITION"): 1,
+        (
+            "server/erasure/store/steps_index_vectors.py",
+            "memory_chunk_vectors",
+            "DROP PARTITION",
+        ): 1,
         # And for the staging table of each, which a build fills before it moves the
         # parts in, dropped first.
         (
@@ -250,6 +255,11 @@ _EXPECTED_MUTATIONS = Counter(
             for cls in ("code", "conversations", "entities", "tracker", "other")
             for table in (f"{cls}_hnsw", f"{cls}_hnsw_staging")
         },
+        (
+            "server/erasure/store/steps_index_vectors.py",
+            "memory_chunk_vectors_staging",
+            "DROP PARTITION",
+        ): 1,
         # Not a mutation: under the Postgres authority the upgrade's copy drops the refresh
         # grants' partition once Postgres holds them, metadata only.
         ("server/auth/oauth_store.py", "oauth_state", "DROP PARTITION"): 1,
@@ -1172,6 +1182,11 @@ _UNREAD_HELPER_CALLS = Counter(
             "delete_class_vector_build_row",
             "delete_index_build_row",
         ): 1,
+        (
+            "server/erasure/app/saga_steps.py",
+            "delete_memory_chunk_vector_build_row",
+            "delete_index_build_row",
+        ): 1,
         # Each table of the tuple its caller passes: the alias, facet, derivation and
         # audit tables.
         ("server/erasure/store/steps_item_links.py", "delete_whole_keys", "delete_counted"): 1,
@@ -1681,6 +1696,7 @@ def test_governance_adds_no_in_place_path() -> None:
                         "chunk_vectors_3",
                         "chunk_vectors_4",
                         "memory_vectors",
+                        "memory_chunk_vectors",
                         "chunk_vectors_staging",
                         "memory_vectors_staging",
                         *(
@@ -1688,6 +1704,7 @@ def test_governance_adds_no_in_place_path() -> None:
                             for spec in CLASS_INDEXES.values()
                             for name in (spec.index_table, spec.staging_table)
                         ),
+                        "memory_chunk_vectors_staging",
                     )
                 ),
                 1,

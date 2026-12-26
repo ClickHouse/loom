@@ -579,6 +579,8 @@ async def read_pass(
     states: Sequence[IndexState],
     indexed: Sequence[IndexState],
     refused: list[str] | None,
+    *,
+    started: float | None = None,
 ) -> Pass:
     """The pass's own reads: the fleet, the serving model, the declared width, the
     window of each namespace the pass builds (`indexed`) and, when one's rows expire,
@@ -587,7 +589,9 @@ async def read_pass(
     index was placed in comes with its state (`IndexState.placed`). `refused` is the
     orgs that take no work (`org_registry.work_refused`): their builds hold no slot.
     Raises when one but the budget cannot be read, so the pass writes no stamp; an
-    unread budget is noted and leaves `limit` None."""
+    unread budget is noted and leaves `limit` None. The pass's budget runs from
+    `started` when given, a pass of another plane that began before it in the same
+    worker pass, else from now."""
     spec = plane.spec
     below_age_ms, below_live, staging_live = await instances.read_below_both(
         get_client(), spec.migration, spec.staging_migration
@@ -630,6 +634,7 @@ async def read_pass(
         evicted=await warm.evicted_replicas(spec.tables, seconds=EVICTED_SECONDS),
         tables={(s.org, s.namespace): s.placed for s in states if s.placed},
         tables_ready=tables_ready,
+        started=time.monotonic() if started is None else started,
     )
 
 
@@ -2089,7 +2094,7 @@ async def _strays(
     namespace, graph table) where the table holds rows of a namespace whose index is in
     another table, as its graph slot names it, read after the rows: no write copies a
     row into a table the namespace is not in once it has read the slot, and only the
-    build, which runs this sweep after its turns, writes a slot. None for a class with
+    build, which runs this sweep after its turns, writes a slot. None for an index with
     one graph table."""
     with_rows = [(table, org, ns) for table, org, ns, method in found if method]
     if len(plane.spec.tables) == 1 or not with_rows:
@@ -2196,15 +2201,17 @@ def _cold_counts(env: Pass | None) -> dict[str, int]:
     return {r.replica: env.cold[r.replica] for r in env.replicas}
 
 
-async def run_once(plane: Plane) -> dict[str, int]:
+async def run_once(plane: Plane, *, started: float | None = None) -> dict[str, int]:
     """One pass over every namespace that holds a state row. With no namespace whose
     method is `hnsw`, and none turned off since its last build, it is the state read
     alone, and hourly the read of the index table's partitions. With every index turned
     off for the deployment no index is built or verified, and every namespace whose
     method is `hnsw` is turned off as one set to a scan is. The plane's other
-    builds then take their turns over the same read (`Plane.after_pass`)."""
+    builds then take their turns over the same read (`Plane.after_pass`). A worker that
+    runs two planes in one pass gives the second the first's `started` (`time.monotonic()`),
+    so both share one pass's budget."""
     seed_reasons(plane.spec.index_name, vi.GRAPH_FAIL_REASONS)
-    started = time.monotonic()
+    begun = time.monotonic() if started is None else started
     with own_write_reads():
         states = await index_state.build_states(plane.spec)
     outcome: Counter[str] = Counter()
@@ -2224,7 +2231,7 @@ async def run_once(plane: Plane) -> dict[str, int]:
     ]
     env: Pass | None = None
     if indexed:
-        env = await read_pass(plane, states, indexed, refused)
+        env = await read_pass(plane, states, indexed, refused, started=started)
         cold = await _cold_order(indexed, env)
         for state in sorted(indexed, key=lambda s: _turn_order(s, cold)):
             try:
@@ -2257,7 +2264,7 @@ async def run_once(plane: Plane) -> dict[str, int]:
     try:
         if plane.after_pass is not None:
             flights = _flights_once(plane, states, env, refused)
-            outcome.update(await plane.after_pass(AfterPass(states, started, refused, flights)))
+            outcome.update(await plane.after_pass(AfterPass(states, begun, refused, flights)))
     finally:
         _record_levels(plane, env, outcome, disabled)
     return dict(outcome)

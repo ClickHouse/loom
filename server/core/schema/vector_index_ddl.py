@@ -30,6 +30,8 @@ INDEX_TABLES: tuple[str, ...] = (
     "chunk_vectors_staging",
     "memory_vectors_staging",
     *(table for cls in SHARED_GRAPH_CLASSES for table in (f"{cls}_hnsw", f"{cls}_hnsw_staging")),
+    "memory_chunk_vectors",
+    "memory_chunk_vectors_staging",
     "chunk_vectors_2",
     "chunk_vectors_3",
     "chunk_vectors_4",

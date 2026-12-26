@@ -79,12 +79,19 @@ _DEFINITION = re.compile(
     r"\b(?:defin(?:e[ds]?|ing|itions?)|declar(?:e[ds]?|ing|ations?)|implement(?:s|ed|ing|ations?)?)\b",
     re.I,
 )
-_DEFINITION_TARGET = re.compile(
-    r"(?:where\s+is\s+([a-z_]\w*)\s+(?:defined|declared|implemented)"
+_DEFINITION_REQUEST = (
+    r"(?:where\s+is\s+({name})\s+(?:defined|declared|implemented)"
     r"|(?:(?:which|what)\s+file\s+(?:defines|declares|implements)"
     r"|(?:show|find|locate|where\s+is)\s+(?:the\s+)?(?:definition|declaration|implementation)\s+of)"
-    r"\s+([a-z_]\w*))(?=\s+(?:for|in|with|when)\b|[.?]?$)",
+    r"\s+({name}))"
+)
+_DEFINITION_TARGET = re.compile(
+    _DEFINITION_REQUEST.format(name=r"[a-z_]\w*") + r"(?=\s+(?:for|in|with|when)\b|[.?]?$)",
     re.I,
+)
+_REFERENCE = r"[a-z_]\w*(?:(?:::|\.)[a-z_]\w*)*(?:\(\))?"
+_DEFINITION_QUESTION = re.compile(
+    _DEFINITION_REQUEST.format(name=rf"(?:`{_REFERENCE}`|{_REFERENCE})") + r"[.?]?", re.I
 )
 _SEPARATOR = re.compile(
     r"(?:,\s*)?\b(?:and|or|plus|while|when|whenever|once|until|if|since|because|as\s+soon\s+as"
@@ -102,6 +109,17 @@ _MULTIPLE = re.compile(
     r"|\b(?:find|locate|identify|show|include|give)\b.*\b(?:and|or)\b",
     re.I,
 )
+
+
+def definition_reference(query: str) -> tuple[str, bool]:
+    """Return the name and whether the question asks for an implementation."""
+    match = _DEFINITION_QUESTION.fullmatch(query)
+    if not match:
+        return query, False
+    # A qualified name can itself contain the word "implementation".
+    start, end = match.span(1 if match[1] else 2)
+    name = query[start:end].strip("`").removesuffix("()")
+    return name, "implement" in (query[:start] + query[end:]).lower()
 
 
 def _digest(term: str) -> bytes:
