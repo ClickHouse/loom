@@ -71,9 +71,9 @@ async def test_sweep_tombstones_matches_through_the_cascade_and_records_drops(mo
     )
     ch = _CH(
         [
-            {"memory_id": "m1", "namespace": "a", "served": 1},
-            {"memory_id": "m2", "namespace": "a", "served": 1},
-            {"memory_id": "m3", "namespace": "b", "served": 1},
+            {"memory_id": "m1", "namespace": "a", "served": 1, "version": 1},
+            {"memory_id": "m2", "namespace": "a", "served": 1, "version": 1},
+            {"memory_id": "m3", "namespace": "b", "served": 1, "version": 1},
         ]
     )
     res = await bs.sweep_pattern(
@@ -128,8 +128,8 @@ async def test_a_match_the_caller_cannot_read_goes_unannounced(monkeypatch) -> N
     )
     ch = _CH(
         [
-            {"memory_id": "m1", "namespace": "a", "served": 1},
-            {"memory_id": "m2", "namespace": "a~derived", "served": 0},
+            {"memory_id": "m1", "namespace": "a", "served": 1, "version": 1},
+            {"memory_id": "m2", "namespace": "a~derived", "served": 0, "version": 1},
         ]
     )
     res = await bs.sweep_pattern(
@@ -168,8 +168,11 @@ async def test_matches_the_caller_cannot_read_neither_truncate_nor_crowd_out_its
     monkeypatch.setattr("server.memory.store.tombstone_cascade_by_ids", fake_cascade)
     monkeypatch.setattr("server.memory.app.webhooks.announce", fake_announce)
     monkeypatch.setattr("server.memory.app.drops.record_drop", lambda *a, **k: None)
-    hidden = [{"memory_id": f"h{i}", "namespace": "a~derived", "served": 0} for i in range(4)]
-    read = [{"memory_id": f"m{i}", "namespace": "a", "served": 1} for i in range(2)]
+    hidden = [
+        {"memory_id": f"h{i}", "namespace": "a~derived", "served": 0, "version": 1}
+        for i in range(4)
+    ]
+    read = [{"memory_id": f"m{i}", "namespace": "a", "served": 1, "version": 1} for i in range(2)]
     ch = _CH([*hidden, *read])
     res = await bs.sweep_pattern(
         org="o",
@@ -199,8 +202,8 @@ def _sweep(rows: list[dict[str, Any]]) -> Any:
     )
 
 
-_SERVED = {"memory_id": "m1", "namespace": "a", "served": 1}
-_HIDDEN = {"memory_id": "m2", "namespace": "a~derived", "served": 0}
+_SERVED = {"memory_id": "m1", "namespace": "a", "served": 1, "version": 1}
+_HIDDEN = {"memory_id": "m2", "namespace": "a~derived", "served": 0, "version": 1}
 
 
 async def test_a_failure_over_matches_the_caller_cannot_read_answers_as_no_match(
@@ -239,7 +242,12 @@ async def test_a_failure_over_matches_the_caller_cannot_read_answers_as_no_match
 async def test_a_row_rewritten_since_the_match_stays(monkeypatch, pattern_type: str) -> None:
     """Fails when, on ClickHouse alone, a sweep tombstones a row for a text its writer has
     replaced since the match, or matches with a read a lagging replica may answer."""
-    texts = {"m1": '"the secret"', "m2": '"nothing to hide"'}
+    heads = {
+        # Still at the version the statement matched, whatever this process makes of its text.
+        "m1": SimpleNamespace(namespace="a", memory_id="m1", version=1, value_text='"a"'),
+        "m2": SimpleNamespace(namespace="a", memory_id="m2", version=2, value_text='"b"'),
+        "m3": SimpleNamespace(namespace="a", memory_id="m3", version=2, value_text='"a secret"'),
+    }
     sequential: list[bool] = []
 
     class _Matched(_CH):
@@ -250,8 +258,7 @@ async def test_a_row_rewritten_since_the_match_stays(monkeypatch, pattern_type: 
     async def fake_cascade(
         org, ids, *, when, namespace, update=None, ch=None, skip=None, strong=False
     ):
-        heads = [SimpleNamespace(memory_id=mid, value_text=texts[mid]) for mid in ids]
-        return [{"memory_id": h.memory_id, "version": 7} for h in heads if not skip(h)]
+        return [{"memory_id": mid, "version": 7} for mid in ids if not skip(heads[mid])]
 
     async def fake_announce(_changes):
         return None
@@ -259,7 +266,9 @@ async def test_a_row_rewritten_since_the_match_stays(monkeypatch, pattern_type: 
     monkeypatch.setattr("server.memory.store.tombstone_cascade_by_ids", fake_cascade)
     monkeypatch.setattr("server.memory.app.webhooks.announce", fake_announce)
     monkeypatch.setattr("server.memory.app.drops.record_drop", lambda *_a, **_k: None)
-    ch = _Matched([{"memory_id": mid, "namespace": "a", "served": 1} for mid in texts])
+    ch = _Matched(
+        [{"memory_id": mid, "namespace": "a", "served": 1, "version": 1} for mid in heads]
+    )
     res = await bs.sweep_pattern(
         org="o",
         namespace="a",
@@ -269,7 +278,7 @@ async def test_a_row_rewritten_since_the_match_stays(monkeypatch, pattern_type: 
         scope="namespace",
         ch=ch,
     )
-    assert (res.matched, res.tombstoned, res.error) == (2, 1, "")
+    assert (res.matched, res.tombstoned, res.error) == (3, 2, "")
     assert sequential == [True]
 
 
@@ -281,7 +290,7 @@ async def test_sweep_reports_truncation_and_a_failed_regex(monkeypatch) -> None:
 
     monkeypatch.setattr("server.memory.store.tombstone_cascade_by_ids", fake_cascade)
     monkeypatch.setattr("server.memory.app.drops.record_drop", lambda *a, **k: None)
-    rows = [{"memory_id": f"m{i}", "namespace": "a", "served": 1} for i in range(4)]
+    rows = [{"memory_id": f"m{i}", "namespace": "a", "served": 1, "version": 1} for i in range(4)]
     res = await bs.sweep_pattern(
         org="o",
         namespace="a",
@@ -366,7 +375,7 @@ async def test_the_sweep_records_its_pattern_within_the_body_bound(
         pattern=pattern,
         pattern_type="substring",
         scope="namespace",
-        ch=_CH([{"memory_id": "m1", "namespace": "a", "served": 1}]),
+        ch=_CH([{"memory_id": "m1", "namespace": "a", "served": 1, "version": 1}]),
     )
     assert res.tombstoned == 1 and res.error == ""
     (row,) = written

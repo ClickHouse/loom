@@ -7927,16 +7927,16 @@ def _sweep_heads(
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             # every match served: the caller reads the namespace whole
-            return [{"memory_id": m, "namespace": "n", "served": 1} for m in matched]
+            return [{"memory_id": m, "namespace": "n", "served": 1, "version": 1} for m in matched]
 
     return _CH(), written, retired
 
 
-def _head(mid: str, value: str, memory_type: str = "semantic") -> Any:
+def _head(mid: str, value: str, memory_type: str = "semantic", version: int = 1) -> Any:
     return SimpleNamespace(
         memory_id=mid,
         namespace="n",
-        version=1,  # below every version a tombstone draws
+        version=version,  # 1 as ClickHouse matched it; below every version a tombstone draws
         memory_key=f"k-{mid}",
         memory_type=memory_type,
         value_text=json.dumps(value),
@@ -7954,8 +7954,8 @@ async def test_a_sweep_under_postgres_judges_every_head_the_authority_holds(
 
     heads = {
         "m1": _head("m1", "card 1234"),
-        "m2": _head("m2", "rewritten, no number"),
-        "m3": _head("m3", "decided, no number", "decision"),
+        "m2": _head("m2", "rewritten, no number", version=2),
+        "m3": _head("m3", "decided, no number", "decision", version=2),
         "m4": _head("m4", "parked card 9876"),
         "m5": _head("m5", "decided 5555", "decision"),
         "m6": _head("m6", "parked, no number"),
@@ -8003,14 +8003,19 @@ async def test_a_sweep_under_postgres_judges_every_head_the_authority_holds(
     assert (result.matched, result.tombstoned) == (7, 5)
 
 
-async def test_a_clickhouse_sweep_tombstones_what_clickhouse_matched(
+async def test_a_clickhouse_sweep_tombstones_what_still_matches(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Without the Postgres authority ClickHouse's match decides, as it always has."""
+    """Without the Postgres authority ClickHouse's match decides for the version it read,
+    and a head at another version is judged again."""
     from server.memory.app import blacklist_sweep
 
-    heads = {"m1": _head("m1", "rewritten, no number")}
-    ch, written, _ = _sweep_heads(monkeypatch, heads, matched=["m1"])
+    heads = {
+        "m1": _head("m1", "as matched"),
+        "m2": _head("m2", "rewritten, no number", version=2),
+        "m3": _head("m3", "rewritten, card 1234", version=2),
+    }
+    ch, written, _ = _sweep_heads(monkeypatch, heads, matched=["m1", "m2", "m3"])
     monkeypatch.setattr(pg, "enabled", lambda: False)
     result = await blacklist_sweep.sweep_pattern(
         org="o",
@@ -8021,8 +8026,8 @@ async def test_a_clickhouse_sweep_tombstones_what_clickhouse_matched(
         scope="namespace",
         ch=ch,
     )
-    assert written == ["m1"]
-    assert result.tombstoned == 1
+    assert written == ["m1", "m3"]
+    assert (result.matched, result.tombstoned) == (3, 2)
 
 
 @pytest.mark.parametrize(("scope", "waited"), [("namespace", ["n", "n~derived"]), ("org", None)])

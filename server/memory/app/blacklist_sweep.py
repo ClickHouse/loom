@@ -19,14 +19,14 @@ Matching is the SQL twin of `server.memory.app.blacklist_guard.find_match`:
 the in-process check) and `match(value, pattern)` for a regex, as written. Both regex
 matchers run RE2, and the write path compiles with `.` matching a newline as ClickHouse
 does, so a sweep tombstones the rows a write of the same value would be refused for. The
-match reads with sequential consistency, and each head read for its tombstone is judged
-again in process: one whose text a writer has changed since stays when the pattern no
-longer matches it.
+match reads with sequential consistency. A head read for its tombstone at another version
+than the match saw is judged again in process, so one rewritten since stays when the
+pattern no longer matches it.
 
 Under the Postgres authority ClickHouse may trail it. The sweep first waits until
 ClickHouse holds the memory rows committed in the pattern's scope (503
 PROJECTION_BEHIND past the bound), then reaches the live heads ClickHouse keeps refusing
-(a parked delivery) a page at a time, and the heads it judges are the authority's.
+(a parked delivery) a page at a time, and the heads it reads are the authority's.
 """
 
 from __future__ import annotations
@@ -41,7 +41,6 @@ from operator import itemgetter
 from typing import Any
 
 from server.core import governance_journal, label_scope, naming, pg
-from server.core.caller_regex import compile_caller_regex
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -174,7 +173,7 @@ class _Tombstoner:
             ch=self.ch,
             namespace=ns,
             skip=stays,
-            # `stays` judges the current text, and after a refused commit the version that
+            # `stays` judges the current version, and after a refused commit the one that
             # commit judged.
             strong=True,
         )
@@ -237,13 +236,12 @@ async def sweep_pattern(
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
 
-    if pattern_type == "regex":
-        # ClickHouse's match() is RE2: a pattern RE2 refuses is the caller's to fix, and
-        # RE2's reason names only the pattern.
-        try:
-            compile_caller_regex(pattern)
-        except ValidationError as e:
-            return SweepResult(pattern_id, 0, 0, False, error=e.message[:200])
+    # ClickHouse's match() is RE2: a pattern the write path cannot run is the caller's to
+    # fix, and the reason names only the pattern.
+    try:
+        matches = _matcher(pattern, pattern_type)
+    except ValidationError as e:
+        return SweepResult(pattern_id, 0, 0, False, error=e.message[:200])
     ch = ch or _default_client()
     authority = pg.enabled()
     where, params = sweep_where(pattern_type, scope, namespace)
@@ -258,15 +256,14 @@ async def sweep_pattern(
         org, None if scoped is None else naming.key_names(scoped), owed=pg_memory.MEMORY_ROW
     )
     try:
-        # ClickHouse's match, which judges each head again.
-        matches = _matcher(pattern, pattern_type)
         # A write acts on what it reads: a row published moments ago is matched too.
         with sequential_reads():
             # A page of the matches the caller reads and one of the rest, so a match it
             # cannot read never takes a read one's place or reads as more to sweep.
             rows = await ch.query_all(
                 f"""
-                SELECT memory_id, namespace, {served} AS served FROM loom.memory FINAL
+                SELECT memory_id, namespace, version, {served} AS served
+                FROM loom.memory FINAL
                 WHERE {where}
                 -- the rows a person stands behind come last: the sweep leaves them where
                 -- the rule is on
@@ -286,7 +283,11 @@ async def sweep_pattern(
             pattern_id, 0, 0, False, error=f"the match query failed ({caller_text(e)})"
         )
 
+    seen_at = {(str(r["namespace"]), str(r["memory_id"])): int(r["version"]) for r in rows}
+
     def no_match(head: Any) -> bool:
+        if seen_at.get((str(head.namespace), str(head.memory_id))) == int(head.version):
+            return False  # the version the statement matched
         return not matches(stored_value_text(head))
 
     read = [(str(r["namespace"]), str(r["memory_id"])) for r in rows if r["served"]]
