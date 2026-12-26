@@ -15,11 +15,15 @@ WORKER = "graph_relink"
 
 # The legs of one namespace, in the order a sweep runs them. The first two give the
 # stored row links their row's sort key; their place is one row id, never the five
-# elements the build before reads as a place inside `triple_keys`.
+# elements the build before reads as a place inside `triple_keys`. Only a namespace
+# read whole runs them (`KEY_LEGS`): every build that serves now writes the key.
 TRIPLE_LINK_KEYS, PAIR_LINK_KEYS = "triple_link_keys", "pair_link_keys"
 TRIPLE_KEYS, PAIR_KEYS, CARRIED = "triple_keys", "pair_keys", "carried"
 KEPT, DECLARED = "kept", "declared_pairs"
 LEGS = (TRIPLE_LINK_KEYS, PAIR_LINK_KEYS, TRIPLE_KEYS, PAIR_KEYS, CARRIED, KEPT, DECLARED)
+KEY_LEGS = (TRIPLE_LINK_KEYS, PAIR_LINK_KEYS)
+# The legs whose place is a row id in a full sweep and a row's sort key in a later one.
+ROW_LEGS = (CARRIED, DECLARED)
 
 # The hash of a link that says a row's key named a fact the row does not hold now.
 NO_VALUE = ""
@@ -39,10 +43,12 @@ class Cursor:
     the sweep under way the namespace it is in, the leg of that namespace and the last
     key that leg read. Every namespace that sorts before (`org`, `namespace`) is done.
     `began` is when the sweep under way began and `since` when the one before it did
-    (ISO, UTC; empty for none). `keyed` counts the sweeps finished since a sweep keys
-    the row links: a read finds a link's row by that key. `orgs_began` and `orgs_since`
-    are the least org registry `change_seq` the same two sweeps judged orgs by
-    (`org_registry.work_seq`; 0 off a cell)."""
+    (ISO, UTC; empty for none). A sweep with no `since` reads every key link and row:
+    the full sweep a build runs first. `keyed` counts the sweeps finished since a sweep
+    keys the row links: a read finds a link's row by that key. `orgs_began` and
+    `orgs_since` are the least org registry `change_seq` the same two sweeps judged orgs
+    by (`org_registry.work_seq`; 0 off a cell). `build` is the build that started the
+    last full sweep, or the one under way."""
 
     sweeps: int = 0
     org: str = ""
@@ -54,6 +60,7 @@ class Cursor:
     keyed: int = 0
     orgs_began: int = 0
     orgs_since: int = 0
+    build: str = ""
 
     def passed(self, org: str, namespace: str) -> bool:
         """Whether a sweep that keys links has gone past the namespace."""
@@ -63,32 +70,41 @@ class Cursor:
         """How far the pass is, to compare two cursors of one worker."""
         return (self.keyed, self.sweeps, self.org, self.namespace)
 
-    def written_since(self) -> datetime | None:
+    def written_since(self, landing: timedelta = timedelta()) -> datetime | None:
         """The time from which a sweep reads key links and rows: a key link seen, or a
-        row whose head was written, from `since` on, less the clock margin. None in a
-        first sweep, which reads every one."""
+        row whose head was written, from `since` on, less the clock margin and `landing`,
+        how long after its time a write can still land. None in a full sweep, which
+        reads every one."""
         try:
-            return datetime.fromisoformat(self.since) - _CLOCK_MARGIN if self.since else None
+            since = datetime.fromisoformat(self.since) if self.since else None
         except ValueError:
             return None
+        return since - _CLOCK_MARGIN - landing if since else None
 
     def text(self) -> str:
-        """The cursor as the status row stores it: ten elements, of which the build
-        before reads the first eight as its own, and the last two are the registry seqs.
+        """The cursor as the status row stores it: twelve elements, of which a build
+        before reads the first eight or ten as its own; the ninth and tenth are the
+        registry seqs, the eleventh the build of the last full sweep and the twelfth a
+        later sweep's place in a row leg. A build before reads a place there as a row
+        id, so that place is stored apart and such a build reads the leg from its start.
         What is too long to store is left blank, the last key first, then the leg, then
         the namespace: the next pass reads from the start of what is left."""
         when = [self.sweeps, self.began, self.since]
-        last = [self.keyed, self.orgs_began, self.orgs_since]
-        for where in (
-            [self.org, self.namespace, self.leg, list(self.after)],
-            [self.org, self.namespace, self.leg, []],
-            [self.org, self.namespace, "", []],
-            [self.org, "", "", []],
+        rest = [self.keyed, self.orgs_began, self.orgs_since, self.build]
+        after, key = list(self.after), []
+        if self.leg in ROW_LEGS and len(self.after) > 1:
+            after, key = [], after
+        for where, last in (
+            ([self.org, self.namespace, self.leg, after], key),
+            ([self.org, self.namespace, self.leg, []], []),
+            ([self.org, self.namespace, "", []], []),
+            ([self.org, "", "", []], []),
         ):
-            text = json.dumps([*when, *where, *last], ensure_ascii=False, separators=_COMPACT)
+            parts = [*when, *where, *rest, last]
+            text = json.dumps(parts, ensure_ascii=False, separators=_COMPACT)
             if len(text) <= MAX_CURSOR:
                 return text
-        return json.dumps([*when, "", "", "", [], *last], separators=_COMPACT)
+        return json.dumps([*when, "", "", "", [], *rest, []], separators=_COMPACT)
 
     @classmethod
     def parse(cls, text: str) -> Cursor:
@@ -109,7 +125,8 @@ class Cursor:
         if len(parts) < 8 or not isinstance(parts[7], int):
             return cls(sweeps, since=since)
         leg = parts[5] if parts[5] in LEGS else LEGS[0]
-        after = parts[6] if isinstance(parts[6], list) else []
+        key = parts[11] if len(parts) > 11 and isinstance(parts[11], list) else []
+        after = key or (parts[6] if isinstance(parts[6], list) else [])
         keyed = max(parts[7], 0)
         return cls(
             sweeps,
@@ -122,6 +139,7 @@ class Cursor:
             keyed,
             _seq(parts, 8),
             _seq(parts, 9),
+            parts[10] if len(parts) > 10 and isinstance(parts[10], str) else "",
         )
 
 

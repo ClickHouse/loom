@@ -28,18 +28,36 @@ runs seven legs in each:
   row stores and its value still names: a link at its current value, as a revision
   that sends no entities keeps them (`set_entities.revision_entities`).
 
-A first sweep reads every key link and every row. A later one reads, for the third and
-fourth legs, the key links seen since the sweep before it began, and for the last three,
-which read a row's text, the rows whose head was written since then. A row written since
-under a key link seen before was written by a build that links its own facts, and holds
-nothing by that link, so a later sweep that skips it misses only a link at `NO_VALUE`,
-which changes no judgement. Every writer stamps a key link with the time it lands, a
-replayed write too (`projections.write_entity_triples`). A sweep passes the namespaces
-of an org that is not active, and reads every key link and row of an org whose registry
-row changed since the sweep before began (`org_registry.changed_since`): an org made
-active again holds writes from before its suspension that no window since holds. A
-deleting or deleted org is never active again. A pass that finds the cell gate shut
-stops where it is, so the sweep passes no active org.
+The first sweep a build starts is a full one: it reads every key link and every row and
+runs all seven legs. The cursor names the build that started the last full sweep
+(`Cursor.build`), so a build that finds another named there starts one, and covers what
+an earlier build wrote, one that links less among them. A later sweep reads, for the
+third and fourth legs, the key links seen since the sweep before it began, and for the
+last three, which read a row's text, the rows whose head was written since then, from
+that time less the clock margin and the bound on an insert's landing. It runs neither
+key leg: every build that serves now writes a link with its row's key, and the full
+sweep keyed those an earlier build stored without one. A row written since under a key
+link seen before was written by a build that links its own facts, and holds nothing by
+that link, so a later sweep that skips it misses only a link at `NO_VALUE`, which
+changes no judgement. Every writer stamps a key link with the time it lands, a replayed
+write too (`projections.write_entity_triples`). A sweep passes the namespaces of an org
+that is not active, and reads every key link and row of an org whose registry row
+changed since the sweep before began (`org_registry.changed_since`), as a full sweep
+does: an org made active again holds writes from before its suspension that no window
+since holds. A deleting or deleted org is never active again. A pass that finds the cell
+gate shut stops where it is, so the sweep passes no active org.
+
+Each leg reads a page as a key range of one table, in that table's order. A full sweep's
+carried and declared legs page through the row ids of the link table; a later sweep's
+through the sort keys of `loom.memory` with a version written since, which the table's
+minmax index on `updated_at` finds without reading the other granules, and the links of
+those rows are read by their ids. Two reads of a later sweep are not cut by its window,
+and one is cut only to whole parts. The list of namespaces reads each link's org and
+namespace once a sweep (`store.namespaces_from`), and the kept leg reads the namespace's
+range of `loom.memory` for its retired rows (`store.retired_page`). The third and fourth
+legs read the namespace's range of their key-link table in every part that holds a link
+seen since (`store.unlinked_page`): the key-link tables are partitioned by the month of
+`seen_at`, a column in neither their sort key nor a skip index.
 
 A page reads its heads under FINAL in two steps: the sort keys of its rows, then the
 heads of those keys, so the merge covers only their granules (`store.sql.heads_sql`).
@@ -56,11 +74,12 @@ from __future__ import annotations
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
-from server.core import org_registry, pg
+from server import __version__
+from server.core import org_registry, pg, rmt_carry
 from server.core.datetimes import naive_utc_now
 from server.memory.app import (
     graph_holders,
@@ -75,6 +94,7 @@ from server.memory.domain.graph_relink import (
     CARRIED,
     DECLARED,
     KEPT,
+    KEY_LEGS,
     LEGS,
     PAIR_KEYS,
     PAIR_LINK_KEYS,
@@ -85,6 +105,7 @@ from server.memory.domain.graph_relink import (
 from server.memory.store import graph_relink as store
 from server.memory.store import pg_memory
 from server.memory.store.rows import parse_memory_value
+from server.settings import settings
 from server.workers import pass_context
 
 # Key links, rows of their keys, or rows, one page reads.
@@ -149,6 +170,9 @@ async def relink(
     seq = org_registry.work_seq()
     if not cursor.began:
         cursor = replace(cursor, began=await _sweep_start(refused), orgs_began=seq)
+        if cursor.build != this_build():
+            # This build has run no full sweep: this one is, and reads every row.
+            cursor = replace(cursor, since="", orgs_since=0, build=this_build())
     # A sweep's seq is the least its passes judged orgs by: a pass in another process
     # can judge by an older map.
     progress.cursor = replace(cursor, orgs_began=min(cursor.orgs_began, seq))
@@ -172,7 +196,11 @@ async def relink(
         if len(names) <= _NAMESPACES:
             # The next sweep reads what was written since this one began.
             progress.cursor = Cursor(
-                at.sweeps + 1, since=at.began, keyed=at.keyed + 1, orgs_since=at.orgs_began
+                at.sweeps + 1,
+                since=at.began,
+                keyed=at.keyed + 1,
+                orgs_since=at.orgs_began,
+                build=at.build,
             )
             progress.swept = True
         else:
@@ -180,6 +208,12 @@ async def relink(
         pass_context.set_cursor(progress.cursor.text())
         if progress.swept:
             return progress
+
+
+def this_build() -> str:
+    """The build a full sweep is recorded under: its release and the commit it was built
+    from (empty in a source run, which counts as one build per release)."""
+    return f"{__version__}+{settings.build_commit}"
 
 
 async def _sweep_start(refused: list[str]) -> str:
@@ -203,16 +237,22 @@ _Leg = Callable[[Any, Cursor, Progress, int], Awaitable["store.Page | store.Reti
 async def _changed_orgs(at: Cursor) -> frozenset[str]:
     """The orgs whose registry row changed since the sweep before `at`'s began. One that
     sweep passed and that is active again holds writes no later window holds."""
-    since = at.written_since()
+    since = _written_since(at)
     if since is None:
-        return frozenset()  # a first sweep reads every key link and row
+        return frozenset()  # a full sweep reads every key link and row
     return frozenset(await org_registry.changed_since(at.orgs_since, since))
+
+
+def _written_since(at: Cursor) -> datetime | None:
+    """Where the sweep `at` is in reads from, also for a write that landed up to the
+    insert bound after the time it carries."""
+    return at.written_since(timedelta(seconds=rmt_carry.send_bound_s()))
 
 
 def _since(at: Cursor, progress: Progress) -> datetime | None:
     """Where a leg's read in `at`'s namespace starts: at its first key link or row
-    (None) in an org the pass reads whole, else at `at.written_since()`."""
-    return None if at.org in progress.whole else at.written_since()
+    (None) in an org the pass reads whole, else at `_written_since(at)`."""
+    return None if at.org in progress.whole else _written_since(at)
 
 
 def _at_namespace(at: Cursor, org: str, namespace: str) -> Cursor:
@@ -241,7 +281,10 @@ async def _relink_namespace(ch: Any, progress: Progress, budget: _Budget, page: 
         KEPT: _link_kept,
         DECLARED: _link_declared_pairs,
     }
+    windowed = _since(progress.cursor, progress) is not None
     for leg in LEGS[LEGS.index(progress.cursor.leg) :]:
+        if windowed and leg in KEY_LEGS:
+            continue
         if progress.cursor.leg != leg:
             progress.cursor = replace(progress.cursor, leg=leg, after=())
         while True:
@@ -382,16 +425,34 @@ async def _insert_pair_links(ch: Any, at: Cursor, links: list[plan.PairLink]) ->
         )
 
 
-async def _link_carried(ch: Any, at: Cursor, progress: Progress, page: int) -> store.Page:
-    read = await store.rows_linking_another_value(
-        ch,
-        store.TRIPLES,
-        org=at.org,
-        namespace=at.namespace,
-        after=at.after[0] if at.after else "",
-        limit=page,
-        since=_since(at, progress),
+async def _rows_page(
+    ch: Any, tables: store.LinkTables, at: Cursor, progress: Progress, page: int
+) -> store.Page:
+    """A page of the carried or declared leg: the rows of the next `page` ids of the
+    link table, or in a namespace read from a time, of the next `page` sort keys with a
+    version written since; with the facts each links only at a value it does not hold
+    now. A place of the other kind starts the leg again."""
+    scope = {"org": at.org, "namespace": at.namespace}
+    since = _since(at, progress)
+    if since is None:
+        after_id = at.after[0] if len(at.after) == 1 else ""
+        ids = await store.link_page(ch, tables, **scope, after=after_id, limit=page)
+        if not ids:
+            return store.Page(False, (), [])
+        found = await store.rows_linking_another_value(ch, tables, **scope, rows=ids)
+        return store.Page(len(ids) == page, (ids[-1],), found)
+    after = at.after if len(at.after) == 4 else ()
+    keys = await store.written_keys(ch, **scope, after=after, limit=page, since=since)
+    if not keys:
+        return store.Page(False, (), [])
+    found = await store.written_rows_linking_another_value(
+        ch, tables, **scope, keys=keys, since=since
     )
+    return store.Page(len(keys) == page, keys[-1], found)
+
+
+async def _link_carried(ch: Any, at: Cursor, progress: Progress, page: int) -> store.Page:
+    read = await _rows_page(ch, store.TRIPLES, at, progress, page)
     if read.candidates:
         scope = _scope(at)
         ids = sorted({c.memory_id for c in read.candidates})
@@ -432,15 +493,7 @@ async def _link_kept(ch: Any, at: Cursor, progress: Progress, page: int) -> stor
 
 
 async def _link_declared_pairs(ch: Any, at: Cursor, progress: Progress, page: int) -> store.Page:
-    read = await store.rows_linking_another_value(
-        ch,
-        store.PAIRS,
-        org=at.org,
-        namespace=at.namespace,
-        after=at.after[0] if at.after else "",
-        limit=page,
-        since=_since(at, progress),
-    )
+    read = await _rows_page(ch, store.PAIRS, at, progress, page)
     if read.candidates:
         values = await store.values_of(
             ch,

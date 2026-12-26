@@ -806,11 +806,13 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
     and the same rows read again), the insert that keys a slice, a page of key links
     with the rows that lack a link (the first page, one after a key link and one inside
     a key link, every key link and those seen since a time), the rest of what a page's
-    rows lack, the rows linking a fact at another value (every row, and those written
-    since a time), the rows retired behind another and their heads, the links and
-    values of a page's rows, and the write path's judgement of a page's rows as the
-    relink reads it, with heads in two steps: the triples and pairs a row holds by its
-    key's link, the links of what a row carries, and the rows along a retirement."""
+    rows lack, a page of the row ids the links name and one of the sort keys written
+    since a time, the rows linking a fact at another value (of given ids, and of given
+    sort keys written since a time), the rows retired behind another and their heads,
+    the links and values of a page's rows, and the write path's judgement of a page's
+    rows as the relink reads it, with heads in two steps: the triples and pairs a row
+    holds by its key's link, the links of what a row carries, and the rows along a
+    retirement."""
     from datetime import datetime
     from types import SimpleNamespace
 
@@ -833,10 +835,14 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
         await store.unlinked_page(ch, tables, **scope, after=(), limit=10, since=None)
         await store.unlinked_page(ch, tables, **scope, after=(*key, ""), limit=10, since=since)
         await store.unlinked_page(ch, tables, **scope, after=(*key, row), limit=10, since=None)
-        await store.rows_linking_another_value(ch, tables, **scope, after="", limit=10, since=None)
-        await store.rows_linking_another_value(
-            ch, tables, **scope, after=row, limit=10, since=since
+        await store.link_page(ch, tables, **scope, after="", limit=10)
+        await store.link_page(ch, tables, **scope, after=row, limit=10)
+        await store.rows_linking_another_value(ch, tables, **scope, rows=[row])
+        await store.written_rows_linking_another_value(
+            ch, tables, **scope, keys=[("bot", "u1", "s1", "k1")], since=since
         )
+    await store.written_keys(ch, **scope, after=(), limit=10, since=since)
+    await store.written_keys(ch, **scope, after=("bot", "u1", "s1", "k1"), limit=10, since=since)
     await store.unlinked_of_rows(ch, store.PAIRS, **scope, rows=[row])
     await store.retired_page(ch, **scope, after=(), limit=10, since=None)
     await store.retired_page(ch, **scope, after=("bot", "u1", "s1", "k1"), limit=10, since=since)

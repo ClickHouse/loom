@@ -348,7 +348,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `live_specs` | `ReplacingMergeTree(version)` | `(org, namespace, source_name, spec_digest, operation)` |  |  |  |
 | `llm_response_cache` | `ReplacingMergeTree(created_at)` | `(model, key)` |  | `created_at + toIntervalDay(7)` |  |
 | `machine_identities` | `ReplacingMergeTree(version)` | `name` |  |  |  |
-| `memory` | `ReplacingMergeTree(version)` | `(org, namespace, agent, user_id, session_id, memory_key)` | `toYYYYMM(created_at)` |  | 12 skip index (bloom_filter, minmax, ngrambf_v1, set) |
+| `memory` | `ReplacingMergeTree(version)` | `(org, namespace, agent, user_id, session_id, memory_key)` | `toYYYYMM(created_at)` |  | 13 skip index (bloom_filter, minmax, ngrambf_v1, set) |
 | `memory_ask_precedents` | `ReplacingMergeTree(version)` | `(org, namespace, precedent_key)` |  | `created_at + toIntervalDay(30)` |  |
 | `memory_belief_sources` | `ReplacingMergeTree(created_at)` | `(org, namespace, memory_key, evidence_id)` |  |  |  |
 | `memory_categories` | `ReplacingMergeTree(created_at)` | `(org, namespace, memory_key, category_id)` |  |  |  |
