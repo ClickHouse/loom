@@ -4926,8 +4926,9 @@ loom call collection.settings_set org=acme namespace=col-plans decision_categori
 A decision mined from a conversation names a person only where a quote says so. The
 model proposes a decision maker, an owner and a due date, each with the quote that states
 it; Loom stores one only when that quote is found in the conversation's text within one
-turn, that turn names a speaker, and a verb the quote holds says it of the person the
-model proposed, `I` reading as the speaker. Each verb is read in the whole sentence that
+turn, that turn names a speaker and a person wrote it (a bot's, an integration's or an
+agent's turn states no one), and a verb the quote holds says it of the person the model
+proposed, `I` reading as the speaker. Each verb is read in the whole sentence that
 holds it, so a condition or a question the quote leaves out still counts: quoting "I'll
 ship it Friday" from "If the load test passes, I'll ship it Friday." commits no one. A
 sentence ends at a closing mark, a blank line, a list item's line or the dot after a
@@ -4965,30 +4966,42 @@ Lee") name no one person:
   of: an ISO date, a day name (the next such day after the day the quote was said),
   `today`, `tomorrow`, `end of week` (its Friday), `next week` (its Monday) or
   `end of month`, read on the day the quote was said in `LOOM_DEPLOYMENT_TIME_ZONE`
-  (default UTC). Other wording ("by the end of next week", "Friday after next", "next
-  Friday", "on Fridays", "Friday the 13th", "Friday, March 20") sets no due date, even
-  where the quote holds only its "next week" or "Friday", while words after the date
-  that place it against no other day leave it as it is ("by Friday, before the freeze"
-  is Friday); the turn's words for the date are kept in `due_text`.
+  (default UTC). A turn that keeps no time of its own, as on a meeting page, is read on
+  the day the meeting was held, never the day the page was last edited, and with neither
+  a relative date sets none. Other wording ("by the end of next week", "Friday after
+  next", "next Friday", "on Fridays", "Friday the 13th", "Friday, March 20") sets no due
+  date, even where the quote holds only its "next week" or "Friday", while words after
+  the date that place it against no other day leave it as it is ("by Friday, before the
+  freeze" is Friday); the turn's words for the date are kept in `due_text`.
 
 Each is stored with basis `stated`, the person by the name the quote gives, less any
 capitalised words before the name the model proposed ("Ultimately Dana decided" stores
-Dana) ([who decided, who owns it](tasks-and-decisions.md#who-decided-who-owns-it)). An
-issue thread whose head names one assignee (`Assignee: <name>`) and no quoted owner
-gives that person as its decisions' owner with basis `field`: a lead, unconfirmed until
-a person confirms or corrects it. A line that lists people ("Dana, Sam", "Dana and Sam")
-or holds a placeholder for no one ("Unassigned", "none") gives no lead; a writer leaves
-the line out for an issue no one is assigned. A mined decision with no attribution
-stores no decision maker: the mining agent is only its writer. Until every live server
-keeps the people fields, a mined decision stores none of them.
+Dana) ([who decided, who owns it](tasks-and-decisions.md#who-decided-who-owns-it)), and
+with the person keys of the conversation's participant the quote names, which the
+conversation's writer identified: the speaker for `I` or the speaker's own name, else
+the one participant of that name, else the one whose name holds it ("Dana" of "Dana
+Smith"). A name no participant answers to, or several do, is stored with no keys, and a
+name is never looked up anywhere else. A keyed person gets the decision's
+`decision:maker:` or `decision:owner:` tags, which the owner and maker filters and person
+erasure read. An issue thread whose head names one assignee (`Assignee: <name>`, which
+a Linear issue's document holds) and no quoted owner gives that person as its decisions'
+owner with basis `field`: a lead, unconfirmed until a person confirms or corrects it,
+keyed as the thread's participant with that display name, or by name alone when the
+assignee never wrote in the thread. A line that lists people ("Dana, Sam", "Dana and
+Sam") or holds a placeholder for no one ("Unassigned", "none") gives no lead; a writer
+leaves the line out, or empty, for an issue no one is assigned. A mined decision with no
+attribution stores no decision maker: the mining agent is only its writer. Until every
+live server keeps the people fields, a mined decision stores none of them.
 
 Each run of a conversation sets the people of the decisions it restates as well as the
 new ones: a decision mined before every server kept people, or restated in a thread that
 has since named its owner, gains them, while the rest of its row stays as it is. A stated
 decision maker, or a stated owner and the due date it committed to, that a later run's
-reply leaves out is kept; an assignee lead is read from the issue's head as it is on each
-run. A decision whose outcome is recorded keeps the people it has, since recording it
-again would lose the outcome.
+reply leaves out is kept while that run restates the decision as stored; a run that
+finds the decision changed records only the people its own quotes state of it. An
+assignee lead is read from the issue's head as it is on each run. A decision whose
+outcome is recorded keeps the people it has, since recording it again would lose the
+outcome.
 
 A decision mined only from documents that have all left every read (deleted, moved to
 another namespace, retired by a sync or a source's removal, expired) is retired by the

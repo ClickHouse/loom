@@ -219,9 +219,11 @@ describe("text rows", () => {
   });
 
   // Fails when a category is sent in a form the server refuses (upper case, runs of
-  // spaces) or twice, or an emptied list is not sent as [], which restores the defaults.
+  // spaces) or twice, or an emptied list is not sent as [], which restores the defaults;
+  // or when the row is not marked as one only an admin changes, as the server holds it.
   it("send a list of words as the server stores it", () => {
     const words = SETTING_FIELDS.find((f) => f.name === "decision_categories")!;
+    expect(words).toMatchObject({ tab: "governance", control: "words", adminOnly: true });
     expect(isDraftRow(words)).toBe(true);
     expect(sentValue(words, " Billing,  data   platform, billing ,")).toEqual({
       decision_categories: ["billing", "data platform"],

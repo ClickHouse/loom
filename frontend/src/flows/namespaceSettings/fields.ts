@@ -91,6 +91,7 @@ export const SETTING_FIELDS: readonly SettingField[] = [
     governance: false,
     label: "Decision categories",
     control: "words",
+    adminOnly: true,
   },
   {
     name: "label_settings",

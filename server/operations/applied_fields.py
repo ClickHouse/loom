@@ -81,8 +81,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # nothing that proves a default answer set. A call that sends only
     # `facet_person_grouping`, a default answer set or label settings sends no setting that
     # server knows, so it refuses it with a 422 (`supply at least one collection setting`)
-    # and stores nothing. A server that does not keep decision categories names
-    # `decision_categories` there too.
+    # and stores nothing. A server that does not keep decision categories treats
+    # `decision_categories` alike: it names the field in `ignored_args` beside another
+    # setting it writes, and refuses a call that sends only the list with that 422.
     "collection.settings_set": {
         "assistant_default_namespaces": "",
         "attribution_opt_out_add": "",

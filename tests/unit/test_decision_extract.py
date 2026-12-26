@@ -6083,6 +6083,45 @@ async def test_a_restated_decision_gains_the_people_a_later_run_states(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_only_a_restated_decision_keeps_the_people_a_reply_leaves_out(monkeypatch) -> None:
+    """Fails when a decision the conversation now states otherwise is rewritten with the
+    decision maker, owner or due date a quote stated of it before, which no quote states
+    of the new outcome, or when a restated one rewritten for its row loses them."""
+    from server.memory.app import decision_gates
+    from server.memory.domain.decision_people import People, PersonRef, to_record
+
+    async def people_ready() -> bool:
+        return True
+
+    monkeypatch.setattr(decision_gates, "people_ready", people_ready)
+    stated = People(
+        decision_maker=PersonRef("Dana"),
+        decision_maker_basis="stated",
+        owner=PersonRef("Quinn Ito"),
+        owner_basis="stated",
+        due=datetime(2026, 11, 6).date(),
+        due_basis="stated",
+        due_text="by Friday",
+    )
+    cand = _pledged()
+    # Restated, with its row's files stale: rewritten, the stored people kept.
+    world = _World(monkeypatch, [cand])
+    _pledge_chat(monkeypatch, world)
+    world.record(_key(cand), {**_same_fields(cand), **to_record(stated)}, files=["src/Old.cpp"])
+    report = await _run()
+    assert report.records[0].action == "revised" and world.people == [stated]
+
+    # Stated otherwise now: the support check finds the stored decision gone.
+    before = {**_same_fields(cand), "outcome": "keep a hash set", "reasoning": "it fits in memory"}
+    world = _World(monkeypatch, [cand])
+    _pledge_chat(monkeypatch, world)
+    world.record(_key(cand), {**before, **to_record(stated)})
+    report = await _run()
+    assert report.records[0].action == "revised" and world.people == [People()]
+    assert world.recorded[0].outcome == cand["outcome"]
+
+
+@pytest.mark.asyncio
 async def test_a_document_stamped_as_a_pr_description_reads_as_a_design_document(
     monkeypatch,
 ) -> None:

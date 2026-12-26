@@ -7,14 +7,15 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from pydantic import BaseModel
 
 from server.identity.app import decision_categories as categories_app
-from server.knowledge.domain.discussion import ITEM_TYPES, Turn, TurnMap
+from server.knowledge.domain.discussion import ITEM_TYPES, AuthorKind, Participant, Turn, TurnMap
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
+from server.knowledge.domain.transcripts import speaker_ref
 from server.memory.app import decision_extract as de
 from server.memory.domain import decision_extract as dx
 from server.memory.domain.decision_categories import (
@@ -301,7 +302,8 @@ async def test_mining_reads_the_stored_list_else_the_defaults(
 class _Line:
     speaker: str
     text: str
-    said_at: datetime
+    said_at: datetime | None
+    author_kind: AuthorKind | Literal[""] = ""
 
 
 _LINES = (
@@ -354,9 +356,15 @@ _LINES = (
 _CONDITIONAL = "If the load test passes, I'll ship the refund form Friday"
 
 
-def _located(head: str = "", lines: tuple[_Line, ...] = _LINES, *, label: str = ": ") -> de.Located:
+def _located(
+    head: str = "",
+    lines: tuple[_Line, ...] = _LINES,
+    *,
+    label: str = ": ",
+    people: tuple[Participant, ...] = (),
+) -> de.Located:
     """A chat whose paragraphs are `lines`, each a turn of its speaker whose name opens it
-    before `label`, after `head`."""
+    before `label`, after `head`, and placed on the one of `people` of that name."""
     text, turns = head, []
     for n, line in enumerate(lines, start=1):
         start = len(text)
@@ -365,7 +373,7 @@ def _located(head: str = "", lines: tuple[_Line, ...] = _LINES, *, label: str = 
             Turn(
                 turn_id=n,
                 speaker=line.speaker,
-                speaker_ref=-1,
+                speaker_ref=speaker_ref(line.speaker, people),
                 offset_start_ms=None,
                 offset_end_ms=None,
                 said_at=line.said_at,
@@ -373,11 +381,12 @@ def _located(head: str = "", lines: tuple[_Line, ...] = _LINES, *, label: str = 
                 char_end=len(text) - 2,
                 permalink="",
                 asr_confidence=None,
+                author_kind=line.author_kind,
             )
         )
     item_time = lines[0].said_at
     tm = TurnMap(
-        "chat", "slack_thread", item_time, "turn", None, "", "", (), tuple(turns), (), False
+        "chat", "slack_thread", item_time, "turn", None, "", "", people, tuple(turns), (), False
     )
     return de.Located(doc_text=text, turn_map=tm, origin="chat", item_time=item_time)
 
@@ -631,8 +640,82 @@ def test_no_turn_map_states_no_one() -> None:
     assert de._stated_people(cand, de.Located(loc.doc_text, None, "", None)) == People()
 
 
+def test_a_quoted_person_is_keyed_as_the_participant_the_quote_names() -> None:
+    """Fails when a mined person is stored without the person keys of the conversation's
+    participant the quote names (the speaker for `I`, else the one participant of that
+    name or whose name holds it), or with keys a name gives no single person."""
+    ben = Participant("Ben Okafor", "", "U1", person_keys=("k-ben",))
+    quinn = Participant("Quinn Ito", "", "U2", person_keys=("k-quinn",))
+    dana = Participant("Dana Smith", "", "U3", person_keys=("k-dana",))
+    loc = _located(people=(ben, quinn, dana))
+    cand = _cand(
+        decision_maker="Dana",
+        maker_evidence="Dana decided on a second approver",
+        owner="Quinn Ito",
+        owner_evidence="I will update the refund form by Friday",
+    )
+    people = de._stated_people(cand, loc)
+    assert people.decision_maker == PersonRef("Dana", ("k-dana",))
+    assert people.owner == PersonRef("Quinn Ito", ("k-quinn",))
+    maker = _cand(decision_maker="Dana", maker_evidence="Dana decided on a second approver")
+    for named, keys in (
+        # The one participant of that very name, over one whose name only holds it.
+        ((ben, Participant("Dana", "", "U4", person_keys=("k-d",)), dana), ("k-d",)),
+        # Two whose names hold it, one that names someone else, a bot of that name.
+        ((ben, dana, Participant("Dana Lee", "", "U5", person_keys=("k-lee",))), ()),
+        ((ben, Participant("Dan Smith", "", "U6", person_keys=("k-dan",))), ()),
+        ((ben, Participant("Dana", "", "B1", non_human=True, person_keys=("k-bot",))), ()),
+    ):
+        got = de._stated_people(maker, _located(people=named)).decision_maker
+        assert got == PersonRef("Dana", keys), named
+
+
+@pytest.mark.parametrize(
+    ("line", "people"),
+    [
+        (_Line("Deploy Bot", "I'll retry the refund job Friday.", _LINES[1].said_at, "bot"), ()),
+        (_Line("Helper", "I'll retry the refund job Friday.", _LINES[1].said_at, "agent"), ()),
+        (
+            _Line("Deploy Bot", "I'll retry the refund job Friday.", _LINES[1].said_at),
+            (Participant("Deploy Bot", "", "B1", non_human=True),),
+        ),
+    ],
+)
+def test_a_turn_no_person_wrote_states_no_one(line: _Line, people: tuple[Participant, ...]) -> None:
+    """Fails when a bot's, an integration's or an agent's turn is stored as a person's
+    commitment or attribution."""
+    quote = line.text.removesuffix(".")
+    loc = _located(lines=(line,), people=people)
+    cand = _cand(owner=line.speaker, owner_evidence=quote, due_text="Friday", due_evidence=quote)
+    assert de._stated_people(cand, loc) == People()
+    said = replace(line, text="I decided on a second approver.")
+    maker = _cand(decision_maker=line.speaker, maker_evidence="I decided on a second approver")
+    assert de._stated_people(maker, _located(lines=(said,), people=people)) == People()
+
+
+def test_a_turn_with_no_said_time_reads_a_relative_date_on_the_day_it_was_held() -> None:
+    """Fails when a meeting page's turn, which keeps no time, has its relative due date
+    read from the day the document was last edited, or a relative date with no day to
+    read it on is stored."""
+    quote = "I will update the refund form by Friday"
+    loc = _located(lines=(_Line("Quinn Ito", f"{quote}.", None),))
+    assert loc.turn_map is not None
+    # Held on a Wednesday, edited the next Monday.
+    held = replace(loc.turn_map, item_time=_LINES[0].said_at)
+    edited = replace(loc, turn_map=held, item_time=datetime(2026, 11, 9, 12, 0, tzinfo=UTC))
+    cand = _cand(owner="Quinn Ito", owner_evidence=quote, due_text="by Friday", due_evidence=quote)
+    assert de._stated_people(cand, edited).due == date(2026, 11, 6)
+    unheld = replace(edited, turn_map=replace(held, item_time=None))
+    assert de._stated_people(cand, unheld) == _OWNED
+    # An ISO date needs no day to be read on.
+    iso = "I will update the refund form by 2026-11-20"
+    loc = _located(lines=(_Line("Quinn Ito", f"{iso}.", None),))
+    cand = _cand(owner="Quinn Ito", owner_evidence=iso, due_text="2026-11-20", due_evidence=iso)
+    assert de._stated_people(cand, loc).due == date(2026, 11, 20)
+
+
 def _source(assignee: str = "") -> Any:
-    return type("S", (), {"assignee": assignee})()
+    return type("S", (), {"assignee": PersonRef(assignee) if assignee else None})()
 
 
 @pytest.mark.parametrize(
@@ -647,10 +730,31 @@ def _source(assignee: str = "") -> Any:
     ],
 )
 def test_an_issue_assignee_is_an_owner_lead(item_type: str, head: str, assignee: str) -> None:
-    assert de._assignee(item_type, _located(head).doc_text) == assignee
+    lead = de._assignee(item_type, _located(head))
+    assert lead == (PersonRef(assignee) if assignee else None)
     people = de._people_of(_source(assignee), de._Kept(max_per_section=3), "k", {})
-    assert people.owner == (PersonRef(assignee) if assignee else None)
+    assert people.owner == lead
     assert people.owner_basis == ("field" if assignee else None)
+
+
+def test_an_assignee_who_wrote_in_the_thread_is_keyed_as_that_participant() -> None:
+    """Fails when the assignee lead is stored without the keys of the thread's participant
+    of that display name, or with the keys of a participant by another name, a bot of the
+    same name, or one of two people who share it."""
+    head = "Issue: Refunds\nAssignee: Priya Rao\n\n"
+    priya = Participant("Priya Rao", "", "U1", person_keys=("k-priya",))
+    lines = (_Line("Priya Rao", "I looked at the old refunds.", _LINES[0].said_at),)
+    assert de._assignee("issue_thread", _located(head, lines, people=(priya,))) == PersonRef(
+        "Priya Rao", ("k-priya",)
+    )
+    others = (
+        (Participant("Priya", "", "U2", person_keys=("k-other",)),),
+        (Participant("Priya Rao", "", "B1", non_human=True, person_keys=("k-bot",)),),
+        (priya, Participant("priya rao", "", "U3", person_keys=("k-other",))),
+    )
+    for people in others:
+        loc = _located(head, lines, people=people)
+        assert de._assignee("issue_thread", loc) == PersonRef("Priya Rao"), people
 
 
 def test_a_stated_owner_wins_over_the_assignee() -> None:
@@ -683,9 +787,12 @@ def test_stated_people_a_reply_leaves_out_are_kept() -> None:
     state.people["k"] = People(owner=PersonRef("Priya Rao"), owner_basis="stated")
     new_owner = replace(_STORED, owner=PersonRef("Priya Rao"), due=None, due_basis=None)
     assert de._people_of(_source(), state, "k", stored) == replace(new_owner, due_text="")
-    # The same owner again keeps the date it committed to.
+    # The same owner again keeps the date it committed to, identified since or not.
     state.people["k"] = People(owner=PersonRef("Quinn Ito"), owner_basis="stated")
     assert de._people_of(_source(), state, "k", stored) == _STORED
+    keyed = PersonRef("Quinn Ito", ("k-quinn",))
+    state.people["k"] = People(owner=keyed, owner_basis="stated")
+    assert de._people_of(_source(), state, "k", stored) == replace(_STORED, owner=keyed)
     # A lead is read from the issue as it is now: none is kept.
     lead = to_record(People(owner=PersonRef("Priya Rao"), owner_basis="field"))
     assert de._people_of(_source(), de._Kept(max_per_section=3), "k", lead) == People()

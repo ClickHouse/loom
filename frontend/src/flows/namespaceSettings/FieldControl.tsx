@@ -254,13 +254,14 @@ const DEFAULTS_LINE = `Empty, so decisions take the defaults: ${DEFAULT_DECISION
 /**
  * The categories decisions mined from a meeting, a chat, an email or an issue are sorted
  * into, edited in place and sent by the tab's Save. An empty list reads as the defaults,
- * and the row says so; Use the defaults empties it. Only an admin changes the list: anyone
- * else reads it locked, and the button says why.
+ * and the row says so; Use the defaults empties it. Only an admin changes the list
+ * (`adminOnly`): anyone else reads it locked, and the button says why.
  */
 function WordsControl({ field, subject, admin, text, edit, disabled }: FieldControlProps) {
   const id = useId();
   const empty = !text.trim();
-  const reason = admin ? null : `Only an admin of the ${subject.kind} changes its decision categories.`;
+  const locked = field.adminOnly && !admin;
+  const reason = locked ? `Only an admin of the ${subject.kind} changes its decision categories.` : null;
   return (
     <div>
       <TextField
@@ -268,7 +269,7 @@ function WordsControl({ field, subject, admin, text, edit, disabled }: FieldCont
         label={field.label}
         value={text}
         placeholder={DEFAULT_DECISION_CATEGORIES.join(", ")}
-        disabled={disabled || !admin}
+        disabled={disabled || locked}
         aria-describedby={`${id}-hint`}
         onChange={edit}
       />
@@ -281,7 +282,7 @@ function WordsControl({ field, subject, admin, text, edit, disabled }: FieldCont
           type="secondary"
           htmlType="button"
           // A reason keeps the button focusable, so it is never natively disabled with one.
-          disabled={admin && (disabled || empty)}
+          disabled={!locked && (disabled || empty)}
           onClick={() => edit("")}
         >
           Use the defaults
