@@ -130,7 +130,7 @@ type Reader = tuple[str, str, tuple[str, ...]]
 _SeenKey = tuple[str, str, str, int, str, Reader, int]
 # How long a process takes a row it stored under a run as still held: once an erasure
 # deletes the row, a later read stores it again within this time.
-_REWRITE_S: Final = 300
+_REWRITE_S: Final = 300  # not a setting: the five minutes the runs feature page states
 _seen: TtlCache[_SeenKey, bool] = TtlCache(
     _REWRITE_S, name="memory.run_reads_seen", maxsize=200_000
 )
