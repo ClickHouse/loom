@@ -99,7 +99,9 @@ class _Table:
 @pytest.fixture
 def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
     from server.memory.store import conflicts as repo
+    from tests.unit.claims_fake import fake_key_locks
 
+    fake_key_locks(monkeypatch, wait_s=1.0)
     t = _Table(
         rows={
             T_OWN: {"namespace": "a", "key": "deploy_day", "conflict_with": [P_OWN, P_OWN2]},
@@ -172,6 +174,9 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
         return SimpleNamespace(
             memory_id=memory_id,
             memory_key=row["key"],
+            agent="a",
+            user_id="-",
+            session_id="-",
             namespace=row["namespace"],
             status="conflicted",
             conflict_with=row["conflict_with"],

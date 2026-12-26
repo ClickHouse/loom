@@ -47,6 +47,32 @@ async def dsn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
             await pg.close_pool()
 
 
+async def test_a_resolver_holds_the_pair_until_its_decision_lands(dsn: str) -> None:
+    from server.core import leases
+    from server.memory.app import conflict_resolver as resolver
+    from server.memory.store.key_write_lock import lock_name
+
+    rows = [
+        {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": k}
+        for k in ("first", "last")
+    ]
+    names = [
+        "conflict_review/" + lock_name("org", "ns", "a", "-", "-", row["memory_key"])
+        for row in rows
+    ]
+    # A second replica has a different process lock and the same lease table.
+    async with resolver._pair_locks("org", "ns", *rows):
+        for name in names:
+            lease = await leases.take(name, ttl_s=60)
+            if lease:
+                await lease.release()
+                pytest.fail("a second server could decide on the same key")
+    for name in names:
+        lease = await leases.take(name, ttl_s=60)
+        assert lease is not None
+        await lease.release()
+
+
 class NoClickHouse:
     """A ClickHouse client that fails on any statement."""
 

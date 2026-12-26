@@ -46,7 +46,8 @@ from server.memory.app.auto_resolution import (
 )
 from server.memory.app.conflicts import _writer_scope
 from server.memory.domain import fact_scope
-from server.memory.domain.conflicts import values_differ
+from server.memory.domain.conflict_resolution import different_measures
+from server.memory.domain.conflicts import different_readings, plain_claim
 from server.memory.domain.memory_types import judged_alone
 
 log = logging.getLogger(__name__)
@@ -81,7 +82,9 @@ def is_value_update(a: str, b: str, *, min_overlap: float = 0.5) -> bool:
     words and differ only in the day; read as one attribute updated, the
     start would be retired and "how many days did I spend" would lose its
     first date. Two rows that differ only in their dates are two events."""
-    if not values_differ(a, b):
+    # Two imports can name different old limits and agree on the one in force.
+    a, b = plain_claim(a), plain_claim(b)
+    if different_measures(a, b) or not different_readings(a, b):
         return False
     ca, cb = content_tokens(a), content_tokens(b)
     if not ca or not cb:

@@ -183,6 +183,9 @@ class _World:
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    from tests.unit.claims_fake import fake_key_locks
+
+    fake_key_locks(monkeypatch, wait_s=1.0)
     w = _World()
 
     async def get_by_id(memory_id: str, *, namespace: str | None = None, **_: Any) -> Any:
@@ -645,6 +648,12 @@ async def test_a_pair_written_without_the_hash_columns_lists_as_not_bound() -> N
     ch = LocalCH(ddl("conflict_allowlist"), old, bound)
     listed = await repo.allowlist_list("o", "n", ch=ch)
     assert {(r["memory_key_a"], bool(r["bound"])) for r in listed} == {(A, False), ("plan/x", True)}
+    assert await repo.allowed_pair("o", "n", B, A, ch=ch) == ("", "")
+    assert await repo.allowed_pair("o", "n", B, "plan/y", ch=ch) is None
+    assert await repo.allowed_pair("o", "n", "plan/y", "plan/x", ch=ch) == (
+        _sha(FRIDAY),
+        _sha(MONDAY),
+    )
     assert await repo.allowlisted_peers("o", "n", B, ch=ch) == {A: ("", "")}
     assert await repo.allowlisted_peers("o", "n", "plan/y", ch=ch) == {
         "plan/x": (_sha(FRIDAY), _sha(MONDAY))
