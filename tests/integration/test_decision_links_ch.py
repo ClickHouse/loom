@@ -2,7 +2,9 @@
 decision runs a `decided_in` link to it, and one that no longer states it loses its link;
 each version links the version said before it by `supersedes`, a version mined out of
 order taking its place by said time; a decision and a version it holds resolve as link
-ends, titled with their outcome, and one it does not hold resolves to nothing.
+ends, titled with their outcome, and one it does not hold resolves to nothing; and
+`knowledge.get` of a mined meeting, over HTTP in this process, lists the decisions decided
+in it to a reader of its namespace and to no token bounded to one user.
 
 Documents, mining and reads run in-process with the fleet gates open, the link writers'
 too; the support check finds the decisions a test names no longer stated. Skips without
@@ -12,6 +14,7 @@ LOOM_CH_HOST.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from datetime import datetime, timedelta
 from typing import Any
@@ -135,3 +138,39 @@ async def test_a_decision_and_its_versions_resolve_as_link_ends_where_the_reader
     }
     assert await decision_ends.resolve(org, ["elsewhere"], [current]) == {current: None}
     assert list(await lineage.rows(org, NS)) == [key]
+
+
+async def test_knowledge_get_of_a_mined_meeting_lists_the_decisions_decided_in_it(
+    org: str, monkeypatch: pytest.MonkeyPatch, mint_test_token: Any
+) -> None:
+    """Fails when `knowledge.get` of a meeting with `links` does not list the decision
+    mined from it as a `decided_in` link to a live decision node titled with its
+    outcome, or when a token bounded to one user, which reads no mined decision, is shown
+    the link, the node or a degree that counts it."""
+    from tests.integration import _in_process
+    from tests.integration.test_knowledge_github_boards import _ok
+
+    ns = "meetings"
+    viewer = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="vic")
+    one_user = mint_test_token(
+        org=org, namespaces=[ns], roles=["viewer"], subject="uma", read_user_id="u1"
+    )
+    async with _in_process.served(monkeypatch) as client:
+        uri = await lineage.add_meeting(org, ns)
+        (key,) = await lineage.mine(org, ns, uri)
+        recs = await v.records_of(org, ns, key)
+        outcome = str(recs[v.active(recs)]["record"]["outcome"])
+        asked = {"org": org, "namespace": ns, "source_uri": uri, "links": {"authority": "all"}}
+
+        graph = (await _ok(client, viewer, "knowledge.get", asked))["graph"]
+        seed, decision = graph["nodes"][0]["address"], decision_address(ns, key)
+        assert [(e["from"], e["to"], e["relation"]) for e in graph["edges"]] == [
+            (seed, decision, "decided_in")
+        ]
+        (node,) = [n for n in graph["nodes"] if n["address"] == decision]
+        assert (node["kind"], node["state"], node["namespace"]) == ("decision", "live", ns)
+        assert node["title"] == outcome[:120] and outcome
+
+        graph = (await _ok(client, one_user, "knowledge.get", asked))["graph"]
+        assert graph["edges"] == [] and graph["nodes"][0]["degree"] == 0, graph
+        assert decision not in json.dumps(graph)

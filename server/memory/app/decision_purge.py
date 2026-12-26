@@ -10,11 +10,12 @@ heads and the record jobs' copies, each step waiting out the sends it scrubbed),
 Postgres the wait for the namespace's content sends in flight, and then every other
 ClickHouse table of `DECISION_PURGE_TABLES`; then a residue check, of the Postgres heads
 too, and only for the keys with nothing left, once each one's lineage links are deleted
-(`decision_lineage_links.erase_purged`, which also sends the set of each decision that links to
-it without that link), are the lineage edges written `deleted`. A key
-whose rows are still readable (a running mutation, a fence that was busy, a delivery that
-landed during the deletes) keeps its edges and is answered unconfirmed, for the caller's
-next call, as is the group while a content send of its namespace may still land. No content
+under the review lease of the row it held (`decision_lineage_links.erase_purged`, which
+also sends the set of each decision that links to it without that link), are the lineage
+edges written `deleted`. A key whose rows are still readable (a running mutation, a fence
+that was busy, a delivery that landed during the deletes) or whose links were not deleted
+keeps its edges and is answered unconfirmed, for the caller's next call, as is the group
+while a content send of its namespace may still land. No content
 refusal is recorded: a purged decision is not refused. Under Postgres the keys' content keys
 go with their rows and mark the org owed a retirement: they are unreadable after its next
 one, which no edge waits for.
@@ -159,6 +160,7 @@ async def purge_decisions(
     for namespace, names in _groups(keys).items():
         for start in range(0, len(names), store.GROUP_KEYS):
             group = names[start : start + store.GROUP_KEYS]
+            head_ids: dict[str, str] = {}
             with governance_journal.not_journalled("decision.purge"):
                 ready = await _purge_group(
                     org,
@@ -168,10 +170,11 @@ async def purge_decisions(
                     vectors=vectors,
                     due_by=due_by,
                     saga=saga,
+                    head_ids=head_ids,
                 )
                 if not ready:
                     continue
-                ready = await decision_lineage_links.erase_purged(org, namespace, ready)
+                ready = await decision_lineage_links.erase_purged(org, namespace, ready, head_ids)
                 if not ready:
                     continue
                 clean = [(namespace, *store.EXTRACTOR, k) for k in ready]
@@ -296,6 +299,7 @@ async def _purge_group(
     due_by: datetime | None,
     mutations: dict[KeyInNamespace, set[str]] | None = None,
     saga: str = "",
+    head_ids: dict[str, str] | None = None,
 ) -> list[str]:
     """The group's deletes, then its residue check: the keys with nothing left. The
     extractor's decision records, or with `derived` the identity's records of any schema
@@ -303,7 +307,8 @@ async def _purge_group(
     `mutations`: the call's rows, each with every id it held, which the group's join once
     its deletes ran, for the call to send their mutations once (`_send_mutations`); without
     it the group sends its own inside its fence. `saga`: the erasure whose receipt counts
-    the content keys the deletes take ('' for none)."""
+    the content keys the deletes take ('' for none). `head_ids`: filled with the id of
+    each key's newest row as read before any delete, which names its review lease."""
     identities = [(org, namespace, *identity, k) for k in group]
     schemas = None if derived else (SCHEMA_NAME,)
     # 1: every id each key ever held, read before any delete, on every call
@@ -311,6 +316,8 @@ async def _purge_group(
         heads = await memory_rows_by_identity_keys(
             identities, sequential=True, include_tombstoned=True
         )
+    if head_ids is not None:
+        head_ids.update((store.key_of(ident), str(row.memory_id)) for ident, row in heads.items())
     ids = await store.incarnations(org, namespace, group, identity=identity)
     for ident, row in heads.items():
         ids.setdefault(store.key_of(ident), set()).add(str(row.memory_id))

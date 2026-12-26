@@ -2415,6 +2415,129 @@ def test_a_fixes_link_from_namespace_a_shows_a_reader_of_namespace_b_no_end(
     assert [(e["from"], e["to"], e["relation"]) for e in edges] == [(a_doc, b_doc, "fixed_by")]
 
 
+def _mined_decisions(monkeypatch: pytest.MonkeyPatch, linked: tuple[str, ...] = ()) -> None:
+    """Mining in this process with the fake model, every live server past the decision
+    marks and running the link writers, and each namespace of `linked` in the default
+    answer set of each other."""
+    from server.identity.app import answer_defaults
+    from server.knowledge.app import item_links_write
+    from server.settings import Settings, settings
+    from tests.integration import _versions
+
+    async def opened() -> bool:
+        return True
+
+    async def stored(org: str, namespace: str) -> list[str]:
+        return list(linked) if namespace in linked else []
+
+    async def stored_sets(org: str, namespaces: list[str]) -> dict[str, list[str]]:
+        return {ns: await stored(org, ns) for ns in namespaces}
+
+    monkeypatch.setattr(settings, "llm_provider", "fake")
+    monkeypatch.setattr(Settings, "llm_provider_inferred", lambda self: False)
+    _versions.open_gates(monkeypatch)
+    monkeypatch.setattr(item_links_write, "links_open", opened)
+    monkeypatch.setattr(item_links_write, "may_hold_rows", opened)
+    monkeypatch.setattr(answer_defaults, "stored", stored)
+    monkeypatch.setattr(answer_defaults, "stored_sets", stored_sets)
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_a_decision_stated_in_two_scopes_shows_a_reader_of_one_neither_the_other_nor_the_link(
+    mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two namespaces, each in the other's default answer set, mine the same decision from
+    their own documents in this process; B's, said later, owns a `restates` link to A's.
+    `knowledge.get` of B's document with `links` at depth 2: a viewer of B is shown B's
+    decision and neither A's decision nor the link, for any authority, and a token of B
+    bounded to one user, which reads no mined decision, is shown no decision at all. A
+    viewer of both is shown the link, so the empty answers are no empty table."""
+    from server.knowledge.domain.addresses import decision_address
+    from tests.integration import _versions as v
+
+    org, tag = unique_org("leak-decision-scopes"), uuid.uuid4().hex[:6]
+    ns_a, ns_b = f"a-{tag}", f"b-{tag}"
+    _mined_decisions(monkeypatch, linked=(ns_a, ns_b))
+    b_viewer = mint_test_token(org=org, namespaces=[ns_b], roles=["viewer"], subject="bea")
+    b_user = mint_test_token(
+        org=org, namespaces=[ns_b], roles=["viewer"], subject="ugo", read_user_id="u1"
+    )
+    both = mint_test_token(org=org, namespaces=[ns_a, ns_b], roles=["viewer"], subject="erin")
+    key, b_doc = v.key(), "notes/review.md"
+    theirs, ours = decision_address(ns_a, key), decision_address(ns_b, key)
+    now = datetime.now(UTC).replace(microsecond=0)
+    async with _in_process.served(monkeypatch) as client:
+        await v.mine(org, ns_a, "notes/standup.md", v.doc(v.THREE), at=now - timedelta(days=3))
+        await v.mine(org, ns_b, b_doc, v.doc(v.THREE), at=now - timedelta(days=1))
+        asked = {"org": org, "namespace": ns_b, "source_uri": b_doc}
+        for authority in ("strong", "all"):
+            body = {**asked, "links": {"authority": authority, "depth": 2}}
+            graph = (await _ok_in_process(client, b_viewer, "knowledge.get", body))["graph"]
+            edges = [(e["to"], e["relation"]) for e in graph["edges"]]
+            assert edges == [(ours, "decided_in")], (authority, graph)
+            assert theirs not in json.dumps(graph), authority
+            graph = (await _ok_in_process(client, b_user, "knowledge.get", body))["graph"]
+            assert graph["edges"] == [] and graph["nodes"][0]["degree"] == 0, (authority, graph)
+            assert ours not in json.dumps(graph), authority
+        body = {**asked, "links": {"authority": "all", "depth": 2}}
+        graph = (await _ok_in_process(client, both, "knowledge.get", body))["graph"]
+        edges = {(e["from"], e["to"], e["relation"]) for e in graph["edges"]}
+        assert (ours, theirs, "restates") in edges, graph
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_a_decision_mined_from_another_namespaces_meeting_links_it_only_for_its_readers(
+    mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision in Y mined from a meeting in X runs a `decided_in` link from the meeting,
+    owned by the decision in Y. `knowledge.get` of the meeting with `links`: a viewer of X,
+    who reads the meeting but not the decision's namespace, is shown the graph it was
+    shown before the link was written, for any authority; a viewer of both is shown the
+    link."""
+    from server.knowledge.domain.addresses import decision_address
+    from server.memory.app import decision_lineage_links
+    from tests.integration import _lineage as lineage
+
+    org, tag = unique_org("leak-decided-in"), uuid.uuid4().hex[:6]
+    ns_x, ns_y = f"x-{tag}", f"y-{tag}"
+    _mined_decisions(monkeypatch)
+    x_viewer = mint_test_token(org=org, namespaces=[ns_x], roles=["viewer"], subject="xan")
+    both = mint_test_token(org=org, namespaces=[ns_x, ns_y], roles=["viewer"], subject="erin")
+    said = "12:34–12:43: We ship the export on Friday."
+    async with _in_process.served(monkeypatch) as client:
+        uri = await lineage.add_meeting(org, ns_x)
+        asked = {"org": org, "namespace": ns_x, "source_uri": uri}
+        before = {
+            authority: await _ok_in_process(
+                client, x_viewer, "knowledge.get", {**asked, "links": {"authority": authority}}
+            )
+            for authority in ("strong", "all")
+        }
+        key = await lineage.record_as_extractor(
+            org, ns_y, f"knowledge:{ns_x}/{uri}#{said}", "export ship date", lineage.MEETING_OUTCOME
+        )
+        await lineage.record_mined(
+            org,
+            ns_y,
+            key,
+            ns_x,
+            uri,
+            said,
+            lineage.MEETING_QUOTE,
+            {"ingested_format": "transcript"},
+        )
+        assert await decision_lineage_links.assert_set(org, ns_y, key)
+        decision = decision_address(ns_y, key)
+        for authority, shown in before.items():
+            body = {**asked, "links": {"authority": authority}}
+            got = await _ok_in_process(client, x_viewer, "knowledge.get", body)
+            assert got["graph"] == shown["graph"], authority
+            assert decision not in json.dumps(got), authority
+        body = {**asked, "links": {"authority": "all"}}
+        graph = (await _ok_in_process(client, both, "knowledge.get", body))["graph"]
+        assert (decision, "decided_in") in {(e["to"], e["relation"]) for e in graph["edges"]}
+
+
 async def test_a_link_toward_a_mirrored_copy_reaches_no_reader_its_list_leaves_out(
     control_plane_url, mint_test_token, ch_client
 ) -> None:

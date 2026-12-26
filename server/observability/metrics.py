@@ -1147,7 +1147,8 @@ def _init_lineage_instruments(meter: Any) -> None:
         name="loom.decision.lineage",
         description="Mined decisions placed among the extractor's decisions of their scope, "
         "by outcome: restated (a lineage edge), version, history, proposal, new (written "
-        "under its own key) or deferred (left for the next mining)",
+        "under its own key) or deferred (left for the next mining); linked counts a link "
+        "to a decision of another link scope, once in the set sent",
         unit="1",
     )
 
@@ -4196,7 +4197,8 @@ def record_decision_cascade(action: str, n: int) -> None:
 
 
 def record_decision_lineage(outcome: str) -> None:
-    """Count one mined decision placed with `outcome`. Never raises."""
+    """Count one mined decision placed with `outcome`, or (`linked`) one scope link sent.
+    Never raises."""
     if _decision_lineage is None:
         return
     try:

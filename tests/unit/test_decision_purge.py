@@ -968,6 +968,29 @@ async def test_a_failed_focus_leaves_the_purge_confirmed(world: _World) -> None:
     assert len(world.edge_writes) == 1 and world.focused == [(ORG, "team", ["decision:a"])]
 
 
+async def test_a_key_whose_lineage_links_are_not_erased_stays_unconfirmed(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a key is confirmed purged, its edges written `deleted`, while a link row
+    of its decision may still name it, or when the links are erased without the id of the
+    row each key held before its deletes, which names the lease they are erased under."""
+    asked: list[tuple[list[str], dict[str, str]]] = []
+
+    async def erase_purged(org: str, ns: str, keys: list[str], ids: dict[str, str]) -> list[str]:
+        asked.append((list(keys), dict(ids)))
+        return [k for k in keys if k != "decision:b"]
+
+    monkeypatch.setattr(app.decision_lineage_links, "erase_purged", erase_purged)
+    world.heads = {
+        (ORG, "team", EXTRACTOR_AGENT, "-", "-", k): _head(m)
+        for k, m in (("decision:a", "m-a"), ("decision:b", "m-b"))
+    }
+    keys = [_key("team", "decision:a"), _key("team", "decision:b")]
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 1
+    assert asked == [(["decision:a", "decision:b"], {"decision:a": "m-a", "decision:b": "m-b"})]
+    assert world.focused == [(ORG, "team", ["decision:a"])]
+
+
 DUE = datetime(2026, 12, 4, tzinfo=UTC)
 PERSON = ("agent-x", "u1", "s1")
 DERIVED_ARGS: dict[str, Any] = {"cause": "rolling_expired", "pass_id": "p", "due_by": DUE}

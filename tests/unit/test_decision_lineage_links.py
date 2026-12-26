@@ -1,11 +1,16 @@
 """A mined decision's lineage links: the whole set it owns, built from its lineage
-(`server.memory.domain.decision_lineage_links`), and how its events send that set through the link
-writer's lineage door (`server.memory.app.decision_lineage_links`)."""
+(`server.memory.domain.decision_lineage_links`), how its events send that set through the
+link writer's lineage door (`server.memory.app.decision_lineage_links`) from the cascade
+(`decision_cascade`) and the extractor (`decision_extract`), and a decision as a link end
+(`server.memory.app.decision_ends`)."""
 
 from __future__ import annotations
 
 import contextlib
 import json
+import logging
+from collections import Counter
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -18,12 +23,23 @@ from server.knowledge.app import item_links_read, item_links_write
 from server.knowledge.domain.addresses import canonical, decision_address
 from server.knowledge.domain.item_links import ItemRef, LineageLink
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.memory.app import decision_cascade as dc
+from server.memory.app import decision_cascade_acts as acts
 from server.memory.app import decision_current, decision_ends, decision_gates, decision_review
+from server.memory.app import decision_extract as de
 from server.memory.app import decision_lineage_links as app
+from server.memory.app import decision_lineage_write as placing
 from server.memory.domain import decision_lineage_links as links
 from server.memory.domain.decision_lineage_links import ScopeLink
 from server.memory.domain.decision_versions import VersionStamp
-from server.memory.domain.lineage import EXTRACTOR_AGENT, EXTRACTOR_WRITER, LineageEdge
+from server.memory.domain.lineage import (
+    CASCADE_ACTOR,
+    EXTRACTOR_AGENT,
+    EXTRACTOR_WRITER,
+    LineageEdge,
+    Verdict,
+)
+from server.memory.domain.provenance import pipeline_actor
 from server.memory.store.records import DecisionRecord, KindRecord
 from server.observability import degradations
 
@@ -155,6 +171,8 @@ def test_merged_keeps_one_link_per_decision_the_added_one_winning() -> None:
 
 # --- sending the set ------------------------------------------------------------------
 
+M_ROW = "00000000-0000-0000-0000-000000000009"
+
 
 def _row(**over: Any) -> SimpleNamespace:
     row = {
@@ -163,7 +181,7 @@ def _row(**over: Any) -> SimpleNamespace:
         "user_id": "-",
         "session_id": "-",
         "memory_key": KEY,
-        "memory_id": "00000000-0000-0000-0000-000000000009",
+        "memory_id": M_ROW,
         "actor": "ops@example.com",
         "version": 4,
         "status": "active",
@@ -173,21 +191,36 @@ def _row(**over: Any) -> SimpleNamespace:
 
 
 class _Lineage:
-    """The decision's head row, edges, versions and stored scope links, the lease, and what
-    the lineage door was sent."""
+    """The decisions' head rows, the edges, versions and stored links every set is read
+    from, the lease, and what the lineage door was sent."""
 
     def __init__(self, mp: pytest.MonkeyPatch) -> None:
-        self.row: SimpleNamespace | None = _row()
+        # (namespace, key) -> the extractor's newest row of the decision
+        self.heads: dict[tuple[str, str], SimpleNamespace] = {("team", KEY): _row()}
         self.edges = [_edge("docs/standup.md", record_ids=("v1",))]
         self.held = [KindRecord(KEY, ("loom", "-", "-"), "v1", "{}", _at(1), valid_at=_at(1))]
         self.scope: list[tuple[str, str, str]] = []  # (relation, owner, other end)
+        self.decided: list[tuple[str, str]] = []  # (source, owning decision) of `decided_in`
         self.sent: list[tuple[ItemRef, list[LineageLink], Any, bool]] = []
         self.leases: list[str] = []
         self.lease_busy = False
+        self.in_lease = False
+        self.on_lease: Callable[[], None] | None = None  # runs once a lease is taken
         self.holders: list[tuple[str, str]] = []
         self.failing: set[str] = set()  # owner addresses whose send raises
         self.gates_open = True
         self._patch(mp)
+
+    @property
+    def row(self) -> SimpleNamespace | None:
+        """The head of the decision `KEY` of `team`, or the one a test puts in its place."""
+        return self.heads.get(("team", KEY))
+
+    @row.setter
+    def row(self, row: SimpleNamespace | None) -> None:
+        self.heads.pop(("team", KEY), None)
+        if row is not None:
+            self.heads[(row.namespace, row.memory_key)] = row
 
     def _patch(self, mp: pytest.MonkeyPatch) -> None:
         world = self
@@ -196,7 +229,7 @@ class _Lineage:
             return world.gates_open
 
         async def head(idents: list[Any], **kw: Any) -> dict[Any, Any]:
-            return {i: world.row for i in idents if world.row is not None}
+            return {i: r for i in idents if (r := world.heads.get((i[1], i[-1]))) is not None}
 
         async def key_edges(org: str, key: Any, memory_id: str | None) -> list[LineageEdge]:
             return list(world.edges)
@@ -207,6 +240,15 @@ class _Lineage:
         async def owned_ends(
             org: str, ns: str, ends: list[str], *, relation: str, **kw: Any
         ) -> dict[str, list[Any]]:
+            if relation == "decided_in":
+                return {
+                    end: [
+                        SimpleNamespace(owner_uri=owner, other_address=owner)
+                        for source, owner in world.decided
+                        if source == end
+                    ]
+                    for end in ends
+                }
             return {
                 end: [
                     SimpleNamespace(owner_uri=owner, other_address=other)
@@ -221,7 +263,13 @@ class _Lineage:
             if world.lease_busy:
                 raise OverloadedError("the decision is being reviewed", retry_after_s=1)
             world.leases.append(memory_id)
-            yield
+            if world.on_lease is not None:
+                world.on_lease()
+            world.in_lease = True
+            try:
+                yield
+            finally:
+                world.in_lease = False
 
         async def door(owner: ItemRef, sent: Any, *, writer: Any, erase: bool = False) -> None:
             if owner.owner_uri in world.failing:
@@ -231,7 +279,7 @@ class _Lineage:
         async def holders(org: str, address: str) -> list[tuple[str, str]]:
             return list(world.holders)
 
-        mp.setattr(decision_gates, "versions_ready", gate)
+        mp.setattr(decision_gates, "links_ready", gate)
         mp.setattr(item_links_write, "links_open", gate)
         mp.setattr(item_links_write, "may_hold_rows", gate)
         mp.setattr(item_links_write, "assert_lineage_links", door)
@@ -269,33 +317,41 @@ async def test_the_whole_set_is_sent_under_the_lease_with_its_stored_and_added_l
 
     [(owner, sent, writer, erase)] = lineage.sent
     assert owner == ItemRef("acme", "team", _address(), 4)
-    assert (writer.actor, writer.source_class, writer.agent) == (
-        "ops@example.com",
-        "derived",
-        EXTRACTOR_AGENT,
-    )
+    assert (writer.source_class, writer.agent, writer.user_id) == ("derived", EXTRACTOR_AGENT, "-")
     assert sent == [
         LineageLink("decided_in", canonical("docs/standup.md"), _address()),
         LineageLink("restates", _address(), OTHER),
         LineageLink("revises", _address(), third),
     ]
-    assert not erase and lineage.leases == [lineage.row.memory_id]  # type: ignore[union-attr]
+    assert not erase and lineage.leases == [M_ROW]
+
+
+async def test_a_set_carries_the_sending_paths_actor_never_the_rows_last_writer(
+    lineage: _Lineage,
+) -> None:
+    """Fails when a set is stamped with the actor of the decision row's last write, a
+    reviewer who made none of its links, rather than the stage that sends it."""
+    lineage.row = _row(actor="human:reviewer@example.com")
+    with pipeline_actor(CASCADE_ACTOR):
+        assert await app.assert_set("acme", "team", KEY)
+    assert await app.assert_set("acme", "team", KEY)
+    assert [w.actor for _o, _s, w, _e in lineage.sent] == [CASCADE_ACTOR, SYNC_WORKER_ACTOR]
 
 
 async def test_a_decision_no_longer_served_sends_an_empty_set(lineage: _Lineage) -> None:
-    lineage.row = _row(status="rejected", actor="")
+    lineage.row = _row(status="rejected")
     lineage.scope = [("restates", _address(), OTHER)]
     assert await app.assert_set("acme", "team", KEY, erase=True)
-    [(_owner, sent, writer, erase)] = lineage.sent
-    assert sent == [] and erase and writer.actor == SYNC_WORKER_ACTOR
+    [(_owner, sent, _writer, erase)] = lineage.sent
+    assert sent == [] and erase
 
 
-async def test_a_key_no_row_ever_held_sends_an_empty_set_without_the_lease(
+async def test_a_key_no_row_holds_sends_an_empty_set_with_erase_and_no_lease(
     lineage: _Lineage,
 ) -> None:
     lineage.row = None
     assert await app.assert_set("acme", "team", KEY)
-    assert [(o.revision, s) for o, s, _w, _e in lineage.sent] == [(0, [])]
+    assert [(o.revision, s, e) for o, s, _w, e in lineage.sent] == [(0, [], True)]
     assert lineage.leases == []
 
 
@@ -305,11 +361,28 @@ async def test_a_busy_lease_leaves_the_set_to_the_next_event(lineage: _Lineage) 
     assert lineage.sent == []
 
 
-async def test_a_purge_erases_the_decisions_rows_and_drops_the_links_others_hold_to_it(
+async def test_a_decision_changed_under_the_lease_is_sent_as_it_now_stands(
     lineage: _Lineage,
 ) -> None:
-    """Fails when a purged decision keeps a link row, when a decision of another scope
-    keeps its link to it, or when a key whose delete failed is reported gone."""
+    """Fails when a set is built from a row read before the lease: another row taken
+    since sends nothing, and a row purged since sends no link at all, never one rebuilt
+    from edges the purge has not yet marked deleted."""
+    lineage.on_lease = lambda: setattr(lineage, "row", _row(memory_id="m-taken-again"))
+    assert not await app.assert_set("acme", "team", KEY)
+    assert lineage.sent == []
+
+    lineage.row = _row()
+    lineage.on_lease = lambda: setattr(lineage, "row", None)
+    assert await app.assert_set("acme", "team", KEY)
+    assert [(s, e) for _o, s, _w, e in lineage.sent] == [([], True)]
+
+
+async def test_a_purge_erases_each_decision_under_its_lease_and_the_links_others_hold_to_it(
+    lineage: _Lineage,
+) -> None:
+    """Fails when a purged decision keeps a link row or is erased without the lease of the
+    row it held, when a decision of another scope keeps its link to it or only tombstones
+    it, or when a key whose delete failed is reported gone."""
     gone, kept = "decision:" + "c" * 32, "decision:" + "d" * 32
     holder = decision_address("payments", KEY)
     lineage.failing = {decision_address("team", kept)}
@@ -321,46 +394,367 @@ async def test_a_purge_erases_the_decisions_rows_and_drops_the_links_others_hold
     lineage.row = _row(namespace="payments")
     lineage.scope = [("restates", holder, decision_address("team", gone))]
 
-    assert await app.erase_purged("acme", "team", [gone, kept]) == [gone]
+    erased = await app.erase_purged("acme", "team", [gone, kept], {gone: "m-gone", kept: "m-kept"})
 
-    erased, relinked = lineage.sent
-    assert erased[0] == ItemRef("acme", "team", decision_address("team", gone), 0)
-    assert erased[1] == [] and erased[3]
+    assert erased == [gone]
+    purged, relinked = lineage.sent
+    assert purged[0] == ItemRef("acme", "team", decision_address("team", gone), 0)
+    assert purged[1] == [] and purged[3]
     assert relinked[0].owner_uri == holder and relinked[0].namespace == "payments"
-    assert [link.relation for link in relinked[1]] == ["decided_in"]
+    assert [link.relation for link in relinked[1]] == ["decided_in"] and relinked[3]
+    assert sorted(lineage.leases) == sorted(["m-gone", "m-kept", M_ROW])
+
+
+async def test_a_purged_key_taken_again_since_its_rows_were_read_is_left_for_the_next_call(
+    lineage: _Lineage,
+) -> None:
+    gone = "decision:" + "c" * 32
+    lineage.heads[("team", gone)] = _row(memory_key=gone, memory_id="m-new")
+    assert await app.erase_purged("acme", "team", [gone], {gone: "m-old"}) == []
+    assert lineage.sent == [] and lineage.leases == ["m-old"]
+
+
+async def test_a_holders_set_not_sent_is_logged_and_the_purge_goes_on(
+    lineage: _Lineage, caplog: pytest.LogCaptureFixture
+) -> None:
+    gone = "decision:" + "c" * 32
+    lineage.row = _row(namespace="payments")
+    lineage.holders = [("payments", decision_address("payments", KEY))]
+    lineage.lease_busy = True  # the holder's; the purged key held no row to lease
+    with caplog.at_level(logging.WARNING, logger=app.__name__):
+        assert await app.erase_purged("acme", "team", [gone], {}) == [gone]
+    assert [s for _o, s, _w, _e in lineage.sent] == [[]]
+    assert "left to its holder's next event" in caplog.text
 
 
 async def test_a_purge_before_the_link_writers_ran_has_no_rows_to_delete(
     lineage: _Lineage,
 ) -> None:
     lineage.gates_open = False
-    assert await app.erase_purged("acme", "team", [KEY]) == [KEY]
+    assert await app.erase_purged("acme", "team", [KEY], {}) == [KEY]
     assert lineage.sent == []
 
 
-async def test_a_scope_link_is_counted_once_sent(
+async def test_a_scope_link_is_counted_once_it_is_in_the_set_sent(
     lineage: _Lineage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails when a link is counted though its set was not sent, or was sent empty for a
+    decision no longer served."""
     counted: list[str] = []
     monkeypatch.setattr(app, "record_decision_lineage", counted.append)
     assert await app.link_scope("acme", "team", KEY, ScopeLink("restates", OTHER))
     lineage.lease_busy = True
     assert not await app.link_scope("acme", "team", KEY, ScopeLink("restates", OTHER))
+    lineage.lease_busy = False
+    lineage.row = _row(status="rejected")
+    assert await app.link_scope("acme", "team", KEY, ScopeLink("restates", OTHER))
     assert counted == ["linked"]
     assert lineage.sent[0][1][-1] == LineageLink("restates", _address(), OTHER)
+    assert lineage.sent[-1][1] == []
+
+
+async def test_unlinked_names_the_decisions_no_set_holding_the_sources_link_was_sent_for(
+    lineage: _Lineage,
+) -> None:
+    """Fails when a decision whose set holding this source's link was sent counts as
+    unlinked, which compares it with the link scopes on every mining, or one whose set
+    was never sent does not; or when a source lineage does not keep counts."""
+    first, second, third, folded = (f"decision:{c * 32}" for c in "efgh")
+    source = "docs/standup.md"
+    edges = {
+        first: _edge(source),
+        second: _edge(source),
+        third: _edge(source),
+        folded: _edge(source, stance="folded"),
+    }
+    lineage.decided = [
+        (canonical(source), decision_address("team", first)),
+        (canonical(source), decision_address("payments", second)),  # another scope's
+    ]
+    assert await app.unlinked("acme", "team", edges) == {second, third}
+    assert await app.unlinked("acme", "team", {}) == set()
+
+
+# --- the cascade's sends ----------------------------------------------------------------
+
+
+def _batch(
+    edges: list[LineageEdge], *, gone: frozenset[str] = frozenset(), cause: str = ""
+) -> acts.Batch:
+    """A cascade batch of the decision `KEY` of `team`: the documents of `gone` left every
+    read, each removed for `cause`."""
+    return acts.Batch(
+        org="acme",
+        namespace="team",
+        pass_id="p1",
+        heads={},
+        edges={KEY: edges},
+        live=lambda ref: ref[1] not in gone,
+        causes={(KEY, "docs", uri): (cause, T0) for uri in gone},
+        counts=Counter(),
+    )
+
+
+@pytest.mark.parametrize(
+    ("verdict_cause", "edge_cause", "doc_cause", "removed"),
+    [
+        ("deleted", "", "", None),
+        ("retention", "", "", set()),
+        ("deleted", "erasure", "", {canonical("docs/standup.md")}),
+        ("deleted", "", "store_deleted", {canonical("docs/standup.md")}),
+    ],
+    ids=["no privacy cause", "on the verdict", "on an edge", "on the document's removal"],
+)
+def test_a_privacy_cause_on_the_verdict_an_edge_or_a_document_makes_the_send_an_erase(
+    verdict_cause: str, edge_cause: str, doc_cause: str, removed: set[str] | None
+) -> None:
+    """Fails when a privacy removal that reached the decision, by its verdict, an edge's
+    own cause or its document's removal, sends its set as a plain one, or another cause
+    does."""
+    edges = [_edge("docs/standup.md", cause=edge_cause), _edge("docs/review.md")]
+    gone = frozenset({"docs/standup.md"} if doc_cause else ())
+    batch = _batch(edges, gone=gone, cause=doc_cause)
+    assert dc._privately_removed(batch, KEY, Verdict("keep", verdict_cause)) == removed
+
+
+def _acts(monkeypatch: pytest.MonkeyPatch, lineage: _Lineage) -> list[bool]:
+    """Each act the cascade runs, recorded as whether it ran under the decision's lease;
+    it marks the removed document's edge `kept` under the privacy cause."""
+    acted: list[bool] = []
+
+    async def act(batch: acts.Batch, memory_key: str, verdict: Verdict) -> bool:
+        acted.append(lineage.in_lease)
+        lineage.edges = [
+            _edge("docs/standup.md", state="kept", cause="retention"),
+            _edge("docs/review.md"),
+        ]
+        return True
+
+    monkeypatch.setattr(dc, "act", act)
+    return acted
+
+
+async def test_a_privacy_keep_erases_the_removed_items_link_before_it_acts(
+    lineage: _Lineage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the act runs before the erase or outside the decision's lease, or when
+    a set it sends still runs a `decided_in` from the removed item."""
+    acted = _acts(monkeypatch, lineage)
+    lineage.edges = [_edge("docs/standup.md"), _edge("docs/review.md")]
+    verdict = Verdict("keep", "retention")
+    batch = _batch(lineage.edges, gone=frozenset({"docs/standup.md"}), cause="retention")
+
+    removed = dc._privately_removed(batch, KEY, verdict)
+    assert removed is not None
+    assert await dc._act_privately(batch, KEY, verdict, removed)
+
+    kept = [LineageLink("decided_in", canonical("docs/review.md"), _address())]
+    assert [(s, e, w.actor) for _o, s, w, e in lineage.sent] == [
+        (kept, True, CASCADE_ACTOR),
+        (kept, False, CASCADE_ACTOR),
+    ]
+    assert acted == [True] and lineage.leases == [M_ROW]
+
+
+async def test_a_privacy_keep_whose_erase_is_not_sent_is_left_unacted_for_the_next_pass(
+    lineage: _Lineage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a privacy keep acts, which settles its key, while its erase could not be
+    sent (the lease busy, the write failed): the link row naming the removed item would
+    stay, with no pass selecting the key again."""
+    acted = _acts(monkeypatch, lineage)
+    monkeypatch.setattr(dc, "verdict_of", lambda *_: Verdict("keep", "retention"))
+    batch = _batch(lineage.edges, gone=frozenset({"docs/standup.md"}), cause="retention")
+    row = dc.Candidate(memory_key=KEY, memory_id=M_ROW, edges=(), fresh=False)
+
+    lineage.lease_busy = True
+    res = dc.SweepResult()
+    await dc._decide_batch(batch, [row], {}, set(), res)
+    assert res.left == 1 and acted == [] and lineage.sent == []
+
+    lineage.lease_busy = False
+    lineage.failing = {_address()}
+    res = dc.SweepResult()
+    await dc._decide_batch(batch, [row], {}, set(), res)
+    assert res.left == 1 and acted == []
+
+
+async def test_before_the_gates_open_a_privacy_keep_acts_alone(
+    lineage: _Lineage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    acted = _acts(monkeypatch, lineage)
+    lineage.gates_open = False
+    batch = _batch(lineage.edges, gone=frozenset({"docs/standup.md"}), cause="retention")
+    assert await dc._act_privately(batch, KEY, Verdict("keep", "retention"), set())
+    assert acted == [False] and lineage.sent == [] and lineage.leases == []
+
+
+async def test_a_retire_sends_its_set_after_the_act_with_no_erase(
+    lineage: _Lineage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a key acted on with no privacy cause sends its set before its act, under
+    `erase`, or as another actor than the cascade."""
+    acted = _acts(monkeypatch, lineage)
+    other = "decision:" + "e" * 32
+    lineage.heads[("team", other)] = _row(memory_key=other, memory_id="m-other")
+    monkeypatch.setattr(dc, "verdict_of", lambda *_: Verdict("retire", "deleted"))
+    batch = _batch(lineage.edges, gone=frozenset({"docs/standup.md"}), cause="deleted")
+    rows = [dc.Candidate(memory_key=KEY, memory_id=M_ROW, edges=(), fresh=False)]
+    res = dc.SweepResult()
+
+    await dc._decide_batch(batch, rows, {}, set(), res)
+    await dc._relink(batch, [other])
+
+    assert acted == [False] and res.left == 0
+    assert sorted((o.owner_uri, e, w.actor) for o, _s, w, e in lineage.sent) == [
+        (_address(), False, CASCADE_ACTOR),
+        (decision_address("team", other), False, CASCADE_ACTOR),
+    ]
+
+
+# --- the extractor's sends --------------------------------------------------------------
+
+
+def _report(*records: tuple[str, str]) -> de.ExtractReport:
+    """A run's report holding a line of each (key, action) of `records`."""
+    report = de.ExtractReport("docs/standup.md", dry_run=False)
+    report.records = [de.RecordReport(k, a, {}) for k, a in records]  # type: ignore[arg-type]
+    return report
+
+
+def test_a_run_sends_the_set_of_each_decision_whose_lineage_it_changed() -> None:
+    """Fails when a decision the run wrote, revised, restated, placed a version onto or
+    dropped a row or source of sends no set, when one it found unchanged and linked
+    sends its set again on every mining, or when one found unchanged that no set holding
+    this document's link was sent for does not."""
+    report = _report(
+        *((f"k-{a}", a) for a in ("written", "revised", "restated", "version", "history")),
+        ("k-proposal", "proposal"),
+        ("k-deferred", "deferred"),
+        ("k-linked", "unchanged"),
+        ("k-unlinked", "unchanged"),
+        ("k-new-edge", "unchanged"),
+    )
+    report.retired, report.retired_sources = ["k-retired"], ["k-source"]
+    report.replaced = ["k-old -> k-written"]
+    state = de._Kept(max_per_section=3)
+    state.edges = {k: _edge("docs/standup.md") for k in ("k-linked", "k-unlinked")}
+    state.unlinked = {"k-unlinked"}
+
+    changed = {"k-written", "k-revised", "k-restated", "k-version", "k-history"}
+    dropped = {"k-retired", "k-source", "k-old"}
+    assert de._linked_keys(report, state) == changed | dropped | {"k-unlinked", "k-new-edge"}
+    state.unlinked = None  # unread: every decision found unchanged sends its set
+    assert "k-linked" in de._linked_keys(report, state)
+
+
+class _Sends:
+    """What a run's `_assert_links` asks of the lineage links: each scope link and each
+    set, and the links whose send answers not sent."""
+
+    def __init__(self, mp: pytest.MonkeyPatch) -> None:
+        self.links: list[tuple[str, str, ScopeLink]] = []
+        self.sets: list[tuple[str, str]] = []
+        self.refused: set[str] = set()  # owner keys whose scope link is not sent
+
+        async def link_scope(org: str, namespace: str, memory_key: str, link: ScopeLink) -> bool:
+            self.links.append((namespace, memory_key, link))
+            return memory_key not in self.refused
+
+        async def assert_set(org: str, namespace: str, memory_key: str, **kw: Any) -> bool:
+            self.sets.append((namespace, memory_key))
+            return True
+
+        mp.setattr(app, "link_scope", link_scope)
+        mp.setattr(app, "assert_set", assert_set)
+
+
+def _scoped_state() -> de._Kept:
+    """A run that sends links, with a scope match for a candidate that owns its link, one
+    whose match in another scope owns it, and one the run placed onto a decision."""
+    state = de._Kept(max_per_section=3)
+    state.links, state.unlinked = True, set()
+    later = ScopeLink("restates", decision_address("team", "k-later"))
+    state.scope_links = {
+        "k-own": placing.ScopeMatch("team", "k-own", ScopeLink("restates", OTHER)),
+        "k-later": placing.ScopeMatch("payments", "k-there", later),
+        "k-placed": placing.ScopeMatch("team", "k-placed", ScopeLink("revises", OTHER)),
+    }
+    return state
+
+
+async def test_a_run_joins_each_standing_candidate_and_sends_every_set_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a scope link is sent for a candidate the run did not leave standing as
+    its own decision, when another scope's decision that owns the link is not sent it,
+    or when the candidate that owns its link has its set sent a second time."""
+    sends = _Sends(monkeypatch)
+    state = _scoped_state()
+    report = _report(
+        ("k-own", "written"),
+        ("k-later", "written"),
+        ("k-placed", "restated"),
+        ("k-revised", "revised"),
+    )
+
+    await de._assert_links("acme", de.Target("docs", "docs", "team"), state, report)
+
+    assert sorted((ns, k) for ns, k, _l in sends.links) == [
+        ("payments", "k-there"),
+        ("team", "k-own"),
+    ]
+    assert sorted(sends.sets) == [("team", "k-later"), ("team", "k-placed"), ("team", "k-revised")]
+    assert report.refused == []
+
+
+async def test_a_scope_link_not_sent_refuses_the_run_and_holds_back_the_candidates_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a scope link that was not sent is dropped silently: the run must count
+    as a failed try and leave the candidate with no set holding this document's link, so
+    the next mining finds it unlinked and compares it with the link scopes again."""
+    sends = _Sends(monkeypatch)
+    sends.refused = {"k-own", "k-there"}
+    state = _scoped_state()
+    report = _report(("k-own", "written"), ("k-later", "unchanged"))
+
+    await de._assert_links("acme", de.Target("docs", "docs", "team"), state, report)
+
+    assert sorted(report.refused) == [
+        "k-later: failed: its scope link was not sent",
+        "k-own: failed: its scope link was not sent",
+    ]
+    assert sends.sets == []
+
+
+async def test_a_run_before_the_gates_open_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    sends = _Sends(monkeypatch)
+    state = _scoped_state()
+    state.links = False
+    await de._assert_links(
+        "acme", de.Target("docs", "docs", "team"), state, _report(("k-own", "written"))
+    )
+    assert sends.links == [] and sends.sets == []
 
 
 # --- decisions as link ends -------------------------------------------------------------
 
+_SERVED: dict[str, Any] = {"status": "active", "sensitivity": "", "tombstoned_at": None}
+
 
 class _Decisions:
-    """The active decision records and versions of each namespace, and the reads made."""
+    """The active decision records, versions and extractor's heads of each namespace, and
+    the reads made."""
 
     def __init__(self, mp: pytest.MonkeyPatch) -> None:
         # (namespace, key) -> (writer identity, outcome, active record id)
         self.active: dict[tuple[str, str], tuple[tuple[str, str, str], str, str]] = {}
         # (namespace, key, record id) -> outcome
         self.versions: dict[tuple[str, str, str], str] = {}
+        # (namespace, key) -> what the extractor's head row holds of those `_SERVED` names;
+        # a key with an active record and none here is served
+        self.heads: dict[tuple[str, str], dict[str, Any]] = {}
         self.reads: list[tuple[str, str]] = []
         self.failing = False
         world = self
@@ -380,6 +774,15 @@ class _Decisions:
                 for ident, outcome, rid in [got]
             ]
 
+        async def heads(idents: list[Any]) -> dict[Any, dict[str, Any]]:
+            world.reads.append(("heads", idents[0][1]))
+            assert all(tuple(i[2:5]) == EXTRACTOR for i in idents)
+            return {
+                i: {**_SERVED, **world.heads.get((i[1], i[-1]), {})}
+                for i in idents
+                if (i[1], i[-1]) in world.active
+            }
+
         async def versions(org: str, ns: str, refs: list[tuple[str, str]], **kw: Any) -> list[Any]:
             world.reads.append(("versions", ns))
             return [
@@ -389,6 +792,7 @@ class _Decisions:
             ]
 
         mp.setattr(decision_ends, "active_decision_records", active)
+        mp.setattr(decision_ends, "guidance_heads", heads)
         mp.setattr(decision_ends, "decision_record_versions", versions)
         mp.setattr(decision_ends, "request_narrowed", lambda: False)
 
@@ -424,7 +828,40 @@ async def test_a_decision_resolves_in_a_namespace_the_reader_reads_titled_with_i
         agent: None,
         hidden: None,
     }
-    assert stored.reads == [("active", "team"), ("versions", "team")]
+    assert stored.reads == [("active", "team"), ("heads", "team"), ("versions", "team")]
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        pytest.param({"status": "rejected"}, id="marked wrong"),
+        pytest.param({"status": "superseded"}, id="superseded"),
+        pytest.param({"tombstoned_at": T0}, id="tombstoned"),
+    ],
+)
+async def test_a_decision_whose_row_is_not_served_resolves_nothing(
+    stored: _Decisions, head: dict[str, Any]
+) -> None:
+    """Fails when a decision marked wrong or deleted, whose record stays active, still
+    resolves, or one of its versions does: its links would be served as live."""
+    stored.active[("team", KEY)] = (EXTRACTOR, "Ship it", "v2")
+    stored.versions[("team", KEY, "v1")] = "Ship on Friday"
+    stored.heads[("team", KEY)] = head
+    got = await decision_ends.resolve("acme", ["team"], [_address(), _address("v1")])
+    assert got == {_address(): None, _address("v1"): None}
+
+
+async def test_a_high_decision_resolves_with_no_title(stored: _Decisions) -> None:
+    """Fails when the outcome of a decision whose row is `high` is served as a node
+    title, which a list never shows and a read by id audits."""
+    stored.active[("team", KEY)] = (EXTRACTOR, "Pay the vendor in cash", "v2")
+    stored.versions[("team", KEY, "v1")] = "Pay the vendor by card"
+    stored.heads[("team", KEY)] = {"sensitivity": "high"}
+    got = await decision_ends.resolve("acme", ["team"], [_address(), _address("v1")])
+    assert got == {
+        _address(): decision_ends.DecisionEnd("team", "", "derived"),
+        _address("v1"): decision_ends.DecisionEnd("team", "", "imported"),
+    }
 
 
 async def test_no_decision_resolves_when_none_is_named_or_the_request_is_narrowed(

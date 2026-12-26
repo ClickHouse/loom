@@ -61,9 +61,10 @@ the mined revision
 never from the model, and a meeting or chat decision is recorded with `valid_at` = when
 its outcome quote was said, else the item time; once versions are kept, so is any other
 mined decision. Once every write and the retire step are done, each decision whose
-lineage the run changed sends its lineage link set (`decision_lineage_links.assert_set`), and a new
-decision that another scope's decision states too is joined to it by `restates` or
-`revises` (`decision_lineage_write.scope_match`).
+lineage the run changed sends its lineage link set (`decision_lineage_links.assert_set`),
+and a new decision that another scope's decision states too, or one of this document's
+whose set was never sent, is joined to it by `restates` or `revises`
+(`decision_lineage_write.scope_match`).
 
 A merged pull request's description is the second kind of source
 (`server.memory.app.pr_decision_extract.extract_pr`, `loom decisions extract-pr`). Each
@@ -108,7 +109,7 @@ from server.auth.authz import row_in_scope
 from server.code.app.prose_candidates import CodeDiscovery, discover_candidates
 from server.code.domain.extract.lang_markdown import is_markdown_path
 from server.code.domain.index.repos import derived_once
-from server.core.background import TaskSet
+from server.core.background import TaskSet, bounded_gather
 from server.core.ch import decision_reads, own_write_reads
 from server.core.datetimes import as_aware_utc
 from server.core.errors import LoomServerError
@@ -814,6 +815,8 @@ async def extract_source(
         # Held, out of time or nothing read: such a run must not write or retire anything.
         return report
     state.located = source.located
+    if not dry_run:
+        await _link_state(org, t, state)
     # An empty TaskSet is falsy: the caller's is told apart from none by `is None`.
     units = TaskSet() if writes is None else writes
     written = await _write_kept(org, t, source, state, dry_run, report, may_write, units)
@@ -826,54 +829,99 @@ async def extract_source(
     return report
 
 
+async def _link_state(org: str, t: Target, state: _Kept) -> None:
+    """What the run's lineage links start from, read once before its writes: whether they
+    are written at all (`decision_lineage_links.ready`); the decisions this document
+    states whose set was never sent, which run no `decided_in` from it yet
+    (`decision_lineage_links.unlinked`); and, for a run that places its candidates, its
+    link scopes (`placing.link_scopes`). Decisions that cannot be read leave
+    `state.unlinked` unread: every decision the run finds unchanged sends its set, and
+    none is compared with the link scopes again."""
+    from server.memory.app import decision_lineage_links
+
+    if not await decision_lineage_links.ready():
+        return
+    state.links = True
+    try:
+        state.unlinked = await decision_lineage_links.unlinked(org, t.rows_namespace, state.edges)
+    except Exception as e:  # noqa: BLE001 — the run's writes must not wait on its links
+        log.warning("decisions extract: unlinked decisions unread: %s", e)
+    if state.classify is not None:
+        state.link_scopes = tuple(await placing.link_scopes(org, scope_of(t.rows_namespace)))
+
+
 # The report actions after which a decision's lineage may hold another source, version
 # or row state than its links do.
-_LINKED_ACTIONS: Final = frozenset(
-    {"written", "revised", "unchanged", "restated", "version", "history"}
-)
+_LINKED_ACTIONS: Final = frozenset({"written", "revised", "restated", "version", "history"})
+# The actions that leave the candidate's own decision standing, whose scope link is sent.
+_STANDING: Final = frozenset({"written", "revised", "unchanged"})
 
 
-def _linked_keys(report: ExtractReport) -> set[str]:
+def _unlinked(state: _Kept, memory_key: str) -> bool:
+    """Whether no set of the decision `memory_key` holding this document's `decided_in`
+    is known to be sent: it had no edge here before the run, its edge here runs no link
+    yet, or the run could not read which do."""
+    return state.unlinked is None or memory_key in state.unlinked or memory_key not in state.edges
+
+
+def _linked_keys(report: ExtractReport, state: _Kept) -> set[str]:
     """The keys of the target namespace whose lineage the run changed: the decisions it
-    wrote, revised, restated or placed a version onto, or found unchanged (a decision
-    mined before its links were kept gains them), and those whose row or source the
-    retire step dropped."""
-    keys = {r.memory_key for r in report.records if r.action in _LINKED_ACTIONS}
+    wrote, revised, restated or placed a version onto, or found unchanged with no set
+    holding this document's link sent yet (`_unlinked`: a decision mined before its links
+    were kept gains them), and those whose row or source the retire step dropped."""
+    keys = {
+        r.memory_key
+        for r in report.records
+        if r.action in _LINKED_ACTIONS
+        or (r.action == "unchanged" and _unlinked(state, r.memory_key))
+    }
     keys.update(report.retired, report.retired_sources)
     keys.update(line.split(" -> ", 1)[0] for line in report.replaced)
     return keys
 
 
 async def _assert_links(org: str, t: Target, state: _Kept, report: ExtractReport) -> None:
-    """Send the lineage link set of each decision whose lineage the run changed
-    (`_linked_keys`), and of each that a new decision's scope link joins, with that link,
-    once every write of the run is done (`decision_lineage_links.assert_set`): each under
-    its decision's review lease, which no write of the run still holds. A set is read
-    from the stores under that lease and needs no hold on the document, so a run whose
-    writes stopped still sends the sets of what it wrote. A set not sent waits for the
-    decision's next lineage event; a scope link whose candidate was not written is not
-    sent."""
-    from server.memory.app import decision_lineage_links
+    """Once every write of the run is done, join each standing candidate to the decision
+    of another scope it states (`state.scope_links`) by its link, sent with the whole set
+    of the one that owns it (`decision_lineage_links.link_scope`), then send the set of
+    each other decision whose lineage the run changed (`_linked_keys`,
+    `decision_lineage_links.assert_set`), `decision_lineage_links.SENDS_AT_ONCE` at a time,
+    each under its decision's review lease, which no write of the run still holds. A set
+    is read from the stores under that lease and needs no hold on the document, so a run
+    whose writes stopped still sends the sets of what it wrote. A scope link not sent is
+    a refused write of the run (`report.refused`), and the candidate's own set is not sent
+    either: the document is mined again, and that run finds the decision with no
+    `decided_in` from it and compares it with the link scopes again. Any other set not
+    sent waits for its decision's next lineage event."""
+    from server.memory.app import decision_lineage_links as lineage_links
 
-    written = {r.memory_key for r in report.records if r.action == "written"}
-    joined = [m for key, m in state.scope_links.items() if key in written]
-    keys = _linked_keys(report) - {
-        m.owner_key for m in joined if m.owner_namespace == t.rows_namespace
-    }
-    if not (keys or joined):
+    if not state.links:
         return
-    link, send_set = decision_lineage_links.link_scope, decision_lineage_links.assert_set
-    sends = [
-        *(functools.partial(link, org, m.owner_namespace, m.owner_key, m.link) for m in joined),
-        *(functools.partial(send_set, org, t.rows_namespace, key) for key in sorted(keys)),
-    ]
-    for send in sends:
-        try:
-            await send()
-        except Exception as e:  # noqa: BLE001 — a set not sent waits for its next event
-            log.warning(
-                "decisions extract: lineage links from %s not sent: %s", report.source_uri, e
-            )
+    standing = {r.memory_key for r in report.records if r.action in _STANDING}
+    joined = [(key, m) for key, m in sorted(state.scope_links.items()) if key in standing]
+    got = await bounded_gather(
+        lineage_links.SENDS_AT_ONCE,
+        (lineage_links.link_scope(org, m.owner_namespace, m.owner_key, m.link) for _, m in joined),
+        return_exceptions=True,
+    )
+    unsent: set[str] = set()
+    for (key, _match), sent in zip(joined, got, strict=True):
+        if sent is not True:
+            unsent.add(key)
+            report.refused.append(f"{key}: failed: its scope link was not sent")
+            log.warning("decisions extract: scope link of %s not sent: %s", key, sent)
+    owned = {
+        key for key, m in joined if (m.owner_namespace, m.owner_key) == (t.rows_namespace, key)
+    }
+    keys = sorted(_linked_keys(report, state) - owned - unsent)
+    got = await bounded_gather(
+        lineage_links.SENDS_AT_ONCE,
+        (lineage_links.assert_set(org, t.rows_namespace, key) for key in keys),
+        return_exceptions=True,
+    )
+    for key, sent in zip(keys, got, strict=True):
+        if isinstance(sent, BaseException):
+            log.warning("decisions extract: lineage links of %s not sent: %s", key, sent)
 
 
 def _item_type(meta: Mapping[str, Any]) -> str:
@@ -1953,6 +2001,14 @@ class _Kept:
     # key -> the decision of another scope the candidate written under it states again or
     # changes (`placing.scope_match`), joined by a link once the run's writes are done
     scope_links: dict[str, placing.ScopeMatch] = field(default_factory=dict)
+    # Whether the run sends lineage links (`decision_lineage_links.ready`), read once.
+    links: bool = False
+    # Keys of `edges` whose edge here runs no `decided_in` link yet
+    # (`decision_lineage_links.unlinked`); None while unread.
+    unlinked: set[str] | None = None
+    # The namespaces of the run's link scopes (`placing.link_scopes`), read once for a run
+    # that places its candidates.
+    link_scopes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -2619,9 +2675,7 @@ async def _reconcile(
     if writer is None:
         peer = await _frozen_restatement(org, t.rows_namespace, key, hits)
         if peer is not None:
-            rec.action = "already_recorded"
-            rec.note = f"already recorded by {peer.agent} under {peer.memory_key}"
-            return rec
+            return _recorded_by_peer(rec, peer)
         people = _people_of(source, state, key, {})
         await _match_scope(org, t, source, inp, key, section, texts, state)
     else:
@@ -2684,6 +2738,10 @@ async def _reconcile(
         )
         if left is not None:
             return left
+        if ours and state.unlinked is not None and key in state.unlinked:
+            # No set holding this document's link was sent yet (mined before the links
+            # were kept, or its scope link was not sent): compared again, as when new.
+            await _match_scope(org, t, source, inp, key, section, texts, state)
         if a_source:
             return await _a_source(
                 rec,
@@ -2767,13 +2825,15 @@ async def _match_scope(
     texts: list[str],
     state: _Kept,
 ) -> None:
-    """Keep under `key` the decision of another scope the new decision `inp` states again
-    or changes (`placing.scope_match`), for a run that places its candidates: the run
-    joins the two once it wrote `inp` (`_assert_links`)."""
-    if state.classify is None:
+    """Keep under `key` the decision of another scope the decision `inp` states again or
+    changes (`placing.scope_match`), for a run that places its candidates and has link
+    scopes: the run joins the two once it wrote `inp` (`_assert_links`)."""
+    if state.classify is None or not state.link_scopes:
         return
     ctx = _place_context(org, t, source, section, texts, state, state.classify)
-    if (match := await placing.scope_match(ctx, inp, state.quotes.get(key, ()))) is not None:
+    quotes = state.quotes.get(key, ())
+    match = await placing.scope_match(ctx, key, inp, quotes, state.link_scopes)
+    if match is not None:
         state.scope_links[key] = match
 
 
@@ -3000,6 +3060,14 @@ def _left_unjudged(
     if _frozen(row, record, state) or svc.has_outcome(record):
         return True
     return _same_words(record, inp) and _same_row(row, inp)
+
+
+def _recorded_by_peer(rec: RecordReport, peer: MemoryRow) -> RecordReport:
+    """A frozen decision under another key reads as the candidate: printed, never
+    written."""
+    rec.action = "already_recorded"
+    rec.note = f"already recorded by {peer.agent} under {peer.memory_key}"
+    return rec
 
 
 def _not_ours(rec: RecordReport, writer: Any, row: MemoryRow) -> RecordReport:

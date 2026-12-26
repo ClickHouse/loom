@@ -1,8 +1,9 @@
 """The fleet marks a decision writer reads (`server.memory.app.decision_gates`): the lineage
 mark is the decision lineage migration, the people mark needs it and the person erasure's
 decision migration, the revision mark is the revision migration, whose file the constant
-names, and the maker backfill mark is the decision categories migration. Every other unit
-test reads them unset (`conftest`)."""
+names, the maker backfill mark is the decision categories migration, and the links mark
+needs the versions mark and the lineage links migration, whose file the constant names.
+Every other unit test reads them unset (`conftest`)."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from server.core.paths import MIGRATIONS_DIR
 from server.erasure.domain.scopes import PERSON_DECISION_MIGRATION
 from server.memory.app import decision_gates
 from server.memory.domain.decision_categories import DECISION_CATEGORIES_MIGRATION
+from server.memory.domain.decision_lineage_links import DECISION_LINKS_MIGRATION
 from server.memory.domain.decision_schema import (
     DECISION_LINEAGE_MIGRATION,
     DECISION_REVISION_MIGRATION,
@@ -112,3 +114,42 @@ def test_the_maker_backfill_mark_reads_the_categories_migration(
     monkeypatch.setattr(decision_gates, "maker_backfill_ready", _decision_marks_unset[3])
     ready = asyncio.run(decision_gates.maker_backfill_ready())
     assert (ready, asked) == (DECISION_CATEGORIES_MIGRATION in ran, [DECISION_CATEGORIES_MIGRATION])
+
+
+@pytest.mark.parametrize(
+    ("versions", "ran", "want"),
+    [(False, True, False), (True, False, False), (True, True, True)],
+    ids=["versions-unset", "links-unset", "both"],
+)
+def test_the_links_mark_needs_the_versions_mark_and_its_own_migration(
+    _decision_marks_unset: tuple[Gate, ...],
+    monkeypatch: pytest.MonkeyPatch,
+    versions: bool,
+    ran: bool,
+    want: bool,
+) -> None:
+    """Fails when lineage links are written while a live server runs below the links
+    migration, whose purge and privacy cascade leave the link rows naming what they
+    removed, or before every server keeps one record per mined decision."""
+    asked: list[int] = []
+
+    async def versions_ready() -> bool:
+        return versions
+
+    async def fleet_at_cached(migration: int) -> bool:
+        asked.append(migration)
+        return ran and migration == DECISION_LINKS_MIGRATION
+
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(decision_gates, "versions_ready", versions_ready)
+    monkeypatch.setattr(decision_gates, "links_ready", _decision_marks_unset[5])
+    assert asyncio.run(decision_gates.links_ready()) is want
+    assert asked == ([DECISION_LINKS_MIGRATION] if versions else [])
+
+
+def test_the_links_mark_names_its_comment_only_file() -> None:
+    """Fails when the constant names another file than the links gate's, so a renumber
+    that misses it would open the gate on another build."""
+    gate = MIGRATIONS_DIR / f"{DECISION_LINKS_MIGRATION}_decision_lineage_links_gate.sql"
+    lines = [ln for ln in gate.read_text().splitlines() if ln.strip()]
+    assert lines and all(ln.startswith("--") for ln in lines)

@@ -84,4 +84,19 @@ async def stored(org: str, namespace: str) -> list[str]:
     return (await namespaces_repo.answer_defaults(org, [namespace])).get(namespace, [])
 
 
-__all__ = ["FIELD", "admit", "sent", "served", "served_rows", "stored", "stored_of"]
+async def stored_sets(org: str, namespaces: Sequence[str]) -> dict[str, list[str]]:
+    """{namespace: the set it holds} of each of `namespaces` with a registry row, as
+    stored, unchecked against any reach; one read. A failed read raises."""
+    return await namespaces_repo.answer_defaults(org, namespaces)
+
+
+__all__ = [
+    "FIELD",
+    "admit",
+    "sent",
+    "served",
+    "served_rows",
+    "stored",
+    "stored_of",
+    "stored_sets",
+]

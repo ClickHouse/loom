@@ -1007,6 +1007,53 @@ async def test_an_identical_record_is_left_alone(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("linked", [False, True], ids=["never sent", "linked"])
+async def test_a_decision_with_no_link_from_its_document_is_compared_with_link_scopes_again(
+    monkeypatch, linked: bool
+) -> None:
+    """A decision this document states whose set holding its `decided_in` was never sent
+    (mined before links were kept, or its scope link was not sent) is compared with the
+    run's link scopes again and sends its set though unchanged. Fails when such a
+    decision is never joined to another scope's decision, or when a linked one spends a
+    placement call and resends its set on every mining."""
+    from server.memory.app import decision_lineage_links as lineage_links
+
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(_key(c), _same_fields(c), files=[HEADER])
+    matched: list[tuple[str, list[str]]] = []
+    sent: list[str] = []
+
+    async def ready() -> bool:
+        return True
+
+    async def unlinked(org: str, ns: str, edges: Any) -> set[str]:
+        return set() if linked else set(edges)
+
+    async def link_scopes(org: str, scope: Any) -> list[str]:
+        return ["payments"]
+
+    async def scope_match(ctx: Any, key: str, inp: Any, quotes: Any, scopes: Any) -> None:
+        matched.append((key, list(scopes)))
+
+    async def assert_set(org: str, ns: str, key: str, **kw: Any) -> bool:
+        sent.append(key)
+        return True
+
+    monkeypatch.setattr(lineage_links, "ready", ready)
+    monkeypatch.setattr(lineage_links, "unlinked", unlinked)
+    monkeypatch.setattr(lineage_links, "assert_set", assert_set)
+    monkeypatch.setattr(placing, "link_scopes", link_scopes)
+    monkeypatch.setattr(placing, "scope_match", scope_match)
+
+    report = await _run()
+
+    assert report.records[0].action == "unchanged"
+    assert matched == ([] if linked else [(_key(c), ["payments"])])
+    assert sent == ([] if linked else [_key(c)])
+
+
+@pytest.mark.asyncio
 async def test_a_file_that_resolves_on_a_later_run_revises_the_row(monkeypatch) -> None:
     c = _candidate()
     world = _World(monkeypatch, [c])

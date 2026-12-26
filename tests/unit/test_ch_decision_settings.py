@@ -257,6 +257,8 @@ from server.memory.app import (
     decision_cascade_acts,
     decision_current,
     decision_ends,
+    decision_gates,
+    decision_lineage_links,
     decision_lineage_write,
     decision_people_read,
     decision_purge,
@@ -270,6 +272,7 @@ from server.memory.app import (
     speaker_decisions,
 )
 from server.memory.domain.decision_scope import scope_of
+from server.memory.domain.lineage import LineageEdge
 from server.memory.store import (
     Identity,
     MemoryRow,
@@ -2175,6 +2178,62 @@ async def _lineage_erase(client: _SettingsRecorder) -> None:
         )
 
 
+async def _lineage_set(client: _SettingsRecorder) -> None:
+    """A mined decision's lineage link set, the gates open: the head read under its lease
+    and the door's reads for a key with no row, which choose what the set erases, and the
+    reads of a served row's set (its edges, versions and scope links), which choose what
+    it keeps."""
+    row = SimpleNamespace(
+        org="acme",
+        namespace=_DECISION[0],
+        agent=_DECISION[1],
+        user_id="-",
+        session_id="-",
+        memory_key=_DECISION[4],
+        memory_id="00000000-0000-0000-0000-0000000000d1",
+        status="active",
+        tombstoned_at=None,
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("server.core.pg.enabled", lambda: False)
+        patch.setattr(decision_gates, "links_ready", _links_open)
+        patch.setattr(item_links_write, "links_open", _links_open)
+        assert await decision_lineage_links.assert_set("acme", _DECISION[0], _DECISION[4])
+        await decision_lineage_links.link_set("acme", row)  # type: ignore[arg-type]
+
+
+async def _unlinked(client: _SettingsRecorder) -> None:
+    """Which decisions a mined document states run no `decided_in` from it yet, which a
+    run compares with its link scopes again."""
+    edge = LineageEdge(
+        org="acme",
+        key=_DECISION,
+        doc_namespace="docs",
+        source_uri="design/retries.md",
+        memory_id="00000000-0000-0000-0000-0000000000d1",
+        section="",
+        doc_revision=1,
+        origin="document",
+        item_type="",
+        item_time=None,
+        quotes=(),
+        outcome_quote_sha256="",
+        check_flags=(),
+        state="live",
+        cause="",
+        kept_by="",
+        pass_id="",
+    )
+    await decision_lineage_links.unlinked("acme", _DECISION[0], {_DECISION[4]: edge})
+
+
+async def _link_scopes(client: _SettingsRecorder) -> None:
+    """The namespaces a collection's mining links its decisions into."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("server.core.pg.enabled", lambda: False)
+        await decision_lineage_write.link_scopes("acme", scope_of(_DECISION[0]))
+
+
 _LABEL_ITEM = LabelItem("acl-" + "a" * 24, "https://docs.example.com/a")
 
 # A mined decision of the extractor, and a document placing a candidate onto it.
@@ -3161,8 +3220,17 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "decision link ends": lambda c: decision_ends.resolve(
         "acme",
         ["team"],
-        [decision_address("team", _DECISION[4]), decision_address("team", _DECISION[4], "r1")],
+        [
+            decision_address("team", _DECISION[4]),
+            decision_address("team", _DECISION[4], "00000000-0000-0000-0000-0000000000a1"),
+        ],
     ),
+    # A decision's lineage link set tombstones, and with `erase` deletes, what these leave
+    # out; a run compares again what the source runs no link to; the link scopes decide
+    # whose decisions a mining reads and where its links are written.
+    "decision lineage set": _lineage_set,
+    "decisions a source runs no link to": _unlinked,
+    "decision link scopes": _link_scopes,
     "decision lineage holders": lambda c: item_links_read.lineage_holders(
         "acme", decision_address("team", _DECISION[4])
     ),

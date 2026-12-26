@@ -1556,16 +1556,18 @@ when its record resolves in the row's namespace, which then counts as the namesp
 item asserting the link the reader may read.
 
 A decision's address, and a version's, resolves the same way to the extractor's mined
-decision (`server/memory/app/decision_ends.py`): one keyed read of the active decision
-records per namespace named, and one of the versions named, gathered, and none when the
-batch holds no decision address. The decision is a live node of kind `decision` in the
-namespace that stores it, titled with the outcome of the version it names (at most 120
-characters), of the source class its record stores (`imported` for a record that stores
-none, so its text is fenced as copied). It resolves under the same conditions as
-a record, while the extractor's decision holds an active record and, for a version, that
-version is held; a decision whose rows live in a mirror resolves nothing. A lineage row is
-kept when its decision resolves in the row's namespace. When a read fails, the decision
-links are dropped and `degraded` names `knowledge: decisions_unread`
+decision (`server/memory/app/decision_ends.py`): per namespace named, one keyed read of
+the active decision records, one of the extractor's rows and one of the versions named,
+gathered with the findings read, and none when the batch holds no decision address. The
+decision is a live node of kind `decision` in the namespace that stores it, titled with
+the outcome of the version it names (at most 120 characters; none for a decision whose
+row is `high`), of the source class its record stores (`imported` for a record that
+stores none, so its text is fenced as copied). It resolves under the same conditions as
+a record, while the extractor's row is served (not deleted, tombstoned or marked wrong),
+the decision holds an active record and, for a version, that version is held; a decision
+whose rows live in a mirror resolves nothing. A lineage row is kept when its decision
+resolves in the row's namespace. When a read fails, the decision links are dropped and
+`degraded` names `knowledge: decisions_unread`
 ([lineage links](decision-lineage.md#lineage-links)).
 
 ### Joining, order and cursors
