@@ -3250,7 +3250,7 @@ jobs:
     name: Langflow extension wheel (py ${{ matrix.python }}, LFX ${{ matrix.lfx }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # The lowest LFX the extension allows, and the newest release of its newest minor.
+    # Both ends of the allowed range: its lowest LFX and a release of its newest minor.
     strategy:
       fail-fast: false
       matrix:
