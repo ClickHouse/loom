@@ -8948,7 +8948,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "conversation.search": {"page": "", "audience": "audience"},
     "cost.summary": {"measures": "", "reply_offset": ""},
     "decision.precedents": {"namespaces": "", "page": "", "audience": "audience"},
-    "decision.record": {"depends_on": "", "supersedes": "", "audience": "audience"},
+    "decision.record": {
+        "depends_on": "",
+        "due": "people",
+        "evidence": "",
+        "owner": "people",
+        "supersedes": "",
+        "audience": "audience",
+    },
     "delegation.consent_link": {"audiences": "audiences"},
     "erasure.list": {"person_email": "", "reply_offset": ""},
     "facts.list": {
@@ -12324,6 +12331,16 @@ class CheckSummaryView(TypedDict, total=False):
 
 
 class DecisionRow(TypedDict, total=False):
+    decision_maker: NotRequired[str]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    decision_maker_address: NotRequired[Optional[str]]
+    owner: NotRequired[str]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_address: NotRequired[Optional[str]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     origin: NotRequired[Literal["meeting", "chat", "document", "recorded"]]
     confirmation: NotRequired["Confirmation"]
     check_flags: NotRequired[list["CheckFlagOut"]]
@@ -12340,7 +12357,6 @@ class DecisionRow(TypedDict, total=False):
     outcome: NotRequired[str]
     alternatives: NotRequired[list[str]]
     confidence: NotRequired[Optional[float]]
-    decision_maker: NotRequired[str]
     run_id: NotRequired[str]
     realized_outcome: NotRequired[str]
     success: NotRequired[Optional[bool]]
@@ -19425,6 +19441,9 @@ class DecisionRecordInput(TypedDict, total=False):
     confidence: NotRequired[float]
     stage: NotRequired[Literal["decided", "proposed"]]
     decision_maker: NotRequired[str]
+    owner: NotRequired[str]
+    due: NotRequired[Optional[str]]
+    evidence: NotRequired[list["EvidenceRef"]]
     caused_by: NotRequired[list[str]]
     influenced_by: NotRequired[list[str]]
     depends_on: NotRequired[list[str]]
@@ -19436,6 +19455,15 @@ class DecisionRecordInput(TypedDict, total=False):
     answered_via: NotRequired[str]
     supersedes: NotRequired[list[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class EvidenceRef(TypedDict, total=False):
+    "A stored meeting or chat turn that states who decided, who carries the decision out"
+
+    namespace: NotRequired[str]
+    source_uri: Required[str]
+    turn: NotRequired[Optional[int]]
+    offset_ms: NotRequired[Optional[int]]
 
 
 class DecisionRecordBody(TypedDict, total=False):
@@ -19454,6 +19482,9 @@ class DecisionRecordBody(TypedDict, total=False):
     confidence: NotRequired[float]
     stage: NotRequired[Literal["decided", "proposed"]]
     decision_maker: NotRequired[str]
+    owner: NotRequired[str]
+    due: NotRequired[Optional[str]]
+    evidence: NotRequired[list["EvidenceRef"]]
     caused_by: NotRequired[list[str]]
     influenced_by: NotRequired[list[str]]
     depends_on: NotRequired[list[str]]
@@ -19484,7 +19515,9 @@ class DecisionRecordOutput(TypedDict, total=False):
     supersedes_skipped: NotRequired[list["SupersedeSkipped"]]
     resting_documents: NotRequired[list["RestingDocumentOut"]]
     resting_documents_total: NotRequired[int]
+    people: NotRequired["DecisionPeopleOut"]
     ignored_args: NotRequired[list[str]]
+    degraded: NotRequired[list[str]]
     next: NotRequired[str]
 
 
@@ -19522,6 +19555,22 @@ class SupersedeSkipped(TypedDict, total=False):
     key: Required[str]
     reason: Required[Literal["unknown", "same_key", "not_permitted"]]
     message: Required[str]
+
+
+class DecisionPeopleOut(TypedDict, total=False):
+    "Who decided, who carries the decision out and when it is due, as a write stored"
+
+    decision_maker: NotRequired[str]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    decision_maker_address: NotRequired[Optional[str]]
+    owner: NotRequired[str]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_address: NotRequired[Optional[str]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    unlinked: NotRequired[list[str]]
 
 
 class DecisionReviewInput(TypedDict, total=False):
@@ -19628,6 +19677,16 @@ class DecisionReviewQueueOutput(TypedDict, total=False):
 
 
 class QueueRow(TypedDict, total=False):
+    decision_maker: NotRequired[str]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    decision_maker_address: NotRequired[Optional[str]]
+    owner: NotRequired[str]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_address: NotRequired[Optional[str]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     origin: NotRequired[Literal["meeting", "chat", "document", "recorded"]]
     confirmation: NotRequired["Confirmation"]
     check_flags: NotRequired[list["CheckFlagOut"]]
@@ -35049,6 +35108,16 @@ class MemoryGetOutput(TypedDict, total=False):
     private: NotRequired[bool]
     private_to: NotRequired[str]
     kind_state: NotRequired[Optional["KindState"]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    decision_maker_address: NotRequired[Optional[str]]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_address: NotRequired[Optional[str]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
@@ -37171,6 +37240,16 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     version_text: NotRequired[Optional[str]]
     audience: NotRequired[Optional[str]]
     kind_state: NotRequired[Optional["KindState"]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    decision_maker_address: NotRequired[Optional[str]]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_address: NotRequired[Optional[str]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]

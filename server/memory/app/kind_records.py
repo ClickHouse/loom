@@ -258,6 +258,25 @@ def in_read_scope(found: Mapping[str, MemoryRow]) -> dict[str, MemoryRow]:
     return {k: r for k, r in found.items() if row_in_read_scope(scope, r.user_id, r.session_id)}
 
 
+async def check_blacklist(org: str, namespace: str, text: str) -> None:
+    """memory.set's blacklist check of `text`, counted as memory.set counts it: a
+    blacklisted text raises 422 `BLACKLISTED`."""
+    from server.memory.app.blacklist_guard import capture_policy, enforce_on_insert
+
+    try:
+        # Under Postgres the policy generations, not the timed watermark read, say whether
+        # the patterns moved, as for memory.set's own check.
+        policy = await capture_policy(org)
+        await enforce_on_insert(org=org, namespace=namespace, value=text, policy=policy)
+    except HTTPException:
+        count_write("blacklisted")
+        raise
+    except Exception:
+        # An accounting hook, as in memory.set: an outage counts as `error`, re-raised.
+        count_write("error")
+        raise
+
+
 async def checked_text(
     org: str,
     namespace: str,
@@ -273,20 +292,7 @@ async def checked_text(
     blacklist over `blacklist_text`, the level of `labels` and the statement unless
     `declared` names one, and the attribute labels of each of `labels` beside `tags`.
     Returns (sensitivity, attribute labels to add). A blacklisted record raises."""
-    from server.memory.app.blacklist_guard import capture_policy, enforce_on_insert
-
-    try:
-        # Under Postgres the policy generations, not the timed watermark read, say whether
-        # the patterns moved, as for memory.set's own check.
-        policy = await capture_policy(org)
-        await enforce_on_insert(org=org, namespace=namespace, value=blacklist_text, policy=policy)
-    except HTTPException:
-        count_write("blacklisted")
-        raise
-    except Exception:
-        # An accounting hook, as in memory.set: an outage counts as `error`, re-raised.
-        count_write("error")
-        raise
+    await check_blacklist(org, namespace, blacklist_text)
     sensitivity = await resolve_level(declared or "", await decoded_text([*labels, statement]))
     added: list[str] = []
     for label in labels:

@@ -276,6 +276,10 @@ class Operation:
     # or a repository group): the gate then checks the caller alone on its target, and
     # the handler checks each namespace. None: the gate checks the audience too.
     audience_split: Callable[[Any], bool] | None = None
+    # Top-level keys the op accepts and never reads: a call carrying one is served, with
+    # the key named in `ignored_args` and never guessed in `did_you_mean`, so a write is
+    # not refused as having meant a field the key resembles (`arg_check.refusal`).
+    discarded_args: frozenset[str] = frozenset()
     # Who makes this call, and where, as whole sentences: the role gate's refusal of a
     # caller that reads the namespace ends with it (`gates.authorize`, which both transports
     # run), and MCP's refusal of an op it keeps off names it too. "": the refusal says only

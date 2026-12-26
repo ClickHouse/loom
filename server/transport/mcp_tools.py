@@ -135,6 +135,7 @@ from server.transport.mcp_op import (
 from server.transport.mcp_runs import CallerSession
 from server.transport.mcp_schemas import (
     _strip_blob_fields_from_knowledge,
+    _without_unused_defs,
     apply_schema_profile,
     compact_shapes,
     loads_on_demand,
@@ -362,8 +363,10 @@ _ENTITY_TYPE_OPTION: dict[str, Any] = {
 # linked items, and the coding tier its date window, its entity type and the `labels` of
 # memory.set and working_memory.set too: there a bot's write that declares nothing after
 # reading nothing is stored unchecked, and the one refusal that names `labels` answers a
-# call that sent it. The atomic tier leaves out the entity type alone. `context` alone
-# lists its fixed set (`CONTEXT_FIXED_SETS`). Its entry here also keeps
+# call that sent it. The coding tier leaves out decision.record's `owner`, `due` and
+# `evidence` too: a coding session records its own choice, and a client with an owner, a
+# date or a turn to name still sends them. The atomic tier leaves out the entity type
+# alone. `context` alone lists its fixed set (`CONTEXT_FIXED_SETS`). Its entry here also keeps
 # `include_superseded` off each listing that joins `context` to another tier, since
 # `core+context` has no room for it.
 _UNLISTED_BY_BOTH_TIERS = frozenset(
@@ -381,6 +384,7 @@ _UNLISTED_FIELDS: dict[str, dict[str, frozenset[str]]] = {
         _LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS | {"since", "until", *_ENTITY_TYPE_OPTION},
         "memory.set": frozenset({"labels"}),
         "working_memory.set": frozenset({"labels"}),
+        "decision.record": frozenset({"owner", "due", "evidence"}),
     },
     "tasks": {_LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS},
     "context": {_LOOM_SEARCH_TOOL_NAME: frozenset({"include_superseded"})},
@@ -687,14 +691,13 @@ def _with_identity(
 
 
 def _without(schema: dict[str, Any], names: Set[str]) -> dict[str, Any]:
-    """Omit optional properties from a tool listing."""
+    """Omit optional properties from a tool listing, and the `$defs` only they reach."""
     if not isinstance(schema.get("properties"), dict):
         return schema
     # Each has a default, so it is never in `required`.
-    return {
-        **schema,
-        "properties": {k: v for k, v in schema["properties"].items() if k not in names},
-    }
+    return _without_unused_defs(
+        {**schema, "properties": {k: v for k, v in schema["properties"].items() if k not in names}}
+    )
 
 
 def without_private(tool: dict[str, Any]) -> dict[str, Any]:
