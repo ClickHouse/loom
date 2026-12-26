@@ -554,3 +554,19 @@ async def test_paths_respects_a_refresh_while_ranking(warm, ranked, monkeypatch)
     assert cache.get(key) == (stale, "")
     assert result.as_of == stale
     assert result.results
+
+
+@pytest.mark.parametrize("published", [True, False])
+async def test_absent_head_is_read_again_only_after_invalidation(monkeypatch, published):
+    cache = TtlCache(30, name="test", maxsize=10)
+    monkeypatch.setattr(common, "_AS_OF_CACHE", cache)
+    monkeypatch.setattr(common.shipments, "begin", AsyncMock(return_value=None))
+    state = AsyncMock(side_effect=[{}, {"git_head": {"value": COMMIT}}])
+    across = await common.as_of_watch(SimpleNamespace(all_state=state), "org", "ns", beside=True)
+    await asyncio.sleep(0)
+    state.assert_awaited_once_with("org", "ns")
+    if published:
+        common.invalidate_index_as_of("org", "ns")
+    block = await across.after()
+    assert block.get("commit") == (COMMIT if published else None)
+    assert state.await_count == 1 + int(published)

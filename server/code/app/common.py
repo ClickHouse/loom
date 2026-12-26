@@ -475,6 +475,7 @@ class AsOfAcross:
     _early: asyncio.Future[dict[str, Any]] | None = field(
         default=None, init=False, compare=False, repr=False
     )
+    _early_generation: int | None = field(default=None, init=False, compare=False, repr=False)
     # the sequential-reads flag as the read-your-writes window found it; None when the
     # window is not open
     _window: bool | None = field(default=None, init=False, compare=False, repr=False)
@@ -491,6 +492,7 @@ class AsOfAcross:
         if rnd is None or not rnd.covers(ns):
             across = cls(repo, org, ns, None)
             if beside:
+                across._early_generation = _AS_OF_CACHE.generation
                 across._early = _beside(index_as_of(repo, org, ns))
             return across
         across = cls(repo, org, ns, rnd.watch(ns))
@@ -556,7 +558,12 @@ class AsOfAcross:
             block = await self._early
             # The cached head can expire or change while the answer is being read.
             live = _AS_OF_CACHE.get((self.org, self.ns))
-            if block != (live[0] if live is not None else {}):
+            # An empty read before the first publication leaves no cache entry.
+            if live is None:
+                changed = bool(block) or self._early_generation != _AS_OF_CACHE.generation
+            else:
+                changed = block != live[0]
+            if changed:
                 block = await index_as_of(self.repo, self.org, self.ns)
         else:
             block = await index_as_of(self.repo, self.org, self.ns)
