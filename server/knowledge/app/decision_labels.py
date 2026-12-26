@@ -70,8 +70,6 @@ from server.knowledge.api.models_decision_strata import (
 )
 from server.knowledge.app import record_writes
 from server.knowledge.app.decision_strata import (
-    NO_TEXT,
-    ItemText,
     admitted,
     item_heads,
     item_out,
@@ -352,14 +350,14 @@ def _asked(pairs: Iterable[_Pair]) -> set[tuple[str, ds.Span]]:
 def _named(
     items: Mapping[str, Mapping[str, Any]],
     maps: Mapping[ds.Address, TurnMap],
-    texts: Mapping[ds.Address, ItemText],
+    texts: Mapping[ds.Address, ds.ItemText],
 ) -> Callable[[str, ds.Span], str]:
     """Who a span of one of `items` names, by its turn map at the pinned revision and its
     text."""
 
     def person(item: str, span: ds.Span) -> str:
         address = ds.item_address(items[item])
-        text = texts.get(address, NO_TEXT).of(span)
+        text = texts.get(address, ds.NO_TEXT).of(span)
         return ds.person_named(span, text, ds.turns_of(maps.get(address)))
 
     return person
@@ -371,7 +369,7 @@ class _Standing:
     precision item's review, and whether each item's two labels disagree."""
 
     maps: dict[ds.Address, TurnMap]
-    texts: dict[ds.Address, ItemText]
+    texts: dict[ds.Address, ds.ItemText]
     reviews: dict[tuple[str, str], Review]
     disputes: dict[str, bool]  # item id -> its two labels disagree
 
@@ -744,7 +742,7 @@ async def _set_items(call: _Call, s: ds.SetRows, standing: _Standing) -> dict[st
             set_id=s.set_id,
             scope=item_id if row["per_item"] else str(row["item_namespace"]),
             turns=ds.turns_of(standing.turn_map(row)),
-            text_chars=len(standing.texts.get(ds.item_address(row), NO_TEXT).served),
+            text_chars=len(standing.texts.get(ds.item_address(row), ds.NO_TEXT).served),
         )
         for item_id, row in s.items.items()
     }

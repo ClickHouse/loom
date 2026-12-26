@@ -400,6 +400,9 @@ class World:
     inserted: list[dict[str, Any]] = field(default_factory=list)
     mined_asked: list[tuple[list[str], list[tuple[str, str, int]]]] = field(default_factory=list)
     texts_read: list[list[str]] = field(default_factory=list)
+    texts: dict[tuple[str, str], str] = field(default_factory=dict)  # address -> stored text
+    hidden: dict[tuple[str, str], str] = field(default_factory=dict)  # address -> hidden_json
+    hidden_read: list[list[str]] = field(default_factory=list)
     sets_read: int = 0
     progress_read: int = 0
     reports_read: int = 0
@@ -457,7 +460,27 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def get_many_by_uris(org: str, ns: str, uris: list[str]) -> list[Any]:
         w.texts_read.append(uris)
-        return []
+        return [
+            SimpleNamespace(
+                source_uri=u,
+                content=w.texts[(ns, u)],
+                hidden_json=w.hidden.get((ns, u), ""),
+                hidden_visible=[],
+            )
+            for u in uris
+            if (ns, u) in w.texts
+        ]
+
+    async def head_columns(
+        org: str, ns: str, uris: list[str], columns: Sequence[str], *, deleted: bool
+    ) -> dict[str, dict[str, Any]]:
+        assert set(columns) == {"revision", "hidden_json"} and not deleted, "no text is read"
+        w.hidden_read.append(uris)
+        return {
+            u: {"revision": w.live[(ns, u)].revision, "hidden_json": w.hidden.get((ns, u), "")}
+            for u in uris
+            if (ns, u) in w.live
+        }
 
     async def mined_on_items(
         org: str, namespaces: Sequence[str], items: Sequence[tuple[str, str, int]]
@@ -478,6 +501,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         monkeypatch.setattr(app.store, name, fake)
     monkeypatch.setattr(app.documents, "revision_heads", revision_heads)
     monkeypatch.setattr(app.documents, "get_many_by_uris", get_many_by_uris)
+    monkeypatch.setattr(app.documents, "head_columns", head_columns)
     monkeypatch.setattr(app, "turn_maps_many", turn_maps_many)
     monkeypatch.setattr(app.decision_sample, "reviews", reviews)
     monkeypatch.setattr(app.decision_sample, "mined_on_items", mined_on_items)
@@ -601,6 +625,81 @@ async def test_recall_scores_quotes_placed_in_turns_against_the_settled_gold(
     assert out.by_source["files"].decision_recall.n == 1
     assert out.below_gate == []
     assert world.texts_read == [], "the labels agree on every span: no text is read"
+
+
+def _hidden(text: str, passage: str, reason: str = hidden_text.COMMENT) -> str:
+    """`hidden_json` of one passage of `text`."""
+    start = text.index(passage)
+    span = hidden_text.HiddenSpan(
+        hidden_text.passage_sha256(passage), reason, "", start, start + len(passage)
+    )
+    return hidden_text.spans_json([span], checked=True)
+
+
+def test_a_revision_hides_passages_when_a_read_leaves_one_out_whoever_shows_it() -> None:
+    text = "Ana ships. <!-- draft --> Bo owns it."
+    assert ds.hides_passages(_hidden(text, "<!-- draft -->"))
+    assert ds.hides_passages(_hidden(text, "<!-- draft -->", hidden_text.HELD))
+    # A hidden slide is served, labelled; no spans, or a value that holds none, hide none.
+    assert not ds.hides_passages(_hidden(text, "<!-- draft -->", "hidden_slide"))
+    assert not ds.hides_passages("")
+    assert not ds.hides_passages("[]")
+    assert not ds.hides_passages("{not json")
+
+
+async def test_a_labelled_document_with_a_hidden_passage_counts_in_no_recall_figure(
+    world: World,
+) -> None:
+    # Two documents of one source, each labelled alike with one decision of its whole
+    # text. f2 holds an HTML comment: the miner stored its quotes without offsets, so no
+    # mined decision quotes it, and its gold is left out rather than counted as missed.
+    for item_id in ("f1", "f2"):
+        row = _row("item", item_id, origin="document", source_name="files")
+        gold = [_gold("g1", item_id, ds.Span(0, 0, 9))]
+        world.add(row)
+        world.rows += _labelled(row, {ANA: gold, BO: gold})
+    world.hidden[(NS, "doc://f2")] = _hidden("Ana ships <!-- x --> it.", "<!-- x -->")
+    world.mined = [MinedOn(NS, "decision:k1", ((NS, "doc://f1", 0, 9),))]
+
+    out = await app.handle_decision_sample(_input("report"))
+    recall = out.figures["document"].decision_recall
+    files = out.by_source["files"].decision_recall
+    assert (recall.hits, recall.n) == (files.hits, files.n) == (1, 1)
+    assert world.hidden_read == [["doc://f1", "doc://f2"]]
+    assert world.mined_asked == [([NS], [(NS, "doc://f1", 3)])]
+    assert world.texts_read == [], "the labels agree on every span: no text is read"
+
+
+async def test_owner_recall_reads_a_gold_owner_from_the_text_its_span_counts(
+    world: World,
+) -> None:
+    # A document marks its owner by characters of its whole text, read in the text a read
+    # serves; a meeting marks its owner by characters of turn 2, read at the turn map's
+    # offsets in the stored text with any passage a read leaves out blanked.
+    doc = "Ship it. Ana owns the rollout."
+    at = doc.index("Ana")
+    f1 = _row("item", "f1", origin="document", source_name="files")
+    m1 = _row("item", "m1")
+    golds = {
+        f1["item_id"]: [_gold("g1", "f1", ds.Span(0, 0, 8), owner=ds.Span(0, at, at + 3))],
+        m1["item_id"]: [_gold("g2", "m1", ds.Span(2, 0, 10), owner=ds.Span(2, 4, 6))],
+    }
+    for row in (f1, m1):
+        world.add(row)
+        world.rows += _labelled(row, {ANA: golds[row["item_id"]], BO: golds[row["item_id"]]})
+    meeting = "Ana: we ship.\nBo: Bo owns the plan, Ana decides it."
+    world.maps[(NS, "doc://m1", 3)] = _turn_map(_turn(1, "Ana", 0, 13), _turn(2, "Bo", 14, 50))
+    world.texts |= {(NS, "doc://f1"): doc, (NS, "doc://m1"): meeting}
+    world.mined = [
+        MinedOn(NS, "decision:k1", ((NS, "doc://f1", 0, 8),), owner="Ana"),
+        MinedOn(NS, "decision:k2", ((NS, "doc://m1", 14, 24),), owner="Bo"),
+    ]
+
+    out = await app.handle_decision_sample(_input("report"))
+    for origin in ("document", "meeting"):
+        owner = out.figures[origin].owner_recall
+        assert (owner.hits, owner.n) == (1, 1), origin
+    assert sorted(u for read in world.texts_read for u in read) == ["doc://f1", "doc://m1"]
 
 
 async def test_a_mined_decision_quoting_two_sets_is_judged_within_each_apart(

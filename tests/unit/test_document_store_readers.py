@@ -309,6 +309,7 @@ APPLIES = frozenset(
         "knowledge.app.decision_strata.admitted",
         "knowledge.app.decision_strata.item_texts",
         "knowledge.app.decision_strata.live_heads",
+        "knowledge.app.decision_strata.with_hidden_passages",
         "knowledge.app.dedup.handle_knowledge_dedup_list",
         "knowledge.app.deleted_documents.list_deleted",
         "knowledge.app.discussion_reads.item_facts",

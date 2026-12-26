@@ -71,7 +71,7 @@ from server.knowledge.api.models_decision_strata import (
 )
 from server.knowledge.app import copy_freshness
 from server.knowledge.app.document_reads import known_documents
-from server.knowledge.domain import addresses, hidden_text, rolling
+from server.knowledge.domain import addresses, rolling
 from server.knowledge.domain import decision_strata as ds
 from server.knowledge.domain import sources as source_rules
 from server.knowledge.domain.decision_strata import (
@@ -441,44 +441,47 @@ async def item_heads(
     return await live_heads(org, map(ds.item_address, items))
 
 
-@dataclass(frozen=True, slots=True)
-class ItemText:
-    """An item's text as its spans count it: `served`, the text a read serves, without
-    the passages it leaves out, for a span of the whole text; `blanked`, the stored text
-    with those passages read as blanks, for a span in a turn, whose turn map's offsets
-    index the stored text. Both '' for a document gone or a copy the reads withhold."""
+async def item_texts(org: str, items: Iterable[Mapping[str, Any]]) -> dict[ds.Address, ds.ItemText]:
+    """The text of each sampled item's live document as its spans count it
+    (`ds.ItemText`): no passage a read leaves out is read into a name, and a copy the
+    reads withhold is not read at all (`copy_freshness.kept_at`). One read of the
+    withhold state, then the documents per namespace (`_per_namespace`)."""
 
-    served: str = ""
-    blanked: str = ""
-
-    def of(self, span: ds.Span) -> str:
-        """The text `span` counts characters of."""
-        return self.blanked if span.turn else self.served
-
-
-NO_TEXT: Final = ItemText()
-
-
-def _text_of(d: documents.DocumentRow) -> ItemText:
-    served = hidden_text.served(d.content, d.hidden_json, d.hidden_visible)
-    return ItemText(served.text, hidden_text.blank_ranges(d.content, served.cuts))
-
-
-async def item_texts(org: str, items: Iterable[Mapping[str, Any]]) -> dict[ds.Address, ItemText]:
-    """The text of each sampled item's live document as its spans count it (`ItemText`):
-    no passage a read leaves out is read into a name, and a copy the reads withhold is not
-    read at all (`copy_freshness.kept_at`). One read of the withhold state, then the
-    documents per namespace (`_per_namespace`)."""
-
-    async def read(ns: str, uris: list[str]) -> dict[str, ItemText]:
-        # served: hidden_text.served
-        return {d.source_uri: _text_of(d) for d in await documents.get_many_by_uris(org, ns, uris)}
+    async def read(ns: str, uris: list[str]) -> dict[str, ds.ItemText]:
+        # served: hidden_text.served, by `ds.item_text`
+        return {
+            d.source_uri: ds.item_text(d.content, d.hidden_json, d.hidden_visible)
+            for d in await documents.get_many_by_uris(org, ns, uris)
+        }
 
     at = sorted(set(map(ds.item_address, items)))
     if not at:
         return {}
     kept = await copy_freshness.kept_at(org, at)
-    return dict.fromkeys(at, NO_TEXT) | await _per_namespace(kept, read)
+    return dict.fromkeys(at, ds.NO_TEXT) | await _per_namespace(kept, read)
+
+
+async def with_hidden_passages(org: str, items: Iterable[Mapping[str, Any]]) -> set[ds.Address]:
+    """The addresses of `items` whose live document is at the item's pinned revision and
+    lists a passage a read leaves out (`ds.hides_passages`), read from its revision and
+    hidden-passage columns alone, no text: a withheld copy reads as no document
+    (`copy_freshness.kept_at`), per namespace (`_per_namespace`)."""
+    pinned = {ds.item_address(r): int(r["revision"]) for r in items}
+    if not pinned:
+        return set()
+    kept = await copy_freshness.kept_at(org, sorted(pinned))
+
+    async def read(ns: str, uris: list[str]) -> dict[str, bool]:
+        heads = await documents.head_columns(
+            org, ns, uris, ("revision", "hidden_json"), deleted=False
+        )
+        return {
+            uri: int(h["revision"]) == pinned[(ns, uri)]
+            and ds.hides_passages(str(h.get("hidden_json") or ""))
+            for uri, h in heads.items()
+        }
+
+    return {at for at, hides in (await _per_namespace(kept, read)).items() if hides}
 
 
 def _key(org: str, uri: str) -> int:
@@ -809,13 +812,16 @@ def _reviewed(row: Mapping[str, Any], review: decision_sample.Review) -> ds.Revi
 
 
 def _scored_sets(
-    rows: Iterable[dict[str, Any]], heads: Mapping[ds.Address, documents.RevisionHead]
+    rows: Iterable[dict[str, Any]],
+    heads: Mapping[ds.Address, documents.RevisionHead],
+    hidden: Collection[ds.Address],
 ) -> dict[str, ds.SetRows]:
     """The task's labelling sets as a report scores them. An item whose address holds no
     live document is in none of them; nor is one that drifted: marked so, or moved from
     under its pinned revision under a holder's label (`SetRows.moved`), which the next
-    labelling action marks. An item that moved with no such label stays, unsettled, until
-    labelling pins it again."""
+    labelling action marks; nor one whose pinned revision lists a passage a read leaves
+    out (`hidden`, `ds.hides_passages`). An item that moved with no such label stays,
+    unsettled, until labelling pins it again."""
     sets = ds.set_rows(r for r in rows if r["item_kind"] == "labelling")
     for s in sets.values():
         for item_id, r in list(s.items.items()):
@@ -824,6 +830,7 @@ def _scored_sets(
                 head is None
                 or r["state"] == "drifted"
                 or s.moved(item_id, head.revision) == "drifted"
+                or ds.item_address(r) in hidden
             ):
                 del s.items[item_id]
         s.labels = {i: by for i, by in s.labels.items() if i in s.items}
@@ -834,24 +841,24 @@ def _scored_sets(
 class _Names:
     """Who a gold span names in its item at the pinned revision: a whole turn's speaker,
     from the item's turn map (`maps`, set once read), or a span's characters, from its
-    text as the span counts it (`ItemText`), read only for the spans asked."""
+    text as the span counts it (`ds.ItemText`), read only for the spans asked."""
 
     def __init__(self, org: str, rows: Mapping[str, Mapping[str, Any]]) -> None:
         self.org, self.rows = org, rows
         self.maps: dict[str, TurnMap] = {}
-        self.texts: dict[str, ItemText] = {}
+        self.texts: dict[str, ds.ItemText] = {}
 
     async def read(self, asked: Iterable[tuple[str, ds.Span]]) -> None:
         """Read the text of each item a span of characters among `asked` needs, once."""
         wanted = {i for i, span in asked if not span.whole_turn and i not in self.texts}
         found = await item_texts(self.org, (self.rows[i] for i in wanted))
-        self.texts |= {i: found.get(ds.item_address(self.rows[i]), NO_TEXT) for i in wanted}
+        self.texts |= {i: found.get(ds.item_address(self.rows[i]), ds.NO_TEXT) for i in wanted}
 
     def turns(self, item_id: str) -> Sequence[Turn] | None:
         return ds.turns_of(self.maps.get(item_id))
 
     def __call__(self, item_id: str, span: ds.Span) -> str:
-        text = self.texts.get(item_id, NO_TEXT).of(span)
+        text = self.texts.get(item_id, ds.NO_TEXT).of(span)
         return ds.person_named(span, text, self.turns(item_id))
 
 
@@ -874,9 +881,13 @@ async def _live_and_scored(
     rows: Sequence[dict[str, Any]],
     items: Iterable[Mapping[str, Any]],
 ) -> tuple[dict[ds.Address, documents.RevisionHead], _Scored]:
-    """The live head of each of `items`, and the labelling half scored over them."""
-    heads = await item_heads(org, items)
-    return heads, await _scored(org, namespace, rows, heads)
+    """The live head of each of `items`, and the labelling half scored over them, read
+    with the labelled documents whose pinned revision a read cuts."""
+    heads, hidden = await asyncio.gather(
+        item_heads(org, items),
+        with_hidden_passages(org, (r for r in items if r["item_kind"] == "labelling")),
+    )
+    return heads, await _scored(org, namespace, rows, heads, hidden)
 
 
 async def _scored(
@@ -884,12 +895,13 @@ async def _scored(
     namespace: str,
     rows: Sequence[dict[str, Any]],
     heads: Mapping[ds.Address, documents.RevisionHead],
+    hidden: Collection[ds.Address],
 ) -> _Scored:
     """Score the mined decisions that quote the labelled documents against their settled
     gold. A quote's offsets count in its revision's whole text, so each is made relative
     to the turn holding its start before it is matched, and a decision is matched within
     each set it quotes apart. Turn maps are read for the items that may settle alone."""
-    sets = _scored_sets(rows, heads)
+    sets = _scored_sets(rows, heads, hidden)
     by_item = {i: r for s in sets.values() for i, r in s.items.items()}
     settling = set().union(
         *(ds.settling_items(s.claims, s.labels, s.adjudications) for s in sets.values())

@@ -154,7 +154,8 @@ async def reviews(org: str, refs: Iterable[_Ref]) -> dict[_Ref, Review]:
     a person's confirm or correction stands at its current content, with the people fields
     the corrections changed, else `pending`. A decision deleted or no longer the head of
     its key in the namespace (`heads_by_ids`), or one past the record limit, is
-    `pending`. The records are one read, beside the heads' reads of each namespace."""
+    `pending`. The records are read a form field's worth of decisions at a time
+    (`decision_reviews.records_of`), beside the heads' reads of each namespace."""
     pairs = list(refs)
     by_namespace: dict[str, list[str]] = defaultdict(list)
     for namespace, memory_id in pairs:

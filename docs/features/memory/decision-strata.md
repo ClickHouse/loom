@@ -225,12 +225,17 @@ on the document it was first said in, so decision precision counts every decisio
 `precision_reviewed` counts, one whose document is gone included. A people field counts
 only once `decision.review` can correct it; until then its figure counts nothing and reads
 `not_measured`. Recall counts the documents with settled gold, live and not drifted; the
-lineage figures count only the sets whose every such document has it. A mined decision
-pairs with a gold decision when one of its quotes overlaps one of the gold decision's
-support spans: a quote's offsets, which count in the whole text of the pinned revision,
-are first made relative to the turn that holds their start. Gold relates documents within
-one set only, so a mined decision that quotes documents of several sets is matched in
-each set apart. A person a gold span marks, such as the owner `owner_recall` compares, is
+lineage figures count only the sets whose every such document has it. A document whose
+pinned revision lists a passage reads leave out
+([hidden text](../knowledge.md#hidden-text)), such as an HTML comment, counts in no
+recall or lineage figure, even once a person shows the passage: the miner stores the
+quotes of a text read without the passage with no offsets, and a span of the whole text
+counts the served text where a located quote counts the stored text. The report reads
+this from the revision's hidden-passage list, not its text. A mined decision pairs with a
+gold decision when one of its quotes overlaps one of the gold decision's support spans: a
+quote's offsets, which count in the whole text of the pinned revision, are first made
+relative to the turn that holds their start. Gold relates documents within one set only,
+so a mined decision that quotes documents of several sets is matched in each set apart. A person a gold span marks, such as the owner `owner_recall` compares, is
 read from the item's text as two labels' names are, so none is read from a hidden passage.
 
 A figure is `pass`, `fail` (below the gate), `too_few` or `not_measured`. A figure over

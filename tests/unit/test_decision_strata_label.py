@@ -1434,7 +1434,7 @@ async def test_a_label_reads_names_from_the_text_a_read_serves(world: World) -> 
     served = "Ana ships.\n\nAna owns it."
     blanked = stored.replace("\n\nCy, quietly.", "\n\n" + " " * len(passage))
     assert await strata_app.item_texts(ORG, [row]) == {
-        (NS, "doc://i1"): strata_app.ItemText(served, blanked)
+        (NS, "doc://i1"): ds.ItemText(served, blanked)
     }
     for who in (ANA, BO):
         await _call(who, "claim")

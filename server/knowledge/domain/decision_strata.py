@@ -42,6 +42,7 @@ from itertools import combinations
 from typing import Any, Final, Literal, NamedTuple, cast
 
 from server.core.decision_origins import STRATUM_ORIGINS
+from server.knowledge.domain import hidden_text
 from server.knowledge.domain.discussion import Turn, TurnMap, normalize_name
 from server.memory.domain.review_state import ReviewOutcome
 from server.tracker.domain.test_signal import wilson_interval
@@ -1137,6 +1138,40 @@ def progress_counts(marks: Iterable[Mapping[str, Any]]) -> dict[str, tuple[int, 
             c[1] += len(labellers) == 2 and set(labellers) <= marked[("label", item_id)]
             c[2] += bool(third) and third[0] in marked[("adjudication", item_id)]
     return {origin: (c[0], c[1], c[2]) for origin, c in counts.items()}
+
+
+@dataclass(frozen=True, slots=True)
+class ItemText:
+    """An item's text as its spans count it: `served`, the text a read serves, without
+    the passages it leaves out, for a span of the whole text; `blanked`, the stored text
+    with those passages read as blanks, for a span in a turn, whose turn map's offsets
+    index the stored text. Both '' for a document gone or a copy the reads withhold."""
+
+    served: str = ""
+    blanked: str = ""
+
+    def of(self, span: Span) -> str:
+        """The text `span` counts characters of."""
+        return self.blanked if span.turn else self.served
+
+
+NO_TEXT: Final = ItemText()
+
+
+def item_text(content: str, hidden_json: str, visible: Collection[str]) -> ItemText:
+    """A stored revision's text `content` as its spans count it, by its hidden passages
+    (`hidden_json`) and those a person shows (`visible`), as `hidden_text.served` reads
+    them."""
+    served = hidden_text.served(content, hidden_json, visible)
+    return ItemText(served.text, hidden_text.blank_ranges(content, served.cuts))
+
+
+def hides_passages(hidden_json: str) -> bool:
+    """Whether a revision's hidden spans list a passage a read leaves out while no person
+    shows it (`hidden_text.cut_ranges`). The miner stores the quotes of a revision a read
+    cut without offsets, and a span of its whole text counts the text a read serves where
+    a located quote counts the stored one: no gold of it is scored against the mined."""
+    return bool(hidden_text.cut_ranges(hidden_text.spans_of(hidden_json)))
 
 
 def person_named(span: Span, text: str, turns: Sequence[Turn] | None) -> str:
