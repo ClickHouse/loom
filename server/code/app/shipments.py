@@ -76,6 +76,10 @@ class Round:
     deferred: bool = False
     before: dict[str, IndexState | None] = field(default_factory=dict)
     after: dict[str, IndexState | None] = field(default_factory=dict)
+    # by namespace, the watch of the read the first served build at one head started
+    # from (`stable_head.at_stable_head`): a retried attempt's rows are dropped, and the
+    # retry moves `before` on to its later read
+    built: dict[str, ShipmentWatch] = field(default_factory=dict)
     # ClickHouse's clock in ns at the read before, 0 when no row was read
     clock_ns: int = 0
     # only this task reads `after` for an answer; a task it starts reads none

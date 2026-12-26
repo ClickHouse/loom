@@ -1044,7 +1044,8 @@ async def test_a_snapshot_applied_while_a_draft_is_gathered_gathers_it_again(
 ) -> None:
     """A complete snapshot of the head's own commit begins and ends while the facts are
     gathered: the head does not move, but the shipment applied last does, so the facts
-    are gathered again before one draft is written."""
+    are gathered again before one draft is written. That draft was gathered at the new
+    shipment, so the answer's block is not stale."""
     gather = shipped.gather
 
     async def across(*args: Any, **kwargs: Any) -> Facts:
@@ -1053,9 +1054,34 @@ async def test_a_snapshot_applied_while_a_draft_is_gathered_gathers_it_again(
         return facts
 
     monkeypatch.setattr(draft_doc_facts, "gather", across)
-    (row,) = (await _call(path="svc")).documents
+    out = await _call(path="svc")
+    (row,) = out.documents
     assert shipped.gathered == [HEAD, HEAD] and row.outcome == "draft"
     assert len(world.drafts.writes) == 1
+    assert not out.as_of["stale"] and "stale_reason" not in out.as_of
+    assert shipped.state_reads == 3  # before, then one after each gather
+
+
+async def test_a_tree_drafted_across_a_shipment_is_stale(
+    world: World, shipped: Index, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shipment applied while a tree's second module is gathered has that module
+    gathered again, but the first module's draft was gathered before it: the answer's
+    block is stale."""
+    world.index.facts = {"svc": (PUBLIC,), "svc/m0": (PUBLIC,), "svc/m1": (PUBLIC,)}
+    world.index.groups = ["svc/m0", "svc/m1"]
+    gather = shipped.gather
+
+    async def across(*args: Any, **kwargs: Any) -> Facts:
+        facts = await gather(*args, **kwargs)
+        if args[3].scope.path == "svc/m1":
+            shipped.applied = "batch-2"
+        return facts
+
+    monkeypatch.setattr(draft_doc_facts, "gather", across)
+    out = await _call(path="svc", tree=True)
+    assert shipped.gathered == [HEAD, HEAD, HEAD]
+    assert out.as_of["stale"] and out.as_of["stale_reason"] == "shipment_unfinished"
 
 
 async def test_a_shipment_applied_while_the_scope_is_read_has_it_read_again(

@@ -113,6 +113,7 @@ async def _at_stable_shipment[T](
             continue
         if not kept:
             degradations.restore(noted)
+        rnd.built.setdefault(ns, before)
         return value, before.head, kept
     raise OverloadedError(f"Repository index changed while {what}; retry shortly.")
 

@@ -537,7 +537,9 @@ class AsOfAcross:
         unless a fan-out reads them itself (`shipments.Round.reads_after`). `settled`: the
         answer has read no index row since the call's last state read (a build at one head
         reads the state after its rows, `at_stable_head`), so the block is made from that
-        read; a namespace not read after yet is still read."""
+        read; a namespace not read after yet is still read. A settled block is judged from
+        the read its first served build started from: rows a retry dropped are not the
+        answer's (`shipments.Round.built`)."""
         if self._made is None:
             self._made = await self._make(settled)
         return dict(self._made)
@@ -553,7 +555,10 @@ class AsOfAcross:
         if rnd is not None and pending and rnd.reads_after():
             await rnd.settle(pending)
         if self.watch is not None:
-            block = await index_as_of(self.repo, self.org, self.ns, since=self.watch)
+            since = self.watch
+            if settled and rnd is not None:
+                since = rnd.built.get(self.ns, since)
+            block = await index_as_of(self.repo, self.org, self.ns, since=since)
         elif self._early is not None:
             block = await self._early
             # The cached head can expire or change while the answer is being read.

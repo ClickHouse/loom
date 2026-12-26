@@ -457,8 +457,10 @@ async def _warm(args: argparse.Namespace) -> int:
     import json as _json
 
     from server.code.app.answers import ask
+    from server.code.app.ask import _head_before
     from server.code.app.common import resolve_code_thresholds
     from server.code.store.index import CodeRepo
+    from server.core import request_work
     from server.core.ch import get_client
     from server.embedding.embedder import get_embedder
     from server.llm.client import get_llm_client, get_llm_client_for_model
@@ -501,6 +503,10 @@ async def _warm(args: argparse.Namespace) -> int:
 
     hits = misses = abstains = 0
     for i, q in enumerate(questions, 1):
+        # Each question is a call of its own, keyed as code.ask keys it: by the index head
+        # and, for an entry another Loom instance indexes, the shipment applied last.
+        request_work.begin()
+        across, _as_of, head = await _head_before(repo, org, ns)
         res = await ask(
             repo,
             org,
@@ -515,12 +521,15 @@ async def _warm(args: argparse.Namespace) -> int:
                 "noise_floor": noise_floor,
                 "confident_similarity": confident_similarity,
             },
+            index_head=head,
+            across=across if across.watch is not None else None,
         )
+        across.end_window()
         if res.source == "cached":
             hits += 1
         elif res.abstain:
             abstains += 1
-            print(f"  [{i}] ABSTAINED (won't cache): {q[:70]}")
+            print(f"  [{i}] ABSTAINED: {q[:70]}")
         else:
             misses += 1
         if i % 10 == 0:
@@ -528,7 +537,7 @@ async def _warm(args: argparse.Namespace) -> int:
     print(
         f"warm complete: {len(questions)} questions — "
         f"{misses} newly synthesized+cached, {hits} already cached, "
-        f"{abstains} abstained (not cached; likely off-index — check wording)"
+        f"{abstains} abstained (likely off-index — check wording)"
     )
     _note(questions=len(questions), synthesized=misses, cached=hits, abstained=abstains)
     return 0

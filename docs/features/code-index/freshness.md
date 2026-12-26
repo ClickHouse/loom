@@ -54,6 +54,12 @@ marked so when any member's is. `commit` is the published head the second read n
 shipment half applied; otherwise it is the lag the last shipment carried, and the
 coverage note comes from the counts it published.
 
+An answer built at one head, such as a draft or a file bundle, is built again when a
+shipment was applied during its build, starting from the state read after that build.
+The rows the first build read are not served, so the block is judged from the read the
+served build started from. An answer that serves rows from several builds, such as a
+tree of drafts, is judged from the read before the first of them.
+
 When the first read shows a shipment applied less than
 `LOOM_CH_READ_YOUR_WRITES_WINDOW_S` (default 20 s) ago, the call's reads of index rows
 run sequentially consistent too, so a replica that has not fetched that shipment's rows
