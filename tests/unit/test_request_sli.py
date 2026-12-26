@@ -1437,9 +1437,6 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/instructions.py", "_reaches", cond),
         # Who may switch a namespace's recording: an unread admin check marks.
         ("server/identity/app/conversation_logging.py", "check_may_set_logging", cond),
-        # An answer's home namespace, where a passing check files a label's call: an asker or
-        # audience member labels either way, and an unread grant there marks any other caller.
-        ("server/assistant/app/feedback.py", "readable_answer", cond),
         # The wording of a refusal another check decided.
         ("server/memory/app/decision_extract.py", "_readable_names", never),
         # (a legal hold refuses either way; this picks whether the refusal names the hold)

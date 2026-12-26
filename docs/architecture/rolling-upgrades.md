@@ -21545,8 +21545,10 @@ in ClickHouse as before.
      (`document_purge._closing_records`): where N-1's wave wrote the newest, it deletes
      the change's versions too, so the closure stays empty until the ledger next changes,
      rather than serve the change's older record, which the catch-up would read as
-     derived. Nothing is stored, so a rollback needs no step: N-1 then stores at the
-     address again.
+     derived. It deletes only the versions at or below the newest one it read, so a record
+     N-1's wave writes after that read stays, and the next pass, whose residue counts it,
+     deletes it with the change's versions. Nothing is stored, so a rollback needs no step:
+     N-1 then stores at the address again.
      `tests/unit/test_code_closing_address.py`, `tests/unit/test_code_closing.py` and
      `tests/unit/test_document_purge_store.py` check N's side; the mixed-version gate does
      not check this rule.
@@ -21635,6 +21637,69 @@ in ClickHouse as before.
      gate holds the rollout. `tests/unit/test_org_admin_administers_access.py` and
      `tests/integration/test_org_admin_administers_access.py` check N's side; the
      mixed-version gate does not check this rule.
+
+889. **A request's ledger row names no labelled row it touched** (migrations
+     `446_idempotency_touched_labelled.sql` and, under the Postgres authority,
+     `174_idempotency_touched_labelled.sql`: one `touched_labelled` column on
+     `loom.idempotency` in each store, 0 or null for none; a stored form: the ledger
+     `args` key `args_withheld`). N's row in `loom.agent_events` of a request that wrote,
+     removed or was served a row stored in a derived shadow, or carrying a removal, keeps
+     no payload and holds `args_withheld = "true"`: an empty `memory_key`, its op, run,
+     outcome, spend, numeric work counters, how its idempotency key answered it and its
+     label's writer rule and kind. N stores, with the answer of a keyed call, whether the
+     call touched such a row, and the row of a replay of that answer keeps no payload
+     either, nor does any other resend of that call. In an org that holds or held a label
+     set, or holds a removal entry, the row of a keyed call refused before its key's store
+     answered, by a check of its arguments, a rate tier, the bot's cost, admission, a
+     history policy or the idempotency gate, keeps no argument and carries the mark, as
+     does the row of an `assistant.ask` refused as a repeat of its turn key in any org.
+     N's history policy leaf that compares arguments counts the rows with `args_withheld`
+     in its window that meet its `success` condition, that its predicates did not match
+     and that lack an argument it compares, and reports protected history where they could
+     change its verdict ([labels](labels.md#the-request-ledger-of-labelled-rows)).
+     No release before N stores a labelled write: 1.4 ends at migration 119 and computes
+     no label, and N is the first release after 1.4, whose upgrade is a full stop. So no
+     1.4 process writes a ledger row of such a request, stores the answer of one or
+     judges a policy over N's rows while N serves, and no answer 1.4 stored is of a call
+     that touched a labelled row, which is how N reads an answer without the column. A
+     rollback is the full stop's restore, and the column stays.
+     `tests/unit/test_ledger_labelled_requests.py`,
+     `tests/unit/test_assistant_turn_keys.py`,
+     `tests/unit/test_working_memory_labels.py`, `tests/unit/test_working_memory_pg.py`,
+     `tests/unit/test_mcp_post_rows.py` and `tests/integration/test_labelled_audit_rows.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+890. **A writer types the entities its memory names** (`447_entity_type_writes.sql`:
+     `typed_at` on `loom.entity_type_rows`, `DEFAULT toDateTime64(0, 3)`, no gate). N
+     writes type rows for the `entity_types` of `memory.set`, `memory.pin`,
+     `memory.update`, `memory.update_by_id` and each `memory.bulk_set` entry, stamped
+     with the write's time, or 1 ms past the row's latest typing of those entities when
+     that is later, and for a map sent to a key that held a row a clear row (an empty
+     type) for each entity the write or the row it replaces names that is typed in the
+     value the row now holds and that the map leaves out, both found by a read of those
+     entities' type rows; its vote and its `namespace.list_ontology` counts take each
+     row's latest typing. N-1 reads and inserts the table by named columns, so its rows
+     carry `typed_at` 0, and its vote counts accepted types only: it leaves the clear
+     rows out and counts a row's first type by name. Types only label entities, so
+     nothing is gated. While both serve:
+     - N-1 ignores `entity_types` on the point writes and `with_entity_types` on
+       `memory.get` and `memory.get_by_id`, and names them in `ignored_args`; the SDKs
+       raise `NotAppliedError`, and the Memory inspector shows the entities without
+       types. A bulk entry's `entity_types` N-1 drops unnamed: its answer has no
+       `types_resolved`, from which the SDKs raise.
+     - A `memory.update` or `memory.update_by_id` N-1 serves that changes the value with
+       no `entity_types` writes no kept typing under the new value: the row reads
+       untyped on both builds until a writer types it again, where N keeps the types of
+       the entities the new value still names.
+     - A type a writer re-typed or cleared can read as before on N-1's replicas, and in
+       the counts they serve, and a rename N-1 repairs copies a clear row at `typed_at`
+       0, which then leaves the typed row of the same instant its vote.
+
+     A rollback to N-1 keeps the column and the rows, which it reads as above.
+     `tests/unit/test_entity_type_rows_sql.py` and `tests/unit/test_entity_types.py` check
+     N's side, and the mixed-version gate checks the fields N-1 ignores, N's clear of an
+     unchanged value, N's re-type over a type row N-1 wrote at `typed_at` 0, and N-1's
+     read of the rows N wrote.
 
 ## What checks them
 

@@ -766,6 +766,25 @@ a value, and `loom.assistant.charts_dropped` counts each dropped chart by reason
 ([telemetry](../features/observability/telemetry.md)). The three settings are live and
 read once when an answer starts, so a change applies from the next answer.
 
+Ask AI draws each chart under the answer's text as SVG, with no chart library
+(`frontend/src/views/assistant/AnswerChart.tsx`). It checks the spec where it draws it, a
+chart kept in the browser's copy of a conversation included: a spec holding anything
+outside the shape above (a key the host does not write, a data URL, a named dataset, a
+transform, another schema, more than 10,000 values, or a `y` that is no number) reads
+"This chart could not be shown." and draws nothing, and a value is only ever drawn as
+text, a list or an object (an array, map or tuple column's value) as its JSON text.
+Categories keep the result's order, every line runs from left to right, and a pie starts
+at 12 o'clock. A time axis is labelled in UTC: by month or by day, or by the time of day
+when the times fall inside days, with the day as well when they span more than one. The
+chart is drawn in CSS pixels at the panel's width, so its labels keep the dashboard's type
+size. One series takes the accent; several take the dashboard's chart colours, and from
+the fourth series a line's or point's markers change shape, and from the eighth a bar or
+slice is drawn pale inside an outline, so colour is never the only cue. A chart is named
+for a screen reader as "Bar chart of escalations by month, by region, 6 points.", and
+**Show data** opens its values as a table. Each `charts_dropped` entry reads "A chart was
+left out:" and its reason in words. When a stored conversation is over its size, the
+oldest answers' charts go before any turn, and the answer says how many were not kept.
+
 ### Steps
 
 A streamed answer says what it is doing as steps: one per tool call, in call order (a
@@ -1992,10 +2011,14 @@ reply returns nothing of the row. So a person can still label an answer they ask
 after their role changes, and an answer read for an audience they belong to, which was
 served to them. The call's ledger row is filed under the home namespace, and that
 namespace's history rules judge the call before the label is stored, only once a viewer
-check of the caller on the home namespace passed. That check runs last, after the caller
-was admitted: an asker or audience member it refuses still labels, and the call is filed
-under no namespace and judged by no namespace's rules. A team's ledger and rules so see
-only the calls of callers its namespace admits.
+check of the caller on the home namespace passed. That check runs last, after the asker,
+audience or other-namespace checks admitted the caller: an asker or audience member it
+refuses still labels, and the call is filed under no namespace and judged by no
+namespace's rules. An asker or audience member whose check there cannot be verified,
+because a grant read failed, is refused with a retry (503): filed under no namespace,
+the label would skip the rules that may deny it there. Any other caller whose check
+cannot be verified gets the 404 of a missing run. So a team's ledger and rules see only
+the calls of callers its namespace admits.
 
 Each labeler keeps one label per run:
 a newer label replaces the earlier one, and `retracted` takes no note. The label copies

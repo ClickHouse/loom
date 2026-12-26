@@ -1359,7 +1359,9 @@ that row's label (`row_labels`). `audit.list`, a namespace snapshot's audit tail
 label scope admits the label, as a read of the row would, and no answer carries the label.
 A label that cannot be read lists the row to nobody, and a scope that cannot be loaded
 fails the call
-([audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows)).
+([audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows)). The request
+ledger row of a request that wrote, removed or was served such a row keeps no payload
+([the request ledger of labelled rows](labels.md#the-request-ledger-of-labelled-rows)).
 
 `credentials.list` and `delegation.list` list rows that each name several namespaces, and
 `delegation.revoke` names a consent by its id alone. All three declare
@@ -2422,7 +2424,8 @@ and the handler of `code.draft_doc` asks for the namespace it writes to: the one
 names, else the repository's trunk. The handler of `assistant.feedback.submit` asks for the
 answer's home namespace once it has admitted the caller to label the run and checked them
 there as a viewer; a run's asker or audience member that check refuses labels it, and the
-call is filed under no namespace. A call to such an op whose handler admits the caller
+call is filed under no namespace, while one that check cannot verify is refused 503. A
+call to such an op whose handler admits the caller
 on no single namespace is judged by no namespace's rules
 ([history policies](../features/tasks-and-decisions.md#history-policies) lists them). The
 handler of `knowledge.get` with `items` asks for each other namespace an item is read in,

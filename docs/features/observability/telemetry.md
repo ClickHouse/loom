@@ -246,6 +246,24 @@ request and output fields. Worker passes write rows with `kind='worker'`. The st
 recall an MCP `initialize` runs writes none ([MCP](../../reference/mcp.md)).
 [Cost and usage](./cost-and-usage.md) is built on this table.
 
+The row of a request that wrote, removed or was served a labelled row, one stored in a
+derived shadow or carrying a removal, keeps no payload: an empty `memory_key`, and of
+`args` its closed outcome status, the request's numeric work counters and waits,
+`out_idempotent_replay`, `writer_rule` and `writer_kind`, the client's own labels
+(`toolset`, `hook_event`, `recall_trigger`, `consumer_source`), the proven `source_id`,
+`out_hint_code`, `out_cost_estimated` and `out_model_usage_status`, with
+`args_withheld = "true"`. Its key, ids, URIs, hashes, sections and answer fields would name
+the labelled row to every reader of the namespace the row is filed under. The replay of
+such a request's stored answer keeps none either, nor does any other resend of its call. In
+an org that may hold a labelled row, a keyed call keeps no argument and carries
+`args_withheld` when it is refused before its key's store answered (by a check of its
+arguments, a rate tier, the bot's cost, the admission or a history policy, or with the store
+down), when the commit its answer is rebuilt from was erased, and when its key's first
+request still runs (`in_progress`) or holds other arguments (`conflict`); a refusal before
+the key is noted (an unparsed body, the early charge, the org's slot) keeps no argument and
+carries no mark. So does an `assistant.ask` refused as a repeat of its turn key, in any org
+([the request ledger of labelled rows](../../architecture/labels.md#the-request-ledger-of-labelled-rows)).
+
 `session_id` is the session the call names or its token is pinned to, else the
 conversation its client declared (`X-Loom-Conversation-Id`, or `conversation_id` in an MCP
 call's `_meta.loom`), else `-`. `prompt_id` and `tool_call_id` name the turn a row served,

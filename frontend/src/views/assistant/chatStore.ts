@@ -666,6 +666,9 @@ async function answer(
         },
         // Display only: the cost and time line under the answer is not said.
         onDone: (completion) => update(() => ({ completion })),
+        // Display only: a chart is not said; its figure carries its own name.
+        onChart: (chart) => update((t) => ({ charts: [...(t.charts ?? []), chart] })),
+        onChartsDropped: (dropped) => update(() => ({ chartsDropped: dropped })),
       },
       mine.signal,
       { namespaces },
