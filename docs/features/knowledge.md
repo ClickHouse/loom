@@ -770,11 +770,13 @@ it takes; Edit items changes what a source holds, and sends only what changed:
 
 Both forms offer customer requests on a restricted namespace only, and Add a source draws
 **Private channels** only on a restricted namespace whose deployment allows them. Off a
-restricted namespace, Add a source's **Data sets to read** for a Linear team or workspace
-has **Route customer requests to another source…**: a second Add a source opens over the
-first with the same teams or workspace and credential and only **Customer requests**
-checked. Pick the restricted collection it goes to; its Check waits until that collection
-reads as restricted. The first dialog keeps what was typed under it.
+restricted namespace, Add a source in Library → Sources has **Route customer requests to
+another source…** under a Linear team's or workspace's **Data sets to read**: a second Add a
+source opens over the first with the same teams or workspace and credential and only
+**Customer requests** checked. Pick the restricted collection it goes to; its Check waits
+until that collection reads as restricted, and offers **Retry** when that read fails. The
+first dialog keeps what was typed under it. Add a source from a repository's Sources list
+has a fixed place and no such link.
 
 ![Add a source over Library → Sources: a GitHub source's repositories, its Pull requests switch and Filters, and the source's options](../images/dashboard-add-source.png)
 

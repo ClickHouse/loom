@@ -20,7 +20,7 @@ import {
 } from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
-import { AddSourceDialog, REQUESTS_WAIT } from "./KnowledgeSourceDialog";
+import { AddSourceDialog, REQUESTS_UNREAD, REQUESTS_WAIT } from "./KnowledgeSourceDialog";
 import { ROUTE_CUSTOMER_REQUESTS } from "./sourceKinds/linear";
 
 vi.mock("../api", async (importOriginal) => ({
@@ -197,6 +197,40 @@ describe("customer requests routed to a second source", () => {
     expect(screen.queryByText(REQUESTS_WAIT)).toBeNull();
     await check(1);
     expect(vi.mocked(addKnowledgeSource).mock.calls[0]?.[1]).toMatchObject({ linearInclude: ["customer_requests"] });
+  });
+
+  // Fails when a failed read of the place leaves a routed form waiting with no way on, or
+  // still says the read is out.
+  it("says a routed form's place could not be read, and Retry reads it again", async () => {
+    vi.mocked(getNamespace).mockRejectedValueOnce(new Error("Lost connection to Loom."));
+    classified("restricted");
+    vi.mocked(addKnowledgeSource).mockRejectedValue(new Error("not answered here"));
+    const seed = customerRequestsForm({
+      ...emptySourceForm(),
+      kind: "linear",
+      name: "tracker",
+      linearScope: "workspace",
+      credential: "lin_api_example_key",
+    });
+    render(
+      <AddSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        label="Research"
+        noun="namespace"
+        onAdded={vi.fn()}
+        seed={seed}
+      />,
+    );
+    expect(await screen.findByText(`${REQUESTS_UNREAD} Lost connection to Loom.`)).toBeTruthy();
+    expect(screen.queryByText(REQUESTS_WAIT)).toBeNull();
+    expect(screen.getByRole("button", { name: "Check" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("checkbox", { name: "Customer requests" })).toBeChecked();
+    expect(getNamespace).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/could not be read/)).toBeNull();
+    await check(1);
   });
 });
 

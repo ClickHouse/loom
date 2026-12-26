@@ -139,6 +139,9 @@ const AssignedSourceCreate = lazy(() =>
  *  them, and this one is not read as restricted yet. */
 export const REQUESTS_WAIT =
   "Customer requests are read on a restricted namespace only: Check waits until this place is read as restricted.";
+/** Why Check waits on such a form once reading the place failed, before the read's error. */
+export const REQUESTS_UNREAD =
+  "Customer requests are read on a restricted namespace only, and this place could not be read.";
 
 interface DialogProps {
   open: boolean;
@@ -586,7 +589,11 @@ function SourceRegistration({
   // the one fixed, once `namespace.get` answers it restricted; namespace access also needs
   // the audience statement. A tracker source of teams reads customer requests on a
   // restricted place alone.
-  const classification = useClassification(
+  const {
+    classification,
+    error: classificationError,
+    retry: readClassification,
+  } = useClassification(
     org,
     namespace,
     namespace !== "" && form.credentialMode === "shared" && ((slackPrivateChannels && slack) || linearTeams(form)),
@@ -595,6 +602,7 @@ function SourceRegistration({
   const restricted = classification === "restricted";
   // Customer requests go with a place read as standard. While the place is unread, or its
   // read failed, they stay out of sight and Check waits: none is sent where none is shown.
+  // A failed read says why, with Retry.
   const standard = classification === "standard";
   useEffect(() => {
     if (standard && form.linearInclude.includes("customer_requests"))
@@ -918,11 +926,20 @@ function SourceRegistration({
           Pick where the copies go.
         </p>
       )}
-      {requestsUnplaced && (!destination || picked !== null) && (
-        <p className="text-xs text-text-muted" role="status">
-          {REQUESTS_WAIT}
-        </p>
-      )}
+      {requestsUnplaced &&
+        (!destination || picked !== null) &&
+        (classificationError === null ? (
+          <p className="text-xs text-text-muted" role="status">
+            {REQUESTS_WAIT}
+          </p>
+        ) : (
+          <div className="flex flex-wrap items-center gap-x-2 text-xs text-text-muted">
+            <p role="status">{`${REQUESTS_UNREAD} ${classificationError}`}</p>
+            <Button type="empty" htmlType="button" onClick={readClassification}>
+              Retry
+            </Button>
+          </div>
+        ))}
       {problems.length > 0 && problemsShown && (
         <ul
           className="text-xs text-text-muted list-disc pl-5"

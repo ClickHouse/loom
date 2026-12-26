@@ -1,8 +1,10 @@
 /**
  * The fields of each native source kind, in one module per kind. Add a source draws a
- * kind's items and options from here, and Edit items draws the controls they share (a
- * repository's pull requests, the follow and propose switches, a team's data sets, a
- * workspace's exclusions) from the same modules, so the two forms cannot drift apart.
+ * kind's items and options from here. Edit items draws the controls the two forms share (a
+ * repository's pull requests, the follow and propose switches, a team's data sets, the
+ * exclusions a workspace adds) from the same modules, so a shared control cannot drift
+ * between them; the rest of Edit items is its own: the held items it lists, and the
+ * repositories and channel links it adds.
  */
 import type { ReactNode } from "react";
 import type { SetField, SourceForm } from "../../lib/knowledgeSources";
@@ -13,8 +15,6 @@ import { SlackItemsFields, SlackOptionsFields } from "./slack";
 
 /** The source kinds whose items and options Loom reads with its own client. */
 export type NativeKind = "github" | "notion" | "slack" | "linear";
-
-export const NATIVE_KINDS: readonly NativeKind[] = ["github", "notion", "slack", "linear"];
 
 export interface KindFieldsProps {
   form: SourceForm;
@@ -44,5 +44,5 @@ export const KIND_FIELDS: Readonly<Record<NativeKind, KindFields>> = {
 
 /** The fields of `kind`; null for a kind that is not native. */
 export function kindFieldsFor(kind: string): KindFields | null {
-  return (NATIVE_KINDS as readonly string[]).includes(kind) ? KIND_FIELDS[kind as NativeKind] : null;
+  return Object.hasOwn(KIND_FIELDS, kind) ? KIND_FIELDS[kind as NativeKind] : null;
 }

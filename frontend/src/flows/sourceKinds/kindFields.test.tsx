@@ -17,7 +17,7 @@ import { useStore } from "../../lib/state";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "../../test/rtl";
 import { EditSourceItemsDialog } from "../EditSourceItemsDialog";
 import { AddSourceDialog } from "../KnowledgeSourceDialog";
-import { KIND_FIELDS, kindFieldsFor, NATIVE_KINDS, type NativeKind } from "./index";
+import { KIND_FIELDS, kindFieldsFor, type NativeKind } from "./index";
 import { PULLS_LABEL } from "./github";
 import { FOLLOW_CHANNELS_LABEL, PROPOSE_CHANNELS_LABEL } from "./slack";
 
@@ -89,6 +89,9 @@ function listed(kind: NativeKind): KnowledgeSource {
       } as KnowledgeSource;
   }
 }
+
+/** The kinds that have fields of their own. */
+const NATIVE_KINDS = Object.keys(KIND_FIELDS) as NativeKind[];
 
 /** The kind's radio on Add a source, and what the form asks before it draws the kind's items. */
 const PICK: Record<NativeKind, () => void> = {

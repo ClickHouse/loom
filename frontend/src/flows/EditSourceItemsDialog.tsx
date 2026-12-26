@@ -261,7 +261,7 @@ function EditSourceItems({
   // Customer requests are offered, as on the add form, on a restricted place alone.
   const tracker = source.kind === "linear" && items.some(isTrackerItem);
   const [sets, setSets] = useState<Record<number, string[]>>({});
-  const classification = useClassification(org, namespace, tracker);
+  const { classification } = useClassification(org, namespace, tracker);
   const restricted = classification === "restricted";
   const setChanges = tracker ? trackerSetChanges(items, sets, removed, classification === "standard") : [];
   const setsChanged = setChanges.length > 0;

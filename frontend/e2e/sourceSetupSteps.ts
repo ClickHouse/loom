@@ -128,6 +128,7 @@ export async function installSourceSetup(page: Page, opts: SourceSetupOptions = 
     }
     setup.calls.push({ op: path.slice("/v1/".length), body });
   });
+  page.on("load", () => setup.loads++);
   const listed = (ns: string) => {
     const rows = setup.listed.get(ns) ?? [];
     setup.listed.set(ns, rows);
@@ -210,12 +211,9 @@ export async function installSourceSetup(page: Page, opts: SourceSetupOptions = 
         if (typeof body.description === "string") {
           if (/\bagents? (must|should)\b/i.test(body.description))
             return route.fulfill({ status: 422, json: { detail: DESCRIPTION_REFUSED } });
+          const saved = journeyAnswer("source-card-saved.json");
           return route.fulfill({
-            json: {
-              ...journeyAnswer("source-update.json"),
-              name,
-              card: { description: body.description, tags: [], authority: "unrated" },
-            },
+            json: { ...saved, name, card: { ...(saved.card as Json), description: body.description } },
           });
         }
         const answer: Json = { ...journeyAnswer("source-update.json"), name };
@@ -238,12 +236,10 @@ export async function installSourceSetup(page: Page, opts: SourceSetupOptions = 
         return route.fulfill({ json: { ...journeyAnswer("rules-removed.json"), name, rules: row?.rules ?? [] } });
       }
       case "knowledge.source.locate": {
-        const entries = Array.isArray(body.entries) ? body.entries.map(String) : [];
-        return route.fulfill({
-          json: {
-            entries: entries.map((e) => located.get(e) ?? { entry: e, matches: [], more: false, unrecognised: null }),
-          },
-        });
+        // Every link a step sends has its answer in a journeys file: one that has none
+        // answers null, which the step's check of the answer fails on.
+        const entries = Array.isArray(body.entries) ? body.entries.map((e) => located.get(String(e)) ?? null) : [];
+        return route.fulfill({ json: { entries } });
       }
       case "knowledge.source.worker_profiles":
         return route.fulfill({ json: journeyAnswer("worker-profiles.json") });
@@ -272,12 +268,11 @@ export async function installSourceSetup(page: Page, opts: SourceSetupOptions = 
   return setup;
 }
 
-/** Opens Library → Sources at `address`, and counts every document load after it. */
+/** Opens Library → Sources at `address`, and counts document loads from there. */
 export async function openLibrarySources(page: Page, setup: SourceSetup, address: string): Promise<void> {
   await page.goto(address);
   await expect(page.getByRole("button", { name: "Add a source", exact: true })).toBeVisible();
   setup.loads = 0;
-  page.on("load", () => setup.loads++);
 }
 
 /** The page is still the Library with its Sources tab open, no step loaded another

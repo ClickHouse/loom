@@ -1666,22 +1666,47 @@ describe("a chat source's private channels on the place picked", () => {
   // Fails when the Library's add offers no private channels on a restricted pick whose list
   // allows them, or offers them on a pick that is not restricted or whose list does not.
   it("are offered on a restricted pick whose list allows them, and on no other", async () => {
+    // Each pick by whether its list allows private channels and how it is classified.
+    const places: Record<string, [boolean, "standard" | "restricted"]> = {
+      "col-team": [true, "restricted"],
+      "col-ops": [false, "standard"],
+      "col-legal": [false, "restricted"],
+      "col-support": [true, "standard"],
+    };
     vi.mocked(listKnowledgeSources).mockImplementation(async ({ namespace }) => ({
       enabled: true,
       sources: [],
-      slack_private_channels: namespace !== "col-ops",
+      slack_private_channels: places[namespace]?.[0] ?? false,
     }));
     api.getNamespace.mockImplementation(async ({ namespace }: { namespace: string }) => ({
       namespace,
-      classification: namespace === "col-ops" ? "standard" : "restricted",
+      classification: places[namespace]?.[1] ?? "standard",
     }));
-    await openOwn(LISTED);
+    const classified = (namespace: string) =>
+      api.getNamespace.mock.calls.filter(([id]) => (id as { namespace: string }).namespace === namespace).length;
+    await openOwn({
+      rows: [...LISTED.rows, entry("col-legal", { title: "Legal" }), entry("col-support", { title: "Support" })],
+    });
     await pick("Team library");
     await slack();
     await userEvent.click(await screen.findByRole("checkbox", { name: SLACK_PRIVATE_WORDS.read }));
     expect(screen.getByRole("radio", { name: SLACK_PRIVATE_WORDS.namespace("Team library") })).toBeChecked();
+    expect(classified("col-team")).toBe(1);
+    // Neither: the list's switch is off, so the place is not read.
     await pick("Operations");
-    await waitFor(() => expect(privateChannels()).toBeNull());
-    expect(api.getNamespace).toHaveBeenCalledWith({ org: "acme", namespace: "col-team" }, expect.anything());
+    await waitFor(() => expect(sourceReads("col-ops")).toBe(1));
+    await waitFor(() => expect(described()).not.toHaveAttribute("aria-busy"));
+    expect(privateChannels()).toBeNull();
+    // Restricted, but the list's switch is off: still not read, and nothing offered.
+    await pick("Legal");
+    await waitFor(() => expect(sourceReads("col-legal")).toBe(1));
+    await waitFor(() => expect(described()).not.toHaveAttribute("aria-busy"));
+    expect(privateChannels()).toBeNull();
+    expect(classified("col-ops") + classified("col-legal")).toBe(0);
+    // The switch on, but read as standard: the line on restricting it in place of the option.
+    await pick("Support");
+    expect(await screen.findByText(SLACK_PRIVATE_WORDS.restrict)).toBeInTheDocument();
+    expect(classified("col-support")).toBe(1);
+    expect(privateChannels()).toBeNull();
   });
 });

@@ -227,9 +227,9 @@ const TONE_STATE: Record<SyncTone, BadgeState> = { ok: "success", warn: "warning
 /** The kinds whose items, or a recording source's settings, the row menu edits. */
 const EDITED_KINDS = ["gdrive", "github", "notion", "linear", "slack", "recording"];
 
-/** The row menu's items a source's details offer too. */
-const EDIT_ITEMS = "Edit items";
-const SYNC_NOW = "Sync now";
+/** A row menu item, with the verb of the dialog it opens where the source's details offer
+ *  that item too. */
+type SourceMenuItem = RowMenuItem & { verb?: "edit" | "sync" };
 
 /** The Library's Sources toggle, by its `data-focus-key`: its press keeps the focus on it. */
 export const SOURCES_TOGGLE_FOCUS = "sources-toggle";
@@ -896,12 +896,12 @@ function ScopedSourcesList({
     org,
     state.kind === "ready" && state.sources.some((s) => s.on_hold) ? [namespace] : [],
   );
-  const menu = (s: KnowledgeSource): RowMenuItem[] => {
+  const menu = (s: KnowledgeSource): SourceMenuItem[] => {
     const connected = s.credential_mode === "connected";
     const owned = !!subject && connected && s.owned_by_caller === true;
     const act = (verb: Verb) => () => setActing({ verb, source: s });
     const check: RowMenuItem = { label: "Check", icon: "check", onSelect: act("check") };
-    const sync: RowMenuItem = { label: SYNC_NOW, icon: "refresh", onSelect: act("sync") };
+    const sync: SourceMenuItem = { label: "Sync now", icon: "refresh", onSelect: act("sync"), verb: "sync" };
     const rotate: RowMenuItem = { label: "Rotate credential", icon: "key", onSelect: act("rotate") };
     const retire: RowMenuItem = { label: "Retire", icon: "trash", danger: true, onSelect: act("retire") };
     // A namespace admin's, on every source: a source whose copies live elsewhere takes no
@@ -918,14 +918,14 @@ function ScopedSourcesList({
     // A mirrored source's list answers no held count, so its row has no Held link: an
     // admin opens its held values here, before Privacy and retention….
     const held: RowMenuItem = { label: "Held values…", icon: "lock", onSelect: act("held") };
-    const withPrivacy = (items: RowMenuItem[]): RowMenuItem[] => {
+    const withPrivacy = (items: SourceMenuItem[]): SourceMenuItem[] => {
       const at = items.findIndex((item) => item.label === retire.label);
       const added = s.access === "mirrored" ? [held, privacy] : [privacy];
       return manageable && at >= 0 ? [...items.slice(0, at), ...added, ...items.slice(at)] : items;
     };
     // An ended session gives every item a reason, which keeps each focusable; otherwise
     // another change on the page, or the read after an item editor closes, disables them.
-    const disable = (items: RowMenuItem[]) =>
+    const disable = (items: SourceMenuItem[]): SourceMenuItem[] =>
       items.map((item) => ({
         ...item,
         disabled: busy || reloadingItems,
@@ -937,7 +937,7 @@ function ScopedSourcesList({
     // accepted; nothing else of it is changed here. `sourceActions` says which of them
     // this caller is offered, with a team source's link to a member's account and its unlinks.
     if (isWorkerSource(s)) {
-      const item: Record<SourceAction["action"], RowMenuItem> = {
+      const item: Record<SourceAction["action"], SourceMenuItem> = {
         "edit-assignment": { label: "Edit assignment", icon: "pencil", onSelect: act("edit-assignment") },
         "edit-selection": { label: "Edit selection", icon: "pencil", onSelect: act("edit-selection") },
         pause: { label: "Pause", icon: "pause", onSelect: act("pause") },
@@ -956,7 +956,7 @@ function ScopedSourcesList({
       };
       const offered = sourceActions(s, caller);
       const shown = offered.filter(({ action }) => action !== "edit-assignment" || !previewUnserved);
-      const items: RowMenuItem[] = shown.map(({ action, reason }) => ({ ...item[action], reason }));
+      const items: SourceMenuItem[] = shown.map(({ action, reason }) => ({ ...item[action], reason }));
       // What the server behind a registration's account supports: a read, not an action on
       // the source, so `sourceActions` does not list it. The entry carries the connection
       // only for its owner, and an assigned source reads through no account of the caller's.
@@ -995,12 +995,13 @@ function ScopedSourcesList({
     // the server may withhold from an owner whose account standing it cannot confirm;
     // check, sync, retire and the connection stay.
     const edited = s.kind === "recording" ? "settings" : "items";
-    const edit: RowMenuItem | null =
+    const edit: SourceMenuItem | null =
       !closed && !detailsHidden(s) && EDITED_KINDS.includes(s.kind)
         ? {
-            label: s.kind === "recording" ? EDIT_RECORDING_LABEL : EDIT_ITEMS,
+            label: s.kind === "recording" ? EDIT_RECORDING_LABEL : "Edit items",
             icon: "pencil",
             onSelect: act("edit"),
+            verb: "edit",
             reason: expired
               ? `Sign in again to edit ${edited}.`
               : itemsStale && reading
@@ -1055,8 +1056,8 @@ function ScopedSourcesList({
     const s = state.kind === "ready" ? state.sources.find((row) => row.name === name) : undefined;
     if (!s) return undefined;
     const items = menu(s);
-    const edit = items.find((item) => item.label === EDIT_ITEMS || item.label === EDIT_RECORDING_LABEL);
-    const sync = items.find((item) => item.label === SYNC_NOW);
+    const edit = items.find((item) => item.verb === "edit");
+    const sync = items.find((item) => item.verb === "sync");
     const reason = (item: RowMenuItem) => ({ reason: item.reason ?? null, disabled: item.disabled === true });
     return {
       edit: edit ? { ...reason(edit), source: s, canManage: canManage(s) } : null,
@@ -1074,25 +1075,6 @@ function ScopedSourcesList({
   // sooner, so the toast offers one. With sync off nothing runs, and the list says so. One
   // stored without a field the form sent (`complete` false) gets no toast: the dialog says
   // what it lacks.
-  // Added from the Library's dialog, to the place it picked: here, or elsewhere, where the
-  // list in view holds nothing new to read and Open is the toast's one action. Sync now is
-  // on the source's row there. One stored without a field keeps Open in a toast that is no
-  // success.
-  const addedTo = (
-    destinations: SourceDestinations,
-    name: string,
-    to: { namespace: string; title: string },
-    shared: boolean,
-    complete: boolean,
-  ) => {
-    if (to.namespace === namespace) {
-      added(name, shared, complete);
-      return;
-    }
-    toast(`Added ${name} to ${to.title}`, complete ? "ok" : "info", {
-      action: { label: "Open", run: () => destinations.onOpenPlace(to.namespace) },
-    });
-  };
   const added = (name: string, shared: boolean, complete: boolean) => {
     reload();
     if (!complete) return;
@@ -1111,6 +1093,25 @@ function ScopedSourcesList({
       "ok",
       syncs && shared ? { action: { label: "Sync now", run: requestSync } } : {},
     );
+  };
+  // Added from the Library's dialog, to the place it picked: here, or elsewhere, where the
+  // list in view holds nothing new to read and Open is the toast's one action. Sync now is
+  // on the source's row there. One stored without a field keeps Open in a toast that is no
+  // success.
+  const addedTo = (
+    destinations: SourceDestinations,
+    name: string,
+    to: { namespace: string; title: string },
+    shared: boolean,
+    complete: boolean,
+  ) => {
+    if (to.namespace === namespace) {
+      added(name, shared, complete);
+      return;
+    }
+    toast(`Added ${name} to ${to.title}`, complete ? "ok" : "info", {
+      action: { label: "Open", run: () => destinations.onOpenPlace(to.namespace) },
+    });
   };
 
   // A recording source's Zoom check that failed or went stale: another one starts.

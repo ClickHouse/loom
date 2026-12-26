@@ -14,6 +14,7 @@ import { CopyButton } from "../components/CopyButton";
 import { ExternalLink } from "../components/ui";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { docsUrl } from "../lib/docsLinks";
+import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
 import {
   SLACK_PRIVATE_WORDS as WORDS,
@@ -25,26 +26,52 @@ import { useStore } from "../lib/state";
 
 export type Classification = "standard" | "restricted";
 
-/** The place's classification as `namespace.get` answers it, read once `enabled` holds;
- *  null while the read is out, after it failed, and while not enabled. */
-export function useClassification(org: string, namespace: string, enabled: boolean): Classification | null {
-  const [read, setRead] = useState<{ key: string; classification: Classification | null } | null>(null);
+/** The place's classification as `namespace.get` answers it, read once `enabled` holds. */
+export interface ClassificationRead {
+  /** null while the read is out, after it failed, and while not enabled. */
+  classification: Classification | null;
+  /** Why the read failed; null while it is out or answered. */
+  error: string | null;
+  /** Reads the place again after a failed read. */
+  retry: () => void;
+}
+
+/** What a read that found no such place says. */
+const NOT_FOUND = "The namespace was not found.";
+
+export function useClassification(org: string, namespace: string, enabled: boolean): ClassificationRead {
+  const [read, setRead] = useState<{ key: string; classification: Classification | null; error: string | null } | null>(
+    null,
+  );
+  // Each read is made once per place; Retry drops a failed one and asks for another.
+  const [attempt, setAttempt] = useState(0);
   const key = JSON.stringify([org, namespace]);
   useAbortableEffect(
     async (signal, live) => {
       if (!enabled || read?.key === key) return;
       let classification: Classification | null = null;
+      let error: string | null = null;
       try {
         const info = await getNamespace({ org, namespace }, { signal });
-        classification = info?.classification === "restricted" ? "restricted" : info ? "standard" : null;
-      } catch {
-        // A failed read shows nothing: the server's checks still refuse.
+        if (info) classification = info.classification === "restricted" ? "restricted" : "standard";
+        else error = NOT_FOUND;
+      } catch (e) {
+        // The server's checks still refuse what a failed read leaves unknown.
+        error = humanizeError(e, { read: true });
       }
-      if (live()) setRead({ key, classification });
+      if (live()) setRead({ key, classification, error });
     },
-    [enabled, key],
+    [enabled, key, attempt],
   );
-  return enabled && read?.key === key ? read.classification : null;
+  const held = enabled && read?.key === key ? read : null;
+  return {
+    classification: held?.classification ?? null,
+    error: held?.error ?? null,
+    retry: () => {
+      setRead(null);
+      setAttempt((n) => n + 1);
+    },
+  };
 }
 
 export function SlackPrivateChannels({
