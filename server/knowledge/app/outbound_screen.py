@@ -7,12 +7,13 @@ card detector alone over a number the answer shows (a chart's value, a citation'
 then, with `outbound_screen_classifier_model` set and nothing blocked, asks that model
 whether the answer may go, which can only block. A screen that cannot load the terms,
 holds more terms than `outbound_screen_terms_max`, reads more than
-`outbound_screen_max_chars`, outlasts `outbound_screen_timeout_ms` or gets no clear
-verdict from the classifier answers `unavailable`: the caller withholds the text, never
-sends it unscreened. With the classifier set, an org whose admin switched its model calls
-off is refused (`ModelCallsDisabled`) before anything is screened, whatever its text
-holds, as every model call for it is: the screen does not skip the classifier, and the
-org's own switch is no fault of the screen's.
+`outbound_screen_max_chars`, outlasts `outbound_screen_timeout_ms`, gets no clear verdict
+from the classifier or has a classifier set under `LOOM_LLM_PROVIDER=none`, which runs no
+server-side LLM, answers `unavailable`: the caller withholds the text, never sends it
+unscreened. With the classifier set, an org whose admin switched its model calls off is
+refused (`ModelCallsDisabled`) before anything is screened, whatever its text holds, as
+every model call for it is: the screen does not skip the classifier, and the org's own
+switch is no fault of the screen's.
 
 The terms are kept per org (at most `_ORGS_MAX` orgs and `_TERMS_KEPT_MAX` terms across
 them), checked against the store on every screen by one cheap read of the rows' newest
@@ -66,9 +67,10 @@ log = logging.getLogger(__name__)
 
 Outcome = Literal["pass", "redact", "block", "unavailable"]
 # Why a screen could not run: the terms could not be read, they are more than the setting
-# allows, the screen outlasted its timeout, the classifier gave no clear verdict, or the
-# text is longer than one screen reads.
-Reason = Literal["", "load", "over_limit", "timeout", "classifier", "too_long"]
+# allows, the screen outlasted its timeout, the classifier gave no clear verdict, the
+# classifier is set while `LOOM_LLM_PROVIDER=none` runs no server-side LLM, or the text is
+# longer than one screen reads.
+Reason = Literal["", "load", "over_limit", "timeout", "classifier", "llm_disabled", "too_long"]
 # not a setting: the orgs whose term lists one process keeps; a list let go is read again
 # at its org's next screen, and the newest list is always kept
 _ORGS_MAX: Final = 1024
@@ -120,7 +122,7 @@ _reading: dict[str, asyncio.Task[tuple[Stamp, TermList]]] = {}
 _last_unavailable: tuple[datetime, Reason] | None = None
 
 
-async def held(org: str) -> TermList:
+async def current_terms(org: str) -> TermList:
     """`org`'s whole term list, read again whenever the store's rows changed since this
     process read them, at most the setting's ceiling of terms (and one more, so a list
     past it still reads as past it). A screen that finds a read of the list under way
@@ -169,12 +171,12 @@ def _kept(org: str, stamp: Stamp) -> TermList | None:
 
 
 async def terms_for(org: str) -> TermList:
-    """`org`'s term list as a screen runs under it (`held`). Raises `ScreenUnavailable`:
-    `load` when the store cannot be read, `over_limit` when the list holds more terms
-    than `outbound_screen_terms_max` (the limit was lowered under it, or two writers
-    raced)."""
+    """`org`'s term list as a screen runs under it (`current_terms`). Raises
+    `ScreenUnavailable`: `load` when the store cannot be read, `over_limit` when the list
+    holds more terms than `outbound_screen_terms_max` (the limit was lowered under it, or
+    two writers raced)."""
     try:
-        terms = await held(org)
+        terms = await current_terms(org)
     except Exception as e:  # any failed read withholds: an unread list never screens less
         raise ScreenUnavailable("load") from e
     if len(terms.terms) > settings.outbound_screen_terms_max:
@@ -192,20 +194,24 @@ async def screen(
     address is read by the terms and `ADDRESS_DETECTORS` alone, a number by the terms and
     `NUMBER_DETECTORS` alone. The outcome numbers `parts`, then `addresses`, then
     `numbers`. Texts longer than `outbound_screen_max_chars` in all are not screened in
-    part: they are `unavailable` (`too_long`). Raises `ModelCallsDisabled` when the
-    classifier is set and `org`'s model calls are switched off, before the detectors and
-    terms run."""
+    part: they are `unavailable` (`too_long`). With the classifier set, nothing is
+    screened under `LOOM_LLM_PROVIDER=none` (`llm_disabled`), and `ModelCallsDisabled` is
+    raised when `org`'s model calls are switched off, before the detectors and terms
+    run."""
     groups = ((parts, DETECTOR_KINDS), (addresses, ADDRESS_DETECTORS), (numbers, NUMBER_DETECTORS))
     texts = (*parts, *addresses, *numbers)
     if sum(map(len, texts)) > settings.outbound_screen_max_chars:
         return _unavailable(org, "too_long")
+    classifier = settings.outbound_screen_classifier_model
+    if classifier and settings.llm_disabled():
+        return _unavailable(org, "llm_disabled")
     revision = ""
     timeout_s = settings.outbound_screen_timeout_ms / 1000
     # The matcher's thread checks the same deadline: a cancelled await does not stop it.
     deadline = time.monotonic() + timeout_s
     try:
         async with asyncio.timeout(timeout_s):
-            if classifier := settings.outbound_screen_classifier_model:
+            if classifier:
                 await _refuse_switched_off(org)
             terms = await terms_for(org)
             revision = terms.revision
@@ -258,9 +264,11 @@ def _unavailable(
 ) -> ScreenOutcome:
     """A screen that could not run: counted, kept for Health and logged by its org, its
     reason and the type of the error behind it, never the error's message, which could
-    quote what it read."""
+    quote what it read. A text past `outbound_screen_max_chars` is not kept for Health:
+    its size is one answer's, not a fault of this process."""
     global _last_unavailable
-    _last_unavailable = (utc_now(), reason)
+    if reason != "too_long":
+        _last_unavailable = (utc_now(), reason)
     metrics.record_outbound_screen_unavailable(reason)
     request_work.note_screen("unavailable", "", revision)
     error = type(cause).__name__ if cause is not None else ""
@@ -320,7 +328,7 @@ def reset_for_tests() -> None:
 __all__ = [
     "ScreenOutcome",
     "ScreenUnavailable",
-    "held",
+    "current_terms",
     "recent_unavailable",
     "reset_for_tests",
     "screen",
