@@ -56,6 +56,19 @@ groups:
           summary: "Audit rows older than four hours are not verified yet"
           description: "The audit verifier has not verified the audit windows of the last {{ $value | humanizeDuration }}."
           runbook_url: __RUNBOOK_URL__#loomauditverifybehind
+      # The process that runs the repair walk reports how far its last walk trailed the
+      # newest turn it takes, aged since, for an hour after that walk: a stopped worker
+      # fires LoomWorkerSuccessOld instead.
+      - alert: LoomConversationEmbedRepairBehind
+        expr: max(loom_conversation_embed_repair_lag_seconds{job="__JOB__"}) > 3600
+        for: 30m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "Conversation turns wait more than an hour for their vectors"
+          description: "The conversation embedding repair walk trails the turns it takes by {{ $value | humanizeDuration }}: appended turns whose vector did not land after their answer are found by their words but not by meaning, and a turn older than conversation_embed_repair_window_seconds is never repaired. The pass's last_outcome in /v1/admin/workers.status counts what it tried, embedded and failed."
+          runbook_url: __RUNBOOK_URL__#loomconversationembedrepairbehind
       # The census walks every org on the workers-lease holder, and each gauge here holds
       # what it found until a repair clears it. Five gauges stay out. graph_facts_unlinked
       # counts what the last relink pass fixed. divergent_entities counts search documents

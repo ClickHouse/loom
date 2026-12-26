@@ -75,7 +75,7 @@ WORKING_MEMORY_REPLACE: Final = "working_memory.replace"
 # person's login handle as its user_id itself: under another, the writer would not read back
 # what it wrote.
 _PERSON_BLOCK_TEXT: Final = (
-    "this block's label names a person whose login handle is {user!r}, and a block is read "
+    "This block's label names a person whose login handle is {user!r}, and a block is read "
     "by its exact identity: write it with user_id {user!r}"
 )
 
@@ -255,13 +255,12 @@ _MAY_HAVE_LANDED = "the working-memory write may have landed; read the block bef
 
 def _stored_label(head: dict[str, Any] | None, label: LabelSet, *, keeps_text: bool) -> LabelSet:
     """The label a write over the served `head` stores: `label` alone for a write that
-    replaces the text (`set`); for one that keeps it (`append`, `replace`), the head's label
-    added (`labels.union`), so the block reaches no reader its earlier text did not, refused
-    422 `label_too_wide` where the union widens past the limit (`labels.held_to_width`)."""
+    replaces the text (`set`); for one that keeps it (`append`, `replace`), the label of a
+    revision of the head (`labels.revised`), so the block reaches no reader its earlier text
+    did not, refused 422 `label_too_wide` where that widens past the limit."""
     if not keeps_text:
         return label
-    replaced = label_rules.row_label(head or {})
-    return labels.held_to_width(label_rules.union(replaced, label), replaced)
+    return labels.revised(label_rules.row_label(head or {}), label)
 
 
 def _new_set(stored: LabelSet, label: LabelSet, head: dict[str, Any] | None) -> bool:
@@ -470,15 +469,15 @@ async def _write_pg(
         return pg_working_memory.Decided(row, stored, new_set)
 
     try:
-        row, stored, new_set = await _pg_write(identity, input, decide)
+        decided = await _pg_write(identity, input, decide)
     except pg.PostgresUnavailableError as e:
         if pg.may_have_committed(e) and any(new_sets):
             await labels.set_stored(input.org, input.namespace)
         raise
-    assert row is not None  # `decide` always stores a row
-    if new_set:
+    assert decided.row is not None  # `decide` always stores a row
+    if decided.set_stored:
         await labels.set_stored(input.org, input.namespace)
-    return row, stored
+    return decided.row, decided.out
 
 
 async def _delete_pg(input: Any) -> bool:

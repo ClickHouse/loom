@@ -3471,15 +3471,15 @@ async def write_copy(
     bytes. A new copy past the source's cap is `over_cap` (`CopyRoom`).
 
     A put's copy about to be written is labelled from its declaration (`upload_label`),
-    and a media job's with the label its put computed (`w.label`), its label's removal
-    entries stored first, so a copy answered `unchanged` or `over_cap` reads no run
-    record; one whose write is then refused (`over_budget`, a required suite) has read
-    them. A stored copy counts its declaration (`labels.count_stored`; a mirror's
-    count is private work, which the mirror's scope drops) and leaves one audit row with
-    its label's fields, the implicit declaration's included, and its address only by its
-    hash. A required suite's refusal is recorded in the turn's record, then raised;
-    ModelCallDeferred and ModelEndpointInsecure (an embedding call not sent for its
-    endpoint) go on.
+    and a media job's with the label its put computed (`w.label`), so a copy answered
+    `unchanged` or `over_cap` reads no run record. Its label's removal entries are stored
+    once the write is judged and prepared (`before_store`), so one whose write is then
+    refused (`over_budget`, a required suite) leaves none. A stored copy counts its
+    declaration (`labels.count_stored`; a mirror's count is private work, which the
+    mirror's scope drops) and leaves one audit row with its label's fields, the implicit
+    declaration's included, and its address only by its hash. A required suite's refusal
+    is recorded in the turn's record, then raised; ModelCallDeferred and
+    ModelEndpointInsecure (an embedding call not sent for its endpoint) go on.
 
     `quoting`: the namespace address of the copy's document and the keep-out entries that
     erased it whole, which let its own text through: a copy about to be written quotes the
@@ -3526,7 +3526,10 @@ async def write_copy(
     label = w.label
     if not isinstance(label, LabelSet):
         label = await upload_label(src.org, copy.home, label)
-    await write_labels.record_write(src.org, copy.home, label, actor=writer_actor() or "")
+
+    async def record() -> None:
+        await write_labels.record_write(src.org, copy.home, label, actor=writer_actor() or "")
+
     request = KnowledgeUpsertInput(
         org=src.org,
         namespace=copy.home,
@@ -3550,6 +3553,7 @@ async def write_copy(
                 duplicate_hints=False,  # no caller reads a sync write's answer
                 review_route=WORKER_PUT,
                 embed_path="worker_put",
+                before_store=record,
                 screened=stored,
                 hidden=hidden,
                 turn_map=turn_map,

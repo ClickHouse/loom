@@ -1,0 +1,36 @@
+{
+  "op": "insights.query",
+  "answer": {
+    "columns": [
+      {
+        "name": "n",
+        "type": "UInt64"
+      }
+    ],
+    "rows": [
+      [
+        42
+      ]
+    ],
+    "row_count": 1,
+    "truncated": false,
+    "sql_digest": "sha256:69552b73ebac6de35d12705eea499958a4256fcbb45ce2d707c83168a6365de5/79",
+    "doc_sets": [
+      {
+        "name": "billing",
+        "documents": 42,
+        "from_mirrors": 0,
+        "form": "external",
+        "truncated": false,
+        "cut": null,
+        "resolve_ms": 5
+      }
+    ],
+    "statement": "-- docs_billing: documents tagged billing\nSELECT count() AS n FROM docs_billing",
+    "coverage": {
+      "complete": true,
+      "legs": [],
+      "summary": "Every matching document was read."
+    }
+  }
+}

@@ -4,7 +4,9 @@ contract rules of `server.operations.stable_contracts`."""
 
 from __future__ import annotations
 
+import ast
 import dataclasses
+import inspect
 import json
 import os
 from pathlib import Path
@@ -13,6 +15,13 @@ from typing import Any, Literal
 import pytest
 from pydantic import BaseModel, Field, create_model
 
+from server.assistant.api.models_chat import (
+    CHAT_EVENTS,
+    ChatCompletionsRequest,
+    ChatContentPart,
+    ChatRequestMessage,
+)
+from server.assistant.app import routes, runtime
 from server.auth.route_models import WhoamiAnswer
 from server.core.read_envelope import Envelope
 from server.knowledge.api.models_knowledge import KnowledgeGetOutput
@@ -34,6 +43,7 @@ SNAPSHOT = REPO_ROOT / "tests/unit/snapshots/stable_op_contracts.json"
 UPDATE = os.environ.get("LOOM_UPDATE_CONTRACT_SNAPSHOT") == "1"
 COMMAND = "LOOM_UPDATE_CONTRACT_SNAPSHOT=1 .venv/bin/python -m pytest tests/unit/test_stable_op_contracts.py"
 ROWS = "server/operations/deprecations.py"
+CHAT_ROUTE = "/v1/assistant/chat/completions"
 
 
 def test_snapshot_matches_registry() -> None:
@@ -64,31 +74,46 @@ def test_a_contract_needs_stable() -> None:
     assert all(entry["contract"] >= 1 for entry in pinned.values())
 
 
-def test_the_pinned_ops_and_their_contracts() -> None:
-    # `knowledge.get` starts at 1, its `coverage` the extraction report: the `changed` row
-    # at 2 announces the shared block, which a later rise makes it once a release carries
-    # the row.
-    assert {op.name: op.contract for op in ALL_OPERATIONS if op.contract >= 1} == {
-        "delegation.consent_link": 1,
-        "delegation.list": 1,
-        "identity.members_in": 1,
-        "insights.catalog": 1,
-        "insights.query": 1,
-        "knowledge.bulk_add": 1,
-        "knowledge.get": 1,
-        "knowledge.query": 1,
-        "memory.bulk_set": 1,
-        "memory.set": 1,
-        "search.query": 1,
-        "stewardship.get": 1,
-        "working_memory.set": 1,
+# The stable set: the ops and routes whose schemas are pinned, with their contracts. No
+# other op carries a contract. `knowledge.get` starts at 1, its `coverage` the extraction
+# report: the `changed` row at 2 announces the shared block, which a later rise makes it
+# once a release carries the row.
+STABLE_SET = {
+    "assistant.ask": 1,
+    "assistant.feedback.submit": 1,
+    "delegation.consent_link": 1,
+    "delegation.list": 1,
+    "identity.members_in": 1,
+    "insights.catalog": 1,
+    "insights.query": 1,
+    "knowledge.bulk_add": 1,
+    "knowledge.catalog": 1,
+    "knowledge.get": 1,
+    "knowledge.query": 1,
+    "live.query": 1,
+    "memory.bulk_set": 1,
+    "memory.set": 1,
+    "search.query": 1,
+    "stewardship.get": 1,
+    "working_memory.set": 1,
+}
+STABLE_ROUTES = {"/oauth/token": 1, "/v1/assistant/chat/completions": 1, "/v1/whoami": 1}
+
+
+def test_the_stable_set_is_complete() -> None:
+    assert {op.name: op.contract for op in ALL_OPERATIONS if op.contract >= 1} == STABLE_SET
+    pinned_routes = json.loads(SNAPSHOT.read_text(encoding="utf-8"))["routes"]
+    assert {key: entry["contract"] for key, entry in pinned_routes.items()} == STABLE_ROUTES
+    assert set(pinned_routes["/oauth/token"]) == {"contract", "maturity", "response", "error"}
+    # The chat route's body, its whole answer and each `loom.*` event it streams; its
+    # refusals answer the shared error envelope.
+    assert set(pinned_routes[CHAT_ROUTE]) == {
+        "contract",
+        "maturity",
+        "request",
+        "response",
+        *(f"event:{name}" for name in CHAT_EVENTS),
     }
-    routes = json.loads(SNAPSHOT.read_text(encoding="utf-8"))["routes"]
-    assert {key: entry["contract"] for key, entry in routes.items()} == {
-        "/oauth/token": 1,
-        "/v1/whoami": 1,
-    }
-    assert set(routes["/oauth/token"]) == {"contract", "maturity", "response", "error"}
     assert (
         Deprecation(
             "knowledge.get",
@@ -100,6 +125,50 @@ def test_the_pinned_ops_and_their_contracts() -> None:
         )
         in DEPRECATIONS
     )
+
+
+def _keys_read(tree: ast.AST, mapping: str) -> set[str]:
+    """The keys `tree` reads from the dict named `mapping`, by `.get(key)` or `[key]`: a
+    constant, or a comprehension's variable over a tuple of constants."""
+    loops = {
+        gen.target.id: gen.iter
+        for gen in ast.walk(tree)
+        if isinstance(gen, ast.comprehension) and isinstance(gen.target, ast.Name)
+    }
+    read: set[str] = set()
+    for node in ast.walk(tree):
+        match node:
+            case ast.Call(func=ast.Attribute(value=ast.Name(id=name), attr="get"), args=[key, *_]):
+                pass
+            case ast.Subscript(value=ast.Name(id=name), slice=key):
+                pass
+            case _:
+                continue
+        if name != mapping:
+            continue
+        if isinstance(key, ast.Name):
+            over = loops.get(key.id)
+            assert isinstance(over, ast.Tuple), ast.unparse(node)
+            keys = over.elts
+        else:
+            keys = [key]
+        for k in keys:
+            assert isinstance(k, ast.Constant) and isinstance(k.value, str), ast.unparse(node)
+            read.add(k.value)
+    return read
+
+
+def test_chat_route_reads_only_declared_keys() -> None:
+    """The chat route parses its body itself: each key `routes.py` reads from the body,
+    and each key `runtime.admitted_messages` reads from a message (`m`) and from a content
+    part (`p`), is a field of the pinned request, and each field is read. The
+    traffic-class classifier the route hands the body to reads the hint keys any call may
+    carry (`request_hint`), which stay outside the contract as they do for every op."""
+    route = ast.parse(Path(routes.__file__).read_text(encoding="utf-8"))
+    parser = ast.parse(inspect.getsource(runtime.admitted_messages))
+    assert _keys_read(route, "payload") == set(ChatCompletionsRequest.model_fields)
+    assert _keys_read(parser, "m") == set(ChatRequestMessage.model_fields)
+    assert _keys_read(parser, "p") == set(ChatContentPart.model_fields)
 
 
 class _Part(BaseModel):

@@ -220,7 +220,8 @@ class ScopeStatus(BaseModel):
     fresh_rows: int | None = None
     # ivf: upkeep of the clusters is under way or due.
     recentre_due: bool = False
-    # Live rows of the scope, and the rows its index holds.
+    # Live rows of the scope, not past their expiry under a retention, and the rows its
+    # index holds.
     rows: int | None = None
     indexed_rows: int | None = None
     # The share, 0 to 1, of the index's rows whose source row is no longer live.

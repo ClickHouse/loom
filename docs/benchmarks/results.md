@@ -2713,7 +2713,7 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size full --leg work
 
 ### Graph read cost
 
-`bench/graph_read_cost.py` writes four namespaces straight into ClickHouse with the row
+`bench/graph_read_cost.py` writes five namespaces straight into ClickHouse with the row
 builders the write path uses, then sends each graph read 50 times, one at a time, through
 one server built from source on the fake providers. For each read and fixture it reports
 the rows and bytes the request's statements read (`system.query_log`, by the request's
@@ -2737,6 +2737,25 @@ every fixture.
 | `relations-large` |   1,000,000 | 1,000,000, 100,000 of them with `hub` | 10,000,000 |
 | `hub-small`       |     100,000 | 100,000, 10,000 of them with `hub`    |    100,000 |
 | `relations-small` |     100,000 | 100,000, 10,000 of them with `hub`    |  1,000,000 |
+
+**Searches by entity type.** The fifth fixture, `typed-small`, states no facts: its
+500,000 live rows each name four of 500,000 entities, so each entity is named by four
+rows, and each entity a row names has a type row (`loom.entity_type_rows`), 2,000,000 in
+all. The namespace accepts 40 entity types in three levels: four roots, three types
+under each and two leaf types under each of those. 10,000 entities, the most a search's
+legs bind, are of the leaf type `customer`, spread over the name range (entity `i` is one
+when `i * 7919` modulo the entities is below 10,000), so no run of the type rows' key
+range holds them alone; the others take the other 23 leaf types in turn. Three searches
+run on it alone, each call with another question that names two of the types and no
+entity, so the legs fill the pool the check reads: with no type, by `customer`, whose
+names the legs bind, and by its root `organization`, whose set passes the bound and is
+checked on the ranked hits alone. A typed search's report adds a line for each statement
+the type adds, by the step its query tag names: the read of the type's entity names
+(`search.type_set`), the point read of the entities of the hits whose leg did not read
+them (`search.type_entities`, none here, as the fact leg reads them with each row) and the
+vote on their types (`search.type_check`), each with the p50 and p95 of its
+`query_duration_ms`. No bar holds these lines; the search's own line is held as any
+other read's.
 
 **The bar.** A change to a graph read is held to the baseline of the same machine, read
 by read and fixture by fixture: its p50 is at most 1.25 times the baseline's and its p95
@@ -2951,8 +2970,8 @@ worker erases one left without a write for
 `LOOM_NAMESPACE_GC_IDLE_HOURS` (24 by default), and it is then built again. `--build` refuses a
 ClickHouse that holds another organization's memory; the large fixtures take `--fixture
 hub-large --fixture relations-large`, and a run adds its fixtures to the file `--out`
-names. The committed file is one machine's run: to hold a change to the bar, run on `main`
-first and pass that run as `--baseline`:
+names. `typed-small` takes `--fixture typed-small`. The committed file is one machine's
+run: to hold a change to the bar, run on `main` first and pass that run as `--baseline`:
 
 ```bash
 B="env PYTHONPATH=$PWD .venv/bin/python -m bench.graph_read_cost --base-url http://localhost:7790 --org graph-cost"

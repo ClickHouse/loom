@@ -150,6 +150,20 @@ async def test_add_posted_keeps_one_item_per_key_up_to_the_bound(store: Store) -
     assert len(posted) == POSTED_MAX and posted[0] == item
 
 
+async def test_clear_posted_forgets_only_the_posts_it_names(store: Store) -> None:
+    q = new("m1")
+    assert await store.put(q)
+    answer = posted_item("channel-1", "post-1", "message", "answer")
+    chart = posted_item("", "file-2", "file", "chart")
+    await store.add_posted(q.turn_id, answer)
+    await store.add_posted(q.turn_id, chart)
+    # The chart was recorded after the delete read the record: it stays for the next read.
+    await store.clear_posted(q.turn_id, ["post-1"])
+    assert (await row(store, q)).marks["posted"] == [chart]
+    await store.clear_posted(q.turn_id, ["file-2", "post-9"])
+    assert (await row(store, q)).marks["posted"] == []
+
+
 async def test_set_request_id_keeps_the_first_id_so_every_setter_agrees(store: Store) -> None:
     q = new("m1")
     assert await store.put(q)

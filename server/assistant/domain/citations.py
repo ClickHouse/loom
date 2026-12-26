@@ -26,7 +26,7 @@ _CODE = re.compile(r"\[code:(?P<path>[^\]\s]+?):(?P<line>\d+)\]")
 # Twelve hex digits at least: a shorter marker stays plain text.
 _LIVE = re.compile(r"\[live:(?P<digest>[0-9a-f]{12,64})\]")
 _SQL = re.compile(r"```sql[ \t]*\n(?P<sql>.*?)\n```", re.DOTALL | re.IGNORECASE)
-_BRACKETED = (_MEMORY, _DOC, _HELP, _CODE)
+_BRACKETED = (_MEMORY, _DOC, _HELP, _CODE, _LIVE)
 
 
 @dataclass(frozen=True)

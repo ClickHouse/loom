@@ -578,8 +578,73 @@ answer of one arm to one item in one trial. `run` writes `judgments.jsonl`, one 
 answer with its repeat labels, each claim's decision and citations and no answer text, and
 `run.json` with the spend and the counts by reason. `gate` always prints the verdict
 block, and exits 0 on pass, 1 on fail, 3 on any other verdict and 2 when it refuses: rows
-of two judges, rows whose judge is not the one `--spec` and `--scoring` describe, or an
-arm that judges one item and trial twice.
+of two judges, rows whose judge is not the one `--spec` and `--scoring` describe, an arm
+that judges one item and trial twice, or rows of a `--record-confidence` run.
+
+A spec may name a grounding checker to ask before the verifier (`grounding_checker`, the
+identity the checker reports) and a second family to ask after it (`second_family`); the
+scoring file holds the thresholds below which a tier abstains and the risk level they were
+chosen at ([the cascade](./methodology.md#the-cascade)). The checker is a service the
+operator runs, reached at `--grounding-url` or `$BENCH_GROUNDING_URL`:
+
+```text
+POST <url>  {"pairs": [{"id": "w0", "claim": "...", "passage": "..."}, ...]}
+200         {"checker": "<identity>", "scores": [{"id": "w0", "support": 0.93}, ...]}
+```
+
+`{"pairs": []}` asks only its identity, which the preflight compares with the spec's. A
+scoring answer that names another checker is a checker failure, and its claims go on to
+the verifier. A support is a number from 0 to 1 for each id sent. The requests carry claim
+text and passages of the gold documents, so the checker runs where the corpus may be read.
+
+The thresholds are chosen on answers people labelled, in this order. The scoring file's
+`holdout` splits them in two before anything is judged: `{"seed": 0, "share": 0.5}` holds
+out half of them, chosen by a hash of each answer id. The thresholds are chosen on one
+half and trust is measured on the other, so each labelled answer is judged once.
+
+1. Copy `bench/rubrics/claim_verifier/scoring.json` to `calibration.json` with its
+   `holdout` set, then judge the labelled answers outside the held-out half once each
+   with every tier on every claim. `--record-confidence` refuses a scoring file with no
+   `holdout`. The thresholds mode reads the first repeat only, so a second would be paid
+   for and never read:
+
+   ```bash
+   LOOM_TOKEN=<viewer token> PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py run \
+     --spec spec.json --scoring calibration.json --items items.jsonl \
+     --answers labelled.jsonl --base-url "$LOOM_BASE_URL" --max-spend-usd 20 --repeats 1 \
+     --record-confidence --out bench/out/confidence
+   ```
+
+2. Choose each tier's threshold at a risk level on those answers. `--spec` and `--scoring`
+   are the judge of step 1. An answer whose judgment erred gives no point, and a share of
+   them above `--failure-limit` refuses:
+
+   ```bash
+   PYTHONPATH=$PWD .venv/bin/python bench/judge_calibration.py --mode thresholds \
+     --judgments bench/out/confidence/judgments.jsonl \
+     --labels bench/out/answer_labels.jsonl --alpha <risk level> --spec spec.json \
+     --scoring calibration.json --scoring-out scoring.json
+   ```
+
+3. Judge the held-out answers with the new scoring, whose fingerprint is a new judge's:
+   `run --scoring scoring.json --held-out --out bench/out/held_out`, with `--full-cascade`
+   when the spec names a checker. `--held-out` judges only the answers step 1 left out,
+   the ones the snapshot reads.
+4. Measure the snapshot, which reads only the held-out half:
+
+   ```bash
+   PYTHONPATH=$PWD .venv/bin/python bench/judge_calibration.py --mode snapshot \
+     --judgments bench/out/held_out/judgments.jsonl \
+     --labels bench/out/answer_labels.jsonl --spec spec.json --scoring scoring.json \
+     --out bench/out/trust_snapshot.json
+   ```
+
+5. Judge the arms with `run --scoring scoring.json`, then gate them with
+   `gate --scoring scoring.json --trust-snapshot bench/out/trust_snapshot.json`.
+
+`run` prints the coverage, the share of operative claims some tier decided, and the gate
+prints it per arm. An arm whose undecided answers exceed `--gate-undecided-limit` (0.10 by
+default) is withheld ([run health](./methodology.md#run-health)).
 
 `suite-body` writes the judgments of the arm that ran a candidate as the body of a
 release-tier regression suite result set, which names the judge's fingerprint, and calls
@@ -787,7 +852,8 @@ the reports read another `--top-k`; the path the dataset was read from is not co
 
 A paired comparison checks [run health](./methodology.md#run-health) first and prints it
 with or without `--gate`: the excluded count, or `withheld` and no accuracy when an arm
-has an item with no result or more broken runs than `--gate-failure-limit` allows.
+has an item with no result, more broken runs than `--gate-failure-limit` allows or more
+undecided items than `--gate-undecided-limit` allows.
 `--gate` adds the statistical verdict block. A judged verdict reads `advisory` unless
 `--trust-snapshot` names a passing snapshot of its judge
 ([release and regression gates](#release-and-regression-gates)).
@@ -2533,8 +2599,9 @@ command itself; neither is edited by hand.
 
 `bench/decision_strata.py` scores decision mining per origin against gold decisions matched
 by quote position ([method](./methodology.md#decision-strata)). Its free commands need no
-server; `bench/fixtures/decision_strata/` is a small example set with two items per origin,
-and the default `--dataset`:
+server. The default `--dataset` is the public stratum in `bench/datasets/decision_strata/`;
+`bench/fixtures/decision_strata/` is a small example set with two items per origin that the
+unit tests run:
 
 ```bash
 make bench-decision-strata-check
@@ -2548,9 +2615,9 @@ verified with no `by` key) and exits 1 on any; a field it does not know, a licen
 than `synthetic` with no `attribution`, or a meeting speaker that a WebVTT voice tag cannot
 carry as it is (over 80 characters, an angle bracket, a run of whitespace), stops it at
 that file and line. Two counts are for a set meant to gate a release, and the example set
-holds too few to pass either. `check --dataset DIR --minimum N` checks the dataset's
-coverage: per origin, all five included, N gold decisions of any provenance, 30 of them
-naming an owner, and 30 same-decision item pairs. `check --dataset DIR --scored` counts
+holds too few to pass either. `check --minimum N` checks the dataset's coverage: per origin,
+all five included, N gold decisions of any provenance, 30 of them naming an owner, and 30
+same-decision item pairs; the make target passes `--minimum 100`. `check --scored` counts
 what a run scores: on each origin a run loads, 100 person-verified gold decisions, 30 of
 them naming an owner, and 30 same-decision item pairs between items a run loads, which may
 join through an item it does not load. `run` without `--paid` prints the plan (items and
@@ -3330,11 +3397,13 @@ The tests are in `tests/unit/test_bench_agent_command.py`.
 ## Datasets
 
 The repository commits only data written for it: two synthetic memory sets, a labelled set
-of replaced decisions, fixtures under `bench/fixtures/`, the skill-eval tasks and replays,
-the judge rubric and the `code.ask` cache pairs. **Nothing third-party is committed.**
-`bench/datasets/` has its own `.gitignore` that keeps only those three sets and the numbers
-scored on the labelled one; downloads go there or wherever `--dataset` / `--data` /
-`--data-dir` points. `tests/unit/test_public_copy.py` skips paths with a `datasets` segment.
+of replaced decisions, the public decision stratum, fixtures under `bench/fixtures/`, the
+skill-eval tasks and replays, the judge rubric and the `code.ask` cache pairs. **Nothing
+third-party is committed.** `bench/datasets/` has its own `.gitignore` that keeps only those
+four sets and the numbers scored on the labelled one; downloads go there or wherever
+`--dataset` / `--data` / `--data-dir` points. `tests/unit/test_public_copy.py` skips paths
+with a `datasets` segment, so `tests/unit/test_decision_strata_gold.py` runs its checker on
+the decision stratum.
 
 ### In-house datasets and fixtures
 
@@ -3343,6 +3412,7 @@ scored on the labelled one; downloads go there or wherever `--dataset` / `--data
 | `bench/datasets/synthetic_memory_qa.json`                                        | 5 conversations, 15 questions                                                   | `quality.py`, `make bench-quality-gate`                                 | Invented conversations; no third-party text, no real person                                               |
 | `bench/datasets/memory_degradation.json`                                         | 60 facts with 4 distractors each, 240 unrelated facts, 12 replaced decisions    | `memory_degradation.py`                                                 | Hand-written commands and rules of made-up repositories; no real person                                   |
 | `bench/datasets/names_replaced.json`                                             | 80 cases, 480 labelled notes                                                    | `names_replaced.py`                                                     | Hand-written; 20 cases restate a public decision record, linked in `source`; no person is named           |
+| `bench/datasets/decision_strata/`                                                | 232 items in five origins, 670 gold decisions                                   | `decision_strata.py`, `make bench-decision-strata-check`                | Invented company, written with AI assistance; every gold row unverified until a person reads it           |
 | `bench/fixtures/extraction_regressions.json`                                     | 19 cases (`id`, `messages`, `expected`)                                         | `extraction_eval.py`, `make bench-algorithm-gate`                       | Hand-written regressions; a `_note` names the failure class                                               |
 | `bench/fixtures/graph_regressions.json`                                          | 2 cases (`messages`, `expected_triples`, `as_of`)                               | `graph_eval.py`, `make bench-algorithm-gate`                            | Hand-written                                                                                              |
 | `bench/fixtures/capture_precision.json`                                          | 78 cases in 7 classes, 98 sessions, 110 labelled items                          | `capture_precision.py`, `make bench-capture-precision`                  | Hand-written coding sessions; fictional code, no real person                                              |

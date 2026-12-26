@@ -47,6 +47,7 @@ WarningCode = Literal[
     "no_reference",
     "one_cluster",
     "default_not_built",
+    "index_rows_expire",
 ]
 
 # How every sentence names a method: the dashboard's short method labels.
@@ -94,10 +95,6 @@ VERSION_UNREAD: Final = "The version of every ClickHouse replica could not be re
 RESERVED: Final = (
     "This namespace is an access mirror or a code store, which Loom keeps for its own "
     "rows. It takes no graph or cluster index."
-)
-RETENTION: Final = (
-    "A chunk retention applies to this namespace. The graph table has no expiry, so a "
-    "vector would outlive its chunk."
 )
 BUDGET_UNREAD: Final = "The vector index memory budget could not be read."
 # The namespace's state that refuses clusters (`not_eligible`): partitions that may hold
@@ -358,8 +355,6 @@ class Facts(NamedTuple):
     # started.
     clickhouse_version: str | None
     clickhouse_refusal: str
-    # A chunk retention applies to the namespace: the deployment's or its own.
-    retention: bool
     # Whether the vector index memory budget could be read.
     budget_read: bool
 
@@ -367,7 +362,7 @@ class Facts(NamedTuple):
 def refusal(facts: Facts, method: Method, *, graph_in_place: bool | None) -> str:
     """Why `method` may not be set for a documents namespace whatever its size, as one
     sentence; '' when it may. A scan is never refused. `hnsw`: the ClickHouse release,
-    a reserved name, a retention, an unread budget, in that order. `ivf`: a reserved
+    a reserved name, an unread budget, in that order. `ivf`: a reserved
     name, an unread budget, then a graph that may still be in place (`graph_in_place`,
     None while the namespace's state could not be read). A budget or share the change
     would pass depends on the change, so it is no refusal here: the set answers it."""
@@ -379,8 +374,6 @@ def refusal(facts: Facts, method: Method, *, graph_in_place: bool | None) -> str
     if method in (vi.HNSW, vi.IVF):
         if facts.namespace_is_reserved:
             return RESERVED
-        if method == vi.HNSW and facts.retention:
-            return RETENTION
         if not facts.budget_read:
             return BUDGET_UNREAD
     if method == vi.IVF:

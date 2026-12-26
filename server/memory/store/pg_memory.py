@@ -3131,17 +3131,16 @@ _EXPIRED = "coalesce((row->>'expires_at')::timestamp <= (now() AT TIME ZONE 'UTC
 
 
 def _label_fields(prefix: str) -> str:
-    """A head's removal and label set columns, each named with `prefix`, which its `row`
-    holds when they are not the defaults."""
+    """A head's label columns, each named with `prefix`, which its `row` holds when they
+    are not the defaults: what `label_scope.admits` tests a fetched head by."""
     return (
+        f"row->'input_namespaces' AS {prefix}input_namespaces, "
         f"row->'reach_removed' AS {prefix}reach_removed, "
         f"(row->>'label_set_id')::numeric AS {prefix}label_set_id"
     )
 
 
-# A head's label columns, which its `row` holds when they are not the defaults: what
-# `label_scope.admits` tests a fetched head by.
-_LABEL_FIELDS = f"row->'input_namespaces' AS input_namespaces, {_label_fields('')}"
+_LABEL_FIELDS = _label_fields("")
 
 
 def _live_sql(include_tombstoned: bool, include_expired: bool) -> str:
@@ -3158,8 +3157,8 @@ async def key_heads_across_sessions(
 ) -> list[dict[str, Any]]:
     """`reads.key_heads_across_sessions` from the authority: the newest head of each key
     across the identity's sessions in `scope`, tombstones and every status included, with
-    its version and label fields (`head_version`, `head_label_set_id`,
-    `head_reach_removed`)."""
+    its version and label fields (`head_version`, `head_input_namespaces`,
+    `head_label_set_id`, `head_reach_removed`)."""
     keys = sorted({k for k in memory_keys if not pg.unstorable(k)})
     if (
         not keys
