@@ -63,12 +63,7 @@ retrying a different scope. Memory tools still address the Agent's memory namesp
 
 ## Read bounded results
 
-The returned JSON contains `op`, `request_id`, `scope` and `data`. A search keeps `has_more`
-when more results are available. The model tool cannot request a second page, so it
-leaves out the corresponding `next_cursor`. It also leaves out numeric `stage_ms_*`
-timings from `retrieval_work`. Call `code.search` directly for paging or timing details.
-
-Request IDs
+The returned JSON contains `op`, `request_id`, `scope` and the server's `data`. Request IDs
 come from the SDK transport and identify the call in the server ledger. Preserve source
 commits, file and line citations, ambiguity, abstention, elision and graph uncertainty
 when answering. Parser-tier edges and lower-bound counts do not establish an exhaustive
@@ -78,10 +73,8 @@ call graph; an empty edge list does not prove that no callers exist.
 be an integer of at least 256. The 12000-character example above leaves more room for a
 2500-token body response and its metadata; the character cap still applies.
 
-Code responses remain valid JSON. When the answer exceeds the cap, the client reserves
-space for all source pointers and tries whole bodies in rank order. A body that cannot
-fit keeps its pointer marked `elided`. A shorter body further down the list can still
-fit. If the pointers alone exceed the cap, the client removes whole evidence rows. A
+Code responses remain valid JSON. If needed, the client removes whole bodies, retaining
+their pointers and marking them `elided`, then removes whole evidence rows. A
 `client_truncation` block reports `omitted_bodies`, `omitted_rows` by section,
 `reason: "max_result_chars"` and `insufficient: true`. These client omissions make the
 evidence incomplete even if the preserved server `epistemic` value says `exact`.

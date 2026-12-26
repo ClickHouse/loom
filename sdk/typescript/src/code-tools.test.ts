@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { Agent } from "./agent.js";
 import { LoomClient } from "./client.js";
+import { fitCodeResult } from "./code-tools.js";
 import { Transport } from "./transport.js";
 
 function harness(data: unknown, status = 200) {
@@ -188,58 +189,25 @@ describe("opt-in code tools", () => {
     expect(JSON.parse(small)).not.toHaveProperty("data");
   });
 
-  it.each([
-    ["search", "results"],
-    ["symbol", "definitions"],
-  ])("keeps later whole bodies for %s if an earlier body cannot fit", async (kind, key) => {
-    const rows = [
-      { path: "a.py", body: "a".repeat(205), elided: false },
-      { path: "b.py", body: "😀".repeat(400), elided: false },
-      { path: "c.py", body: "c".repeat(170) },
-      { path: "d.py", body: "d".repeat(170) },
+  it("keeps the transport reply intact for reuse", () => {
+    const results = [
+      { path: "a.py", body: "α", elided: false },
+      { path: "b.py", body: "😀".repeat(400) },
     ];
-    const { agent, calls } = harness({ [key]: rows, epistemic: "lower_bound" });
-    const text = await agent
-      .tools({}, { codeNamespace: "code-repo", maxResultChars: 880 })
-      .execute("loom_code_lookup", { kind, target: "pkg.fn" });
-    expect(text.length).toBeLessThanOrEqual(880);
-    const out = JSON.parse(text);
-    expect(out.data[key]).toEqual([
-      rows[0],
-      { ...rows[1], body: "", elided: true },
-      rows[2],
-      { ...rows[3], body: "", elided: true },
-    ]);
-    expect(out.client_truncation).toEqual({
-      reason: "max_result_chars",
-      insufficient: true,
-      omitted_bodies: 2,
-      omitted_rows: {},
-    });
-    expect(calls).toHaveLength(1);
-  });
-
-  it("spends space on search evidence before paging and timing", async () => {
-    const row = { path: "a.py", body: "😀".repeat(121), elided: false };
-    const work = { vector_leg_failed: 1, risk_stale_units: 2, unrecognized: 3 };
-    const kept = {
-      results: [row],
+    const data = {
+      results,
       has_more: true,
-      trace_run_id: "id",
-      partial: true,
-      legs_timed_out: ["lexical"],
-      retrieval_work: work,
+      next_cursor: "p".repeat(99),
+      retrieval_work: { stage_ms_vector: 16, vector_leg_failed: 1 },
     };
-    const data = { ...kept, next_cursor: "p".repeat(335), retrieval_work: { ...work, stage_ms_vector: 16 } };
-    const { agent, calls } = harness(data);
-    const tools = agent.tools({}, { codeNamespace: "code-repo", maxResultChars: 675 });
-    const result = JSON.parse(await tools.execute("loom_code_lookup", { kind: "search", target: "open file" }));
-    expect(result.data).toEqual(kept);
-    expect(result).not.toHaveProperty("client_truncation");
-    expect(calls).toHaveLength(1);
-    const other = await agent
-      .tools({}, { codeNamespace: "code-repo" })
-      .execute("loom_code_lookup", { kind: "callers", target: "pkg.fn" });
-    expect(JSON.parse(other).data).toEqual(data);
+    const reply = { op: "code.search", data };
+    const wire = JSON.stringify(reply);
+    const cut = JSON.parse(fitCodeResult(reply, 640));
+    expect(cut.data).toEqual({ ...data, results: [results[0], { ...results[1], body: "", elided: true }] });
+    expect(cut.client_truncation.omitted_bodies).toBe(1);
+    const narrow = JSON.parse(fitCodeResult(reply, 360));
+    expect(narrow.client_truncation.omitted_rows.results).toBeGreaterThan(0);
+    expect(fitCodeResult(reply, 8000)).toBe(wire);
+    expect(JSON.stringify(reply)).toBe(wire);
   });
 });

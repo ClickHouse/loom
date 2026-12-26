@@ -86,20 +86,7 @@ function dump(value: unknown): string {
 }
 
 export function fitCodeResult(result: Record<string, unknown>, limit: number): string {
-  let out = structuredClone(result);
-  const data = out.data as Record<string, unknown>;
-  if (out.op === "code.search") {
-    // The model cannot pass a cursor. Keep has_more and all degradation signals.
-    if (data.has_more === true && typeof data.next_cursor === "string") delete data.next_cursor;
-    const work = data.retrieval_work;
-    if (work && typeof work === "object" && !Array.isArray(work)) {
-      for (const [name, value] of Object.entries(work)) {
-        if (name.startsWith("stage_ms_") && Number.isInteger(value)) delete (work as Record<string, unknown>)[name];
-      }
-      if (Object.keys(work).length === 0) delete data.retrieval_work;
-    }
-  }
-  let text = dump(out);
+  let text = dump(result);
   if (text.length <= limit) return text;
   const cut = {
     reason: "max_result_chars",
@@ -107,35 +94,24 @@ export function fitCodeResult(result: Record<string, unknown>, limit: number): s
     omitted_bodies: 0,
     omitted_rows: {} as Record<string, number>,
   };
-  out.client_truncation = cut;
-  // Reserve all pointers first. A body too large to fit can leave room for a shorter one below it.
-  type Row = Record<string, unknown>;
-  const bodies: Array<{ rows: Row[]; i: number; row: Row }> = [];
-  for (const key of ["results", "definitions"]) {
-    const rows = (data[key] ?? []) as Row[];
-    for (const [i, row] of rows.entries()) {
-      if (row.body) {
-        bodies.push({ rows, i, row });
-        rows[i] = { ...row, body: "", elided: true };
-      }
-    }
+  // Copy only the evidence lists and rows we edit. Leave the transport reply intact.
+  const data = { ...(result.data as Record<string, unknown>) };
+  let out: Record<string, unknown> = { ...result, client_truncation: cut, data };
+  for (const key of ROW_KEYS) {
+    const rows = data[key];
+    if (Array.isArray(rows)) data[key] = rows.slice();
   }
-  cut.omitted_bodies = bodies.length;
-  text = dump(out);
-  if (text.length <= limit) {
-    for (const { rows, i, row } of bodies) {
-      const pointer = rows[i];
-      rows[i] = row;
-      cut.omitted_bodies--;
-      const candidate = dump(out);
-      if (candidate.length <= limit) {
-        text = candidate;
-      } else {
-        rows[i] = pointer;
-        cut.omitted_bodies++;
+  for (const key of ["results", "definitions"]) {
+    const rows = (data[key] ?? []) as Array<Record<string, unknown>>;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i];
+      if (row.body) {
+        rows[i] = { ...row, body: "", elided: true };
+        cut.omitted_bodies += 1;
+        text = dump(out);
+        if (text.length <= limit) return text;
       }
     }
-    return text;
   }
   for (const key of ROW_KEYS) {
     const rows = data[key];

@@ -7,6 +7,7 @@ import json
 import httpx
 import pytest
 from loom import Agent
+from loom.code_tools import fit_code_result
 from loom.errors import LoomError
 from loom.tools import tool_definitions
 
@@ -255,59 +256,26 @@ async def test_code_result_budget_drops_whole_rows_or_explicitly_refuses_metadat
     await agent.close()
 
 
-@pytest.mark.parametrize(("kind", "key"), [("search", "results"), ("symbol", "definitions")])
-async def test_code_budget_keeps_later_whole_bodies_if_a_higher_rank_cannot_fit(kind, key):
-    rows = [
-        {"path": "a.py", "body": "a" * 205, "elided": False},
-        {"path": "b.py", "body": "😀" * 400, "elided": False},
-        {"path": "c.py", "body": "c" * 170},
-        {"path": "d.py", "body": "d" * 170},
+def test_code_budget_keeps_the_transport_reply_intact_for_reuse():
+    results = [
+        {"path": "a.py", "body": "α", "elided": False},
+        {"path": "b.py", "body": "😀" * 400},
     ]
-    agent, calls = harness({key: rows, "epistemic": "lower_bound"})
-    tools = agent.tools(code_namespace="code-repo", max_result_chars=880)
-    text = await tools.execute("loom_code_lookup", {"kind": kind, "target": "pkg.fn"})
-    assert len(text.encode("utf-16-le")) <= 1760
-    out = json.loads(text)
-    assert out["data"][key] == [
-        rows[0],
-        dict(rows[1], body="", elided=True),
-        rows[2],
-        dict(rows[3], body="", elided=True),
-    ]
-    assert out["client_truncation"] == dict(
-        reason="max_result_chars", insufficient=True, omitted_bodies=2, omitted_rows={}
-    )
-    assert len(calls) == 1
-    await agent.close()
-
-
-async def test_model_search_spends_space_on_evidence_before_paging_and_timing():
-    row = {"path": "a.py", "body": "😀" * 121, "elided": False}
-    work = {"stage_ms_vector": 16, "vector_leg_failed": 1, "risk_stale_units": 2, "unrecognized": 3}
     data = {
-        "results": [row],
-        "next_cursor": "p" * 335,
+        "results": results,
         "has_more": True,
-        "trace_run_id": "id",
-        "partial": True,
-        "legs_timed_out": ["lexical"],
-        "retrieval_work": work,
+        "next_cursor": "p" * 99,
+        "retrieval_work": {"stage_ms_vector": 16, "vector_leg_failed": 1},
     }
-    agent, calls = harness(data)
-    tools = agent.tools(code_namespace="code-repo", max_result_chars=675)
-    result = json.loads(
-        await tools.execute("loom_code_lookup", {"kind": "search", "target": "open file"})
+    reply = {"op": "code.search", "data": data}
+    wire = json.dumps(reply, ensure_ascii=False, separators=(",", ":"))
+    cut = json.loads(fit_code_result(reply, 640))
+    assert cut["data"] == {**data, "results": [results[0], dict(results[1], body="", elided=True)]}
+    assert cut["client_truncation"]["omitted_bodies"] == 1
+    narrow = json.loads(fit_code_result(reply, 360))
+    assert narrow["client_truncation"]["omitted_rows"]["results"] > 0
+    assert (
+        fit_code_result(reply, 8000)
+        == wire
+        == json.dumps(reply, ensure_ascii=False, separators=(",", ":"))
     )
-    assert result["data"] == {k: v for k, v in data.items() if k != "next_cursor"} | {
-        "retrieval_work": {k: v for k, v in work.items() if k != "stage_ms_vector"}
-    }
-    assert "client_truncation" not in result
-    assert len(calls) == 1
-    # A caller lookup may use the same field names for different purposes.
-    other = json.loads(
-        await agent.tools(code_namespace="code-repo").execute(
-            "loom_code_lookup", {"kind": "callers", "target": "pkg.fn"}
-        )
-    )
-    assert other["data"] == data
-    await agent.close()

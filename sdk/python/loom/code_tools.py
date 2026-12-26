@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import json
 import re
 from typing import Any
@@ -116,19 +115,7 @@ _ROW_KEYS = (
 
 def fit_code_result(result: dict[str, Any], limit: int) -> str:
     """Keep metadata and whole evidence; disclose every client omission separately."""
-    out = copy.deepcopy(result)
-    data = out["data"]
-    if out.get("op") == "code.search":
-        # The model cannot pass a cursor. Keep has_more and all degradation signals.
-        if data.get("has_more") is True and isinstance(data.get("next_cursor"), str):
-            del data["next_cursor"]
-        work = data.get("retrieval_work")
-        if isinstance(work, dict):
-            for name, value in list(work.items()):
-                if name.startswith("stage_ms_") and type(value) is int:
-                    del work[name]
-            if not work:
-                del data["retrieval_work"]
+    out = result
 
     def dump() -> str:
         return json.dumps(out, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
@@ -146,30 +133,23 @@ def fit_code_result(result: dict[str, Any], limit: int) -> str:
         "omitted_bodies": 0,
         "omitted_rows": {},
     }
-    out["client_truncation"] = cut
-    # Preserve all pointers first, then spend the remaining space in rank order.
-    # A large body that cannot fit need not crowd out a shorter one below it.
-    bodies: list[tuple[list[dict[str, Any]], int, dict[str, Any]]] = []
+    # Only the evidence lists and individual elided rows change. All nested
+    # diagnostics and complete bodies can stay shared with the transport.
+    data = dict(result["data"])
+    out = {**result, "client_truncation": cut, "data": data}
+    for key in _ROW_KEYS:
+        if isinstance(data.get(key), list):
+            data[key] = data[key].copy()
     for key in ("results", "definitions"):
         rows = data.get(key, [])
-        for i, row in enumerate(rows):
+        for i in reversed(range(len(rows))):
+            row = rows[i]
             if row.get("body"):
-                bodies.append((rows, i, row))
                 rows[i] = {**row, "body": "", "elided": True}
-    cut["omitted_bodies"] = len(bodies)
-    text = dump()
-    if fits(text):
-        for rows, i, row in bodies:
-            pointer = rows[i]
-            rows[i] = row
-            cut["omitted_bodies"] -= 1
-            candidate = dump()
-            if fits(candidate):
-                text = candidate
-            else:
-                rows[i] = pointer
                 cut["omitted_bodies"] += 1
-        return text
+                text = dump()
+                if fits(text):
+                    return text
     for key in _ROW_KEYS:
         rows = data.get(key)
         if not isinstance(rows, list):
