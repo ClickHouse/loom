@@ -124,6 +124,10 @@ def test_a_temperature_change_has_to_name_the_same_bound(
     ("text", "links"),
     [
         ("The temperature at latitude {}45 is 15 degrees.", False),
+        ("Latitude: {}45, Temperature: 15", False),
+        ("Temperature = -15, Longitude = {}45", False),
+        ("Latitude: -45, Temperature: {}15", True),
+        ("Temperature = {}15, Longitude = 45", True),
         ("The temperature is 15 degrees at latitude {}45.", False),
         ("The sensor at {}45 degrees is enabled.", False),
         ("The temperature at latitude -45 is {}15 degrees.", True),
