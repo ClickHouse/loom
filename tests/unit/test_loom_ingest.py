@@ -247,7 +247,7 @@ def test_a_job_still_running_past_the_timeout_fails_the_run(
     _Server(monkeypatch, state="stuck")
     assert loom_ingest.main([str(doc), *_ID, "--timeout", "0"]) == 1
     err = capsys.readouterr().err
-    assert "job-1 is still processing after 0s" in err and "1 of 1 failed" in err
+    assert "job-1 is still processing (no stage) after 0s" in err and "1 of 1 failed" in err
 
 
 def test_a_job_the_server_cannot_find_is_reported_as_not_found(
