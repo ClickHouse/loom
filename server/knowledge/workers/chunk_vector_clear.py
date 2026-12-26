@@ -57,7 +57,7 @@ MAX_PASS_SECONDS: Final = 60.0
 # How long a process reads no partition after a pass found none left to clear: a chunk
 # write stores no such vector once the fleet runs the migration, so one appears only
 # where an embedding rebuild publishes its new vectors, or a replica rolled back writes.
-# not a setting: those are rare, and the next process start reads at once
+# not a setting: those are rare
 QUIET_SECONDS: Final = 3600.0
 # The workers that end a pass while a mutation of loom.chunks is unfinished and wait their
 # whole interval before the next one.

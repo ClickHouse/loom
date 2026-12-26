@@ -126,7 +126,7 @@ MAX_CODES_MULTIPLIER: Final = 100
 PASSED: Final = "passed"
 SPENT: Final = "spent"
 _TIMES: Final = (vi.STARTED_AT, vi.READY_AT, vi.QUEUED_AT, vi.FILL_STARTED_AT)
-# The rows of a rewrite batch, about, read into the process.
+# The most rows a rewrite batch reads into the process (`batch_rows`).
 # not a setting: it bounds a batch's memory.
 BATCH_ROWS_MAX: Final = 4_096
 # The vector values a rewrite batch holds at most: each is a Python float until the
@@ -136,7 +136,8 @@ BATCH_ROWS_MAX: Final = 4_096
 BATCH_VALUES: Final = 4_096 * 1_024
 # How long after a rewrite batch begins its insert may still start: the batch's
 # statements then end inside the fill limit an erasure waits out
-# (`vi.FILL_TIME_LIMIT_SECONDS`). not a setting: derived from that limit
+# (`vi.FILL_TIME_LIMIT_SECONDS`).
+# not a setting: derived from that limit
 INSERT_BY_SECONDS: Final = copy_repo.FILL_SECONDS / 2
 _PRUNE: Final = "prune"
 _CURSOR: Final = "cursor"
