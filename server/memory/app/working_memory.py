@@ -15,7 +15,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -53,7 +52,7 @@ from server.memory.api.models_working_memory import (
     WorkingMemoryReplaceInput,
     WorkingMemorySetInput,
 )
-from server.memory.app import context_offload, labels, offload_heads, private_echo
+from server.memory.app import context_offload, labels, private_echo
 from server.memory.app.provenance import writer_actor
 from server.memory.app.scratchpad import carried, note_served_blocks, run_rows
 from server.memory.domain import labels as label_rules
@@ -257,8 +256,6 @@ class _CompactionRecord:
     archived_chars: int
     block_pointer: str
     response_pointer: str
-    created_new: bool = False
-    write_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -385,9 +382,7 @@ async def _write_block(
             rows = await _block_rows(input)
         pair = _pair(rows, scope)
         now = _now()
-        row, stored, new_set = _new_row(
-            input, pair, change, label, keeps_text=keeps_text, now=now
-        )
+        row, stored, new_set = _new_row(input, pair, change, label, keeps_text=keeps_text, now=now)
         if new_set:
             await labels.record_write(
                 input.org, input.namespace, stored, actor=writer_actor() or ""
@@ -488,9 +483,7 @@ async def _write_pg(
 
     def decide(rows: list[dict[str, Any]]) -> pg_working_memory.Decided[LabelSet]:
         pair = _pair(rows, scope)
-        row, stored, new_set = _new_row(
-            input, pair, change, label, keeps_text=keeps_text, now=None
-        )
+        row, stored, new_set = _new_row(input, pair, change, label, keeps_text=keeps_text, now=None)
         new_sets.append(new_set)
         return pg_working_memory.Decided(row, stored, new_set)
 
@@ -701,7 +694,7 @@ async def _offload_slice(
     ttl_seconds: int,
 ) -> _CompactionRecord:
     """Archive `archived_slice` via `context.offload` without shortening any existing live
-    bookmark's lifetime, and record whether this call created a new blob."""
+    bookmark's lifetime when reusing a live archive."""
     _, blob_key = context_offload.content_key(archived_slice)
     raw = archived_slice.encode("utf-8")
     lines = archived_slice.count("\n") + (0 if archived_slice.endswith("\n") else 1)
@@ -732,8 +725,6 @@ async def _offload_slice(
                 archived_chars=len(archived_slice),
                 block_pointer=block_pointer,
                 response_pointer=response_pointer,
-                created_new=False,
-                write_id=None,
             )
 
     offload_out = await context_offload.handle_context_offload(
@@ -749,49 +740,11 @@ async def _offload_slice(
             ttl_seconds=ttl_seconds,
         )
     )
-    created_new = existing is None
-    write_id: uuid.UUID | None = None
-    if created_new and pg.enabled():
-        write_id = await offload_heads.current_write_id(
-            input.org, input.namespace, offload_out.blob_key
-        )
     return _CompactionRecord(
         blob_key=offload_out.blob_key,
         archived_chars=len(archived_slice),
         block_pointer=offload_out.pointer,
         response_pointer=_metadata_pointer(archived_slice, offload_out.blob_key),
-        created_new=created_new,
-        write_id=write_id,
-    )
-
-
-async def _reclaim_offload(input: Any, rec: _CompactionRecord) -> None:
-    """Reclaim an uncommitted archive created by this compaction call without touching
-    any blob that already existed for another bookmark."""
-    if not rec.created_new:
-        return
-    if pg.enabled():
-        if rec.write_id is not None:
-            await offload_heads.reclaim(input.org, input.namespace, rec.blob_key, rec.write_id)
-        return
-    now = _now()
-    await get_client().insert(
-        "loom.context_blobs",
-        [
-            {
-                **_row_identity(input),
-                "blob_key": rec.blob_key,
-                "content": "",
-                "content_bytes": 0,
-                "content_type": "text/plain",
-                "summary": "",
-                "sha256": "",
-                "created_at": now,
-                "expires_at": now,
-                "tombstoned_at": now,
-                "version": next_version(),
-            }
-        ],
     )
 
 
@@ -806,14 +759,18 @@ async def _write_block_with_offload(
 
     `context.offload` is never invoked while holding the Postgres `FOR UPDATE` transaction
     or ClickHouse block lease, avoiding nested connection-pool acquisition and long-held
-    locks across external I/O. Any newly created archive that is not committed (due to a
-    failed second pass or a superseded retry) is reclaimed in `finally` without touching
-    archives that already existed for another bookmark."""
+    locks across external I/O.
+
+    A refusal or superseded plan leaves its archive to the offload TTL. Another block
+    can already have adopted the same key without changing its write ID. An uncertain
+    send may also have committed this very bookmark. Propagate the original outcome
+    in either case: neither a prior miss nor a later head read proves sole ownership."""
     offloaded: dict[tuple[str, str], _CompactionRecord] = {}
-    used: list[_CompactionRecord] = []
-    committed: _CompactionRecord | None = None
+    used: _CompactionRecord | None = None
 
     def change(head: dict[str, Any] | None) -> tuple[str, int]:
+        nonlocal used
+        used = None
         result = plan_fn(head)
         if not isinstance(result, _OffloadPlan):
             return result
@@ -823,39 +780,24 @@ async def _write_block_with_offload(
             raise _NeedsOffload(result)
         compacted = result.rebuild(rec.block_pointer)
         _trim_to_limit(compacted, result.char_limit)
-        used.append(rec)
+        used = rec
         return compacted, result.char_limit
 
-    try:
-        for _ in range(_COMPACT_MAX_ATTEMPTS):
-            used.clear()
-            try:
-                row, stored = await _write_block(input, change, label, keeps_text=keeps_text)
-                committed = used[-1] if used else None
-                return row, stored, committed
-            except _NeedsOffload as need:
-                plan = need.plan
-                rec = await _offload_slice(
-                    input, plan.archived_slice, plan.summary, plan.ttl_seconds
-                )
-                offloaded[(plan.archived_slice, plan.summary)] = rec
+    for _ in range(_COMPACT_MAX_ATTEMPTS):
+        try:
+            row, stored = await _write_block(input, change, label, keeps_text=keeps_text)
+            return row, stored, used
+        except _NeedsOffload as need:
+            plan = need.plan
+            offloaded[(plan.archived_slice, plan.summary)] = await _offload_slice(
+                input, plan.archived_slice, plan.summary, plan.ttl_seconds
+            )
 
-        raise BackendUnavailableError(
-            "working-memory block changed concurrently during compaction; retry",
-            operation="working_memory",
-            retryable=True,
-        )
-    finally:
-        for rec in offloaded.values():
-            if rec is not committed and rec.created_new:
-                try:
-                    await _reclaim_offload(input, rec)
-                except Exception:
-                    log.warning(
-                        "working_memory: failed to reclaim uncommitted offload %s",
-                        rec.blob_key,
-                        exc_info=True,
-                    )
+    raise BackendUnavailableError(
+        "working-memory block changed concurrently during compaction; retry",
+        operation="working_memory",
+        retryable=True,
+    )
 
 
 def _char_limit(head: dict[str, Any]) -> int:
@@ -874,7 +816,7 @@ async def _label(input: Any, op: str) -> LabelSet:
     a write refused after that (its size, its width, a missing block or substring) leaves
     them stored with no row, as `record_write` allows."""
     ctx = labels.WriteContext.current(input.org, input.namespace, op)
-    label = await labels.label_for_write(ctx, labels.Declared())
+    label = await labels.label_for_write(ctx, labels.Declared.of(input, ()))
     # Asked for no user, `person_user` answers the handle rather than refusing another.
     if (user := await labels.person_user(ctx, label, "")) and input.user_id != user:
         raise ValidationError(_PERSON_BLOCK_TEXT.format(user=user), reason="person_entry_user")
@@ -936,7 +878,7 @@ async def handle_working_memory_append(
     the addition repeats of a private note of the caller's, under `label` with the head's
     label added: the separator stands between two texts only, and nothing may be left of
     one. When `on_overflow="compact"` and appending would exceed `char_limit`, archives the
-    oldest prefix via `context.offload` under the block's lease, prepends the deterministic
+    oldest prefix outside the lease, rechecks the head under the lease, prepends the
     pointer bookmark, and appends atomically. `label`'s set is already stored (`_label`)."""
     kept = await private_echo.unechoed(input.org, input.namespace, input.addition)
     kept_summary = (
@@ -944,6 +886,7 @@ async def handle_working_memory_append(
         if input.compact_summary
         else ""
     )
+
     def plan(head: dict[str, Any] | None) -> tuple[str, int] | _OffloadPlan:
         if head is None:
             content, char_limit = kept, DEFAULT_CHAR_LIMIT
@@ -1028,7 +971,7 @@ async def handle_working_memory_compact_op(
 ) -> WorkingMemoryCompactOutput:
     """working_memory.compact over the wire; refuses labelled content before writing a blob."""
     ctx = labels.WriteContext.current(input.org, input.namespace, WORKING_MEMORY_COMPACT)
-    label = await labels.label_for_write(ctx, labels.Declared.of(input, ()))
+    label = await labels.label_for_write(ctx, labels.Declared())
     _refuse_labelled_compaction(label)
     out = await handle_working_memory_compact(input, label=label)
     if out.archived_chars > 0:
@@ -1047,6 +990,7 @@ async def handle_working_memory_compact(
         if input.summary
         else ""
     )
+
     def plan(head: dict[str, Any] | None) -> tuple[str, int] | _OffloadPlan:
         if head is None:
             raise HTTPException(
@@ -1087,8 +1031,7 @@ async def handle_working_memory_compact(
                     detail={
                         "code": "WORKING_MEMORY_EMPTY",
                         "message": (
-                            f"working-memory block {input.block_key!r} is empty; "
-                            "nothing to compact"
+                            f"working-memory block {input.block_key!r} is empty; nothing to compact"
                         ),
                     },
                 )

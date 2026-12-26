@@ -158,15 +158,3 @@ async def fetch(org: str, namespace: str, blob_key: str) -> tuple[heads.Head, st
         return None
     text = await _content(again)
     return None if text is None else (again, text)
-
-
-async def current_write_id(org: str, namespace: str, blob_key: str) -> uuid.UUID | None:
-    """The current head's `write_id` for `(org, namespace, blob_key)`, or None if absent."""
-    head = await heads.read(org, namespace, blob_key)
-    return None if head is None else head.write_id
-
-
-async def reclaim(org: str, namespace: str, blob_key: str, write_id: uuid.UUID) -> bool:
-    """Delete an uncommitted offload head only if it still names `write_id`, so another
-    caller's bookmark or refresh is never removed."""
-    return await heads.delete_heads(org, [(namespace, blob_key, write_id)]) > 0

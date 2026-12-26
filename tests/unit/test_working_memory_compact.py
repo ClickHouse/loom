@@ -10,12 +10,15 @@ from fastapi import HTTPException
 from pydantic import ValidationError as PydanticValidationError
 
 from server.core import lease_writes
+from server.core.errors import BackendUnavailableError
 from server.memory.api.models_context_offload import ContextFetchInput
 from server.memory.api.models_working_memory import (
     WorkingMemoryAppendInput,
     WorkingMemoryCompactInput,
+    WorkingMemoryReplaceInput,
+    WorkingMemorySetInput,
 )
-from server.memory.app import context_offload, private_echo
+from server.memory.app import context_offload, labels, private_echo
 from server.memory.app import working_memory as wm_handlers
 from server.memory.domain.labels import LabelSet
 from server.memory.store import pg_working_memory
@@ -35,7 +38,11 @@ class StubCH:
     async def query_all(self, sql: str, params: dict[str, Any] | None = None):
         if "{names:Array(String)}" in sql:
             self.events.append("wm_read")
-            return self.block_rows.pop(0) if len(self.block_rows) > 1 else (self.block_rows[0] if self.block_rows else [])
+            return (
+                self.block_rows.pop(0)
+                if len(self.block_rows) > 1
+                else (self.block_rows[0] if self.block_rows else [])
+            )
         return []
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None):
@@ -77,7 +84,9 @@ def _ident(**overrides: Any) -> dict[str, Any]:
     return data
 
 
-def _head_row(content: str, *, char_limit: int = 500, version: int = 10, namespace: str = "n", **extra: Any) -> dict[str, Any]:
+def _head_row(
+    content: str, *, char_limit: int = 500, version: int = 10, namespace: str = "n", **extra: Any
+) -> dict[str, Any]:
     return {
         "namespace": namespace,
         "block_key": "scratchpad",
@@ -137,7 +146,10 @@ async def test_compact_replace_prefix_chars_and_fetch_roundtrip(monkeypatch) -> 
 
     # Exact lossless recovery via context.fetch
     fetched = await context_offload.handle_context_fetch(
-        ContextFetchInput(**{k: v for k, v in _ident().items() if k != "block_key"}, blob_key=out.archived_blob_key)
+        ContextFetchInput(
+            **{k: v for k, v in _ident().items() if k != "block_key"},
+            blob_key=out.archived_blob_key,
+        )
     )
     assert fetched.found is True
     assert fetched.content == prefix
@@ -159,10 +171,15 @@ async def test_compact_target_text_replaces_exact_slice(monkeypatch) -> None:
 
     assert out.archived_chars == len(target)
     wm_rows = [rows[0] for tbl, rows in ch.insert_calls if tbl == "loom.working_memory"]
-    assert wm_rows[0]["content"] == f"Goal: fix parser\n{out.pointer} parser traceback\nNext: add test"
+    assert (
+        wm_rows[0]["content"] == f"Goal: fix parser\n{out.pointer} parser traceback\nNext: add test"
+    )
 
     fetched = await context_offload.handle_context_fetch(
-        ContextFetchInput(**{k: v for k, v in _ident().items() if k != "block_key"}, blob_key=out.archived_blob_key)
+        ContextFetchInput(
+            **{k: v for k, v in _ident().items() if k != "block_key"},
+            blob_key=out.archived_blob_key,
+        )
     )
     assert fetched.found is True
     assert fetched.content == target
@@ -447,14 +464,10 @@ async def test_compact_works_under_postgres_authority(monkeypatch) -> None:
         offload_saw_tx.append(in_tx)
         offloaded.append({"identity": identity, **kwargs})
 
-    async def fake_write_id(org: str, ns: str, blob_key: str) -> None:
-        return None
-
     async def fake_fetch(org: str, ns: str, blob_key: str) -> None:
         return None
 
     monkeypatch.setattr(offload_heads, "fetch", fake_fetch)
-    monkeypatch.setattr(offload_heads, "current_write_id", fake_write_id)
 
     async def fake_pg_write(identity, block_key, decide, *, actor=""):
         nonlocal in_tx
@@ -501,36 +514,16 @@ async def test_compact_retries_when_block_changes_between_offload_and_commit(mon
     stored_rows: list[dict[str, Any]] = []
     offloaded_texts: list[str] = []
 
-    import uuid
-    from types import SimpleNamespace
-
-    reclaimed: list[tuple[str, str, str, uuid.UUID]] = []
-    live_pg_heads: dict[str, Any] = {}
+    archives: list[dict[str, Any]] = []
 
     async def fake_offload(identity, **kwargs: Any) -> None:
         offloaded_texts.append(kwargs["text"])
-        live_pg_heads[kwargs["blob_key"]] = SimpleNamespace(
-            write_id=uuid.uuid4(),
-            content_type="text/plain",
-            summary=kwargs["summary"],
-            expires_at=kwargs["expires_at"],
-        )
-
-    async def fake_write_id(org: str, ns: str, blob_key: str) -> uuid.UUID | None:
-        head = live_pg_heads.get(blob_key)
-        return None if head is None else head.write_id
-
-    async def fake_reclaim(org: str, ns: str, blob_key: str, write_id: uuid.UUID) -> bool:
-        reclaimed.append((org, ns, blob_key, write_id))
-        live_pg_heads.pop(blob_key, None)
-        return True
+        archives.append(kwargs)
 
     async def fake_fetch(org: str, ns: str, blob_key: str) -> None:
         return None
 
     monkeypatch.setattr(offload_heads, "fetch", fake_fetch)
-    monkeypatch.setattr(offload_heads, "current_write_id", fake_write_id)
-    monkeypatch.setattr(offload_heads, "reclaim", fake_reclaim)
 
     async def fake_pg_write(identity, block_key, decide, *, actor=""):
         rows = heads.pop(0)
@@ -548,8 +541,10 @@ async def test_compact_retries_when_block_changes_between_offload_and_commit(mon
     )
 
     assert offloaded_texts == ["old1\n", "new1\n"]
-    assert len(reclaimed) == 1
-    assert reclaimed[0][2] == context_offload.content_key("old1\n")[1]
+    for archive in archives:
+        assert archive["expires_at"] > archive["created_at"]
+    assert archives[0]["blob_key"] not in stored_rows[0]["content"]
+    assert archives[1]["blob_key"] == out.archived_blob_key
     assert len(stored_rows) == 1
     assert stored_rows[0]["content"] == f"{out.pointer} first line\nold2\nkeep"
 
@@ -623,11 +618,6 @@ async def test_compact_and_overflow_append_refuse_labelled_content_without_writi
 async def test_pointer_response_excludes_user_text_and_ordinary_mutations_return_none(
     monkeypatch,
 ) -> None:
-    from server.memory.api.models_working_memory import (
-        WorkingMemoryReplaceInput,
-        WorkingMemorySetInput,
-    )
-
     ch = StubCH()
     ch.block_rows = [[_head_row("step A completed\nstep B pending", char_limit=500)]]
     _patch_ch(monkeypatch, ch)
@@ -643,7 +633,9 @@ async def test_pointer_response_excludes_user_text_and_ordinary_mutations_return
     # Caller-supplied summary: summary text must NOT appear in returned pointer
     ch.block_rows = [[_head_row("step A completed\nstep B pending", char_limit=500)]]
     out_named = await wm_handlers.handle_working_memory_compact(
-        WorkingMemoryCompactInput(**_ident(), replace_prefix_chars=17, summary="caller secret note"),
+        WorkingMemoryCompactInput(
+            **_ident(), replace_prefix_chars=17, summary="caller secret note"
+        ),
         label=UNLABELLED,
     )
     assert "caller secret note" not in out_named.pointer
@@ -676,7 +668,9 @@ async def test_compact_preserves_longest_ttl_in_both_orders(monkeypatch) -> None
 
     ch1.block_rows = [[_head_row(f"{same_slice}\ntail-a", char_limit=500)]]
     out_a = await wm_handlers.handle_working_memory_compact(
-        WorkingMemoryCompactInput(**_ident(block_key="block-a"), replace_prefix_chars=16, ttl_seconds=86400),
+        WorkingMemoryCompactInput(
+            **_ident(block_key="block-a"), replace_prefix_chars=16, ttl_seconds=86400
+        ),
         label=UNLABELLED,
     )
     blob_a = ch1.blobs[("o", "n", out_a.archived_blob_key)]
@@ -684,7 +678,9 @@ async def test_compact_preserves_longest_ttl_in_both_orders(monkeypatch) -> None
 
     ch1.block_rows = [[_head_row(f"{same_slice}\ntail-b", char_limit=500)]]
     out_b = await wm_handlers.handle_working_memory_compact(
-        WorkingMemoryCompactInput(**_ident(block_key="block-b"), replace_prefix_chars=16, ttl_seconds=60),
+        WorkingMemoryCompactInput(
+            **_ident(block_key="block-b"), replace_prefix_chars=16, ttl_seconds=60
+        ),
         label=UNLABELLED,
     )
     assert out_a.archived_blob_key == out_b.archived_blob_key
@@ -697,14 +693,18 @@ async def test_compact_preserves_longest_ttl_in_both_orders(monkeypatch) -> None
 
     ch2.block_rows = [[_head_row(f"{same_slice}\ntail-a", char_limit=500)]]
     out_c = await wm_handlers.handle_working_memory_compact(
-        WorkingMemoryCompactInput(**_ident(block_key="block-a"), replace_prefix_chars=16, ttl_seconds=60),
+        WorkingMemoryCompactInput(
+            **_ident(block_key="block-a"), replace_prefix_chars=16, ttl_seconds=60
+        ),
         label=UNLABELLED,
     )
     exp_short = ch2.blobs[("o", "n", out_c.archived_blob_key)]["expires_at"]
 
     ch2.block_rows = [[_head_row(f"{same_slice}\ntail-b", char_limit=500)]]
     out_d = await wm_handlers.handle_working_memory_compact(
-        WorkingMemoryCompactInput(**_ident(block_key="block-b"), replace_prefix_chars=16, ttl_seconds=86400),
+        WorkingMemoryCompactInput(
+            **_ident(block_key="block-b"), replace_prefix_chars=16, ttl_seconds=86400
+        ),
         label=UNLABELLED,
     )
     exp_extended = ch2.blobs[("o", "n", out_d.archived_blob_key)]["expires_at"]
@@ -712,9 +712,11 @@ async def test_compact_preserves_longest_ttl_in_both_orders(monkeypatch) -> None
 
 
 @pytest.mark.asyncio
-async def test_compact_reclaims_uncommitted_blob_when_block_disappears_between_reads(
+async def test_compact_bounds_archive_lifetime_when_block_disappears_between_reads(
     monkeypatch,
 ) -> None:
+    from datetime import timedelta
+
     ch = StubCH()
     # First read returns a live block; second read returns no block (deleted concurrently)
     ch.block_rows = [[_head_row("ephemeral slice\nrest", char_limit=500)], []]
@@ -722,19 +724,15 @@ async def test_compact_reclaims_uncommitted_blob_when_block_disappears_between_r
 
     with pytest.raises(HTTPException) as exc:
         await wm_handlers.handle_working_memory_compact(
-            WorkingMemoryCompactInput(**_ident(), replace_prefix_chars=16),
+            WorkingMemoryCompactInput(**_ident(), replace_prefix_chars=16, ttl_seconds=60),
             label=UNLABELLED,
         )
     assert exc.value.status_code == 404
 
-    _, expected_key = context_offload.content_key("ephemeral slice\n")
-    fetched = await context_offload.handle_context_fetch(
-        ContextFetchInput(
-            **{k: v for k, v in _ident().items() if k != "block_key"},
-            blob_key=expected_key,
-        )
-    )
-    assert fetched.found is False
+    assert ch.events == ["wm_read", "offload_insert", "wm_read"]
+    [archive] = ch.blobs.values()
+    assert archive["expires_at"] - archive["created_at"] == timedelta(seconds=60)
+    assert archive["tombstoned_at"] is None
 
 
 @pytest.mark.asyncio
@@ -748,7 +746,9 @@ async def test_compact_preserves_existing_bookmark_blob_when_second_block_disapp
     # Block A commits the content-addressed blob
     ch.block_rows = [[_head_row(f"{shared_slice}tail-a", char_limit=500)]]
     out_a = await wm_handlers.handle_working_memory_compact(
-        WorkingMemoryCompactInput(**_ident(block_key="block-a"), replace_prefix_chars=len(shared_slice)),
+        WorkingMemoryCompactInput(
+            **_ident(block_key="block-a"), replace_prefix_chars=len(shared_slice)
+        ),
         label=UNLABELLED,
     )
 
@@ -756,7 +756,9 @@ async def test_compact_preserves_existing_bookmark_blob_when_second_block_disapp
     ch.block_rows = [[_head_row(f"{shared_slice}tail-b", char_limit=500)], []]
     with pytest.raises(HTTPException) as exc:
         await wm_handlers.handle_working_memory_compact(
-            WorkingMemoryCompactInput(**_ident(block_key="block-b"), replace_prefix_chars=len(shared_slice)),
+            WorkingMemoryCompactInput(
+                **_ident(block_key="block-b"), replace_prefix_chars=len(shared_slice)
+            ),
             label=UNLABELLED,
         )
     assert exc.value.status_code == 404
@@ -820,3 +822,166 @@ async def test_sdk_working_memory_client_compact_and_append_on_overflow() -> Non
     assert calls[1][1]["on_overflow"] == "compact"
     assert calls[1][1]["compact_summary"] == "older"
     assert calls[1][1]["ttl_seconds"] == 1800
+
+
+@pytest.mark.asyncio
+async def test_compact_wire_uses_no_caller_declaration(monkeypatch) -> None:
+    ch = StubCH()
+    ch.block_rows = [[_head_row("first\nrest")]]
+    _patch_ch(monkeypatch, ch)
+    seen = []
+
+    async def capture(ctx, declaration):
+        seen.append(declaration)
+        return UNLABELLED
+
+    monkeypatch.setattr(labels, "label_for_write", capture)
+    out = await wm_handlers.handle_working_memory_compact_op(
+        WorkingMemoryCompactInput(**_ident(), replace_prefix_chars=6)
+    )
+    assert seen == [labels.Declared()]
+    assert out.archived_chars == 6
+    assert out.archived_blob_key == context_offload.content_key("first\n")[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", ["set", "append", "replace"])
+async def test_wire_write_preserves_declaration(monkeypatch, op: str) -> None:
+    class ReachedLabelCheck(Exception):
+        pass
+
+    seen = []
+
+    async def capture(ctx, declaration):
+        seen.append(declaration)
+        raise ReachedLabelCheck
+
+    monkeypatch.setattr(labels, "label_for_write", capture)
+    args = _ident(labels=["required"], derived_from_run="source", derived_from_complete=True)
+    with pytest.raises(ReachedLabelCheck):
+        if op == "append":
+            await wm_handlers.handle_working_memory_append_op(
+                WorkingMemoryAppendInput(**args, addition="a")
+            )
+        elif op == "set":
+            await wm_handlers.handle_working_memory_set_op(
+                WorkingMemorySetInput(**args, content="a")
+            )
+        else:
+            await wm_handlers.handle_working_memory_replace_op(
+                WorkingMemoryReplaceInput(**args, old="a", new="b")
+            )
+    assert seen == [labels.Declared(labels=("required",), derived_from_run="source", complete=True)]
+
+
+@pytest.mark.asyncio
+async def test_compact_lost_ack_keeps_stored_bookmark_fetchable(monkeypatch) -> None:
+    class LostAck(StubCH):
+        async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+            await super().insert(table, rows)
+            if table == "loom.working_memory":
+                raise TimeoutError("lost acknowledgement")
+
+    ch = LostAck()
+    _patch_ch(monkeypatch, ch)
+    ch.block_rows = [[_head_row("step A completed\nstep B pending")]]
+    with pytest.raises(BackendUnavailableError) as exc:
+        await wm_handlers.handle_working_memory_compact(
+            WorkingMemoryCompactInput(**_ident(), replace_prefix_chars=16), label=UNLABELLED
+        )
+    assert exc.value.extra["outcome_unknown"] is True
+    [stored] = [
+        rows[0]["content"] for table, rows in ch.insert_calls if table == "loom.working_memory"
+    ]
+    key = stored.split("blob_key=", 1)[1].split()[0]
+    assert stored.endswith("step B pending")
+    fetched = await context_offload.handle_context_fetch(
+        ContextFetchInput(**{k: v for k, v in _ident().items() if k != "block_key"}, blob_key=key)
+    )
+    assert fetched.found
+    assert fetched.content == "step A completed"
+
+
+@pytest.mark.asyncio
+async def test_second_block_adopts_archive_before_first_is_refused(monkeypatch) -> None:
+    ch = StubCH()
+    _patch_ch(monkeypatch, ch)
+    real_offload = context_offload.handle_context_offload
+    prefix = "shared slice text\n"
+    adopted = []
+
+    async def interleaved(request):
+        monkeypatch.setattr(context_offload, "handle_context_offload", real_offload)
+        result = await real_offload(request)
+        ch.block_rows = [[_head_row(prefix + "tail-b", block_key="block-b")]]
+        adopted.append(
+            await wm_handlers.handle_working_memory_compact(
+                WorkingMemoryCompactInput(
+                    **_ident(block_key="block-b"), replace_prefix_chars=len(prefix), ttl_seconds=60
+                ),
+                label=UNLABELLED,
+            )
+        )
+        ch.block_rows = [[]]
+        return result
+
+    monkeypatch.setattr(context_offload, "handle_context_offload", interleaved)
+    ch.block_rows = [[_head_row(prefix + "tail-a", block_key="block-a")]]
+    with pytest.raises(HTTPException) as exc:
+        await wm_handlers.handle_working_memory_compact(
+            WorkingMemoryCompactInput(
+                **_ident(block_key="block-a"), replace_prefix_chars=len(prefix), ttl_seconds=86400
+            ),
+            label=UNLABELLED,
+        )
+    assert exc.value.status_code == 404
+    [out] = adopted
+    fetched = await context_offload.handle_context_fetch(
+        ContextFetchInput(
+            **{k: v for k, v in _ident().items() if k != "block_key"},
+            blob_key=out.archived_blob_key,
+        )
+    )
+    assert fetched.found
+    assert fetched.content == prefix
+
+
+@pytest.mark.asyncio
+async def test_postgres_lost_commit_ack_keeps_bookmark_fetchable(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from server.memory.app import offload_heads
+
+    monkeypatch.setattr(wm_handlers.pg, "enabled", lambda: True)
+    blobs: dict[str, Any] = {}
+    stored = []
+
+    async def offload(identity, **kwargs: Any) -> None:
+        blobs[kwargs["blob_key"]] = (SimpleNamespace(**kwargs), kwargs["text"])
+
+    async def fetch(org, namespace, blob_key):
+        return blobs.get(blob_key)
+
+    async def write(identity, block_key, decide, *, actor=""):
+        result = decide([_head_row("prefix\ntail")])
+        stored.append(result.row)
+        raise wm_handlers.pg.PostgresUnavailableError(
+            "lost commit acknowledgement", outcome_unknown=True
+        )
+
+    monkeypatch.setattr(offload_heads, "offload", offload)
+    monkeypatch.setattr(offload_heads, "fetch", fetch)
+    monkeypatch.setattr(pg_working_memory, "write", write)
+
+    with pytest.raises(wm_handlers.pg.PostgresUnavailableError) as exc:
+        await wm_handlers.handle_working_memory_compact(
+            WorkingMemoryCompactInput(**_ident(), replace_prefix_chars=7), label=UNLABELLED
+        )
+    assert wm_handlers.pg.may_have_committed(exc.value)
+    [row] = stored
+    key = row["content"].split("blob_key=", 1)[1].split()[0]
+    fetched = await context_offload.handle_context_fetch(
+        ContextFetchInput(**{k: v for k, v in _ident().items() if k != "block_key"}, blob_key=key)
+    )
+    assert fetched.found
+    assert fetched.content == "prefix\n"
