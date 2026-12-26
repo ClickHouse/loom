@@ -285,6 +285,46 @@ def test_write_order_adds_a_parent_type_before_a_retired_subtype_naming_it():
     assert _order(loom, file) == ["retire:a_child", "retire:z_parent"]
 
 
+def test_write_order_frees_names_before_the_parent_type_a_retired_type_needs():
+    # `service` takes the alias `svc` frees, so it waits for that retire, and the retired
+    # `legacy_worker` under it waits for `service`.
+    file = [
+        term("svc", status="retired"),
+        term("service", aliases=["svc"]),
+        term("legacy_worker", parent_type="service", status="retired"),
+    ]
+    assert _order([term("svc")], file) == [
+        "retire:svc",
+        "add:service",
+        "add:legacy_worker",
+    ]
+    # A retire of a live type that moves it under `service` frees its own names after the
+    # rows that free names and need nothing, here the retire of `zsvc` sorted after it.
+    loom = [term("worker"), term("zsvc")]
+    file = [
+        term("worker", parent_type="service", status="retired"),
+        term("zsvc", status="retired"),
+        term("service", aliases=["zsvc"]),
+    ]
+    assert _order(loom, file) == ["retire:zsvc", "add:service", "change:worker"]
+    # So does a parent type whose retire waits for that retire of its subtype.
+    loom = [term("q"), term("r", parent_type="q"), term("zsvc")]
+    file = [
+        term("q", status="retired"),
+        term("r", parent_type="service", status="retired"),
+        term("zsvc", status="retired"),
+        term("service", aliases=["zsvc"]),
+    ]
+    assert _order(loom, file) == ["retire:zsvc", "add:service", "change:r", "retire:q"]
+
+
+def test_write_order_puts_a_retired_add_with_the_adds():
+    # An add frees no name, retired or not.
+    loom = [term("b", description="old")]
+    file = [term("a_old", status="retired"), term("b", description="new")]
+    assert _order(loom, file) == ["change:b", "add:a_old"]
+
+
 def test_write_order_retires_subtypes_before_their_parent():
     loom = [term("a_parent"), term("b_child", parent_type="a_parent")]
     file = [

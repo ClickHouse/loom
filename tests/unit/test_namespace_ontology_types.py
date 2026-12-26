@@ -216,6 +216,11 @@ async def test_a_retire_that_sets_a_parent_type_refuses_an_unknown_name_or_a_loo
     clock[0] += timedelta(seconds=5)
     unknown = await _refused(name="microservice", parent_type="missing", status="tombstoned")
     assert unknown.extra == {"reason": "parent_type_unknown", "field": "parent_type"}
+    # No restore can help: any entity type of the name would do.
+    assert unknown.message == (
+        "Not registered: no entity type missing in eng to be microservice's parent type; "
+        "register missing first, or choose another parent type."
+    )
     loop = await _refused(name="service", parent_type="microservice", status="tombstoned")
     assert loop.extra["reason"] == "parent_type_cycle"
     retired = await _type("microservice", status="tombstoned")

@@ -504,6 +504,28 @@ async def test_a_file_of_retired_subtypes_applies_to_an_empty_namespace(
     assert (row.refusal.reason, row.refusal.field) == ("parent_type_unknown", "parent_type")
 
 
+async def test_an_apply_retires_a_name_before_adding_the_parent_type_that_takes_it(
+    table: Ontology, fleet: list[int], clock: list[datetime], ms_clock: list[datetime]
+) -> None:
+    """Fails when an apply checks a parent type it adds, for a retired subtype under it,
+    before the retire that frees the alias the parent type takes: the add is refused
+    `alias_taken`, and the subtype `parent_type_unknown`."""
+    await _register(kind="entity_type", name="svc")
+    document = _doc(
+        {"name": "svc", "status": "retired"},
+        {"name": "service", "aliases": ["svc"]},
+        {"name": "legacy_worker", "parent_type": "service", "status": "retired"},
+    )
+    out = await _apply(document)
+    assert (out.applied.written, out.totals) == (3, {"add": 2, "retire": 1})
+    stored = {name: (r["status"], r["parent_type"]) for name, r in _stored(table).items()}
+    assert stored == {
+        "legacy_worker": ("tombstoned", "service"),
+        "service": ("accepted", ""),
+        "svc": ("tombstoned", ""),
+    }
+
+
 def _no_ref_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every read a ref or the namespace's rows would cost fails the test."""
 

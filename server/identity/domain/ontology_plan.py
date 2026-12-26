@@ -404,10 +404,10 @@ def _removes_alias(row: Planned) -> bool:
 
 
 def _frees_names(row: Planned) -> bool:
-    """Whether the row lets go of names: it leaves the term retired or hidden, whatever
-    else it changes, or an edit drops an alias."""
+    """Whether the row lets go of names Loom holds: it leaves the term retired or hidden,
+    whatever else it changes, or an edit drops an alias. An add holds none to free."""
     result = row.result
-    if result is None:
+    if result is None or row.loom is None:
         return False
     if result.status == "retired" or result.layer == "hide":
         return True
@@ -420,14 +420,19 @@ def write_order(rows: Iterable[Planned]) -> list[Planned]:
     a name a row frees is free for the rows after it. Each check reads the rows before it,
     so an entity type goes after the parent type the same plan makes live, a retired one
     after the parent type the plan adds, and a type that leaves the live types or goes
-    pending goes after the rows that move or retire its subtypes."""
+    pending goes after the rows that move or retire its subtypes. A row that frees names
+    but needs one that takes them, as a retire under a parent type the plan adds, goes
+    after the other rows that free names, right behind the rows it needs."""
+
+    written = [r for r in rows if r.writes]
+    frees = {r.key for r in written if _frees_names(r)}
 
     def group(r: Planned) -> int:
-        if _frees_names(r):
+        if r.key in frees:
             return 0
         return 2 if r.action == "add" else 1
 
-    ordered = sorted((r for r in rows if r.writes), key=lambda r: (group(r), r.key))
+    ordered = sorted(written, key=lambda r: (group(r), r.key))
     types = {r.key[1]: r for r in ordered if r.key[0] == "entity_type"}
     # the types the plan writes, by the parent type Loom holds for each
     subtypes: dict[str, list[Planned]] = {}
@@ -451,16 +456,20 @@ def write_order(rows: Iterable[Planned]) -> list[Planned]:
 
     out: list[Planned] = []
     done: set[Key] = set()
-    for top in ordered:
+
+    def place(top: Planned, wait: bool) -> None:
         # Depth first, each row after the rows `first` names, skipping a row already on
         # the path: with a stack, as a file may state a chain of parent types deeper than
-        # recursion goes.
+        # recursion goes. With `wait`, a row not yet written that frees no names leaves
+        # `top` and the rows on its path to the second pass.
         path = {top.key}
         stack = [(top, iter(first(top)))]
         while stack:
             r, before = stack[-1]
             nxt = next((b for b in before if b.key not in done and b.key not in path), None)
             if nxt is not None:
+                if wait and nxt.key not in frees:
+                    return
                 path.add(nxt.key)
                 stack.append((nxt, iter(first(nxt))))
                 continue
@@ -469,6 +478,15 @@ def write_order(rows: Iterable[Planned]) -> list[Planned]:
             if r.key not in done:
                 done.add(r.key)
                 out.append(r)
+
+    # The rows that free names and need no row that takes names go first, so a parent type
+    # the plan adds is checked after every name they free.
+    for top in ordered:
+        if top.key in frees and top.key not in done:
+            place(top, wait=True)
+    for top in ordered:
+        if top.key not in done:
+            place(top, wait=False)
     return out
 
 

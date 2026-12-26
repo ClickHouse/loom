@@ -156,6 +156,11 @@ _TEXT = {
         "{name}'s parent type; register or restore {parent} first, or choose another parent "
         "type."
     ),
+    # The same refusal of a retired type, which a parent type at any status satisfies.
+    "parent_type_unknown_retired": (
+        "Not registered: no entity type {parent} in {namespace} to be {name}'s parent type; "
+        "register {parent} first, or choose another parent type."
+    ),
     "parent_type_cycle": "Not registered: {chain} would make {name} its own parent type.",
     "parent_type_depth": (
         "Not registered: {chain} would put {n} parent types above {leaf}; a type has at most {max}."
@@ -1915,6 +1920,8 @@ def _type_refusal(
     detail: dict[str, Any] = {"field": "parent_type"}
     if refused.reason == "parent_type_pending":  # the CLI offers to accept both
         detail["parent"] = parent
+    if refused.reason == "parent_type_unknown" and status not in _LIVE_TYPE:
+        text_key = "parent_type_unknown_retired"
     if refused.chain:
         detail["chain"] = list(refused.chain)
         words |= {
