@@ -201,9 +201,7 @@ describe("DuplicatesPanel", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Review all duplicate memories" }));
     await userEvent.click(screen.getByRole("radio", { name: "Keep newest in each group" }));
     await userEvent.click(screen.getByRole("button", { name: "Delete 2 copies" }));
-    await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith("1 copy deleted · 1 changed or gone meanwhile", "error"),
-    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("1 copy deleted · 1 changed or gone meanwhile", "error"));
   });
 
   it("stops before deleting the original when a sibling cannot be removed", async () => {

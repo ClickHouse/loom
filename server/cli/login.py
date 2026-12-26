@@ -88,8 +88,8 @@ SDK_COMMANDS = {
     "lookup": "Print where a name is defined, what calls it, or what a file declares, from the "
     "code index of this checkout's repository, one place a line (`loom lookup --help`).",
     "suites": "List and read a namespace's regression suites, publish one from a file, retire "
-    "one, dismiss draft cases, and read or record the results of its cases "
-    "(`loom suites --help`).",
+    "one, dismiss drafts, read or record case results, and draw, label and report on a "
+    "decision sample (`loom suites --help`).",
     "definitions": "List the names whose definitions in a namespace differ, and record by hash "
     "that two both apply or that they disagree, or withdraw that record "
     "(`loom definitions --help`).",

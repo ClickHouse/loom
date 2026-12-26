@@ -275,6 +275,66 @@ counts the namespaces whose open task's latest report has that origin below the 
 [LoomDecisionQualityBelowGate](../../operations/alerts.md#loomdecisionqualitybelowgate)
 fires on it; closing the task, or its expiry, takes its namespace out of the count.
 
+## From a terminal
+
+`loom suites decisions` runs a task from the SDK's CLI. Every action takes `--json`, a
+write is a dry run until `--apply`, and no command needs the task id: `--task` defaults
+to the open task for `label`, and to the latest one for `sample` and `report`. With
+`--json`, `--list` and `--claim` print one answer that holds the items of every call
+they made.
+
+The measurement owner draws the sample and follows it:
+
+```console
+$ loom suites decisions sample --namespace <ns> --origins meeting,chat
+$ loom suites decisions sample --namespace <ns> --origins meeting,chat --apply
+$ loom suites decisions sample --namespace <ns> --status
+```
+
+Without `--apply`, the draw prints the rule it would send, each field left out marked as
+its default; with it, the task's id and `rule_text`. `--status` prints the task's state,
+its rule, each origin's progress and when it was last reported.
+
+A labeller claims sets, writes an item's label file, edits it and submits it:
+
+```console
+$ loom suites decisions label --namespace <ns> --claim 2 --apply
+$ loom suites decisions label --namespace <ns> --list
+$ loom suites decisions label --namespace <ns> --item <item_id> --out label.json
+$ loom suites decisions label --namespace <ns> --item <item_id> --submit label.json --apply
+```
+
+`--claim N` reads on past the sets you may not take until it took N sets or none is
+left, and `--list` prints every item you hold, page after page. `--item` alone prints
+the item by reference, never its text: its address and revision, its set, its turn
+count, your label with its `label_version` and, while the item needs your adjudication,
+both labels. `--out` writes the file `--submit` takes, readable by its owner alone:
+`{"if_version": <label_version>, "revisions": {<item_id>: <revision>}, "decisions": [...]}`,
+with the revision each item of the set was read at, in whose text the decisions' spans
+count, and the decisions in the shape `label` takes. `--submit` sends the decisions with
+the file's `revisions` and `if_version`, or the version `--if-version` names, and
+`--adjudicate` sends them as the item's adjudication. After a save, set `if_version` in
+the file to the version the command prints before the next change. A submit of an older
+version is refused as stale, and one whose label is read from an item pinned since at
+another revision as `item_changed`; for either, the command prints how to read the
+saved label into another file, to move your edits to it. A decision that points to an
+item whose document changed since it was labelled is refused with each such item named:
+point to another item of the set. `--claim N --precision` claims mined decisions, which
+`loom review` reviews, and `--release` gives back the set that holds an item.
+
+The measurement owner then reports, and closes the task once it is done:
+
+```console
+$ loom suites decisions report --namespace <ns>
+$ loom suites decisions sample --namespace <ns> --close --apply
+```
+
+`report` prints a table per origin, each figure with its counts, value, interval and
+state, then the figures per source, the origins below the gate and the origins Loom's
+public stratum passed. It changes no setting, so it takes no `--apply`. Against a server
+that does not have these operations, each command that calls the server prints "This
+server does not have decision labelling yet." and exits 1.
+
 ## Expiry, erasure and privacy removal
 
 A task's rows expire 180 days after its draw. An erasure of a user removes the tasks they
@@ -297,9 +357,12 @@ privacy removal would miss it. `decision_sample`'s `get` answers throughout.
 
 - `knowledge.suites.decision_sample`
   ([reference](../../reference/operations/knowledge.md#knowledgesuitesdecision_sample)):
-  over HTTP, an SDK, or `loom call knowledge.suites.decision_sample` with the namespace
-  and the action (`draw`, `get`, `report` or `close`); it is not offered over MCP.
+  over HTTP, an SDK, `loom suites decisions sample` and `loom suites decisions report`
+  ([from a terminal](#from-a-terminal)), or `loom call knowledge.suites.decision_sample`
+  with the namespace and the action (`draw`, `get`, `report` or `close`); it is not
+  offered over MCP.
 - `knowledge.suites.decision_label`
   ([reference](../../reference/operations/knowledge.md#knowledgesuitesdecision_label)):
-  over HTTP, an SDK, or `loom call knowledge.suites.decision_label` with the namespace
-  and the action, under the labeller's own credential; it is not offered over MCP.
+  over HTTP, an SDK, `loom suites decisions label`, or
+  `loom call knowledge.suites.decision_label` with the namespace and the action, under
+  the labeller's own credential; it is not offered over MCP.

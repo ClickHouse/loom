@@ -1651,8 +1651,11 @@ whether `--apply` would be refused, and `submit`, `drafts dismiss` and `retire` 
 what they would do and send nothing; each writes with `--apply`. `results` prints how
 the cases went for one content of a memory key (`--key`) or of a document
 (`--source-uri`), named by the hash the server served for it. `retire` publishes the
-suite's cases with nothing covered, and a dismissed draft cannot be brought back. Every
-action needs the admin role on the namespace.
+suite's cases with nothing covered, and a dismissed draft cannot be brought back. Each
+of these actions needs the admin role on the namespace. `loom suites decisions` draws,
+labels and reports on a
+[deployment decision stratum](../features/memory/decision-strata.md#from-a-terminal):
+its `label` action takes the writer role, and `sample` and `report` the admin role.
 
 `show` marks a case whose [pinned evidence](../features/regression-suites.md#evidence-pins)
 changed since it was published `drifted` and prints each pin, and `results` counts the

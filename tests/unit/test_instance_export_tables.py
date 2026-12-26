@@ -62,6 +62,8 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.memory_spelling_freq",
             "loom.memory_term_freq",
             "loom.memory_vector_state",
+            "loom.memory_chunk_vectors",
+            "loom.memory_chunk_vectors_staging",
             "loom.memory_vectors",
             "loom.memory_vectors_staging",
             "loom.namespace_calibration_result",

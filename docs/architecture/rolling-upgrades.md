@@ -22432,7 +22432,30 @@ in ClickHouse as before.
      `tests/unit/test_put_batch_failure_class.py` and
      `tests/unit/test_sdk_push_session.py` hold the classes.
 
-922. **The remaining reads name the class their text is read by** (no migration; two
+922. **A memory search's chunk leg reads its namespace's chunk graph**
+     (`458_memory_chunk_vectors.sql`: `loom.memory_chunk_vectors` and
+     `loom.memory_chunk_vectors_staging`; `vector_index.MEMORY_CHUNK_INDEX`): N builds a
+     graph of the chunks of each namespace whose memory `method` row says `hnsw`, keeps
+     its `build/memory/chunks`, `purge/memory/chunks` and `purge_due/memory/chunks` rows
+     in `loom.memory_vector_state`, copies each chunk it writes into it, and its chunk
+     leg reads it. N-1 reads and writes neither table: it writes chunks with no index
+     row, and its erasure has no `memory_chunk_vectors.drop` step. So the index's
+     migration is 458, and its staging table's gate too: while a process below it is
+     live no chunk build begins, N writes no chunk build row, so its writes copy no
+     chunk, and N's searches read no chunk graph; once N-1 is gone each chunk index
+     vouched for before its last beat is built again from an empty partition
+     (`BEGAN_STALE`). N-1's build reads the state table's bare slots alone, so it
+     ignores the chunk index's rows, and its status lists them as a memory scope named
+     `chunks`. Before a rollback, set `vector_index_memory_budget_bytes` to `0` and wait
+     for both chunk tables to hold no row, as for rule 886
+     ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not reach
+     them. `tests/unit/test_memory_chunk_vectors.py` checks that the gate names the
+     migration that creates the tables, and `tests/unit/test_vector_staging_structure.py`
+     that the staging gate changes the staging table. The mixed-version gate does not
+     check this rule: it runs every build with its workers off, so no chunk build of N
+     begins beside N-1.
+
+923. **The remaining reads name the class their text is read by** (no migration; two
      response fields added). N names `source_class` on each document of
      `knowledge.source.inspect`: `imported` for a mirrored source's document, and for any
      other source's document the class the document stores, `imported` for one that
