@@ -173,7 +173,7 @@ async def _pr_block(inp: DecisionPrBlockInput) -> DecisionPrBlockOutput:
     marker = list(sent.keys) if sent else []
     scope = request_scope()
     (reads, failed), places, left_out = cast(
-        tuple[tuple[list[_NsRead], int], _Places, set[str]],
+        tuple[tuple[list[_NsRead], int], _Places, set[str] | None],
         await gather_or_cancel(
             _read_all(org, nss, run_ids, marker, scope),
             _places(org, ref.repo_id, trunk, inp, runs, nss, degraded),
@@ -182,7 +182,9 @@ async def _pr_block(inp: DecisionPrBlockInput) -> DecisionPrBlockOutput:
     )
     cands, departed, unresolved, unread = await _assemble(org, reads, marker, scope)
     failed += unread
-    restricted = len(left_out.difference(c.key for c in cands))
+    if left_out is None:
+        degraded.append("restricted_unread")
+    restricted = len((left_out or set()).difference(c.key for c in cands))
     owner = pr_block_select.owners(
         cands, inp.pr_number, places.run_prs, places.paths, places.complete
     )
@@ -402,27 +404,32 @@ async def _read_all(
     return reads, len(got) - len(reads)
 
 
-async def _restricted(org: str, nss: list[str], run_ids: list[str], scope: ReadFilters) -> set[str]:
+async def _restricted(
+    org: str, nss: list[str], run_ids: list[str], scope: ReadFilters
+) -> set[str] | None:
     """The keys of the runs' current decisions in the shadows of `nss` that the block leaves
     out because their label carries items, of those the caller would read if the block let
-    such rows in (`namespace_labels.per_item_sets`): every entry held and every item's
-    list admitting the caller. None for any other caller, so the count says nothing to a
-    reader no list admits. Keys only, and no read of an item is recorded: the block shows
-    none of them. A count that cannot be read counts none, and never fails the block."""
+    such rows in (`namespace_labels.scope_with_items`): every entry held, every item's list
+    admitting the caller, and no removal entry the caller lacks. Empty for any other
+    caller, so the count says nothing to a reader no list admits. Keys only, and no read of
+    an item is recorded: the block shows none of them. None when such a caller's count
+    cannot be read, which never fails the block. Label state that cannot be read admits
+    no caller, so it counts none and says nothing: a reader no list admits would learn
+    that such rows exist."""
     if not run_ids:
         return set()
+    label = await namespace_labels.scope_with_items(org, nss)
     try:
-        admitted = await namespace_labels.per_item_sets(org, nss)
         found = await bounded_gather(
             NAMESPACE_READS,
             (
-                records.per_item_run_keys(org, shadow, run_ids, ids, scope=scope, per_run=PER_RUN)
-                for shadow, ids in admitted.items()
+                records.per_item_run_keys(org, shadow, run_ids, label, scope=scope, per_run=PER_RUN)
+                for shadow in label.per_item
             ),
         )
     except Exception as e:  # noqa: BLE001 — an uncounted restriction never fails the block
         log.warning("decision.pr_block: restricted decisions uncounted: %s", e)
-        return set()
+        return None
     return {key for keys in found for key in keys}
 
 

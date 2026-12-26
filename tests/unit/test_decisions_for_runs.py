@@ -268,3 +268,61 @@ def test_a_busy_run_leaves_the_other_runs_their_records(tmp_path: Path) -> None:
         records.decision_keys_for_runs("o", "n", ["busy", "quiet"], per_run=50, ch=ch)
     )
     assert keys == [("quiet", "decision:quiet")]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_keys_a_pr_block_leaves_out_for_items_are_read_as_a_read_would_serve_them(
+    tmp_path: Path,
+) -> None:
+    """The runs' current decision records stored in the shadow under a set that carries
+    items the caller is admitted to, newest version first: one superseded since, one under
+    another set and one another run wrote are not counted, nor one whose record carries a
+    lapsed removal the caller does not hold, or, while the removals are unread, one that
+    carries an entry the caller does not hold. Fails when the count names a record the
+    caller's own reads leave out."""
+    from server.core.label_scope import LabelScope
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+
+    shadow = "n~derived"
+    ch = KeptCH(tmp_path, ddl("memory_record_fields"), ddl("memory_records"))
+    scope = {"org": "o", "namespace": shadow, "schema_name": SCHEMA_NAME}
+    records_by_key = {
+        # key: (run, label set, removals, newer status)
+        "decision:plain": ("r1", 21, [], ""),
+        "decision:removed": ("r1", 21, ["acme/ops#0:everyone"], ""),
+        "decision:other-set": ("r1", 22, [], ""),
+        "decision:superseded": ("r1", 21, [], "superseded"),
+        "decision:other-run": ("r9", 21, [], ""),
+    }
+    for i, (key, (run_id, label, removed, newer)) in enumerate(records_by_key.items(), start=1):
+        rec = str(uuid.UUID(int=i))
+        field = {"record_id": rec, "field_name": "run_id", "field_type": "string"}
+        asyncio.run(
+            ch.insert(
+                "loom.memory_record_fields",
+                [{**scope, **field, "value_string": run_id, "created_at": T}],
+            )
+        )
+        row = {**scope, "record_id": rec, "memory_key": key, "created_at": T, "version": 1}
+        row |= {"label_set_id": label, "reach_removed": removed}
+        asyncio.run(ch.insert("loom.memory_records", [row]))
+        if newer:
+            asyncio.run(ch.insert("loom.memory_records", [{**row, "version": 2, "status": newer}]))
+
+    def keys(**label: Any) -> list[str]:
+        found = LabelScope(("n",), per_item={shadow: frozenset({21})}, **label)
+        return sorted(
+            asyncio.run(
+                records.per_item_run_keys(
+                    "o", shadow, ["r1"], found, scope=WHOLE_NAMESPACE, per_run=50, ch=ch
+                )
+            )
+        )
+
+    assert keys() == ["decision:plain", "decision:removed"]
+    assert keys(unheld={"n": ("acme/ops#0:everyone",)}) == ["decision:plain"]
+    assert keys(summary_unread=True) == ["decision:plain"]
+    assert keys(summary_unread=True, allowed=frozenset({"acme/ops#0"})) == [
+        "decision:plain",
+        "decision:removed",
+    ]

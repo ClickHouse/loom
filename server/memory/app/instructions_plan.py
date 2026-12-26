@@ -548,21 +548,21 @@ class _Planner:
 
     async def name_private(self) -> None:
         """Name the repository's rules the plan leaves out because their label carries items
-        (`private`), only to a caller every item's list admits
-        (`namespace_labels.per_item_sets`): id, key and namespace, never an item, and in no
-        count. A caller no list admits, a namespace token among them, gets none, and a
-        count_only plan, which names no entry, reads nothing. As for the locate, a rule
-        filed under another user is not this plan's."""
+        (`private`), only to a caller every item's list admits, and none that carries a
+        removal the caller does not hold (`namespace_labels.scope_with_items`): id, key and
+        namespace, never an item, and in no count. A caller no list admits, a namespace
+        token among them, gets none, and a count_only plan, which names no entry, reads
+        nothing. As for the locate, a rule filed under another user is not this plan's."""
         if self.input.count_only:
             return
-        admitted = await namespace_labels.per_item_sets(self.org, self.namespaces)
-        if not admitted:
+        label = await namespace_labels.scope_with_items(self.org, self.namespaces)
+        if not label.per_item:
             return
         try:
             with traced("instructions.private"):
                 found = await store.locate_per_item_keys(
                     self.org,
-                    admitted,
+                    label,
                     self.tag,
                     user_id=self.input.user_id,
                     scope=self.scope,

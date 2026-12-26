@@ -10,7 +10,7 @@ the older one back, so every read selects `state` and the caller filters in Pyth
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any
@@ -19,6 +19,7 @@ from server.core import governance_journal, label_scope
 from server.core.ch import statement_ceilings
 from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.ch_params import chunks
+from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.instruction_lines import NIL_ID
@@ -168,21 +169,30 @@ async def locate_repo_keys(
     ]
 
 
-# The keys of derived shadows whose newest tagged version is live, active, filed under the
-# team or one user, and stored under a label set bound for its shadow: the repository's
-# memories a plan leaves out because their label carries items. Keys and ids only, never a
-# value.
-_LOCATE_PER_ITEM_SQL = """
-SELECT namespace, memory_key, argMax(memory_id, version) AS head_id
+# The keys of derived shadows filed under the team or one user whose newest version still
+# carries the repository's tag, is live and active, and is stored under a label set bound
+# for its shadow that the request's removal entries do not leave out (`/*sets*/`): the
+# repository's memories a plan leaves out because their label carries items. The tag finds
+# the keys, through its bloom filter; then every version of each is read by its sort key,
+# so a later version that dropped the tag or left the set decides. Keys and ids only,
+# never a value.
+_LOCATE_PER_ITEM_SQL = f"""
+SELECT namespace, memory_key, argMax(memory_id, version) AS head_id, {label_scope.NEWEST_LABEL}
 FROM loom.memory
 WHERE org = {{org:String}}
   AND namespace IN {{shadows:Array(String)}}
-  AND has(tags, {{repo:String}})
-  AND user_id IN ('-', '', {{uid:String}}){scope}
+  AND (namespace, agent, user_id, session_id, memory_key) IN (
+    SELECT namespace, agent, user_id, session_id, memory_key
+    FROM loom.memory
+    WHERE org = {{org:String}}
+      AND namespace IN {{shadows:Array(String)}}
+      AND has(tags, {{repo:String}})
+      AND user_id IN ('-', '', {{uid:String}})/*scope*/)
 GROUP BY namespace, agent, user_id, session_id, memory_key
-HAVING (namespace, argMax(label_set_id, version)) IN {{sets:Array(Tuple(String, UInt64))}}
+HAVING has(argMax(tags, version), {{repo:String}})
    AND argMax(tombstoned_at IS NULL, version)
    AND argMax(status, version) = 'active'
+   AND (/*sets*/)
 ORDER BY max(updated_at) DESC
 LIMIT {{cap:UInt32}}
 """
@@ -190,7 +200,7 @@ LIMIT {{cap:UInt32}}
 
 async def locate_per_item_keys(
     org: str,
-    label_sets: Mapping[str, Collection[int]],
+    label: label_scope.LabelScope,
     repo_tag: str,
     *,
     user_id: str,
@@ -198,24 +208,33 @@ async def locate_per_item_keys(
     cap: int,
     ch: _CHClient | None = None,
 ) -> list[tuple[str, str, str]]:
-    """`(namespace, memory_key, memory_id)` of each key of the derived shadows of
-    `label_sets` whose newest tagged version carries `repo_tag`, live and active, filed
-    under the team or `user_id`, and stored under one of its shadow's `label_sets`; the
-    most recently updated first, at most `cap`. ClickHouse's copy under either authority,
-    as `locate_repo_keys` reads it, and like it raises `LocateTooBroad` past
-    `memory_instructions_locate_max_rows_to_read` rows read."""
-    pairs = sorted((shadow, i) for shadow, ids in label_sets.items() for i in ids)
-    if not pairs:
+    """`(namespace, memory_key, memory_id)` of each key of the derived shadows `label` lets
+    in sets that carry items of (`per_item`), filed under the team or `user_id`, inside
+    `scope`, whose newest version carries `repo_tag`, is live and active, and is stored
+    under one of those sets, less the keys its removal entries leave out
+    (`label_scope.removals_and`); the most recently updated first, at most `cap`.
+    ClickHouse's copy under either authority, as `locate_repo_keys` reads it, and like it
+    raises `LocateTooBroad` past `memory_instructions_locate_max_rows_to_read` rows read."""
+    shadows = sorted(label.per_item)
+    if not shadows:
         return []
     params: dict[str, Any] = {
         "org": org,
-        "shadows": sorted(label_sets),
+        "shadows": shadows,
         "repo": repo_tag,
         "uid": user_id,
-        "sets": pairs,
         "cap": cap,
     }
-    sql = _LOCATE_PER_ITEM_SQL.format(scope=scope_and(scope, params))
+    sets = []
+    for i, shadow in enumerate(shadows):
+        params[f"s{i}"], params[f"i{i}"] = shadow, sorted(label.per_item[shadow])
+        removals = label_scope.removals_and(label, target_of(shadow), params, prefix=f"lr{i}")
+        sets.append(
+            f"(namespace = {{s{i}:String}} AND label_set_id IN {{i{i}:Array(UInt64)}}{removals})"
+        )
+    sql = _LOCATE_PER_ITEM_SQL.replace("/*scope*/", scope_and(scope, params)).replace(
+        "/*sets*/", " OR ".join(sets)
+    )
     try:
         with statement_ceilings(
             max_rows_to_read=settings.memory_instructions_locate_max_rows_to_read

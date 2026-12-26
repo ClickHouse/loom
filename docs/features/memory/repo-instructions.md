@@ -65,8 +65,9 @@ for, so the plan never reads a memory whose label carries items only some reader
 whoever calls. It names the repository's rules left out so in `private`, at most 20, with
 their id, key and namespace, only to a caller every item's list admits; it counts them
 nowhere, and a caller any item's list leaves out, a namespace token included, gets none. A
-line Loom wrote earlier whose memory was revised under such a label stays as the file holds
-it, for every caller.
+rule is judged by its current version, and one that carries a removal the caller does not
+hold is not named, as the caller's own reads leave it out. A line Loom wrote earlier whose
+memory was revised under such a label stays as the file holds it, for every caller.
 
 ## The marker
 

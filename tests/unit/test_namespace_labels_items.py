@@ -26,7 +26,14 @@ from server.auth import authz, context, fail_closed, namespace_labels
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets, _OrgState
 from server.core import ch, ch_params, label_scope, per_item_scope, pg, request_work, set_ids
-from server.core.label_scope import RETIRED_ITEM, ItemRef, ItemsChecked, LabelScope
+from server.core.label_scope import (
+    RETIRED_ITEM,
+    ItemRef,
+    ItemsChecked,
+    LabelScope,
+    Primitives,
+    Removal,
+)
 from server.core.per_item_scope import BULK_LIMIT, Items, PerItemScope, Rows
 from server.operations.base import Role
 
@@ -51,11 +58,14 @@ class _Check:
         self.clamps: set[ItemRef] = set()
         self.asked: list[list[ItemRef]] = []
         self.lets_in: list[bool] = []
+        # The per-item content the op serves while each check runs, which its reads follow.
+        self.serves: list[per_item_scope.Items] = []
         self.fail = False
 
     async def __call__(self, org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
         self.asked.append(list(items))
         self.lets_in.append(label_scope.lets_in_per_item())
+        self.serves.append(per_item_scope.current().items)
         await asyncio.sleep(0)  # a read: another task of the request runs meanwhile
         if self.fail:
             raise RuntimeError("source unreachable")
@@ -450,42 +460,101 @@ async def test_under_a_none_ceiling_no_item_is_loaded_or_checked(
     assert world.check.asked == [[A, B, C]]
 
 
-async def test_per_item_sets_answers_under_a_none_ceiling_and_notes_no_read(
+_FACTS = per_item_scope.RequestFacts(op="decision.pr_block", transport="http")
+
+
+def _removals(monkeypatch: pytest.MonkeyPatch, removals: tuple[Removal, ...] | None) -> None:
+    """The org's removal entries as the request reads them; None: they could not be read."""
+
+    async def read(org: str) -> tuple[Removal, ...] | None:
+        return removals
+
+    monkeypatch.setattr(namespace_labels, "_removals", read)
+
+
+async def test_scope_with_items_answers_under_a_none_ceiling_and_notes_no_read(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A surface that reads under a `none` ceiling counts, for its caller alone, the rows
-    it left out: the sets every item's list admits the caller to, none noted on the read."""
+    it left out: the sets every item's list admits the caller to, none noted on the read.
+    The items' lists are read for the caller although the op serves no per-item content (a
+    rendered block), whose binding holds again after the call."""
+    _removals(monkeypatch, ())
     noted: list[Any] = []
     monkeypatch.setattr(namespace_labels.request_work, "note_admitted", lambda *a: noted.append(a))
-    with label_scope.per_item_ceiling(Rows.NONE):
-        found = await namespace_labels.per_item_sets(ORG, ["d", "c", "c~derived"])
-    assert found == {SHADOW: frozenset({21, 22})}
+    rendered = per_item_scope.resolve(per_item_scope.CensusClass.RENDERED, None, _FACTS)
+    with label_scope.per_item_ceiling(Rows.NONE), per_item_scope.bound(rendered):
+        found = await namespace_labels.scope_with_items(ORG, ["d", "c", "c~derived"])
+        assert per_item_scope.current() is rendered
+    assert (found.targets, found.per_item) == (("c", "d"), {SHADOW: frozenset({21, 22})})
+    assert (found.unheld, found.summary_unread) == ({}, False)
     assert world.check.asked == [[A, B, C]] and noted == []
+    assert world.check.serves == [per_item_scope.Items.ADMITTED]
     # One item a list refuses refuses each set that carries it.
     namespace_labels.items_memo.set((world.principal, namespace_labels.ItemMemo()))
     world.check.admits = {A, C, D}
     with label_scope.per_item_ceiling(Rows.NONE):
-        assert await namespace_labels.per_item_sets(ORG, ["c"]) == {}
+        assert (await namespace_labels.scope_with_items(ORG, ["c"])).per_item == {}
 
 
-async def test_per_item_sets_answers_none_with_no_caller_or_no_set_that_carries_items(
+async def test_scope_with_items_carries_the_removal_part_of_the_request(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The rows its sets pick are left out as a read leaves them out: one that carries a
+    lapsed removal the caller does not hold, and, while the removals are unread, one that
+    carries an entry the caller does not hold. Fails when the scope holds the sets without
+    the request's removal part, so a count names rows the caller may not read."""
+    lapsed = Removal("c", "s", 0, "default_label")  # `c`'s default label left `s`
+    _removals(monkeypatch, (lapsed,))
+
+    async def primitives(org: str, names: Any) -> Primitives:
+        return Primitives(default_label={"c": ()})
+
+    async def gate_reads(auth: Any, org: str, namespace: str) -> bool:
+        return False
+
+    monkeypatch.setattr(namespace_labels, "primitives", primitives)
+    monkeypatch.setattr(namespace_labels, "_gate_reads", gate_reads)
+    with label_scope.per_item_ceiling(Rows.NONE):
+        found = await namespace_labels.scope_with_items(ORG, ["c"])
+    assert found.unheld == {"c": (lapsed.entry,)}
+    assert found.per_item == {SHADOW: frozenset({21, 22})}
+    _removals(monkeypatch, None)
+    with label_scope.per_item_ceiling(Rows.NONE):
+        found = await namespace_labels.scope_with_items(ORG, ["c"])
+    assert (found.summary_unread, found.allowed) == (True, frozenset({"r1#0"}))
+    assert found.per_item == {SHADOW: frozenset({21, 22})}
+
+
+async def test_scope_with_items_lets_in_no_set_with_no_caller_no_set_that_carries_items_or_unread_state(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _removals(monkeypatch, ())
     monkeypatch.setattr("server.auth.context.current_auth", lambda: None)
-    assert await namespace_labels.per_item_sets(ORG, ["c"]) == {}
+    assert (await namespace_labels.scope_with_items(ORG, ["c"])).per_item == {}
     monkeypatch.setattr("server.auth.context.current_auth", lambda: world.principal)
+    asked: list[str] = []
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool:
+        asked.append(name)
+        return True
 
     async def plain(org: str, shadows: Any) -> dict[str, ShadowSets]:
         return {s: ShadowSets(SETS[3:]) for s in shadows}
 
+    monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(namespace_labels, "shadow_sets", plain)
-    assert await namespace_labels.per_item_sets(ORG, ["c"]) == {}
+    # Sets with no item: none is judged, so no gate is asked.
+    assert (await namespace_labels.scope_with_items(ORG, ["c"])).per_item == {}
+    assert asked == []
 
-    async def down(org: str, shadows: Any) -> dict[str, ShadowSets]:
+    async def down(*_: Any) -> Any:
         raise ConnectionError("replica down")
 
     monkeypatch.setattr(namespace_labels, "shadow_sets", down)
-    assert await namespace_labels.per_item_sets(ORG, ["c"]) == {}
+    assert (await namespace_labels.scope_with_items(ORG, ["c"])).per_item == {}
+    monkeypatch.setattr(namespace_labels, "_removals", down)
+    assert (await namespace_labels.scope_with_items(ORG, ["c"])).per_item == {}
     assert world.check.asked == [] and world.loads == []
 
 

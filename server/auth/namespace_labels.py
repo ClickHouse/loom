@@ -1342,9 +1342,7 @@ def _log_sets_cut(org: str) -> None:
         )
 
 
-async def _with_shadows(
-    org: str, scope: LabelScope, *, check_items: bool | None = None
-) -> LabelScope:
+async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = False) -> LabelScope:
     """`scope` with each target's shadow label sets the request may read (`shadows`): a set is
     readable when the request's reach holds every entry of it at the namespace's current
     incarnation (`label_scope.set_admitted`) and, for a set that carries items, when
@@ -1352,25 +1350,28 @@ async def _with_shadows(
     lists admit the request and a collection limit of its clamp refuses it is readable on
     the reader's own rows alone (`own_only`, bound to the request's writer,
     `per_item_scope.PerItemScope.own_actor`). Under a `none` ceiling no item is checked and
-    no such set is read, unless `check_items` says to check them (`per_item_sets`). A
-    shadow whose sets one read could not load whole is `capped`, and a statement judges its
-    sets in SQL by what the request holds of the namespaces the loaded sets name (`admit`);
-    under the Postgres authority no statement can read the sets, so a scope holds no
-    `admit` and a term binds the readable ids it holds. A person entry is held by whom the
-    request reads as. A set that names a namespace the caller
+    no such set is read. A shadow whose sets one read could not load whole is `capped`, and
+    a statement judges its sets in SQL by what the request holds of the namespaces the
+    loaded sets name (`admit`); under the Postgres authority no statement can read the
+    sets, so a scope holds no `admit` and a term binds the readable ids it holds. A person
+    entry is held by whom the request reads as. A set that names a namespace the caller
     reads and the audience does not (`_admission`), or a person entry the caller holds and
     the audience hides, costs rows no read counts (`uncounted`). Label state that cannot be
     read serves no shadow row, and a namespace a set names whose grant the gate could not
     verify holds no set naming it; either way the scope says so (`shadows_unread`), and the
     removal part of `scope` is kept. The kept person entries the readable sets carry, those
-    read on the reader's own rows alone included, are noted in `kept_person_entries`."""
+    read on the reader's own rows alone included, are noted in `kept_person_entries`.
+    `check_items` checks the sets that carry items whatever the ceiling, for a caller that
+    reads only `per_item` (`scope_with_items`): a scope whose shadows hold none is returned
+    with no shadow read."""
     targets = [t for t in scope.targets or () if not naming.is_reserved_name(t)]
     if not targets:
         return scope
     try:
         sets = await shadow_sets(org, [naming.shadow_of(t) for t in targets])
         loaded = {shadow: held.ids for shadow, held in sets.items()}
-        if not any(held.sets for held in sets.values()):
+        # No set to read, or under `check_items` no set that carries items.
+        if not any(s.item_set_id or not check_items for held in sets.values() for s in held.sets):
             return replace(scope, loaded=loaded)
         entries = {e for held in sets.values() for s in held.sets for e in s.entries}
         named = {
@@ -1394,9 +1395,8 @@ async def _with_shadows(
         shadow: [s for s in held.sets if label_scope.set_admitted(s.entries, admit)]
         for shadow, held in sets.items()
     }
-    if check_items is None:
-        check_items = label_scope.lets_in_per_item()
-    per_item, own_only = await _per_item_sets(org, entered) if check_items else ({}, {})
+    checked = check_items or label_scope.lets_in_per_item()
+    per_item, own_only = await _per_item_sets(org, entered) if checked else ({}, {})
     shadows: dict[str, tuple[int, ...]] = {}
     kept_person_entries: dict[str, frozenset[str]] = {}
     for shadow, held in entered.items():
@@ -1459,27 +1459,35 @@ async def sets_by_id(org: str, shadow: str, ids: Collection[int]) -> dict[int, t
     }
 
 
-async def per_item_sets(org: str, targets: Iterable[str]) -> dict[str, frozenset[int]]:
-    """Each shadow of `targets` with its label sets that carry items and that the request
-    would read if its reads let them in: every entry held and every item's list admitting
-    the request, as a read's scope lets them in (`_with_shadows`), whatever the block's
-    `per_item_ceiling`. For a surface that reads under a `none` ceiling and counts, for its
-    caller alone, the rows it left out: nothing is noted on the running read, so the
-    count records no read of an item. None for a request with no caller, and none when the
-    label state cannot be read."""
+# The per-item scope `scope_with_items` checks the items' lists under: one that reads them.
+_CHECKS_ITEMS: Final = per_item_scope.PerItemScope(per_item_scope.Items.ADMITTED, Rows.ADMITTED)
+
+
+async def scope_with_items(org: str, targets: Iterable[str]) -> LabelScope:
+    """The request's scope over `targets` as a read that lets in rows whose label carries
+    items would take it, whatever `per_item_ceiling` the caller runs under: the removal
+    part (`unheld`, `summary_unread`) and, in `per_item`, each shadow's label sets that
+    carry items whose every entry the request holds and whose every item's list admits it
+    (`_with_shadows`). For a surface that reads under a `none` ceiling and counts, for its
+    caller alone, the rows it left out: a statement picks them by those sets and leaves out
+    what the removal part does (`label_scope.removals_and`). The items' lists are checked
+    for the caller even where the op serves no per-item content (a rendered block), and the
+    check serves none. Nothing is noted on the running read, so the count records no read
+    of an item. `per_item` is empty for a request with no caller, and when the label state
+    or a grant cannot be read."""
     from server.auth.context import current_auth
 
     names = tuple(sorted({t for t in targets if not naming.is_reserved_name(t)}))
-    if current_auth() is None or not names:
-        return {}
+    auth = current_auth()
+    if auth is None or not names:
+        return LabelScope(targets=names)
     try:
-        held = await shadow_sets(org, [naming.shadow_of(t) for t in names])
-    except Exception as e:  # noqa: BLE001 — unread label state counts no row
-        log.warning("label sets of org %s unread: %s", log_value(org), error_summary(e))
-        return {}
-    if not any(s.item_set_id for sets in held.values() for s in sets.sets):
-        return {}
-    return dict((await _with_shadows(org, LabelScope(targets=names), check_items=True)).per_item)
+        with code_entries_once(), per_item_scope.bound(_CHECKS_ITEMS):
+            removals = await _scope(auth, org, names, await _removals(org))
+            return await _with_shadows(org, removals, check_items=True)
+    except Exception as e:  # noqa: BLE001 — an unread grant counts no row
+        log.warning("label scope of org %s unread: %s", log_value(org), error_summary(e))
+        return LabelScope(targets=names)
 
 
 async def _per_item_sets(

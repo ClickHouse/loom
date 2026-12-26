@@ -15,7 +15,9 @@ import pytest
 
 from server.code.app import history, pr_decisions_state, run_links
 from server.code.domain import pr_decisions as pd
+from server.core import label_scope
 from server.core.errors import NotFoundError
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_decision import DecisionRow
 from server.memory.api.models_pr_block import DecisionPrBlockInput, DecisionPrBlockOutput
@@ -627,6 +629,35 @@ def test_merged_lists_at_the_read_cap_are_partial(
     assert complete == {8} and degraded == []
 
 
+# The keys the runs' decisions stored under a label that carries items hold in the shadow,
+# each with the removal entries its record carries.
+_ON_ITEMS = {_key(3): (), _key(4): ("ops#0:everyone",), _key(1): ()}
+
+
+def _per_item(monkeypatch: pytest.MonkeyPatch, world: World, found: LabelScope) -> None:
+    """`found` as the caller's per-item scope, and the run keys' read over `_ON_ITEMS` as its
+    statement reads them: the sets the scope lets in, less the rows its removal entries
+    leave out (`label_scope.removals_and`, judged here as `admits` judges a fetched row)."""
+
+    async def scope_with_items(org: str, targets: Any) -> LabelScope:
+        world.note("scope_with_items", list(targets))
+        return found
+
+    async def per_item_run_keys(
+        org: str, shadow: str, run_ids: Any, label: LabelScope, *, scope: Any, per_run: int
+    ) -> list[str]:
+        world.note("per_item_run_keys", (shadow, list(run_ids), sorted(label.per_item[shadow])))
+        target = shadow.removesuffix("~derived")
+        return [
+            key
+            for key, removed in _ON_ITEMS.items()
+            if label_scope.admits({"namespace": target, "reach_removed": removed}, label)
+        ]
+
+    monkeypatch.setattr(app.namespace_labels, "scope_with_items", scope_with_items)
+    monkeypatch.setattr(records, "per_item_run_keys", per_item_run_keys)
+
+
 def test_decisions_on_items_are_counted_apart_and_the_block_is_one_text(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -636,45 +667,58 @@ def test_decisions_on_items_are_counted_apart_and_the_block_is_one_text(
     key the block also reads as a candidate is counted once, there."""
     world.decide(1)
     private = world.decide(2, minutes=1, writer=("claude", "u1", "-"))
-    admitted: dict[str, frozenset[int]] = {f"{NS}~derived": frozenset({21, 22})}
-
-    async def per_item_sets(org: str, targets: Any) -> dict[str, frozenset[int]]:
-        world.note("per_item_sets", list(targets))
-        return admitted
-
-    async def per_item_run_keys(
-        org: str, shadow: str, run_ids: Any, sets: Any, *, scope: Any, per_run: int
-    ) -> list[str]:
-        world.note("per_item_run_keys", (shadow, list(run_ids), sorted(sets)))
-        return [_key(3), _key(4), _key(1)]
-
-    monkeypatch.setattr(app.namespace_labels, "per_item_sets", per_item_sets)
-    monkeypatch.setattr(records, "per_item_run_keys", per_item_run_keys)
+    shadow = f"{NS}~derived"
+    _per_item(monkeypatch, world, LabelScope((NS,), per_item={shadow: frozenset({21, 22})}))
     out = _call(run_id="r1")
-    assert world.calls["per_item_run_keys"] == [(f"{NS}~derived", ["r1"], [21, 22])]
+    assert world.calls["scope_with_items"] == [[NS]]
+    assert world.calls["per_item_run_keys"] == [(shadow, ["r1"], [21, 22])]
     assert (out.withheld.restricted, out.withheld.private, out.withheld.sensitive) == (2, 1, 0)
     assert [k.key for k in out.withheld.private_keys] == [private]
-    assert [d.key for d in out.decisions] == [_key(1)]
+    assert [d.key for d in out.decisions] == [_key(1)] and out.degraded == []
     # A caller no list admits is counted none, and reads the same block.
-    admitted = {}
+    _per_item(monkeypatch, world, LabelScope((NS,)))
     other = _call(run_id="r1")
     assert other.withheld.restricted == 0 and other.withheld.private == 1
     assert other.block == out.block and other.hash == out.hash
 
 
-def test_a_restricted_count_that_fails_counts_none_and_the_block_renders(
+@pytest.mark.parametrize(
+    "removals",
+    [
+        {"unheld": {NS: ("ops#0:everyone",)}},  # a lapsed removal the caller does not hold
+        {"summary_unread": True},  # the removals could not be read
+    ],
+)
+def test_a_restricted_decision_the_callers_removals_leave_out_is_not_counted(
+    world: World, monkeypatch: pytest.MonkeyPatch, removals: dict[str, Any]
+) -> None:
+    """A decision whose record carries a removal the caller does not hold reads for the
+    caller as for no list's member. Fails when the count names a row the caller's own
+    reads leave out, which tells it that such a row exists."""
+    world.decide(1)
+    shadow = f"{NS}~derived"
+    _per_item(monkeypatch, world, LabelScope((NS,), per_item={shadow: frozenset({21})}, **removals))
+    out = _call(run_id="r1")
+    assert out.withheld.restricted == 1  # _key(3) alone: _key(4) carries the removal
+    assert world.calls["per_item_run_keys"] == [(shadow, ["r1"], [21])]
+
+
+def test_a_restricted_count_that_fails_is_degraded_and_the_block_renders(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails when an admitted caller's count that could not be read answers as no
+    restricted decision, which the clients then print as nothing left out."""
     world.decide(1)
-
-    async def per_item_sets(org: str, targets: Any) -> dict[str, frozenset[int]]:
-        return {f"{NS}~derived": frozenset({21})}
+    _per_item(monkeypatch, world, LabelScope((NS,), per_item={f"{NS}~derived": frozenset({21})}))
 
     async def fails(*_: Any, **__: Any) -> list[str]:
         raise RuntimeError("timeout")
 
-    monkeypatch.setattr(app.namespace_labels, "per_item_sets", per_item_sets)
     monkeypatch.setattr(records, "per_item_run_keys", fails)
     out = _call(run_id="r1")
-    assert out.withheld.restricted == 0 and out.degraded == []
+    assert out.withheld.restricted == 0 and out.degraded == ["restricted_unread"]
     assert [d.key for d in out.decisions] == [_key(1)]
+    # A caller no list admits runs no read, so nothing fails for it.
+    _per_item(monkeypatch, world, LabelScope((NS,)))
+    monkeypatch.setattr(records, "per_item_run_keys", fails)
+    assert _call(run_id="r1").degraded == []

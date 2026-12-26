@@ -112,7 +112,8 @@
     "registry_unread": "the repository registry",
     "decisions_unread": "decisions in {namespaces}",
     "files_unread": "the PR's changed files",
-    "links_unread": "the other PRs of its runs"
+    "links_unread": "the other PRs of its runs",
+    "restricted_unread": "those that drew on items only some readers may open"
   },
   "forge_words": {
     "forgejo": "Forgejo"

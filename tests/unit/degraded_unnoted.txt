@@ -794,6 +794,7 @@ server/memory/app/pipeline.py::_step_fetch_namespace_categories::1              
 server/memory/app/pr_block.py::_each_namespace::gather::1                              noted_by_caller  # None for a failed read: handle_decision_pr_block counts it in the op's own degraded as decisions_unread:<n>
 server/memory/app/pr_block.py::_pr_paths::1                                            noted_by_caller  # appends files_unread to the op's own degraded (DecisionPrBlockOutput.degraded)
 server/memory/app/pr_block.py::_repository::1                                          noted_by_caller  # appends switch_unread to the op's own degraded (DecisionPrBlockOutput.degraded)
+server/memory/app/pr_block.py::_restricted::1                                          noted_by_caller  # None for a failed count: _pr_block appends restricted_unread to the op's own degraded (DecisionPrBlockOutput.degraded)
 server/memory/app/pr_block.py::_run_prs::1                                             noted_by_caller  # appends links_unread to the op's own degraded (DecisionPrBlockOutput.degraded)
 server/memory/app/pr_block.py::_runs::1                                                noted_by_caller  # sets unread: _runs appends runs_unread to the op's own degraded (DecisionPrBlockOutput.degraded)
 server/memory/app/pr_block.py::_runs::2                                                noted_by_caller  # sets unread: _runs appends runs_unread to the op's own degraded (DecisionPrBlockOutput.degraded)

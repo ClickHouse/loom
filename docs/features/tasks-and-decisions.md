@@ -1692,10 +1692,11 @@ after a blank line, and `changed`; the client writes that to the forge. Without 
   nowhere.
 - **Decisions on items only some readers may open.** The block reaches every reader of the PR, whom no item's list was
   checked for, so it never reads a decision whose current record is stored under a label that carries items, whoever
-  calls. `withheld.restricted` counts the runs' decisions left out so, but only for a caller every item's list admits;
-  for any other caller, a namespace token included, it is 0. Such a decision is never named, never in `private_keys`
-  or `elsewhere`, and never in the block's last line, which counts `private` and `sensitive` only, so the block is the
-  same text for every caller.
+  calls. `withheld.restricted` counts the runs' decisions left out so, but only for a caller every item's list admits,
+  and none whose record carries a removal the caller does not hold; for any other caller, a namespace token included,
+  it is 0. Such a decision is never named, never in `private_keys` or `elsewhere`, and never in the block's last line,
+  which counts `private` and `sensitive` only, so the block is the same text for every caller. A count that could not
+  be read names `restricted_unread` in `degraded`.
 - **Later calls.** A decision the sent block shows is never cut, wherever it belongs. One that left is listed in
   `removed` with `why`: `superseded` (with its successor's line in `successor_line`, when the block may show it),
   `retired`, `expired`, or `private` once its row turns private. `added` lists the entries new to the block. The start
@@ -1718,9 +1719,9 @@ would answer, from the linked runs and the call's run only, so a client compares
 reference that names no repository answers 404. A repository the caller cannot read answers as one Loom does not index:
 no trunk is read, and only the PRs a run reported itself count as its PRs, the asked one and the others. A part that
 could not be read names itself in `degraded` (`runs_unread`, `decisions_unread:<count>` with the number of namespace
-reads that failed, `links_unread`, `files_unread`, `registry_unread`) and the block still renders. A namespace read
-that reaches its bound of 2,000 decision rows for one slice of keys counts as failed, so no decision is judged on part
-of its rows. A token narrowed to a read scope is refused.
+reads that failed, `links_unread`, `files_unread`, `registry_unread`, `restricted_unread`) and the block still
+renders. A namespace read that reaches its bound of 2,000 decision rows for one slice of keys counts as failed, so no
+decision is judged on part of its rows. A token narrowed to a read scope is refused.
 
 From a terminal, `loom pr decisions [<n>]` reads the PR with gh, calls `decision.pr_block` with its description, changed
 paths and head branch, and prints the decisions with their dashboard links, the block as reviewers read it, what

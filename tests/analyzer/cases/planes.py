@@ -2481,8 +2481,16 @@ async def _decision_target_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await records.decision_record_history(ORG, NS, keys, ch=ch)
     await records.decision_rows_in_scope(ORG, NS, keys, scope=scope, ch=ch)
     await records.key_row_facts(ORG, NS, keys, scope=scope, ch=ch)
+    # A lapsed removal the caller does not hold, while the removals are unread.
+    label = LabelScope(
+        targets=(NS,),
+        unheld={NS: ("acme/private#0:everyone",)},
+        summary_unread=True,
+        allowed=frozenset({"acme/team#0"}),
+        per_item={f"{NS}~derived": frozenset({21, 22})},
+    )
     await records.per_item_run_keys(
-        ORG, f"{NS}~derived", ["r1", "r2"], {21, 22}, scope=scope, per_run=50, ch=ch
+        ORG, f"{NS}~derived", ["r1", "r2"], label, scope=scope, per_run=50, ch=ch
     )
     await records.namespaces_holding(ORG, keys[0], limit=11, ch=ch)
     since = 1_700_000_000_000_000_000

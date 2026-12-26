@@ -808,6 +808,7 @@ def test_degraded_parts_print_as_words(monkeypatch, tmp_path, checkout, capsys) 
             "decisions in 1 namespace, the other PRs of its runs",
         ),
         (["registry_unread", "a_later_part"], "the repository registry, another part"),
+        (["restricted_unread"], "those that drew on items only some readers may open"),
     ):
         _wire(monkeypatch, tmp_path, _Server(_added(degraded=codes)))
         code, out, err = _pr(capsys, "42")

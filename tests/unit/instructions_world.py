@@ -210,24 +210,29 @@ class World:
     async def locate_per_item_keys(
         self,
         org: str,
-        label_sets: Mapping[str, Any],
+        label: label_scope.LabelScope,
         tag: str,
         *,
         user_id: str,
         scope: ReadFilters,
         cap: int,
     ) -> list[tuple[str, str, str]]:
-        """The live, active heads of the shadows of `label_sets`, tagged `tag` and filed
-        under the team or `user_id`, stored under one of their shadow's sets."""
-        self.private_reads.append({s: set(ids) for s, ids in label_sets.items()})
+        """The live, active heads of the shadows `label` lets in sets that carry items of,
+        tagged `tag`, filed under the team or `user_id` and stored under one of their
+        shadow's sets, less those its removal entries leave out (judged as `admits` judges
+        a fetched row of the shadow's target)."""
+        self.private_reads.append({s: set(ids) for s, ids in label.per_item.items()})
         return [
             (r.namespace, r.memory_key, str(r.memory_id))
             for r in self.heads.values()
-            if r.label_set_id in label_sets.get(r.namespace, ())
+            if r.label_set_id in label.per_item.get(r.namespace, ())
             and tag in r.tags
             and r.status == "active"
             and r.tombstoned_at is None
             and r.user_id in ("-", "", user_id)
+            and label_scope.admits(
+                {"namespace": target_of(r.namespace), "reach_removed": r.reach_removed}, label
+            )
         ][:cap]
 
     async def refs_for_repo(self, org: str, repo_id: str) -> dict[tuple[str, str], RefRow]:

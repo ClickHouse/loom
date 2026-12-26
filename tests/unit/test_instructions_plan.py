@@ -617,15 +617,18 @@ async def test_cited_line_of_a_derived_shadow_row_the_request_may_not_read_stays
     assert (out.removed, out.updated, out.edits, out.new_text) == ([], [], [], None)
 
 
-def _admitted(monkeypatch: pytest.MonkeyPatch, found: dict[str, frozenset[int]]) -> list[Any]:
-    """The shadow sets that carry items the caller's every item's list admits it to."""
+def _admitted(
+    monkeypatch: pytest.MonkeyPatch, found: dict[str, frozenset[int]], **removals: Any
+) -> list[Any]:
+    """The shadow sets that carry items the caller's every item's list admits it to, with
+    the request's removal part (`removals`)."""
     asked: list[Any] = []
 
-    async def per_item_sets(org: str, targets: Any) -> dict[str, frozenset[int]]:
+    async def scope_with_items(org: str, targets: Any) -> LabelScope:
         asked.append(list(targets))
-        return found
+        return LabelScope(tuple(targets), per_item=found, **removals)
 
-    monkeypatch.setattr(namespace_labels, "per_item_sets", per_item_sets)
+    monkeypatch.setattr(namespace_labels, "scope_with_items", scope_with_items)
     return asked
 
 
@@ -651,6 +654,28 @@ async def test_rules_on_items_are_named_private_only_to_whom_every_list_admits(
     assert world.private_reads == ([{SHADOW: {2}}] if admitted else [])
     assert out.scanned.repo_tagged == 1 and out.copied == []
     assert "release branch" not in out.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "removals",
+    [
+        {"unheld": {"P": ("N#0:everyone",)}},  # a lapsed removal the caller does not hold
+        {"summary_unread": True},  # the removals could not be read
+    ],
+)
+async def test_a_rule_on_items_the_callers_removals_leave_out_is_not_named(
+    world: World, monkeypatch: pytest.MonkeyPatch, removals: dict[str, Any]
+) -> None:
+    """A rule whose newest version carries a removal the caller does not hold reads for
+    the caller as for no list's member. Fails when `private` names a rule the caller's own
+    reads leave out, which tells it that such a rule exists."""
+    _label_scope(monkeypatch, shadows={SHADOW: (2,)}, per_item={SHADOW: frozenset({2})})
+    _admitted(monkeypatch, {SHADOW: frozenset({2})}, **removals)
+    world.memory(1)
+    world.memory(2, ns=SHADOW, label_set_id=2, located=False, reach_removed=["N#0:everyone"])
+    world.memory(3, ns=SHADOW, label_set_id=2, located=False)
+    out = await plan()
+    assert [p.memory_id for p in out.private] == [mid(3)]
 
 
 @pytest.mark.parametrize(("item_set", "removed"), [(102, False), (0, True)])
