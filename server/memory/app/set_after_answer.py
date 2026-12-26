@@ -269,7 +269,7 @@ async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any, *, judged:
         )
         if landed != "conflict":
             return "created"
-        await _audit_verdict(w, judged, "conflict", "conflicted", peers)
+        await _audit_verdict(w, judged, verdict="conflict", status="conflicted", peers=peers)
         return "conflicted"
     if result.verdict == "refines" and result.refined_peers:
         follows: list[Follow] = []
@@ -316,7 +316,7 @@ async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any, *, judged:
         )
         if not pinned_flag:
             return "created"
-        await _audit_verdict(w, judged, "rejected", "conflicted", [blocker])
+        await _audit_verdict(w, judged, verdict="rejected", status="conflicted", peers=[blocker])
         return "conflicted"
     return "created"
 
@@ -353,14 +353,14 @@ async def _land_duplicate(
     )
     if not landed:
         return "created"
-    await _audit_verdict(w, judged, result.verdict, "duplicate", [canonical])
+    await _audit_verdict(w, judged, verdict=result.verdict, status="duplicate", peers=[canonical])
     if result.verdict == "merge" and input._reinforce and _peer_in_read_scope(canonical_row):
         await conflicts.auto_reinforce_peer(input, canonical, ch=ch, cfg=cfg)
     return "duplicate"
 
 
 async def _audit_verdict(
-    w: _SetWrite, judged: str, verdict: str, status: str, peers: list[str]
+    w: _SetWrite, judged: str, *, verdict: str, status: str, peers: list[str]
 ) -> None:
     """The hash-only audit row of a verdict the step landed on the row holding the hash
     `judged`: the `status` it left and the `peers` it was reached against (the canonical row

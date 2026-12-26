@@ -634,14 +634,8 @@ def _landing(monkeypatch, verdict: str) -> tuple[Any, Any]:
     """The step lands `verdict` against the one peer `_PEER_ID`: a conflict, a duplicate or
     a close pinned row."""
     if verdict == "conflict":
-        ch, calls = _wire(monkeypatch, ConflictResult(verdict="conflict", peers=[_peer()]))
-
-        async def mark(**_: Any) -> str:
-            return "conflict"
-
-        monkeypatch.setattr(cf, "mark_peers_conflicted", mark)
-        return ch, calls
-    if verdict == "rejected":
+        result = ConflictResult(verdict="conflict", peers=[_peer()])
+    elif verdict == "rejected":
         pinned = [_peer(pinned=True)]
         result = ConflictResult(verdict="rejected", peers=pinned, pinned_blocker_id=_PEER_ID)
     else:
