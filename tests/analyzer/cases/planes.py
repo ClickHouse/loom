@@ -1180,9 +1180,13 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     S.forget(MEMORY_INDEX, ORG)
     await S.graph_bytes_held(MEMORY_INDEX, ORG, NS, "private", ch=ch)
     await S.build_states(MEMORY_INDEX, ch=ch)
-    # The whole builds of a process below the scopes' migration, which the budget reads
-    # while one may be live (`S.budget_states`).
+    # The budget's reads with and without the whole builds of a process below the
+    # scopes' migration, which it weighs while one may be live (`S.budget_states`,
+    # `S.graph_bytes_held`), and the sweep's read of their `build` rows once none is.
     await ch.query_all(S.sql(MEMORY_INDEX).whole_build_states)
+    await ch.query_all(S.sql(MEMORY_INDEX).graph_bytes_held)
+    await ch.query_all(S.sql(MEMORY_INDEX).graph_bytes_held_whole)
+    await S.read_slots(MEMORY_INDEX, ["build"], ch=ch)
     await S.build_state(MEMORY_INDEX, ORG, NS, "private", ch=ch)
     await S.org_build_states(MEMORY_INDEX, ORG, ch=ch)
     await S.read_fill_wait(MEMORY_INDEX, ORG, [NS], ch=ch)

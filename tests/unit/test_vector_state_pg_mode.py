@@ -329,7 +329,7 @@ async def test_the_admission_counts_the_graphs_of_both_stores(
     assert await budget.refusal(build, specs=INDEX_SPECS) == ""
     assert db.sent == [(pg_state.GRAPH_BYTES_HELD, (ORG, "a"))]
     # The memory index's sums name no scope of the asking documents namespace.
-    assert [c.params for c in ch.calls] == [{"org": ORG, "ns": "a", "scope": "", "whole": False}]
+    assert [c.params for c in ch.calls] == [{"org": ORG, "ns": "a", "scope": ""}]
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", need + 106)
     refused = await budget.refusal(build, specs=INDEX_SPECS)
     assert refused == "vector_index_memory_budget_bytes"

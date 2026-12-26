@@ -145,12 +145,12 @@ class DrillReport(StrictModel):
     # every ready `ivf` index holds the centroids of the generation it serves; None when
     # the check did not run to its end
     centroids_restored: bool | None
-    # `<class>:<org>/<namespace>` -> its graphs' load, in seconds
+    # `<class>:<org>/<namespace>`, with `/<scope>` after the class for a memory scope's
+    # build unit (`scope_id`) -> its graphs' load, in seconds
     scopes_warm_s: dict[str, float] = Field(default_factory=dict, max_length=NAMED_SCOPES)
-    # `<class>:<org>/<namespace>` -> why its index is not ready: `failed` or `not rebuilt`
-    # for one the drill built; `failed before the drill` or `held before the drill` for
-    # one it left as found, and `switched off` or `org takes no work` for one no build
-    # pass takes
+    # the same key -> why its index is not ready: `failed` or `not rebuilt` for one the
+    # drill built; `failed before the drill` or `held before the drill` for one it left
+    # as found, and `switched off` or `org takes no work` for one no build pass takes
     scopes_not_ready: dict[str, str] = Field(default_factory=dict, max_length=NAMED_SCOPES)
     # each step that raised or noted a failure: its error's type and code, never a value
     errors: list[str] = []

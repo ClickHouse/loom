@@ -4144,8 +4144,10 @@ async def test_a_sweep_deletes_a_build_row_with_no_method_inside_the_builds_jour
     sent.on("NOT IN (SELECT org, namespace FROM loom.", [])  # no orphan partitions
     sent.on(f"FROM {plane.spec.staging_table} GROUP BY", [])  # no staging rows
     sent.on("system.mutations", [{"is_done": 1}])
-    whole = [{"org": ORG, "namespace": NS, "build": vi.READY}]
-    sent.on(index_state.sql(plane.spec).whole_build_states, whole)
+    # The namespace-wide `build` row, found by a read of its slot alone.
+    whole = {"org": ORG, "namespace": NS, "slot": vi.BUILD, "value": vi.READY, "detail": "{}"}
+    read = index_state.read_slots_sql(plane.spec.state_table).replace("<of>", "")
+    sent.on(read, [{**whole, "age_ms": 0}])
     sent.install(monkeypatch)
     census_guard(sent)
     left = vi.IndexState(ORG, NS, "", 0, 0, False, vi.BUILDING, 0, {}, {}, scope=scope)

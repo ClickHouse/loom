@@ -8,13 +8,14 @@ A defect these fail on: a scope that serves or copies by the namespace-wide `bui
 once no process that builds namespaces whole is live, or leaves that process's graph
 without a write's rows while one is, a scope with no row of its own that does not
 follow the namespace's, a reset of one scope that rebuilds the other, a fill wait or a
-graph sum that misses a scope's build, a budget that leaves out that process's graphs
-and builds while one is live or counts them once none is, a build statement that
-reads or drops the other scope's partitions, a pass that turns a unit off or sweeps
-while such a process is live, a namespace-wide `build` row kept once none is, a set
-of `ivf` over a scope's graph in place, a scope's
-slot named apart from the methods' name of it, and a purge request left unwritten for a
-namespace whose only `method` row is a scope's.
+graph sum that misses a scope's build, a graph sum that reads the build's ages or the
+whole builds while none is live, a budget that leaves out that process's graphs and
+builds while one is live or counts them once none is, a build statement that reads or
+drops the other scope's partitions, a store for a scope no unit builds, a spec built
+per scope whose state is Postgres's, a pass that turns a unit off or sweeps while such
+a process is live, a namespace-wide `build` row kept once none is, a set of `ivf` over
+a scope's graph in place, a scope's slot named apart from the methods' name of it, and
+a purge request left unwritten for a namespace whose only `method` row is a scope's.
 """
 
 from __future__ import annotations
@@ -157,7 +158,7 @@ def test_a_scopes_graph_and_fill_are_read_as_its_own(tmp_path: Path) -> None:
     ch.put("n", _slot(vi.BUILD, SHARED), vi.READY, json.dumps({vi.GRAPH_BYTES: 50}))
 
     def held(scope: str) -> tuple[int, int, int]:
-        (row,) = ch.run(S.graph_bytes_held, org="o", ns="n", scope=scope, whole=False)
+        (row,) = ch.run(S.graph_bytes_held, org="o", ns="n", scope=scope)
         return int(row["deployment"]), int(row["org_bytes"]), int(row["namespace_bytes"])
 
     assert held(PRIVATE) == (30, 30, 30)
@@ -253,6 +254,19 @@ async def test_every_statement_of_a_scopes_build_reads_that_scope_alone(
     assert [p["scope"] for p in warmed] == [SHARED]
 
 
+def test_only_a_scope_has_a_memory_store_and_no_scope_has_postgres_state() -> None:
+    """The memory plane's store is a scope's: the namespace-wide scope and `chunks`, which
+    no unit builds, have none. A spec that builds its scopes apart keeps its state in
+    ClickHouse: Postgres's build state holds a namespace's bare rows alone."""
+    store = memory_build.MEMORY.store_of(PRIVATE)
+    assert isinstance(store, repo.ScopeStore) and store.scope == PRIVATE
+    for scope in ("", "chunks"):
+        with pytest.raises(ValueError, match="no build unit"):
+            memory_build.MEMORY.store_of(scope)
+    with pytest.raises(ValueError, match="no Postgres state"):
+        replace(MEMORY_INDEX, state_in_postgres=True)
+
+
 async def test_a_scopes_build_drops_its_own_partitions_alone() -> None:
     """The drop a scope's build begins with or turns off by is the erasure step's drop of
     that scope's partitions, the staging table first; the namespace's whole drop is
@@ -343,19 +357,19 @@ async def test_the_namespace_wide_build_row_is_deleted_once_no_whole_namespace_b
     """The namespace-wide `build` row a process below the memory index's migration wrote
     is read and rewritten by no unit, and its cursor is a copy of a source key: the sweep
     deletes it once no such process is live, and keeps it while one is, whose build it
-    is. A namespace that holds no such row gets no delete."""
-    detail = json.dumps({"cursor": json.dumps(["private", "a", "u", "s", "k"])})
-    whole = [
-        vi.index_state({"org": "o", "namespace": "n", "build": vi.READY, "build_detail": detail}),
-        vi.index_state({"org": "o", "namespace": "m", "method": vi.HNSW}),
-    ]
+    is. It finds them by a read of that slot alone, and while one is live it holds the
+    sweep with no outcome: no unit was held."""
+    detail = {"cursor": json.dumps(["private", "a", "u", "s", "k"])}
+    whole = [{"org": "o", "namespace": "n", "slot": vi.BUILD, "value": vi.READY, "detail": detail}]
     deleted: list[tuple[str, str, str]] = []
+    read: list[tuple[str, ...]] = []
 
     async def build_states(spec: Any, **_: Any) -> list[vi.IndexState]:
         return []
 
-    async def whole_build_states(spec: Any, **_: Any) -> list[vi.IndexState]:
+    async def read_slots(spec: Any, slots: Any, **_: Any) -> list[dict[str, Any]]:
         assert spec is MEMORY_INDEX
+        read.append(tuple(slots))
         return whole
 
     async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
@@ -368,7 +382,7 @@ async def test_the_namespace_wide_build_row_is_deleted_once_no_whole_namespace_b
         return []
 
     monkeypatch.setattr(index_state, "build_states", build_states)
-    monkeypatch.setattr(index_state, "whole_build_states", whole_build_states)
+    monkeypatch.setattr(index_state, "read_slots", read_slots)
     monkeypatch.setattr(engine.instances, "read_below", read_below)
     monkeypatch.setattr(engine, "get_client", lambda: None)
     monkeypatch.setattr(engine.staging, "staged", nothing)
@@ -384,9 +398,10 @@ async def test_the_namespace_wide_build_row_is_deleted_once_no_whole_namespace_b
     outcome = await engine.run_once(plane)
 
     if live:
-        assert deleted == [] and "swept" not in outcome
+        assert (deleted, read, outcome) == ([], [], {})
     else:
-        assert deleted == [("o", "n", vi.BUILD)] and outcome["swept"] == 1
+        assert deleted == [("o", "n", vi.BUILD)] and outcome == {"swept": 1}
+        assert read == [(vi.BUILD,)]
 
 
 def test_a_scopes_build_keeps_the_graph_it_replaces_serving() -> None:
@@ -513,6 +528,15 @@ async def test_the_budget_counts_a_whole_namespace_build_while_it_may_be_live(
         assert asked == [S.build_states]
 
 
+def test_the_graph_sums_read_the_method_and_build_rows_alone() -> None:
+    """A weigh reads each unit's `method` and `build` rows and none of the ages the build
+    decides on, and the whole builds' branch is in the statement read while one may be
+    live alone."""
+    assert "UNION ALL" not in S.graph_bytes_held and "UNION ALL" in S.graph_bytes_held_whole
+    for statement in (S.graph_bytes_held, S.graph_bytes_held_whole):
+        assert "_age_ms" not in statement and "{whole" not in statement
+
+
 @needs_clickhouse
 def test_the_graph_sums_count_a_whole_namespace_graph_only_while_asked(tmp_path: Path) -> None:
     """The namespace-wide `build` row's graph, of a namespace whose namespace-wide method
@@ -526,7 +550,8 @@ def test_the_graph_sums_count_a_whole_namespace_graph_only_while_asked(tmp_path:
     ch.put("n", _slot(vi.BUILD, PRIVATE), vi.READY, DETAIL)
 
     def held(whole: bool) -> tuple[int, int, int]:
-        (row,) = ch.run(S.graph_bytes_held, org="o", ns="n", scope=PRIVATE, whole=whole)
+        statement = S.graph_bytes_held_whole if whole else S.graph_bytes_held
+        (row,) = ch.run(statement, org="o", ns="n", scope=PRIVATE)
         return int(row["deployment"]), int(row["org_bytes"]), int(row["namespace_bytes"])
 
     assert held(False) == (30, 30, 30)

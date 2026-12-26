@@ -22114,14 +22114,17 @@ in ClickHouse as before.
      model and width of the namespace-wide `build` row, so N-1's searches propose keys
      written through N; and the budget counts each namespace's whole build as a unit of
      scope `''`, the graph N-1 loads and its build in flight beside N's units
-     (`state.budget_states`, `StateSql.graph_bytes_held`). Once N-1 is gone, each scope
-     whose method is `hnsw` builds its graph again from an empty partition, which drops
-     those copies, and N's hourly sweep deletes the namespace-wide `build` row, whose
-     cursor is a copy of a source key that no build of N rewrites
-     (`state.whole_build_states`). While both serve, N-1 answers a memory set that names
-     `private` or `shared` with 422 `invalid_scope`, and N one that names no scope; a
-     memory set N-1 serves writes the namespace-wide `method` row, which each scope with
-     no row of its own follows on N, so it can turn such a scope's graph on or off there.
+     (`state.budget_states`, `StateSql.graph_bytes_held_whole`). Once N-1 is gone, each
+     scope whose method is `hnsw` builds its graph again from an empty partition, which
+     drops those copies: no scope takes the namespace-wide `build` row for its own, since
+     that row's walk cursor, counts and graph figures cover both scopes' partitions, so
+     it vouches for neither scope alone, and two scopes reading it would count one graph
+     twice in the budget. N's hourly sweep then deletes that row, whose cursor is a copy
+     of a source key that no build of N rewrites (`state.read_slots`). While both serve,
+     N-1 answers a memory set that names `private` or `shared` with 422 `invalid_scope`,
+     and N one that names no scope; a memory set N-1 serves writes the namespace-wide
+     `method` row, which each scope with no row of its own follows on N, so it can turn
+     such a scope's graph on or off there.
      An operator therefore sets memory scopes once N-1 has stopped serving
      ([upgrades](../operations/upgrades.md#memory-graphs-build-per-scope)). N's status
      lists the memory scopes `private`, `shared` and `chunks`, which an N-1 client reads

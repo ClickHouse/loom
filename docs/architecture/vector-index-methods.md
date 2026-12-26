@@ -133,8 +133,11 @@ memory set that queues a graph waits for it too ([rolling upgrades rule
 scope with no `build` row of its own into the graph the older build serves for it, by
 the namespace-wide `build` row, and the budget counts that graph and that build. Once
 none is live, each scope whose method is `hnsw` builds its own graph from an empty
-partition, and its searches scan until that graph is ready; the build's hourly sweep
-deletes the namespace-wide `build` row, whose cursor is a copy of a source key.
+partition, and its searches scan until that graph is ready. A scope does not take the
+namespace-wide `build` row for its own: that row's walk cursor, counts and graph figures
+cover both scopes' partitions, so it vouches for neither scope alone, and two scopes
+reading it would count one graph twice in the budget. The build's hourly sweep deletes
+that row, whose cursor is a copy of a source key.
 
 The `chunks` scope is the namespace's memory chunks in `memory_chunks`. Its `configured`
 is the first of `hnsw`, `ivf`, `codes_first` and `exact` that either memory scope is

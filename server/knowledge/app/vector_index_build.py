@@ -61,8 +61,8 @@ HOOKS = build.BuildHooks(
 )
 DOCUMENTS = build.Plane(
     docs.DOCUMENT_INDEX,
-    repo,
-    HOOKS,
+    store_of=lambda _scope: repo,
+    hooks=HOOKS,
     batch_rows=docs.FILL_BATCH_ROWS,
     spare_keys=docs.CANDIDATE_SPARE_KEYS,
     parse_key=docs.parse_key,

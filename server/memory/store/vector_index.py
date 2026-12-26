@@ -540,9 +540,13 @@ def _search_settings(candidate_list: int, seconds: int) -> dict[str, Any]:
 class ScopeStore:
     """The build's statements on one scope's partitions of a namespace's index
     (`build.IndexStore`, `MEMORY_INDEX.scopes`): each reads and writes the rows of
-    `scope` alone, in the index table, its staging table and the source."""
+    `scope` alone, in the index table, its staging table and the source. A scope that is
+    no build unit, the namespace-wide '' included, is refused: its statements would
+    match no row."""
 
     def __init__(self, scope: str) -> None:
+        if scope not in MEMORY_INDEX.scopes:
+            raise ValueError(f"{MEMORY_INDEX.index_name} has no build unit of scope {scope!r}")
         self.scope = scope
 
     def _of(self, org: str, namespace: str, model: str) -> dict[str, Any]:

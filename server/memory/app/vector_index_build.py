@@ -49,7 +49,7 @@ HOOKS = build.BuildHooks(
 )
 MEMORY = build.Plane(
     MEMORY_INDEX,
-    store=None,
+    store_of=repo.ScopeStore,
     hooks=HOOKS,
     batch_rows=memory_index.FILL_BATCH_ROWS,
     spare_keys=memory_index.CANDIDATE_SPARE_KEYS,
@@ -58,7 +58,6 @@ MEMORY = build.Plane(
     indexes=INDEX_SPECS,
     orphans=repo.orphans,
     leg_of=memory_index.leg_of,
-    scoped=repo.ScopeStore,
 )
 
 

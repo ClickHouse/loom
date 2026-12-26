@@ -105,6 +105,14 @@ class IndexSpec:
     # always built apart.
     scopes_migration: int = 0
 
+    def __post_init__(self) -> None:
+        # Postgres's build state reads and writes a namespace's bare rows alone
+        # (`pg_state`): a scope's build would overwrite the namespace's `build` row.
+        if self.scopes and self.state_in_postgres:
+            raise ValueError(
+                f"{self.index_table}: an index built per scope keeps no Postgres state"
+            )
+
     @property
     def index_name(self) -> str:
         """The index table without its database, as `system` tables name it."""

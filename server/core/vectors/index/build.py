@@ -1,8 +1,9 @@
 """The build of a namespace's vector index: what one pass decides and does, for any
-source table. A plane hands it a `Plane`: its `IndexSpec`, its `IndexStore` (the
-statements on its source and index tables), its `BuildHooks` (the erasure steps, the
-embedder's model and the worker's pass context, none of which core may import) and its
-own rules: the batch size, the spare keys of a search, its key and its dead-row bound.
+source table. A plane hands it a `Plane`: its `IndexSpec`, the `IndexStore` of each
+build unit (the statements on its source and index tables), its `BuildHooks` (the
+erasure steps, the embedder's model and the worker's pass context, none of which core
+may import) and its own rules: the batch size, the spare keys of a search, its key and
+its dead-row bound.
 
 Writes keep an index complete from the moment a namespace's method is `hnsw`. The
 build copies what was there before into the plane's staging table, waits for its
@@ -423,9 +424,10 @@ class Plane:
     """One plane's index, as the build takes it."""
 
     spec: IndexSpec
-    # The store of a namespace's build; None for a spec that builds its scopes apart
-    # (`scoped`).
-    store: IndexStore | None
+    # The store a build unit's statements go to, by its scope: the namespace's for a
+    # spec with no scopes, and for one that builds its scopes apart (`IndexSpec.scopes`)
+    # the scope's, every statement of which reads and writes that scope's rows.
+    store_of: Callable[[str], IndexStore]
     hooks: BuildHooks
     # The rows one fill statement copies, about.
     batch_rows: int
@@ -454,20 +456,6 @@ class Plane:
     # The leg a key's row is of, for an index that holds the vectors of more than one
     # column: the recall check scores each leg apart. '' for an index of one.
     leg_of: Callable[[Key], str] = lambda _key: ""
-    # The store of one scope's partitions, for a spec that builds its scopes apart
-    # (`IndexSpec.scopes`): every statement of it reads and writes that scope's rows.
-    scoped: Callable[[str], IndexStore] | None = None
-
-    def store_of(self, scope: str) -> IndexStore:
-        """The store a build unit's statements go to: its scope's, or the plane's for a
-        namespace's build."""
-        if not scope:
-            store = self.store
-        else:
-            store = self.scoped(scope) if self.scoped is not None else None
-        if store is None:
-            raise ValueError(f"{self.spec.index_name} has no build unit of scope {scope!r}")
-        return store
 
 
 @dataclass
@@ -1821,10 +1809,11 @@ async def sweep(plane: Plane, states: Sequence[IndexState], *, disabled: bool = 
     off for the deployment, drop again the partitions of every build unit the build
     turned off: a process that had not read the setting may have written index rows
     since. Of a spec whose scopes build apart from a migration on
-    (`IndexSpec.scopes_migration`), delete the namespace-wide `build` row a process below
-    it wrote: no build unit reads or rewrites it, and its cursor is a copy of a source
-    key; the pass sweeps only once no such process is live (`_older_build_holds`). How
-    many namespaces and units it cleared."""
+    (`IndexSpec.scopes_migration`), delete each namespace-wide `build` row a process
+    below it wrote, read from that slot alone (`state.read_slots`): no build unit reads
+    or rewrites it, and its cursor is a copy of a source key; the pass sweeps only once
+    no such process is live (`_older_build_holds`). How many namespaces and units it
+    cleared."""
     swept = 0
     for org, namespace in await plane.orphans():
         await _drop(plane, org, namespace)
@@ -1843,10 +1832,9 @@ async def sweep(plane: Plane, states: Sequence[IndexState], *, disabled: bool = 
         elif disabled and state.method == vi.HNSW and state.build == vi.OFF:
             await _drop(plane, state.org, state.namespace, state.scope)
     if plane.spec.scopes_migration:
-        for whole in await index_state.whole_build_states(plane.spec):
-            if whole.build:
-                await _delete_build_row(plane, whole.org, whole.namespace, vi.BUILD)
-                swept += 1
+        for row in await index_state.read_slots(plane.spec, (vi.BUILD,)):
+            await _delete_build_row(plane, str(row["org"]), str(row["namespace"]), vi.BUILD)
+            swept += 1
     return swept
 
 
@@ -1992,7 +1980,8 @@ async def run_once(plane: Plane) -> dict[str, int]:
         # A process below the migration builds each namespace whole, under rows this
         # build does not read: a unit's partitions may hold its graph, so none is turned
         # off and none of its staging partitions is swept until none is live.
-        outcome[WAITING_FLEET] += len(offs)
+        if offs:
+            outcome[WAITING_FLEET] += len(offs)
         offs, swept = [], False
     for state in offs:
         if state.method in _TURNED_OFF:

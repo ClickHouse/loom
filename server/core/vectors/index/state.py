@@ -268,8 +268,12 @@ class StateSql(NamedTuple):
     # build unit whose method is `hnsw`, ready, or ready once and catching up), summed
     # over the deployment, over the org `{org}` and over its namespace `{ns}`, or that
     # namespace's `{scope}` of a spec with scopes: a caller that weighs the memory budget
-    # reads three sums and no namespace's row.
+    # reads three sums and no namespace's row. `graph_bytes_held_whole` adds, of a spec
+    # with scopes, each namespace's whole build as a unit of scope '', for a read while a
+    # process below `IndexSpec.scopes_migration` is live (`whole_builds_live`); it is
+    # `graph_bytes_held` of a spec with no scopes.
     graph_bytes_held: str
+    graph_bytes_held_whole: str
     # A `build` row, in the layers of `write_layered_sql`.
     write_build: str
     # A `purge` row of the namespace, newer than the one it holds: the slot has one row
@@ -309,17 +313,31 @@ _AGED = (
 )
 
 
+def _unit_kinds_sql(spec: IndexSpec, own: Sequence[str], shared: Sequence[str]) -> str:
+    """The columns that file a row, repeated for each scope of a spec with scopes
+    (`scope`), under that scope's build unit: `kind`, the slot kind the unit reads it as
+    (`domain.unit_slot`), of its own rows of the kinds `own` and the namespace's of
+    `shared`, '' for a row that is none of its; and `preferred`, the rank of a `method`
+    row: its own row with a value, the namespace's, its own row with none."""
+    mine = ", ".join(
+        f"slot = concat('{scope_prefix(kind, spec.scope_class)}', scope), '{kind}'" for kind in own
+    )
+    return (
+        f"multiIf({mine}, {slot_is(shared)}, slot, '') AS kind, "
+        f"if(slot = '{METHOD}', 1, if(value != '', 2, 0)) AS preferred"
+    )
+
+
 def build_state_sql(spec: IndexSpec) -> str:
     """One row per build unit that holds a state row, of the spec's state table: the
     newest row of each slot it reads, and every age the build decides on, computed from
     ClickHouse's own clock; `<where>` stands for a narrower scope. A namespace is one
     unit, under the bare slots. Of a spec with scopes (`IndexSpec.scopes`) each scope is
     one, under `scope`: the inner read repeats each row for each scope, as the slot kind
-    the unit reads it as (`domain.unit_slot`), its own `method`, `build` and `reset` rows
+    the unit reads it as (`_unit_kinds_sql`), its own `method`, `build` and `reset` rows
     and the namespace's `method`, `reset`, `purge` and `purge_due`; another scope's row
     and the bare `build` row are none of its. Its method is its own row's unless that
-    is empty, else the namespace's (`preferred` ranks them: its own row with a value,
-    the namespace's, its own row with none); its reset is the newer of its own and the
+    is empty, else the namespace's; its reset is the newer of its own and the
     namespace's, an erasure's drop to come being the namespace's."""
     t = spec.state_table
     if not spec.scopes:
@@ -334,12 +352,6 @@ def build_state_sql(spec: IndexSpec) -> str:
             "GROUP BY org, namespace ORDER BY org, namespace"
         )
     scopes = ", ".join(f"'{scope}'" for scope in spec.scopes)
-    own = {
-        kind: f"concat('{scope_prefix(kind, spec.scope_class)}', scope)"
-        for kind in (METHOD, RESET, BUILD)
-    }
-    kinds = ", ".join(f"slot = {own[kind]}, '{kind}'" for kind in own)
-    shared = ", ".join(f"'{kind}'" for kind in (METHOD, RESET, PURGE, PURGE_DUE))
     return (
         "SELECT org, namespace, scope, "
         f"argMaxIf(value, preferred, kind = '{METHOD}') AS method, "
@@ -350,9 +362,8 @@ def build_state_sql(spec: IndexSpec) -> str:
             "kind", f"argMaxIf(JSONExtractString(detail, 'reason'), written_at, kind = '{RESET}')"
         )
         + " FROM (SELECT *, "
-        f"multiIf({kinds}, slot IN ({shared}), slot, '') AS kind, "
-        f"if(slot = '{METHOD}', 1, if(value != '', 2, 0)) AS preferred "
-        f"FROM ({_AGED}, arrayJoin([{scopes}]) AS scope FROM {t} FINAL<where>)) "
+        + _unit_kinds_sql(spec, (METHOD, RESET, BUILD), (METHOD, RESET, PURGE, PURGE_DUE))
+        + f" FROM ({_AGED}, arrayJoin([{scopes}]) AS scope FROM {t} FINAL<where>)) "
         "WHERE kind != '' GROUP BY org, namespace, scope ORDER BY org, namespace, scope"
     )
 
@@ -364,11 +375,12 @@ def _whole_build_state_sql(spec: IndexSpec) -> str:
     return build_state_sql(replace(spec, scopes=()))
 
 
-def _graph_bytes_held_sql(spec: IndexSpec) -> str:
-    """`StateSql.graph_bytes_held`. Of a spec with scopes, the units' rows of
-    `build_state_sql`, the unit's own sum under `namespace_bytes`, and with `{whole}`
-    (`whole_builds_live`) each namespace's whole build as a unit of scope ''
-    (`_whole_build_state_sql`)."""
+def _graph_bytes_held_sql(spec: IndexSpec, *, whole: bool = False) -> str:
+    """`StateSql.graph_bytes_held`, and `graph_bytes_held_whole` with `whole`. Of a spec
+    with scopes, each unit's `method`, `build` and `build_detail` read from its own
+    `method` and `build` rows and the namespace's `method` (`_unit_kinds_sql`), the
+    unit's own sum under `namespace_bytes`; with `whole`, each namespace's whole build,
+    its namespace-wide `method` and `build` rows, as a unit of scope '' beside them."""
     t = spec.state_table
     sums = "SELECT sum(bytes) AS deployment, sumIf(bytes, org = {org:String}) AS org_bytes, "
     if not spec.scopes:
@@ -385,17 +397,34 @@ def _graph_bytes_held_sql(spec: IndexSpec) -> str:
             f"WHERE slot = '{METHOD}' AND value = '{HNSW}'))"
         )
     keeps = _keeps_old_graph_sql("build", "build_detail")
-    units = build_state_sql(spec).replace("<where>", "")
-    whole = _whole_build_state_sql(spec).replace("<where>", " WHERE {whole:Bool}")
+    scopes = ", ".join(f"'{scope}'" for scope in spec.scopes)
+    # Every `method` row of a namespace and each scope's `build` row.
+    read = slot_is(
+        (*unit_slots(spec, METHOD), *(unit_slot(spec, BUILD, scope) for scope in spec.scopes))
+    )
+    units = (
+        "SELECT org, namespace, scope, "
+        f"argMaxIf(value, preferred, kind = '{METHOD}') AS method, "
+        f"anyIf(value, kind = '{BUILD}') AS build, anyIf(detail, kind = '{BUILD}') AS build_detail "
+        f"FROM (SELECT *, {_unit_kinds_sql(spec, (METHOD, BUILD), (METHOD,))} "
+        f"FROM (SELECT org, namespace, slot, value, detail, arrayJoin([{scopes}]) AS scope "
+        f"FROM {t} FINAL WHERE {read})) "
+        "WHERE kind != '' GROUP BY org, namespace, scope"
+    )
+    if whole:
+        units += (
+            " UNION ALL SELECT org, namespace, '' AS scope, "
+            f"anyIf(value, slot = '{METHOD}') AS method, anyIf(value, slot = '{BUILD}') AS build, "
+            f"anyIf(detail, slot = '{BUILD}') AS build_detail "
+            f"FROM {t} FINAL WHERE {slot_is((METHOD, BUILD))} GROUP BY org, namespace"
+        )
     return (
         sums + "sumIf(bytes, org = {org:String} AND namespace = {ns:String} AND scope = "
         "{scope:String}) AS namespace_bytes "
         f"FROM (SELECT org, namespace, scope, if({keeps}, "
         f"JSONExtractUInt(build_detail, '{GRAPH}', '{GRAPH_BYTES}'), "
         f"JSONExtractUInt(build_detail, '{GRAPH_BYTES}')) AS bytes "
-        f"FROM (SELECT org, namespace, scope, method, build, build_detail FROM ({units}) "
-        f"UNION ALL SELECT org, namespace, '' AS scope, method, build, build_detail "
-        f"FROM ({whole})) "
+        f"FROM ({units}) "
         f"WHERE method = '{HNSW}' AND (build = '{READY}' OR JSONHas(build_detail, '{READY_AT}') "
         f"OR {keeps}))"
     )
@@ -468,6 +497,7 @@ def sql(spec: IndexSpec) -> StateSql:
         org_build_states=build_state.replace("<where>", " WHERE org = {org:String}"),
         whole_build_states=_whole_build_state_sql(spec).replace("<where>", ""),
         graph_bytes_held=_graph_bytes_held_sql(spec),
+        graph_bytes_held_whole=_graph_bytes_held_sql(spec, whole=True),
         write_build=write_layered_sql(t, BUILD),
         write_purge=(
             f"INSERT INTO {t} {_STATE_COLUMNS} "
@@ -656,10 +686,12 @@ async def graph_bytes_held(
     graph each namespace's whole build keeps counts too, as a unit of scope ''."""
     if in_postgres(spec):
         return await pg_state.graph_bytes_held(org, namespace)
-    params: dict[str, Any] = {"org": org, "ns": namespace}
+    statement, params = sql(spec).graph_bytes_held, {"org": org, "ns": namespace}
     if spec.scopes:
-        params |= {"scope": scope, "whole": await whole_builds_live(spec)}
-    row = await (ch or _default_client()).query_one(sql(spec).graph_bytes_held, params) or {}
+        params["scope"] = scope
+        if await whole_builds_live(spec):
+            statement = sql(spec).graph_bytes_held_whole
+    row = await (ch or _default_client()).query_one(statement, params) or {}
     return HeldBytes(
         int(row.get("deployment") or 0),
         int(row.get("org_bytes") or 0),
