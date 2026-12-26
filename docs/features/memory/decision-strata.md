@@ -177,8 +177,11 @@ read serves, without the passages reads leave out
 ([hidden text](../knowledge.md#hidden-text)). A span in a turn counts the stored text by
 the turn map's offsets, the offsets of the turn ranges `knowledge.get` serves, with those
 passages read as blanks: where a read leaves a passage out before a turn, its `content`
-no longer lines up with those ranges. A name a span marks is read from that text, so none is read from a hidden passage, and a copy the reads withhold
-holds no text here. An item's settled gold is its adjudication, else the first of two
+no longer lines up with those ranges. A name a span marks is read from that text, so
+none is read from a hidden passage. The text is read at the item's pinned revision: a
+copy the reads withhold, and a document now at another revision, such as a drifted one,
+hold no text here, so no span of the whole text of a drifted document without a turn
+map passes the check, a pointer's included. An item's settled gold is its adjudication, else the first of two
 labels that agree. Each item reads `claimed`, `labelled` (the caller's label is in),
 `agreed`, `needs_adjudication`, `adjudicated`, `reviewed` (a decision a person's review
 stands on) or `drifted`.
