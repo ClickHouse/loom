@@ -43,11 +43,11 @@ at its TTL, while every change of an alias moves the grants watermark, which dro
 grant maps everywhere within `acl_watermark_poll_seconds` (`alias_rows.write`).
 
 Reads are cached per (org, subject) for `grant_cache_ttl_seconds` from the read's
-start, the bound other processes see a grant change within: the auth context, the
-login widening and the restricted gate each ask once per request. A change to a
-row's spellings calls `invalidate`, and a link or an unlink of an email or a
-change of an alias `invalidate_org`; each clears this process's entries only and
-bumps the org's `generation`, which other caches of the org's people key on.
+start, the bound other processes see a grant change within: the auth context and
+the restricted gate each ask once per request. A change to a row's spellings calls
+`invalidate`, and a link or an unlink of an email or a change of an alias
+`invalidate_org`; each clears this process's entries only and bumps the org's
+`generation`, which other caches of the org's people key on.
 `canonical_subject`, which picks the subject a grant is written under, reads
 the directory itself, `alias_holders` reads the persons a list of addresses, and the
 addresses granted on some namespaces, name as verified aliases, as the grant folds read
@@ -68,7 +68,7 @@ from server.auth.fail_closed import note_unreadable
 from server.core.ascii_case import ascii_lower
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
-from server.core.principals import account_address_refusal, has_aliases, is_public
+from server.core.principals import PUBLIC, account_address_refusal, has_aliases, is_public
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 from server.settings.catalog import alias_max_cap
@@ -97,11 +97,12 @@ def grant_spellings(subject: str, tied: Iterable[str]) -> list[str]:
     alone, as the gate's grant map ranks it (`grant_cache._read`), and an account made
     before that name was reserved ties it to its person. So `public` is left out for every
     other subject, and the public principal's rows are those under its own subject, never
-    the ones under that person's email. The tie itself keeps `public`: it still names the
+    the ones under that person's email: `public` as its rows store it, whatever case or
+    padding `subject` spells it with. The tie itself keeps `public`: it still names the
     person's accounts, the rows they wrote and the tokens they made, and a revocation or
     an erasure reaches it."""
     if is_public(subject):
-        return [subject]
+        return [PUBLIC]
     return account_grant_spellings(tied)
 
 

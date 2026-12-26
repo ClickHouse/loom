@@ -834,7 +834,8 @@ async def owners_complete(org: str, rows: dict[str, dict[str, Any]], caller: str
     ]
     if not asked:
         return set()
-    # A row under `public` is the public principal's: another holder, whoever asks.
+    # A row under `public` is the public principal's: another holder to every caller but
+    # one named `public`, a name only a server with sign-in off takes from a request.
     own = grant_spellings(caller, await subject_aliases(org, caller))
     held = await grants_repo.held_by_others(org, asked, own, ch=get_client())
     return set(asked) - held

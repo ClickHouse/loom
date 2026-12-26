@@ -483,11 +483,13 @@ async def test_a_revoke_of_public_takes_the_public_rows_alone(
 def test_the_spellings_that_hold_a_subjects_grants_leave_it_to_the_public_principal() -> None:
     """Fails when `public` counts among the spellings whose grant rows are a person's, or
     a person's email among the public principal's: the directory ties the two both ways
-    for an account made before the name was reserved."""
+    for an account made before the name was reserved. Fails also when the public
+    principal's rows are read under the spelling a request gave, its padding included,
+    and not under the subject `public` they are stored under."""
     assert aliases.grant_spellings(_ADDRESS, [_ADDRESS, "public", " Public "]) == [_ADDRESS]
     assert aliases.grant_spellings("ann", ["ann", "Ann@x.io"]) == ["ann", "Ann@x.io"]
     for principal in ("public", " Public"):
-        assert aliases.grant_spellings(principal, [principal, _ADDRESS]) == [principal]
+        assert aliases.grant_spellings(principal, [principal, _ADDRESS]) == ["public"]
 
 
 def test_an_account_under_it_holds_the_rows_under_its_other_spellings_alone() -> None:
@@ -550,8 +552,9 @@ def reads(directory: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> I
 
 
 _Read = Callable[[_Reads], Awaitable[Any]]
-# Each reader of a subject's grants, with the parameter its statement matches a grant
-# row's subject against.
+# The readers of a subject's grants this file drives, each with the parameter its
+# statement matches a grant row's subject against: those keyed by the caller, `_ADDRESS`,
+# or by a token that inherits from them. A reader that is not listed here is not checked.
 _GRANT_READS: dict[str, tuple[_Read, str]] = {
     "personal_namespace": (
         lambda ch: personal_namespace.ensure_personal_namespace_cached(
