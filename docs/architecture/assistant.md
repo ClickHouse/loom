@@ -444,7 +444,10 @@ no class of the item or of the row it read the people from, and a decision's tit
 speaker are its source document's words. That covers a document's title taken from its
 live row when the read carried none, and a decision's statement, which is the `snippet`
 when a memory read's row is the item. A decision's `line` is fenced whole, the origin and
-date Loom writes into it included. Over HTTP they are served as built.
+date Loom writes into it included. A help, live or sql citation copies no item's text and
+is not fenced: a live citation's `operation_title` is the title the host gave the
+operation, and a sql citation's `doc_sets[].tags` are the tags the answer's own call
+filtered on. Over HTTP they are served as built.
 
 ### Citing a document-set statement
 

@@ -452,7 +452,10 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # (`ProcedureReviseOutput.steps`, `ProcedureForkOutput.steps`), the steps no run took
     # or its runs fail on and the transitions its runs fail on, each written with the ids
     # of its two nodes (`ProcedureEvolveOutput`); and a copied decision's maker and owner
-    # a read of its row serves (`DecisionPeopleOptional`)
+    # a read of its row serves (`DecisionPeopleOptional`). A record that names its class
+    # itself is fenced by this entry wherever it sits, as it is served alone: an entry of
+    # `memory.bulk_get`, held under its memory key, is fenced as `memory.get` serves the
+    # row
     "": frozenset(
         {
             "answer",
@@ -505,6 +508,20 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # inside the answer that names the procedure's class
     "failure_notes": frozenset({"note"}),
 }
+# A decision's people fields, each by the field beside it that says how it is known
+# (`DecisionPeopleFields`).
+PEOPLE_BASIS_FIELDS: Final[Mapping[str, str]] = {
+    "decision_maker": "decision_maker_basis",
+    "owner": "owner_basis",
+}
+# The bases of a person a decision's writer or a person signed in gave
+# (`decision_people.record_basis`): sent with no support, set by a person, or the writing
+# agent or person itself. A `stated` person is one a source's quote names, its words as
+# the quote says them (a mined decision's maker and owner, `decision_extract._agreed`), and
+# a `field` person one a source's own field names, so either is fenced wherever a copied
+# decision's would be (`UNTRUSTED_FIELDS_UNDER`), whatever the row's class; so is a person
+# served with no basis, which can be either.
+WRITER_BASES: Final = frozenset({"asserted", "reviewed", "self"})
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key.
 UNFENCED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # the title of an outline's entry, which is the section's heading, held as written in
@@ -551,25 +568,30 @@ def fenced_line(label: str, text: str, chars: int | None = None) -> str:
 
 
 def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
-    """`value` with the text fields (`UNTRUSTED_TEXT_FIELDS`, and on a record under a key
-    of `UNTRUSTED_FIELDS_UNDER` its fields there, but not the fields under a key of
+    """`value` with the text fields (`UNTRUSTED_TEXT_FIELDS`, and on a record under a
+    key of `UNTRUSTED_FIELDS_UNDER` its fields there, but not the fields under a key of
     `UNFENCED_FIELDS_UNDER`) of every untrusted mapping, at any depth, fenced
     (`_fenced_text`); and how many strings were fenced. A mapping is untrusted when its
     `source_class` is (`UNTRUSTED_CLASSES`): a document, a passage, a live result or a
     memory, a memory `memory.copy_to` copied included, since a read cannot tell it from
     an import; when it names a class Loom does not know, wherever it sits
-    (`provenance.fenced_class`); or when it names no class, an empty one, one that is not
-    a string or `unknown` (`ifc.UNKNOWN`, what a use guidance names for a row whose class
-    it cannot name), inside an untrusted one (a chat document's `discussion`, a draft
-    whose write declared none), so `unknown` adds no fence at the top of an answer or
-    inside a trusted mapping. A list of records under a field of `RECORD_LIST_FIELDS` is
-    fenced record by record. A table of items is fenced as the items its rows stand for
-    (`_fenced_table`). The fields of `UNTRUSTED_ANY_CLASS_FIELDS`, and on a record under
-    a key of `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` its fields there, are fenced on a mapping
-    of any class, but not below a field of `UNTRUSTED_KEYED_FIELDS` of a trusted one,
-    whose writer chose its keys (a memory's JSON value naming a `decision`). Pure: a part
-    that fences nothing is the same object, and only the containers above a fenced field
-    are copied."""
+    (`provenance.fenced_class`); or when it names no class, an empty one, one that is
+    not a string or `unknown` (`ifc.UNKNOWN`, what a use guidance names for a row whose
+    class it cannot name), inside an untrusted one (a chat document's `discussion`, a
+    draft whose write declared none), so `unknown` adds no fence at the top of an answer
+    or inside a trusted mapping. A mapping that names its class itself is fenced as it
+    is served alone, by the fields `UNTRUSTED_FIELDS_UNDER` names for the answer ('') as
+    well as for its key, so an entry held under a map's key (a memory key) is fenced
+    too. A decision's person whose basis is no writer's (`WRITER_BASES`) is fenced,
+    whatever the class, where a copied decision's would be. A list of records under a
+    field of `RECORD_LIST_FIELDS` is fenced record by record. A table of items is fenced
+    as the items its rows stand for (`_fenced_table`). The fields of
+    `UNTRUSTED_ANY_CLASS_FIELDS`, and on a record under a key of
+    `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` its fields there, are fenced on a mapping of any
+    class, but not below a field of `UNTRUSTED_KEYED_FIELDS` of a trusted one, whose
+    writer chose its keys (a memory's JSON value naming a `decision`). Pure: a part that
+    fences nothing is the same object, and only the containers above a fenced field are
+    copied."""
     return _fence(value, nonce, False, "")
 
 
@@ -595,6 +617,8 @@ def _fence(
     if isinstance(value, Mapping):
         untrusted = _untrusted_class(value.get("source_class"), untrusted)
         scoped = UNTRUSTED_FIELDS_UNDER.get(under, frozenset())
+        if _names_class(value.get("source_class")):
+            scoped |= UNTRUSTED_FIELDS_UNDER.get("", frozenset())
         any_class = frozenset() if own else _any_class_under(under)
         unfenced = UNFENCED_FIELDS_UNDER.get(under, frozenset())
         columns = None if own else _table_columns(value)
@@ -609,7 +633,7 @@ def _fence(
                 new, n = _fence(item, nonce, untrusted, str(key), own=own)
             elif untrusted and (key in UNTRUSTED_TEXT_FIELDS or key in scoped):
                 new, n = _fenced_text(item, str(key), nonce)
-            elif key in any_class:
+            elif key in any_class or (not own and key in scoped and _sourced(value, key)):
                 new, n = _fenced_text(item, str(key), nonce)
             elif isinstance(item, Mapping | list | tuple):
                 held = own or (not untrusted and key in UNTRUSTED_KEYED_FIELDS)
@@ -631,6 +655,13 @@ def _fence(
                 count += n
         return (value if out is None else out), count
     return value, 0
+
+
+def _sourced(record: Mapping[Any, Any], key: Any) -> bool:
+    """Whether `key` of `record` is a decision's person whose basis is no writer's
+    (`WRITER_BASES`): a source's words, or a person served with no basis."""
+    basis = PEOPLE_BASIS_FIELDS.get(key)
+    return basis is not None and record.get(basis) not in WRITER_BASES
 
 
 def _any_class_under(under: str) -> frozenset[str]:
@@ -755,9 +786,15 @@ def _untrusted_class(source_class: Any, default: bool) -> bool:
     names for a row that stores no class and says nothing of its trust. Any other string
     is read as a read names it (`provenance.fenced_class`): a class Loom knows by its own
     trust, and one it does not know, which says nothing of who wrote the text, as copied."""
-    if not isinstance(source_class, str) or not source_class or source_class == UNKNOWN:
+    if not _names_class(source_class):
         return default
     return fenced_class(source_class) in UNTRUSTED_CLASSES
+
+
+def _names_class(source_class: Any) -> bool:
+    """Whether `source_class` names a class of its own: a string that is not empty and not
+    `unknown` (`ifc.UNKNOWN`)."""
+    return isinstance(source_class, str) and bool(source_class) and source_class != UNKNOWN
 
 
 def _fenced_text(value: Any, label: str, nonce: str) -> tuple[Any, int]:
