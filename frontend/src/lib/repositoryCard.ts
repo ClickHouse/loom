@@ -1,4 +1,10 @@
-import type { CodeRepoSetAccessResult, CodeRepoSummary, InheritanceBlockedBy, InheritancePreview } from "../api";
+import type {
+  CodeRepoPrDecisions,
+  CodeRepoSetAccessResult,
+  CodeRepoSummary,
+  InheritanceBlockedBy,
+  InheritancePreview,
+} from "../api";
 import { ApiError } from "./errors";
 import { creatorJoins, joinState, joinsThroughCreator, type JoinState } from "./joinActions";
 import {
@@ -404,6 +410,20 @@ export const TRUNK_CHANGE_REACHES =
  *  each branch then has controls of its own. */
 export function trunkOf(facet: Pick<CodeFacet, "branches">): CodeRepoSummary | undefined {
   return facet.branches.find((b) => b.readable !== false && !!b.namespace && b.trunk_namespace === b.namespace);
+}
+
+/** The listed rows whose namespace holds documents, each once: one for a repository, and one
+ *  for each remote configured under the card's name. */
+export function docsRows(branches: readonly CodeRepoSummary[]): CodeRepoSummary[] {
+  const hosts = new Set(branches.map((b) => b.docs_namespace).filter(Boolean));
+  return branches.filter((b) => hosts.has(b.namespace));
+}
+
+/** The PR decision switches the rows carry, those of one namespace once. */
+export function prDecisionSwitches(branches: readonly CodeRepoSummary[]): CodeRepoPrDecisions[] {
+  const byNamespace = new Map<string, CodeRepoPrDecisions>();
+  for (const { pr_decisions: s } of branches) if (s && !byNamespace.has(s.namespace)) byNamespace.set(s.namespace, s);
+  return [...byNamespace.values()];
 }
 
 /** The listed branches of the trunk `trunk` that take its readers, which a change of the

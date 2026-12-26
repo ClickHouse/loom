@@ -18,7 +18,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from server.code.domain.index.remote import AmbiguousHost, entry_tag, parse_remote
+from server.code.domain.index.remote import AmbiguousHost, entry_tag, parse_remote, remote_repo
 from server.code.domain.index.repos import RepoConfig
 from server.settings import settings
 
@@ -163,9 +163,11 @@ def forge_host(cfg: RepoConfig) -> str:
 
 
 def display_repo(cfg: RepoConfig) -> str:
-    """The repository as coverage names it: `github.com/o/r`, or `cfg.repo`, which keeps
-    the host of any other forge. Never `cfg.label`, which is org/namespace."""
-    return f"github.com/{cfg.remote_repo}" if cfg.provider == "github" else cfg.repo
+    """The repository as coverage and a merged PR's citation name it, by its remote:
+    `github.com/o/r`, the host kept for any other forge. Never `cfg.label`, which is
+    org/namespace."""
+    repo = remote_repo(cfg.repo, cfg.git_remote)
+    return f"github.com/{repo}" if cfg.provider == "github" else repo
 
 
 def fix_text(cov: EventCoverage) -> str:

@@ -1037,6 +1037,9 @@ its attached documents, as **Markdown files as documents**:
   shows no section.
 - Removing a repository or a branch whose documents are in a collection shows the two
   steps with **Open Documents**, which opens the repository at this section.
+- Where a fork is configured under its original's `repo`, the opened repository shows the
+  documents, their sources and the PR decision switches of each remote apart, under the
+  namespace that holds them.
 
 The repository's list of attached documents leaves the file documents out. The card's
 list and the `docs` section of `code.context_pack` call `knowledge.list` with

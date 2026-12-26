@@ -122,17 +122,28 @@ class _Cli:
         monkeypatch.setattr(pr_decision_reads, "heads", heads)
 
 
+@pytest.mark.parametrize(
+    ("remote", "forge", "repo"),
+    [
+        ("", "", "github.com/acme/shop"),
+        ("https://git.example.com/fork/shop.git", "forgejo", "git.example.com/fork/shop"),
+    ],
+)
 def test_extract_pr_too_short_calls_no_model(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    remote: str,
+    forge: str,
+    repo: str,
 ) -> None:
     """A description that is only its Loom decisions block is too short: read-back would
     call no model, and neither does the command."""
-    stub = _Cli(monkeypatch)
+    stub = _Cli(monkeypatch, remote=remote, forge=forge)
     monkeypatch.setattr(settings, "code_pr_decisions_min_chars", 280)
     assert len(BLOCK) > 280 and isinstance(pr_block.find_block(BLOCK), pr_block.Found)
     assert cli._cmd_extract_pr(_args()) == 0
     out = capsys.readouterr().out
-    assert "pr:github.com/acme/shop#7: too short" in out
+    assert f"pr:{repo}#7: too short" in out
     assert "read-back calls no model" in out
     assert stub.forge_reads == 1 and stub.extracted == []
 

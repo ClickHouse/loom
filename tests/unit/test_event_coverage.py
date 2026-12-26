@@ -17,6 +17,7 @@ from server.code.domain.event_coverage import (
     CoverageCause,
     coverage_cause,
     coverage_for,
+    display_repo,
     fix_text,
     forge_host,
     gap_of,
@@ -234,6 +235,21 @@ def test_a_forge_cause_names_its_own_host() -> None:
     assert cov.reason == "git.example.internal remotes have merged PRs only in Loom"
     assert cov.repo == "git.example.internal/o/r"  # never the entry's org/namespace label
     assert gap_of(cov) is None
+
+
+@pytest.mark.parametrize(
+    ("repo", "remote", "shown"),
+    [
+        ("acme/shop", "https://git.example.com/fork/shop.git", "git.example.com/fork/shop"),
+        ("acme/shop", "https://gitlab.com/fork/shop.git", "gitlab.com/fork/shop"),
+        ("acme/shop", "https://github.com/fork/shop.git", "github.com/fork/shop"),
+        # the name stays where it is the remote's in other letters, or no remote says one
+        ("git.example.com/Acme/Shop", "https://git.example.com/acme/shop", "git.example.com/Acme/Shop"),
+        ("git.example.com/acme/shop", "/srv/shop.git", "git.example.com/acme/shop"),
+    ],
+)  # fmt: skip
+def test_a_repository_is_named_by_its_remote(repo: str, remote: str, shown: str) -> None:
+    assert display_repo(repo_config(repo=repo, git_remote=remote)) == shown
 
 
 # --- the code-app read --------------------------------------------------------------

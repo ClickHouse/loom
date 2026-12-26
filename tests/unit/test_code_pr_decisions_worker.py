@@ -34,6 +34,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_text
 from server.llm import customer
 from server.memory.app.decision_extract import Dropped, ExtractReport, RecordReport
+from server.memory.domain.lineage import is_pr_address, pr_citation
 from server.observability import cost_accumulator
 from server.settings import settings
 from server.workers import pass_context
@@ -828,6 +829,25 @@ async def test_the_remotes_own_pull_request_is_what_is_read(
     assert result.prs_skipped_replaced == (0 if read else 1)
     row = world.queue.row(7)
     assert (row.state, row.body) == ("read" if read else "skipped", "")
+
+
+async def test_a_forgejo_fork_under_its_originals_name_is_cited_by_its_remote(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the citation names the original, or has no host: the lineage readers take
+    such an address for a document that is gone."""
+    cited: list[str] = []
+
+    async def extract(org: str, trunk: str, pr: Any, **kw: Any) -> ExtractReport:
+        cited.append(pr_citation(pr.repo, pr.number))
+        return _report("written")
+
+    monkeypatch.setattr(worker, "extract_pr", extract)
+    remote = "ssh://git@git.example.com:2222/fork/shop.git"
+    world.entries = [replace(world.entries[0], git_remote=remote, forge="forgejo")]
+    world.queue.add(7)
+    await worker.run_pass()
+    assert cited == ["pr:git.example.com/fork/shop#7"] and is_pr_address(cited[0])
 
 
 async def test_a_remote_that_does_not_answer_leaves_the_text_queued(
