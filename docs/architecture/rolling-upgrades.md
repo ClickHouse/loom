@@ -21100,7 +21100,8 @@ in ClickHouse as before.
      matched under its mirror (a `preview_doc` row in the state `mirror` and a
      `preview_runs` row with the keyed runs of their words there), judges a row's basis
      on its copies as on listed items, and records a row built only from copies `listed`,
-     `per_item` or `kept` with the mark `from_copies` rather than `mirrored`; N's
+     `per_item` or `kept` rather than `mirrored`, with the mark `from_copies` it sets on
+     every row whose basis rests on copies; N's
      `speaker.suppress` copies the run rows of each mirror the request includes into the
      saga, and N's `speaker.derived` erases a row built from a copy behind an included
      line that quotes the person there. N-1 (at 433) takes no copy for a source it erases
@@ -21137,9 +21138,8 @@ in ClickHouse as before.
      preview recorded a row hidden from them. A rollback from 436 to 433 keeps a row
      built only from copies that N's saga had not judged yet, leaves the `mirror` rows
      and the saga's copied run rows unread until the record's TTL, and reads no
-     `from_copies` mark: a key N recorded built only from copies reads
-     `covered_by_selection` to a later call of N-1's identifier search, and its
-     confirmation keeps both rows.
+     `from_copies` mark: a key N recorded with it reads `covered_by_selection` to a
+     later call of N-1's identifier search, and its confirmation keeps both rows.
      `tests/unit/test_speaker_derived_step.py` checks the confirmation's gate,
      `tests/unit/test_speaker_preview.py` the preview's,
      `tests/integration/test_speaker_erasure_per_item.py` a confirmation refused while a

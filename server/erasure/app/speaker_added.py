@@ -528,12 +528,12 @@ class Resolver:
 
 async def _covering(org: str, preview_id: str, keys: Sequence[str]) -> set[str]:
     """Of `keys`, those the preview recorded as a derived row or a decision, except in a
-    state of `speaker_derived.NOT_COVERING` or built only from the person's copies behind a
-    mirror line (`speaker_derived.FROM_COPIES`): a row the per-item check hides, whose
-    cover would tell the requester it was recorded, or one a confirmation that leaves the
-    copies' lines keeps, which would keep the requester's added row with it. An added row
-    of such a key reads as one the preview never recorded, which `speaker.added` erases
-    whatever lines the request includes."""
+    state of `speaker_derived.NOT_COVERING` or with a basis that rests on the person's
+    copies behind a mirror line (`speaker_derived.FROM_COPIES`): a row the per-item check
+    hides, whose cover would tell the requester it was recorded, or one a confirmation that
+    leaves the copies' lines keeps, which would keep the requester's added row with it. An
+    added row of such a key reads as one the preview never recorded, which `speaker.added`
+    erases whatever lines the request includes."""
     return await speaker_items.preview_keys(
         org,
         preview_id,

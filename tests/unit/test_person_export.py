@@ -1113,11 +1113,11 @@ async def test_an_export_that_asks_for_no_per_item_row_leaves_out_such_an_added_
     sends `include_per_item` true, left out when it sends false; another added row is
     served either way."""
     memory = ("sales", "bot", "-", "-", "notes")
-    for key in (
-        derived_rows.document_key("sales", "drive://sales/notes"),
-        derived_rows.memory_key_text("memory", memory),
+    for kind, key in (
+        ("document", derived_rows.document_key("sales", "drive://sales/notes")),
+        ("memory", derived_rows.memory_key_text("memory", memory)),
     ):
-        value = {"kind": "document", "state": "per_item", "per_item": True, "line": MIRROR}
+        value = {"kind": kind, "state": "per_item", "per_item": True, "line": MIRROR}
         record.put(speaker_items.PREVIEW_DERIVED, "sales", key, value)
     recorded = [
         ("sales", "drive://sales/notes", {"kind": "document", "label": ""}),

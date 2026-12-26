@@ -82,11 +82,13 @@ async def test_the_keys_a_record_holds_with_a_flag_set(tmp_path: Path) -> None:
         _row(PREVIEW, derived, "eng", "shown", "listed", per_item=True),
         _row(PREVIEW, derived, "eng", "plain", "listed"),
         _row(PREVIEW, derived, "eng", "unset", "listed", per_item=False),
+        _row(PREVIEW, derived, "eng", "kept", "kept"),
+        _row(PREVIEW, derived, "eng", "flagged", "kept", per_item=True),
         _row(OTHER, derived, "eng", "elsewhere", "listed", per_item=True),
     )
-    keys = ["hidden", "shown", "plain", "unset", "elsewhere"]
+    keys = ["hidden", "shown", "plain", "unset", "kept", "flagged", "elsewhere"]
     found = await speaker_items.preview_keys(ORG, PREVIEW, derived, keys, flag="per_item", ch=ch)  # type: ignore[arg-type]
-    assert found == {"hidden", "shown"}
+    assert found == {"hidden", "shown", "flagged"}
     left = await speaker_items.preview_keys(
         ORG,
         PREVIEW,
@@ -95,7 +97,7 @@ async def test_the_keys_a_record_holds_with_a_flag_set(tmp_path: Path) -> None:
         except_flag="per_item",
         ch=ch,  # type: ignore[arg-type]
     )
-    assert left == {"plain", "unset"}
+    assert left == {"plain", "unset", "kept"}
     both = await speaker_items.preview_keys(
         ORG,
         PREVIEW,
@@ -105,7 +107,7 @@ async def test_the_keys_a_record_holds_with_a_flag_set(tmp_path: Path) -> None:
         except_flag="per_item",
         ch=ch,  # type: ignore[arg-type]
     )
-    assert both == set()
+    assert both == {"kept"}  # in no state left out, without the flag
 
 
 async def test_a_record_holds_a_copy_by_its_state_on_a_document_row_of_a_mirror(

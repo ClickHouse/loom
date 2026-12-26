@@ -24,7 +24,7 @@ figure but its mirror line's) or `kept` (no basis on its sources, neither quotin
 person's words there nor naming them now). A document linked to a mirror whose copies the
 search read only up to its bound, other than to a copy it matched, is per-item by that
 mirror with no address (`_past_bound`). A `per_item` row covers no added row of its key
-(`speaker_added`), nor does one built only from copies (`FROM_COPIES`), which a
+(`speaker_added`), nor does one whose basis rests on copies (`FROM_COPIES`), which a
 confirmation that leaves their lines keeps, or a `mirrored` one an earlier build recorded
 (`MIRRORED`). The extractor's decisions are their own kind and never a derived row here.
 
@@ -113,9 +113,9 @@ HIDDEN_PER_ITEM: Final = "per_item"
 # as any row built from copies. This build's preview judges a copy as a listed item and
 # records no row in this state.
 MIRRORED: Final = "mirrored"
-# The key a recorded row's value sets true when every source of the row is one of the
-# person's copies behind a mirror line, whatever its state: a confirmation that leaves
-# their lines keeps it, so it covers no added row of its key (`speaker_added`).
+# The key a recorded row's value sets true when its basis rests on the person's copies
+# behind a mirror line (`_Found.from_copies`), whatever its state: a confirmation that
+# leaves their lines keeps it, so it covers no added row of its key (`speaker_added`).
 FROM_COPIES: Final = "from_copies"
 # The states of a recorded row that covers no added row of its key, which reads then as a
 # key the preview never recorded: the requester learns nothing of a row the per-item check
@@ -206,6 +206,8 @@ class _Found:
     # it quotes the person's words in one of its sources: a listed item, or one of their
     # copies behind a mirror line, which a confirmation that includes the line erases
     quoting: bool = False
+    # it quotes their words in a listed item: a basis whatever lines a confirmation includes
+    quoting_listed: bool = False
     naming: bool = False
     sources: set[Source] = field(default_factory=set)
     # The items whose lists decide who sees it (`per_item_rows.row_items`): none unless
@@ -214,9 +216,16 @@ class _Found:
 
     @property
     def from_copies(self) -> bool:
-        """Whether every source is one of the person's copies behind a mirror line, which
-        only a confirmation that includes their lines erases."""
-        return all(is_mirror_name(ns) for ns, _uri in self.sources)
+        """Whether its basis rests on the person's copies behind a mirror line, which only
+        a confirmation that includes their lines erases: every source is one, or it quotes
+        their words in one and in none of its listed items. A name of theirs holds on a
+        listed item whatever lines the confirmation includes."""
+        return (self.quoting and not self.quoting_listed) or not self.has_listed_source
+
+    @property
+    def has_listed_source(self) -> bool:
+        """Whether one of its sources is a listed item, outside a mirror."""
+        return any(not is_mirror_name(ns) for ns, _uri in self.sources)
 
     @property
     def basis(self) -> Basis | None:
@@ -225,6 +234,7 @@ class _Found:
 
     def merge(self, other: _Found) -> None:
         self.quoting |= other.quoting
+        self.quoting_listed |= other.quoting_listed
         self.naming |= other.naming
         self.sources |= other.sources
 
@@ -333,10 +343,13 @@ class PreviewFinder:
 
     def _judge(self, row: _Found, texts: Sequence[str], runs: frozenset[str]) -> bool:
         """`row`'s basis widened by `texts` against `runs`, the person's words in its
-        sources; whether it quotes those words now."""
+        sources, which are a page's listed items or a page's copies, never both; whether
+        it quotes those words now."""
         basis = sm.basis_of(self.org, texts, runs, self.needles)
         row.naming |= basis == "names"
-        row.quoting |= basis == "quotes"
+        if basis == "quotes":
+            row.quoting = True
+            row.quoting_listed |= row.has_listed_source
         return row.quoting
 
     async def _documents(self, hashes: Mapping[Source, frozenset[str]]) -> None:
@@ -562,8 +575,9 @@ async def finish_blocks(
     erasure's reach (`in_reach`, the widest the request may carry, as `_in_reach` reads the
     request's), `hidden` (counted in `more`) where the caller may not read it, and listed up
     to LISTED_MAX of each kind a block, the rest `past_cap`. Every row is recorded with its
-    basis, which the export serves, every per-item row with its line, and one built only
-    from copies with FROM_COPIES, which covers no added row of its key."""
+    basis, which the export serves, every per-item row with its line, and one whose basis
+    rests on copies (`_Found.from_copies`) with FROM_COPIES, which covers no added row of
+    its key."""
     decisions = set().union(*(f.decisions for f in finders))
     own = set(own).union(*(f.mirrored for f in finders))
     merged: dict[str, _Found] = {}

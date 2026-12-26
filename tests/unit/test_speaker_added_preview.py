@@ -975,33 +975,49 @@ async def test_a_first_call_labels_its_added_rows_after_its_own_rows_are_written
     assert (row.key, row.label, row.erases) == (sheet, "covered_by_selection", False)
 
 
+# A derived row's sources as the preview records them: a listed item, one of the person's
+# copies behind a mirror line, or both.
+_LISTED = [[NS, "drive://eng/notes"]]
+_COPIES = [[MIRROR, "drive://acme/standup-copy"]]
+_BOTH = _COPIES + _LISTED
+
+
 @pytest.mark.parametrize(
-    ("state", "from_copies", "label"),
+    ("state", "sources", "from_copies", "label"),
     [
-        ("kept", False, "covered_by_selection"),
-        ("listed", False, "covered_by_selection"),
-        (speaker_derived.HIDDEN_PER_ITEM, False, "erased_whole"),
-        (speaker_derived.MIRRORED, False, "erased_whole"),
-        ("listed", True, "erased_whole"),
-        ("kept", True, "erased_whole"),
+        ("kept", _LISTED, False, "covered_by_selection"),
+        ("listed", _LISTED, False, "covered_by_selection"),
+        ("listed", _BOTH, False, "covered_by_selection"),
+        (speaker_derived.HIDDEN_PER_ITEM, _BOTH, False, "erased_whole"),
+        (speaker_derived.MIRRORED, _COPIES, False, "erased_whole"),
+        ("listed", _COPIES, True, "erased_whole"),
+        ("kept", _COPIES, True, "erased_whole"),
+        ("listed", _BOTH, True, "erased_whole"),
     ],
 )
-async def test_a_row_hidden_or_built_only_from_copies_covers_no_added_row(
-    world: World, state: str, from_copies: bool, label: str
+async def test_a_row_hidden_or_resting_on_copies_covers_no_added_row(
+    world: World, state: str, sources: list[list[str]], from_copies: bool, label: str
 ) -> None:
     """A document of a namespace the requester reads, which the preview recorded as a
     derived row the per-item check hides (per-item only through a copy among its sources),
-    as one built only from the person's copies behind a mirror line, which a confirmation
-    that leaves their lines keeps, or which an earlier build recorded `mirrored`, covers no
-    added row of its key: the key is labelled as one the preview never recorded, so the
-    label tells nothing of the hidden row, and `speaker.added` erases it whole whatever
-    lines the request includes. A recorded row the requester is shown, or one the
-    confirmation keeps, with a listed source still covers it."""
+    as one whose basis rests on the person's copies behind a mirror line (built only from
+    them, or quoting the person in a copy and in none of its listed items), which a
+    confirmation that leaves their lines keeps, or which an earlier build recorded
+    `mirrored`, covers no added row of its key: the key is labelled as one the preview
+    never recorded, so the label tells nothing of the hidden row, and `speaker.added`
+    erases it whole whatever lines the request includes. A recorded row the requester is
+    shown, or one the confirmation keeps, with a basis on a listed source still covers
+    it."""
     sheet = "drive://eng/sheet"
     unrecorded = await speaker_preview.speaker_preview(
         _input(added_rows=[AddedRowsPage(namespace=NS, documents=[sheet])]), caller=None
     )
-    recorded = {"kind": "document", "state": state, "basis": "quotes"}
+    recorded: dict[str, Any] = {
+        "kind": "document",
+        "state": state,
+        "basis": "quotes",
+        "sources": sources,
+    }
     if from_copies:
         recorded[speaker_derived.FROM_COPIES] = True
     world.item_store[
