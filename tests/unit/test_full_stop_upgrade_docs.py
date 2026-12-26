@@ -77,7 +77,7 @@ def test_step_3_stops_what_a_1_4_release_runs() -> None:
     assert named(listing)[1] == set(ON_1_4.values())
 
 
-@pytest.mark.skipif(not shutil.which("helm"), reason="needs helm (CI's unit runners carry it)")
+@pytest.mark.skipif(not shutil.which("helm"), reason="needs helm")
 @pytest.mark.parametrize("tag", ["v1.4.0", "v1.4.1", "v1.4.2"])
 def test_the_pin_is_what_each_1_4_chart_renders(tag: str, tmp_path: Path) -> None:
     archive = subprocess.run(
