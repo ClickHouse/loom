@@ -1871,8 +1871,9 @@ export interface VectorScopeStatus {
   warnings?: VectorScopeWarning[];
   /** What the threshold watch last found of the scope, for an admin of the namespace: on the
    *  memory class's namespace-wide scope, the most pressing of the `private`, `shared` and
-   *  `chunks` scopes whose method it sets. Null for a viewer and while the watch has not
-   *  listed the scope. */
+   *  `chunks` scopes whose method it sets. Null for a viewer, and while the watch has nothing
+   *  to report of the scope: it has not evaluated it lately, or found it clear, its graph
+   *  helping and its searches not mostly filtered. */
   threshold?: VectorScopeThreshold | null;
 }
 

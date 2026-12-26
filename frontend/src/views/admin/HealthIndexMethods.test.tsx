@@ -69,6 +69,8 @@ describe("HealthIndexMethods", () => {
       recommended: [],
       cost: null,
       scan_cpu_share: 0.1,
+      projected_p95_ms: 1234.4,
+      cpu_ms_per_search: 24680.2,
     };
     vi.mocked(api.vectorSearchReport).mockResolvedValue(page({ entries: [ENTRY, mirror] }));
     render(<HealthIndexMethods />);
@@ -77,6 +79,9 @@ describe("HealthIndexMethods", () => {
     expect(screen.getByText("Mirrored sources")).toBeInTheDocument();
     expect(screen.getByText(NO_RECOMMENDATION.mirror)).toBeInTheDocument();
     expect(screen.getByText("1.2 GiB, 40 min")).toBeInTheDocument();
+    // Milliseconds are whole, with the thousands grouped.
+    expect(screen.getByText("1,234 ms")).toBeInTheDocument();
+    expect(screen.getByText("24,680 ms")).toBeInTheDocument();
     // An org admin sees no organization toggle.
     expect(screen.queryByRole("button", { name: "Every organization" })).toBeNull();
   });

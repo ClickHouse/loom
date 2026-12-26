@@ -4,6 +4,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Table } from "@clickhouse/click-ui/Table";
 import { vectorSearchReport, type VectorSearchReport, type VectorSearchReportEntry } from "../../api";
+import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { useIdentity, useStore } from "../../lib/state";
 import { hasPlatformAdminClaim } from "../../lib/role";
@@ -54,8 +55,8 @@ function row(e: VectorSearchReportEntry, everyOrg: boolean) {
     { label: <span className="font-mono text-xs">{`${e.configured} → ${e.serving}`}</span> },
     { label: bindingText(e.binding, e.share, e.serving, e.filtered_share) },
     { label: <span className="tabular-nums">{percent(e.scan_cpu_share)}%</span> },
-    { label: <span className="tabular-nums">{Math.round(e.projected_p95_ms)} ms</span> },
-    { label: <span className="tabular-nums">{Math.round(e.cpu_ms_per_search)} ms</span> },
+    { label: <span className="tabular-nums">{fmtInt(Math.round(e.projected_p95_ms))} ms</span> },
+    { label: <span className="tabular-nums">{fmtInt(Math.round(e.cpu_ms_per_search))} ms</span> },
     { label: e.filtered_share === null ? "—" : `${percent(e.filtered_share)}%` },
     {
       label: e.recommended.length ? (
