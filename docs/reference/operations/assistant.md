@@ -100,7 +100,7 @@ One page of the namespace's labelled answers, newest first.
 
 Label an assistant answer's run: correct, partly_correct, wrong, unsure, or retracted, replacing your earlier label.
 
-`POST /v1/assistant.feedback.submit` · not served over MCP · role `viewer` · idempotent · contract 1 (stable)
+`POST /v1/assistant.feedback.submit` · not served over MCP · role `viewer` · idempotent, no replay · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

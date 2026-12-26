@@ -314,6 +314,12 @@ PG_EXEMPT: dict[str, str] = {
         "a digest's send in flight; a user id, a random token and a lease end, no content"
     ),
     "loom.content_deliveries": "a content send in flight; a random token and a lease end",
+    "loom.content_namespaces": (
+        "the content directory's row of a name: its numeric id and shards, no content; the "
+        "namespace erasure gives the name a fresh id (`content_directory.renumber`), so a "
+        "later owner reads none of the earlier id's documents, and the row outlives the "
+        "name's content, so reading it would keep every placed name in use"
+    ),
     "loom.suites_backfill": "the boot copy's one row: the last namespace its walk copied",
     "loom.chunk_vector_state": (
         "the method, reset requests and build state of the name's document vector index, "
