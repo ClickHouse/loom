@@ -82,7 +82,7 @@ def _agent(world: ConversationWorld, spy: Spy) -> Agent:
         world.handbook,
         "helper",
         api_key=world.bot_token,
-        base_url=_in_process.SERVED_URL,
+        base_url=_in_process.BASE_URL,
         auto_run=False,
     )
     agent.transport._client._transport = spy

@@ -1200,7 +1200,7 @@ Confirm an agent's finding: the link gains the calling admin's decided assertion
 | `basis` | `Literal['decided']` | The confirmation's basis: a person decided it. |
 | `authority` | `Literal['strong', 'lead']` | `strong`, or `lead` for a relation whose links are leads whoever asserts them. |
 | `asserters` | `list[str]` | The live asserters of the link after the write: the agent and each confirming person. |
-| `written` | `bool` | False: the caller's confirmation was already live, and nothing was written. |
+| `written` | `bool` | False: the caller's confirmation was already live with the record's identity tuple as it stands, and nothing was written; a record its user wrote again from another session or agent since is confirmed again, under that record's tuple. |
 
 ## `knowledge.list`
 
@@ -1996,9 +1996,9 @@ Preview, confirm, cancel or undo a chat source's import of its platform's worksp
 | `channels` | `list[str]` | *(computed)* | Channel ids to import; default every channel the source reads live. |
 | `since` | `AwareDatetime \| None` | `None` | Import messages (of a thread, its root) at or after this time; default the export's start. |
 | `until` | `AwareDatetime \| None` | `None` | Import messages (of a thread, its root) before this time; default the source's read floor. |
-| `dry_run` | `bool` | `False` | Record a previewing job for the export; its counts, preview_sha256 and expiry appear once a sync turn has read the export. |
-| `confirm` | `str` | `''` | The source's name, to start the import of its previewed job; sent with preview_sha256 and nothing else. |
-| `preview_sha256` | `str` | `''` | The preview_sha256 of the source's unexpired previewed job, which the confirm starts. |
+| `dry_run` | `bool` | `False` | With upload_ids, record a previewing job for the export, whose counts, preview_sha256 and expiry appear once a sync turn has read it; with undo_job, count the documents an undo of that job would remove and answer their preview_sha256. |
+| `confirm` | `str` | `''` | The source's name: with preview_sha256 alone, starts the import of its previewed job; with undo_job and preview_sha256, starts that job's undo. |
+| `preview_sha256` | `str` | `''` | Sent with confirm: the preview_sha256 of the source's unexpired previewed job, which the confirm starts, or with undo_job the one the undo's dry run answered. |
 | `cancel_job` | `str` | `''` | The id of the source's job to stop; what it wrote stays. |
 | `undo_job` | `str` | `''` | The id of the source's ended job whose documents to remove: with dry_run for their count and its preview_sha256, or with confirm and that preview_sha256 to start the undo. |
 

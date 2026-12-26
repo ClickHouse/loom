@@ -359,6 +359,38 @@ ui:
   window only the reaction. Neither is answered later.
 - A question over 20,000 characters reads "Your message is over 20,000 characters; send
   the relevant part."
+- A question that is only the app's mention reads "Write your question in the same
+  message as the mention." and Loom is not asked.
+
+## Follow-ups in a thread
+
+```yaml
+threads:
+  history_messages: 50
+  dm_message_cap: 50
+ui:
+  late_reply_after_s: 60
+  edit_window_s: 240
+```
+
+- A reply in a thread sends the thread's newest `history_messages` messages before it,
+  each labelled with who said it; 50, the most Loom takes, is also the most the config
+  accepts (`history_messages_over_cap` at load). The app reads the thread from the
+  platform for each question and keeps none of it.
+- In a direct conversation, the question after `dm_message_cap` (1 to 500) messages of
+  people in one thread reads "This chat is long; start a new chat to ask more." and
+  Loom is not asked; `loom.chat_app.dm_cap` counts them.
+- A question sent while the asker's earlier one in the thread is answered reads "I'll
+  answer this after the current question." and is answered after it.
+- An answer posted more than `late_reply_after_s` seconds (10 to 3,600) after its
+  question starts with how many messages were posted since, such as "3 messages were
+  posted since you asked." For a question asked by an edit, both count from the edit.
+- In a direct conversation, editing a message to add the app's mention within
+  `edit_window_s` seconds (10 to 3,600) of sending it asks it, once. In a channel an
+  edit asks nothing: the app subscribes to mentions there, and the platform sends none
+  for an edit.
+- An answer that goes to the asker's direct conversation starts with their question and
+  a link to it, and a reply under it there is a follow-up of that question.
 
 ## What the asker sees while it answers
 

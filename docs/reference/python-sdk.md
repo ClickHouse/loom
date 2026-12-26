@@ -483,8 +483,9 @@ and per step the server took itself, such as starting the text
 sends, is left out; keep those whose `origin` is not `host` for the calls alone), with
 `steps_cut` when `steps` lists only the run's first steps, and what its searches covered:
 `searched`, one entry per distinct set of filters such as
-`"all sources"`, and `coverage`, the union of their coverage blocks as a mapping, or None
-when no search reported one ([what an answer searched](../architecture/assistant.md#what-an-answer-searched);
+`"all sources"`, and `coverage`, the union of the coverage blocks its searches and live
+requests returned, as a mapping, or None when it holds none
+([what an answer searched](../architecture/assistant.md#what-an-answer-searched);
 `()` and None from an older server), and `completion`, how it ran: an
 `AssistantCompletion` with `cost_usd` (None when unknown, never 0 for unknown),
 `cost_status`, `duration_ms`, `queue_ms`, `usage` (an `AssistantUsage`), `steps`,
@@ -513,13 +514,18 @@ repeat with the same key while that answer runs, or after it completed, raises
 ([turn keys](../architecture/assistant.md#turn-keys)). A server that predates options
 sends no completion, so with `completion` None they may not have been read.
 `namespaces=[...]` names more namespaces to read and `audience=` the reader the answer is
-written for, sent in the body's `loom` object, the audience in the `X-Loom-Audience`
-header too ([answer sets](../architecture/answer-sets.md)); the answer's
-`namespaces_read`, `namespaces_unread_count` and `audience` say what it read (empty from
-an older server). The audience travels as a header, so it must be printable ASCII: for a
-person whose address is not, send `user:<handle>`. A server that did not apply
-`namespaces` or `audience` raises `NotAppliedError` once the answer ends, in place of the
-`AssistantAnswer`. `request_id`
+written for, and `live=False` runs no live operation while `live=True` also has its
+searches read live sources, each sent in the body's `loom` object, the audience in the
+`X-Loom-Audience` header too ([answer sets](../architecture/answer-sets.md)); the answer's
+`namespaces_read`, `namespaces_unread_count` and `audience` say what it read, and `live`
+the `live` option it applied (empty, or None, from an older server). The audience travels
+as a header, so it must be printable ASCII: for a person whose address is not, send
+`user:<handle>`. A
+verified `live` citation names the call it verified against: `operation` (also its
+`ref`), `operation_title`, `parameter_digest`, `fetched_at`, `row_count`, the live
+`source` and `complete` ([live operations](../architecture/assistant.md#live-operations)).
+A server that did not apply `namespaces`, `audience` or `live` raises `NotAppliedError`
+once the answer ends, in place of the `AssistantAnswer`. `request_id`
 is sent as `X-Request-Id`, so the answer's ledger row is found by the caller's own id;
 one the server would not keep is replaced by a generated id, with a warning.
 `on_behalf_of` sends `X-Loom-On-Behalf-Of`, which a trusted caller's token uses to ask

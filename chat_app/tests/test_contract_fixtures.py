@@ -1,4 +1,5 @@
-"""The streams the fake Loom replays are the assistant contract's own.
+"""The streams the fake Loom replays are the assistant contract's own, and the bounds on
+what the app sends are its.
 
 `fixtures/streams/<name>.jsonl` holds the stream `<name>` of Loom's contract snapshot,
 `tests/unit/snapshots/assistant_contract.json`, one event per line; a refusal answered
@@ -19,6 +20,7 @@ import json
 from pathlib import Path
 
 from fake_loom import STREAMS, stream_events
+from loom_chat_app import limits, threads
 
 SNAPSHOT = (
     Path(__file__).resolve().parents[2] / "tests" / "unit" / "snapshots" / "assistant_contract.json"
@@ -37,6 +39,15 @@ def test_each_stream_file_is_the_snapshot_s_stream() -> None:
         "repository root, run LOOM_UPDATE_CHAT_FIXTURES=1 .venv/bin/python -m pytest "
         "tests/unit/test_chat_app_stream_fixtures.py"
     )
+
+
+def test_the_bounds_on_what_the_app_sends_are_the_contract_s() -> None:
+    asked = json.loads(SNAPSHOT.read_text(encoding="utf-8"))["op"]["input"]
+    message = asked["$defs"]["AssistantMessage"]["properties"]
+    assert limits.MAX_MESSAGE_CHARS == asked["properties"]["question"]["maxLength"]
+    assert limits.MAX_MESSAGE_CHARS == message["content"]["maxLength"]
+    assert threads.NAME_CHARS == message["name"]["maxLength"]
+    assert limits.MAX_HISTORY == asked["properties"]["history"]["maxItems"]
 
 
 def test_a_line_separator_inside_a_string_stays_in_its_event() -> None:

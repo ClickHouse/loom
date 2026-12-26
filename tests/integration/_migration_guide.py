@@ -77,8 +77,8 @@ async def _sent(url: str, **request: Any) -> httpx.Response:
 
 
 async def call(world: GuideWorld, op: str, body: dict[str, Any]) -> dict[str, Any]:
-    """The answer of `op` over HTTP in the world's namespace; any status but 200, or an
-    answer that names an ignored field, fails."""
+    """The answer of `op` over HTTP in the world's namespace, past any rate limit; any
+    status but 200, or a field the server ignored, fails."""
     payload = {"org": world.org, "namespace": world.namespace, **body}
     async with httpx.AsyncClient(base_url=world.base, timeout=120) as client:
         return await post_op(client, op, payload, world.token)

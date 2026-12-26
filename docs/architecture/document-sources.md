@@ -4994,20 +4994,20 @@ it once the reaction was cleared, and keeps it waiting while the controls cannot
 ### Archive import
 
 An archive import loads a Slack workspace export, held as upload parts of at most
-`knowledge_upload_max_bytes` each, into the addresses live sync writes. A namespace admin records one as a job with
-`knowledge.source.import_archive` and its dry run, and the source's sync turns preview it:
-what the import would write, and why each message or day file it leaves out is left out.
-A previewed job writes nothing until a namespace admin confirms its preview; the source's
-turns then import it, writing each planned document at the address live sync writes. The
-op writes a job, and a turn reads one, only once every live process runs the migration
-that brings the job table, the rule that reads a job's state, the hold on a job's upload
-parts and the guard that keeps live sync off an imported copy. The server CLI's
-`loom knowledge source import-archive` runs the whole flow for a person
-([guide](../guides/slack-channels.md#import-older-history)): it reads the source's kind
-and jobs from `knowledge.source.inspect` and stops on the source's open job, as the dry
-run checks it before the org's job cap that the job counts toward, then reads the limits
-and that cap from the op's probe, all before it uploads anything; it then uploads the
-export in 32 MiB parts, sends the dry run, follows the preview, and confirms it by the
+`knowledge_upload_max_bytes` each, into the addresses live sync writes. A namespace admin
+records one as a job with `knowledge.source.import_archive` and its dry run, and the
+source's sync turns preview it: what the import would write, and why each message or day
+file it leaves out is left out. A previewed job writes nothing until a namespace admin
+confirms its preview; the source's turns then import it, writing each planned document at
+the address live sync writes. The op writes a job, and a turn reads one, only once every
+live process runs the migration that brings the job table, the rule that reads a job's
+state, the hold on a job's upload parts and the guard that keeps live sync off an imported
+copy. The server CLI's `loom knowledge source import-archive` runs the whole flow for a
+person ([guide](../guides/slack-channels.md#import-older-history)): it reads the source's
+kind and jobs from `knowledge.source.inspect` and stops on the source's open job, as the
+dry run checks it before the org's job cap that the job counts toward, then reads the
+limits and that cap from the op's probe, all before it uploads anything; it then uploads
+the export in 32 MiB parts, sends the dry run, follows the preview, and confirms it by the
 source's name with the job's own `preview_sha256`. Its `--job`, `--cancel` and `--undo`
 pick up, stop and undo a job.
 
@@ -5156,34 +5156,35 @@ and an expiry 24 hours later, while the job holds its parts. Other endings and s
 - a new pause asks for one more turn, so an error that passes costs a request gap.
 
 **The import.** A turn's leg takes the source's oldest job that reads `previewing`,
-`queued`, `running`, `undo_queued` or `undoing`. A queued job starts first: its row
-reads `running`, with its counts and position reset, so the import's figures are its
-own beside the preview's. The import walks the export as the preview does, in the
-same order (the channel-days each day file plans, then the threads rooted on that day),
-under the same rules, and writes each document they keep by live sync's own write of a
-thread or channel-day (`_ArchiveSide.write`): class `imported`, the sync worker's
-actor, the source's tag, the names the export holds and the job's id in
-`source_import_job`. A member-access source's private channel is written in the
-namespace's mirror with the access list of the channel's members, as its live copies
-are. Each write reads the address's head first, under either
-storage authority: a copy this job wrote counts as written with no second write, which
-makes a resumed day file exact; any other copy holds the address (`exists_live`,
-`already_imported`), and a copy another writer holds refuses it (`write_refused`). A
-write the source's refuse policy stops counts as `secret_refused`, one the store or the
-source's rules refuse as `write_refused`, and one past the org's documents limit as
-`org_full`, as is every later document of the leg, and the import goes on. The leg
-saves after each day file it wrote from, so the checkpoint names the last day file whose
-writes all returned. A killed process or
-a failed turn walks again the day files since the last save, and writes none of them
-twice, since each write reads the address's head first. A turn's leg writes at most `ARCHIVE_DOCUMENTS_PER_TURN`
-(2,000) documents, checked at each day file, an allowance of its own beside its leg time:
-it never takes from the pass's document bound, which the live legs and the request turns
-share. It then asks for the next turn. The import ends `done`, with `changed_channels`
-naming the channels whose skip reason moved since the preview; a cancel ends it at the
-next day file, and what it wrote stays. A cancel can read a job queued, and answer it
-cancelled, while a leg starts it, so the leg reads the decisions again once its row reads
-`running`, and the import's first day file reads them too: a cancel found then ends the
-job before it writes.
+`queued`, `running`, `undo_queued` or `undoing`. A queued job starts first: its row reads
+`running`, with its counts and position reset, so the import's figures are its own beside
+the preview's. The import walks the export as the preview does, in the same order (the
+channel-days each day file plans, then the threads rooted on that day), under the same
+rules, and writes each document they keep by live sync's own write of a thread or
+channel-day (`_ArchiveSide.write`): class `imported`, the sync worker's actor, the
+source's tag, the names the export holds and the job's id in `source_import_job`. A
+member-access source's private channel is written in the namespace's mirror with the
+access list of the channel's members, as its live copies are. Each write reads the
+address's head first, under either storage authority: a copy this job wrote counts as
+written with no second write, and takes no room again, which makes a resumed day file
+exact; any other copy holds the address (`exists_live`, `already_imported`), and a copy
+another writer holds refuses it (`write_refused`). A write the source's refuse policy
+stops counts as `secret_refused`, one the store or the source's rules refuse as
+`write_refused`, and one past the org's documents limit as `org_full`, as is every later
+document of the leg, and the import goes on. The leg saves after each day file it wrote
+from, so the checkpoint names the last day file whose writes all returned. A killed
+process or a failed turn walks again the day files since the last save, and writes none of
+them twice, since each write reads the address's head first. A turn's leg writes at most
+`ARCHIVE_DOCUMENTS_PER_TURN` (2,000) documents, checked at each day file, an allowance of
+its own beside its leg time: it never takes from the pass's document bound, which the live
+legs and the request turns share. It then asks for the next turn. A channel whose status
+changed since the walk stopped in it starts the walk over, which skips that channel whole:
+the documents the import wrote there stay, carrying the job, so an undo finds them, but
+leave the job's `documents`. The import ends `done`, with `changed_channels` naming the
+channels whose skip reason moved since the preview; a cancel ends it at the next day file,
+and what it wrote stays. A cancel can read a job queued, and answer it cancelled, while a
+leg starts it, so the leg reads the decisions again once its row reads `running`, and the
+import's first day file reads them too: a cancel found then ends the job before it writes.
 
 **Keep-out entries.** A document the import writes passes through the namespace's
 keep-out entries as a live write does ([speaker erasure](speaker-erasure.md#suppression)):
@@ -5243,9 +5244,10 @@ holds who decided it and its figures. Each removal spends one of the leg's
 `ARCHIVE_DOCUMENTS_PER_TURN`, never the pass's document bound, and the leg saves its
 figures and position after every 100 addresses, so a killed process repeats one batch at
 most. Past the last copy the undo waits until no document under the prefix owes its
-publication (`publication_pending`), asking for a turn every request gap
-(`knowledge_source_sync_request_gap_seconds`) meanwhile, since its own last removals are
-usually still owed. It then ends `undone` with its figures counted again from the store:
+publication (`publication_pending`). A new wait asks for one turn a request gap later
+(`knowledge_source_sync_request_gap_seconds`), since its own last removals are usually
+still owed then, and a wait that persists is left to the sync passes, as an import's
+pause is. It then ends `undone` with its figures counted again from the store:
 `removed` from the job's tombstones since the undo started, whatever removed them,
 `held` from the copies still carrying the job, and `rewritten` the rest of the confirmed
 count. A failing undo is tried again next turn; five failing turns in a row, or seven
@@ -5258,10 +5260,13 @@ with its hash and expiry while a confirm may still use them, and the last undo's
 count (`confirmed`), its `removed`, `held` and `rewritten`, and its `outcome`. A dry run
 after an undo counts again, so `documents` can differ from `confirmed`.
 
-Every end of a job (`done`, `cancelled`, `failed`, `refused`, `undone`) is audited as
+Every end a leg writes (`done`, `cancelled`, `failed`, `refused`, `undone`) is audited as
 `knowledge.source.archive_import.ended` with its state, error and counts (an undo's with
 its figures), and counted in `loom.knowledge.archive_import.jobs` and
-`loom.knowledge.archive_import.job_seconds`.
+`loom.knowledge.archive_import.job_seconds`. A previewed or queued job that a cancel ends
+at once is audited by the cancel (`knowledge.source.archive_import.cancel`) alone, an
+open job that the source's removal ends by the removal alone, and neither end is counted
+in those metrics.
 An import counts the messages each save of its job row adds, by outcome and skip reason
 (`loom.knowledge.archive_import.messages`), and the documents it wrote
 (`loom.knowledge.archive_import.documents_written`), so a day file walked again after a

@@ -35,6 +35,7 @@ from server.core.principals import USER, principal_id
 from server.knowledge.app.people import PersonUnresolved, folded_person
 from server.memory.domain.provenance import source_class_for
 from server.memory.domain.trust import actor_for
+from server.observability import metrics
 from server.operations.base import Role
 from server.settings import settings
 
@@ -202,6 +203,7 @@ async def handle_assistant_feedback_submit(
         ),
     )
     await feedback_store.insert_rows([row])
+    metrics.record_answer_feedback(label=input.label, labeler_kind=labeler.kind)
     return AssistantFeedbackSubmitOutput(
         run_id=input.run_id,
         label=input.label,

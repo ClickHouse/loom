@@ -210,10 +210,15 @@ async def answer_with_citations(
 async def _link_cited(
     agent: Agent, key: str, cited: Sequence[tuple[str, str]], run_id: str
 ) -> None:
-    for _, uri in cited:
-        await agent.client.memory.link(
-            {"from_key": key, "to_key": uri, "relation": "derived_from"}, run_id=run_id
+    # One link a cited item, sent side by side: a run cites up to 50.
+    await asyncio.gather(
+        *(
+            agent.client.memory.link(
+                {"from_key": key, "to_key": uri, "relation": "derived_from"}, run_id=run_id
+            )
+            for _, uri in cited
         )
+    )
 
 
 async def run(agent: Agent, source_uri: str) -> list[str]:

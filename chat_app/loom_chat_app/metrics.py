@@ -137,3 +137,14 @@ PROGRESS_UPDATES_DROPPED = counter("loom.chat_app.progress_updates_dropped")
 # Ended turns the sweep visited, by result: settled, retry, or abandoned with a signal
 # left on the platform.
 UNSETTLED_MARKS = counter("loom.chat_app.unsettled_marks", ("result",))
+# The thread messages each question sent before it.
+HISTORY_SENT = histogram(
+    "loom.chat_app.history_messages_sent", (), (0, 1, 5, 10, 20, 50), unit="{message}"
+)
+# History messages cut to Loom's bound on one message.
+HISTORY_CUT = counter("loom.chat_app.history_messages_cut")
+# Messages past `threads.dm_message_cap` in a thread of a direct conversation, given the
+# cap note in place of an answer.
+DM_CAP = counter("loom.chat_app.dm_cap")
+# Questions told they wait for the asker's earlier answer in the thread.
+QUEUED_NOTES = counter("loom.chat_app.queued_notes")

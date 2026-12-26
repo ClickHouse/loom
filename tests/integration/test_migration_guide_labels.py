@@ -138,6 +138,7 @@ async def test_an_empty_label_after_a_read_is_refused(seeded: World) -> None:
     async with _agent(seeded) as agent:
         run_id = (await agent.client.run.begin({"goal": "publish"}))["run_id"]
         await agent.client.knowledge.search({"namespace": "r1", "query": QUERY}, run_id=run_id)
+        # An empty label declares content from outside Loom, which this run is not.
         with pytest.raises(ValidationError) as refused:
             # Content from outside Loom, which a run that read through Loom may not send.
             await agent.client.knowledge.upsert(
