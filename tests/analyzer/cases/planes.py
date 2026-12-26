@@ -1626,6 +1626,7 @@ async def _principal_calls(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.core import namespace_write_marks as W
     from server.insights.store import audit as A
+    from server.memory.store import ask_precedents as P
     from server.memory.store import blacklist as B
     from server.memory.store import conflicts as C
     from server.memory.store import lifecycle as L
@@ -1682,6 +1683,9 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await W.blacklist_updated_at(ch=ch)
     await W.last_writes(ORG, [NS, "n2"], ch=ch)
     await W.last_writes(ORG, [NS, "n2"], planes=("memory", "record"), ch=ch)
+    # The classes of a stored answer's typed records, which memory.ask reads beside the
+    # marks before retrieval: by memory key, and by id for a record that names no key.
+    await P.record_classes(ORG, [NS], ["k1", f"record:ticket:{_UUID}"], ch=ch)
     await L.delete_procedure_runs_by_key(ORG, NS, "k1", ch=ch)
     await R.delete_llm_response_cache_by_key(ORG, "k1", ch=ch)
     await R.delete_ask_precedents_by_key(ORG, "k1", ch=ch)

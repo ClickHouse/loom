@@ -10448,6 +10448,8 @@ export interface CorrectionPlanExisting {
   version?: number;
   version_text?: string;
   content_sha256?: string;
+  /** The class the row's text is read by: the class the row stores, or `imported` for a row that stores none. Over MCP the value, graph and steps of a row copied fro */
+  source_class?: string;
   /** procedure: the graph the procedure serves now. */
   graph?: Record<string, unknown> | null;
   /** procedure: the revision it serves now. */
@@ -14969,6 +14971,7 @@ export interface KnowledgeSourceIdentities {
 export interface KnowledgeSourceDocument {
   source_uri: string;
   title?: string;
+  source_class?: string;
   source_revision?: string;
   ingested_at?: string;
   document_id?: string;

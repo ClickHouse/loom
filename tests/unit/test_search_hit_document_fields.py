@@ -289,6 +289,8 @@ def test_the_loom_search_line_carries_title_link_and_date() -> None:
         title="Lighthouse rota",
         source_link=LINK,
         source_modified_at=DATE,
+        # Written in Loom: a hit that names no class is read as copied and fenced.
+        source_class="asserted",
     )
     text = "The quillfeather lamp is trimmed at dusk."
     assert _lines(hit)[-1] == f"  - [docs/rota.md] Lighthouse rota ({LINK}, 2031-02-03) {text}"

@@ -37,6 +37,8 @@ from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 from server.memory.domain.decision_schema import is_whole_row
 from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
 from server.memory.domain.memory_kinds import served_by_its_head
+from server.memory.domain.probation import is_probationary
+from server.memory.domain.provenance import strictest_of
 from server.memory.domain.search_types import is_shared_row
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import live_sha256, row_content_sha256
@@ -685,6 +687,7 @@ class _Passage(NamedTuple):
     evidence_id: str
     text: str
     span: tuple[int, int]  # of the fact in the text, (0, 0) when its link carries none
+    source_class: str  # the class its evidence row stores, '' for none
 
 
 def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
@@ -716,9 +719,10 @@ def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
 
 async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...], _Passage]:
     """The passage of each memory `hits` name, by that name (`memory_name`): the text of its
-    oldest link whose evidence row the request's scope admits. Two keyed reads. A labelled
-    row is named by the shadow it is stored in, and read under its target's scope, which
-    admits only the label sets the request holds there."""
+    oldest link whose evidence row the request's scope admits, with the class that row
+    stores. Two keyed reads. A labelled row is named by the shadow it is stored in, and
+    read under its target's scope, which admits only the label sets the request holds
+    there."""
     ch = get_client()
     namespaces = sorted({memory_name(h, input.namespace)[0] for h in hits})
     params: dict[str, Any] = {"org": input.org, "nss": namespaces}
@@ -755,6 +759,7 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
         f"""
         SELECT toString(evidence_id) AS eid,
                argMax(content, created_at) AS body,
+               argMax(source_class, created_at) AS source_class,
                argMax(tombstoned_at, created_at) AS tomb_latest
         FROM loom.memory_evidence
         WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
@@ -766,14 +771,17 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
     )
     # A passage has no sensitivity of its own; one that reads as `high` is not served.
     bodies = {
-        str(r["eid"]): str(r["body"] or "") for r in rows if not reads_high(str(r["body"] or ""))
+        str(r["eid"]): (str(r["body"] or ""), str(r.get("source_class") or ""))
+        for r in rows
+        if not reads_high(str(r["body"] or ""))
     }
     passages: dict[tuple[str, ...], _Passage] = {}
     for r in links:
         eid = str(r["evidence_id"])
-        if text := bodies.get(eid):
+        text, stored = bodies.get(eid, ("", ""))
+        if text:
             span = (int(r.get("char_start") or 0), int(r.get("char_end") or 0))
-            passages.setdefault(tuple(r["name"]), _Passage(eid, text, span))
+            passages.setdefault(tuple(r["name"]), _Passage(eid, text, span, stored))
     return passages
 
 
@@ -788,7 +796,10 @@ async def _expand_source_bodies(
     their fact text), spent against `body_budget_tokens` (len/4) in the order
     served, cited entities' hits first as `_expand_unit_bodies` does. The
     evidence read carries the request's run. Fail-open. A pass merged into its parent
-    reads none, as `_expand_unit_bodies`.
+    reads none, as `_expand_unit_bodies`. A hit served its passage names the stricter of
+    its own class and the class the evidence row stores (`strictest_of`): the text it
+    now shows is that row's. Probation holds it (`is_probationary`) when it held the hit
+    before, or when the evidence row stores `external`: no attestation binds a passage.
     Returns (passages_served, hits_linked_but_over_budget)."""
     if (
         (getattr(input, "bodies", "full") or "full") != "source"
@@ -845,6 +856,13 @@ async def _expand_source_bodies(
             n_over += 1
             continue
         h.content_excerpt = text
+        # Probation reads the hit before its class changes, since `imported` over its own
+        # `external` would admit it; no attestation binds an `external` passage.
+        if is_probationary(h) or passage.source_class == "external":
+            h._repeats_unattested_external = True
+        h.source_class = strictest_of(
+            str(getattr(h, "source_class", "") or ""), passage.source_class
+        )
         # served its passage: the `next` the unit step left names nothing to read
         h.body_truncated, h.next = False, ""
         h.score_components = {**(getattr(h, "score_components", {}) or {}), "source_body": 1.0}

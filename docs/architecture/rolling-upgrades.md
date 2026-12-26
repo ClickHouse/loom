@@ -22455,6 +22455,47 @@ in ClickHouse as before.
      check this rule: it runs every build with its workers off, so no chunk build of N
      begins beside N-1.
 
+923. **The remaining reads name the class their text is read by** (no migration; two
+     response fields added). N names `source_class` on each document of
+     `knowledge.source.inspect`: `imported` for a mirrored source's document, and for any
+     other source's document the class the document stores, `imported` for one that
+     stores none or a class N does not know (`provenance.fenced_class`). N names it on
+     the row a correction plan's item revises too (`plan[].existing`, on every answer
+     that serves a correction's plan), the class of the memory row or procedure, read the
+     same way. N-1 serves neither field, which a client reads as its default `""`, and an
+     N-1 client ignores the one N serves. So over MCP N fences a copied or unclassed
+     document's `title` and such a row's `value`, `graph` and `steps`; N-1 serves them as
+     written. A decision whose record has no writer's row names the copied class its
+     record stores on N, `imported` for a record that stores none or a class N does not
+     know, and `""` on N-1, so N fences its text wherever a decision row is served. A
+     `memory.search` hit served the passage its memory was drawn from
+     (`bodies: "source"`) names the stricter class of its own and of the evidence row
+     that holds the passage on N, and its own class on N-1, so N fences a copied passage
+     under a fact written in Loom. `context.pack`'s `rendered`, the `reader_block` of
+     `memory.search`, `loom_search`'s text and the search results the assistant sends a
+     provider read a hit that names a class N does not know as copied on N, and
+     `context.pack` and `loom_search` read a knowledge passage that names none the same
+     way; N-1 reads only `imported` and `external` as copied there. Each process fences
+     its own answers, so while both builds serve, the same call reads that text fenced
+     from N and as written from N-1. Over HTTP both serve the text as stored. While
+     `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` is on, N's `memory.ask` holds a hit
+     served an `external` passage out of its answer whatever attestation the hit's row
+     has; N-1 holds it only when that row is an `external` one nobody attested, so the
+     same question can be answered with that passage by N-1 and without it by N. Under
+     the same setting N serves a stored answer that read a typed record before retrieval
+     only when a live record is found at each such key and none of them stores
+     `external`; N-1 reads no record's class there, so the same question can be answered
+     from the store by N-1 and through retrieval by N. Both builds read and write stored
+     answers in one shape. N's statements select `source_class` from `loom.documents`,
+     `loom.memory_records`, `loom.memory_record_versions` and `loom.memory_evidence`, and
+     under the Postgres authority from `loom.records`, columns the schema both builds run
+     on holds, and N writes nothing N-1 does not, so a rollback needs no step.
+     `tests/unit/test_readers_read_copied_by_class.py`,
+     `tests/unit/test_mirror_checked_source_inspect.py`,
+     `tests/unit/test_memory_ask_precedents.py`, `tests/unit/test_source_bodies.py`,
+     `tests/unit/test_correction_plan.py` and `tests/unit/test_untrusted_fence.py` check
+     N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

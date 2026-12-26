@@ -14,7 +14,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
-from server.core.ifc import UNTRUSTED_CLASSES
 from server.memory.app.served_superseded import superseded_label
 from server.memory.domain import code_change, prompt_fence, replaced_names, served_label
 from server.memory.domain.check_flags import check_lines
@@ -28,6 +27,7 @@ from server.memory.domain.context_layout import (
     unshown_notes,
 )
 from server.memory.domain.cut_mark import rest_mark
+from server.memory.domain.provenance import names_copied
 
 READER_EXCERPT_CHARS = 2000
 
@@ -98,8 +98,8 @@ def reader_block(
     line does (`superseded_label`). An out-of-date or upstream-changed hit prints no code
     note, and an out-of-date one names the writer of a row the caller did not write after
     its type (`by=`, from its event's `writer`, set only on a server with sign-in). The
-    text of a hit copied from outside Loom (`UNTRUSTED_CLASSES`), with what it names of a
-    replaced decision, its type, and the body of another claim copied so
+    text of a hit copied from outside Loom (`provenance.names_copied`), with what it names
+    of a replaced decision, its type, and the body of another claim copied so
     (`DisputeItem.copied`), is fenced as data under one nonce drawn for the block, its
     links written as text (`prompt_fence.fence_data`); a check line fences the words it
     quotes and the term it suggests on the line, whatever the hit's class. The block then
@@ -143,7 +143,7 @@ def reader_block(
     for h, lead, claims, noted in zip(ordered, leads, under, unshown_notes(disputes), strict=True):
         key = str(_get(h, "memory_key") or "")
         raw_type = str(_get(h, "memory_type") or "")
-        copied = _get(h, "source_class") in UNTRUSTED_CLASSES
+        copied = names_copied(_get(h, "source_class"))
         mtype = _type_part(h, raw_type, copied, label_namespace, nonce)
         stage = str(_get(h, "stage") or "")
         event = _get(h, "event")

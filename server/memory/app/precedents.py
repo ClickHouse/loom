@@ -32,6 +32,8 @@ from server.memory.domain.precedents import (
     marks_block,
     merge,
     outside_scopes,
+    record_evidence_keys,
+    records_block,
     validity,
     window_identity,
 )
@@ -116,7 +118,8 @@ async def fast_reuse(
     has not changed, and every memory row it cites is still live with the same hash.
     When `held_out` (the ask's pool holds probationary rows out), a window key one of whose
     rows probation holds is a miss too: a build or a run that held out fewer rows may have
-    written that answer from a row this ask's synthesis may not read.
+    written that answer from a row this ask's synthesis may not read. So is a typed record
+    of the window that probation holds or that can no longer be classed (`_records_held`).
     None on any miss or any error; the caller then retrieves and takes the
     post-retrieval precedent path, which may still serve the same row.
     Always None under the Postgres authority: the marks and the evidence are ClickHouse's,
@@ -146,12 +149,15 @@ async def fast_reuse(
         marks = await marks_repo.last_writes(org, nss)
         blacklist_at = await marks_repo.blacklist_updated_at()
         why = marks_block(prec, marks, namespaces=nss, blacklist_at=blacklist_at)
+        if not why and held_out:
+            why = await _records_held(prec, org, nss)
         if why:
             log.debug("memory.ask precedent fast miss %s: %s", key[:12], why)
             return None
         # The rows themselves, by key: a tombstone, a redaction or an edit
         # is a mutation the marks do not see. Local-evidence rows have no
-        # key to re-read; their planes are covered by the marks above.
+        # key to re-read; their planes are covered by the marks above, and a
+        # typed record's class by `_records_held`.
         idents = [(ns, k) for ns, k in prec.evidence.hashes if not ns.startswith("#")]
         local = Evidence({i: h for i, h in prec.evidence.hashes.items() if i[0].startswith("#")})
         read = (
@@ -173,6 +179,21 @@ async def fast_reuse(
     )
     await asyncio.sleep(0)
     return prec
+
+
+async def _records_held(prec: Precedent, org: str, namespaces: list[str]) -> str:
+    """'' when a pool that holds probationary rows out keeps every typed record of the
+    window `prec` was written from; otherwise which record blocks (`records_block`). A
+    record's hit is hashed from its excerpt and names no row the fast path re-reads, so
+    the classes of the active records at its key are read here, in `namespaces` (those
+    the fast path's marks cover), as the pool of a fresh retrieval reads them. No read
+    for a window that holds no typed record."""
+    from server.memory.store import ask_precedents as repo
+
+    keys = record_evidence_keys(prec)
+    if not keys:
+        return ""
+    return records_block(keys, await repo.record_classes(org, namespaces, keys))
 
 
 def schedule_store(
