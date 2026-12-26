@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
 
-from server.core import ch_writes, org_registry, pg
+from server.core import ch_params, ch_writes, org_registry, pg
 from server.core.ch import decision_settings
 from server.core.error_summary import error_summary
 from server.core.grant_sql import LIVE_GRANT
@@ -437,6 +437,37 @@ async def task_waits(
             concurrency=concurrency,
         ),
     )
+
+
+async def task_line_sets(
+    org: str, pairs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """The item set of each task of the `(inbox, task_id)` pairs whose line is labelled
+    (an item set and no holder), by its id as `canonical_task_id` spells it: a cursor
+    read's reader is checked against them for every event of those tasks. A read by the
+    whole sort key, a slice of pairs at a time, as `task_waits` reads; under the Postgres
+    authority one read by the primary key (`pg_tasks.task_line_sets`). What it answers
+    decides what a reader is served, so it is a decision's statement
+    (`ch.decision_settings`)."""
+    keyed = sorted(
+        {(inbox, tid) for inbox, raw in pairs if inbox and (tid := canonical_task_id(raw))}
+    )
+    if not keyed:
+        return {}
+    if pg.enabled():
+        return await pg_tasks.task_line_sets(org, keyed)
+    ch = ch or _default_client()
+    rows: list[dict[str, Any]] = []
+    for part in ch_params.chunks(keyed):
+        rows += await ch.query_all(
+            "SELECT toString(task_id) AS tid, item_set_id FROM loom.tasks FINAL "
+            "PREWHERE org = {org:String} "
+            "AND (inbox, task_id) IN {pairs:Array(Tuple(String, UUID))} "
+            "WHERE item_set_id != 0 AND kept_person = ''",
+            params={"org": org, "pairs": part},
+            settings=decision_settings(),
+        )
+    return {str(r["tid"]): int(r["item_set_id"]) for r in rows}
 
 
 async def fetch_task_by_idempotency_key(
@@ -1015,9 +1046,9 @@ async def events_since(
     Under the Postgres authority a page stops before the scope's oldest event the send
     pass has not sent (`pg_task_outbox.page_end`), read first, and drops a second copy of
     an event; a read names an inbox or a poster. `keep` drops the events its reader is
-    not served (`per_item.served` for a reader its check runs for, `per_item.unlabelled`
-    for one it cannot), read on as a dropped second creation is, for at most
-    `EVENT_PAGES_MAX` pages; the page's `read_to` moves a cursor past them."""
+    not served (`per_item.events_served` for a reader its check runs for,
+    `per_item.unlabelled` for one it cannot), read on as a dropped second creation is,
+    for at most `EVENT_PAGES_MAX` pages; the page's `read_to` moves a cursor past them."""
     ch = ch or _default_client()
     end = None
     if pg.enabled():

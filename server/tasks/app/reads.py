@@ -213,7 +213,7 @@ async def handle_task_updates(input: TaskUpdatesInput) -> TaskUpdatesOutput:
             from_subject=subject,
             warning_scope=warning_scope,
             limit=input.limit,
-            keep=functools.partial(per_item.served, input.org),
+            keep=functools.partial(per_item.events_served, input.org),
         )
         # A read that moved past only such events reads on at once: it may have stopped
         # at its pages (`repo.EVENT_PAGES_MAX`) with served events still ahead.

@@ -18,6 +18,7 @@ backoff (next pass, 5 s, 5 min, 30 min, capped) tracked in
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import time
@@ -174,8 +175,9 @@ async def _deliver_inbox(
         warning_scope=WHOLE_NAMESPACE,
         inbox=inbox,
         limit=settings.task_webhook_batch_limit,
-        # A receiver is checked against no item's list, so no labelled line reaches it.
-        keep=per_item.unlabelled,
+        # A receiver is checked against no item's list, so no labelled line, and no event
+        # of a task whose line is labelled, reaches it.
+        keep=functools.partial(per_item.unlabelled, org),
     )
     if not rows:
         if read_to > last_seq:

@@ -540,6 +540,24 @@ async def todo_line_sets(org: str, inbox: str) -> list[int]:
     return [set_ids.u64(int(r["item_set_id"])) for r in rows]
 
 
+async def task_line_sets(org: str, pairs: Sequence[tuple[str, str]]) -> dict[str, int]:
+    """`repo.task_line_sets` in one statement over the primary key: the item set of each
+    task of the `(inbox, task_id)` pairs, ids canonical, whose line is labelled."""
+    kept = [(inbox, tid) for inbox, tid in pairs if not pg.unstorable(inbox)]
+    if pg.unstorable(org) or not kept:
+        return {}
+    rows = await pg.fetch(
+        "SELECT task_id::text AS tid, item_set_id FROM loom.tasks "
+        "WHERE org = $1 AND (inbox, task_id) IN "
+        "(SELECT * FROM unnest($2::text[], $3::uuid[])) "
+        "AND item_set_id <> 0 AND kept_person = ''",
+        org,
+        [inbox for inbox, _ in kept],
+        [tid for _, tid in kept],
+    )
+    return {str(r["tid"]): set_ids.u64(int(r["item_set_id"])) for r in rows}
+
+
 async def triage_waiting(org: str, inbox: str) -> int:
     """The inbox's tasks in triage, for an empty pull's note."""
     if pg.unstorable((org, inbox)):

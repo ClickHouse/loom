@@ -627,6 +627,27 @@ async def test_only_the_per_set_read_of_the_labelled_lines_is_bounded(
     assert by_group_args == by_set_args[:-1]
 
 
+async def test_a_cursor_pages_task_lines_are_one_read_by_the_primary_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pairs bound as two arrays over `(inbox, task_id)`, labelled lines alone, each
+    set id read back unsigned; a pair whose inbox Postgres cannot store is not sent."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+    tid = "00000000-0000-4000-8000-000000000001"
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        sent.append((sql, args))
+        return [{"tid": tid, "item_set_id": -5}]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    assert await pg_tasks.task_line_sets(ORG, [("work", tid), ("x\x00", tid)]) == {tid: 2**64 - 5}
+    ((sql, args),) = sent
+    assert "(inbox, task_id) IN (SELECT * FROM unnest($2::text[], $3::uuid[]))" in sql
+    assert "item_set_id <> 0 AND kept_person = ''" in sql
+    assert args == (ORG, ["work"], [tid])
+    assert await pg_tasks.task_line_sets(ORG, [("x\x00", tid)]) == {} and len(sent) == 1
+
+
 async def test_a_count_sums_the_counter_rows_above_zero(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[str] = []
 

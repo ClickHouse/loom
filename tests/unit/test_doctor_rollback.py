@@ -279,7 +279,7 @@ def test_below_the_line_release_a_line_that_carries_items_fails(target: int, tab
     assert grade == FAIL and f"below migration {LINE_PER_ITEM_MIGRATION}" in detail
     none = FakeCH()
     assert _lines(target, none)["rollback_task_lines"][0] == PASS
-    assert none.line_reads == list(doctor_rollback._LINE_TABLES)  # each table, one row at most
+    assert none.line_reads == list(doctor_rollback._LINE_TABLES)  # each table, once
     unread = _lines(target, FakeCH(broken="FROM loom.run_state"))["rollback_task_lines"]
     assert unread[0] == FAIL and unread[1].startswith("could not read")
 

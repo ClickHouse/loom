@@ -29,7 +29,13 @@ from server.settings import settings
 from server.tasks.domain.run_summary import summary_json
 from server.tasks.store import pg_tasks
 from server.tasks.store import repo as repo
-from server.tasks.store.rows import NONE_LEFT_OUT, TASK_COUNT_SETS_MAX, InboxCountRow, LeftOut
+from server.tasks.store.rows import (
+    NONE_LEFT_OUT,
+    TASK_COUNT_SETS_MAX,
+    InboxCountRow,
+    LeftOut,
+    canonical_task_id,
+)
 
 log = logging.getLogger(__name__)
 
@@ -68,31 +74,60 @@ def private(row: Mapping[str, Any]) -> bool:
 
 async def refused_sets(org: str, rows: Iterable[Mapping[str, Any]]) -> frozenset[int]:
     """The item sets of `rows`' labelled lines that the current request's check refuses:
-    those with an item whose list does not admit it, and those whose items cannot be read
-    or that hold none (a set a purge retired). Every request reads them with auth off."""
+    those with an item whose list does not admit it, those that lost an item (an erasure
+    of a mirror emptied the set or cut it short, or a whole purge retired it:
+    `labels.whole_item_sets`), and those that cannot be read. Every request reads them
+    with auth off."""
     ids = {_set_of(r) for r in rows if labelled(r)}
     if not ids or not settings.auth_actually_required():
         return frozenset()
     try:
-        sets = await namespace_labels.item_sets(org, ids)
+        whole = await labels.whole_item_sets(org, ids)
     except Exception as e:  # noqa: BLE001 — a line whose items cannot be read is served to no one
         log.warning("task line item sets of org %s not read: %s", log_value(org), error_summary(e))
         return frozenset(ids)
-    items = {i for found in sets.values() for i in found}
+    items = {i for found in whole.values() for i in found}
     admitted = await namespace_labels.items_admitted(org, items) if items else frozenset()
-    return frozenset(i for i in ids if not sets.get(i) or not set(sets[i]) <= admitted)
+    return frozenset(i for i in ids if i not in whole or not admitted.issuperset(whole[i]))
 
 
 async def served[R: Mapping[str, Any]](org: str, rows: Sequence[R]) -> list[R]:
-    """`rows` without those whose labelled line the current request's check refuses."""
+    """`rows` without those whose labelled line the current request's check refuses: the
+    events of one task, whose row's line the request was checked against already."""
     refused = await refused_sets(org, rows)
     return [r for r in rows if not (labelled(r) and _set_of(r) in refused)]
 
 
-async def unlabelled[R: Mapping[str, Any]](rows: Sequence[R]) -> list[R]:
-    """`rows` without the labelled lines, for a reader no check can be run for (a webhook
-    notice's receiver). A kept line stays: its state shows, and a notice holds no text."""
-    return [r for r in rows if not labelled(r)]
+async def events_served[R: Mapping[str, Any]](org: str, events: Sequence[R]) -> list[R]:
+    """A cursor read's `events`, of many tasks, that the current request is served:
+    `served`, less those of a task whose row's labelled line its check refuses, a task
+    its reads answer as missing, whatever line the event carries. With auth off, every
+    event."""
+    if not events or not settings.auth_actually_required():
+        return list(events)
+    tasks = await repo.task_line_sets(org, _task_keys(events))
+    refused = await refused_sets(org, [*events, *({"item_set_id": i} for i in tasks.values())])
+    return [
+        e
+        for e in events
+        if not (labelled(e) and _set_of(e) in refused)
+        and tasks.get(canonical_task_id(e["task_id"])) not in refused
+    ]
+
+
+async def unlabelled[R: Mapping[str, Any]](org: str, events: Sequence[R]) -> list[R]:
+    """`events` without the labelled lines and the events of a task whose row's line is
+    labelled, for a reader no check can be run for (a webhook notice's receiver). A kept
+    line stays: its state shows, and a notice holds no text."""
+    if not events:
+        return []
+    tasks = await repo.task_line_sets(org, _task_keys(events))
+    return [e for e in events if not labelled(e) and canonical_task_id(e["task_id"]) not in tasks]
+
+
+def _task_keys(events: Iterable[Mapping[str, Any]]) -> list[tuple[str, str]]:
+    """The (inbox, task id) of each task `events` are of, once each."""
+    return sorted({(str(e["inbox"]), str(e["task_id"])) for e in events})
 
 
 async def left_out(org: str, row: Mapping[str, Any]) -> bool:
@@ -257,6 +292,9 @@ async def text_line(
 
 def line_answer(line: Line | None) -> dict[str, Any]:
     """The answer parts of a write that stored `line`, as a memory write answers them:
-    `applied`, `withheld` and `withheld_from_readers`, all null for no line."""
+    `applied`, `withheld` and `withheld_from_readers`, all null for no line. A write that
+    drew on no item answers how the line its text joined stores it (`Line.left`)."""
+    if line is not None and line.left is not None:
+        return {"applied": None, "withheld": line.left, "withheld_from_readers": None}
     label = line.label if line is not None else None
     return {"applied": labels.per_item_applied([label]), **labels.per_item_fields(label)}

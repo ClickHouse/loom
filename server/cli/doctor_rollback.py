@@ -227,8 +227,9 @@ _ITEM_READS = "SELECT 1 FROM loom.run_reads WHERE kind = 'item' AND expires_at >
 _PG_ITEM_READS = "SELECT 1 FROM loom.run_read_items LIMIT 1"
 
 # The tables whose rows carry a task or run board line, and whether one of them carries a
-# line with items: row metadata alone, one row read. Any version counts, since an older
-# build would serve the text of each.
+# line with items: row metadata alone. No index holds `item_set_id`, so the read stops at
+# the first row with a line and otherwise scans the column. Any version counts, since an
+# older build would serve the text of each.
 _LINE_TABLES = (
     "loom.tasks",
     "loom.task_events",

@@ -5,6 +5,7 @@ or faster host clock) is never below a cursor that already passed it."""
 
 from __future__ import annotations
 
+import functools
 from datetime import UTC, datetime
 from typing import Any
 
@@ -55,7 +56,7 @@ async def test_the_cursor_read_is_sequential_and_lags_the_server_clock() -> None
         lag_s=cursors.LAG_SECONDS,
         warning_scope=WHOLE_NAMESPACE,
         inbox="bot",
-        keep=per_item.unlabelled,
+        keep=functools.partial(per_item.unlabelled, "acme"),
         ch=ch,  # type: ignore[arg-type]
     )
     sql, params = ch.sql[-1]
