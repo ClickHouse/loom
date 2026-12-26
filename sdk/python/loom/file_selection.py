@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
-from loom.pointers import implementation_path
+from loom.pointers import _DEFINITION_SOURCE, _TEST_PATH, DOC_WORDS, TEST_WORDS, implementation_path
 
 
 @dataclass(frozen=True)
@@ -459,6 +459,42 @@ def _specific_module(query: str, rows: list[Any], files: dict[str, str]) -> tupl
     return ()
 
 
+def _tested_function(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...]:
+    """A test can corroborate a topic when it crowds out other implementations."""
+    if len(files) != 1 or len(rows) != 3 or _anchors(query):
+        return ()
+    words = set(re.findall("[a-z]+", query.lower()))
+    if words & (TEST_WORDS | DOC_WORDS) or {"from", "to"} <= words or "?" in query[:-1]:
+        return ()
+    if re.search(
+        r"\b(?:and|or|both|between|across|through|trace|follow|files|calls?|callers?|examples?|specs?)\b",
+        query,
+        re.I,
+    ):
+        return ()
+    path = next(iter(files))
+    tests = [row for row in rows if row["path"] != path]
+    if any(
+        not _DEFINITION_SOURCE.search(r["path"]) or len(r["symbol"]) > 2048 for r in rows
+    ) or any(not _TEST_PATH.search(r["path"]) for r in tests):
+        return ()
+    source = next(row for row in rows if row["path"] == path)
+    if source.get("kind") not in ("function", "method"):
+        return ()
+    scope, *names = source["symbol"].split("::")
+    if not scope or not names or any(not name.isidentifier() for name in names):
+        return ()
+    terms = _parts(query) & _parts(" ".join(names)) & _parts(source["body"])
+    topics = {t for t in terms if len(t) >= 4 and t not in ("from", "with", "into")}
+    for test in tests:
+        name = test["symbol"].split("::")[-1]
+        if test.get("via") == "both" and topics & _parts(
+            PurePosixPath(test["path"]).stem + " " + name
+        ):
+            return (path,)
+    return ()
+
+
 def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[str, ...]:
     """Suggest implementation files for triage. The caller keeps the full preview."""
     files = _checked_files(namespace, preview)
@@ -481,7 +517,7 @@ def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[s
             return choices
         proposed = _specific_module(query, rows, files)
     else:
-        proposed = _prose_files(query, rows, files)
+        proposed = _prose_files(query, rows, files) or _tested_function(query, rows, files)
     if any(r["path"] in proposed and r.get("via") != "both" for r in rows):
         return choices
     return proposed or choices

@@ -150,6 +150,12 @@ must show a simple signature and the opening brace. This check skips methods
 and runs only when the question names no symbols and the preview has no
 Python implementation files.
 
+For a question about one behavior, two test files in a three-file preview
+can help identify the implementation. The SDK can suggest the remaining
+function or method when a word in the question also appears in its name or
+owner, its source preview and a test name or test filename. This check
+skips named symbols and requests for tests or documentation.
+
 A preview always leaves `path` unset and keeps the server order and trace.
 An empty tuple leaves the choice open. A suggestion can omit relevant files,
 especially for a question that spans modules. Use the full evidence for a

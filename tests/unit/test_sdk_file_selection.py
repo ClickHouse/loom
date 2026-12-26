@@ -645,3 +645,89 @@ async def test_a_mixed_preview_keeps_the_python_suggestion() -> None:
     preview["results"][1].update(kind="function", body="1\texport function readFrame() {\n")
     result = await CodeClient(_agent(preview)).file_selection("read frame", namespace="code-lib")
     assert result.shortlist == ("io.py",)
+
+
+def _preview_with_tests() -> dict[str, Any]:
+    preview = _preview(
+        ("pkg/io_test.go", "pkg.codec::TestPartialRecord"),
+        ("pkg/io.go", "pkg.codec::RecordEncoder::Encode"),
+        ("pkg/service_test.go", "pkg.codec::TestStream"),
+    )
+    check, source, other = preview["results"]
+    check.update(kind="function", body="1\tfunc TestPartialRecord(t *testing.T) {\n")
+    source.update(kind="function", body="1\tfunc (e *RecordEncoder) Encode(data []byte) error {\n")
+    other.update(kind="function", body="1\tfunc TestStream(t *testing.T) {\n")
+    return preview
+
+
+async def test_a_function_and_a_test_support_the_same_topic() -> None:
+    preview = _preview_with_tests()
+    agent = _agent(preview)
+    result = await CodeClient(agent).file_selection(
+        "Where are partial records skipped?", namespace="code-lib"
+    )
+    assert result.shortlist == ("pkg/io.go",)
+    assert result.path is None and result.preview is preview
+    agent.transport.post.assert_awaited_once()
+
+
+async def test_a_test_filename_can_back_a_typescript_function() -> None:
+    preview = _preview(
+        ("src/buffer.ts", "src.buffer::maybeFlushPacket"),
+        ("__tests__/packets.js", "tests.packets::runTests"),
+        ("__tests__/queue.js", "tests.queue::runTests"),
+    )
+    for row in preview["results"]:
+        row.update(kind="function", body="1\tfunction runTests() {\n")
+    preview["results"][0]["body"] = "1\texport function maybeFlushPacket(size: number) {\n"
+    result = await CodeClient(_agent(preview)).file_selection(
+        "Which function drops incomplete packets?", namespace="code-lib"
+    )
+    assert result.shortlist == ("src/buffer.ts",)
+    assert result.path is None and result.preview is preview
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Which tests cover partial records?",
+        "Find the guide on partial records",
+        "Trace a partial record through the caller",
+        "Where does a partial record go from encoder to writer?",
+        "Which function skips records? Which function retries them?",
+        "Where are partial records skipped and where is the count logged?",
+        "Where does Parser.process skip partial records?",
+        "Where are partial records passed to parse_line?",
+        "Where are partial streams skipped?",
+    ],
+)
+async def test_test_hits_do_not_settle_other_questions(query: str) -> None:
+    preview = _preview_with_tests()
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert not result.shortlist and result.preview is preview
+
+
+@pytest.mark.parametrize(
+    ("index", "change"),
+    [
+        (2, {"path": "pkg/codec.go", "symbol": "pkg.codec::Read", "body": "1\tfunc Read() {\n"}),
+        (0, {"path": "docs/codec.md"}),
+        (0, {"path": "tests/records.md"}),
+        (0, {"via": "lexical"}),
+        (0, {"symbol": "pkg.codec::TestStream"}),
+        (1, {"via": "vector"}),
+        (1, {"kind": "other"}),
+        (1, {"symbol": "pkg.codec::Encode"}),
+        (1, {"body": "1\tfunc Encode(data []byte) error {\n"}),
+        (2, {"next": "code.read expected_commit=" + "b" * 40}),
+    ],
+)
+async def test_an_isolated_hit_needs_corroborating_test_evidence(
+    index: int, change: dict[str, Any]
+) -> None:
+    preview = _preview_with_tests()
+    preview["results"][index].update(change)
+    result = await CodeClient(_agent(preview)).file_selection(
+        "Where are partial records skipped?", namespace="code-lib"
+    )
+    assert not result.shortlist and result.preview is preview
