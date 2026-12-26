@@ -23,6 +23,7 @@ from server.transport import mcp_op
 # Each option key as a row stores it; a slice that declares an option adds its sample.
 STORED_SAMPLES: dict[str, Any] = {
     "author_tags": True,
+    "board_rules": ("Release *",),
     "include_comments": True,
     "rolling_days": 14,
     "rolling_rederive": False,
