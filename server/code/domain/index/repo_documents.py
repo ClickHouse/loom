@@ -44,6 +44,10 @@ HEAD_KEY = "repo_documents_head"
 # fills `{doc_path}`: `code.repo.set_documents` stores them once every live process runs
 # it, as an older build's `parse` drops the keys and its `link` leaves the placeholder.
 REPO_DOCUMENTS_COLLECTION_MIGRATION: Final = 303
+# The gate migration whose build gives each remote under one `repo` name a host of its own
+# (`repos.repo_host`): the pass brings the documents of a host an older build does not
+# know over once every live process runs it.
+HOST_PER_REMOTE_MIGRATION: Final = 450
 
 DEFAULT_PATHS: tuple[str, ...] = ("**/*.md",)
 MAX_PATHS = 20  # not a setting: the wire's bound on the option's globs

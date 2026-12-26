@@ -1,0 +1,6 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- keeps the documents of each remote configured under one `repo` name in a host namespace
+-- of its own (`HOST_PER_REMOTE_MIGRATION` in server/code/domain/index/repo_documents.py).
+-- The ingest pass brings the documents of a host an older build does not know over only
+-- once every live process runs this version (`machines.fleet_at`): an older build's pass
+-- takes one host for the name and would retire them.

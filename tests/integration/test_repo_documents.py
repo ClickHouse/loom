@@ -1081,3 +1081,54 @@ async def test_a_collection_the_maintainer_does_not_administer_reads_as_a_missin
     assert answers[0] == answers[1]
     assert "<name>" in answers[0]
     assert (await env.set_documents(enabled=False)).collection == ""
+
+
+FORK = "https://github.com/someone/handbook.git"
+
+
+@pytest.mark.parametrize("fork_name", ["code-a-fork", "code-z-fork"])
+async def test_a_fork_and_its_original_under_one_name_each_keep_their_documents(
+    env: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fork_name: str
+) -> None:
+    """Fails when a fork configured under its original's `repo`, on `main` too, takes the
+    hosting from it or is refused its own: the original's pass then retires its documents,
+    and `code.repo.set_documents` is refused on one of the two."""
+    from server.code.domain.index import repo_documents as docs
+    from server.code.domain.index.repos import set_registry_repos
+    from server.core import instances
+    from server.knowledge.app import address_copies
+
+    async def upgraded(_ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return [{"schema_version": docs.HOST_PER_REMOTE_MIGRATION}]
+
+    monkeypatch.setattr(instances, "read_live", upgraded)
+    head = env.repository.commit({"README.md": README, "docs/runbook.md": RUNBOOK})
+    await env.set_documents(enabled=True)
+    await env.run_leg(head)
+
+    fork = _Repository(tmp_path / "fork")
+    fork_head = fork.commit({"README.md": "# Fork\n\nWhat the fork does otherwise.\n"})
+    cfg = dataclasses.replace(
+        env.cfg,
+        namespace=f"{fork_name}-{os.urandom(3).hex()}",
+        git_remote=FORK,
+        git_dir=str(fork.root / ".git"),
+    )
+    set_registry_repos([env.cfg, cfg], frozenset())
+    beside = _Env(fork, cfg)
+
+    async def held(one: _Env) -> list[str]:
+        page = await address_copies.page(ORG, one.trunk, docs.ADDRESS_ROOT, "", 10)
+        return [c.source_uri for c in page]
+
+    own, theirs = (docs.repo_id(remote, "acme/handbook") for remote in (REMOTE, FORK))
+    files = [docs.address(own, path) for path in ("README.md", "docs/runbook.md")]
+    assert await held(env) == files
+    await env.run_leg(head)
+    assert await held(env) == files
+    assert (await env.set_documents(enabled=True)).previous_enabled
+    await beside.set_documents(enabled=True)
+    await beside.run_leg(fork_head)
+    await env.run_leg(head)
+    assert await held(env) == files
+    assert await held(beside) == [docs.address(theirs, "README.md")]

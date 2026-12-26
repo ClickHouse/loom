@@ -1498,7 +1498,9 @@ them, the outcome and Why lines of its Loom block when nobody edited the block, 
 GitHub's author association. The queue holds one row per PR and stripped text, so a PR
 read again with the same text (the next sync, a backfill or a re-index) queues nothing
 and counts in the worker's `prs_unchanged`, and a description edited after the merge is
-queued again, also when it returns to an earlier text (`pr_reads_queued`).
+queued again, also when it returns to an earlier text (`pr_reads_queued`). GitHub is asked
+by the entry's `repo`, so for a fork configured beside its original under the original's
+`owner/name` nothing is queued: the pull requests it is answered are the original's.
 
 A maintainer turns read-back on and off with `code.repo.set_pr_decisions` (`read_back`), or with **Read decisions from
 merged PR descriptions** in the repository card's **Settings**, which asks before it turns read-back on. Read-back is

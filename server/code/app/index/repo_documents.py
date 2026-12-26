@@ -115,7 +115,7 @@ from server.code.app.index import gitrepo
 from server.code.app.index.denylist import denylist_for, load_denylist
 from server.code.app.index.pass_budget import CodeIngestResult, PassBudget
 from server.code.domain.index import repo_documents as docs
-from server.code.domain.index.repos import repo_members
+from server.code.domain.index.repos import repo_host, repo_members
 from server.core import org_quota
 from server.core.ch import get_client
 from server.core.errors import HoldsUnreadableError, LegalHoldError, ValidationError
@@ -241,12 +241,6 @@ class _Keeps:
                     decided=document_removals.decided_for(None, "listing"),
                     change_id=RETIREMENT_QUEUE,
                 )
-
-
-def _trunk_of(cfg: Any) -> Any | None:
-    """The trunk entry of `cfg`'s repository; None when it has no entry left."""
-    members = repo_members(cfg.org, cfg.repo)
-    return members[0] if members else None
 
 
 def _entry_rules(cfg: Any) -> str:
@@ -396,8 +390,13 @@ async def run(cfg: Any, repo: Any, head: str, budget: PassBudget, result: CodeIn
         return  # the option was never set here: nothing is read
     # Read whatever the option says: unread entries raise here, before any document is
     # read or retired.
-    trunk_cfg = _trunk_of(cfg)
+    trunk_cfg = repo_host(cfg)
     trunk = trunk_cfg is not None and trunk_cfg.namespace == cfg.namespace
+    if trunk and repo_members(cfg.org, cfg.repo)[0].namespace != cfg.namespace:
+        # A build before the gate takes the first entry of the name for the only host and
+        # its pass retires the documents of any other: none is written while one runs.
+        if not await machines.fleet_at(get_client(), docs.HOST_PER_REMOTE_MIGRATION):
+            return
     rid = docs.repo_id(cfg.git_remote, cfg.repo)
     on = options.enabled and trunk and bool(rid)  # no id: its files have no address
     # The collection the documents are written into; '' for the trunk.

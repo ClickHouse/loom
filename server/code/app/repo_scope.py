@@ -2,9 +2,10 @@
 
 A repository keeps what agents read about it beyond its code (its documents
 and its decision memories) in one place: its trunk branch's code namespace
-(the first of `repos.repo_members`). Every branch of the repository reads that one
-namespace, and it carries the repository's own access, so a restricted
-repository's documents and decisions are as restricted as its code.
+(`repos.repo_host`). Every branch of the repository reads that one namespace, and
+it carries the repository's own access, so a restricted repository's documents
+and decisions are as restricted as its code. A fork configured under its
+original's name is a repository of its own here.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from server.code.domain.index.repos import (
     derived_once,
     page_namespaces,
     repo_for_namespace,
+    repo_host,
     repo_members,
 )
 from server.code.domain.scope import current_code_scope
@@ -42,8 +44,8 @@ def trunk_namespace_of(org: str, code_namespace: str) -> str:
     cfg = repo_for_namespace(org, code_namespace)
     if cfg is None:
         return ""
-    members = repo_members(org, cfg.repo)
-    return members[0].namespace if members else ""
+    host = repo_host(cfg)
+    return host.namespace if host is not None else ""
 
 
 async def readable_repo_namespace(org: str, code_namespace: str) -> str:
@@ -72,20 +74,24 @@ def repo_trunk(org: str, repo: str) -> tuple[str, str]:
     """(trunk code namespace, `repo:<id>` tag) of the repository `repo` names (owner/name
     or a remote URL), matched by owner/name (`repo_slug`) as code.repos matches a
     candidate, without its fork-to-upstream step; ("", "") when no repository configured
-    in `org` is that one. It reads the configured snapshot: the caller refreshes it
-    (`refresh_db_repos`) and gates."""
+    in `org` is that one. Of a fork and its original under one name, it is the one whose
+    remote the name states, else the first of `repo_members`. It
+    reads the configured snapshot: the caller refreshes it (`refresh_db_repos`) and
+    gates."""
     from server.code.app.repos import repo_slug
-    from server.code.domain.index.remote import entry_tag
+    from server.code.domain.index.remote import entry_tag, repo_key
 
     slug = repo_slug(repo)
     entries = [c for c in configured_repos() if slug and c.org == org and repo_slug(c.repo) == slug]
     if not entries:
         return "", ""
-    # The entries that spell the repository as the first does; any of them may be the one
-    # that names the remote.
-    same = [c for c in entries if c.repo == entries[0].repo]
-    tag = next((t for c in same if (t := entry_tag(c.git_remote, c.repo))), "")
-    return trunk_namespace_of(org, entries[0].namespace), tag
+    # The entries that spell the repository as the first does, those with an id first.
+    name = entries[0].repo
+    members = repo_members(org, name)
+    tagged = [c for c in members if entry_tag(c.git_remote, c.repo)] or members
+    stated = (c for c in tagged if repo_key(name, c.git_remote) == repo_key(name, ""))
+    cfg = next(stated, tagged[0])
+    return trunk_namespace_of(org, cfg.namespace), entry_tag(cfg.git_remote, cfg.repo)
 
 
 def namespace_repo_tag(org: str, namespace: str) -> str:

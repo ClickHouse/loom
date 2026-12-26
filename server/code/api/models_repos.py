@@ -305,12 +305,12 @@ class CodeRepoSummary(ProjectedRow):
     # `main`, and on a row the caller may not read.
     trunk_namespace: str = ""
     # The namespace the repository's documents live in (its trunk branch's); the same on
-    # every branch row of the repository.
+    # every branch row of one remote. A fork under the same `repo` has its own.
     docs_namespace: str = ""
     # The repository's primary code namespace — its trunk branch's, the same on every
-    # branch row (`code-clickhouse` for code-clickhouse-26-x). The repository's shared
-    # file rules live there, under the repository's own access; the plugin's
-    # file-context hook reads it beside the caller's namespace. Equal to
+    # branch row of one remote (`code-clickhouse` for code-clickhouse-26-x). The
+    # repository's shared file rules live there, under the repository's own access; the
+    # plugin's file-context hook reads it beside the caller's namespace. Equal to
     # `docs_namespace` by construction (the documents live in the same place).
     primary_namespace: str = ""
     # The trackers this code namespace links, primary first ([] = none), on a row the

@@ -637,7 +637,9 @@ the code host or the documentation site, the date of the commit that last change
 file and the date of the commit that added it. The pass reads the files from the mirror it already
 holds, so the option needs no second clone, credential or reader. It works for a
 self-service entry and an operator-configured one; an entry another Loom instance
-indexes has no mirror here and gets no documents.
+indexes has no mirror here and gets no documents. A fork configured under its original's
+`repo` has a trunk code namespace of its own, so each of the two has its own option and
+its own documents.
 
 ```bash
 curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.set_documents" \

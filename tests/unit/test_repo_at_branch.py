@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -241,8 +242,8 @@ def test_an_entry_of_the_repository_on_a_fork_remote_stays_one_of_its_branches(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An entry that spells the repository as the others do and fetches it from a fork is
-    one of its branches: it reads the trunk's documents, is in its release set, and its
-    branch resolves, as before `repo_members`."""
+    one of its branches: it is in its release set, and its branch resolves. Its documents
+    and decision memories are its own remote's."""
     from server.code.app import backport, memory_links, repo_scope
 
     fork = "https://github.com/SomeFork/kj.git"
@@ -251,8 +252,9 @@ def test_an_entry_of_the_repository_on_a_fork_remote_stays_one_of_its_branches(
         _entry("code-kj-fork", "Acme/kj", "26.9", git_dir="/m/kf", git_remote=fork),
     ]
     monkeypatch.setattr(repos, "configured_repos", lambda: list(entries))
-    assert repo_scope.trunk_namespace_of(ORG, "code-kj-fork") == "code-kj"
-    assert memory_links.trunk_namespace(ORG, "code-kj-fork") == "code-kj"
+    for host_of in (repo_scope.trunk_namespace_of, memory_links.trunk_namespace):
+        assert host_of(ORG, "code-kj-fork") == "code-kj-fork"
+        assert host_of(ORG, "code-kj-26-7") == host_of(ORG, "code-kj") == "code-kj"
     assert backport.resolve_branches(ORG, "code-kj", []) == [
         ("code-kj-26-10", "26.10"),
         ("code-kj-fork", "26.9"),
@@ -260,6 +262,83 @@ def test_an_entry_of_the_repository_on_a_fork_remote_stays_one_of_its_branches(
     ]
     assert "code-kj-fork" in backport.branch_refs(ORG, "code-kj")[1]
     assert _resolve("kj@26.9") == "code-kj-fork"
+
+
+@pytest.mark.parametrize("fork_ns", ["code-a-fork", "code-z-fork"])
+@pytest.mark.parametrize("fork_branch", ["main", "topic"])
+def test_a_fork_and_its_original_under_one_name_each_host_their_own(
+    monkeypatch: pytest.MonkeyPatch, fork_ns: str, fork_branch: str
+) -> None:
+    """Fails when a reader of the host of documents and decision memories takes the
+    host of a remote's entries from another remote's by the order of their namespaces,
+    or when a caller who names no repository is told of two."""
+    from server.code.app import memory_links, repo_scope, source
+    from server.code.domain.index.remote import entry_tag
+    from tests.unit import code_registry_fake
+
+    original, fork = "https://github.com/Acme/w.git", "https://github.com/SomeFork/w.git"
+    entries = [
+        _entry(fork_ns, "Acme/w", fork_branch, git_dir="/m/f", git_remote=fork),
+        _entry(f"{fork_ns}-old", "Acme/w", "1-old", git_dir="/m/f", git_remote=fork),
+        _entry("code-m", "Acme/w", "main", git_dir="/m/w", git_remote=original),
+        _entry("code-m-26-1", "Acme/w", "26.1", git_dir="/m/w", git_remote=original),
+    ]
+    code_registry_fake.configure(monkeypatch, *entries)
+    for module in (memory_links, source):
+        monkeypatch.setattr(module, "configured_repos", lambda: list(entries))
+    # The order within one remote: a release branch comes before a topic branch.
+    of_fork = fork_ns if fork_branch == "main" else f"{fork_ns}-old"
+    want = {fork_ns: of_fork, f"{fork_ns}-old": of_fork, "code-m": "code-m"}
+    for ns, host in {**want, "code-m-26-1": "code-m"}.items():
+        assert repo_scope.trunk_namespace_of(ORG, ns) == host
+        assert memory_links.trunk_namespace(ORG, ns) == host
+    tags = {entry_tag(fork, "Acme/w"): of_fork, entry_tag(original, "Acme/w"): "code-m"}
+    assert {t: c.namespace for t, c in memory_links.trunk_entries(ORG).items()} == tags
+    assert {t: ns for t, (_, ns) in repo_scope.repo_names(ORG).items()} == tags
+    assert memory_links.followed_trunks() == {(ORG, of_fork), (ORG, "code-m")}
+    # The bare name is the original's, whose remote it states.
+    assert repo_scope.repo_trunk(ORG, "Acme/w") == ("code-m", entry_tag(original, "Acme/w"))
+    assert len(source._repositories(ORG, [c.namespace for c in entries])) == 1
+
+
+GH, HOSTED = "https://github.com", "git.example.com/team/loom"
+
+
+@pytest.mark.parametrize(
+    ("repo", "remotes", "of_another"),
+    [
+        # A fork beside its original, the fork's namespace last and first.
+        ("Acme/w", [f"{GH}/Acme/w.git", f"{GH}/SomeFork/w"], [False, True]),
+        ("Acme/w", [f"{GH}/SomeFork/w", f"{GH}/acme/W"], [True, False]),
+        # Two forks and no original: the first is read by the name, as one alone is.
+        ("Acme/w", [f"{GH}/ForkA/w", f"{GH}/ForkB/w"], [False, True]),
+        ("Acme/w", [f"{GH}/SomeFork/w"], [False]),
+        ("Acme/w", [f"{GH}/SomeFork/w", f"{GH}/SomeFork/w"], [False, True]),
+        # The original's own mirror on disk, and a fork of no GitHub pull requests.
+        ("Acme/w", ["/srv/w.git", f"{GH}/SomeFork/w"], [False, True]),
+        ("Acme/w", [f"{GH}/Acme/w", "https://git.example.com/SomeFork/w"], [False, False]),
+        # A name that carries its host names no GitHub repository.
+        (HOSTED, [f"https://{HOSTED}", f"{GH}/Acme/loom"], [False, False]),
+        (HOSTED, [f"{GH}/Acme/loom", f"{GH}/SomeFork/loom"], [False, False]),
+        ("github.com/Acme/w", [f"{GH}/Acme/w", f"{GH}/SomeFork/w"], [False, False]),
+    ],
+)
+def test_whose_pull_requests_an_entry_reads(
+    monkeypatch: pytest.MonkeyPatch, repo: str, remotes: list[str], of_another: list[bool]
+) -> None:
+    """Fails when a fork's entry on GitHub under its original's name passes for one whose
+    own pull requests are read, or any other entry for one whose are not."""
+    entries = [_entry(f"code-{i}", repo, "main", git_remote=r) for i, r in enumerate(remotes)]
+    monkeypatch.setattr(repos, "configured_repos", lambda: list(entries))
+    assert [repos.reads_prs_of_another(c) for c in entries] == of_another
+
+
+def test_the_gate_of_a_host_per_remote_names_its_migration_file() -> None:
+    """Fails when the number the documents pass waits for is another migration's."""
+    from server.code.domain.index.repo_documents import HOST_PER_REMOTE_MIGRATION as number
+
+    files = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    assert (files / f"{number:03d}_repo_host_per_remote_gate.sql").exists()
 
 
 def test_a_repository_configured_under_two_spellings_resolves_a_branch_of_either(

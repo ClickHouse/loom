@@ -38,7 +38,7 @@ from server.code.domain.index.repos import (
     configured_repos,
     externally_indexed,
     repo_for_namespace,
-    repo_members,
+    repo_host,
 )
 from server.code.domain.index.state import StateEntry
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
@@ -61,8 +61,8 @@ def trunk_namespace(org: str, namespace: str) -> str:
     cfg = repo_for_namespace(org, namespace)
     if cfg is None:
         return ""
-    members = repo_members(org, cfg.repo)
-    return members[0].namespace if members else namespace
+    host = repo_host(cfg)
+    return host.namespace if host is not None else namespace
 
 
 def namespace_for_tags(org: str, tags: list[str]) -> str:
@@ -84,10 +84,11 @@ def trunk_entries(org: str) -> dict[str, RepoConfig]:
     members: dict[str, list[RepoConfig]] = {}
     for cfg in entries:
         members.setdefault(cfg.repo, []).append(cfg)
-    trunks = {repo: repo_members(org, repo, group)[0] for repo, group in members.items()}
     by_tag: dict[str, RepoConfig] = {}
     for cfg in entries:
-        by_tag.setdefault(entry_tag(cfg.git_remote, cfg.repo), trunks[cfg.repo])
+        tag = entry_tag(cfg.git_remote, cfg.repo)
+        if tag not in by_tag and (host := repo_host(cfg, members[cfg.repo])) is not None:
+            by_tag[tag] = host
     return by_tag
 
 
@@ -745,9 +746,10 @@ def followed_trunks() -> set[tuple[str, str]]:
     for cfg in configured_repos():
         members.setdefault((cfg.org, cfg.repo), []).append(cfg)
     return {
-        (org, trunk.namespace)
-        for (org, repo), group in members.items()
-        if not externally_indexed(trunk := repo_members(org, repo, group)[0])
+        (host.org, host.namespace)
+        for group in members.values()
+        for cfg in group
+        if (host := repo_host(cfg, group)) is not None and not externally_indexed(host)
     }
 
 

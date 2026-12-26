@@ -33,7 +33,11 @@ from server.code.app.repo_scope import (
 from server.code.app.spans import code_span, span_attrs
 from server.code.domain.index.blame_range import landed_pr_of
 from server.code.domain.index.remote import entry_tag
-from server.code.domain.index.repos import RegistryUnread, require_registry_read
+from server.code.domain.index.repos import (
+    RegistryUnread,
+    reads_prs_of_another,
+    require_registry_read,
+)
 from server.code.domain.run_links import (
     SOURCE_CLASS,
     TRAILER_MARKER_VERSION,
@@ -804,7 +808,7 @@ async def resolve_pending(cfg: Any, repo: Any, result: Any) -> None:
 
 async def _resolve(cfg: Any, repo: Any) -> Resolved:
     org, ns = cfg.org, cfg.namespace
-    if ns != trunk_namespace_of(org, ns):
+    if ns != trunk_namespace_of(org, ns) or reads_prs_of_another(cfg):
         return Resolved()
     repo_id = repo_id_of_entry(cfg)
     if not repo_id:

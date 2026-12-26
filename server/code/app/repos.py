@@ -202,7 +202,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     from server.code.app.index.repo_registry import refresh_db_repos
     from server.code.app.repo_admin import may_turn_on_inheritance
     from server.code.app.repo_audience import served_grants
-    from server.code.domain.index.repos import configured_repos, repo_members
+    from server.code.domain.index.repos import configured_repos, repo_host
     from server.identity.app.directory import access_trunk, branch_inheritance
 
     await refresh_db_repos()
@@ -247,14 +247,14 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
         if readable:
             st = await status_of(cfg)
             stage = st.state.get(STAGE_KEY) or {}
-            members = repo_members(cfg.org, cfg.repo, every)
-            trunk_ns = members[0].namespace if members else ""
+            host = repo_host(cfg, every) or cfg
+            trunk_ns = host.namespace
             # The trunk's rows hold the option; a branch row shows them only to a
             # caller who reads the trunk.
             trunk_state = (
                 st.state
                 if trunk_ns == cfg.namespace
-                else (await status_of(members[0])).state
+                else (await status_of(host)).state
                 if (cfg.org, trunk_ns) in readable_keys
                 else None
             )
@@ -326,7 +326,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
             )
             # The trunk's switches, only to whoever may set them
             if maintains and trunk_state is not None:
-                switched.append((row, members[0], trunk_ns, trunk_state))
+                switched.append((row, host, trunk_ns, trunk_state))
             out.append(row)
         else:
             out.append(
