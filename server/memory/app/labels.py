@@ -59,11 +59,18 @@ from server.core.errors import (
     LoomServerError,
     ValidationError,
 )
-from server.core.label_scope import PERSON_ENTRY_PREFIX, RemovalRule, entry_namespace
+from server.core.label_scope import (
+    PERSON_ENTRY_PREFIX,
+    LapseReason,
+    Removal,
+    RemovalRule,
+    entry_namespace,
+)
 from server.core.logging_config import log_value
 from server.core.principals import PUBLIC
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
+from server.memory.api.models_declassify import LabelView, LapsedEntry
 from server.memory.api.models_labels import LABELS_MAX
 from server.memory.app import run_reads
 from server.memory.domain import labels as rules
@@ -94,6 +101,7 @@ if TYPE_CHECKING:
 
     from server.auth.jwt import AuthInfo
     from server.identity.domain.read_scope import ReadFilters
+    from server.memory.api.models_crud import MemorySetInput
     from server.memory.api.models_labels import LabelFields
     from server.memory.store import Identity, MemoryRow
     from server.memory.store.records import ActiveRecord
@@ -396,9 +404,15 @@ async def label_for_write(
     rule and kind go on the call's ledger row."""
     label = await _computed(ctx, declared)
     if replaced is not None:
-        label = held_to_width(rules.union(replaced, label), replaced)
+        label = revised(replaced, label)
     request_work.note_writer(label.writer_rule, label.writer_kind)
     return label
+
+
+def revised(replaced: RowLabel, label: LabelSet) -> LabelSet:
+    """The label a revision of a version labelled `replaced` stores: `label` with the
+    replaced version's added (`rules.union`), held to the width limit (`held_to_width`)."""
+    return held_to_width(rules.union(replaced, label), replaced)
 
 
 def held_to_width(label: LabelSet, *over: RowLabel) -> LabelSet:
@@ -430,7 +444,9 @@ async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
         if out.reason == "derivation_pending":
             raise DerivationPendingError(RUN_INCOMPLETE_TEXT, run_incomplete=True)
         if not await _stores_unchecked(ctx.op, out):
-            raise _refused(out, limit, _derivation_fields(ctx.op))
+            if out.reason == "derivation_required":
+                raise _derivation_refused(out, _derivation_fields(ctx.op))
+            raise _refused(out, limit)
         # The write declared nothing: no run or item to keep.
         return LabelSet(
             (), (), p.rule, p.kind, checked=False, unchecked_reason="derivation_required"
@@ -562,6 +578,14 @@ async def item_evidence(
     )
 
 
+async def file_under_person(ctx: WriteContext, label: LabelSet, body: MemorySetInput) -> None:
+    """Make the row `body` writes the person's whose entry `label` holds: its `user_id` that
+    person's login handle (`person_user`), left as it is for a label that holds none.
+    Raises as `person_user` does."""
+    if person := await person_user(ctx, label, body.user_id):
+        body.user_id = person
+
+
 async def person_user(ctx: WriteContext, label: LabelSet, requested: str) -> str:
     """The user a write of `label` stores: the person of its person entry, by their login
     handle as the directory spells it, so a user erasure under that handle reaches the row;
@@ -603,28 +627,33 @@ def _derivation_fields(op: Operation) -> str:
     return "derived_from_run"
 
 
-def _refused(out: Refusal, limit: int, fields: str = "") -> ValidationError:
-    """The 422 a refusal of the label rules answers; `fields` as `_derivation_fields`, which
-    only a refusal for want of a derivation names."""
+def _refused(out: Refusal, limit: int) -> ValidationError:
+    """The 422 a refusal of the label rules answers for a label that cannot be stored: a
+    mirror among what it names, or more namespaces than `limit` or more than one person."""
     named, names = _listed(out.namespaces)
     if out.reason == "derived_from_mirror":
         return DerivedFromMirrorError(
             DERIVED_FROM_MIRROR_TEXT.format(names=names), namespaces=named
         )
-    if out.reason == "label_too_wide" and out.cause == "persons":
+    if out.cause == "persons":
         return LabelTooWideError(
             LABEL_PERSONS_TEXT.format(names=names),
             namespaces=named,
             limit=1,
             cause=out.cause,
         )
-    if out.reason == "label_too_wide":
-        return LabelTooWideError(
-            LABEL_TOO_WIDE_TEXT.format(n=len(out.namespaces), limit=limit, names=names),
-            namespaces=named,
-            limit=limit,
-            cause=out.cause,
-        )
+    return LabelTooWideError(
+        LABEL_TOO_WIDE_TEXT.format(n=len(out.namespaces), limit=limit, names=names),
+        namespaces=named,
+        limit=limit,
+        cause=out.cause,
+    )
+
+
+def _derivation_refused(out: Refusal, fields: str) -> DerivationRequiredError:
+    """The 422 `derivation_required` of a write that declares no derivation where it needs
+    one, naming `fields` (`_derivation_fields`) beside `labels`."""
+    named, names = _listed(out.namespaces)
     if out.setting:
         return DerivationRequiredError(
             PERSONAL_AGENT_TEXT.format(fields=fields),
@@ -1275,7 +1304,8 @@ async def record_item_set(org: str, items: Collection[label_scope.ItemRef]) -> i
     No process remembers a set as stored, since a purge in any process can retire it.
     Raises `DerivationPendingError` when a read or the write fails: the caller stores
     neither, and retries; ValueError, before any read, for an item `label_scope.item_key`
-    refuses."""
+    refuses; and under the Postgres authority ValidationError (422) for an item it cannot
+    store (`pg.refuse_unstorable`), which no retry stores."""
     set_id = label_scope.item_set_id(items)
     if not set_id:
         return 0
@@ -1286,7 +1316,9 @@ async def record_item_set(org: str, items: Collection[label_scope.ItemRef]) -> i
             generation += 1
             set_id = label_scope.item_set_id(items, generation)
         await store.insert_set(org, set_id, items)
-    except Exception as e:  # any failure: a set not stored names no row, the caller retries
+    except ValidationError:
+        raise  # refused for good: a retry would send the same item
+    except Exception as e:  # a set not stored names no row: the caller retries
         raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
     return set_id
 
@@ -1493,7 +1525,13 @@ async def derivation_gated() -> bool:
     """Whether every live build carries a derived row's removals
     (`label_scope.DERIVED_LABEL_MIGRATION`); an unread fleet answers False. Read once per
     pass: before it, a row that carries removals feeds no derivation."""
-    return await machines.fleet_at_cached(label_scope.DERIVED_LABEL_MIGRATION)
+    return await derivation_gate() is True
+
+
+async def derivation_gate() -> bool | None:
+    """`derivation_gated`, None for a fleet that cannot be read: for a caller that undoes
+    what a derivation wrote while the gate is shut, which an unread fleet must not."""
+    return await machines.fleet_state_cached(label_scope.DERIVED_LABEL_MIGRATION)
 
 
 def derive_from[R: Mapping[str, Any]](worker: str, rows: Sequence[R], *, gated: bool) -> list[R]:
@@ -1587,3 +1625,45 @@ async def reach_plan(org: str, reached: Mapping[str, Reached]) -> dict[str, Any]
             plan[n] = sorted(ids)[:room]
             room -= len(plan[n])
     return {"label_reach": plan}
+
+
+# Each target's lapsed removal entries as `view_of` read them, kept for the rows of one
+# answer: an answer of many rows reads each of its targets' once.
+Lapses = dict[str, Mapping[str, tuple[Removal, LapseReason]]]
+
+
+async def view_of(org: str, row: Any, lapses: Lapses | None = None) -> LabelView | None:
+    """The label a read serves with `row` (a mapping, or an object with the label columns
+    as attributes), a row the reader is served: its label namespaces, whether its label
+    holds a person's entry, and its removal entries that lapsed whose namespace the reader
+    holds, each with why. None for a row with neither a label entry nor a lapsed entry: no
+    reader learns of a label from a row it is not served. An answer of many rows passes
+    one `lapses` for them all."""
+    from server.auth import authz
+
+    get = row.get if isinstance(row, Mapping) else lambda c, d=None: getattr(row, c, d)
+    entries = [str(e) for e in get("input_namespaces", ()) or ()]
+    removed = sorted({str(e) for e in get("reach_removed", ()) or ()})
+    if not entries and not removed:
+        return None
+    lapsed: list[LapsedEntry] = []
+    if removed:
+        target = naming.target_of(str(get("namespace", "") or ""))
+        held = None if lapses is None else lapses.get(target)
+        if held is None:
+            try:
+                held = await namespace_labels.lapses(org, target)
+            except LabelStateUnavailable:
+                held = {}  # nothing is shown as lapsed while the summary cannot be read
+            if lapses is not None:
+                lapses[target] = held
+        for e in removed:
+            if e not in held:
+                continue
+            removal, reason = held[e]
+            if await authz.row_reach(org, removal.namespace, Role.VIEWER) is True:
+                lapsed.append(LapsedEntry(namespace=removal.namespace, reason=reason))
+    names, person = label_scope.label_names(entries)
+    if not names and not person and not lapsed:
+        return None
+    return LabelView(namespaces=names, person_only=person, lapsed=lapsed)

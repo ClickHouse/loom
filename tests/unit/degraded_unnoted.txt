@@ -188,7 +188,10 @@ server/knowledge/app/connected_accounts.py::_revoke::timeout::1                 
 server/knowledge/app/connected_accounts.py::token_for::2                               write  # cleanup of the refresh reservation inside a handler that re-raises the failure
 server/knowledge/app/connected_restore.py::_restore_owner::1                           logged_only_nonanswer  # the restore CLI's cleanup: local deletion goes on without the remote revoke
 server/knowledge/app/connected_restore.py::offline_refusal::1                          logged_only_nonanswer  # the restore CLI's gate: unverified worker standing refuses the cleanup
-server/knowledge/app/conversations.py::_embed_turn::1                                  write  # conversation.append: the turn is stored; its embedding row records the failure
+server/knowledge/app/conversations.py::_embed_turns::1                                 write  # conversation.append: the turn is stored; its embedding row records the failure
+server/knowledge/app/conversations.py::_probe::1                                       answer  # the probe's failure is the one the walk raises in place of the embed's
+server/knowledge/app/conversations.py::_store_batch::1                                 write  # a turn's vector stored after the answer; the repair walk embeds a turn left without it
+server/knowledge/app/conversations.py::_store_batch::2                                 write  # a turn's vector stored after the answer; the repair walk embeds a turn left without it
 server/knowledge/app/copy_freshness.py::_with_clocks::1                                noted_by_caller  # an answer that is not whole: _native puts its namespaces in unread_clocks and notes knowledge: source_withhold_unread
 server/knowledge/app/copy_freshness.py::_with_clocks::2                                noted_by_caller  # an answer that is not whole: _native puts its namespaces in unread_clocks and notes knowledge: source_withhold_unread
 server/knowledge/app/corrections_apply.py::_resolve::1                                 write  # the resolve of a report after its fix is published; the answer's own line for the report says resolve_failed
@@ -610,6 +613,8 @@ server/memory/app/decision_review.py::_repair_pairs::1                          
 server/memory/app/decision_trust.py::_guidance_reads::gather::2                        noted_by_caller  # unknown for a failed code read: the loop above it notes guidance_unread under the op with degradations.partial
 server/memory/app/decision_trust.py::_guidance_reads::gather::3                        noted_by_caller  # unknown for a failed source read: the loop above it notes guidance_unread under the op with degradations.partial
 server/memory/app/decision_trust.py::_guidance_reads::gather::4                        noted_by_caller  # no event for a failed event read: the loop above it notes guidance_unread under the op with degradations.partial
+server/memory/app/declassify.py::_lower_summary::1                                     write  # lowers the removal estimates after the audit row and the journal record: the next recount corrects them
+server/memory/app/declassify_places.py::_memory::1                                     write  # relabels a declassified row's vectors: the row's new version stands, and vectors under the old label serve fewer readers
 server/memory/app/digest_chain.py::link_digest::1                                      write
 server/memory/app/drops.py::_count::1                                                  telemetry
 server/memory/app/drops.py::_flush_and_rearm::1                                        telemetry
@@ -819,6 +824,7 @@ server/memory/app/set_after_answer.py::_audit_verdict::1                        
 server/memory/app/set_after_answer.py::judge_after_answer::1                           write  # the step after the answer: a failure is logged and recorded as a drop
 server/memory/app/set_chunks.py::_embed_chunks::1                                      full_answer_fallback
 server/memory/app/set_chunks.py::_embed_chunks::2                                      write
+server/memory/app/set_chunks.py::relabel_row_chunks::1                                 write  # relabels a declassified row's own chunks: the row's new version stands, and chunks under the old label serve fewer readers
 server/memory/app/set_chunks.py::tombstone_set_chunks_fail_open::1                     write
 server/memory/app/set_chunks.py::write_set_chunks_fail_open::1                         write
 server/memory/app/set_commit.py::_project_set_entities_fail_open::1                    write

@@ -35,6 +35,7 @@ Two design rules, both load-bearing:
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from itertools import product
 from typing import Any, Final, Literal, get_args
@@ -209,6 +210,7 @@ _answer_record_failures: Any = None
 _answer_support: Any = None
 _answer_feedback: Any = None
 _assistant_charts_dropped: Any = None
+_assistant_sink_withheld: Any = None
 _agents_provisioned: Any = None
 _delegation: Any = None
 _security_events: Any = None
@@ -1090,10 +1092,11 @@ def _init_ontology_instruments(meter: Any) -> None:
         explicit_bucket_boundaries_advisory=_LEASE_WAIT_BOUNDS,
     )
     # Checked per served row against an anchor's neighbourhood, or bound as the type's
-    # entities on an unanchored facts.list.
+    # entities on an unanchored facts.list or a search's namespace; a search's namespace
+    # checked on its ranked hits alone, and a search's type check past its row cap.
     _type_filter_reads = meter.create_counter(
         name="loom.ontology.type_filter_reads",
-        description="facts reads filtered by entity type, by how the filter was applied",
+        description="reads filtered by entity type, by how the filter was applied",
         unit="1",
     )
 
@@ -2036,6 +2039,7 @@ def _init_assistant_instruments(meter: Any) -> None:
     global _assistant_turn_key_unchecked, _assistant_duplicate_turns
     global _assistant_wrap_ups, _assistant_recoverable, _answer_record_failures
     global _answer_support, _answer_feedback, _assistant_charts_dropped
+    global _assistant_sink_withheld
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -2136,6 +2140,19 @@ def _init_assistant_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
+    # Items of tool results withheld from an answer that goes beyond its asker, by the
+    # item's label, and results not read for its audience: a rise of one names what the
+    # audience's reads keep serving.
+    _assistant_sink_withheld = meter.create_counter(
+        name="loom.assistant.sink_withheld",
+        description=(
+            "Items of native assistant tool results withheld from an answer for an audience,"
+            " by audience label (restricted, group and user for a label that names one,"
+            " other for one this build does not know); no_echo counts a content result not"
+            " read for the audience, once"
+        ),
+        unit="1",
+    )
 
 
 # `authorized_party`: a token that misses one of its end-user issuer's required claims.
@@ -2187,16 +2204,11 @@ PROCESS_REFUSAL_CODES = (
 def auth_refusal_reason(error: BaseException | None) -> str:
     """The bounded reason for a refused bearer: `missing` when there was
     none, else the `reason` its TokenError was raised with (a `LoomServerError`'s
-    `detail.reason`). A wait under a reason of its own (a provisioning check that cannot
-    run yet) is `unavailable`, the server's state as every other wait is."""
+    `detail.reason`), or `invalid` for one outside `AUTH_REFUSAL_REASONS`."""
     if error is None:
         return "missing"
     reason = getattr(error, "reason", None) or (getattr(error, "extra", None) or {}).get("reason")
-    if reason in AUTH_REFUSAL_REASONS:
-        return str(reason)
-    from server.auth.jwt import AuthUnavailable
-
-    return "unavailable" if isinstance(error, AuthUnavailable) else "invalid"
+    return str(reason) if reason in AUTH_REFUSAL_REASONS else "invalid"
 
 
 @public_only
@@ -2308,6 +2320,20 @@ def record_assistant_chart_dropped(reason: str) -> None:
     try:
         _assistant_charts_dropped.add(1, attributes={"reason": reason})
     except Exception:  # noqa: BLE001 — a metric must not fail an answer
+        pass
+
+
+@public_only
+def record_assistant_sink_withheld(labels: Sequence[str]) -> None:
+    """One tick of `loom.assistant.sink_withheld` per entry of `labels`, by the entry: a
+    withheld item's bounded label (`sink.metric_label`), or `no_echo` for a whole result.
+    Never raises."""
+    if _assistant_sink_withheld is None:
+        return
+    try:
+        for label, n in Counter(labels).items():
+            _assistant_sink_withheld.add(n, attributes={"label": label})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
 
@@ -4174,9 +4200,11 @@ def record_oriented_read() -> None:
 
 @public_only
 def record_type_filter(*, kind: str) -> None:
-    """Count one facts read with an entity-type filter, by `kind`: `anchored`, checked per
-    served row, or `set`, an unanchored `facts.list` that binds the type's entities
-    (`server.memory.app.facts`)."""
+    """Count one read with an entity-type filter, by `kind`: a facts read `anchored`,
+    checked per served row, or `set`, an unanchored `facts.list` that binds the type's
+    entities (`server.memory.app.facts`); a namespace a search reads, `set` when its legs
+    bind the type's entities or `ranked` when its ranked hits alone are checked, and a
+    search's type check past its row cap, `capped` (`server.memory.app.search.type_check`)."""
     if _type_filter_reads is None:
         return
     try:

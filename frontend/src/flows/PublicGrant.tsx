@@ -18,26 +18,9 @@ import {
   PUBLIC_SUBJECT,
 } from "../lib/publicGrantWords";
 import { PUBLIC_COLLECTION_REASON } from "../lib/publicGrantGate";
-import { placeTitles, rowsWords } from "../lib/withheldPlaces";
+import { MORE_WITHHELD_LINE, placeTitles, staysWithheldLine } from "../lib/withheldPlaces";
 import { DryRunConfirm } from "./namespaceSettings/DryRunConfirm";
 import { countWords } from "./namespaceSettings/fields";
-
-/** Why a place's rows stay withheld from a public grant, by the removal rule they were
- *  written under: everyone in the org read the namespace they came from, by a grant to
- *  everyone or as org-readable code. A public grant lapses no other rule's entries: a
- *  `default_label` or `public` one holds while the label or the public grant it rests on
- *  does. */
-const WITHHELD_RULE_WORDS: Readonly<Record<string, string>> = {
-  everyone: "written from places shared with everyone in the org",
-  org_readable: "written from code everyone in the org reads",
-};
-
-/** A place's withheld rows by rule (`by_rule`), in words, a rule with no words by its name;
- *  a rule no count has estimated yet adds nothing. */
-const byRuleWords = (byRule: Readonly<Record<string, number>> = {}): string[] =>
-  Object.entries(byRule).flatMap(([rule, n]) =>
-    n > 0 ? [`${fmtInt(n)} ${WITHHELD_RULE_WORDS[rule] ?? `by rule ${rule.replaceAll("_", " ")}`}`] : [],
-  );
 
 /** What a public grant's dry run counts, one line each, with its places by title and each
  *  place's withheld rows by rule. The items it opens are those that carry no removal entry,
@@ -48,7 +31,7 @@ export function publicPreviewLines(p: PublicGrantCounts, title: (ns: string) => 
   const names = p.feeding_sources.map((f) => f.name);
   const removed = p.items_readable - p.items_without_removals;
   return [
-    `${fmtCount(p.items_without_removals, "item", "items")} with no removal entry ${p.items_without_removals === 1 ? "becomes" : "become"} readable outside the org.`,
+    `${fmtCount(p.items_without_removals, "item")} with no removal entry ${p.items_without_removals === 1 ? "becomes" : "become"} readable outside the org.`,
     ...(removed > 0
       ? [
           `${fmtCount(removed, "more item you read carries", "more items you read carry")} a removal entry, which can withhold ${removed === 1 ? "it" : "them"} from readers outside the org.`,
@@ -58,11 +41,8 @@ export function publicPreviewLines(p: PublicGrantCounts, title: (ns: string) => 
     names.length
       ? `Sources that write into it: ${andList(p.feeding_sources_truncated ? [...names, "more"] : names)}.`
       : "No source writes into it.",
-    ...p.lapsed_withheld.map((w) => {
-      const rules = byRuleWords(w.by_rule);
-      return `${rowsWords({ rows: w.rows, counted: w.counted !== false })} in ${title(w.namespace)} ${w.rows === 1 ? "stays" : "stay"} withheld from readers outside the org${rules.length ? `: ${andList(rules)}` : ""}.`;
-    }),
-    ...(p.lapsed_withheld_truncated ? ["More places hold such rows than shown."] : []),
+    ...p.lapsed_withheld.map((w) => staysWithheldLine(w, title)),
+    ...(p.lapsed_withheld_truncated ? [MORE_WITHHELD_LINE] : []),
     ...(p.shadow_rows_withheld
       ? [
           `${fmtCount(p.shadow_rows_withheld, "row")} written from places the public does not read ${p.shadow_rows_withheld === 1 ? "stays" : "stay"} withheld.`,

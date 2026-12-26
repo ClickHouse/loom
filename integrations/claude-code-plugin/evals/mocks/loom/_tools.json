@@ -581,7 +581,7 @@
           },
           "explain": {
             "type": "boolean",
-            "description": "A `why:` note per memory hit: ranking terms and provenance."
+            "description": "A `why:` note per memory hit: ranking terms, provenance."
           },
           "live": {
             "type": "boolean",

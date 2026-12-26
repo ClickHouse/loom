@@ -779,6 +779,11 @@ class MemorySearchResult(list[MemorySearchHit]):
         identity widened to more stored names or hides (``asked``,
         ``display_name``, ``members_used``, ``members_total``, ``hidden``,
         ``decision``, and ``namespace`` over several namespaces); empty otherwise.
+      • ``type_check`` — under ``entity_type``: the namespaces where the type
+        was checked on the ranked hits alone (``ranked_only``), those not
+        searched because the type is not one there (``skipped``), and
+        ``partial`` when some hits could not be checked and were left out;
+        None otherwise.
     """
 
     def __init__(
@@ -801,6 +806,7 @@ class MemorySearchResult(list[MemorySearchHit]):
         namespaces_skipped: tuple[str, ...] = (),
         next_page: str = "",
         identity: tuple[dict[str, Any], ...] = (),
+        type_check: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(hits)
         self.taken_up_results = taken_up_results
@@ -819,6 +825,7 @@ class MemorySearchResult(list[MemorySearchHit]):
         self.namespaces_skipped = namespaces_skipped
         self.next_page = next_page
         self.identity = identity
+        self.type_check = type_check
 
 
 # memory.search knobs where 0, False or "" is a value the server must see.
@@ -1011,6 +1018,7 @@ def _search_result(result: dict[str, Any]) -> MemorySearchResult:
         namespaces_skipped=tuple(str(x) for x in (result.get("namespaces_skipped") or ())),
         next_page=str(result.get("next_page") or ""),
         identity=tuple(dict(e) for e in (result.get("identity") or ())),
+        type_check=None if result.get("type_check") is None else dict(result["type_check"]),
     )
 
 
@@ -3143,6 +3151,7 @@ class MemoryClient:
         stated_dates_only: bool = False,
         since: datetime | None = None,
         until: datetime | None = None,
+        entity_type: str | None = None,
         include_tags: bool = False,
         include_usage: bool = False,
         include_duplicates: bool = False,
@@ -3212,6 +3221,13 @@ class MemoryClient:
         `tags_every` or `exclude_tags`: it answered hits carrying any one of
         `tags` and left no tag out.
 
+        `entity_type` keeps the private memories naming an entity of that type
+        or of one of its subtypes; the result's `type_check` names the
+        namespaces where it is not a type, which were not searched. A shared
+        `scope`, `recent_first`, `anchor_first` and a time field are refused
+        beside it (422). Raises `NotAppliedError` when the server names
+        `entity_type` in `ignored_args`: it answered hits of every type.
+
         `include_superseded=True` also serves the facts a later write replaced, each
         hit with `status` "superseded". In a call with no time field it also carries
         `superseded_by` (the key that replaced it) and `superseded_at` (when). A value
@@ -3264,6 +3280,7 @@ class MemoryClient:
             as_of=as_of,
             since=since,
             until=until,
+            entity_type=entity_type,
             bodies=bodies,
             body_budget_tokens=body_budget_tokens,
             include_tags=include_tags,

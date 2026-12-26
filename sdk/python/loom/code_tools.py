@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import json
 import re
 from typing import Any
@@ -116,7 +115,7 @@ _ROW_KEYS = (
 
 def fit_code_result(result: dict[str, Any], limit: int) -> str:
     """Keep metadata and whole evidence; disclose every client omission separately."""
-    out = copy.deepcopy(result)
+    out = result
 
     def dump() -> str:
         return json.dumps(out, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
@@ -134,12 +133,19 @@ def fit_code_result(result: dict[str, Any], limit: int) -> str:
         "omitted_bodies": 0,
         "omitted_rows": {},
     }
-    out["client_truncation"] = cut
-    data = out["data"]
+    # Only the evidence lists and individual elided rows change. All nested
+    # diagnostics and complete bodies can stay shared with the transport.
+    data = dict(result["data"])
+    out = {**result, "client_truncation": cut, "data": data}
+    for key in _ROW_KEYS:
+        if isinstance(data.get(key), list):
+            data[key] = data[key].copy()
     for key in ("results", "definitions"):
-        for row in reversed(data.get(key, [])):
+        rows = data.get(key, [])
+        for i in reversed(range(len(rows))):
+            row = rows[i]
             if row.get("body"):
-                row.update(body="", elided=True)
+                rows[i] = {**row, "body": "", "elided": True}
                 cut["omitted_bodies"] += 1
                 text = dump()
                 if fits(text):

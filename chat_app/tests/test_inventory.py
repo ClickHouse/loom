@@ -110,7 +110,7 @@ def test_an_entry_fills_its_vars_into_its_nodes(monkeypatch: pytest.MonkeyPatch)
     [
         (ENTRY + ENTRY, "the id greeting appears twice"),
         (ENTRY.replace("text:", "image:"), "0.template.0.image.[key]"),
-        (ENTRY.replace("text:", "markdown:"), "0.template.0.markdown.[key]"),
+        (ENTRY.replace("text:", "markdown:"), "a markdown node fills only the operator's text"),
         (ENTRY.replace("visibility: thread", "visibility: thread\n  composed: true"), "composed"),
         (ENTRY.replace('  template:\n    - text: "Hello {name}."\n', ""), "has a template"),
         (ENTRY.replace('{name: "Ada"}', "{}"), "the example names exactly the template's vars"),
@@ -278,3 +278,79 @@ def test_every_adapter_previews_the_composed_answer_as_its_messages(platform: An
     # test_renderer holds the preview to the messages a live answer posts.
     [part] = inventory.preview(platform.name, "answer")["parts"]
     assert "Release calendar" in json.dumps(part)
+
+
+def test_a_lines_node_is_a_block_a_line_and_a_markdown_node_parses_the_operator_s_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entries = inventory.parse(
+        """
+- id: listed
+  trigger: a test
+  visibility: home
+  template:
+    - markdown: "{welcome}"
+    - lines: "{sources}"
+  example: {welcome: "Hi", sources: "a"}
+"""
+    )
+    monkeypatch.setattr(inventory, "load", lambda: entries)
+    vars = {
+        "welcome": "Ask **me**. See [the guide](https://example.com).",
+        "sources": "• *a*\n\n• b",
+    }
+    doc = inventory.document("listed", vars)
+    assert doc.place == "home"
+    welcome, *lines = doc.nodes
+    # The operator's own text keeps its emphasis and its link.
+    assert welcome == ir.Paragraph(
+        (
+            ir.Text("Ask "),
+            ir.Text("me", bold=True),
+            ir.Text(". See "),
+            ir.Link("the guide", "https://example.com"),
+            ir.Text("."),
+        )
+    )
+    # A line of what Loom or a person wrote is shown as written, never parsed.
+    assert lines == [ir.Paragraph((ir.Text("• *a*"),)), ir.Paragraph((ir.Text("• b"),))]
+
+
+def test_a_home_entry_renders_as_a_home_view_on_the_first_platform() -> None:
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+    slack = SlackAdapter(WebApi("b", "a", client=client))
+    for entry in ("home", "home_limited"):
+        shown = inventory.preview(slack.name, entry)
+        assert shown["type"] == "home"
+        assert set(shown) == {"type", "blocks"}
+    assert "type" not in inventory.preview(slack.name, "command_help")
+
+
+@pytest.mark.parametrize(
+    ("entry", "vars", "text"),
+    [
+        ("command_words", {"words": "help, status"}, "Commands: help, status."),
+        ("command_sources_none", {"help": ""}, "You have no sources to search here yet."),
+        ("status_answer_set", {"namespaces": "handbook"}, "I answer from: handbook."),
+        (
+            "status_answer_set_unread",
+            {},
+            "I answer from the sources set up for this workspace.",
+        ),
+        ("sources_more_nolink", {"n": "3"}, "And 3 more."),
+        (
+            "sources_waiting_channel",
+            {"name": "design", "age": "3 days"},
+            "• #design, waiting 3 days",
+        ),
+        ("sources_waiting_channel_undated", {"name": "design"}, "• #design, waiting"),
+        ("sources_waiting_days", {"n": "3"}, "3 days"),
+        (
+            "welcome_default",
+            {},
+            "Ask me about your organisation's sources. I answer with dated citations.",
+        ),
+    ],
+)
+def test_the_command_lines_read_as_written(entry: str, vars: dict[str, str], text: str) -> None:
+    assert inventory.text(entry, vars) == text

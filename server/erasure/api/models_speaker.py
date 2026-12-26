@@ -37,6 +37,7 @@ from server.erasure.domain.speaker_match import (
     item_id,
     keys_items,
 )
+from server.knowledge.domain.source_locate import ENTRY_MAX_CHARS
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 
@@ -704,6 +705,17 @@ class SuppressionEntryOut(BaseModel):
     documents_dropped: int
     last_dropped_at: datetime | None = None
     retitle_later: bool
+    # The documents it keeps out whole that Loom does not store: each added to its erasure
+    # and left out while its source's version holds the person's identifiers or names. One
+    # stored again once a version held none is not counted, unless the label condition
+    # hides it from the caller; a copy in the namespace's mirror, whose state is not read,
+    # counts while the entry holds it. None when the count could not be read within
+    # `erasure_held_out_read_s` (noted in `degraded`).
+    documents_held_out: int | None = 0
+    # Written in a namespace its erasure's preview did not search: it keeps the person out
+    # only of the documents added from here, and `limited_line` says so.
+    limited_to_added_rows: bool = False
+    limited_line: str = ""
 
 
 class ErasureSuppressionsListOutput(BaseModel):
@@ -714,21 +726,39 @@ class ErasureSuppressionsListOutput(BaseModel):
 
 
 class ErasureSuppressionsRemoveInput(BaseModel):
-    """Stop keeping one erased person's words out of later syncs."""
+    """Let one erased person's words back into later syncs, or, with `address`, one document.
+
+    With `address` the entry stays: only the document it keeps out whole at that address is
+    stored again, at its next sync."""
 
     org: str
     namespace: str
     entry_id: str = Field(
         pattern=r"^sx_[0-9a-f]{12}$", description="The entry id from erasure.suppressions_list."
     )
-    confirm: str = Field(default="", description="The entry id again; required.")
+    address: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=ENTRY_MAX_CHARS,
+        description="A link or a stored address: let only this document back, resolved as "
+        "Check a link resolves it; omitted, the whole entry is removed.",
+    )
+    confirm: str = Field(
+        default="",
+        description="The entry id again; with address, the address again, never the entry "
+        "id: a server a release behind ignores address and would remove the whole entry.",
+    )
 
 
 class ErasureSuppressionsRemoveOutput(BaseModel):
     removed: bool  # False: the entry was already removed
-    # What removal changes: documents already rewritten stay as they are; later syncs and
-    # uploads include the person's turns again.
+    # What comes back: after removal, later syncs and uploads include the person's turns
+    # again and documents already rewritten stay as they are; with `address`, that one
+    # document is stored again at its next sync.
     returns: str
+    # With `address`: the document's address as Loom stores it, which the link resolved to
+    # and the entry no longer holds; '' otherwise.
+    address: str = ""
 
 
 __all__ = [

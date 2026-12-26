@@ -1,12 +1,12 @@
 """A chat platform held in memory: conversations and their members, messages and the
 threads they reply in, people, posts with their payload and metadata, private posts,
-marks, session statuses, acks, an event queue, the scopes the app uses and is granted,
-and how long its connection has been down. Tests drive it through `emit`,
-`conversations`, `members_of`, `messages`, `thread_of`, `people`, the `*_error` fields,
-`fail`, `latency_s`, `scopes`, `granted`, `down_s`, `now`, `posts`, `updates`,
-`deleted`, `marks`, `statuses`, `calls` and `lookups`. A person's direct conversation
-with the app is `dm_conversation(user_id)`. Each post of the app is also a message,
-sent at `now()`, which reads of the conversation return."""
+marks, session statuses, Home views, suggested prompts, acks, an event queue, the scopes
+the app uses and is granted, and how long its connection has been down. Tests drive it
+through `emit`, `conversations`, `members_of`, `messages`, `thread_of`, `people`, the
+`*_error` fields, `fail`, `latency_s`, `scopes`, `granted`, `down_s`, `now`, `posts`,
+`updates`, `deleted`, `marks`, `statuses`, `homes`, `prompts`, `calls` and `lookups`.
+A person's direct conversation with the app is `dm_conversation(user_id)`. Each post of
+the app is also a message, sent at `now()`, which reads of the conversation return."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import dataclasses
 import itertools
 import re
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, ClassVar, Final
@@ -32,6 +32,7 @@ from loom_chat_app.adapters.base import (
     PlatformError,
     PlatformEvent,
     Posted,
+    Prompt,
     SessionState,
     Target,
     ThreadMessage,
@@ -195,6 +196,8 @@ class MemoryPlatform:
     deleted: list[Posted] = field(default_factory=list)
     marks: list[tuple[MessageRef, str]] = field(default_factory=list)  # placed, not removed
     statuses: list[tuple[ThreadRef, SessionState, str]] = field(default_factory=list)
+    homes: list[tuple[str, ir.Rendered]] = field(default_factory=list)  # (user id, view)
+    prompts: list[tuple[ThreadRef, tuple[Prompt, ...]]] = field(default_factory=list)
     status_kinds: frozenset[ConversationKind] = frozenset({"direct", "public", "private"})
     acks: list[PlatformEvent] = field(default_factory=list)
     lookups: Counter[str] = field(default_factory=Counter)  # person and conversation lookups
@@ -344,6 +347,17 @@ class MemoryPlatform:
     ) -> None:
         await self._call("set_status")
         self.statuses.append((ref, state, title))
+
+    async def publish_home(self, user_id: str, view: ir.Rendered) -> None:
+        inventory.check_payload(view)
+        if view.place != "home":
+            raise ValueError("a Home view is an entry rendered for home")
+        await self._call("publish_home")
+        self.homes.append((user_id, view))
+
+    async def set_prompts(self, ref: ThreadRef, prompts: Sequence[Prompt]) -> None:
+        await self._call("set_prompts")
+        self.prompts.append((ref, tuple(prompts)))
 
     async def find_post(self, target: Target, turn_id: str) -> list[FoundPost]:
         if not target.conversation:  # a `Target.dm`: nothing names its conversation

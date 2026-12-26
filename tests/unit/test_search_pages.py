@@ -808,7 +808,7 @@ async def test_the_parked_hits_are_served_through_the_cut_next(monkeypatch) -> N
     call, store = await _park(monkeypatch, cut_answer("a", "b", "c", "d"), 2, top_k=4)
     out = await h.handle_memory_search(MemorySearchInput(**call.arguments))
     assert [hit.memory_key for hit in out.results] == ["c", "d"]
-    assert out.next_page == "" and out._page_filters == (False, None, None)
+    assert out.next_page == "" and out._page_filters == (False, None, None, None)
     assert out._reply_cut is True, "the first call recorded these hits as served"
     assert len(store.inserts) == 1, "a page runs no search and parks nothing of its own"
 
@@ -900,11 +900,12 @@ async def test_a_page_cut_again_parks_under_the_page_filters(monkeypatch) -> Non
     page of a reviewed-only search checks its rows' reviews again."""
     out = cut_answer("a", "b", "c")
     window = ["2026-01-01T00:00:00", None]
-    out._page_filters = PageFilters(True, window, [["kind:adr"], "exact_any", []])
+    out._page_filters = PageFilters(True, window, [["kind:adr"], "exact_any", []], "account")
     _, store = await _park(monkeypatch, out, 1, top_k=3, page="page/0123456789abcdef0123@0")
     page = json.loads(store.inserts[0][1][0]["content"])
     assert page["reviewed_only"] is True and page["date_window"] == window
     assert page["tag_filter"] == [["kind:adr"], "exact_any", []]
+    assert page["entity_type"] == "account"
 
 
 @pytest.mark.asyncio

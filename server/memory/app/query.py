@@ -46,7 +46,7 @@ from server.memory.api.models_search import (
     MemoryAggregateOutput,
     _AggregateRow,
 )
-from server.memory.app import private_notes, scope_ended, serve_line
+from server.memory.app import labels, private_notes, scope_ended, serve_line
 from server.memory.app.code_state import read_states, set_states, wants_states
 from server.memory.app.decision_trust import apply_page_trust, wanted_trust_fields
 from server.memory.app.expiry import awaits_delete
@@ -54,6 +54,7 @@ from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals,
 from server.memory.app.protected_marks import mark_protected
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_coverage import present_read_coverage
+from server.memory.app.restore_marks import mark_restore_refused
 from server.memory.app.serve_line import person_label
 from server.memory.app.served_superseded import ServedFlags, shown_successors
 from server.memory.domain import memory_stage, provenance, usage_score
@@ -66,7 +67,7 @@ from server.memory.domain.provenance import fenced_class
 from server.memory.store.rows import MemoryRow
 from server.observability import audit as _audit
 from server.observability import degradations
-from server.observability.budget_shape import note_budget_shape
+from server.observability.budget_shape import note_budget_shape, note_costlier_budget_shape
 
 log = logging.getLogger(__name__)
 
@@ -476,6 +477,8 @@ async def _handle_memory_list(
         input, identity, tag_filter, _served, scope, namespace_version, ids
     )
     preview_chars = _preview_chars(input)
+    lapses: labels.Lapses = {}
+    label_views = {str(r.memory_id): await labels.view_of(input.org, r, lapses) for r in rows}
     out = MemoryListOutput(
         total=total,
         today=today,
@@ -485,6 +488,7 @@ async def _handle_memory_list(
             _MemoryListEntry(
                 memory_key=r.memory_key,
                 memory_id=str(r.memory_id),
+                label=label_views.get(str(r.memory_id)),
                 memory_type=r.memory_type,
                 confidence=r.confidence,
                 version=r.version,
@@ -535,11 +539,18 @@ async def _handle_memory_list(
     await mark_protected(input.org, pairs)
     if code_states:
         set_states(out.entries, await read_states("memory.list", input.org, rows))
+    if input.deleted_only:  # after the link read, whose shape this one's budget covers
+        await mark_restore_refused(
+            input.org, input.namespace, pairs, narrowed=scope.narrowed, by=input._marks_by
+        )
     return _project_entries(out, keep)
 
 
 # The private notes the first page of a team's list carries; `private_to` reads the rest.
 PRIVATE_ENTRIES = 50  # not a setting: an answer's bound, as the output model states it
+# not a setting: the seconds the private list keeps, after its restore marks, to answer
+# inside its own cut
+_AFTER_MARKS_S = 0.05
 
 
 async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
@@ -579,8 +590,9 @@ async def _list_op(input: MemoryListInput) -> MemoryListOutput:
         reading.cancel()
     if notes is None:
         return out
-    # For a person who has none too: the team's ledger shows the budget of each call.
-    note_budget_shape("private")
+    # For a person who has none too: the team's ledger shows the budget of each call. A
+    # page that read the refusal policy for its marks keeps that shape's larger budget.
+    note_costlier_budget_shape("memory.list", "private")
     home, page = notes
     if page.total:
         out._team_part = out.model_copy()
@@ -592,6 +604,11 @@ async def _list_op(input: MemoryListInput) -> MemoryListOutput:
 async def _own_notes(input: MemoryListInput) -> tuple[str, MemoryListOutput] | None:
     """The caller's own namespace and its list of their private notes about
     `input.namespace`; None for a caller the notes are not for."""
+    # This read is cut at `private_notes.READ_S`. The marks of its deleted rows stop
+    # `_AFTER_MARKS_S` short of that, so a cut policy read leaves the marks out and the
+    # notes answer; under Postgres they do when the cut read's connection is given back
+    # in that time.
+    marks_by = asyncio.get_running_loop().time() + private_notes.READ_S - _AFTER_MARKS_S
     to = await private_notes.reach(input.org, input.namespace, if_room=True)
     if to is None:
         return None
@@ -601,6 +618,7 @@ async def _own_notes(input: MemoryListInput) -> tuple[str, MemoryListOutput] | N
     asked = {"namespace": to.home, "private_to": to.team, "agent": "*", "known_version": None}
     own = input.model_copy(update={**asked, "limit": PRIVATE_ENTRIES})
     own._count_today = False  # the answer has no field for it
+    own._marks_by = marks_by
     return to.home, await _listed(own)
 
 
@@ -1235,6 +1253,7 @@ async def handle_memory_bulk_get(
     # sees identity, lifecycle, sensitivity, attestation and code links without N gets. The
     # conflict verdict is left to memory.get.
     fetched: dict[str, tuple[MemoryRow, MemoryGetOutput]] = {}
+    lapses: labels.Lapses = {}
     for r in rows:
         canonical_key = canonical.get(r.memory_key)
         out = row_output(
@@ -1243,6 +1262,7 @@ async def handle_memory_bulk_get(
             canonical_key=canonical_key,
             duplicate_of=duplicate_of_shown(r, canonical_key),
             superseded_by=successors.get(str(r.memory_id), ""),
+            label=await labels.view_of(input.org, r, lapses),
         )
         out._projection = keep
         fetched[r.memory_key] = (r, out)

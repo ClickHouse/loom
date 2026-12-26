@@ -1376,7 +1376,7 @@ def _mailing(p: argparse.ArgumentParser, *, shape: bool) -> None:
         "--mailbox",
         action="append",
         default=None,
-        metavar="ADDRESS",
+        metavar="MAILBOX",
         help="A mailbox or list archive the mail source reads; repeatable. The mailboxes "
         "given replace the stored list, and the attestation of one they drop is withdrawn",
     )
@@ -1385,7 +1385,7 @@ def _mailing(p: argparse.ArgumentParser, *, shape: bool) -> None:
         nargs=3,
         action="append",
         default=[],
-        metavar=("ADDRESS", "PURPOSE", "OWNER"),
+        metavar=("MAILBOX", "PURPOSE", "OWNER"),
         help="A person admin's attestation of a mailbox the directory reports no type for: "
         "its purpose and the team that owns it; repeatable, three values each. Adds or "
         "replaces this mailbox's attestation; others stay",
@@ -1394,7 +1394,7 @@ def _mailing(p: argparse.ArgumentParser, *, shape: bool) -> None:
         "--withdraw-attestation",
         action="append",
         default=[],
-        metavar="ADDRESS",
+        metavar="MAILBOX",
         help="Withdraw this mailbox's attestation; repeatable. Others stay",
     )
     p.add_argument(
@@ -2588,8 +2588,8 @@ def unread_counts(unread: dict[str, Any]) -> str:
 def _progress_words(progress: dict[str, Any]) -> str:
     """A source's `progress` in the words the dashboard shows without the rate: its items
     and documents done, of the upstream's estimate, and the pages a worker committed, "so
-    far" while its listing runs; only the documents the caller may read of a mirrored
-    source. '—' when it says nothing."""
+    far" while its listing runs. '—' when it says nothing, as for a source whose counts the
+    caller is not shown (`scope: admitted`), whose figures the list leaves null."""
 
     def number(key: str) -> int | None:
         value = progress.get(key)
@@ -2598,9 +2598,9 @@ def _progress_words(progress: dict[str, Any]) -> str:
     def noun(n: int, singular: str) -> str:
         return singular if n == 1 else f"{singular}s"
 
-    done, estimate = number("documents_done"), number("documents_total_estimate")
     if progress.get("scope") == "admitted":
-        return "—" if done is None else f"{done:,} {noun(done, 'document')} you can read"
+        return "—"
+    done, estimate = number("documents_done"), number("documents_total_estimate")
     parts = []
     items, total = number("items_done"), number("items_total")
     if items is not None and total is not None:

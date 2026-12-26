@@ -35,7 +35,7 @@ Retention is in [Partitioning and TTL](#partitioning-and-ttl).
 | Records and taxonomy         | `memory_records`, `memory_record_versions`, `memory_record_fields`, `memory_record_conflicts`, `memory_schemas`, `memory_schema_fields`, `categories`, `memory_categories`                                                                                                                                      | `memory.record.*`, `namespace.*`, category assignment                                                                                          |
 | Write-path state             | `memory_extraction_queue`, `memory_projection_failures`, `memory_drops`, `blacklist`, `blacklist_version`, `conflict_allowlist`, `learnings_queue`, `consolidation_runs`, `memory_ask_precedents`                                                                                                               | Deferred extraction, fail-open projections, `blacklist.*`, `conflicts.resolve`, `memory.consolidate`, `memory.ask`                             |
 | Knowledge                    | `documents`, `document_blobs` (uploaded originals), `chunks`, `chunk_supersessions`, `chunk_term_freq`, `chunk_terms` (the postings), `chunk_vectors` (the index table)                                                                                                                                         | `knowledge.add`; `chunk_term_freq_mv`, `chunk_context_term_freq_mv`, `chunk_terms_mv`                                                          |
-| Conversations                | `conversations`, `conversation_threads`, `conversation_embeddings`                                                                                                                                                                                                                                              | `conversation.*`; `conversation_titler`                                                                                                        |
+| Conversations                | `conversations`, `conversation_threads`, `conversation_embeddings`                                                                                                                                                                                                                                              | `conversation.*`; `conversation_titler`, `conversation_embed_repair`                                                                           |
 | Entity graph                 | `entity_edges`, `entity_degree`, `entity_triples`, `entity_edge_memories`, `entity_edge_rows`, `entity_triple_memories`, `entity_triple_rows`, `entity_type_rows`, `entity_vectors`, `entity_summaries`, `entity_canonical_map`, `entity_name_keys`, `entity_decisions`, `entity_communities`, `operator_edges` | The `memory.set` after-write projection, `entity_extractor`, `entity_communities`; `entity_degree_mv`                                          |
 | Code index                   | `code_files`, `code_chunks`, `code_symbols`, `code_edges`, `code_pr_history` and the other `code_*` tables                                                                                                                                                                                                      | `code_ingest`, the `code_scip_*` workers, `code_pr_history`, `code_embed_recovery`, `code_summary`, `code_graph_stats`                         |
 | Tracker                      | `qa_sources`, `qa_item_embeddings`, `qa_link_candidates`, `qa_test_daily`, `qa_rollup_days`, `qa_fail_hours`                                                                                                                                                                                                    | `tracker.source.add`, `tracker_embed`, `tracker_links`, `tracker_test_daily`                                                                   |
@@ -577,6 +577,9 @@ memory tables of a Postgres-mode deployment, whose merged parts mix ages, it mov
 The memory window reaches `memory_versions` too, as `created_at + N days` with no warm
 tier, so a key's version history leaves with the key
 ([retention and erasure](../features/memory/retention-and-erasure.md#configured-retention)).
+The windows of `memory_embeddings` and `chunks` reach their vector index tables and those
+tables' staging tables the same way, with no warm tier, so a graph never moves to the warm
+volume ([the index build](#the-index-row-is-written-first)).
 `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` gives `memory_usage_events` one window for every
 namespace, with no stamps and no warm tier, and its readers count credits by it
 ([the usage ledger](../features/memory/retention-and-erasure.md#the-usage-ledger)).
@@ -1055,7 +1058,8 @@ Two tables declare a `vector_similarity` index: `chunk_vectors`, the index table
 document vectors, and `memory_vectors`, the one for memory search documents
 ([the memory vector index](#the-memory-vector-index)). This section describes
 `chunk_vectors`; the memory index follows its layout. A row is a chunk's key, its
-identity columns and a copy of its vector from `chunks`. A write inserts a chunk's row
+identity columns, its `created_at` and retention stamps, and a copy of its vector from
+`chunks`. A write inserts a chunk's row
 there when the namespace's document vector search method is `hnsw`
 ([the index row is written first](#the-index-row-is-written-first)), and the index
 build copies the chunks that were there before.
@@ -1307,8 +1311,8 @@ whose index holds none of them yet. So the wait is on the fill starts of every
 namespace of the org, before that read: a statement that began before the
 erasure reached `chunks` has then committed and its namespace is found, and one that
 began later copies no chunk of the user. That is the step's one wait for a fill, 120 s
-at most. Between the first `reset` and the drop the step waits 31 s more, the state
-cache period and a candidate read's time limit: a search that read the state before
+at most. Between the first `reset` and the drop the step waits 35.25 s more, the state
+cache period and a search's longest candidate read: a search that read the state before
 that `reset` may still read the index, and a dropped partition would answer it with
 none of the other users' chunks. The user's own chunks are superseded by then, so no
 search returns one in that time. A
@@ -1345,11 +1349,27 @@ and a restore copy the rows of the chunks they make live. A build fills and chec
 staging table of the same columns, keys and index, `chunk_vectors_staging`, which no
 search reads; on the index table, which searches read, it issues the catch-up's and the
 audit's `INSERT`, `REPLACE PARTITION` from the staging table and `DROP PARTITION ID`,
-and nothing else: no row delete, no mutation and no `OPTIMIZE`. A pass reads the state
-table once, one row per
-namespace with every age computed by ClickHouse from its own clock. With no namespace
-whose method is `hnsw` that read is the whole pass, and once an hour a read of the
-table's partition metadata.
+and nothing else: no row delete, no mutation and no `OPTIMIZE`. Rows leave the index
+table one by one only by the TTL of `chunks`, which both tables share: an index row
+carries its chunk's `created_at`, a revision copy gives the chunk and its index row one
+time, and in a namespace whose chunks expire neither the build nor a restore's fill
+copies a chunk past its expiry, and the build builds the index again when its audit
+counts rows more than twice `merge_with_ttl_timeout` past it, the old graph serving
+until the new one moves in. ClickHouse picks a partition's TTL merge at most every
+`merge_with_ttl_timeout`, and on the index table that merge builds the merged part's
+graph, which can take as long again: a row that waits less may be in a merge that runs.
+A part `REPLACE PARTITION` moves keeps the TTL it was written under, and the rows that
+expired while its build ran wait for its TTL merge: the audit begins no such build
+until the parts are twice `merge_with_ttl_timeout` and an audit period old, or it would
+begin one after every build that runs longer than that. A `MATERIALIZE TTL` on
+these tables records each part's expiry and rewrites no part
+(`materialize_ttl_recalculate_only`), so it builds no graph again. The staging table's
+merges leave the graph out, so its TTL drops only a part whose every row expired
+(`ttl_only_drop_parts`): the rows that expire during a build move in with their part,
+and the index table's TTL merge removes them. A pass reads the state table once, one row
+per namespace with every age computed by ClickHouse from its own clock. With no
+namespace whose method is `hnsw` that read is the whole pass, and once an hour a read of
+the table's partition metadata.
 
 The worker runs one index engine that any source table can use
 (`server/core/vectors/index/`). The engine takes an `IndexSpec`: a plane's index and
@@ -1388,12 +1408,12 @@ at info when the row first names it:
    ready index, reading its parts into those figures, which writers' parts move on,
    until the build reaches its swap or is an audit period old, whichever comes first.
    Every other build serves the scan.
-2. Once 31 s have passed since that write and 120 s since the last fill start the row
-   holds, drop the namespace's partitions of the staging table, and of the index table
-   all but those of a graph that keeps serving. The 31 s are the state cache period and a
-   candidate read's time limit: a search that read the `ready` row the write replaced
-   may read the index that long, and a partition dropped sooner would answer it empty or
-   half filled.
+2. Once 35.25 s have passed since that write and 120 s since the last fill start the
+   row holds, drop the namespace's partitions of the staging table, and of the index
+   table all but those of a graph that keeps serving. The 35.25 s are the state cache
+   period and a search's longest candidate read: a search that read the `ready` row the
+   write replaced may read the index that long, and a partition dropped sooner would
+   answer it empty or half filled.
 3. Fill: copy the namespace's live chunks of the serving model at the index's width
    into the staging table, in batches of about 40,000 chunk rows along `source_uri`,
    with one `INSERT INTO loom.chunk_vectors_staging SELECT … FROM loom.chunk_ivf` each,
@@ -1463,12 +1483,12 @@ at info when the row first names it:
    the staging table holds every one of them; otherwise the check starts again with a
    new sample.
 7. Replace: a rebuild that kept a graph serving first writes the row with the scan
-   serving and waits 31 s, the state cache period and a candidate read's time limit: a
-   search that read the row before may read that graph that long, and the staging table
-   lacks the rows writers copied into the index table after the fill. Then, with the
-   state still asking for the build, write the row with a fill start, so an erasure's
-   drop waits the swap out; move each partition of the staging table into the index
-   table with
+   serving and waits 35.25 s, the state cache period and a search's longest candidate
+   read: a search that read the row before may read that graph that long, and the
+   staging table lacks the rows writers copied into the index table after the fill.
+   Then, with the state still asking for the build, write the row with a fill start, so
+   an erasure's drop waits the swap out; move each partition of the staging table into
+   the index table with
    `ALTER TABLE loom.chunk_vectors REPLACE PARTITION ID … FROM loom.chunk_vectors_staging`,
    which swaps a partition's parts at once, graphs and all, drop the index table's
    partitions of the namespace that the staging table has none for, and drop the
@@ -1498,8 +1518,8 @@ at info when the row first names it:
 A build that failed is left as it is until a newer `reset`: the index itself fell short.
 The graph a rebuild kept serving, under way, held or failed, serves for an audit period
 from the build's start: no pass audits it meanwhile, so its searches then turn to the
-scan, and its build swaps only 31 s after that. A held build takes its checks again on
-every pass that has budget left at its turn, because the room the other namespaces'
+scan, and its build swaps only 35.25 s after that. A held build takes its checks again
+on every pass that has budget left at its turn, because the room the other namespaces'
 graphs take and the budget change with no reset of this namespace. A pass whose budget
 an earlier turn used, or that could not read the budget, leaves the row as it is. While
 the graphs do not fit, the row says `held`, the staging rows stay and no search reads
@@ -1547,40 +1567,56 @@ statement at the first row it compares, because a stored vector and an empty one
 in size, and the namespace's turn with it. The next pass counts the keys the check kept
 that the index holds, and draws a new sample when one is gone.
 
-**The stamp.** A `ready` row is written again on every pass that verified the index,
-and a row written in the last ten minutes is what says the index is whole. It says so
-of the reset, the model and the width it names, for a namespace whose method is `hnsw`.
-A reset takes a version above every row of its slot, so one written while a pass counts
-or checks, before that pass's `ready` row or after it, is newer than the reset the row
+**The stamp.** A `ready` row is written again on every pass that verified the index, and
+a row written in the last ten minutes is what says the index is whole. It says so of the
+reset, the model and the width it names, for a namespace whose method is `hnsw`. A reset
+takes a version above every row of its slot, so one written while a pass counts or
+checks, before that pass's `ready` row or after it, is newer than the reset the row
 names: the row then vouches for nothing, and the next pass builds from an empty
-partition, or waits while the reset is an erasure's with its drop to come. A `ready`
-row written after the method was turned off stands beside a method that is not `hnsw`
-until the pass drops the partitions and writes `off`. A pass verifies a fresh `ready`
-row without reading the age of the `method` row, so the build relies on one rule of the
+partition, or waits while the reset is an erasure's with its drop to come. A `ready` row
+written after the method was turned off stands beside a method that is not `hnsw` until
+the pass drops the partitions and writes `off`. A pass verifies a fresh `ready` row
+without reading the age of the `method` row, so the build relies on one rule of the
 method's writer, `knowledge.vector_search_set`: a `method` row that newly says `hnsw` is
 written after a `reset` and a `queued` `build` row of the namespace, never before them
-and never without them. The reset is then newer than the one any `ready` row names,
-that of a pass which read the index before the set and stamps it after included, and
-the queued row replaces any `ready` row written before it, so no pass after the two rows
+and never without them. The reset is then newer than the one any `ready` row names, that
+of a pass which read the index before the set and stamps it after included, and the
+queued row replaces any `ready` row written before it, so no pass after the two rows
 finds the method `hnsw` beside a row it would stamp, and the pass that reads them begins
 the build from an empty partition. The rule covers two cases. A method set to `hnsw`
 again before the drop finds an index that lacks the chunks written while the method was
-off.
-A namespace erasure that deletes the state rows while a pass is at its checks leaves
-that pass's `ready` row behind until the hourly sweep deletes it. With no `reset` row
-left the namespace's newest reset reads as none, which is what the row of a build begun
-before any reset names, so a `method` row written alone inside the ten minutes would
-stand beside a row that vouches for a dropped partition. A pass
-verifies a ready index in this order. A process below the state table's migration
-writes chunks with no index row and erases without the partition drop, so while one is
-live (`loom.instances`, which keeps a stopped process for an hour) the pass writes no
-stamp, and an index it beat after is built again once it is gone. A row older than ten
-minutes goes back to the catch-up walk before it says `ready` again. The
-pass then reads the parts and the rescoring estimate and runs one candidate read with a
-stored vector under a 60 s limit, which keeps the graph loaded on the replica it
-reaches, and writes the row. A pass that cannot read the fleet, the state or the parts
-writes no stamp, and neither does one that was stopped or whose process no longer
-holds a fresh worker lease: it writes no `build` row and drops no partition.
+off. A namespace erasure that deletes the state rows while a pass is at its checks
+leaves that pass's `ready` row behind until the hourly sweep deletes it. With no `reset`
+row left the namespace's newest reset reads as none, which is what the row of a build
+begun before any reset names, so a `method` row written alone inside the ten minutes
+would stand beside a row that vouches for a dropped partition. A pass verifies a ready
+index in this order. A process below the state table's migration writes chunks with no
+index row and erases without the partition drop, so while one is live (`loom.instances`,
+which keeps a stopped process for an hour) the pass writes no stamp, and an index it
+beat after is built again once it is gone. A row older than ten minutes goes back to the
+catch-up walk before it says `ready` again. The pass then reads the parts and the
+rescoring estimate and runs one candidate read with a stored vector on every replica of
+`LOOM_CH_CLUSTER` (`clusterAllReplicas`) under a 60 s limit, which loads the graphs on
+each, and writes the row with each replica that answered under `warm` in its `detail`:
+when the read returned, by that replica's clock (`nowInBlock64`, since `now64` is the
+statement's start), and whether a search's cache miss marked it cold since. Once the
+pass's budget is spent the read is not sent, since it waits for the slowest replica and
+the indexes after it still need their stamps: the row keeps its entries, with the cache
+misses marked. A read that fails on the index itself, not at its time limit or on a
+ClickHouse that is busy or not reached (`ch_errors.retry_may_pass`), marks every
+replica's entry cold, so searches take the scan rather than a graph read that fails, and
+the index keeps its stamp. A search reads the graph only while every replica has such an
+entry newer than its own start (`replicas`, from each replica's uptime, read again every
+5 s behind the list a process holds, which serves until the new one lands, 7 s from its
+own read at most), so a replica that restarts reads cold until a pass warms it again,
+and one that does not answer leaves every graph cold. Each pass first reads which replicas a
+search's read of the index table missed the vector index cache on in the last 160 s, the
+pass interval and its budget (`system.query_log`, a read that finished or failed while
+it ran, leaving out the worker's own reads), and marks them cold, and it warms the cold
+indexes first, the most searched in the last hour first. A pass that cannot read the
+fleet, the state or the parts writes no stamp, and neither does one that was stopped or
+whose process no longer holds a fresh worker lease: it writes no `build` row and drops
+no partition.
 
 A ready index is stamped by one pass and read at the start of the next, so the pass
 deadline (420 s) and the interval together are shorter than a stamp stays fresh, by the
@@ -1606,8 +1642,8 @@ that finds nothing missing issues no insert.
 **Turning off, and partitions with no owner.** For a namespace whose method is
 `brute_force`, once the method row is 90 s old and no fill statement can still commit,
 the pass drops the namespace's partitions and writes `off`. The 90 s are the state
-cache period and a write's time limit, and never less than the 31 s a search that read
-the method as `hnsw` may still read the index. Once an hour it drops the
+cache period and a write's time limit, and never less than the 35.25 s a search that
+read the method as `hnsw` may still read the index. Once an hour it drops the
 partitions of every namespace that holds index rows and no `method` row, and deletes a
 `build` row that has no `method` row beside it: what a build left that wrote after an
 erasure deleted the namespace's state.
@@ -1640,7 +1676,7 @@ does nothing, and a row two fills both inserted fails the uniqueness check.
 | Bound                                         | Value                    | Where                                  |
 | --------------------------------------------- | ------------------------ | -------------------------------------- |
 | the wait from a fill start to a drop          | 120 s                    | `FILL_TIME_LIMIT_SECONDS`              |
-| the wait from a build's begin to its drop     | 31 s                     | `SEARCH_HOLD_SECONDS`                  |
+| the wait from a build's begin to its drop     | 35.25 s                  | `SEARCH_HOLD_SECONDS`                  |
 | a fill statement's own time limit             | 100 s                    | `FILL_SECONDS`                         |
 | rows one fill statement copies                | at most 40,000           | `FILL_BATCH_ROWS`                      |
 | rescoring estimate under which a read goes on | 40,000 rows              | `RESCORING_BOUND_ROWS`                 |
@@ -1774,8 +1810,9 @@ and each org's rows once beside it, and keeps them 30 s
 (`state.verified_states`): the rows are dropped with the beat, so no
 search decides on a state older than that. The rows are read with sequential
 consistency, so a `building` row or a `reset` another replica took before the read is
-in it, which is what the 31 s wait before a drop relies on. Under the Postgres authority
-the rows and their ages are Postgres's, and a read sees every write committed before it.
+in it, which is what the 35.25 s wait before a drop relies on. Under the Postgres
+authority the rows and their ages are Postgres's, and a read sees every write committed
+before it.
 The read is only for an org that has a namespace whose method is `hnsw`: any other
 search costs the state read a write already shares. The rule is one function,
 `IndexState.refusal` (`server/core/vectors/index/domain.py`): the method is `hnsw`; the
@@ -1847,8 +1884,10 @@ namespaces:
 
 1. The candidate statement, with `LIMIT` the candidate count,
    `hnsw_candidate_list_size_for_search = max(LOOM_VECTOR_HNSW_EF_SEARCH, count)` (256
-   by default), `max_limit_for_vector_search_queries` the same count and a one-second
-   limit in ClickHouse and in the server.
+   by default), `max_limit_for_vector_search_queries` the same count, and
+   `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS` as its limit in ClickHouse
+   (`timeout_overflow_mode = 'throw'`). The server waits 0.25 s longer, so ClickHouse's
+   limit ends a slow read; either time-out is answered by the scan as `cold`.
 2. In the server: the rows flagged retired and a key's second row are dropped, and the
    nearest `LIMIT + 10` keys are kept, divided by the share of rows the plan expects a
    filtered read's filters to keep. ClickHouse returns the candidates nearest first, so
@@ -1869,8 +1908,9 @@ among those candidates too, so an index row whose chunk was retired or deleted c
 spare key or a fallback and never a silent miss. A candidate statement that returns
 fewer rows than it was asked for, and fewer than the builds counted when they last
 vouched for the indexes (`rows` in each `build` row's `detail`), is no page:
-`chunk_vectors` loses rows only by a partition drop or a build's swap, so such an index
-is empty or being built again. A filtered read whose page is short asks the graph once more at the
+`chunk_vectors` loses rows only by a partition drop, a build's swap or a TTL merge of
+rows past their expiry, so such an index is empty, being built again or lost rows the
+next pass records. A filtered read whose page is short asks the graph once more at the
 ceiling, when the rows its namespaces rescore there stay under the rescoring bound, and
 reads every key of that answer the first read did not, so no chunk the first read found
 is served ahead of a nearer one only the refill returned; still short, or with no such
@@ -1899,8 +1939,10 @@ wrong or stale index row can cost recall or a fallback; it cannot add a row.
 | the request sent `brute_force`                                                           | exact     | `requested`            | no         |
 | the stamp is stale or older than a beat below the migration                              | the scan  | `unverified`           | note       |
 | the search's read of the state or of the fleet fails                                     | the scan  | `unverified`           | note       |
-| a statement failed or passed its limit, or the page is not whole                         | the scan  | `failed`               | note       |
-| this process saw such a failure in the last 30 s                                         | the scan  | `failed`               | note       |
+| a replica has not loaded the graphs since it started, or missed them since               | the scan  | `cold`                 | no         |
+| the candidate statement passed its time limit                                            | the scan  | `cold`                 | no         |
+| a statement failed, or the page is not whole                                             | the scan  | `failed`               | note       |
+| this process saw such a failure or time-out in the last 30 s                             | the scan  | the same               | the same   |
 | both statements returned a whole page                                                    | the index | none                   | no         |
 
 A `brute_force` request names every namespace `requested`, whatever its method. When the
@@ -1912,31 +1954,40 @@ read.
 
 `knowledge.search` and `search.query` answer `vector_methods` (`brute_force` for either
 scan, of `chunks` or of a coded copy, `hnsw`, `ivf`, or more than one across a request's
-namespaces), `vector_index_skipped` and `coverage.legs[].vector` (each namespace with the
-path that ranked it, `exact`, `codes_first`, `hnsw` or `ivf`, and its reason), from a
-record the leg keeps for the request (`vector_index_read.reporting`). The record is by
+namespaces), `vector_index_skipped` and `coverage.legs[].vector` (each namespace with
+the path that ranked it, `exact`, `codes_first`, `hnsw` or `ivf`, and its reason), from
+a record the leg keeps for the request (`vector_index_read.reporting`). The record is by
 namespace, and a later leg over a namespace replaces the earlier one: a search that
 fetches a deeper page of the same namespaces serves that page alone. The note is
 `knowledge: vector_index_fallback (<reason>)`, recorded without counting against a
 provider: one namespace's index does not mark the deployment. Another caller of the leg
-gets the same read and keeps no record. A graph that is not loaded on the replica a search
-reaches can pass the one-second limit once: the search is answered by the scan, and the
-build's own read, under its 60 s limit, loads the graph. A process one release behind
-ranks a graph namespace of a filtered or past-time request, or one the caller's label
-removals narrow, by its scan, named `filtered`: it names neither `permission` nor
+gets the same read and keeps no record. A search reads a graph only once every replica
+has loaded it since it started (`server/core/vectors/index/warm.py`): the build's own
+read of each ready graph on every replica, under its 60 s limit, loads it. A search that
+missed the cache on a replica, one that passed its time limit included, has the next
+pass mark that replica cold and warm it again in the same row write, so only a replica
+that warm-up does not reach stays cold. A graph read that still passes
+`LOOM_VECTOR_INDEX_READ_TIMEOUT_MS` is answered by the scan, named `cold` in
+`vector_index_skipped` and in the leg's `coverage.legs[].tier`, and recorded as
+`out_vector_fallback` on the request's `loom.agent_events` row. `cold` is the plan's
+last reason, decided only for a graph every other row of the table leaves to the read,
+with the cold graphs counted towards the rescoring bound: a graph the request could not
+read when warm keeps that other row's reason. A process one release
+behind ranks a graph namespace of a filtered or past-time request, or one the caller's
+label removals narrow, by its scan, named `filtered`: it names neither `permission` nor
 `version_resolved`.
 
-| Bound                                  | Value          | Where                                                    |
-| -------------------------------------- | -------------- | -------------------------------------------------------- |
-| candidates for each row of the page    | 8, at least 60 | `LOOM_VECTOR_HNSW_RESCORE_MULTIPLIER`, `CANDIDATE_FLOOR` |
-| candidates above which a request scans | 1,000          | `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`                    |
-| the graph's candidate list             | 256            | `LOOM_VECTOR_HNSW_EF_SEARCH`                             |
-| share a filtered graph read must keep  | 0.3            | `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE`                |
-| a filtered read's candidates           | 10 times       | `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER`                    |
-| spare keys the keyed read takes        | 10             | `CANDIDATE_SPARE_KEYS`                                   |
-| the candidate statement's time limit   | 1 s            | `SEARCH_READ_SECONDS`                                    |
-| the filter count's time limit          | 0.25 s         | `FILTER_MATCH_SECONDS`                                   |
-| how long a failed index is left alone  | 30 s           | `INDEX_SKIP_SECONDS`                                     |
+| Bound                                  | Value           | Where                                                          |
+| -------------------------------------- | --------------- | -------------------------------------------------------------- |
+| candidates for each row of the page    | 8, at least 60  | `LOOM_VECTOR_HNSW_RESCORE_MULTIPLIER`, `CANDIDATE_FLOOR`       |
+| candidates above which a request scans | 1,000           | `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`                          |
+| the graph's candidate list             | 256             | `LOOM_VECTOR_HNSW_EF_SEARCH`                                   |
+| share a filtered graph read must keep  | 0.3             | `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE`                      |
+| a filtered read's candidates           | 10 times        | `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER`                          |
+| spare keys the keyed read takes        | 10              | `CANDIDATE_SPARE_KEYS`                                         |
+| the candidate statement's time limit   | 1 s, 0.1 to 5 s | `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS`, `SEARCH_READ_MAX_SECONDS` |
+| the filter count's time limit          | 0.25 s          | `FILTER_MATCH_SECONDS`                                         |
+| how long a failed index is left alone  | 30 s            | `INDEX_SKIP_SECONDS`                                           |
 
 The spare keys are provisional, as the rescoring bound is.
 
@@ -2075,8 +2126,9 @@ copy follows each (`tests/unit/test_memory_vector_delete_sites.py`):
   window, the same namespace overrides and no warm tier, so the graphs stay on the hot
   volume, and another on `memory_vectors_staging`: a part keeps the TTL facts it was
   written under when the build moves it into the index table, and a TTL merge selects a
-  part by them. An index row carries its source row's retention stamps. Under the Postgres
-  authority neither table has a TTL.
+  part by them. The staging table's TTL drops only whole parts, as the documents' does.
+  An index row carries its source row's retention stamps. Under the Postgres authority
+  neither table has a TTL.
 
 A tombstone keeps the row's version and its vector in `memory_embeddings`, so it needs
 no change in the index: the audit counts the copy dead.
@@ -2349,7 +2401,7 @@ clusters by cosine, kept nearest first while the fresh tier and their rows stay 
 the threshold (`ivf.clamp`); the fresh tier and every emptied cluster are always read.
 The statement reads codes first, rescoring `max(LOOM_VECTOR_IVF_CODES_MULTIPLIER, the
 build's)` times its candidates, under the request's label scope, within the time limit
-of the index's candidate statement (`SEARCH_READ_SECONDS`). A clamp is named in the
+of a clustered read (`SEARCH_READ_SECONDS`, one second). A clamp is named in the
 answer's `applied` (`field: "probes"`, `setting: "vector_method_threshold_documents"`).
 A failed statement, one past its limit, or a page short of rows the clusters still held
 is answered by the scan, and the process skips the namespace's clustered read for 30 s.

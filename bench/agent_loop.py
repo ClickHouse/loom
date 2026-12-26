@@ -35,6 +35,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, fields, replace
@@ -199,6 +200,15 @@ class LoopResult:
     heads: list[RequestHead] = field(default_factory=list)  # one per paid request
 
 
+class RefusedRequest(httpx.HTTPStatusError):
+    """A model request the API refused, which `run_loop` raises with every request it
+    paid before it (`requests`)."""
+
+    def __init__(self, e: httpx.HTTPStatusError, requests: list[RequestUsage]) -> None:
+        super().__init__(str(e), request=e.request, response=e.response)
+        self.requests = requests
+
+
 class Dispatcher(Protocol):
     async def call(self, name: str, args: dict[str, Any], *, call_id: str = "") -> ToolOutcome:
         """A refused or failed call, HTTP or transport, returns ToolOutcome(is_error=True)
@@ -238,7 +248,8 @@ async def run_loop(
 
     A model request that still fails after its retries (429, 5xx, a transport error)
     ends the loop with `error` set and every request paid so far; any other HTTP error
-    (a request the API refuses, a bad key) raises, since every loop would fail alike."""
+    (a request the API refuses, a bad key) raises `RefusedRequest` with the requests paid
+    so far, since every loop would fail alike."""
     messages: list[dict[str, Any]] = [{"role": "user", "content": first_user}, *after_first]
     requests: list[RequestUsage] = []
     heads: list[RequestHead] = []
@@ -275,7 +286,7 @@ async def run_loop(
             break
         except httpx.HTTPStatusError as e:
             if not _retried_out(e):
-                raise
+                raise RefusedRequest(e, requests) from e
             error = f"model request failed: {e}"
             break
         container = str((data.get("container") or {}).get("id") or container)
@@ -651,10 +662,14 @@ def _largest_list(obj: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
     return max(found, key=lambda pair: len(json.dumps(pair[0][pair[1]], ensure_ascii=False)))
 
 
+# A model id's date suffix, in either spelling: `-20251001` or `-2024-08-06`.
+_DATE_SUFFIX = re.compile(r"-(?:\d{8}|\d{4}-\d{2}-\d{2})$")
+
+
 def model_family(model: str) -> str:
-    """The model id without a date suffix: `claude-haiku-4-5-20251001` is `claude-haiku-4-5`."""
-    head, _, tail = model.rpartition("-")
-    return head if len(tail) == 8 and tail.isdigit() else model
+    """The model id without its provider prefix or date suffix: `claude-haiku-4-5-20251001`
+    is `claude-haiku-4-5`, and `openai/gpt-4o-2024-08-06` is `gpt-4o`."""
+    return _DATE_SUFFIX.sub("", model.rpartition("/")[2])
 
 
 def observed_cost_usd(model: str, requests: Sequence[RequestUsage]) -> float:

@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from server.code.api.models_search import CodeSearchInput
-from server.code.app import read, search, search_memo
+from server.code.app import common, read, search, search_memo
 from server.code.app.search import handler, shared
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.units import CodeUnit, estimate_unit_tokens
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
 from server.transport import lean_results
 
@@ -162,6 +164,9 @@ def test_preview_is_listed_for_agent_code_search():
 
     for profile in ("standard", "compact", "plugin"):
         operation = listed_tools("coding", profile, code=True)["loom_code_search"]
+        assert "file names only" in operation["description"]
+        assert "paths" in operation["description"]
+        assert "matching lines" in operation["description"]
         field = operation["inputSchema"]["properties"]["bodies"]
         assert "paths" in field["description"] and "paths" in str(field)
         assert "preview" in field["description"] and "preview" in str(field)
@@ -478,3 +483,90 @@ async def test_paths_respects_page_and_token_limits(ranked):
 def test_paths_rejects_fanout_and_continuation(extra):
     with pytest.raises(ValueError, match="paths needs one namespace"):
         CodeSearchInput(query=QUERY, bodies="paths", **extra)
+
+
+@pytest.mark.parametrize(("mode", "overlap"), [("paths", True), ("preview", False)])
+async def test_local_freshness_overlaps_only_the_file_list(mode, overlap, ranked, monkeypatch):
+    cache = TtlCache(30, name="test", maxsize=10)
+    monkeypatch.setattr(common, "_AS_OF_CACHE", cache)
+    started, finish = asyncio.Event(), asyncio.Event()
+    observed = []
+    run = search.search
+
+    async def status(repo, org, ns):
+        started.set()
+        await asyncio.wait_for(finish.wait(), timeout=5)
+        block = {**ranked.as_of, "status": "stale", "stale": True}
+        cache.put((org, ns), (block, ""))
+        return block
+
+    async def ranking(*args, **kwargs):
+        # Give an already scheduled state read a turn, without blocking a serial one.
+        await asyncio.sleep(0)
+        observed.append(started.is_set())
+        finish.set()
+        return await run(*args, **kwargs)
+
+    monkeypatch.setattr(handler, "as_of_watch", common.as_of_watch)
+    monkeypatch.setattr(common.shipments, "begin", AsyncMock(return_value=None))
+    monkeypatch.setattr(common, "_local_as_of", status)
+    monkeypatch.setattr(search, "search", ranking)
+    result = await handler.handle_code_search(CodeSearchInput(query=QUERY, bodies=mode))
+    assert observed == [overlap]
+    assert result.as_of == {**ranked.as_of, "status": "stale", "stale": True}
+    assert result.results
+
+
+@pytest.mark.parametrize("warm", [True, False])
+async def test_paths_respects_a_refresh_while_ranking(warm, ranked, monkeypatch):
+
+    cache = TtlCache(30, name="test", maxsize=10)
+    monkeypatch.setattr(common, "_AS_OF_CACHE", cache)
+    key = ("org", "ns")
+    old = dict(commit="a" * 40, status="fresh", stale=False, lag_commits=0)
+    stale = dict(commit="b" * 40, status="stale", stale=True, lag_commits=99)
+    if warm:
+        cache.put(key, (old, ""))
+    started, refreshed = asyncio.Event(), asyncio.Event()
+    run = search.search
+
+    async def all_state(org, ns):
+        assert (org, ns) == key
+        started.set()
+        await asyncio.wait_for(refreshed.wait(), timeout=5)
+        return {"git_head": {"value": old["commit"]}}
+
+    async def ranking(*args, **kwargs):
+        if warm:
+            await asyncio.sleep(0)
+        else:
+            await asyncio.wait_for(started.wait(), timeout=5)
+        common.invalidate_index_as_of(*key)
+        cache.put(key, (stale, ""))
+        refreshed.set()
+        return await run(*args, **kwargs)
+
+    monkeypatch.setattr(handler, "CodeRepo", lambda: SimpleNamespace(all_state=all_state))
+    monkeypatch.setattr(handler, "as_of_watch", common.as_of_watch)
+    monkeypatch.setattr(common.shipments, "begin", AsyncMock(return_value=None))
+    monkeypatch.setattr(search, "search", ranking)
+    result = await handler.handle_code_search(CodeSearchInput(query=QUERY, bodies="paths"))
+    assert cache.get(key) == (stale, "")
+    assert result.as_of == stale
+    assert result.results
+
+
+@pytest.mark.parametrize("published", [True, False])
+async def test_absent_head_is_read_again_only_after_invalidation(monkeypatch, published):
+    cache = TtlCache(30, name="test", maxsize=10)
+    monkeypatch.setattr(common, "_AS_OF_CACHE", cache)
+    monkeypatch.setattr(common.shipments, "begin", AsyncMock(return_value=None))
+    state = AsyncMock(side_effect=[{}, {"git_head": {"value": COMMIT}}])
+    across = await common.as_of_watch(SimpleNamespace(all_state=state), "org", "ns", beside=True)
+    await asyncio.sleep(0)
+    state.assert_awaited_once_with("org", "ns")
+    if published:
+        common.invalidate_index_as_of("org", "ns")
+    block = await across.after()
+    assert block.get("commit") == (COMMIT if published else None)
+    assert state.await_count == 1 + int(published)

@@ -634,6 +634,17 @@ reader of the namespace reads is made of it. A worker release that sends no list
 a mirrored source's turn at its first upload, which the server answers
 `access_missing`, and stores nothing.
 
+## A first-run window on a worker's source
+
+Upgrade the source workers before setting `backfill_days` on a source whose reader
+follows moves. A worker release that sends no `moved_from` reports gone the listed copy
+of a document it finds moved to an id with no copy and last changed before the window:
+the upload answers `unchanged`, the copy is removed, and the window keeps the document
+out from then on, upgraded worker or not. A window on any other source needs nothing of
+the workers: a release that does not read the claim's `item_floor` fetches every item,
+and the server keeps out what the window does
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 850).
+
 ## Source worker settings
 
 A source worker sends a turn's uploads in batches of up to 500
@@ -1597,6 +1608,29 @@ WHERE org = '<org>' AND tombstoned_at IS NULL
 GROUP BY namespace
 ORDER BY escaped DESC
 ```
+
+## Letting one kept-out document back in
+
+`erasure.suppressions_remove` with `address` lets one document a keep-out entry holds whole back
+in, confirmed with the address. A build without it ignores `address` and refuses a `confirm` other
+than the entry id with `CONFIRM_REQUIRED`, removing nothing. While such a build serves, a request
+with `address` may answer that code: the dashboard, the CLI and the Python SDK say "This server
+cannot remove one document yet; nothing was removed." and do not resend. Resend once every replica
+runs the new build. Never resend with the entry id as `confirm`: an older build takes that as a
+removal of the whole entry, and the person's words come back in every later sync of the namespace.
+
+## Tool results checked for an answer's audience
+
+From this release an assistant answer for a group, a person, everyone or the public
+withholds each tool result that holds an item the audience may not read, before its model
+reads it
+([sinks for shared destinations](../architecture/security.md#sinks-for-shared-destinations)).
+The check runs on the replica that streams the answer. During a rolling upgrade, an answer
+a replica of the previous release streams is bounded by its reads alone, as it was before;
+the check holds for every answer once every replica runs this release. No step is needed.
+
+The chat app's check of a conversation just before it posts an answer holds whatever
+release the server runs: it reads only the platform and the audience the answer echoes.
 
 ## Upgrade procedure
 
@@ -3547,7 +3581,8 @@ such erasure again once the newer build serves alone
 Do not roll back past the build that adds the label columns (migration 350) while a row
 carries a label or a `reach_removed` entry, or a namespace's label settings name a default
 label: an older build rewrites such rows without the columns and serves the namespace
-([labels](../architecture/labels.md#rolling-upgrades)). This release writes neither;
+([labels](../architecture/labels.md#rolling-upgrades)). `namespace.set` and
+`collection.set` store a default label;
 `SELECT count() FROM loom.namespace_label_settings FINAL WHERE notEmpty(default_label)`
 answers 0 while no setting names one.
 While any row carries a `reach_removed` entry, do not roll back past the build whose every

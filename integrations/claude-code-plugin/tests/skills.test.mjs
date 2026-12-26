@@ -62,6 +62,15 @@ test("the loom-code skill stays short and names the MCP tools; the tables live i
   assert.match(skill, /^---\nname: loom-code\n/, "frontmatter first");
 });
 
+test("the code skill chooses search evidence by need within the listed options", () => {
+  const row = skill.split("\n").find((line) => line.includes("| `loom_code_search`")) ?? "";
+  assert.match(row, /\bquery\b/);
+  assert.match(row, /\blisted\b.*`bodies`/);
+  assert.match(row, /one namespace.*no cursor.*`paths` for file names only/);
+  assert.match(row, /`preview` for .*lines/);
+  assert.match(row, /`auto` for source/);
+});
+
 test("the loom-code skill routes why a line exists, PR review evidence and catch-up through loom_op", () => {
   const row = (op) => skill.split("\n").find((line) => line.includes(`| \`${op}\` through \`loom_op\``)) ?? "";
   // The checkout's line numbers are read at the newest commit of HEAD the default

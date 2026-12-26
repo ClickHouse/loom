@@ -223,7 +223,9 @@ def _quoted(pieces: Sequence[ir.Block], budget: int, indent: int) -> list[ir.Blo
     return [ir.Quote(tuple(g)) for g in groups]
 
 
-def _table_fits(table: ir.Table, limits: Limits) -> bool:
+def table_fits(table: ir.Table, limits: Limits) -> bool:
+    """Whether the platform shows `table` as a table in one message; else it shows as
+    code."""
     cols = max((len(r) for r in (table.header, *table.rows)), default=0)
     return (
         limits.tables_per_message > 0
@@ -264,7 +266,7 @@ def _fit(block: ir.Block, budget: int, indent: int, limits: Limits) -> list[ir.B
     """`block` as blocks each within `budget` characters, with `indent` for each line."""
     if isinstance(block, ir.Table):
         # A table inside a quote or a list shows as code.
-        if not indent and _table_fits(block, limits):
+        if not indent and table_fits(block, limits):
             return [block]
         code = ir.CodeBlock(ir.table_text(block.header, block.rows))
         return _fit(code, budget, indent, limits)

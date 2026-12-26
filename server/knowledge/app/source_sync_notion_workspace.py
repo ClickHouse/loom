@@ -605,7 +605,7 @@ async def _handle(
         _mark(t, page_id, holder, KEPT)  # fail closed: not written, its copy kept
         return True
     f = pages.page_item(obj)
-    uri = sync.bound_source_uri(t.src, sync.source_uri_of(f))
+    uri = _bound_uri(t, f)
     prior = t.stored.get(page_id)
     read = _Read()
     fetch_and_write = functools.partial(_fetch_and_write, t, f, uri, read)
@@ -629,8 +629,12 @@ def _note_creator_excluded(t: _WorkspaceTurn, obj: dict[str, Any]) -> None:
     listing's unread record at the address its copy would have, under the item's index and
     never the creator (`kinds.notion.creator_rule`)."""
     if rule := kind.creator_rule(obj, t.src.items):
-        uri = sync.bound_source_uri(t.src, sync.source_uri_of(pages.page_item(obj)))
-        source_unread.note("creator_excluded", uri, rule_id=rule)
+        source_unread.note("creator_excluded", _bound_uri(t, pages.page_item(obj)), rule_id=rule)
+
+
+def _bound_uri(t: _WorkspaceTurn, f: dict[str, Any]) -> str:
+    """The address a page's copy has in the turn's source, from its item `f`."""
+    return sync.bound_source_uri(t.src, sync.source_uri_of(f))
 
 
 async def _fetch_and_write(t: _WorkspaceTurn, f: dict[str, Any], uri: str, read: _Read) -> str:

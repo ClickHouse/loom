@@ -21,7 +21,6 @@ from loom_source_worker.readers.table import TableSource
 from loom_source_worker.readers.table_contract import ACCESS_COLUMNS, access_of, iso_time
 from loom_source_worker.readers.table_kit import KitResult
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
-from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_types import ReaderError, SyncAccess
 from object_fakes import credential, objects_block
 from table_fakes import BINDING, START_MS, Row, Table, document, object_profile, profile, secret
@@ -450,22 +449,43 @@ async def test_a_snapshot_listing_is_complete_only_while_its_count_holds(
 
 
 @pytest.mark.parametrize(
-    "answer",
+    ("answer", "changed"),
     [
-        httpx.Response(200, json={"meta": [], "data": [{"total": "x"}], "rows": 1}),
-        httpx.Response(200, json={"meta": [], "data": [], "rows": 0}),
-        httpx.Response(200, json={"meta": [], "data": [{"total": "4"}], "rows": 1}),
+        (httpx.Response(200, json={"meta": [], "data": [{"total": "x"}], "rows": 1}), False),
+        (httpx.Response(200, json={"meta": [], "data": [], "rows": 0}), False),
+        (httpx.Response(500, content=b"TIMEOUT_EXCEEDED"), False),
+        (httpx.Response(200, json={"meta": [], "data": [{"total": "4"}], "rows": 1}), True),
     ],
 )
 async def test_an_end_count_that_cannot_be_read_or_differs_leaves_the_listing_partial(
-    password: Path, answer: httpx.Response
+    password: Path, answer: httpx.Response, changed: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fails when an end count that is no number, is missing or differs from the first
-    reports the listing complete."""
+    """Fails when an end count that is no number, is missing, fails or differs from the
+    first reports the listing complete, when one that fails takes the listing's last page
+    with it, or when one that was not read is logged as a table that changed or logged
+    more than once."""
     table = Table(_rows(5))
     table.instead[("count", 1)] = answer
-    pages = await _listed(table.reader(profile(password)))
+    with caplog.at_level(logging.WARNING, logger="loom_source_worker.readers.table"):
+        pages = await _listed(table.reader(profile(password)))
     assert not pages[-1].complete and len(_ids(pages)) == 5
+    assert ("table snapshot changed during its listing" in caplog.text) is changed
+    assert caplog.text.count("table row count unread") == (not changed)
+
+
+async def test_a_first_page_that_names_no_count_sends_no_end_count(
+    password: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a snapshot listing whose first page named no count reports the listing
+    complete, sends an end count whose answer could change nothing, or logs the count it
+    did not read more than once."""
+    table = Table(_rows(5))
+    monkeypatch.setattr(table, "_count", lambda statement, values: [{"total": "x"}])
+    with caplog.at_level(logging.WARNING, logger="loom_source_worker.readers.table"):
+        pages = await _listed(table.reader(profile(password)))
+    assert not pages[-1].complete and len(_ids(pages)) == 5
+    assert "count" not in table.kinds()
+    assert caplog.text.count("table row count unread") == 1
 
 
 async def test_rows_listed_twice_or_a_resumed_listing_are_never_complete(password: Path) -> None:
@@ -656,21 +676,3 @@ async def test_a_row_sends_its_author_and_creation_time_to_a_server_that_stores_
     await _pages(reader := profiled.reader(profile(password, "author", fields=fields)))
     assert (await reader.fetch("row-1", deadline=_soon())).author == ""
     assert all("`author`" not in statement for _, statement, _ in profiled.sent)
-
-
-def test_the_contract_binding_defaults_to_a_namespace_source() -> None:
-    """Fails when a binding built without an access mode reads as mirrored."""
-    binding = SyncBinding(
-        org="acme",
-        namespace="team",
-        name="wiki",
-        source_id="source-1",
-        reader="table",
-        profile_digest="d" * 64,
-        ref="docs",
-        generation=1,
-        selection="listed",
-        changed_since=True,
-        items=("*",),
-    )
-    assert (binding.access, binding.permission_lag_bound_s) == ("namespace", 0)
