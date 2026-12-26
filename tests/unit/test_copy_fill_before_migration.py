@@ -130,9 +130,10 @@ def test_the_fill_is_the_migration_that_drops_the_vectors() -> None:
 
 
 # The copy's columns as migration 441 finds them, which the fill writes. `part_key` is not
-# one: no writer sends it, and its default puts the row in its band's partition. A column a
-# later migration adds is not one either: the fill runs before that migration creates it,
-# so the column keeps its default here and that migration fills it.
+# one: no writer sends it, and its default puts a fill row, of `band` 0, in one of the 64
+# partitions that namespaces with no band share. A column a later migration adds is not one
+# either: the fill runs before that migration creates it, so the column keeps its default
+# here and that migration fills it.
 AT_441 = (
     "org",
     "namespace",
