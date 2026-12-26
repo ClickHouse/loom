@@ -13,8 +13,8 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.auth import aliases, machines
-from server.core import label_scope, lease_writes, request_work
+from server.auth import aliases
+from server.core import instances, label_scope, lease_writes, request_work
 from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
 from server.core.label_scope import LabelScope
 from server.core.set_ids import set_id
@@ -145,7 +145,7 @@ def _env(
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(lease_writes, "fenced_many", fenced_many)
     monkeypatch.setattr(labels, "record_write", record_write)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
 
 
 async def _labelled_r1(ctx: Any, declared: Any, **_: Any) -> LabelSet:
@@ -224,24 +224,28 @@ async def test_a_labelled_block_waits_for_every_build_to_read_both_names(
 async def test_a_stored_write_is_counted_by_what_its_label_rests_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a block stored without a label for want of a declared derivation is not
-    counted as a memory write is, or a write refused before its row is."""
+    """Fails when a block stored as content from outside Loom is not counted as a memory
+    write is, or a write refused before its row is."""
     ch = _CH([])
     _env(monkeypatch, ch, admitted=True)
-    counted: list[str] = []
-    monkeypatch.setattr(labels.metrics, "count_write_derivation_missing", counted.append)
+    counted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        labels.metrics,
+        "count_write_label_declared_empty",
+        lambda op, declaration: counted.append((op, declaration)),
+    )
 
-    async def unchecked(ctx: Any, declared: Any, **_: Any) -> LabelSet:
-        return dataclasses.replace(_label(), checked=False, unchecked_reason="derivation_required")
+    async def external(ctx: Any, declared: Any, **_: Any) -> LabelSet:
+        return dataclasses.replace(_label(), declaration="external")
 
-    monkeypatch.setattr(labels, "label_for_write", unchecked)
+    monkeypatch.setattr(labels, "label_for_write", external)
     await wm.handle_working_memory_set_op(WorkingMemorySetInput(**IDENTITY, content="x"))
     with pytest.raises(HTTPException):  # the fake holds no block to replace in
         await wm.handle_working_memory_replace_op(
             WorkingMemoryReplaceInput(**IDENTITY, old="x", new="y")
         )
 
-    assert counted == ["working_memory.set"]
+    assert counted == [("working_memory.set", "external")]
 
 
 class _TombstoneLost(_CH):

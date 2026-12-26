@@ -177,6 +177,9 @@ DOC_FILTER_KINDS: dict[str, Kind] = {
     "loom.documents": "doc",
     "loom.chunks": "doc",
     "loom.chunk_vectors": "doc",
+    # The staging table a build of that index fills: the same copies, and a held
+    # document's rows the build refilled after the drop are no residue there either.
+    "loom.chunk_vectors_staging": "doc",
     "loom.chunk_ivf": "doc",
     "loom.document_parses": "doc",
     "loom.document_anchors": "doc",
@@ -230,6 +233,11 @@ DOC_FILTER_EXEMPT: dict[str, str] = {
         "a label's references to the items its rows were derived from, keyed by mirror, "
         "not by namespace: no document a hold keeps, and a row whose label lost an item "
         "reads for nobody"
+    ),
+    "loom.decision_strata": (
+        "a decision sample's task and item rows: no document a hold keeps, they name an "
+        "item's address and revision, and a label's spans and dates, never its text; a "
+        "privacy removal deletes them by item namespace and address"
     ),
 }
 _DOC_FILTER: contextvars.ContextVar[DocFilter | None] = contextvars.ContextVar(
@@ -541,6 +549,9 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         # Answer records and labels: one user's rows sit in every monthly part, and the
         # table has no projection.
         "loom.answer_feedback",
+        # Decision stratum tasks and their labels: one user's rows sit in every task's
+        # part, and the table has no projection.
+        "loom.decision_strata",
     }
 )
 

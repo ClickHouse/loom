@@ -109,8 +109,8 @@ export function StructureTab() {
   const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(identity.namespace);
   const why = (op: Parameters<typeof callReason>[0]) => callReason(op, roleRead, whoami, identity.namespace);
-  // Each re-read of the vocabulary, which follows a change there, re-reads the derived rules:
-  // a relation registered or retired changes the steps a rule may follow.
+  // Every re-read of the vocabulary re-reads the derived rules: a relation registered or
+  // retired changes the steps a rule may follow.
   const [vocabularyReads, setVocabularyReads] = useState(0);
   return (
     <div className="max-w-4xl space-y-6">

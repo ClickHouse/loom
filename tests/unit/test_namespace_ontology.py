@@ -21,6 +21,7 @@ import pytest
 
 from server.auth import authz, machines
 from server.auth import context as auth_ctx
+from server.core import instances
 from server.core.ch import current_query_tag, query_tag, sequential_reads_active
 from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
 from server.identity.api.models_namespace_catalog import (
@@ -39,7 +40,7 @@ from server.identity.app import (
 )
 from server.identity.app import namespace_ontology as onto
 from server.identity.app.namespace_tune import TuneRun
-from server.identity.domain import ontology_layers, relation_map, relations
+from server.identity.domain import ontology_layers, ontology_offer, relation_map, relations
 from server.identity.domain.type_tree import TypeLookup
 from server.identity.domain.vocabulary import (
     CODE_REFS_MIGRATION,
@@ -218,7 +219,7 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> list[int]:
         return await fleet_at(None, migration)
 
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     return asked
 
 
@@ -478,9 +479,9 @@ async def test_a_memory_verb_of_an_inverse_spelling_keeps_the_relation_off_memor
     assert snap.relation_map.by_stored["fix_by"] == ("fixes", True)
 
 
-# `caused_by`'s and `member_of`'s inverse is their seed's only relation field: a save that
-# sends `inverse: ""` alone has no relation field and follows the seed again, so the
-# refusal asks for another inverse or another field.
+# `caused_by`'s inverse is its seed's only relation field: a save that sends `inverse: ""`
+# alone has no relation field and follows the seed again, so the refusal asks for another
+# inverse or another field.
 _BARE = "another inverse; with no inverse, it follows the seed unless another relation field is set"
 
 
@@ -507,7 +508,15 @@ _BARE = "another inverse; with no inverse, it follows the seed unless another re
             _BARE,
             {"inverse": "", "from_types": ["item"]},
         ),
-        ("has_member", "has_member", "member_of", "inverse", _BARE, {"inverse": "holds"}),
+        # `member_of`'s seed holds attributes too, so a save may clear its inverse alone.
+        (
+            "has_member",
+            "has_member",
+            "member_of",
+            "inverse",
+            "an inverse of its own ('' for none)",
+            {"inverse": "holds"},
+        ),
     ],
     ids=["fixes", "backport_of", "caused_by-new-inverse", "caused_by-other-field", "member_of"],
 )
@@ -720,7 +729,7 @@ async def test_a_snapshot_read_under_way_across_a_register_is_not_kept(
         return rows
 
     monkeypatch.setattr(store, "read_snapshot", register_after_first)
-    assert await onto.load_ontology("acme", "eng") == ()
+    assert (await onto.load_snapshot("acme", "eng")).offerable == ontology_offer.NOTHING
     assert await onto.load_relation_cardinality("acme", "eng") == {"work_at": "one"}
 
 
@@ -834,15 +843,17 @@ async def test_a_preview_whose_checks_read_no_relation_verb_warns_of_none(
     assert [r for r in caplog.records if "cannot be read" in r.msg] == []
 
 
-async def test_load_ontology_never_holds_seed_relations(table: Ontology, fleet: list[int]) -> None:
+async def test_the_extraction_offer_never_holds_seed_relations(
+    table: Ontology, fleet: list[int]
+) -> None:
     await _register(kind="entity_type", name="service", description="x" * 300)
     await _register(name="works_at", cardinality="one")
     await _register(name="closed", status="tombstoned")
-    entries = await onto.load_ontology("acme", "eng")
-    assert entries == (
-        onto.OntologyEntry("entity_type", "service", "x" * DESCRIPTION_CHARS, ""),
-        onto.OntologyEntry("relation_verb", "works_at", "", "one"),
+    offerable = (await onto.load_snapshot("acme", "eng")).offerable
+    assert offerable.types == (
+        ontology_offer.OfferedType("service", "x" * DESCRIPTION_CHARS, (), ""),
     )
+    assert offerable.verbs == ("works_at",)
     index = await onto.load_relations("acme", "eng")
     assert index.get("closed") is not None and index.get("mentions") is not None
 
@@ -1053,7 +1064,7 @@ async def test_a_code_refs_write_waits_for_the_code_refs_gate(
         cached.append(migration)
         return False
 
-    monkeypatch.setattr(machines, "fleet_at_cached", behind)
+    monkeypatch.setattr(instances, "fleet_at_cached", behind)
     with pytest.raises(OverloadedError) as waiting:
         await _entity(name="customer", code_refs=[])
     assert waiting.value.extra["reason"] == "rollout_incomplete"
@@ -2659,13 +2670,9 @@ async def test_the_relation_map_holds_the_accepted_verbs_in_their_stored_form(
         "block_by": ("blocks", True),
     }
     assert rmap.defs["depends_on"].transitive and not rmap.defs["blocks"].transitive
-    # The other readers of the snapshot answer as before; a seed relation's row that sets no
-    # description offers the seed's.
-    blocks = ontology_layers.SEED_BY_NAME["blocks"].description
-    assert await onto.load_ontology("acme", "eng") == (
-        onto.OntologyEntry("relation_verb", "blocks", blocks, ""),
-        onto.OntologyEntry("relation_verb", "depends_on", "", ""),
-    )
+    # The other readers of the snapshot answer as before.
+    offerable = (await onto.load_snapshot("acme", "eng")).offerable
+    assert offerable.verbs == ("blocks", "depends_on")
     index = await onto.load_relations("acme", "eng")
     assert index.relations["depends_on"].transitive and not index.relations["blocks"].transitive
     # A relation field sent later keeps the flag.
@@ -2871,14 +2878,14 @@ async def test_a_decision_relations_row_is_stored_and_answered_as_stored(
     [seed] = await _list(names=["restates"])
     assert (seed.origin, seed.to_types, seed.shadowed) == ("seed", ["item:decision"], False)
 
-    def verbs(entries: Any) -> list[str]:
-        return [e.name for e in entries if e.kind == "relation_verb"]
+    async def verbs() -> tuple[str, ...]:
+        return (await onto.load_snapshot("acme", "eng")).offerable.verbs
 
-    assert verbs(await onto.load_ontology("acme", "eng")) == []
+    assert await verbs() == ()
     # Memory facts read the row once the namespace chooses it; links read the seed relation.
     clock[0] += timedelta(minutes=1)
     await _inherited("use_for_memory_facts", name="restates")
-    assert verbs(await onto.load_ontology("acme", "eng")) == ["restates"]
+    assert await verbs() == ("restates",)
     index = await onto.load_relations("acme", "eng")
     assert index.relations["restates"] == relations.seed_entry("restates")
     subject = onto.register_audit_subject(
@@ -3084,7 +3091,7 @@ async def test_a_decision_relations_retired_row_is_shown_again_and_never_hidden(
     shown = await _inherited("show", name="restates", if_match_sha256=listed.sha256)
     assert shown.written and (shown.entry.status, shown.entry.hidden) == ("accepted", False)
     # Memory facts use it again, as before the retire.
-    assert [e.name for e in await onto.load_ontology("acme", "eng")] == ["restates"]
+    assert (await onto.load_snapshot("acme", "eng")).offerable.verbs == ("restates",)
     clock[0] += timedelta(minutes=1)
     with pytest.raises(ValidationError) as refused:
         await _inherited("hide", name="restates")

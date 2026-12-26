@@ -59,6 +59,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
 from functools import cached_property
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -66,6 +67,7 @@ import httpx
 
 from bench._gate import (
     GATE_REPEATS,
+    MIN_LINKED_MULTI_HOP,
     GoldProvenance,
     GoldProvenanceError,
     judged_set_size,
@@ -112,6 +114,7 @@ from bench.goal_records import (
     CallTrace,
     CohortPlan,
     Failure,
+    Hop,
     LedgerRow,
     Plan,
     Proof,
@@ -148,9 +151,12 @@ from bench.trace_decompose import (
 )
 from server.core.ch_names import SCHEMA, physical, qualify
 from server.core.naming import DECLARED_ID
+from server.knowledge.domain.addresses import canonical
 from server.observability.cost_accumulator import is_priced, turn_cost_usd
 from server.observability.judge_trust import TrustThresholds, parse_thresholds, thresholds_from
 
+# The stratum whose questions walk links between items: each item records its link path.
+LINKED_STRATUM: Final = "linked_multi_hop"
 STRATA: Final = (
     "single_fact",
     "cross_source",
@@ -158,7 +164,11 @@ STRATA: Final = (
     "precedent",
     "identifier",
     "no_answer",
+    LINKED_STRATUM,
 )
+# A linked question walks 2 to this many links: the upper bound of the setting
+# `knowledge_links_traverse_max_hops`, the most hops one links read walks.
+MULTI_HOP_MAX: Final = 4
 # The provider's dated code-execution tool type a reduce path names (the provider refuses
 # any other); the cohort file records it, and nothing else in the code names one.
 REDUCE_TOOL_TYPE: Final = re.compile(r"code_execution_[0-9]{8}")
@@ -202,6 +212,16 @@ class PlanInputError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class LinkStep:
+    """One link a linked question walks: from the item at `source`, under the relation
+    `relation`, to the item at `target`."""
+
+    source: str
+    relation: str
+    target: str
+
+
+@dataclass(frozen=True, slots=True)
 class Item:
     id: str  # a declared id of at most ITEM_ID_MAX characters
     cohort: str
@@ -214,6 +234,9 @@ class Item:
     # names the system whose per-system tools reach it, and `provenance` says whether a
     # person wrote it or verified it. None: the item is not judged.
     gold: Mapping[str, Any] | None = None
+    # The links a linked multi-hop question walks, `hops` of them, each starting where
+    # the one before ended; empty for every other stratum.
+    link_path: tuple[LinkStep, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -286,7 +309,8 @@ class LiveListing:
 
 def load_items(path: Path) -> list[Item]:
     """The items file: one JSON object a line, `{id, cohort, stratum, question, cluster?,
-    hops?, gold?}`. The gold record's shape is checked, and a judged item's provenance
+    hops?, gold?, link_path?}`. The gold record's shape is checked, a linked multi-hop
+    item's path against its hops and its gold evidence, and a judged item's provenance
     (`judged_gold`)."""
     lines = _read_text(path, "items").splitlines()
     items: list[Item] = []
@@ -338,8 +362,77 @@ def _item(raw: Any, n: int) -> Item:
     gold = raw.get("gold")
     if gold is not None:
         _check_gold(item_id, gold)
+    path = _link_path(item_id, raw.get("link_path", []))
+    if raw["stratum"] == LINKED_STRATUM:
+        _check_linked(item_id, hops, path, gold)
+    elif path:
+        raise PlanInputError(f"items: {item_id}: only {LINKED_STRATUM} items have a link_path")
     cluster = raw.get("cluster") or ""
-    return Item(item_id, raw["cohort"], raw["stratum"], raw["question"], str(cluster), hops, gold)
+    return Item(
+        item_id, raw["cohort"], raw["stratum"], raw["question"], str(cluster), hops, gold, path
+    )
+
+
+_STEP_KEYS: Final = ("source", "relation", "target")
+
+
+def _link_path(item_id: str, raw: Any) -> tuple[LinkStep, ...]:
+    if not isinstance(raw, list):
+        raise PlanInputError(f"items: {item_id}: link_path is not a list of steps")
+    steps = []
+    for i, step in enumerate(raw):
+        values = [step.get(k) for k in _STEP_KEYS] if isinstance(step, dict) else [None]
+        if not all(isinstance(v, str) and v for v in values):
+            raise PlanInputError(
+                f"items: {item_id}: link_path step {i} is not an object with source, relation "
+                "and target"
+            )
+        steps.append(LinkStep(*values))
+    return tuple(steps)
+
+
+def _check_linked(
+    item_id: str, hops: int, path: Sequence[LinkStep], gold: Mapping[str, Any] | None
+) -> None:
+    """A linked multi-hop item walks 2 to MULTI_HOP_MAX links, as many as its hops, each
+    starting where the one before ended, and it has a gold record whose evidence holds the
+    item the last one reaches. Addresses compare in canonical form."""
+    if not 2 <= hops <= MULTI_HOP_MAX or len(path) != hops:
+        raise PlanInputError(
+            f"items: {item_id}: stratum {LINKED_STRATUM} needs hops 2 to {MULTI_HOP_MAX} and "
+            "a link_path of that many steps"
+        )
+    ends = [
+        (
+            _address(item_id, step.source, f"link_path step {i} source"),
+            _address(item_id, step.target, f"link_path step {i} target"),
+        )
+        for i, step in enumerate(path)
+    ]
+    for i, ((_, end), (start, _)) in enumerate(pairwise(ends), 1):
+        if start != end:
+            raise PlanInputError(
+                f"items: {item_id}: link_path step {i} does not start where step {i - 1} ended"
+            )
+    if gold is None:
+        raise PlanInputError(f"items: {item_id}: stratum {LINKED_STRATUM} needs a gold record")
+    evidence = {
+        _address(item_id, e["source_uri"], f"gold evidence {i} source_uri")
+        for i, e in enumerate(gold["evidence"])
+    }
+    if ends[-1][1] not in evidence:
+        raise PlanInputError(
+            f"items: {item_id}: gold.evidence does not hold the target of link_path step "
+            f"{len(ends) - 1}"
+        )
+
+
+def _address(item_id: str, address: str, where: str) -> str:
+    """`address` in canonical form; a refusal names where it sits, never the address."""
+    try:
+        return canonical(address)
+    except ValueError as e:
+        raise PlanInputError(f"items: {item_id}: {where} is not an item address") from e
 
 
 def _check_gold(item_id: str, gold: Any) -> None:
@@ -814,7 +907,8 @@ def plan_lines(plan: Mapping[str, Any], cutover: Mapping[str, Any]) -> list[str]
     """The refusals of a plan's own entries, in a fixed order: priced models and a high
     estimate within the spend cap, the item ids, each cohort's arm B listing
     against the listing it mounts at cutover (`cutover`: the cohort entries these inputs
-    give), its A5 record, and the judge floor."""
+    give), its A5 record, the judge floor, and for a gated plan (one with a judge J) at
+    least MIN_LINKED_MULTI_HOP planned linked multi-hop items."""
     gate = plan.get("gate") or {}
     lines = _budget_lines(
         plan["model"], plan["judge"]["model"], plan.get("budget_usd"), plan["estimate_usd"][-1]
@@ -846,6 +940,12 @@ def plan_lines(plan: Mapping[str, Any], cutover: Mapping[str, Any]) -> list[str]
         ]
     if floor := _judged_set(gate.get("judge_j"), gate.get("margin_pp"))[1]:
         lines.append(floor)
+    linked = len((plan.get("strata") or {}).get(LINKED_STRATUM) or ())
+    if gate.get("judge_j") is not None and linked < MIN_LINKED_MULTI_HOP:
+        lines.append(
+            f"plan: a gated plan needs the {LINKED_STRATUM} stratum with at least "
+            f"{MIN_LINKED_MULTI_HOP} items; it has {linked}"
+        )
     return lines
 
 
@@ -2069,6 +2169,14 @@ def _messages(messages: Sequence[Mapping[str, Any]]) -> tuple[list[Message], lis
     return out, ends
 
 
+def hop_of(item: Item) -> Hop:
+    """The row's hop class: `linked_multi` for the linked multi-hop stratum, else `multi`
+    for a question that walks two links or more, else `single`."""
+    if item.stratum == LINKED_STRATUM:
+        return "linked_multi"
+    return "multi" if item.hops >= 2 else "single"
+
+
 def build_row(
     trial: Trial,
     cohort: CohortPlan,
@@ -2106,7 +2214,7 @@ def build_row(
         status="broken" if r.broken else "ok",
         broken_reason=r.broken,
         stratum=item.stratum,
-        hop="multi" if item.hops >= 2 else "single",
+        hop=hop_of(item),
         tokens_uncached=sum(q.input for q in requests),
         tokens_cache_write=sum(q.cache_write_5m + q.cache_write_1h for q in requests),
         tokens_cache_read=sum(q.cache_read for q in requests),

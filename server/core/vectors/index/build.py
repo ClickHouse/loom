@@ -446,6 +446,9 @@ class Plane:
     # does a pass report the graphs it left cold (`warm.record_cold`), which the alert
     # on cold indexes reads.
     searched: bool = False
+    # The leg a key's row is of, for an index that holds the vectors of more than one
+    # column: the recall check scores each leg apart. '' for an index of one.
+    leg_of: Callable[[Key], str] = lambda _key: ""
 
 
 @dataclass
@@ -1472,24 +1475,25 @@ def record_failed(table: str, reason: str) -> None:
         _FAILED[(table, reason)] += 1
 
 
-async def _sample(turn: _Turn) -> tuple[list[Key], int, int]:
+async def _sample(turn: _Turn) -> tuple[list[Key], int, int, dict[str, tuple[int, int]]]:
     """The sampled keys a recall check has still to search, and what the ones it
-    searched found. A check that a pass's budget cut kept them in the detail, and goes
-    on with them while the staging table holds every one. Otherwise the check starts: a
-    new sample, with nothing found yet."""
+    searched found, in all and by leg. A check that a pass's budget cut kept them in the
+    detail, and goes on with them while the staging table holds every one. Otherwise the
+    check starts: a new sample, with nothing found yet."""
     env, store = turn.env, turn.plane.store
     org, namespace = turn.scope
-    left, hits, wanted = vi.kept_sample(turn.detail.pop(_RECALL, None), turn.plane.parse_key)
+    held = turn.detail.pop(_RECALL, None)
+    left, hits, wanted = vi.kept_sample(held, turn.plane.parse_key)
     # The sample is a row per staging row and the read counts a key once: a key the
     # table holds twice is twice among the kept keys.
     if left and len(set(left)) == await store.staging_held_keys(
         org, namespace, model=env.model, keys=left
     ):
-        return left, hits, wanted
+        return left, hits, wanted, vi.kept_legs(held)
     sampled = await store.staging_sample(
         org, namespace, model=env.model, vectors=vi.RECALL_SAMPLE_VECTORS
     )
-    return sampled, 0, 0
+    return sampled, 0, 0, {}
 
 
 async def _recall(turn: _Turn) -> float | None:
@@ -1502,13 +1506,17 @@ async def _recall(turn: _Turn) -> float | None:
     (`vi.neighbours_found`). A check scores one sample, drawn when it starts, and gives
     a value only once every key of it was searched. None when the pass's budget ran out
     between two vectors: the detail holds the keys still to search and what the others
-    found, and the next pass goes on with those keys."""
+    found, and the next pass goes on with those keys. An index of more than one leg
+    (`Plane.leg_of`) is scored by each leg apart: the value is the lowest leg's, and
+    the detail keeps each one's under `RECALL_LEGS`."""
     env, d, store = turn.env, turn.detail, turn.plane.store
     org, namespace = turn.scope
-    left, hits, wanted = await _sample(turn)
+    left, hits, wanted, legs = await _sample(turn)
     for done, own in enumerate(left):
         if done and env.spent():
             d[_RECALL] = {"left": left[done:], "hits": hits, "wanted": wanted}
+            if legs:
+                d[_RECALL]["legs"] = legs
             return None
         found = await store.staging_nearest_keys(
             org,
@@ -1530,7 +1538,14 @@ async def _recall(turn: _Turn) -> float | None:
         )
         got, of = vi.neighbours_found(found, exact)
         hits, wanted = hits + got, wanted + of
-    return vi.recall(hits, wanted)
+        if leg := turn.plane.leg_of(own):
+            leg_hits, leg_wanted = legs.get(leg, (0, 0))
+            legs[leg] = (leg_hits + got, leg_wanted + of)
+    if not legs:
+        return vi.recall(hits, wanted)
+    by_leg = {leg: vi.recall(*counts) for leg, counts in sorted(legs.items())}
+    d[vi.RECALL_LEGS] = by_leg
+    return min(by_leg.values())
 
 
 async def _look(turn: _Turn) -> None:

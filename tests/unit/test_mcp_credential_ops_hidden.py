@@ -31,6 +31,18 @@ _NOT_AN_UPSTREAM_CREDENTIAL: dict[tuple[str, str], str] = {
         "patterns of identifiers the document screen keeps as written; they name no "
         "credential and reach no upstream service"
     ),
+    **{
+        (op, "mailbox_credential_ack"): (
+            "a flag: a person admin's acknowledgement that the reach of a mail source's "
+            "credential cannot be checked; it holds no credential and reaches no upstream "
+            "service"
+        )
+        for op in (
+            "knowledge.source.update",
+            "knowledge.source.worker_assign",
+            "knowledge.source.worker_assign_preview",
+        )
+    },
     ("org.scim.revoke", "token_id"): (
         "the SHA-256 of an org's SCIM token, which org.scim.issue answers beside the token; "
         "it names the token to revoke and admits nothing"

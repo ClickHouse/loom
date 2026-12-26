@@ -1277,7 +1277,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
     """A refusal `row_in_scope` makes without a readable grant marks the request
     the server's unless the call site says the answer is whole without that
     namespace (one Loom adds on its own), the call filters a listing the
-    caller did not scope, or another way in already admits the caller.
+    caller did not scope, another way in already admits the caller, or the
+    answer asked for is served whole and the check only picks an optional
+    field (a flag, a draft shown).
     Marking is the default, so a new call site counts an outage; this pins
     the opt-outs by file and function, and whether each is unconditional. A
     direct `row_reach`, `restricted_verdict` or `readable_among` call outside `authz`
@@ -1621,6 +1623,12 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A moved document is refused either way; this picks whether the answer names the
         # namespace it went to, which only a reader of that namespace sees.
         ("server/knowledge/app/restore.py", "_moved_to", never),
+        # A deleted memory is listed either way; this picks whether a `deleted_only` page
+        # marks it as one whose restore is refused, which only a caller with
+        # `memory.restore`'s role on the namespace sees. An unread grant marks no row and is
+        # named in `degraded` (`memory.list: restore_refusals_unread`); `memory.restore` still
+        # decides.
+        ("server/memory/app/restore_marks.py", "_marked", never),
         # A source is listed either way; this picks whether its pending changes and
         # exclusion rules are shown, which only an admin of the namespace sees.
         ("server/knowledge/app/source_controls.py", "is_admin", never),

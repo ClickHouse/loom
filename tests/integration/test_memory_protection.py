@@ -100,7 +100,7 @@ class _Team:
         protect_from_agents(ch, self.org, NS)
 
     def post(self, who: str, op: str, **body: Any) -> httpx.Response:
-        if (who, op) == ("bot", "memory.pin"):
+        if who == "bot" and op in ("memory.pin", "memory.set"):
             body = {"labels": [], **body}  # a bot that read nothing says where its text is from
         return self.http.post(
             f"/v1/{op}",
@@ -543,6 +543,26 @@ def test_a_sweep_reaches_the_rows_past_a_page_of_protected_ones(
     swept = _in_process.run(lambda: _swept(team, limit=1))
     assert (swept.tombstoned, swept.truncated) == (1, True)
     assert (_gone(team, pinned), _gone(team, plain)) == (False, True)
+
+
+@pytest.mark.usefixtures("as_agent")
+def test_a_sweep_leaves_a_row_rewritten_since_its_match(
+    team: _Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a sweep tombstones a row for the text its writer has replaced between the
+    match and the tombstone."""
+    rewritten = team.set("bot", SLOW, memory_key="rewritten")["memory_id"]
+    matched = team.set("bot", SLOW, memory_key="matched")["memory_id"]
+    skipper = protection_gate.skipper
+
+    async def late(*args: Any, **more: Any) -> Callable[[Any], bool]:
+        team.call("bot", "memory.update", memory_key="rewritten", value="Payouts take a day.")
+        return await skipper(*args, **more)
+
+    monkeypatch.setattr(protection_gate, "skipper", late)
+    swept = _in_process.run(lambda: _swept(team))
+    assert (swept.error, swept.matched, swept.tombstoned) == ("", 2, 1)
+    assert (_gone(team, rewritten), _gone(team, matched)) == (False, True)
 
 
 @pytest.mark.usefixtures("as_agent")

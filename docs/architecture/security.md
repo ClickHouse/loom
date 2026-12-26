@@ -2469,15 +2469,14 @@ names, else the repository's trunk. The handler of `assistant.feedback.submit` a
 answer's home namespace once it has admitted the caller to label the run and checked them
 there as a viewer; a run's asker or audience member that check refuses labels it, and the
 call is filed under no namespace, while one that check cannot verify is refused 503. A
-call to such an op whose handler admits the caller
-on no single namespace is judged by no namespace's rules
-([history policies](../features/tasks-and-decisions.md#history-policies) lists them). The
-handler of `knowledge.get` with `items` asks for each other namespace an item is read in,
-once it has admitted the caller there as a viewer and before it reads any item
-(`policy_gate.gate_namespace`). The handler of `knowledge.get` of an entity address asks for
-the namespace that holds the record it serves, when that is another than the call's, once
-the record is found: for a read of one address before the record is served, and for an
-entity item before it reads any item of the call. In `enforce`:
+call to such an op whose handler admits the caller on no single namespace is judged by no
+namespace's rules ([history policies](../features/tasks-and-decisions.md#history-policies)
+lists them). The handler of `knowledge.get` with `items` asks for each other namespace an
+item is read in, once it has admitted the caller there as a viewer and before it reads any
+item (`policy_gate.gate_namespace`). The handler of `knowledge.get` of an entity address
+asks for the namespace that holds the record it serves, when that is another than the
+call's, once the record is found: for a read of one address before the record is served,
+and for an entity item before it reads any item of the call. In `enforce`:
 
 - a denial is 403 `POLICY_FORBIDDEN`;
 - an evaluation error denies a write-shaped op (`writer` or above) and allows a read.

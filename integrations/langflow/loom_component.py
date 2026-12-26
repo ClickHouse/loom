@@ -14,7 +14,7 @@ from lfx.io import (
     StrInput,
 )
 from lfx.schema.data import Data
-from loom import SyncAgent
+from loom import SyncAgent, ValidationError
 
 SAVE = "save"
 SEARCH_MEMORY = "search memory"
@@ -36,6 +36,23 @@ def _secret(value: Any) -> str | None:
     raw = value.get_secret_value() if hasattr(value, "get_secret_value") else value
     text = _text(raw)
     return text or None
+
+
+def _remember(agent: SyncAgent, memory_key: str, value: str, user_id: str | None) -> dict[str, Any]:
+    """`memory.set` of the flow's text. One refused because the token read nothing in Loom
+    and it declares nothing (422 `derivation_required` naming no namespace and no setting)
+    goes once more declaring `labels: []`, content from outside Loom; a server that never
+    refuses it is never sent the field. A flow branches on the verdict, so the write waits
+    for it; sent through `call`, since `memory.set` of the oldest SDK the extension admits
+    takes neither argument."""
+    body = {"memory_key": memory_key, "value": value, "wait_for_verdict": True}
+    try:
+        return agent.call("memory.set", body, user_id=user_id)
+    except ValidationError as error:
+        d = error.detail
+        if d.get("reason") != "derivation_required" or d.get("namespaces") or d.get("setting"):
+            raise
+    return agent.call("memory.set", {**body, "labels": []}, user_id=user_id)
 
 
 def _query_text(value: Any) -> str:
@@ -133,16 +150,7 @@ class LoomComponent(Component):
             query = _query_text(getattr(self, "query", ""))
             top_k = int(getattr(self, "top_k", 5) or 5)
             if action == SAVE:
-                # A flow branches on the verdict. Sent through `call`, since `memory.set` of
-                # the oldest SDK the extension admits does not take the argument.
-                written = agent.call(
-                    "memory.set",
-                    user_id=user_id,
-                    memory_key=memory_key,
-                    value=query,
-                    wait_for_verdict=True,
-                )
-                return _save_payload(written)
+                return _save_payload(_remember(agent, memory_key, query, user_id))
             if action == SEARCH_MEMORY:
                 found = agent.memory.search(query, user_id=user_id, top_k=top_k)
                 return _memory_hits_payload(found)

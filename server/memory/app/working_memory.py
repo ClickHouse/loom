@@ -28,6 +28,7 @@ from server.auth import machines
 from server.core import (
     audit_label,
     governance_journal,
+    instances,
     label_scope,
     lease_writes,
     naming,
@@ -618,7 +619,7 @@ async def _label(input: Any, op: str) -> LabelSet:
     # Asked for no user, `person_user` answers the handle rather than refusing another.
     if (user := await labels.person_user(ctx, label, "")) and input.user_id != user:
         raise ValidationError(_PERSON_BLOCK_TEXT.format(user=user), reason="person_entry_user")
-    if label.entries and not await machines.fleet_at_cached(label_scope.LABELLED_BLOCKS_MIGRATION):
+    if label.entries and not await instances.fleet_at_cached(label_scope.LABELLED_BLOCKS_MIGRATION):
         raise machines.rollout_refusal()
     await labels.record_write(input.org, input.namespace, label, actor=writer_actor() or "")
     return label

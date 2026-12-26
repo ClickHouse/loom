@@ -431,72 +431,71 @@ added from the identifier search without its holds.
 ## The preview's hash and its changes
 
 `turn_sha256` hashes a turn's speaker and its words, spacing and case ignored, so a
-re-sync that only reflows text keeps it. `preview_sha256` hashes each answered
-namespace's part: per document, the selected labels' name hashes and the selected turns'
-hashes, whatever their order. The confirmation computes the same parts from the preview's
-record, one namespace at a time. A
-`selection` from an earlier answer narrows each document it names to the matched labels
-it names (`[]` leaves the document out); a document it does not name erases every label
-matched in it. The person's turns that carry no label, such as a Notion page's blocks, and
-a participant entry of theirs with no name and no turn are matched under the label
-`(unnamed)` (`speaker_match.UNNAMED`), so every listed document has a label to select.
-The CLI and the dashboard send only the documents the admin narrowed, each
-with the names added since, so a name added from a suggestion is selected wherever it
-matches. `earlier` with `earlier_revisions` make the answer's `changes` say what moved in
-the sources since: turns of the person that changed, new turns by them, threads or
-transcripts with new turns by others only, new documents that match, and documents
-deleted. A live document still at the revision the earlier answer read has no line,
-listed or not: a turn matched or selected only now, or the document left off the list,
-comes from the request (its identifiers, its selection, the list's cap). In a document that moved, a turn selected only
-now is new when the earlier answer selected turns of its label that are still there; any
-other, such as the turn of a name added since, is only said to be selected. The turns a
-selection leaves out are never compared, so a moved document that holds some is only
-said to have changed. A namespace whose `earlier` or `selection` names no document is
-searched as if neither named it.
+re-sync that only reflows text keeps it. `preview_sha256` hashes each answered namespace's
+part: per document, the selected labels' name hashes and the selected turns' hashes,
+whatever their order. The confirmation computes the same parts from the preview's record,
+one namespace at a time. A `selection` from an earlier answer narrows each document it
+names to the matched labels it names (`[]` leaves the document out); a document it does
+not name erases every label matched in it. The person's turns that carry no label, such as
+a Notion page's blocks, and a participant entry of theirs with no name and no turn are
+matched under the label `(unnamed)` (`speaker_match.UNNAMED`), so every listed document
+has a label to select. The CLI and the dashboard send only the documents the admin
+narrowed, each with the names added since, so a name added from a suggestion is selected
+wherever it matches. `earlier` with `earlier_revisions` make the answer's `changes` say
+what moved in the sources since: turns of the person that changed, new turns by them,
+threads or transcripts with new turns by others only, new documents that match, and
+documents deleted. A live document still at the revision the earlier answer read has no
+line, listed or not: a turn matched or selected only now, or the document left off the
+list, comes from the request (its identifiers, its selection, the list's cap). In a
+document that moved, a turn selected only now is new when the earlier answer selected
+turns of its label that are still there; any other, such as the turn of a name added
+since, is only said to be selected. The turns a selection leaves out are never compared,
+so a moved document that holds some is only said to have changed. A namespace whose
+`earlier` or `selection` names no document is searched as if neither named it.
 
 ## What the preview writes
 
 Each page of a namespace block hands its rows of the preview record to one writer, which
 inserts them before the answer, in `loom.speaker_erasure_items` under the answer's
 `preview_id`, in ClickHouse only: a preview has no ledger row, which every Postgres row of
-the table references. The writer inserts once 1,000 rows or 8 MiB of values wait, and
-no insert carries more than either, so an org-wide preview of many small namespaces makes
-a few inserts. A block holds one page of document rows and one entry per decision found,
+the table references. The writer inserts once 1,000 rows or 8 MiB of values wait, and no
+insert carries more than either, so an org-wide preview of many small namespaces makes a
+few inserts. A block holds one page of document rows and one entry per decision found,
 which it hands the writer at its end, and one entry per derived row found, with the start
 of its text and its sources, until every block has ended: only then is a row's state
-known. Every row carries one `requested_at`, so the
-table's 90-day TTL ends the record whole. One `preview_namespace` row marks each
-namespace answered, so a namespace answered with nothing listed is told from one the
-record does not hold, and its value holds that stamp. One `preview_doc` row per listed document holds its revision,
-whether it is deleted or held, the name hashes of every label matched, and per selected
-turn its hash, its identity (`passage_identity`: the first 16 hex characters of the
-SHA-256 of the turn's link, else a meeting turn's recording file and start offset, else
-its time, else `body` for a written item's body; '' for none) and its label's name hash
-(`selection_hash`). One `preview_runs` row per
-listed document with the person's words holds `runs`: keyed hashes (`quote_run_hashes`,
-salted by the org) of each run of the person's words a decision is matched on, never
-text, and `by_turn`, each selected turn's runs as indexes into `runs`. They are rows of
-their own because they outweigh the rest and a confirmation reads them only for a passage
-gone from its document; `speaker.derived` reads them, those of the turns under the labels
-the request erases, to judge a derived row whose source lost a passage since. One `preview_derived` row per decision found holds its key, whether it
+known. Every row carries one `requested_at`, so the table's 90-day TTL ends the record
+whole. One `preview_namespace` row marks each namespace answered, so a namespace answered
+with nothing listed is told from one the record does not hold, and its value holds that
+stamp. One `preview_doc` row per listed document holds its revision, whether it is deleted
+or held, the name hashes of every label matched, and per selected turn its hash, its
+identity (`passage_identity`: the first 16 hex characters of the SHA-256 of the turn's
+link, else a meeting turn's recording file and start offset, else its time, else `body`
+for a written item's body; '' for none) and its label's name hash (`selection_hash`). One
+`preview_runs` row per listed document with the person's words holds `runs`: keyed hashes
+(`quote_run_hashes`, salted by the org) of each run of the person's words a decision is
+matched on, never text, and `by_turn`, each selected turn's runs as indexes into `runs`.
+They are rows of their own because they outweigh the rest and a confirmation reads them
+only for a passage gone from its document; `speaker.derived` reads them, those of the
+turns under the labels the request erases, to judge a derived row whose source lost a
+passage since. One `preview_derived` row per decision found holds its key, whether it
 `quotes` or only `names` the person, its state (`listed`, `past_cap` or `outside` the
 caller's reach) and the documents it was found from; one per derived document, memory or
-shadow row found, in each block that found it, holds the same with its kind, the
-namespace that stores it, the (namespace, address) pairs of the items it records as its
-sources, and the state `hidden` for a row in the erasure's reach the caller may not read,
-`per_item` for a per-item row the request's per-item check does not admit
+shadow row found, in each block that found it, holds the same with its kind, the namespace
+that stores it, the (namespace, address) pairs of the items it records as its sources, and
+the state `hidden` for a row in the erasure's reach the caller may not read, `per_item`
+for a per-item row the request's per-item check does not admit
 ([per-item rows](#per-item-rows)), or `kept` for a row that neither quotes their words in
-its sources nor names them ([derived rows](#derived-rows)).
-One `preview_doc` row in the state `mirror` (the state alone), and one `preview_runs` row
-with the keyed runs of their words there (`runs` alone), per copy of the person's behind a
-mirror line in reach that the preview matched, filed under the mirror's name, which no
-marker covers and no answer, hash or export reads ([per-item rows](#per-item-rows)).
-One `preview_ids` row per namespace that matched an upstream id holds each id's kind,
-`id_sha256` and step, which the erasure's receipt lists. One `preview_identified` row per
-upstream id S10 found, in each block that answers it, holds the id's person hash and its
-kind (`slack_id` for a chat member id, `uid` for a user id), never the id.
-One `preview_person` row and one `preview_added` row per row the requester added hold
-what the [identifier search](#rows-added-from-the-identifier-search) found.
+its sources nor names them ([derived rows](#derived-rows)). One `preview_doc` row in the
+state `mirror` (the state alone), and one `preview_runs` row with the keyed runs of their
+words there (`runs` alone), per copy of the person's behind a mirror line in reach that
+the preview matched, filed under the mirror's name, which no marker covers and no answer,
+hash or export reads ([per-item rows](#per-item-rows)). One `preview_ids` row per
+namespace that matched an upstream id holds each id's kind, `id_sha256` and step, which
+the erasure's receipt lists. One `preview_identified` row per upstream id S10 found, in
+each block that answers it, holds the id's person hash and its kind (`slack_id` for a chat
+member id, `uid` for a user id), never the id. One `preview_person` row and one
+`preview_added` row per row the requester added hold what the
+[identifier search](#rows-added-from-the-identifier-search) found.
 
 The op also writes its audit row. The row keeps the namespaces, the count of each identifier
 kind (`upstream_ids` among them), the documents listed, the preview's hash and
@@ -581,7 +580,7 @@ request's, and its requester is the stored one. The request answers `in_progress
 once: the saga runs detached, and `erasure.status` follows it.
 
 Who may erase is who may preview: admin on the one namespace named, or an org admin for
-several. Status and list show a speaker saga by one rule (`speaker_authz.saga_visible`):
+several. Status and list show a speaker saga by one rule (`speaker_authz.saga_view`):
 to a caller who administers at least one of its namespaces, or one where it erased or
 scrubbed a decision or derived row (its receipt's `reached_namespaces`), org admins
 included, and whose view reaches every namespace of its scope. A restricted namespace
@@ -1117,7 +1116,7 @@ whom every item's list admits; any other reader learns nothing of it, not even a
 A row can be built from one of the person's copies behind a mirror line: a file the mirror
 keeps for one of the namespace's per-item sources. The preview searches the copies only
 once every live process runs migration 439 (`per_item_rows.PERSON_PER_ITEM_MIGRATION`,
-read through `machines.fleet_at_cached`), since a build before it would keep such a row
+read through `instances.fleet_at_cached`), since a build before it would keep such a row
 whatever the request's lines say, or export it to any admin of its namespace
 ([rolling upgrade](#rolling-upgrade)). For each line of a block, it takes the copies there
 whose turn map may name the person (S1, at most `MAX_PREVIEW_DOCUMENTS` a mirror, read one
@@ -1784,7 +1783,7 @@ neither stored nor logged. Per page it reads:
 There is no counter table: the audit rows are the record, and an entry's rows sit under
 one prefix. A mirrored source's drops are filed under its mirror, so they count for no
 entry, as no other figure counts a mirror. The requester is served only where
-`speaker_authz.saga_visible` admits the caller to that erasure, its rule applied to the
+`speaker_authz.saga_view` admits the caller to that erasure, its rule applied to the
 page's scopes at once (`visible_scopes`: one view read, at most one `row_in_scope` per
 namespace): every namespace admin reads an entry's erasure id and reference, but the
 requester belongs to the saga's record, which `erasure.status` serves by that rule. The
@@ -2216,20 +2215,21 @@ removed passage as `preview_stale`, has no `speaker.code_rows` step, and ignores
 entry's upstream ids and the `erased` and `already_removed` items. Every request waits for
 migration 380, which implies 327, and answers 503 `OVERLOADED`, reason
 `rollout_incomplete`, until every live replica runs it, erasing nothing and writing no
-hash. A saga N-1 resumes runs
-N-1's own steps, skipping those completed, and never reads a step name it lacks: it fails
-closed on a scope with either key, which N's `loom erasure-re-verify --resume` finishes,
-and finishes any other as its own, where `speaker.code_rows` has no login to strip by. A
-rollback below 327 while a saga whose confirmation accepted a removed passage runs lets
-N-1 finish it without purging that passage's copies, which N-1's census does not count,
-and after any rollback below 327 N-1's release runner finds no entry for a held copy in
-an included mirror and ends its wait with the copy left: preview and erase the person
-again once every replica runs N. `speaker.suppress` also checks migration 296, which 327
-implies, before it writes `uid_sha256`. The confirmation's stale check reads each `preview_doc` turn's `id` and the `preview_runs` row's `by_turn`; a
-record an earlier build wrote holds neither, so a passage of it gone from its document
-reads as changed, and the confirmation answers 409 `preview_stale`: preview again. After a
-rollback below the build that runs migration 296, an entry's upstream ids keep nothing
-out, so the runbook's check before a rollback stops one while an active entry holds them
+hash. A saga N-1 resumes runs N-1's own steps, skipping those completed, and never reads a
+step name it lacks: it fails closed on a scope with either key, which N's
+`loom erasure-re-verify --resume` finishes, and finishes any other as its own, where
+`speaker.code_rows` has no login to strip by. A rollback below 327 while a saga whose
+confirmation accepted a removed passage runs lets N-1 finish it without purging that
+passage's copies, which N-1's census does not count, and after any rollback below 327
+N-1's release runner finds no entry for a held copy in an included mirror and ends its
+wait with the copy left: preview and erase the person again once every replica runs N.
+`speaker.suppress` also checks migration 296, which 327 implies, before it writes
+`uid_sha256`. The confirmation's stale check reads each `preview_doc` turn's `id` and the
+`preview_runs` row's `by_turn`; a record an earlier build wrote holds neither, so a
+passage of it gone from its document reads as changed, and the confirmation answers 409
+`preview_stale`: preview again. After a rollback below the build that runs migration 296,
+an entry's upstream ids keep nothing out, so the runbook's check before a rollback stops
+one while an active entry holds them
 ([upgrades](../operations/upgrades.md#rolling-back-below-the-keep-out-of-upstream-ids);
 [rolling upgrades](rolling-upgrades.md), the rule for a person erasure by upstream ids and
 mirrors).

@@ -500,7 +500,7 @@ HOLD_COPIES_CLAUSE = (
 )
 
 
-# A removal request's item by what the server says its document is (`target_discussion`):
+# A removal request's item by what the server says its document is (`removal_item`):
 # a chat, issue, change request or email thread is a thread.
 _REMOVAL_ITEMS = {"meeting": "the meeting", "chat": "the thread", "page": "the page"}
 
@@ -509,7 +509,7 @@ def _discussion(report: Mapping[str, Any]) -> str:
     """What a removal request's item is: as the server says of its document; else a Slack
     address, or the Slack document a decision cites, names a thread, and any other item
     may be a meeting or a thread."""
-    if named := _REMOVAL_ITEMS.get(str(report.get("target_discussion") or "")):
+    if named := _REMOVAL_ITEMS.get(str(report.get("removal_item") or "")):
         return named
     address = (
         report.get("target_key")

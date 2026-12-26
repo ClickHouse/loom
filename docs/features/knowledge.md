@@ -604,7 +604,7 @@ operation.
   `loom call knowledge.source.list`; over MCP through `loom_op`. An assigned source's entry
   carries the options its reader reported as `reader_options`
   ([the reader's report](#the-readers-report)). To a namespace admin each extractor
-  carries its audit's `serving`, `labels`, `lower_bound` and `labels_to_pass`. A namespace
+  carries its audit's `serving`, `labels`, `lower_bound` and `labels_to_promote`. A namespace
   admin adds each source's report of unresolved references, the links whose target no
   namespace the admin reads holds, by relation, scheme and container, with
   `loom call knowledge.source.list unresolved=true`
@@ -3141,8 +3141,8 @@ release that adds them.
   `knowledge.get` of a card's address from its start leaves a `catalog_card` read receipt
   under the card's type and name, and a later page of the read leaves none. A request
   whose receipts would not tell it from another caller's, as the catalogue cards section
-  lists, leaves none either: a person's own token and a bot reading for a person by
-  delegation or acting for them leave one.
+  lists, leaves none either. A person's own token, and a bot reading for a person by
+  delegation or acting for them, leave one.
 - The lines and their vectors are refreshed at once, after any refresh of the namespace
   the governance worker is running, by `knowledge.source.add`, `knowledge.source.remove`
   and a `knowledge.source.update` of a field a line holds (`description`,
@@ -4369,28 +4369,27 @@ traversal's state.
 
 Every turn first handles again the pages a failure put off (below), then reads what
 changed since its own stamp: the search's pages edited after it, newest first. A
-data-source row is a page, so the search lists an edited row too. A
-listed page whose stored copy has the listed edit is not read, and a row of an excluded
-data source is not read at all. When the pass's budget runs out first, the next turn
-resumes where this one stopped, and the stamp moves once the whole list is read, unless
-the search answered a page of it incomplete: the next turn then lists the same edits
-again. The turn then goes on with the current generation, one reading of the whole
-workspace that spans as many turns as the pass's budget needs: the search's every page
-and every data source, then the pages, child databases and data sources found on the
-way. Each page is looked up once a generation (a data source's row arrives whole); one
-whose stored copy has its revision has no block read again, and the child pages and data
-sources it held when last read are visited in its place. A data source's rows are
-queried by creation time, a result page at a time, and a query the store answers
-incomplete is split in two until it answers whole. Each page is handled once a
-generation. A turn that stops on the budget, a rate limit or a refused token keeps what
-is left in the sync state, and the next one resumes from it; one the budget stops reports
-its `cut_reason` and leaves `last_complete_at` as it was. A page whose read or write
-fails on what may pass is read again by the next turn: one whose blocks or write keep
-failing until its wait gives up, one whose lookup keeps failing until it answers. A query
-that fails is sent again by a later turn, three times in all. A generation starts when
-the last one is done and the full interval has passed, or on a full sync request (once a
-request); a retry request gives the pages it re-queues one more try in the current
-generation.
+data-source row is a page, so the search lists an edited row too. A listed page whose
+stored copy has the listed edit is not read, and a row of an excluded data source is not
+read at all. When the pass's budget runs out first, the next turn resumes where this one
+stopped, and the stamp moves once the whole list is read, unless the search answered a
+page of it incomplete: the next turn then lists the same edits again. The turn then goes
+on with the current generation, one reading of the whole workspace that spans as many
+turns as the pass's budget needs: the search's every page and every data source, then the
+pages, child databases and data sources found on the way. Each page is looked up once a
+generation (a data source's row arrives whole); one whose stored copy has its revision
+has no block read again, and the child pages and data sources it held when last read are
+visited in its place. A data source's rows are queried by creation time, a result page at
+a time, and a query the store answers incomplete is split in two until it answers whole.
+Each page is handled once a generation. A turn that stops on the budget, a rate limit or
+a refused token keeps what is left in the sync state, and the next one resumes from it;
+one the budget stops reports its `cut_reason` and leaves `last_complete_at` as it was. A
+page whose read or write fails on what may pass is read again by the next turn: one whose
+blocks or write keep failing until its wait gives up, one whose lookup keeps failing
+until it answers. A query that fails is sent again by a later turn, three times in all. A
+generation starts when the last one is done and the full interval has passed, or on a
+full sync request (once a request); a retry request gives the pages it re-queues one more
+try in the current generation.
 
 A page an exclusion keeps out is not written. One whose place cannot be told (a refused or
 failed lookup on the way up, or more than 32 parents to look up) is kept as it is, not
@@ -5523,26 +5522,26 @@ every scope:
   `recordings`. A summary is machine-authored (`author_kind` `bot`), of class `derived`,
   and `derived_from` its transcript at the revision it was read after, and it is sent
   again once the transcript has another revision (a cloud transcript that replaces a
-  meeting transcript, for instance); it is never mined for decisions, and it retires
-  with its transcript: a privacy removal, a rule or retention takes both, and a summary
-  whose transcript is gone, such as one a person deleted, is retired by the next full
-  turn of a source that holds a summary, or within an hour by another turn of a source
-  with summaries on. A new summary takes room under the source's document bound and the
-  org's documents limit as a new transcript does, and waits unread past either.
-  Judging a meeting's summary costs one document of the sync pass's bound: a stored
-  transcript's summary waits for a later turn once the pass is spent. A meeting whose
-  summary the store does not have, or that is withheld (below), is judged once in each
-  full listing, and again when its transcript or the summaries listing's change time
-  for it moves. The credential needs `meeting:read:summary:admin`, and a source read by
-  scope also `meeting:read:list_summaries:admin` (or the scopes without `:admin`);
-  without them no summary is asked for. With them a scope's walk lists each person's
-  summaries beside their recordings, one more request for each person's window, and a
-  meeting only the summaries name is read from its meeting transcript when `transcripts`
-  is `all` and the credential holds its scope; a person's recordings listing that names
-  the same meeting later in the turn reads it again from its cloud transcript. A
-  summaries listing the store refuses leaves the turn incomplete and keeps the person's
-  recordings. Turning summaries on for a source read by scope needs a new notice.
-  `false` (the default) asks the store for no summary.
+  meeting transcript, for instance); it is never mined for decisions, and it retires with
+  its transcript: a privacy removal, a rule or retention takes both, and a summary whose
+  transcript is gone, such as one a person deleted, is retired by the next full turn of a
+  source that holds a summary, or within an hour by another turn of a source with
+  summaries on. A new summary takes room under the source's document bound and the org's
+  documents limit as a new transcript does, and waits unread past either. Judging a
+  meeting's summary costs one document of the sync pass's bound: a stored transcript's
+  summary waits for a later turn once the pass is spent. A meeting whose summary the
+  store does not have or the secret policy refuses, or that is withheld (below), is
+  judged once in each full listing, and again when its transcript or the summaries
+  listing's change time for it moves. The credential needs `meeting:read:summary:admin`,
+  and a source read by scope also `meeting:read:list_summaries:admin` (or the scopes
+  without `:admin`); without them no summary is asked for. With them a scope's walk lists
+  each person's summaries beside their recordings, one more request for each person's
+  window, and a meeting only the summaries name is read from its meeting transcript when
+  `transcripts` is `all` and the credential holds its scope; a person's recordings
+  listing that names the same meeting later in the turn reads it again from its cloud
+  transcript. A summaries listing the store refuses leaves the turn incomplete and keeps
+  the person's recordings. Turning summaries on for a source read by scope needs a new
+  notice. `false` (the default) asks the store for no summary.
 - `transcribe`: `true` transcribes a meeting that has no transcript two days after it
   from its cloud recording's audio (an `M4A` file, else the `MP4`), by the deployment's
   speech-to-text service, and writes the transcript as the meeting's copy; `false` (the
@@ -5666,53 +5665,54 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   `knowledge.source.check` of a source that transcribes answer `transcription`: the hours
   of audio and video one window transcribes (`audio_hours_per_window` over `window_days`,
   a Drive source's rolling window and 30 days for a recording source), the namespace's
-  daily quota in hours and whether it keeps up (`fits`), the hours of the first
-  sync of a Drive source or of a recording source's first backfill over its
-  `backfill_days` (`backfill_hours`), the days that takes at the quota
-  (`backfill_days_at_quota`, null at a quota of 0), and on a priced remote route their
-  cost at `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD`. `route` says where the media goes:
-  `local`, `remote`, `unpriced` (a remote route with no price, whose jobs end
-  `stt_unpriced`), `none` (no route takes it, or not every Loom process transcribes a
-  source's media yet) or `unread` (the route's capabilities, or the deployment's processes,
-  could not be read). The count runs within what is left of the probe's time bound and
-  starts from what the probe read. A Drive file counts its video length, else its size at
-  128 kbit/s (`estimated`); a file the source's retention or an exclusion rule keeps out
-  of its turns counts nothing (a dry run of the add judges by the retention and rules it
-  sets), and so does a file or meeting larger than `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` or
-  longer than `LOOM_KNOWLEDGE_STT_MAX_MEDIA_SECONDS`, which no job transcribes. A recording
-  source read by scope counts each meeting without a finished transcript in the newest
-  month of up to 20 people of its scope, the first of them as the probe listed it, and
-  scales their hours to every person it reads; one with an id list counts each instance
-  its probe listed, read one at a time. A rolling Drive source transcribes each file each
-  time its copy is derived again: `LOOM_KNOWLEDGE_SOURCE_ROLLING_MARGIN_HOURS` before the
-  window ends, and never before half of the window less 24 hours. A 28-day window at the
-  default 48 hours counts each file 28/26 times; a 2-day window, transcribed every 12
-  hours, 4 times. A job the quota holds waits until the copy is its window less 24 hours
-  old, so `fits` is true when the quota transcribes every file within that span; the
-  window then transcribes no more than the quota does in it, which bounds its
-  `audio_hours_per_window` and cost. A recording source keeping the store's own meeting
-  transcripts (`transcripts: all`, with the credential's scope for them) answers
-  `meeting_transcripts: true`: a counted meeting the store has a meeting transcript for is
-  written from that transcript and not transcribed, so its hours are at most the figure
-  ("at most").
-  A count stopped at 2,000 files or meetings, by the time bound or a rate limit, by a
-  search or listing the store did not finish, or at a recursive folder's subfolders, which
-  it does not walk, answers `cut: true`, its hours a floor ("at least"); so does a file or
-  meeting the store gives neither a length nor a size for, which counts as none, and a
-  recording scope none of whose people were read. A recording scope's hours scaled from
-  the people read answer `estimated: true` and never `cut`, whatever stopped the listings:
-  the people not read may hold more or less than those read. Like lengths estimated from
-  file size, they are an estimate ("about"), not a floor, and a recording source keeping
-  the store's meeting transcripts whose hours are estimated says "about" too. A recording
-  source's window and backfill are projected from the newest window read, and "at least",
-  "about" and "at most" qualify that projection. A Drive source whose copies are not
-  derived again (strict mode, or a source that is not rolling) transcribes each file once,
-  as it is new or changed: its `audio_hours_per_window` and `window_days` are null, `fits`
-  is true, and only the first sync is projected. A read that fails otherwise answers no
+  daily quota in hours and whether it keeps up (`fits`), the hours of the first sync of a
+  Drive source or of a recording source's first backfill over its `backfill_days`
+  (`backfill_hours`), the days that takes at the quota (`backfill_days_at_quota`, null at
+  a quota of 0), and on a priced remote route their cost at
+  `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD`. `route` says where the media goes: `local`,
+  `remote`, `unpriced` (a remote route with no price, whose jobs end `stt_unpriced`),
+  `none` (no route takes it, or not every Loom process transcribes a source's media yet)
+  or `unread` (the route's capabilities, or the deployment's processes, could not be
+  read). The count runs within what is left of the probe's time bound and starts from
+  what the probe read. A Drive file counts its video length, else its size at 128 kbit/s
+  (`estimated`); a file the source's retention or an exclusion rule keeps out of its
+  turns counts nothing (a dry run of the add judges by the retention and rules it sets),
+  and so does a file or meeting larger than `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` or
+  longer than the lower of `LOOM_KNOWLEDGE_STT_MAX_MEDIA_SECONDS` and its route's
+  `max_media_seconds` (the setting alone when the route was not read), which no job
+  transcribes. A recording source read by scope counts each meeting without a finished
+  transcript in the newest month of up to 20 people of its scope, the first of them as
+  the probe listed it, and scales their hours to every person it reads; one with an id
+  list counts each instance its probe listed, read one at a time. A rolling Drive source
+  transcribes each file each time its copy is derived again:
+  `LOOM_KNOWLEDGE_SOURCE_ROLLING_MARGIN_HOURS` before the window ends, and never before
+  half of the window less 24 hours. A 28-day window at the default 48 hours counts each
+  file 28/26 times; a 2-day window, transcribed every 12 hours, 4 times. A job the quota
+  holds waits until the copy is its window less 24 hours old, so `fits` is true when the
+  quota transcribes every file within that span; the window then transcribes no more than
+  the quota does in it, which bounds its `audio_hours_per_window` and cost. A recording
+  source keeping the store's own meeting transcripts (`transcripts: all`, with the
+  credential's scope for them) answers `meeting_transcripts: true`: a counted meeting the
+  store has a meeting transcript for is written from that transcript and not transcribed,
+  so its hours are at most the figure ("at most"). A count stopped at 2,000 files or
+  meetings, by the time bound or a rate limit, by a search or listing the store did not
+  finish, or at a recursive folder's subfolders, which it does not walk, answers
+  `cut: true`, its hours a floor ("at least"); so does a file or meeting the store gives
+  neither a length nor a size for, which counts as none, and a recording scope none of
+  whose people were read. A recording scope's hours scaled from the people read answer
+  `estimated: true` and never `cut`, whatever stopped the listings: the people not read
+  may hold more or less than those read. Like lengths estimated from file size, they are
+  an estimate ("about"), not a floor, and a recording source keeping the store's meeting
+  transcripts whose hours are estimated says "about" too. A recording source's window and
+  backfill are projected from the newest window read, and "at least", "about" and "at
+  most" qualify that projection. A Drive source whose copies are not derived again
+  (strict mode, or a source that is not rolling) transcribes each file once, as it is new
+  or changed: its `audio_hours_per_window` and `window_days` are null, `fits` is true,
+  and only the first sync is projected. A read that fails otherwise answers no
   `transcription` and `transcription_unread: true`; the dry run or check answers as it
   would without it. A connected source answers none.
-  `loom knowledge source add --dry-run` prints it as sentences on standard error after the
-  answer, `loom knowledge source check` after its text, and the dashboard under the
+  `loom knowledge source add --dry-run` prints it as sentences on standard error after
+  the answer, `loom knowledge source check` after its text, and the dashboard under the
   check's result, a quota the window passes as a warning.
 
 `knowledge.get` answers a transcript's `discussion`: its precision, participants and
@@ -5813,17 +5813,21 @@ Turning it on takes two steps. First a store check asks Zoom about each transcri
 source holds, one request per transcript, and changes nothing: `start_store_check: true`,
 sent alone, or **Check Zoom now**. The `knowledge_store_check` worker runs it whether or
 not anyone watches, in up to 6 hours for 10,000 transcripts. A transcript counts as
-deleted only on Zoom's word: Zoom answers that the recording or its transcript file is
-gone while the meeting's series is still visible to the source's credential, or, for a
-source that reads people's meetings, while Zoom still knows the person it was listed for.
-A refused request, a rate limit, a server error, a meeting the credential no longer sees
-or a person Zoom no longer knows is no evidence, and the transcript stays. A meeting
-transcript made without a cloud recording is asked about as one: Zoom answering that it
-deleted it or holds it in the trash is enough, and any other answer about it is no
-evidence. A transcript Loom made from a recording's audio or video is asked about by that
-recording: it counts as deleted when Zoom answers that the recording is gone or holds no
-audio, video or transcript file, under the same visibility terms as a cloud transcript. A
-meeting's summary is not asked about: it goes with its transcript.
+deleted only on Zoom's word: Zoom marks the recording's transcript files deleted, or
+answers that the recording or its transcript file is gone while the meeting's series is
+still visible to the source's credential, or, for a source that reads people's meetings,
+while Zoom still knows the person it was listed for. A refused request, a rate limit, a
+server error, an answer Zoom's API reference does not define for the recording, a meeting
+the credential no longer sees or a person Zoom no longer knows is no evidence, and the
+transcript stays; the server logs the answers the reference does not define, counted for
+each source by status and code: its first at once, then at most once a minute, and the
+rest as each slice of its check or sweep ends. A meeting transcript made without a cloud
+recording is asked about as one: Zoom answering that it deleted it or holds it in the
+trash is enough, and any other answer about it is no evidence. A transcript Loom made
+from a recording's audio or video is asked about by that recording: it counts as deleted
+when Zoom answers that the recording is gone or holds no audio, video or transcript file,
+under the same visibility terms as a cloud transcript, or marks those files deleted, which
+counts at once. A meeting's summary is not asked about: it goes with its transcript.
 
 `store_check` on `knowledge.source.list`, `inspect` and the `set_retention` answer
 carries the check's state, for namespace admins only:
@@ -5861,9 +5865,10 @@ removes none of them, since so many at once is more likely a fault than a cleanu
 say so. A source of fewer than 20 copies is never held. To remove them, turn the switch
 off, run a store check, then turn it on again and confirm what the check found. The check
 finds a meeting transcript Zoom deleted at once, but a recording in a person's Zoom trash
-only once Zoom answers it missing, which it may not do until it deletes the recording for
-good, 30 days after it was trashed
-([a recording in Zoom's trash](../architecture/source-governance.md#a-recording-in-zooms-trash)).
+only once Zoom answers it missing or marks its files deleted, which it may not do until it
+deletes the recording for good, up to 30 days after it was trashed
+([a recording in Zoom's trash](../architecture/source-governance.md#a-recording-in-zooms-trash)
+has the answers Loom reads and the script that records Zoom's).
 Until then, once the switch is on again, the next full listing finds the same meetings
 in the trash, and they are held again while they are more than the share.
 
@@ -6494,7 +6499,7 @@ no longer, answers 409 `not_held`; a preview whose counts changed since answers 
 one whose audit row cannot be written answers 503 `BACKEND_UNAVAILABLE` and confirms nothing.
 A call, the preview included, answers 503 `OVERLOADED` while a refresh writes the
 catalogue's state (`retry_after_s` 5), and with `reason: "state_unreadable"` for a state row a
-later build wrote.
+later build wrote. Both are `retryable`: send the same call again after `retry_after_s`.
 
 In the dashboard, the live source page lists each held partition with its counts and a
 **Confirm** that shows the preview before it confirms. A partition held for an hour fires the

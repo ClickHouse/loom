@@ -482,7 +482,11 @@ def _set_arguments(p: argparse.ArgumentParser) -> None:
     refs.add_argument("--add-code-ref", action="append", metavar="REF", help="add a ref")
     refs.add_argument("--remove-code-ref", action="append", metavar="REF", help="remove a ref")
     refs.add_argument("--no-code-refs", action="store_true", help="clear the refs you can read")
-    aliases = p.add_argument_group("aliases: other names of the term")
+    aliases = p.add_argument_group(
+        "aliases: other names of the term",
+        "Of an entity type, delivery, extraction and filters accept them. Of a relation, "
+        "upstream spellings stored under it.",
+    )
     aliases.add_argument("--alias", action="append", metavar="ALIAS", help="replace the aliases")
     aliases.add_argument("--add-alias", action="append", metavar="ALIAS", help="add an alias")
     aliases.add_argument(

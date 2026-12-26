@@ -42,6 +42,8 @@ Each harness keeps its source's category labels, so a result reads per category.
 | Labelled by use                 | `relied_on_set.py` → `bench/datasets/relied_on/`                                                     | A search whose returned keys an agent later relied on (`used` / `used_cited` events) inside a short window                         | Joined by time, not id; favours what the current ranking already surfaced      |
 | Mined from merged PRs           | `bench/fixtures/code_intel_mined_*.jsonl`, `code_intel_history.jsonl`, `code_plane_ablation.py mine` | Query = issue or PR title; gold = changed `src/` files. Rows whose text names a gold path stem are dropped, and the share reported | The index contains every fix: absolutes are an upper bound, read paired deltas |
 | Model-authored, model-verified  | `bench/fixtures/code_intel_oss.jsonl`                                                                | A third-party corpus whose queries and paths a model wrote and a model judge checked                                               | A miss may be the label's; `secondary` paths are never credited                |
+| Labelled links                  | `bench/fixtures/link_quality/`                                                                       | Synthetic items with decoys, one label per link their text states ([method](#link-extraction-quality))                             | Small and invented: compares an extractor change with main's numbers only      |
+| Quote-position decision gold    | `bench/datasets/decision_strata/`                                                                    | Synthetic items and their decisions written together; a gold decision is spans of its item, counted only once a person verifies it | Invented text; an origin scores nothing until people verify its rows           |
 
 Structural code gold (`symbol_def`, `callers`) is exact but was written from knowledge of
 the upstream repository. After every fresh backfill, run once without gates, read the
@@ -1000,6 +1002,24 @@ per answer with a label per repeat (`--judgments`), and people's labels, from a 
   rows, and, for a judge with a grounding checker, refuses rows that are not of a
   `--full-cascade` run.
 
+`--mode online-judge` writes those judgments for the server's online answer judge, so
+`--mode snapshot` can measure it ([calibrate the judge](../architecture/assistant.md#calibrate-the-judge)).
+Each `--answers` line holds an answer people labelled: `answer_id`, `cohort`, `question`,
+`answer` and `evidence`, the excerpts the judge reads beside it in the shape the server
+builds for a live answer: the cited items' text first, at most `excerpts` items of at most
+`excerpt_chars` characters (the judge's user template). A line outside those bounds is
+refused by number. Every repeat grades through `answer_judge.grade`, the call the server's
+worker makes, with the judge model's own client and no fallback, the judge's output
+budget and a JSON reply, so the rows carry the fingerprint the server reports for that
+model and those budgets (`--judge-model`, `--max-input-tokens`, `--max-output-tokens`).
+A repeat's label is the scoring table's: `correct` is CORRECT, `partly_correct` and
+`wrong` are WRONG, `unknown` is UNDECIDED, and a failed call is ERROR. An answer over the
+input budget costs no call and gets no row. The run prints the fingerprint first and
+spends nothing without `--paid`, which needs `--max-spend-usd` at or above the high
+estimate (every call at both budgets) and the provider's key; each case reserves its
+high estimate before its first call. No question, answer or evidence text reaches the
+rows or the output.
+
 `--mode thresholds` chooses the claim verifier's [abstention](#abstention) thresholds from
 the rows of a `run --record-confidence` (`--judgments`) and people's labels. Its `--spec`
 and `--scoring` must describe the rows' fingerprint, so the thresholds bound the judge
@@ -1186,11 +1206,21 @@ prompts above unchanged. An ablation arm offers `b`'s tools, but for `b_fanout`'
 listing, so the model never sees a switch.
 
 **Items and strata.** Each item names its cohort and one stratum: `single_fact`,
-`cross_source`, `live_investigation`, `precedent`, `identifier` or `no_answer`. It carries
-a gold record (an answer, nuggets or `no_answer`, and its evidence, each with a source
-URI), a bootstrap cluster and the number of links the question walks. An item without a
-gold record, such as an identifier question, is not judged. An item id is a declared id
-of at most 64 characters, so each trial's `<run>:<item>:<arm>:<trial>` id stays one.
+`cross_source`, `live_investigation`, `precedent`, `identifier`, `no_answer` or
+`linked_multi_hop`. It carries a gold record (an answer, nuggets or `no_answer`, and its
+evidence, each with a source URI), a bootstrap cluster and the number of links the
+question walks. An item without a gold record, such as an identifier question, is not
+judged. An item id is a declared id of at most 64 characters, so each trial's
+`<run>:<item>:<arm>:<trial>` id stays one.
+
+**Linked multi-hop questions.** A `linked_multi_hop` item is answered by following links
+from one item to the next. It walks 2 to 4 links (`hops`), and its `link_path` lists them
+in order, each as `{source, relation, target}` and each starting at the item where the
+one before ended. Its gold record is required, and its evidence holds the item the last
+link reaches; addresses compare in canonical form. Only this stratum's items have a
+`link_path`. Their rows carry the hop class `linked_multi`: the linked multi-hop failure
+rate reads them alone, and the multi-hop failure rate reads them with every other
+question that walks two links or more.
 
 **Hold-out.** Each stratum's items take a seeded order, and its first 30%, rounded up, are
 frozen as the hold-out.
@@ -1239,6 +1269,9 @@ holds. Every line prints together, and the exit code is 2.
 - `b_fanout` planned on a cohort whose recorded listing has no `live` on `loom_search` or
   no `calls` on `loom_query`.
 - A goal cohort the cohort file lacks.
+- A gated plan, one with `--judge-j`, with fewer than 50 `linked_multi_hop` items, or
+  whose strata leave that stratum out: the linked multi-hop failure rate is measured
+  on no fewer.
 - At `check` only: a plan flag given with another value than the plan's; any entry that
   comes out otherwise when the plan is composed again from its own arguments at this
   checkout and on these inputs (a hand edit, or a changed prompt, price, item, listing,
@@ -1425,6 +1458,42 @@ of its budget is left, and that shrinks over a run. Each hook of `irrelevant` th
 starts a shell and a second Node process, so its seconds are a little higher than those of `program`
 for the same work. The container is on the server's Docker network. The agent's token names one
 session's namespace and the chain's code.
+
+## Link extraction quality
+
+`bench/link_quality.py` measures the reference extractors of a labelled fixture's source
+profile, with no model and no server. The extractors run over every item of a corpus on
+the path a sync's derive runs them on (`extraction.item_facts`, then
+`extraction.contribute`), and every link the corpus states is labelled, so a link an
+extractor asserts that no label holds is a false positive. A link from an item to itself
+is left out, since the relation registry refuses it on a sync (`self_link`):
+
+- **precision**: the share of an extractor's links that a label holds;
+- **recall**: the share of the labels that name the extractor as expected to find them
+  that it asserts, so two extractors of one relation are each held only to their own;
+- the `all` row: the union of every extractor's links against every label.
+
+Each rate carries a Wilson 95% interval, and one over fewer than 50 links is marked.
+Addresses compare in canonical form on both sides.
+
+The committed set, `bench/fixtures/link_quality/`, is synthetic: a profile with a closing
+reference, a full-address reference and a bare `#<n>` reference resolved in the item's
+own container, and items whose text carries decoys. The three rules are the fixture's
+own, for a synthetic tracker, in the form of the rules Loom ships, so the report measures
+the extraction path under them: a change to that path or to the fixture changes it, and a
+change to one of Loom's default rules does not. A label is one link the text states:
+
+- `fixes` where the text says it closes, fixes or resolves an item, in any form of the
+  verb, named by `#<n>` or by its address; a list such as `Closes #3, #4` fixes each;
+- `references` where the text names an item that exists, by its address or by `#<n>`,
+  written alone or straight after a word (`issue#12`); a negated mention still
+  references it;
+- none in fenced or inline code, a quoted reply or an HTML comment, none for a number no
+  item has, none for the item itself, and none for `#<n>` used as an ordinal.
+
+The report page, [link extraction quality](./link-quality.md), is generated, and a unit
+test fails when it no longer matches the fixture or the extraction path, so each release
+carries it.
 
 ## The measured-goal report
 
@@ -1618,6 +1687,22 @@ document items; the server mines a chat, email or issue thread under its origin 
 source of that kind reads it from its upstream, so those origins read `not_run`.
 `gate --write` writes the origins that passed into `server/core/decision_origins.py` as the
 released default origins, and a unit test keeps that list equal to the committed result.
+
+**The public stratum.** `bench/datasets/decision_strata/` holds synthetic meetings, chat,
+email and issue threads, and documents of an invented company, written for the stratum,
+with more than 110 gold decisions per origin. Each gold decision names its decision maker,
+owner and due date where the item states them. Same-decision groups join linked items: a
+design document with the meeting that restates or changes its decisions, a meeting with the
+chat thread and issue that restate it, a meeting with its follow-up email thread, and a
+design document with the chat thread or issue that changes it, so the meeting and document
+items a run loads hold at least 30 same-decision item pairs of their own. Every row reads
+`unverified` until a person reads it against its item, so no origin passes before people
+verify at least 100 of its rows. The dataset's
+[README](../../bench/datasets/decision_strata/README.md) holds its people, how the gold was
+written and how to verify it. `tests/unit/test_decision_strata_gold.py` checks the set on
+every change: its schema, at least 100 gold decisions, 30 that name an owner and 30
+same-decision item pairs per origin, and that every item reference and `same_as` pointer
+resolves.
 
 **Gold holds references only.** A gold decision names its item and up to eight support
 spans, where the item states or confirms the decision. A span counts in the item's own

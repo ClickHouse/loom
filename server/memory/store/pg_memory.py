@@ -1706,10 +1706,10 @@ async def commit_versions(
     per_row = _version_delivery_targets(stored, targets)
     per_scope, scopes, heads, keys = _batch_indexes(stored, admission)
     check_keys = _checked_keys(keys, admission)
-    beside = other_names(stored, rules, protection)
     # Before the transaction: no row lock is held across the read of the suites. The
     # commit takes no client, so the process's own reads them.
     required = await suite_gate.read(stored, None)
+    beside = other_names(stored, rules, protection, required)
     async with pg.transaction() as conn:
         # After the BEGIN returned: no earlier than the `now()` the deliveries count from.
         opened = time.monotonic()

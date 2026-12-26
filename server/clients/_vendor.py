@@ -2,14 +2,14 @@
 answer to one, a JSON request, a bearer GET, a token exchange, the scopes its answer
 grants and a size-capped body read.
 
-Errors carry the HTTP status, never the vendor's response body, which can name
-documents, people or the vendor's own hosts. A rate limit raises `RateLimited`, a
-refused credential `CredentialRefused`, an id the credential cannot see `NotFound`,
-a body over the caller's size bound or an export over the vendor's own `TooLarge`, a
-request that got no answer `Unreachable`, a redirect `Redirected`, and any other
-failure `VendorError`. A streamed download (`stream_capped`) follows its redirects itself,
-each on the caller's own hosts. An answer that is no success is never read as data. Nothing
-here retries: the sync worker's next pass is the retry.
+Errors carry the HTTP status and the error body's numeric `code` when it names one,
+never the body's text, which can name documents, people or the vendor's own hosts. A rate
+limit raises `RateLimited`, a refused credential `CredentialRefused`, an id the
+credential cannot see `NotFound`, a body over the caller's size bound or an export over
+the vendor's own `TooLarge`, a request that got no answer `Unreachable`, a redirect
+`Redirected`, and any other failure `VendorError`. A streamed download (`stream_capped`)
+follows its redirects itself, each on the caller's own hosts. An answer that is no success
+is never read as data. Nothing here retries: the sync worker's next pass is the retry.
 
 A 403 that says the upstream's admin turned its API off raises `CredentialRefused` as any
 other 403 does, and is also noted for the scope a sync turn or a check opened
@@ -48,11 +48,14 @@ from server.settings import settings
 
 class VendorError(RuntimeError):
     """`status` is the HTTP status the vendor answered, 0 when it gave none (a
-    network error, a body that is not JSON, a bound passed here)."""
+    network error, a body that is not JSON, a bound passed here). `error_code` is the
+    integer `code` an error body names at its top level (Zoom's error codes), None when it
+    names none."""
 
-    def __init__(self, message: str, *, status: int = 0) -> None:
+    def __init__(self, message: str, *, status: int = 0, error_code: int | None = None) -> None:
         super().__init__(message)
         self.status = status
+        self.error_code = error_code
 
     @property
     def refused(self) -> bool:
@@ -218,23 +221,39 @@ async def observe(
     await upstream_draw.observed(status, headers, documented=documented)
 
 
+def body_code(body: object) -> int | None:
+    """The integer top-level `code` of a JSON body; None when it names none."""
+    code = body.get("code") if isinstance(body, dict) else None
+    return code if isinstance(code, int) and not isinstance(code, bool) else None
+
+
+def _error_code(resp: httpx.Response) -> int | None:
+    try:
+        return body_code(resp.json())
+    except (ValueError, RecursionError):
+        return None
+
+
 def raise_for_status(resp: httpx.Response, what: str) -> None:
-    """The error an answer of 400 or more stands for; nothing for a success."""
+    """The error an answer of 400 or more stands for, with its body's `code`; nothing for
+    a success."""
     status = resp.status_code
+    if status < 400:
+        return
+    error_code = _error_code(resp)
     if _rate_limited(resp):
-        raise RateLimited(f"{what}: rate_limited", status=status)
+        raise RateLimited(f"{what}: rate_limited", status=status, error_code=error_code)
     if status == 403:
         reasons = _error_reasons(resp)
         if reasons & _TOO_LARGE_REASONS:
-            raise TooLarge(f"{what}: export_too_large", status=status)
+            raise TooLarge(f"{what}: export_too_large", status=status, error_code=error_code)
         if hit := reasons & _DISABLED_REASONS:
             note_disabled(min(hit))
     if status in (401, 403):
-        raise CredentialRefused(f"{what}: http_{status}", status=status)
+        raise CredentialRefused(f"{what}: http_{status}", status=status, error_code=error_code)
     if status == 404:
-        raise NotFound(f"{what}: http_404", status=404)
-    if status >= 400:
-        raise VendorError(f"{what}: http_{status}", status=status)
+        raise NotFound(f"{what}: http_404", status=404, error_code=error_code)
+    raise VendorError(f"{what}: http_{status}", status=status, error_code=error_code)
 
 
 def raise_unless_success(resp: httpx.Response, what: str) -> None:

@@ -105,8 +105,16 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # the first precedents again.
     "decision.precedents": {"namespaces": "", "page": ""},
     # A server a release behind writes the decision without its depends_on edges, and
-    # supersedes none of the decisions `supersedes` names.
-    "decision.record": {"depends_on": "", "supersedes": ""},
+    # supersedes none of the decisions `supersedes` names. It stores no owner or due date
+    # and checks no evidence; a server that applies them answers the stored fields in
+    # `people`.
+    "decision.record": {
+        "depends_on": "",
+        "due": "people",
+        "evidence": "",
+        "owner": "people",
+        "supersedes": "",
+    },
     # A server a release behind signs a link for the person alone, which binds no token to
     # an audience, and answers no `audiences`.
     "delegation.consent_link": {"audiences": "audiences"},
@@ -478,10 +486,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind stores a one-off as a rule that applies everywhere, an
     # open idea as decided and a private note in the team's namespace, and names the fields
     # in `ignored_args`. Python raises `PrivateNotKept` for the note. A server that labels
-    # writes answers `label_checked` (true, or false with the reason); one a release behind
-    # names the label fields in `ignored_args` and stores the write unlabelled. It stores
-    # no entity type and names `entity_types` there too, as memory.update and
-    # memory.update_by_id do. memory.pin takes memory.set's fields.
+    # writes answers `label_checked`; one a release behind names the label fields in
+    # `ignored_args` and stores the write unlabelled. It stores no entity type and names
+    # `entity_types` there too, as memory.update and memory.update_by_id do. memory.pin
+    # takes memory.set's fields.
     "memory.pin": {
         **_LABEL_FIELDS,
         "entity_types": "",

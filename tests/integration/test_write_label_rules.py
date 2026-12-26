@@ -41,7 +41,7 @@ import pytest_asyncio
 
 from server.auth import machines, namespace_labels
 from server.auth.namespace_labels import NamespaceLabelFacts
-from server.core import ch, label_scope, pg
+from server.core import ch, instances, label_scope, pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import DerivationPendingError
 from server.erasure.store import census, steps_labels, steps_ledgers
@@ -242,9 +242,9 @@ async def served(
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "trusted_callers", GATEWAY)
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     monkeypatch.setattr(run_reads, "gate", gate)
-    machines._fleet.clear()
+    instances._fleet.clear()
     run_reads._families.clear()
     async with _in_process.stores() as store:
         await revocation.refresh()
@@ -256,7 +256,7 @@ async def served(
             transport=transport, base_url="http://test", timeout=60.0
         ) as http:
             yield store, http
-    machines._fleet.clear()
+    instances._fleet.clear()
     run_reads._families.clear()
     set_current_auth(None)
 
@@ -424,6 +424,8 @@ async def test_a_bots_memory_for_one_person_is_that_persons_row(
         assert await _memory(w, w.gateway, body={"audience": "user:p1"}, **for_p1), bound
         assert not await _memory(w, w.x), bound
         assert not await _memory(w, w.y), bound
+        # A person entry is held by whom the request reads as, never by a role.
+        assert not await _memory(w, w.admin), bound
         everyone = {"namespace": NS, "agent": "a", "user_id": "*"}
         listed = await w.ok(w.y, "memory.list", everyone)
         assert KEY not in {e["memory_key"] for e in listed["entries"]}, bound
@@ -449,6 +451,7 @@ async def test_a_bots_document_for_one_person_is_read_by_that_bot_for_the_person
         assert not await _document(w, w.x, audience="user:p2"), bound
         assert not await _document(w, w.y), bound
         assert not await _document(w, w.y, audience="user:p1"), bound
+        assert not await _document(w, w.admin), bound
 
 
 async def test_a_persons_rows_go_with_a_user_erasure_under_their_handle(world: World) -> None:

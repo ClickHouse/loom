@@ -59,7 +59,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def insert(rows: list[dict[str, Any]]) -> None:
         state["rows"].extend(rows)
 
-    monkeypatch.setattr(source_unread.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(source_unread.instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(source_unread.store, "insert", insert)
     return state
 
@@ -104,7 +104,7 @@ async def test_a_listing_that_noted_no_address_asks_nothing_of_the_fleet(
     async def fleet_at_cached(migration: int) -> bool:
         raise AssertionError("no row to store")
 
-    monkeypatch.setattr(source_unread.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(source_unread.instances, "fleet_at_cached", fleet_at_cached)
     summary = await _record(_src(), {})
     assert world["rows"] == [] and summary.shared == summary.private == Part()
 

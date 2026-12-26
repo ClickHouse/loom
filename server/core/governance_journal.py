@@ -260,13 +260,15 @@ _AUTHORITY_COPY = frozenset(
 )
 
 # What a purge below a floor deletes: every row and original of a document's versions
-# below it, their extractor audit samples, and the link, alias and facet keys the owner no
-# longer asserts, with the target checks of those links. A version's rows in an index
-# build's staging table leave with the build's drop, as its index rows do.
+# below it, their extractor audit samples and the decision sample rows pinned to them, and
+# the link, alias and facet keys the owner no longer asserts, with the target checks of
+# those links. A version's rows in an index build's staging table leave with the build's
+# drop, as its index rows do.
 _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
     "loom.chunk_vectors_staging",
     "loom.document_blobs",
     "loom.blob_uploads",
+    "loom.decision_strata",
     "loom.discussion_turns",
     "loom.document_anchors",
     "loom.document_parses",

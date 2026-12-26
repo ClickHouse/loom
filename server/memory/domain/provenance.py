@@ -330,6 +330,8 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:session_contrast",
         # The rewrite of the stored meeting maps a namespace's attribution opt-out names.
         "process:attribution-opt-out",
+        # The online answer judge's rows (`answer_judge.JUDGE_ACTOR`).
+        "process:answer-judge",
         EXTRACTION_WORKER_ACTOR,
         "process:boot-copy",
         "process:budget_warning",
@@ -352,6 +354,8 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:knowledge-chunk-terms",
         "process:knowledge-vector-index",
         "process:knowledge-write",
+        # The label upkeep worker's summary entries (`label_upkeep.ACTOR`).
+        "process:label-upkeep",
         LINK_SUGGESTIONS_ACTOR,
         # The live_registration_check worker's notice of a refused live source.
         "process:live_check",

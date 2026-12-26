@@ -1097,7 +1097,10 @@ the remainder. `tests/unit/test_mcp_listing_budget.py` divides a longer text by 
 counts the array with `estimate_value` (`server/observability/token_estimate.py`):
 long tool text as prose, the JSON structure at 1.15, then rounded up. These figures are
 the listing the server builds, with every setting a listing reads at its default unless
-the row names it. The budget test fails when a roster grows past its ceiling.
+the row names it, once every server keeps a [private
+note](../architecture/security.md#private-notes) private: until then `loom_memory_set` is
+listed without its `private` field. The budget test fails when a roster grows past its
+ceiling.
 
 The HTTP body wraps the array as a JSON-RPC result with `ttlMs` and `cacheScope`.
 With request id `1` the wrapper is 81 bytes when `cacheScope` is `public` and 82
@@ -1114,7 +1117,7 @@ The default listing is 9 tools, 22,546 bytes (22.5 KB) and 5,636 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 22,546 | 22.5 | 5,636 |
 | `core`, `compact` | 9 | 14,136 | 14.1 | 3,534 |
-| `core`, `full` | 9 | 107,993 | 108.0 | 26,998 |
+| `core`, `full` | 9 | 108,436 | 108.4 | 27,109 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,393 | 36.4 | 9,098 |
 | `coding`, `standard` | 24 | 42,454 | 42.5 | 10,613 |
 | `coding`, `compact` | 24 | 29,713 | 29.7 | 7,428 |
@@ -1125,9 +1128,9 @@ The default listing is 9 tools, 22,546 bytes (22.5 KB) and 5,636 tokens. The bud
 | `atomic`, `standard` | 11 | 24,735 | 24.7 | 6,183 |
 | `tasks`, `standard` | 16 | 19,332 | 19.3 | 4,833 |
 | `tracker`, `standard` | 16 | 24,853 | 24.9 | 6,213 |
-| `readonly`, `standard` | 54 | 73,620 | 73.6 | 18,405 |
+| `readonly`, `standard` | 54 | 73,609 | 73.6 | 18,402 |
 | `assistant`, `standard` | 38 | 72,053 | 72.1 | 18,013 |
-| `all`, `standard` | 89 | 146,460 | 146.5 | 36,615 |
+| `all`, `standard` | 89 | 146,449 | 146.4 | 36,612 |
 | `context`, `standard` | 4 | 12,868 | 12.9 | 3,217 |
 | `core+context`, `standard` | 11 | 30,310 | 30.3 | 7,577 |
 | `coding+context`, `standard` | 26 | 51,652 | 51.7 | 12,913 |
@@ -1145,12 +1148,12 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,967 | 11.0 | 2,741 |
 | `core+context`, `compact` | 11 | 21,846 | 21.8 | 5,461 |
 | `coding+context`, `compact` | 26 | 39,568 | 39.6 | 9,892 |
-| `all`, `full` | 89 | 673,377 | 673.4 | 168,344 |
+| `all`, `full` | 89 | 674,183 | 674.2 | 168,545 |
 | `coding+tracker`, `standard` | 34 | 53,512 | 53.5 | 13,378 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 169,315 | 169.3 | 42,328 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 96,475 | 96.5 | 24,118 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 169,304 | 169.3 | 42,326 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 96,464 | 96.5 | 24,116 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,157 | 44.2 | 11,039 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 170,350 | 170.3 | 42,587 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 170,339 | 170.3 | 42,584 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,692 | 26.7 | 6,673 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
 

@@ -594,7 +594,10 @@ describe("Sidebar admin drawer", () => {
     act(() => reviewDecided());
     await painted();
     expect(readReviewWork).toHaveBeenCalledTimes(3);
-    expect(readReviewWork).toHaveBeenLastCalledWith({ org: "dev", namespace: "team-b", agent: "loom-ui" }, { fresh: true });
+    expect(readReviewWork).toHaveBeenLastCalledWith(
+      { org: "dev", namespace: "team-b", agent: "loom-ui" },
+      { fresh: true },
+    );
     expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("2");
   });
 
@@ -973,6 +976,26 @@ describe("the Runs rail badge", () => {
       runsNeedYou: null,
       membershipSettled: false,
     });
+  });
+
+  it.each(["own_session", "own_user"] as const)("skips a namespace-wide run count for a %s token", async (scope) => {
+    seed({ ...viewer, read_scope: scope }, [row("team-a", "viewer")]);
+    render(<Sidebar />);
+    await painted();
+    expect(runsNeedingYou).not.toHaveBeenCalled();
+    expect(useStore.getState().runsNeedYou).toBeNull();
+  });
+
+  it("clears the last run count if a replacement token can only read one user", async () => {
+    vi.mocked(runsNeedingYou).mockResolvedValueOnce(2);
+    seed(viewer, [row("team-a", "viewer")]);
+    render(<Sidebar />);
+    await painted();
+    expect(useStore.getState().runsNeedYou).toBe(2);
+    act(() => useStore.setState({ whoami: { ...viewer, read_user_pinned: true } }));
+    await painted();
+    expect(runsNeedingYou).toHaveBeenCalledTimes(1);
+    expect(useStore.getState().runsNeedYou).toBeNull();
   });
 
   // Fails when the badge counts one namespace, or draws a bare number with no name.

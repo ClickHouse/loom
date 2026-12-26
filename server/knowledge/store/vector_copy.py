@@ -31,6 +31,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 from clickhouse_connect.driver.external import ExternalData
 
 from server.core import ch_params, ch_stream, label_scope
+from server.core.background import bounded_gather
 from server.core.ch import (
     CHClient,
     decision_reads,
@@ -338,17 +339,18 @@ async def distances(
     keys: Sequence[VersionKey],
     *,
     ch: _Reads | None = None,
+    at_once: int,
 ) -> dict[VersionKey, float]:
     """The exact cosine distance from `query` of each of `keys` the copy holds, read from
-    its copy row: `KEYED_BATCH` keys a statement, as a keyed read of the chunks binds. A
-    key with no copy row has no entry. The caller reads the keys under its own scope: this
-    reads only their vectors."""
+    its copy row: `KEYED_BATCH` keys a statement, as a keyed read of the chunks binds, the
+    statements `at_once` at a time, as the caller's own row read sends its. A key with no
+    copy row has no entry. The caller reads the keys under its own scope: this reads only
+    their vectors."""
     client = ch or _default_client()
     wanted = sorted(set(keys))
-    found: dict[VersionKey, float] = {}
-    for at in range(0, len(wanted), KEYED_BATCH):
-        batch = wanted[at : at + KEYED_BATCH]
-        rows = await client.query_all(
+    batches = [wanted[at : at + KEYED_BATCH] for at in range(0, len(wanted), KEYED_BATCH)]
+    reads = [
+        client.query_all(
             _DISTANCES,
             params={
                 "org": org,
@@ -359,6 +361,10 @@ async def distances(
                 "keys": batch,
             },
         )
+        for batch in batches
+    ]
+    found: dict[VersionKey, float] = {}
+    for rows in await bounded_gather(at_once, reads):
         found.update((version_key(r), float(r["distance"])) for r in rows)
     return found
 
