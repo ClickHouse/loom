@@ -22,10 +22,15 @@ This release upgrades from 1.4: every 1.4 build ends at ClickHouse migration 119
 Postgres migration 014. `loom migrate` and the boot refuse stores whose migration ledger
 stops short of those, with `this deployment is older than Loom 1.4, the release this
 version upgrades from`: upgrade to the newest 1.4 release first and let it migrate, then
-to this one. A new deployment, with no ledger yet, is not an upgrade. From 1.4, a
-deployment that holds a code index runs the table rebuild of migration 165,
-`loom.code_chunks`, in step 2 of the [upgrade procedure](#upgrade-procedure) before the new
-build boots: the boot refuses the file while the old table holds rows. The deployment-moves
+to this one. A new deployment is not an upgrade, whether it has no ledger yet, its first
+run stopped short of the last migration it aimed at (a failed file or a killed boot, which
+the next boot resumes), or another process is migrating it: a run that applies judges a
+refusal again on the ledger it reads under the migration lock. A later run refuses a store
+whose first run, `loom migrate --target` below 119, reached that target, as it refuses a
+restored backup that old. From 1.4, a deployment that holds a code index runs the
+table rebuild of migration 165, `loom.code_chunks`, in step 2 of the
+[upgrade procedure](#upgrade-procedure) before the new build boots: the boot refuses the
+file while the old table holds rows. The deployment-moves
 gate (`scripts/gates/deployment_moves.py`) upgrades a ClickHouse deployment and a
 ClickHouse and Postgres deployment from the last release, with every kind of state, a
 volume of users, memories and documents with their original files, and an indexed
@@ -400,6 +405,39 @@ The status of such a namespace reads source `upgrade` and, past that size, warns
 (`loom knowledge vector-search set default --namespace <ns> --apply`); setting any method
 makes the choice the admin's
 ([document vector search](../features/document-vector-search.md#namespaces-the-upgrade-kept-on-their-scan)).
+
+## Class graph indexes
+
+Migration 454 creates a graph table, a staging table and a state table for each of the
+vector classes `code`, `conversations`, `entities`, `tracker` and `other`
+([the class graph tables](../architecture/clickhouse.md#the-class-graph-tables)). They
+start empty, and every search of those classes reads the scan it read before. No
+class build begins while a process below migration 454 is live
+([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 913).
+
+A namespace admin moves a namespace's class to a graph with `knowledge.vector_search_set`,
+as for documents, here the code class of the namespace that indexes the branch `main` of
+`acme/webapp`. A dry run prints what the graph costs, and `--apply` writes the
+namespace's `hnsw` row in the class's state table; the worker `code_vector_index` then
+builds the graph, and searches read it once the build is ready:
+
+```bash
+loom knowledge vector-search set hnsw --class code --namespace acme/webapp@main
+loom knowledge vector-search set hnsw --class code --namespace acme/webapp@main --apply
+```
+
+A class default of `hnsw` builds no graph. A set to `codes_first` or `exact` turns the
+namespace back to the scan, and the build then drops its partitions. A conversation's
+graph holds a partition for each agent and serves the reads of one agent; a read across
+agents scans, and an agent's scope takes a scan alone.
+
+A build below migration 454 kept these classes' `method` and `build` rows in
+`loom.chunk_vector_state`, under `method/<class>/<scope>` and `build/<class>/<scope>`,
+and no step copies them into the class state tables. A scan override set there is not
+read once the upgrade is done: the scope reads its class default until an admin sets it
+again. List the overrides with `loom knowledge vector-search status` before the upgrade,
+and set each again with `loom knowledge vector-search set` once every process runs the
+new build.
 
 ## Session search's word indexes and statistics
 
@@ -3451,7 +3489,10 @@ it lists was set to a scan or cleared to its class default, and only the newer b
 drops its graph. One still listed after the rollback keeps its graph, and an erasure the
 older build runs waits for a drop that never comes: write `brute_force` over its
 `method` row with the second statement
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 735). That turns a
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 735). A namespace whose
+move to `codes_first`, or under `default` to a class default of `codes_first` or `ivf`,
+failed its recall check keeps its `build` row `failed` and stays listed: the second
+statement is its step too (rule 912). That turns a
 cleared override (`method` `default`) into a `brute_force` override, which stays after
 the roll forward: note those namespaces from the first query, and once the newer build
 serves again clear each with

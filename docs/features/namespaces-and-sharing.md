@@ -69,15 +69,16 @@ right. For
 `proposal_policy`, `coverage_sweep`, `curator_mode`, `writer_proposals` and `review_policy` too.
 
 `classification: "restricted"` turns a registered namespace restricted, for good: a read
-or write then needs a token that names it and a live direct grant of the caller's own
+or write then needs a live direct grant of the caller's own, and a token that names it or
+the caller's own sign-in
 ([restricted namespaces](../guides/tokens-and-grants.md#restrict-a-namespace)). The
 server process that stores it enforces it at once, and the others within 30 s, or, where
 a read of the classifications takes longer than 5 s, once a read begun after the change
 has answered. A process that cannot read the classifications refuses, once its last read
 began more than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` (600 s) ago, every call on a
 namespace of the org that the restricted check decides (any but a collection), a direct
-grant's holder included. Only a person whose token names the namespace and who holds a
-direct admin grant there sends it, over HTTP or with
+grant's holder included. Only a person who holds a direct admin grant there, through
+their own sign-in or a token that names the namespace, sends it, over HTTP or with
 `loom namespace set <namespace> classification=restricted --apply`, which shows what
 changes and asks the person to type the namespace's name. MCP refuses the field, and a
 repository's or tracker's namespace is restricted by its own writer. The answer's
@@ -364,6 +365,7 @@ answers, as [the attribution opt-out](#attribution-opt-out) shows.
 | `declassify_role`                                       | Governance | admin     | no      | `declassify_role=group:eng`                |
 | `label_person_writes`                                   | Governance | admin     | no      | `label_person_writes=true`                 |
 | `declassify_review`                                     | Governance | admin     | no      | `declassify_review=true`                   |
+| `decision_categories`                                   | Governance | admin     | no      | `decision_categories:='["billing"]'`       |
 
 The five label fields are explained in [labels](../architecture/labels.md#default-label):
 `working_for` needs a default label, `declassify_role` takes `group:<id>` on a collection
@@ -2666,8 +2668,11 @@ stops at 5,000,000 rows read: where one row in ten states a triple, the type sam
 (which scans the live rows twice) stops near 2,000,000 live rows and the verb count near
 3,500,000, and where every row states two, near 700,000 and 1,000,000. Past it the
 section is named in `skipped` as past a row cap. Once a namespace accepts any verb or
-entity type, each memory write answers a note for each verb it uses that is not accepted
-([notes on a write](team-vocabulary.md#notes-on-a-write)). The built-in assistant's `namespace.tune` call drafts no ontology
+entity type, each memory write that stores a fact answers a note for each verb and entity
+type it uses that the vocabulary does not hold as written, an accepted relation's alias
+included (its fact is stored under the relation's own form), and for each end typed other
+than its relation expects ([notes on a write](team-vocabulary.md#notes-on-a-write)). The
+built-in assistant's `namespace.tune` call drafts no ontology
 entries and reads no code; the tune card's own read drafts them, shows each with Accept,
 Reject and a tick box for Accept selected and Reject selected, asks for entity type drafts
 when an admin presses its **Draft entity types**, and for [drafts from
@@ -2992,7 +2997,12 @@ scope as incomplete (`IDENTITY_INCOMPLETE`): `get_miss` points at `search.query`
 `session_id`, so a token that has to name its user or session on each call is not told it. `set_large_value` is told
 to no narrowed call: its advice moves the text into a namespace document, which every reader of the namespace reads.
 The next hint that applies takes its place.
-`loom mentor --org … --namespace … --agent …` prints the whole brief; run on the server with the
+`loom mentor --org … --namespace … --agent …` prints the whole brief, headed by when the agent's
+read was made: like a server, it serves the stored read until it is `LOOM_MENTOR_TTL_SECONDS` old
+(twice that while another process reads the agent again), and otherwise reads the agent and stores
+the read. Since it stores, it is an org-free write: on a cell (`LOOM_CELL`) it runs only when the
+cell's state in Postgres can be read
+([cells](../architecture/cells.md#the-tenancy-check-and-placement)). Run on the server with the
 store's credentials, it counts every repository of the org. See the
 [mentor ops](../reference/operations/mentor.md).
 
@@ -3028,18 +3038,20 @@ private notes are hidden is told the counts of a namespace without them. These c
 the repository count are the token's for one audience: its audience claim on every call
 when it holds one, else the audience its request reads for (the `audience` it sends or the
 person a bot reads for), so one token is told each audience's counts apart. When a claim
-does not resolve, neither is counted, and both are named in `skipped`. A server process
-reads the agent once for each label scope its callers read the namespace under, and callers
-share that read only when their scopes match whole (`LabelScope.cache_key`: the rows left
-out, the label holders let in, the org and the audience's admission); every scope that
-leaves out no row is one. When the caller's scope cannot be worked out, or rests on label
-state or a grant that could not be read, no labelled row is counted: those counts are left
-out and `skipped` names each one (`namespace_rows: LabelScopeUnresolved`), the four planes'
-`available` is `null`, no hint that rests on them is told, and the profile is read again
-within five minutes. In an org past `LOOM_LABEL_REMOVALS_MAX`, where every row that carries
-a removal is hidden from every reader, the rows are counted without those rows, and that
-profile is read again within five minutes too. A label or grant change shows in a token's
-profile within `LOOM_MENTOR_TTL_SECONDS`.
+does not resolve, neither is counted, and both are named in `skipped`. Callers share a read
+of the agent only when their scopes match whole (`LabelScope.cache_key`: the rows left out,
+the label holders let in, the org and the audience's admission), every scope that leaves out
+no row as one. The read under a scope that leaves out no row is the deployment's, stored in
+`loom.stored_advice` and made again once per `LOOM_MENTOR_TTL_SECONDS`; a server process
+reads the agent once for each other label scope its callers read the namespace under. When
+the caller's scope cannot be worked out, or rests on label state or a grant that could not
+be read, no labelled row is counted: those counts are left out and `skipped` names each one
+(`namespace_rows: LabelScopeUnresolved`), the four planes' `available` is `null`, no hint
+that rests on them is told, and the profile is read again within five minutes. In an org
+past `LOOM_LABEL_REMOVALS_MAX`, where every row that carries a removal is hidden from every
+reader, the rows are counted without those rows, and that profile is read again within five
+minutes too. A label or grant change shows in a token's profile within
+`LOOM_MENTOR_TTL_SECONDS`.
 `tracker` is available only in an org that has a tracker source, and a hint names only that
 org's own sources. A tracker source added to or removed from the
 configuration shows in a profile within `LOOM_MENTOR_TTL_SECONDS`.
@@ -3070,13 +3082,13 @@ under its count in that read, when no live row holds the key, or when a read key
 value is not short (160 characters or more); `evidence.top_prefix` is absent when the
 shared prefix is empty or under its count, or when no live row has a numbered key under
 it; both are absent when a read fails (`mentor.brief: keys_unread` in `degraded`). A hint
-whose key or prefix is not named keeps its counts and its text. A
-profile kept by a server process holds counts, never a key. A process keeps a session's
-hint state for use during the six hours after the session's first call there, filed under
-the org, namespace, the subject the call acts as, user id and session id of its calls: the
-hint codes told, how many, and how often each key was set, counted under a digest of the
-key and never under the key. Two subjects that send the same user id and session id share
-no state.
+whose key or prefix is not named keeps its counts and its text. A profile kept by a server
+process, like the agent's read stored for the deployment (`loom.stored_advice`, dropped 7
+days after it was made), holds counts, never a key. A process keeps a session's hint state
+for use during the six hours after the session's first call there, filed under the org,
+namespace, the subject the call acts as, user id and session id of its calls: the hint codes
+told, how many, and how often each key was set, counted under a digest of the key and never
+under the key. Two subjects that send the same user id and session id share no state.
 
 A brief's `usage_evidence` lists what the agent's use of Loom shows, one rung each, with
 who recorded it (`server`: Loom saw it; `client`: a caller reported it, unverified). The
