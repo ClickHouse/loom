@@ -156,7 +156,7 @@ def docs(monkeypatch: pytest.MonkeyPatch) -> _Docs:
         unheld = dict.fromkeys(targets, world.unheld) if world.unheld else {}
         return label_scope.LabelScope(tuple(targets), unheld=unheld, shadows=world.shadows)
 
-    async def label_columns(org: str, namespace: str, uris: list[str]) -> dict[str, Any]:
+    async def head_reach(org: str, namespace: str, uris: list[str], **_: Any) -> dict[str, Any]:
         if world.fail:
             raise ConnectionError("store")
         row = {
@@ -185,7 +185,7 @@ def docs(monkeypatch: pytest.MonkeyPatch) -> _Docs:
     monkeypatch.setattr(decision_evidence, "readable_subset", readable)
     monkeypatch.setattr(decision_evidence, "personal_namespace", personal)
     monkeypatch.setattr(label_scope, "scope", scope)
-    monkeypatch.setattr(documents_repo, "label_columns_of_heads", label_columns)
+    monkeypatch.setattr(documents_repo, "head_reach", head_reach)
     monkeypatch.setattr(discussion_reads, "turn_maps", turn_maps)
     monkeypatch.setattr(discussion_reads, "turn_texts", turn_texts)
     return world

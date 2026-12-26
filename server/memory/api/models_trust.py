@@ -292,11 +292,11 @@ class DecisionPeopleOptional(BaseModel):
 
     # Who decided, a person or an agent, as DecisionRow's; '' when no one is known, left
     # out for a row that is no decision.
-    decision_maker: str | None = None
+    decision_maker: Annotated[str | None, CONTENT] = None
     # How the decision maker is known: stated, field, asserted, reviewed or self.
     decision_maker_basis: Basis | None = None
     # Who carries the decision out, as stored; left out when no one is named.
-    owner: str | None = None
+    owner: Annotated[str | None, CONTENT] = None
     # How the owner is known: stated, field, asserted or reviewed.
     owner_basis: Basis | None = None
     # The date the owner committed to, as stated; left out when none is.

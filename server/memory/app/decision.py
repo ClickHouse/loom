@@ -80,6 +80,7 @@ from server.memory.app.kind_records import (
     writer_heads,
     writer_rows,
 )
+from server.memory.app.provenance import writer_actor
 from server.memory.app.set_commit import count_attribute_tags
 from server.memory.app.upstream import RowRef
 from server.memory.domain.decision_digest import NO_OUTCOME, claims_digest, outcome_digest
@@ -645,10 +646,7 @@ async def handle_decision_record(
     }
     # The writer decided: the server proved the maker (an answer to a question, or one in
     # its person's session), or the maker is the calling agent or the writing principal.
-    maker_is_writer = bool(provenance.decision_maker) or maker in (
-        input.agent,
-        app_provenance.writer_actor(),
-    )
+    maker_is_writer = bool(provenance.decision_maker) or maker in (input.agent, writer_actor())
     people, hint = await _people(input, payload, maker_is_writer=maker_is_writer)
     if people is not None:
         payload |= to_record(people)
