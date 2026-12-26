@@ -411,7 +411,8 @@ async def test_a_rollback_names_the_rows_a_previous_deletion_refuses(
 def _restoring(monkeypatch: pytest.MonkeyPatch, ledger: _Policy) -> SimpleNamespace:
     """A restore into a target with no namespace row, read through `ledger`, two rows a
     batch. Returns its writes: `payload`, whose answer is the rows it restores, the
-    namespace row, the admin grant, the memory rows, the types and the audit row."""
+    namespace row, the admin grant, the memory rows, the types and the audit row, and
+    `heads_read`, the memory keys of each read of the heads under the target's shadow."""
 
     async def recorded(*_a: Any, **_k: Any) -> dict[str, str] | None:
         """The replay check's read: the audit row of the snapshot, once one is written."""
@@ -428,12 +429,14 @@ def _restoring(monkeypatch: pytest.MonkeyPatch, ledger: _Policy) -> SimpleNamesp
         if "FROM loom.memory FINAL" not in sql:
             return await ledger_reads(sql, params)
         assert {key[1] for key in params["keys"]} == {shadow}, params["keys"]
+        writes.heads_read.append(sorted(key[5] for key in params["keys"]))
         return []
 
     async def fetch(sql: str, *args: Any) -> list[Any]:
         """The same heads, as the Postgres authority is asked for them."""
         assert sql.startswith(pg_memory._HEADS_BY_KEYS), sql
         assert set(args[1]) == {shadow}, args[1]
+        writes.heads_read.append(sorted(args[5]))
         return []
 
     ledger.query_one = recorded
@@ -446,6 +449,7 @@ def _restoring(monkeypatch: pytest.MonkeyPatch, ledger: _Policy) -> SimpleNamesp
         memory=AsyncMock(return_value=(False, 0)),
         types=AsyncMock(),
         audit=AsyncMock(),
+        heads_read=[],
     )
     monkeypatch.setattr(settings, "ch_restore_batch_rows", 2)
     monkeypatch.setattr(settings, "pg_restore_batch_rows", 2)
@@ -520,6 +524,8 @@ async def test_a_restore_refused_for_a_deleted_text_keeps_its_target_and_records
     writes.memory.assert_not_awaited()
     writes.types.assert_not_awaited()
     writes.audit.assert_not_awaited()
+    # The refusal comes before the restore reads, to supersede, a head under another name.
+    assert writes.heads_read == []
 
     kept = [r for r in rows if r["memory_key"] != "k2"]
     writes.payload.return_value = (kept, 0, 0)
@@ -529,7 +535,9 @@ async def test_a_restore_refused_for_a_deleted_text_keeps_its_target_and_records
     assert writes.memory.await_args.args[0] == kept
     writes.audit.assert_awaited_once()
     assert writes.audit.await_args.kwargs["subject"]["snapshot_id"] == SNAPSHOT_ID
+    assert sorted(key for read in writes.heads_read for key in read) == ["k1", "k3"]
     # The audit row is what a later restore of the snapshot is answered from.
     again = await namespaces.handle_namespace_restore(_snapshot(("k1", "fine")))
     assert again.restored is False
     writes.memory.assert_awaited_once()
+    assert sorted(key for read in writes.heads_read for key in read) == ["k1", "k3"]
