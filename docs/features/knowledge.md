@@ -634,10 +634,12 @@ operation.
 - `knowledge.source.locate` ([reference](../reference/operations/knowledge.md#knowledgesourcelocate)):
   a namespace admin pastes links or stored addresses and reads, for each document they
   name, its source, its state (`indexed`, `excluded`, `retired`, `pending`, `withheld` or
-  `not_seen`), why, and the person erasures that keep it out: in the dashboard, a
-  source's details → Coverage → **Check a link**; `loom knowledge source locate`;
-  `loom call knowledge.source.locate`; over MCP, through `loom_op`. It reads stored state
-  only and calls no upstream
+  `not_seen`), why, and the person erasures that keep it out, each that keeps the
+  document out whole with **Let a document back in…**
+  ([let one document back in](memory/retention-and-erasure.md#words-kept-out-after-erasures)):
+  in the dashboard, a source's details → Coverage → **Check a link**;
+  `loom knowledge source locate`; `loom call knowledge.source.locate`; over MCP, through
+  `loom_op`. It reads stored state only and calls no upstream
   ([check a link](../architecture/document-sources.md#check-a-link)).
 - `knowledge.source.remove` ([reference](../reference/operations/knowledge.md#knowledgesourceremove)):
   in the dashboard, a source's Retire… with **Remove its documents for good**;
@@ -1988,10 +1990,10 @@ for a text that is not UTF-8, or Loom's refusal of the upload (`checks_required`
 report reasons and for a mirrored source, whose counts are shown to none. A document
 whose fetch, or a follow-up call of it, failed with `upstream_unavailable` or `timeout`
 may read at the next pass, so the worker lists its page again at the next turn, a minute
-later, three turns in a row at most, and the source shows `importing` meanwhile. A full
-listing kept on any page but its first that way spans turns, so that pass retires no
-copy its listing left unnamed. Three such failures in a row end the turn `failed` with
-that code, a follow-up's counted under `follow_up_failed`
+later, three turns at most until its checkpoint moves, and the source shows `importing`
+meanwhile. A full listing kept on any page but its first that way spans turns, so that
+pass retires no copy its listing left unnamed. Three such failures in a row end the turn
+`failed` with that code, a follow-up's counted under `follow_up_failed`
 ([what is counted](../architecture/source-mapping.md#the-engines-turn)).
 
 #### Identity turns
@@ -2021,9 +2023,10 @@ whole, waits longer.
 - On a mirrored source each group's members are stored with the turn's start as the
   time they were read. An access list that names the group admits them while that time
   is within the source's `permission_lag_bound_s`, and nobody after, or once the stream
-  is turned off. A group sent with `complete: false`, or with more than 20,000 members,
-  admits nobody; a group past the bound of 50,000 on one source's groups is not stored.
-  A page with a member longer than 320 characters is refused (`VALIDATION_FAILED`).
+  is turned off. A group sent with `complete: false` admits nobody, and the worker
+  sends a group of more than 20,000 members that way: a page with a larger group, or
+  with a member longer than 320 characters, is refused (`VALIDATION_FAILED`). A group
+  past the bound of 50,000 on one source's groups is not stored.
 - The last page of a turn counts the readers in more of the source's groups than
   `LOOM_KNOWLEDGE_IDENTITY_MAX_GROUPS_PER_READER`: a group entry of that source no
   longer admits them, only an entry that names them. Until a source's first count, no
@@ -3287,9 +3290,7 @@ phrases and operation names in force: a description or a parameter's description
 refusing finding holds is left out, and so is a parameter's default that holds one. The
 card and the line serve only to readers of its namespace; a card whose namespace grant
 cannot be verified is left out, and the answer says so in `degraded`
-(`identity: composite_reach_unverified`).
-`live.query` does not run a composite read yet: a call of `<namespace>/composite/<name>`
-answers as an operation that does not exist. Each version is a row of
+(`identity: composite_reach_unverified`). Each version is a row of
 `loom.knowledge_composites` that names no person: who set, approved or removed it is in
 the audit log, whose rows hold the name and digest only. A namespace erasure deletes
 every version, whatever its state (`knowledge_composites.delete`), so a card stops
@@ -3300,6 +3301,77 @@ whether the name is soft-deleted or was never registered: a sign-up or another i
 first write does not take it over. An approved version serves its card to the name's
 readers, a pending one is listed to the next admin through `include_pending`, and a
 superseded one can be approved again by its digest, which the audit log keeps.
+
+#### Running a composite read
+
+A reader of the namespace runs the approved version of a composite read with one call of
+`live.query` (`loom_query` over MCP), the card's `example`: `op`
+`<namespace>/composite/<name>` and its `params`. From the command line:
+
+```bash
+loom live query eng/composite/blocker_fixes topic=crash
+```
+
+prints a table of the parts (`PART`, `KIND`, `STATUS`, `REASON`, `MS`), then each part
+under `== <part> (<kind>) <status>` as a direct call of its op prints: a search's hits, a
+fetch's documents and their links, a query's or a live call's rows. `--json` prints the
+`live.query` answer as the server sent it.
+
+- **Parameters** bind as a live operation's do. A name the composite does not declare, a
+  required one left out or a value not of its type and bounds (the string `"5"` for an
+  `integer`) refuses the call `param_invalid` with `rewrite.param`, `rewrite.schema`
+  (null for an undeclared name), `rewrite.value` and `rewrite.text`, and no part runs.
+  On the command line `n:=5` sends the number 5 and `n=5` the text 5. A parameter left
+  out takes its default. A composite call takes `id`, `op` and `params` alone: another
+  call field, such as `fields` or `max_rows`, refuses it `param_invalid` naming the
+  field, and `estimate_only` refuses it `estimate_unsupported`.
+- **A name that does not run**, with no approved version, removed, or in a namespace the
+  caller does not read, answers as an operation that does not exist.
+- **Waves and the deadline.** The parts run in their waves, the parts of a wave at once,
+  at most 8 parts of one request at a time across its calls, all under the request's one
+  deadline (`deadline_ms`, else `live_query_deadline_s`): a part's wait for its turn and
+  its checks count too. A `live` part's own call is sent what is left of it less 100 ms,
+  so the part answers `cut_off` before the request's timer stops it. A call whose
+  composite could not be read before the deadline answers `cut_off`/`deadline` and names
+  nothing.
+- **Each part runs as a direct call of its op**, in process and under the caller's
+  identity, with the op's own validation, limits and read receipts. Before it runs, it
+  passes the caller's reach on the part's namespace with the op's role, the read-scope
+  rule and the history policy a direct call of the op passes, and leaves the
+  `namespace.restricted_access` audit row a direct call leaves, under the part's op with
+  transport `composite`. A part in a namespace the caller cannot read answers
+  `not_found`, as one in a namespace that does not exist; a read scope the op does not
+  keep refuses it `not_permitted`, and a policy rule that denies it `policy`.
+- **A part that fails** answers its own status and reason, never a message, and the
+  other parts still run. A part bound to one that did not answer is
+  `skipped`/`input_unavailable`; one bound to a part that found nothing, or that was
+  skipped for that, is `skipped`/`input_empty`, which narrows the call and leaves its
+  coverage complete. An op
+  limit below what a binding fills, such as `knowledge_fetch_max_items`, refuses the part
+  `limit_exceeded` with `rewrite.setting`, `rewrite.limit` and `rewrite.sent`. A list a
+  binding fills past the most its field takes is cut to it and named in the part's
+  `applied`.
+- **The answer.** The call is `ok` when every part answered whole, `unavailable` when
+  none answered, else `partial`. Its entry holds `composite` (`name`, the `digest` that
+  ran and `receipt`, the hash of the composite, the digest, the bound parameters and each
+  part's receipt), `params` as bound, `coverage` with one leg `part:<id>` per part, and
+  `parts`. Each part holds its `id`, `kind`, `status`, `reason`, `rewrite`, `coverage`,
+  `receipt` (the hash of its op, id, bound request and result), `elapsed_ms`, `applied`
+  and `result`, its op's answer. A search part's coverage is its op's; a `live` part's
+  result is its call's entry less `id`, `status`, `reason` and `receipt`. The
+  `live.query` reply's coverage leg of the call counts the items its parts answered as
+  its `hits`, so a call whose parts found some is no empty result.
+- **The reply budget.** Each part runs under an equal share of the call's reply budget,
+  at least 2,000 characters. The entry then fits the call's share: while it is longer,
+  the result of the last part that still holds one is left out (`result` null,
+  `truncated` true), and the entry's `cut` names the reason and `dropped` the parts left
+  out, with no `next`; a call with a larger `reply_chars` reads them. An entry still
+  longer with every result left out is refused `reply_budget_too_small`, with
+  `rewrite.min_reply_chars`, the `reply_chars` that serves it sent alone whatever its
+  parts take then, and `rewrite.bound_by`. A `live` part stores no handle: rows past its share answer with no
+  `next`. Only a part whose result the entry keeps records its read receipts.
+- During a rolling upgrade a replica of the previous release answers a composite call as
+  an operation that does not exist; an entry without `composite` did not run as one.
 
 ### A source's contract
 
@@ -5170,40 +5242,40 @@ Its cursor reads back only for the same org, `rows` and filters: another org's, 
 table's or one read under other filters answers `VALIDATION_ERROR`. The scope is applied
 again on every page.
 
-Two filters narrow the synced rows: `states`, the states to list, and `kinds`, the kinds as
-rows name them (`mcp` for a worker's registration), at most 16; `rows: "live"` takes
+Two filters narrow the synced rows: `states`, the states to list, and `kinds`, the kinds
+as rows name them (`mcp` for a worker's registration), at most 16; `rows: "live"` takes
 neither. A state is judged after the read, so a filtered call reads a bounded number of
 pages of sources: its page may hold fewer rows than `page_size`, or none, and still carry
 `next`, which a caller follows to read on until `next` is null. The first page of synced
 rows (no `cursor`) also answers `totals`: `sources`, the active sources of the caller's
-scope, and `failing`, those of them shown to every reader of their namespace whose last turn
-failed. The totals count every page and ignore the filters, but never a namespace the
+scope, and `failing`, those of them shown to every reader of their namespace whose last
+turn failed. The totals count every page and ignore the filters, but never a namespace the
 caller's reach leaves out, so a restricted namespace enters them only with a grant on it.
 Later pages answer `totals` null, and so does a first page whose totals cannot be read,
 with `degraded` naming `totals_unread`. When the budgets cannot be read, every `rate` is
 null, and `degraded` names `rate_unread` when a row of the page would have shown one; when
 the pass records cannot be read, each row's `progress` keeps what its sync state holds,
 without `rate_per_hour`, its `last_good_pass` is `[]` and `degraded` names
-`passes_unread`; when
-the live rows cannot be read, the page holds none and `degraded` names `live_unread`. A
-failed read of the sync states fails the call.
+`passes_unread`; when the live rows cannot be read, the page holds none and `degraded`
+names `live_unread`. A failed read of the sync states fails the call.
 
-In the dashboard, Health → Sources (`/admin/health?tab=sources`) shows both tables, a
-page at a time, and reads the page shown again every 30 seconds. Each row shows its last
-error under its state, the first 120 characters with the rest behind **Show all**, its
-success age against its bound ("2h 0m / 3h 0m"), its failed items by class, its last
-probe with why it failed and when, **First complete**, when its first complete listing
-ended ("—" until its first complete listing, and for a source whose sync you are not
-shown), and **Progress**, its current listing in the words the Library's Progress column
-gives a listing; an open breaker shows the failing outcome it most likely opened on. The first page's totals ("7 sources · 2 failing") stay above the synced
-table while paging. The **State** filter lists the sources of one state from the first
-page; a page that matched none says so, and while `next` is set **Next** reads on. A
-namespace admin's tab reads the namespaces they administer five at a time with
-`knowledge.source.list` and `live.source.list`, refreshes the first five, and totals the
-rows it loaded. Those lists carry each source's kind, last sync, last error, rate, failed
-items, probe, first complete listing and progress, its state, success age and bound when it
-is shown to every reader of the namespace, and each live source's engine, breaker and
-outcomes, up to 1,000 a namespace.
+In the dashboard, Health → Sources (`/admin/health?tab=sources`) shows both tables, a page
+at a time, and reads the page shown again every 30 seconds. Each row shows its last error
+under its state, the first 120 characters with the rest behind **Show all**, its success
+age against its bound ("2h 0m / 3h 0m"), its failed items by class, its last probe with
+why it failed and when, **First complete**, when its first complete listing ended ("—"
+until its first complete listing, and for a source whose sync you are not shown), and
+**Progress**, its current listing in the words the Library's Progress column gives a
+listing; an open breaker shows the failing outcome it most likely opened on. The first
+page's totals ("7 sources · 2 failing") stay above the synced table while paging. The
+**State** filter lists the sources of one state from the first page; a page that matched
+none says so, and while `next` is set **Next** reads on. A namespace admin's tab reads the
+namespaces they administer five at a time with `knowledge.source.list` and
+`live.source.list`, refreshes the first five, and totals the rows it loaded. Those lists
+carry each source's kind, last sync, last error, rate, failed items, probe, first complete
+listing and progress, its state, success age and bound when it is shown to every reader of
+the namespace, and each live source's engine, breaker and outcomes, up to 1,000 a
+namespace.
 
 ### A recording source
 

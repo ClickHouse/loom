@@ -157,11 +157,8 @@ describe("a source's list columns", () => {
     expect(progressWords({ engine: "table", documents_done: 1200, rate_per_hour: null })).toBe(
       "1,200 documents so far",
     );
-    // A mirrored source shown to a reader: only the documents they may read, and no rate.
-    expect(progressWords({ engine: "native", scope: "admitted", documents_done: 7 })).toBe("7 documents you can read");
-    expect(progressWords({ engine: "native", scope: "admitted", documents_done: 7, rate_per_hour: 12 })).toBe(
-      "7 documents you can read",
-    );
+    // A source whose counts the reader is not shown: no figure, whatever the answer holds.
+    expect(progressWords({ engine: "native", scope: "admitted", documents_done: 7, rate_per_hour: 12 })).toBe("—");
     expect(progressWords({ engine: "native", scope: "admitted", documents_done: null })).toBe("—");
     // Nothing listed yet.
     expect(progressWords({ engine: "worker" })).toBe("—");
@@ -184,7 +181,6 @@ describe("a source's list columns", () => {
     expect(progressWords({ engine: "table", documents_done: 0, documents_total_estimate: 1 })).toBe(
       "0 of ~1 document so far",
     );
-    expect(progressWords({ engine: "native", scope: "admitted", documents_done: 1 })).toBe("1 document you can read");
   });
 
   // Fails when a source worker's registration, whose row has no other place for it, does

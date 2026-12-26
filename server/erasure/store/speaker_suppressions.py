@@ -26,11 +26,13 @@ _ACTIVE = (
     " name_sha256, title_token_sha256, retitled_sha256, selected, kept_titles, retitle_later,"
     " state, created_at, uid_sha256, added_sha256, form_sha256, unit_sha256, limited"
 )
-_EVERY = f"{_ACTIVE}, decision_reach, include_naming_decisions, counts"
-# What a listed entry answers: never a hash of the person, only how many upstream ids.
+# `version` too: an entry's next version is stamped past the row it is built from.
+_EVERY = f"{_ACTIVE}, decision_reach, include_naming_decisions, counts, version"
+# What a listed entry answers: never a hash of the person, only how many upstream ids, and
+# the address hashes of the documents it keeps out whole, which the list counts.
 _LISTED = (
     "entry_id, toString(erasure_id) AS erasure_id, reference, counts, retitle_later,"
-    " created_at, length(uid_sha256) AS upstream_ids"
+    " created_at, length(uid_sha256) AS upstream_ids, added_sha256, limited"
 )
 
 
@@ -295,7 +297,8 @@ def _next_version(
 ) -> dict[str, Any]:
     """The next version of `row` (every column `entry` read, carried as read), its
     identity the namespace's, with `changes` applied: a column a later release reads is
-    carried with no change here."""
+    carried with no change here. Under FINAL the higher version wins, so it passes the
+    row's own even on a server whose clock is behind the one that wrote it."""
     return {
         **row,
         "org": org,
@@ -305,7 +308,7 @@ def _next_version(
         "session_id": "-",
         "erasure_id": uuid.UUID(str(row["erasure_id"])),
         **changes,
-        "version": time.time_ns(),
+        "version": max(time.time_ns(), int(row["version"]) + 1),
     }
 
 
@@ -317,13 +320,45 @@ async def mark_removed(
     removed = _next_version(
         org, namespace, row, state="removed", removed_by=by, removed_at=naive_utc_now_ms()
     )
-    await _write(removed, ch)
+    await _write(removed, ch, stored=row)
 
 
-async def _write(row: dict[str, Any], ch: _CHClient | None) -> None:
+async def remove_address(
+    org: str,
+    namespace: str,
+    row: Mapping[str, Any],
+    address_sha256: str,
+    *,
+    by: str,
+    ch: _CHClient | None = None,
+) -> None:
+    """The next version of `row` (as `entry` read it) without one `added_sha256` hash,
+    every other column carried: the document at that address is stored again at its next
+    sync. A limited entry left holding no address ends in the same version, `removed` by
+    `by`, now."""
+    added = [h for h in row["added_sha256"] if h != address_sha256]
+    changes: dict[str, Any] = {"added_sha256": added}
+    if row["limited"] and not added and not row["unit_sha256"]:
+        changes |= {"state": "removed", "removed_by": by, "removed_at": naive_utc_now_ms()}
+    await _write(_next_version(org, namespace, row, **changes), ch, stored=row)
+
+
+async def _write(
+    row: dict[str, Any], ch: _CHClient | None, *, stored: Mapping[str, Any] | None = None
+) -> None:
+    """Insert `row` through `governed_write`. `stored` is the entry's row as `entry`'s
+    sequential read just returned it, which every next version is built from, compared
+    instead of a read of its own; that read selects no org or namespace, so the row's are
+    its key. A new entry has none, and `governed_write` reads the key itself."""
     client = ch or _default_client()
+    held = (
+        None if stored is None else [{**stored, "org": row["org"], "namespace": row["namespace"]}]
+    )
     await governance_journal.governed_write(
-        TABLE, [row], lambda: client.insert(TABLE, [row], settings=_INSERT_SETTINGS)
+        TABLE,
+        [row],
+        lambda: client.insert(TABLE, [row], settings=_INSERT_SETTINGS),
+        stored=held,
     )
 
 
@@ -383,4 +418,5 @@ __all__ = [
     "insert_entry",
     "mark_removed",
     "page",
+    "remove_address",
 ]

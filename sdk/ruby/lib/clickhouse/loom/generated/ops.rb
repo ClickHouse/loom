@@ -17,10 +17,10 @@ module ClickHouse
         "admin.users" => OpSpec.new("admin.users", "admin", "users", true, false, "org_admin", "experimental", %w[org namespace include_service_accounts limit cursor].freeze, %w[org].freeze, false),
         "agents.connected" => OpSpec.new("agents.connected", "agents", "connected", true, true, "viewer", "stable", %w[reply_chars reply_offset reply_item_offset reply_set org namespace window_hours count_only].freeze, %w[org].freeze),
         "assistant.ask" => OpSpec.new("assistant.ask", "assistant", "ask", false, false, "viewer", "experimental", %w[audience org namespace question history answer_chars turn_key history_budget_chars effort namespaces live charts include_per_item].freeze, %w[org namespace question].freeze, false),
-        "assistant.feedback.list" => OpSpec.new("assistant.feedback.list", "assistant", "feedback_list", true, false, "admin", "experimental", %w[audience org namespace since until labels labeler_kind run_id include_notes limit cursor].freeze, %w[org namespace].freeze, false),
+        "assistant.feedback.list" => OpSpec.new("assistant.feedback.list", "assistant", "feedback_list", true, false, "admin", "experimental", %w[audience org namespace since until labels labeler_kind run_id include_notes limit cursor include_per_item].freeze, %w[org namespace].freeze, false),
         "assistant.feedback.submit" => OpSpec.new("assistant.feedback.submit", "assistant", "feedback_submit", true, false, "viewer", "experimental", %w[org run_id label note].freeze, %w[org run_id label].freeze),
         "audit.list" => OpSpec.new("audit.list", "audit", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace event_type resolver_memory_ids actor since until limit cursor fields document document_source document_day term_kind term_name mirror_purges].freeze, %w[org].freeze),
-        "audit.reads" => OpSpec.new("audit.reads", "audit", "reads", true, true, "viewer", "experimental", %w[reply_chars org namespace actor bot person source_id item request_id since until limit cursor].freeze, %w[org].freeze),
+        "audit.reads" => OpSpec.new("audit.reads", "audit", "reads", true, true, "viewer", "experimental", %w[reply_chars org namespace actor bot person source_id item request_id run since until limit cursor].freeze, %w[org].freeze),
         "blacklist.add" => OpSpec.new("blacklist.add", "blacklist", "add", true, false, "writer", "experimental", %w[org namespace pattern pattern_type scope reason created_by sweep].freeze, %w[org namespace pattern].freeze),
         "blacklist.list" => OpSpec.new("blacklist.list", "blacklist", "list", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace scope limit include_per_item].freeze, %w[org namespace].freeze),
         "blacklist.remove" => OpSpec.new("blacklist.remove", "blacklist", "remove", true, false, "admin", "experimental", %w[org pattern_id removed_by reason].freeze, %w[org pattern_id].freeze),
@@ -167,7 +167,7 @@ module ClickHouse
         "erasure.speaker_preview" => OpSpec.new("erasure.speaker_preview", "erasure", "speaker_preview", true, false, "writer", "experimental", %w[audience reply_chars org namespaces identifiers selection earlier earlier_revisions preview_id added_rows added_cursor from_erasure carried_cursor include_per_item].freeze, %w[org namespaces identifiers].freeze, false),
         "erasure.status" => OpSpec.new("erasure.status", "erasure", "status", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set erasure_id].freeze, %w[erasure_id].freeze),
         "erasure.suppressions_list" => OpSpec.new("erasure.suppressions_list", "erasure", "suppressions_list", true, false, "admin", "experimental", %w[org namespace limit cursor person_email].freeze, %w[org namespace].freeze),
-        "erasure.suppressions_remove" => OpSpec.new("erasure.suppressions_remove", "erasure", "suppressions_remove", true, false, "admin", "experimental", %w[org namespace entry_id confirm].freeze, %w[org namespace entry_id].freeze),
+        "erasure.suppressions_remove" => OpSpec.new("erasure.suppressions_remove", "erasure", "suppressions_remove", true, false, "admin", "experimental", %w[org namespace entry_id address confirm].freeze, %w[org namespace entry_id].freeze),
         "experiment.record" => OpSpec.new("experiment.record", "experiment", "record", true, false, "writer", "experimental", %w[audience org namespace agent user_id session_id run_id memory_key name depends_on tags sensitivity tried conditions result status tests evidence_refs include_per_item].freeze, %w[org namespace agent name tried status].freeze),
         "extraction_policy.clear" => OpSpec.new("extraction_policy.clear", "extraction_policy", "clear", true, false, "org_admin", "experimental", %w[org scope namespace].freeze, %w[org scope].freeze),
         "extraction_policy.get" => OpSpec.new("extraction_policy.get", "extraction_policy", "get", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org scope namespace].freeze, %w[org scope].freeze),
@@ -177,6 +177,8 @@ module ClickHouse
         "facts.path" => OpSpec.new("facts.path", "facts", "path", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace entity_a entity_b max_hops top_k_per_hop min_co_occur as_of relations labeled include_per_item].freeze, %w[org namespace entity_a entity_b].freeze),
         "facts.related" => OpSpec.new("facts.related", "facts", "related", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace entity top_k as_of neighbor_type include_per_item].freeze, %w[org namespace entity].freeze),
         "facts.traverse" => OpSpec.new("facts.traverse", "facts", "traverse", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace seed_entity max_hops top_k_per_hop min_co_occur max_nodes as_of relations labeled hub_degree hub_share rank_by closure node_types include_per_item].freeze, %w[org namespace seed_entity].freeze),
+        "governance.declassify" => OpSpec.new("governance.declassify", "governance", "declassify", false, false, "viewer", "experimental", %w[audience org namespace items run filter drop_namespaces reason reviewed dry_run preview_sha256 include_per_item].freeze, %w[org namespace].freeze),
+        "governance.labelled_list" => OpSpec.new("governance.labelled_list", "governance", "labelled_list", true, true, "viewer", "experimental", %w[audience org namespace view writer day since limit cursor include_per_item].freeze, %w[org namespace view].freeze),
         "grants.accept_invite" => OpSpec.new("grants.accept_invite", "grants", "accept_invite", false, false, "viewer", "experimental", %w[org namespace secret].freeze, %w[org namespace secret].freeze, false),
         "grants.approve" => OpSpec.new("grants.approve", "grants", "approve", true, false, "admin", "experimental", %w[org namespace subject decision role].freeze, %w[org namespace subject].freeze),
         "grants.cancel_invite" => OpSpec.new("grants.cancel_invite", "grants", "cancel_invite", true, false, "admin", "experimental", %w[org namespace invite_id].freeze, %w[org namespace invite_id].freeze),
@@ -832,6 +834,8 @@ module ClickHouse
         "experiment.record" => { "audience" => "audience" }.freeze,
         "extraction_policy.get" => { "reply_offset" => "" }.freeze,
         "facts.path" => { "reply_offset" => "", "audience" => "audience" }.freeze,
+        "governance.declassify" => { "audience" => "audience" }.freeze,
+        "governance.labelled_list" => { "audience" => "audience" }.freeze,
         "grants.list" => { "reply_offset" => "" }.freeze,
         "grants.pending_for_me" => { "reply_offset" => "" }.freeze,
         "help.get" => { "reply_offset" => "" }.freeze,
@@ -2157,7 +2161,7 @@ module ClickHouse
         end
 
         # `erasure.suppressions_remove` (admin, Idempotency-Key, experimental).
-        # Stop keeping one erased person's words out of later syncs.
+        # Let one erased person's words back into later syncs, or, with `address`, one document.
         # Required: org, namespace, entry_id.
         def suppressions_remove(body = nil, request_options: nil, **fields)
           call_op("erasure.suppressions_remove", body, fields, request_options)
@@ -2227,6 +2231,23 @@ module ClickHouse
         # Required: org, namespace, seed_entity.
         def traverse(body = nil, request_options: nil, **fields)
           call_op("facts.traverse", body, fields, request_options)
+        end
+      end
+
+      # The `governance.*` operations.
+      class GovernanceOps < OpGroup
+        # `governance.declassify` (viewer, experimental).
+        # Remove namespaces from the labels and removals of a target's rows, selected by item,
+        # Required: org, namespace.
+        def declassify(body = nil, request_options: nil, **fields)
+          call_op("governance.declassify", body, fields, request_options)
+        end
+
+        # `governance.labelled_list` (viewer, read-only, experimental).
+        # The labelled outputs a caller reviews: the label namespaces whose declassify role it
+        # Required: org, namespace, view.
+        def labelled_list(body = nil, request_options: nil, **fields)
+          call_op("governance.labelled_list", body, fields, request_options)
         end
       end
 
@@ -5398,6 +5419,7 @@ module ClickHouse
         "experiment" => ExperimentOps,
         "extraction_policy" => ExtractionPolicyOps,
         "facts" => FactsOps,
+        "governance" => GovernanceOps,
         "grants" => GrantsOps,
         "help" => HelpOps,
         "hypothesis" => HypothesisOps,
@@ -5535,6 +5557,10 @@ module ClickHouse
 
         def facts
           op_group("facts")
+        end
+
+        def governance
+          op_group("governance")
         end
 
         def grants

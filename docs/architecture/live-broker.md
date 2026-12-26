@@ -270,6 +270,68 @@ expiry names the call that makes the groups again. A stored handle whose call se
 `reduce` holds either that call's rows or its groups, so the groups of a reduction of it
 keep no call.
 
+## Composite calls
+
+A call of `<namespace>/composite/<name>` names the reserved source name `composite`, whose
+router (`server/knowledge/app/composite_run.py`) the knowledge plane registers when it is
+imported. `live.query` admits the caller as a reader of the namespace and refuses
+`reduce` before it routes, then runs the router beside the request's other calls, under
+the request's one deadline and the call's share of the reply budget. The router reads
+the name's approved digest within the deadline (`cut_off`/`deadline`, naming nothing,
+when the read outlives it); a name with none, removed, or whose stored declaration does
+not parse answers the unknown-operation entry, so a caller learns nothing of a composite
+it cannot run. A refusal of the call's own fields comes only after that read.
+
+The parts run in their binding waves, the parts of a wave at once, each in a task that
+answers its own errors so one part never cancels another. The parts of one request take
+at most 8 slots at a time across its calls, so a request of many composite calls holds a
+few of the store's connections, as a direct call holds one. A part runs its op's
+registered handler in process, never through a transport, so the checks a transport
+makes before a direct call run first, in the router:
+
+- reach on the part's namespace with the op's `required_role`. A verdict that could not
+  be read counts as out of reach, and a part out of reach is built from the part alone,
+  so it equals a part in a namespace that does not exist;
+- the `namespace.restricted_access` audit row a direct call of the op leaves for a
+  restricted namespace, under the part's op with transport `composite`;
+- the read-scope gate as the transport judges it (`read_scope.nested_call_served`): under
+  an audience that narrows the read, an op that keeps its answer to the audience, for a
+  token that reads the whole namespace; under a scope below the namespace, an op that
+  keeps its answer inside it (`not_permitted` otherwise);
+- the op's input model over the bound request, with the caller's read scope pinned
+  (`pin_read_filters`);
+- the history policy gate, asked as for any call a handler makes on its caller's behalf
+  (`policy_gate.admits_nested`): under the agent, user and session the `live.query`
+  ledger row is filed under (`policy` when a rule denies).
+
+Every step of a part, its wait for a slot and its checks with its handler, runs under a
+timer to the request's deadline (`cut_off`/`deadline` when it ends). A part's handler
+runs as a step of the request in the query log, tagged with its op after the request's
+tag. A `live` part's own `live.query` call is sent what is left less 100 ms, so its legs
+answer `cut_off` first; they are live legs of their own, with their breakers, in-flight
+shares and receipts. A live part names no composite, so a composite never runs another.
+Each part runs under an equal share of the call's reply budget, at least 2,000
+characters, so its op fits its own answer; the router then measures the entry as
+`live.query` measures its reply and leaves out the last part's result first, measuring
+each result once and the entry again only when what it left out should cover what the
+entry is over. An entry still over its share with every result left out is refused
+`reply_budget_too_small`, with the `reply_chars` that serves it sent alone: the reply
+around the entry under the id its answer carries and with the request's `applied`, and
+the entry with every time it names at its widest. A part's handler writes the read
+receipts of its own answer, and only a part whose result the entry keeps passes them on
+([read receipts](read-receipts.md#what-gets-a-receipt)). Besides those receipts and the
+audit rows, the call writes nothing, and it stores no handle: a live part runs without
+handles (`query.without_handles`), its rows past its share answered with no `next`, since
+the entry may leave its result out after it ran. The `live.query` row keeps no argument
+and no name its answer holds, so it measures the parts without naming them: each part's
+status and milliseconds in call order (`out_composite_parts`, at most 32) and the count of
+each status (`out_composite_part_states`) (`ledger._composite_measures`). A request that
+read a mirror files a row that keeps neither.
+
+During a rolling upgrade a replica of the previous release has no router for the name,
+so it answers the call as an unknown operation, which is what a composite that does not
+run answers on the new release too.
+
 ## Shared calls
 
 Legs of the same cache key that miss share one upstream call in this process. The first

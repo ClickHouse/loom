@@ -1,0 +1,6 @@
+{"answer_id": "cv-01.arm-a.0", "item_id": "cv-01", "arm": "arm-a", "trial": 0, "answer": "The export API allows 50 requests per minute, per token.", "answer_usd": 0.011, "models": ["gpt-4.1"]}
+{"answer_id": "cv-01.arm-b.0", "item_id": "cv-01", "arm": "arm-b", "trial": 0, "answer": "It allows 40 requests per minute. The limits page says so.", "answer_usd": 0.007, "models": ["claude-opus-4-7"]}
+{"answer_id": "cv-02.arm-a.0", "item_id": "cv-02", "arm": "arm-a", "trial": 0, "answer": "The data platform team owns the nightly export job.", "answer_usd": 0.009, "models": ["gpt-4.1"]}
+{"answer_id": "cv-02.arm-b.0", "item_id": "cv-02", "arm": "arm-b", "trial": 0, "answer": "The data platform team owns the nightly export job.", "answer_usd": 0.006, "models": ["claude-opus-4-7"]}
+{"answer_id": "cv-03.arm-a.0", "item_id": "cv-03", "arm": "arm-a", "trial": 0, "answer": "I could not find an incident report for that outage.", "answer_usd": 0.008, "models": ["gpt-4.1"]}
+{"answer_id": "cv-03.arm-b.0", "item_id": "cv-03", "arm": "arm-b", "trial": 0, "answer": "Yes: the billing outage report is filed under incidents.", "answer_usd": 0.005, "models": ["claude-opus-4-7"]}

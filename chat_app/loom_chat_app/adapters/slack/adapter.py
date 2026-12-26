@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import calendar
 import time
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, ClassVar, Final
@@ -13,6 +13,7 @@ from typing import Any, ClassVar, Final
 from loom_chat_app import inventory
 from loom_chat_app.adapters.base import (
     POST_TYPE,
+    PROMPTS_MAX,
     THREAD_MAX,
     TOO_MANY_PEOPLE,
     ConversationInfo,
@@ -23,6 +24,7 @@ from loom_chat_app.adapters.base import (
     Person,
     PlatformEvent,
     Posted,
+    Prompt,
     SessionState,
     Target,
     ThreadMessage,
@@ -373,6 +375,21 @@ class SlackAdapter:
         if target.thread_key:
             body["thread_ts"] = target.thread_key
         await self._web.call("chat.postEphemeral", **body)
+
+    async def publish_home(self, user_id: str, view: ir.Rendered) -> None:
+        inventory.check_payload(view)
+        if view.place != "home":
+            raise ValueError("a Home view is an entry rendered for home")
+        await self._web.call("views.publish", user_id=user_id, view=dict(view.body))
+
+    async def set_prompts(self, ref: ThreadRef, prompts: Sequence[Prompt]) -> None:
+        offered = [{"title": p.title, "message": p.message} for p in prompts[:PROMPTS_MAX]]
+        await self._web.call(
+            "assistant.threads.setSuggestedPrompts",
+            channel_id=ref.conversation,
+            thread_ts=ref.thread_key,
+            prompts=offered,
+        )
 
     async def update(self, posted: Posted, payload: ir.Rendered) -> None:
         inventory.check_payload(payload)

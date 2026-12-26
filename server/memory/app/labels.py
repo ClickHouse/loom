@@ -59,11 +59,18 @@ from server.core.errors import (
     LoomServerError,
     ValidationError,
 )
-from server.core.label_scope import PERSON_ENTRY_PREFIX, RemovalRule, entry_namespace
+from server.core.label_scope import (
+    PERSON_ENTRY_PREFIX,
+    LapseReason,
+    Removal,
+    RemovalRule,
+    entry_namespace,
+)
 from server.core.logging_config import log_value
 from server.core.principals import PUBLIC
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
+from server.memory.api.models_declassify import LabelView, LapsedEntry
 from server.memory.api.models_labels import LABELS_MAX
 from server.memory.app import run_reads
 from server.memory.domain import labels as rules
@@ -1587,3 +1594,45 @@ async def reach_plan(org: str, reached: Mapping[str, Reached]) -> dict[str, Any]
             plan[n] = sorted(ids)[:room]
             room -= len(plan[n])
     return {"label_reach": plan}
+
+
+# Each target's lapsed removal entries as `view_of` read them, kept for the rows of one
+# answer: an answer of many rows reads each of its targets' once.
+Lapses = dict[str, Mapping[str, tuple[Removal, LapseReason]]]
+
+
+async def view_of(org: str, row: Any, lapses: Lapses | None = None) -> LabelView | None:
+    """The label a read serves with `row` (a mapping, or an object with the label columns
+    as attributes), a row the reader is served: its label namespaces, whether its label
+    holds a person's entry, and its removal entries that lapsed whose namespace the reader
+    holds, each with why. None for a row with neither a label entry nor a lapsed entry: no
+    reader learns of a label from a row it is not served. An answer of many rows passes
+    one `lapses` for them all."""
+    from server.auth import authz
+
+    get = row.get if isinstance(row, Mapping) else lambda c, d=None: getattr(row, c, d)
+    entries = [str(e) for e in get("input_namespaces", ()) or ()]
+    removed = sorted({str(e) for e in get("reach_removed", ()) or ()})
+    if not entries and not removed:
+        return None
+    lapsed: list[LapsedEntry] = []
+    if removed:
+        target = naming.target_of(str(get("namespace", "") or ""))
+        held = None if lapses is None else lapses.get(target)
+        if held is None:
+            try:
+                held = await namespace_labels.lapses(org, target)
+            except LabelStateUnavailable:
+                held = {}  # nothing is shown as lapsed while the summary cannot be read
+            if lapses is not None:
+                lapses[target] = held
+        for e in removed:
+            if e not in held:
+                continue
+            removal, reason = held[e]
+            if await authz.row_reach(org, removal.namespace, Role.VIEWER) is True:
+                lapsed.append(LapsedEntry(namespace=removal.namespace, reason=reason))
+    names, person = label_scope.label_names(entries)
+    if not names and not person and not lapsed:
+        return None
+    return LabelView(namespaces=names, person_only=person, lapsed=lapsed)

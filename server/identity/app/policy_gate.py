@@ -4,8 +4,9 @@ finds the namespace of the row it acts on is asked there too, after the handler'
 (`gate_namespace`). Every ask the transports' gate and a handler make for one call is
 made with the agent, user and session its ledger row is filed under, an empty one as it
 is: the ones a rule's leaves over the event trace read and the decision row carries.
-The ask for a lead answer of `code.symbol` and `code.grep`, which is judged as a call of
-its own op, is made with the same three (`kept_labels`, `server.code.app.lead`).
+The ask for a call a handler makes on its caller's behalf, judged as a call of its own op
+(a lead answer of `code.symbol` and `code.grep`, a composite read's part), is made with the
+same three (`admits_nested`).
 
 Three modes (`LOOM_POLICY_MODE`):
 
@@ -50,6 +51,7 @@ from server.core import request_work
 from server.core.background import TaskSet
 from server.core.errors import LoomServerError, caller_text, unverified_class
 from server.core.listed_names import quoted_scope
+from server.core.logging_config import request_id_var
 from server.identity.app import history_policy as _policy
 from server.identity.domain import policy_rules
 from server.operations.base import Operation, Role
@@ -392,6 +394,35 @@ def kept_labels() -> dict[str, str] | None:
     return dict(call.labels) if isinstance(call, _HeldCall) else None
 
 
+async def admits_nested(op: Operation, model: Any, org: str, namespace: str) -> bool:
+    """Whether the gate admits a call of `op` with the input `model` in (`org`,
+    `namespace`) that a handler makes on its caller's behalf (a code lead's leg, a
+    composite read's part), as the transports' gate would admit the same direct call:
+    False when an enforcing rule denies. It is asked under the agent, user and session the
+    ledger row of the call that made it is filed under (`kept_labels`), as that call is.
+    A `breadth_within` leaf is bound to the input's agent and user, `-` for an empty or
+    absent one, and to `-` for the session (`exposed_as`): the three a direct call of `op`
+    binds it to. Where the request holds no kept call (a pipeline, or the mode `off`) the
+    three of `exposed_as` are the labels too. The deny is returned, not raised: a caller
+    may run the gate shielded, to an end nothing awaits, where an exception would be left
+    unretrieved."""
+    exposed = (
+        getattr(model, "agent", None) or _SENTINEL,
+        getattr(model, "user_id", None) or _SENTINEL,
+        _SENTINEL,
+    )
+    labels = kept_labels()
+    if labels is None:
+        labels = dict(zip(("agent", "user_id", "session_id"), exposed, strict=True))
+    identity = {"org": org, "namespace": namespace, **labels, "exposed_as": exposed}
+    raw_args = model.model_dump(exclude_defaults=True)
+    try:
+        await gate(op, identity, raw_args, request_id=request_id_var.get() or "")
+    except PolicyForbiddenError:
+        return False
+    return True
+
+
 async def gate_row(op_name: str) -> None:
     """Judge the call by the rules of the namespace its handler's check noted
     (`request_work.note_row_namespace`), as `gate` judges a call that names its namespace.
@@ -433,6 +464,7 @@ async def gate_namespace(op_name: str, org: str, namespace: str) -> None:
 __all__ = [
     "HANDLER_ASKS",
     "PolicyForbiddenError",
+    "admits_nested",
     "context_for",
     "drain",
     "gate",

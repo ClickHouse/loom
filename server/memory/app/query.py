@@ -46,7 +46,7 @@ from server.memory.api.models_search import (
     MemoryAggregateOutput,
     _AggregateRow,
 )
-from server.memory.app import private_notes, scope_ended, serve_line
+from server.memory.app import labels, private_notes, scope_ended, serve_line
 from server.memory.app.code_state import read_states, set_states, wants_states
 from server.memory.app.decision_trust import apply_page_trust, wanted_trust_fields
 from server.memory.app.expiry import awaits_delete
@@ -477,6 +477,8 @@ async def _handle_memory_list(
         input, identity, tag_filter, _served, scope, namespace_version, ids
     )
     preview_chars = _preview_chars(input)
+    lapses: labels.Lapses = {}
+    label_views = {str(r.memory_id): await labels.view_of(input.org, r, lapses) for r in rows}
     out = MemoryListOutput(
         total=total,
         today=today,
@@ -486,6 +488,7 @@ async def _handle_memory_list(
             _MemoryListEntry(
                 memory_key=r.memory_key,
                 memory_id=str(r.memory_id),
+                label=label_views.get(str(r.memory_id)),
                 memory_type=r.memory_type,
                 confidence=r.confidence,
                 version=r.version,
@@ -1250,6 +1253,7 @@ async def handle_memory_bulk_get(
     # sees identity, lifecycle, sensitivity, attestation and code links without N gets. The
     # conflict verdict is left to memory.get.
     fetched: dict[str, tuple[MemoryRow, MemoryGetOutput]] = {}
+    lapses: labels.Lapses = {}
     for r in rows:
         canonical_key = canonical.get(r.memory_key)
         out = row_output(
@@ -1258,6 +1262,7 @@ async def handle_memory_bulk_get(
             canonical_key=canonical_key,
             duplicate_of=duplicate_of_shown(r, canonical_key),
             superseded_by=successors.get(str(r.memory_id), ""),
+            label=await labels.view_of(input.org, r, lapses),
         )
         out._projection = keep
         fetched[r.memory_key] = (r, out)

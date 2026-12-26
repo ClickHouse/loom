@@ -3550,14 +3550,14 @@ not shown), **Progress** (how far its current listing has come, in the words the
 Progress column gives a listing: "40 of ~120,000 documents, 2 pages so far · 1,210/h"; a
 re-derivation's progress, which that column shows while no listing is counted, is not
 shown here), **Success age / bound** (the time since its last successful sync against the
-age its copies may reach before it reads as behind: "2h 0m / 3h 0m"; a failing source keeps
-ageing), upstream rate in a namespace you administer, **Failures** (its failed items by
-class: "3 failed (item) · 5 queued", or "none") and **Probe** (how its last probe ended,
-why, and when: "Failed ×3: credential refused"), with the last error under the state. A line above the table totals the sources
-and the failing ones among them ("7 sources · 2 failing"). **Live sources** lists live
-sources with their engine, breaker and outcomes of the last 24 hours, the three largest
-first. For an org or platform admin a line above the
-synced table says how many sync turns each pod that runs them runs at once
+age its copies may reach before it reads as behind: "2h 0m / 3h 0m"; a failing source
+keeps ageing), upstream rate in a namespace you administer, **Failures** (its failed items
+by class: "3 failed (item) · 5 queued", or "none") and **Probe** (how its last probe
+ended, why, and when: "Failed ×3: credential refused"), with the last error under the
+state. A line above the table totals the sources and the failing ones among them ("7
+sources · 2 failing"). **Live sources** lists live sources with their engine, breaker and
+outcomes of the last 24 hours, the three largest first. For an org or platform admin a
+line above the synced table says how many sync turns each pod that runs them runs at once
 (`knowledge_source_sync_concurrency`), read again with the rows.
 
 An org or platform admin reads the org's sources a page at a time with **Previous** and
@@ -3575,14 +3575,14 @@ last 7 days.
 A namespace admin reads the namespaces they administer five at a time, with **Show more**,
 from each namespace's own lists, and the totals line counts the rows loaded. Those lists
 give a source's state, success age and bound only when it is shown to every reader of its
-namespace, so a mirrored, connected, crawl or worker's source reads "—" in those cells. Both
-paths show the first complete listing and the progress that the source's
+namespace, so a mirrored, connected, crawl or worker's source reads "—" in those cells.
+Both paths show the first complete listing and the progress that the source's
 `knowledge.source.list` entry answers the caller; a server that does not report them shows
-"—". The
-live table lists the live sources registered in those namespaces, up to 1,000 of each: a
-line above the table names a namespace that answered 1,000. The tab reads the rows shown
-again every 30 seconds, only the first five namespaces on a namespace admin's tab, and a
-failed refresh keeps the rows with a line that names when they were read and **Retry**.
+"—". The live table lists the live sources registered in those namespaces, up to 1,000 of
+each: a line above the table names a namespace that answered 1,000. The tab reads the rows
+shown again every 30 seconds, only the first five namespaces on a namespace admin's tab,
+and a failed refresh keeps the rows with a line that names when they were read and
+**Retry**.
 
 Each row of the workers' table says what the worker does and its state:
 **Healthy**, **Degraded**, a count of consecutive failures, **Stalled — overdue for a
@@ -3646,8 +3646,10 @@ of the namespaces the reader administers, newest first, 50 a page. It shows to a
 to an admin of any namespace of the org, whichever namespace is picked, and to nobody else. The
 filters are labelled by what they match: **Namespace** (every namespace the reader administers
 by default), **Reader (exact principal)**, **Person (as reader, person read for or audience)**,
-**Bot**, **Source**, **Item kind** with **Item key**, and **Request id**; **Apply filters** sends
-them. The window is the page's **Time window**. The table always shows the time, namespace,
+**Bot**, **Source**, **Item kind** with **Item key**, **Request id** and **Run id**; **Apply
+filters** sends them. An address with `?run_id=` opens the tab filtered by that run, as a
+labelled output's **Reads of this run** link does, and the address follows the run filter
+applied. The window is the page's **Time window**. The table always shows the time, namespace,
 operation and item, and of the source, leg, credential, bot, reader, person read for and
 audience columns only those that hold a value on the query's first page; the choice holds
 across **Next** and **Previous** until a filter or the window changes. A row's **Open request**
@@ -3902,6 +3904,32 @@ The To decide tabs, in order:
   opens there on **Marked wrong**. While a replica still runs a build without the list,
   the tab says so.
 - **Learnings**: learnings proposed for promotion, with the curator's drafted answers.
+- **Labelled outputs**: the rows an agent derived from namespaces that some readers of
+  their target cannot read, which stay hidden from those readers until they are
+  declassified ([labels](../architecture/labels.md#labelled-outputs)). It is offered to a
+  caller whose `/v1/whoami` answers `declassifies: true` (it holds the declassify role of a
+  namespace a label names, or answers for a target that holds derived rows or asks for
+  review), and to the namespace's admin, under **Browse** while nothing waits for their
+  review. Its count is one `namespace.worklist` read of the `labelled_output` kind, which
+  the rail's badge adds to the Review queue count; on a namespace that holds no memory,
+  such as a collection, it is the page's one tab, and the rail lists Review queue there
+  for such a caller alone. **Waiting for review** lists the runs whose rows wait, each
+  opening the dry run of that run's rows, or of its Declared complete writes with **Mark
+  reviewed**. Under it, **Rows** and **Removal lapsed** list a label namespace's rows,
+  each with its cited items and how many it cites that the caller cannot read, and
+  **Declared complete** and **External content** list a target's writes, with a target
+  admin's count of the rows it cannot read; a write's **Declassify** drops the namespaces
+  of its label whose declassify role the caller holds, and **Mark reviewed** marks its
+  run's writes reviewed, those made in no run included. A row written in a run links
+  **Reads of this run** to the Audit log's [Reads tab](#the-admin-drawer) filtered by that
+  run, for a caller that tab is shown to. A row whose label names a namespace the caller
+  does not read shows how many in place of its title.
+  **Declassify** opens the dry run (`governance.declassify`): its count, the titles the
+  caller reads, the rest grouped, and the namespaces dropped; the confirm sends the dry
+  run's hash, and a selection that changed since is refused, read again and shown with
+  "The selection changed; review the new count before confirming." A run with more rows
+  than one call takes (`declassify_rows_max`) is declassified in parts: the dialog takes a
+  written-from and written-before time and dry-runs the run's rows written in that range.
 - **Other**: what waits in the worklist kinds that have no tab of their own (memories a
   person contradicted, misleading memories, evidence that changed, stale document
   sections, team vocabulary terms and verifications, overdue stewardship reviews, suite

@@ -27,7 +27,7 @@ DIRECTORY = (
     "procedures, collections or inboxes"
 )
 OTHER_RECORD = (
-    "a record of a kind the receipt store does not model (a task, run, question, "
+    "a record of a kind the receipt store does not model (a task, run, answer label, question, "
     "conversation, structured record, tracker item, report, correction, dataset, digest, "
     "working-memory block or session brief)"
 )
@@ -123,6 +123,7 @@ _DIRECTORY_OPS: Final = (
 )  # fmt: skip
 
 _OTHER_RECORD_OPS: Final = (
+    "assistant.feedback.list",
     "conversation.get", "conversation.list", "conversation.list_saved_messages",
     "conversation.search", "conversation.search_saved_messages", "conversation.threads",
     "knowledge.corrections.apply", "knowledge.corrections.cancel",

@@ -59,6 +59,7 @@ _COLUMNS = [
     "source_id",
     "leg",
     "credential_mode",
+    "run_id",
 ]
 
 
@@ -83,6 +84,7 @@ def _receipt(namespace: str, n: int, *, org: str = ORG, **values: Any) -> dict[s
         "source_id": "",
         "leg": "indexed",
         "credential_mode": "",
+        "run_id": "",
         **values,
     }
 
@@ -266,6 +268,9 @@ def test_each_filter_returns_exactly_the_rows_it_matches(
         _receipt(ns, 4, source_id="src-1", kind="document", item_key="https://example.com/a"),
         _receipt(ns, 5, request_id="req-shared"),
         _receipt(ns, 6, request_id="req-shared"),
+        _receipt(ns, 7, run_id="run-1"),
+        _receipt(ns, 8, run_id="run-1"),
+        _receipt(ns, 9, run_id="run-2"),
     ]
     _insert(ch_client, "loom.read_receipts", rows)
     token = _admin(ns)
@@ -284,6 +289,7 @@ def test_each_filter_returns_exactly_the_rows_it_matches(
         "https://example.com/a"
     ]
     assert keys(request_id="req-shared") == ["k5", "k6"]
+    assert keys(run="run-1") == ["k7", "k8"]
     # A window that holds none of them.
     now = datetime.now(UTC)
     earlier = {"since": (now - timedelta(hours=3)).isoformat()}

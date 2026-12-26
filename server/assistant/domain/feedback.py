@@ -25,7 +25,9 @@ MAX_CITED_ITEMS: Final = 64  # not a setting: bounds one answer row's array
 # answer_feedback_note_chars, the setting that lowers it
 MAX_NOTE_CHARS: Final = 8000
 EPOCH: Final = datetime(1970, 1, 1)  # closed_at of an open label
-LIST_WINDOW_DAYS: Final = 30  # the list's default window before `until`
+# not a setting: the list's default window before `until`, which the request schema's
+# description of `since` states as 30 days; a caller widens it with `since`
+LIST_WINDOW_DAYS: Final = 30
 MAX_LIST_LIMIT: Final = 200  # not a setting: the most answers one list page holds
 # A person's label outranks automation's, which outranks the judge's.
 _RANK: Final[Mapping[str, int]] = {"person": 3, "automation": 2, "judge": 1}
