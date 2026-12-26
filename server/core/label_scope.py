@@ -1816,6 +1816,11 @@ _RUN_READS = (
     "the namespaces each run read and the people it read as or for: names and subjects, "
     "no content, read only to label the run's writes"
 )
+_ANSWER_FEEDBACK = (
+    "an assistant answer's record and its labels: the answer's hash, the names and item "
+    "keys of the namespaces it read, and each labeler's own note; never served as content, "
+    "and a namespace erasure deletes every row that names the namespace"
+)
 
 UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
     {
@@ -2068,5 +2073,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         "loom.label_item_sets": _LABEL_STATE,
         "loom.label_removals": _LABEL_STATE,
         "loom.run_reads": _RUN_READS,
+        "loom.answer_feedback": _ANSWER_FEEDBACK,
     }
 )

@@ -7,10 +7,12 @@ reference inside fenced or inline code, an HTML comment or a quoted line, or aft
 negation such as "does not close", names nothing. A bare `#12` names the change's own
 repository. Each reference becomes a `fixes` link from the change to the issue, asserted in
 the code namespace by the closing extractor and owned by `owner_of(<change address>)`, an
-address no document holds, so a source's derive of the change's own document never meets
-these rows. A reference into the change's own repository is strong (the one trust entry); a
-reference to another repository's issue is a lead to that issue, never closure of an issue
-of this repository. Pure: no I/O.
+address where a caller's write stores no document
+(`document_review.refuse_reserved_address`), so a source's derive of the change's own
+document never meets these rows, and a document an exempt route stored there leaves them
+as they are (`item_links_write._at_closing_owner`). A reference into the change's own
+repository is strong (the one trust entry); a reference to another repository's issue is
+a lead to that issue, never closure of an issue of this repository. Pure: no I/O.
 """
 
 from __future__ import annotations
@@ -38,7 +40,8 @@ CLOSING_RELATION: Final = "fixes"
 # The asserter's source key. No knowledge source's key equals it: a source's name matches
 # `SOURCE_NAME_RE` and its id is a uuid, neither of which holds a '.'.
 CODE_SOURCE_KEY: Final = "code.closing"
-# The owners of the links and records: never a document's address.
+# The owners of the links and records: an address where a caller's write stores no
+# document.
 OWNER_PREFIX: Final = "code:closing/"
 # The class a change's derivation record digests the closing rule under.
 CLOSING_CLASS: Final = "closing"

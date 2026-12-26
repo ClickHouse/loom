@@ -1,12 +1,20 @@
-"""Wire models of `assistant.ask`: one question to the Loom assistant, answered whole."""
+"""Wire models of `assistant.ask`, one question to the Loom assistant answered whole, and
+of `assistant.feedback.submit`, a label on an answer's run."""
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import BaseModel, Field, model_validator
 
 from server.assistant.domain.citation_fields import CITATION_TAGS_MAX, SNIPPET_CHARS, DateKind
+from server.assistant.domain.feedback import (
+    MAX_NOTE_CHARS,
+    RUN_ID_PATTERN,
+    AnswerLabel,
+    LabelerKind,
+)
 from server.assistant.domain.fitting import Speaker, default_speaker
 from server.assistant.domain.limits import (
     MAX_HISTORY,
@@ -133,7 +141,15 @@ class AskOptions(BaseModel):
         default=None,
         description=(
             "Namespaces to read besides the home namespace (`@me`: your personal "
-            "collection); omitted or [] reads the home namespace only."
+            "collection); omitted reads its default answer set, [] the home namespace only."
+        ),
+    )
+    live: bool | None = Field(
+        default=None,
+        description=(
+            "Live data in this answer: null offers the named live operations of the "
+            "namespaces it reads, when they hold any; true also has its searches read their "
+            "live sources; false does neither."
         ),
     )
 
@@ -231,17 +247,18 @@ class CitationDocSet(BaseModel):
 class AssistantCitation(BaseModel):
     """One citation an answer wrote, as Loom checked it when the answer ended."""
 
-    kind: Literal["memory", "doc", "help", "code", "sql"]
+    kind: Literal["memory", "doc", "help", "code", "sql", "live"]
     # The citation as the answer wrote it.
     text: str
     # True when the answer's own tool calls read the memory key or ran the statement, or
     # the document or this build's documentation page holds the section, or a code
-    # result returned the cited path and line span.
+    # result returned the cited path and line span, or one live call of the answer
+    # answered (`ok` or `partial`) under the cited receipt digest.
     verified: bool = False
     # Why it is not verified ('' when it is).
     reason: str = ""
-    # The memory key, document source, documentation page or code path it names ('' for
-    # sql).
+    # The memory key, document source, documentation page or code path it names, the
+    # operation of a verified live citation ('' for sql).
     ref: Annotated[str, CONTENT] = ""
     # For a verified help citation, the section's anchor on its rendered page; '' for the
     # whole page and for every other kind.
@@ -274,13 +291,20 @@ class AssistantCitation(BaseModel):
         default="", description="How far readers may rely on the item's source, as graded."
     )
     complete: bool = Field(
-        default=False, description="True when the read covered the cited item completely."
+        default=False,
+        description=(
+            "True when the read covered the cited item completely; for live, when the call "
+            "answered ok with every row, not truncated."
+        ),
     )
     origin: Annotated[dict[str, Any] | None, CONTENT] = Field(
         default=None, description="Where the cited passage sits in its item (its locator)."
     )
     namespace: str = Field(default="", description="The namespace the read found the item in.")
-    source: str = Field(default="", description="The name of the source that wrote the item.")
+    source: str = Field(
+        default="",
+        description="The name of the source that wrote the item, or the live source a call ran on.",
+    )
     source_kind: str = Field(default="", description="The kind of that source, such as wiki.")
     tags: Annotated[list[str], CONTENT] = Field(
         default_factory=list,
@@ -309,6 +333,27 @@ class AssistantCitation(BaseModel):
             "empty for a knowledge.query read."
         ),
     )
+    # Live citations only ('' or null otherwise), from the call the citation verified
+    # against: what the rows answered, never the rows.
+    operation: str = Field(
+        default="",
+        description="For live: the operation, as <namespace>/<live source>/<operation>.",
+    )
+    operation_title: str = Field(
+        default="",
+        description=(
+            "For live: the operation's title, when the answer offered the operation; '' otherwise."
+        ),
+    )
+    parameter_digest: str = Field(
+        default="", description="For live: the digest of the operation and its bound parameters."
+    )
+    fetched_at: datetime | None = Field(
+        default=None, description="For live: when the live source read the rows."
+    )
+    row_count: int | None = Field(
+        default=None, ge=0, description="For live: how many rows the call's reply carried."
+    )
 
 
 # How sure an answer's cost is: every part reported by its provider, some of it an estimate
@@ -331,7 +376,8 @@ class AssistantUsage(BaseModel):
 
 
 class AssistantCompletion(BaseModel):
-    """How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome.
+    """How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome, and
+    whether its run takes a label.
 
     Sent once the answer ended and its checks passed."""
 
@@ -355,8 +401,9 @@ class AssistantCompletion(BaseModel):
     tool_calls: int = Field(
         ge=0,
         description=(
-            "The tool calls its tool budget counted: host context and calls refused as the "
-            "model can correct; not repeats or calls refused after the wrap-up."
+            "The tool calls its tool budget counted: host context, each call of a live "
+            "request and calls refused as the model can correct; not repeats or calls "
+            "refused after the wrap-up."
         ),
     )
     run_id: str = Field(description="The answer's id: its tool calls' run_id on the ledger.")
@@ -379,6 +426,21 @@ class AssistantCompletion(BaseModel):
             "What a client does with the answer: ok, ok_partial, ok_unsupported, no_answer or "
             "needs_choice, in the vocabulary of an error's detail.outcome."
         )
+    )
+    feedback_recorded: bool = Field(
+        default=False,
+        description=(
+            "Whether the answer's record was stored, so assistant.feedback.submit can label "
+            "its run."
+        ),
+    )
+    feedback_note_chars: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Characters a feedback note may hold now (answer_feedback_note_chars); 0 when the "
+            "run takes no label or the server takes no note."
+        ),
     )
 
     @model_validator(mode="after")
@@ -470,6 +532,43 @@ class AssistantAskOutput(AudienceEcho):
     # The namespaces this answer read, the home namespace first: exactly what its token
     # holds. Null from a build that reads the home namespace alone.
     namespaces_read: list[str] | None = None
-    # The requested namespaces left out: unknown, unreadable, outside the audience or not
-    # delegable, counted together and never named.
+    # The namespaces of the answer's set (those named, or the home namespace's default set)
+    # left out: unknown, unreadable, outside the audience or not delegable, counted
+    # together and never named.
     namespaces_unread_count: int | None = Field(default=None, ge=0)
+    # The `live` option this answer applied; null when the request left it unset.
+    live: bool | None = None
+
+
+class AssistantFeedbackSubmitInput(BaseModel):
+    org: str
+    run_id: str = Field(
+        ...,
+        pattern=RUN_ID_PATTERN,
+        description="The answer's run id: `run_id` on assistant.ask, `id` on the chat stream.",
+    )
+    label: AnswerLabel = Field(
+        ...,
+        description=(
+            "correct, partly_correct, wrong, unsure, or retracted to withdraw your label."
+        ),
+    )
+    note: str = Field(
+        "",
+        max_length=MAX_NOTE_CHARS,
+        description=(
+            "Your note on what the answer should have said, at most "
+            "answer_feedback_note_chars characters (2,000 by default); empty by default."
+        ),
+    )
+
+
+class AssistantFeedbackSubmitOutput(BaseModel):
+    # The answer's run id, as sent.
+    run_id: str
+    # The label stored.
+    label: AnswerLabel
+    # person or automation, from the credential.
+    labeler_kind: LabelerKind
+    # When the server stored the label.
+    recorded_at: datetime

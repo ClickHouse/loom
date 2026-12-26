@@ -121,7 +121,7 @@ def test_a_call_past_the_tool_share_is_refused_and_the_answer_wraps_up(
             ANSWER,
         ],
         tools_answer=_sent(sent),
-        live=True,
+        progress=True,
         assistant_max_tool_calls=8,
     )
     assert len(sent) == 6 and refused not in [args for _, args in sent]
@@ -235,7 +235,7 @@ def test_a_turn_past_the_step_share_wraps_up_before_it_is_sent(
         "When do deploys freeze?",
         turns=[_searches("a"), _searches("b"), _searches("c"), ANSWER],
         tools_answer=_sent([]),
-        live=True,
+        progress=True,
         assistant_max_steps=4,
     )
     assert ticks == ["steps"]
@@ -308,7 +308,7 @@ def test_an_answer_that_fits_its_budgets_never_wraps_up(monkeypatch: pytest.Monk
         "When do deploys freeze?",
         turns=[_searches("a"), ANSWER],
         tools_answer=_sent([]),
-        live=True,
+        progress=True,
     )
     assert ticks == [] and _of(events, "loom.wrap_up") == []
     assert not answer.wrapped_up and answer.not_checked == []
@@ -378,7 +378,7 @@ def test_the_hard_budgets_still_end_a_wrap_up_that_does_not_fit(
         "When do deploys freeze?",
         turns=turns,
         tools_answer=_sent([]),
-        live=True,
+        progress=True,
         **overrides,
     )
     assert events[-1]["error"]["reason"] == reason

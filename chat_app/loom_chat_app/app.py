@@ -129,7 +129,14 @@ async def _serve(
     callback_served = asyncio.create_task(callback.run()) if callback is not None else None
     checking = asyncio.create_task(readiness.run(stop))
     events = asyncio.create_task(
-        intake.run(adapter, turns, scheduler.wake, automations=automations)
+        intake.run(
+            adapter,
+            turns,
+            scheduler.wake,
+            automations=automations,
+            edit_window_s=cfg.ui.edit_window_s,
+            on_stop=runner.progress.on_stop,
+        )
     )
     scheduling = asyncio.create_task(scheduler.run())
     stopped = asyncio.create_task(stop.wait())

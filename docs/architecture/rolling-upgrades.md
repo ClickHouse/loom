@@ -21463,7 +21463,96 @@ in ClickHouse as before.
      its chunks without the copied vectors; the mixed-version gate checks that N stores
      the vector in both tables while N-1 serves and in the copy alone once it stops.
 
-882. **A worker turn's uploads in batches** (`knowledge.source.worker.put_batch`;
+882. **An assistant answer's record and its labels** (`loom.answer_feedback`, migration
+     `442_answer_feedback.sql`; `feedback_store.ANSWER_FEEDBACK_MIGRATION`): N-1's erasure
+     saga has no step for the table, so N writes no row while any live replica has a
+     schema version below 442, or no heartbeat has been read. Until then an answer streams
+     with no record (its completion's `feedback_recorded` false, counted in
+     `loom.answer.record_failures`), and `assistant.feedback.submit` answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) before it reads the run. N-1
+     answers the operation as unknown (404), and a label on a run N-1 answered answers
+     404, since that run has no record. N-1 neither reads nor erases the rows, so before a
+     rollback delete them, and again once every N process has exited
+     ([assistant](assistant.md#rolling-upgrades)). `tests/unit/test_answer_record.py` and
+     `tests/unit/test_answer_feedback_ops.py` check the gate. The mixed-version gate runs
+     N's offline assistant: while N-1 serves it checks N's unrecorded answer, N's 503 and
+     N-1's 404; once N-1 stops, N's next answer recorded and labelled and N's 404 for the
+     run it left unrecorded; beside an N-1 with the table, an answer recorded at once.
+
+883. **A namespace's default answer set** (`443_namespace_answer_defaults.sql`, and the
+     namespace registry's `173_namespace_answer_defaults.sql` under the Postgres
+     authority; `answer_defaults.ANSWER_DEFAULTS_MIGRATION`): a namespace gains
+     `assistant_default_namespaces`, the namespaces an answer on it reads when its request
+     names none. Under the ClickHouse authority N-1's `namespace.register` writes the row
+     without the column, which resets the set; under the Postgres authority N-1's upsert
+     replaces only the columns it names (`pg_registry._upsert_sql`), so the set keeps its
+     stored value. N-1 answers an assistant request that names no namespaces from the home
+     namespace alone, and N from the home namespace and its default set. So N changes the
+     set, through `namespace.register` or `collection.settings_set`, only once
+     `machines.fleet_at` says every live replica runs the migration: until then the call
+     answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30) and
+     writes nothing. A call that sends the stored set, or none, and a dry run wait for
+     nothing. N reads a row N-1 wrote under the ClickHouse authority, which holds the
+     column's default, as an empty set, and N's `registry_row` carries the stored set on
+     every other write. N-1 ignores the field and names it in `ignored_args`;
+     `APPLIED_FIELDS` names it on both ops, told by `ignored_args` alone, so the SDKs raise
+     their not-applied error on N-1's answer to a `namespace.register`, or to a
+     `collection.settings_set` that sends another setting too, and `loom namespace set`
+     exits 1. N-1 answers 422 `VALIDATION_FAILED` ("supply at least one collection
+     setting") to a `collection.settings_set` that sends the set alone. A rollback leaves
+     the column, which N-1 does not serve; after it, under the ClickHouse authority an
+     N-1 `namespace.register` resets a set stored while N served, and under the Postgres
+     authority keeps it. `tests/unit/test_answer_defaults.py` and
+     `tests/unit/test_collection_settings_set.py` check the gate, and the mixed-version
+     gate checks N-1's `ignored_args`, N's 503 while N-1 serves and that N stores nothing.
+
+884. **A caller's write stores no document where the code plane keeps a change's closing
+     links** (no migration; no stored form changes). N keeps each merged change's `fixes`
+     links and its derivation record under `code:closing/<change address>` in the code
+     namespace ([closure in the code plane](links.md#closure-in-the-code-plane)). N
+     refuses a caller's document write at such an address, whether or not a document
+     is live there, with 422 `closing_address`: an add, an upsert, a bulk add, an
+     ingest, a metadata edit, a move, a restore, a data set approval and a draft's
+     publish. A delete, a bulk delete, a duplicate resolution and a draft's reject still
+     act there. N-1 stores and rewrites a document there. Each of N-1's link waves over
+     that document, a write's or a catch-up's, writes the document's record over the
+     change's, as a newer version of the address's one record row, and tombstones the
+     closing extractor's links; its deletion of the document retracts them and marks the
+     record retracted, a failed wave marks the record `pending` under no source name, and
+     its privacy purge of the document deletes the change's links and record. The
+     change's closure is then empty until the ledger next changes, when N's catch-up reads
+     the records, finds the change behind and derives it again. N lists and searches such
+     a document, refuses its writes and removes it. Every wave of N over it leaves the
+     change's links and record as they are (`item_links_write._at_closing_owner`): its
+     writes and deletions, its catch-up, and its alias repair, which sends a record N-1's
+     failed wave left `pending` through `catch_up_wave` and so gives the document its
+     alias without writing a record; that record reads `pending`, and the repair visits it
+     at each check, until the closing catch-up derives the change again. N's privacy
+     purge of the document keeps the closing extractor's links, and keeps the change's
+     record only while no record of the document is newer
+     (`document_purge._closing_records`): where N-1's wave wrote the newest, it deletes
+     the change's versions too, so the closure stays empty until the ledger next changes,
+     rather than serve the change's older record, which the catch-up would read as
+     derived. Nothing is stored, so a rollback needs no step: N-1 then stores at the
+     address again.
+     `tests/unit/test_code_closing_address.py`, `tests/unit/test_code_closing.py` and
+     `tests/unit/test_document_purge_store.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+885. **An assistant answer's quality trail** (no migration): nothing is gated and nothing
+     stored changes. Once the checks of an answer that is not mirrored ran, N's
+     `assistant.ask` rows in `loom.agent_events` carry `out_support`, `out_abstain`,
+     `out_check_failed`, `out_words` and `out_long_sentences`; N-1's never do, and a
+     reader takes an absent arg as unknown. N exports `loom.answer.support`,
+     `loom.answer.feedback` and `loom.config.changed_at_seconds` and N-1 none of them, so
+     while both serve, the share `LoomAnswerQualityShift` compares covers N's answers
+     alone and the change it reads is N's first start. How an answer is checked and
+     graded, and what it answers, are the same on both builds. A rollback leaves the args
+     on the rows already written.
+     `tests/unit/test_native_assistant.py` and `tests/unit/test_answer_metrics.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+886. **A worker turn's uploads in batches** (`knowledge.source.worker.put_batch`;
      `put_batch` in the `server_features` of every `knowledge.source.worker.claim`
      answer; no migration). The op is new: N-1 answers it 404 as an op it does not
      serve, and its claim answer lists no `put_batch`. A worker of N sends batches only
@@ -21595,6 +21684,14 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   stopped, the add passes the gate and the probe refuses its placeholder credential with
   a 422 `CREDENTIAL_REFUSED` (`recording_scope_waits_for_the_fleet`, rule 620; skipped
   where the base build has the migration);
+- while a base build without the answer feedback table serves, this build's offline
+  assistant answers with no record (its completion's `feedback_recorded` false), this
+  build answers `assistant.feedback.submit` with a 503 `OVERLOADED` `rollout_incomplete`
+  and a 30-second retry, and the base build answers it as 404; once the base build has
+  stopped, this build records its next answer and takes its asker's label, and answers a
+  label on the run it left unrecorded as 404 `RESOURCE_NOT_FOUND`; beside a base build
+  with the table, it records an answer at once (`answer_feedback_waits_for_the_fleet`,
+  rule 882);
 - while a base build without the access lists gate serves, this build answers
   `ops.capabilities` with `access_lists: pending`, refuses
   `knowledge.source.worker_assign` and its preview with `access: mirrored` with a 503
@@ -21759,7 +21856,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the op answers a batch 404, the answer on which the worker sends the rest of its turn
   by put, none past the turn's deadline, and stores the batch's document by put; this
   build then stores the document's next revision in a batch (`put_batch_across`, rule
-  882; skipped where the base build lists `put_batch` or serves no worker turn);
+  886; skipped where the base build lists `put_batch` or serves no worker turn);
 - a worker turn the base build claimed, whose claim answer does not list
   `api_version_hold`, ends `mapping_changed` with no `observed_api_version`; the base
   build answers that last commit ok, and this build shows the source blocked as

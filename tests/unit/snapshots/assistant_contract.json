@@ -199,6 +199,19 @@
           "title": "Include Per Item",
           "x-mcp-hidden": true
         },
+        "live": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Live data in this answer: null offers the named live operations of the namespaces it reads, when they hold any; true also has its searches read their live sources; false does neither.",
+          "title": "Live"
+        },
         "namespace": {
           "title": "Namespace",
           "type": "string"
@@ -219,7 +232,7 @@
             }
           ],
           "default": null,
-          "description": "Namespaces to read besides the home namespace (`@me`: your personal collection); omitted or [] reads the home namespace only.",
+          "description": "Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads its default answer set, [] the home namespace only.",
           "title": "Namespaces"
         },
         "org": {
@@ -278,7 +291,7 @@
             },
             "complete": {
               "default": false,
-              "description": "True when the read covered the cited item completely.",
+              "description": "True when the read covered the cited item completely; for live, when the call answered ok with every row, not truncated.",
               "title": "Complete",
               "type": "boolean"
             },
@@ -313,13 +326,28 @@
               "title": "Doc Sets",
               "type": "array"
             },
+            "fetched_at": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For live: when the live source read the rows.",
+              "title": "Fetched At"
+            },
             "kind": {
               "enum": [
                 "memory",
                 "doc",
                 "help",
                 "code",
-                "sql"
+                "sql",
+                "live"
               ],
               "title": "Kind",
               "type": "string"
@@ -342,6 +370,18 @@
               "title": "Namespace",
               "type": "string"
             },
+            "operation": {
+              "default": "",
+              "description": "For live: the operation, as <namespace>/<live source>/<operation>.",
+              "title": "Operation",
+              "type": "string"
+            },
+            "operation_title": {
+              "default": "",
+              "description": "For live: the operation's title, when the answer offered the operation; '' otherwise.",
+              "title": "Operation Title",
+              "type": "string"
+            },
             "origin": {
               "anyOf": [
                 {
@@ -356,6 +396,12 @@
               "description": "Where the cited passage sits in its item (its locator).",
               "title": "Origin"
             },
+            "parameter_digest": {
+              "default": "",
+              "description": "For live: the digest of the operation and its bound parameters.",
+              "title": "Parameter Digest",
+              "type": "string"
+            },
             "reason": {
               "default": "",
               "title": "Reason",
@@ -366,6 +412,20 @@
               "title": "Ref",
               "type": "string"
             },
+            "row_count": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For live: how many rows the call's reply carried.",
+              "title": "Row Count"
+            },
             "snippet": {
               "default": "",
               "description": "The passage of the cited item that a provider citation points at, else the start of its text, at most 200 characters.",
@@ -375,7 +435,7 @@
             },
             "source": {
               "default": "",
-              "description": "The name of the source that wrote the item.",
+              "description": "The name of the source that wrote the item, or the live source a call ran on.",
               "title": "Source",
               "type": "string"
             },
@@ -436,7 +496,7 @@
           "type": "object"
         },
         "AssistantCompletion": {
-          "description": "How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome.\n\nSent once the answer ended and its checks passed.",
+          "description": "How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome, and\nwhether its run takes a label.\n\nSent once the answer ended and its checks passed.",
           "properties": {
             "cost_status": {
               "description": "reported, estimated (part of the cost is a reservation) or unknown.",
@@ -471,6 +531,19 @@
               "default": false,
               "description": "Whether a model turn was sent with a reasoning effort; false where none was.",
               "title": "Effort Applied",
+              "type": "boolean"
+            },
+            "feedback_note_chars": {
+              "default": 0,
+              "description": "Characters a feedback note may hold now (answer_feedback_note_chars); 0 when the run takes no label or the server takes no note.",
+              "minimum": 0,
+              "title": "Feedback Note Chars",
+              "type": "integer"
+            },
+            "feedback_recorded": {
+              "default": false,
+              "description": "Whether the answer's record was stored, so assistant.feedback.submit can label its run.",
+              "title": "Feedback Recorded",
               "type": "boolean"
             },
             "model": {
@@ -513,7 +586,7 @@
               "type": "integer"
             },
             "tool_calls": {
-              "description": "The tool calls its tool budget counted: host context and calls refused as the model can correct; not repeats or calls refused after the wrap-up.",
+              "description": "The tool calls its tool budget counted: host context, each call of a live request and calls refused as the model can correct; not repeats or calls refused after the wrap-up.",
               "minimum": 0,
               "title": "Tool Calls",
               "type": "integer"
@@ -1711,6 +1784,18 @@
           "$ref": "#/$defs/AssistantHistoryUsed",
           "description": "How many earlier messages with text the model read, whole or cut, how many were left out to fit the history budget, and how many it read were cut."
         },
+        "live": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Live"
+        },
         "mirrored": {
           "default": false,
           "description": "True when this answer is private to the caller's protected session; false by default.",
@@ -2117,6 +2202,19 @@
       ]
     },
     {
+      "category": "configuration",
+      "next_step": "This namespace's default answer set is longer than the limit of {limit}; an admin must shorten it.",
+      "outcome": "misconfigured",
+      "retryable": false,
+      "row": "default_namespaces",
+      "when": [
+        [
+          "VALIDATION_FAILED",
+          "default_namespaces_over_limit"
+        ]
+      ]
+    },
+    {
       "category": "input",
       "next_step": "The request's turn key is invalid.",
       "outcome": "misconfigured",
@@ -2412,6 +2510,8 @@
           "cost_usd": 0.0,
           "duration_ms": 0,
           "effort_applied": false,
+          "feedback_note_chars": 0,
+          "feedback_recorded": false,
           "model": "fake-echo-1",
           "outcome": "no_answer",
           "queue_ms": 0,
@@ -2625,13 +2725,18 @@
             "date": "2026-03-02T09:30:00+00:00",
             "date_kind": "modified",
             "doc_sets": [],
+            "fetched_at": null,
             "kind": "doc",
             "link": "https://wiki.example.com/handbook/deploys",
             "modified_at": "2026-03-02T09:30:00+00:00",
             "namespace": "acme-handbook",
+            "operation": "",
+            "operation_title": "",
             "origin": null,
+            "parameter_digest": "",
             "reason": "",
             "ref": "handbook/deploys.md",
+            "row_count": null,
             "snippet": "Deploys freeze from Friday noon until Monday morning.",
             "source": "team-wiki",
             "source_kind": "wiki",
@@ -2726,6 +2831,8 @@
           "cost_usd": 0.0,
           "duration_ms": 0,
           "effort_applied": false,
+          "feedback_note_chars": 0,
+          "feedback_recorded": false,
           "model": "fake-echo-1",
           "outcome": "ok",
           "queue_ms": 0,
@@ -3001,13 +3108,18 @@
             "date": "2026-03-02T09:30:00+00:00",
             "date_kind": "modified",
             "doc_sets": [],
+            "fetched_at": null,
             "kind": "doc",
             "link": "https://wiki.example.com/handbook/deploys",
             "modified_at": "2026-03-02T09:30:00+00:00",
             "namespace": "acme-handbook",
+            "operation": "",
+            "operation_title": "",
             "origin": null,
+            "parameter_digest": "",
             "reason": "",
             "ref": "handbook/deploys.md",
+            "row_count": null,
             "snippet": "Deploys freeze from Friday noon until Monday morning.",
             "source": "team-wiki",
             "source_kind": "wiki",
@@ -3115,6 +3227,8 @@
           "cost_usd": 0.0,
           "duration_ms": 0,
           "effort_applied": false,
+          "feedback_note_chars": 0,
+          "feedback_recorded": false,
           "model": "fake-echo-1",
           "outcome": "ok_partial",
           "queue_ms": 0,

@@ -40,6 +40,7 @@ import numpy as np
 import pytest
 from fastapi import HTTPException
 
+from server.assistant.store import feedback as feedback_store
 from server.auth import (
     agents,
     alias_rows,
@@ -3271,9 +3272,21 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         {"org": "acme", "ns": "docs", "full": ["doc://a"]},
         c,  # type: ignore[arg-type]
     ),
+    # The newest derivation record at a change's closing owner, which decides whether a
+    # whole purge of a document there deletes the change's record too.
+    "purge closing records": lambda c: document_purge._closing_records(
+        "acme",
+        "docs",
+        ["code:closing/github://o/n/pull/5"],
+        c,  # type: ignore[arg-type]
+    ),
     # The shadow's label sets that carry no items: an export leaves every other row behind.
     "export plain label sets": lambda c: instance_export._plain_label_sets(
         c, "acme", "docs~derived"
+    ),
+    # Who may label an assistant answer's run is decided on its answer row.
+    "answer run lookup": lambda c: feedback_store.answer_by_run(
+        "acme", "assistant-" + "0" * 32, retention=365
     ),
     # A grant of a collection to the public confirms only its caller's own dry run, and
     # never a collection whose directory row says restricted.
