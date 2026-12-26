@@ -9,6 +9,7 @@ export default {
     "sso",
     "monitoring",
     "alerts",
+    "reranker",
     "billing",
     "troubleshooting",
     "backup-and-recovery",

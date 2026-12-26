@@ -31,6 +31,7 @@ Deploy Loom for a team, choose storage and identity settings, and maintain a run
 - [Upgrades](upgrades.md) explains version checks, migrations, and rolling updates.
 - [Maintenance](maintenance.md) covers retention, rotation, and scheduled operator tasks.
 - [Code-index operations](code-index-operations.md) covers indexing, freshness, and failures.
+- [Reranker operations](reranker.md) sizes a knowledge search reranker on CPU: its head and timeout.
 
 ## Configure access and integrations
 

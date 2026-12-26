@@ -28,6 +28,7 @@ from bench.scale_load import (
     backlog,
     fleet,
     flush_logs,
+    nearest_rank,
     op_reads,
     open_loop,
     part_rates,
@@ -75,6 +76,15 @@ def test_a_percentile_is_nearest_rank() -> None:
         "mean_ms": 1.5,
         "errors": {"503:X": 1},
     }
+
+
+def test_nearest_rank_takes_the_rank_without_interpolating() -> None:
+    values = [float(v) for v in range(100, 0, -1)]
+    assert nearest_rank(values, 0.50) == 50
+    assert nearest_rank(values, 0.95) == 95
+    assert nearest_rank(values, 0.07) == 7  # 0.07 * 100 is 7.000000000000001
+    with pytest.raises(ValueError):
+        nearest_rank([], 0.95)
 
 
 def test_a_writes_outcome_is_read_from_its_answer() -> None:

@@ -189,6 +189,12 @@ def embedding_text(context: str, text: str) -> str:
     return f"{context}\n\n{text}" if context else text
 
 
+def rerank_excerpt(context: str, text: str, chars: int) -> str:
+    """What a reranker reads of a hit: its context, at most half the excerpt so a long
+    description cannot crowd out the chunk's own text, then the text, cut at `chars`."""
+    return embedding_text(context[: chars // 2], text)[:chars]
+
+
 def embed_input_digest(text: str) -> str:
     """A chunk row's `embed_input_sha256`: the sha256 of its embedding input `text`
     (`embedding_text`), the key a write looks a stored vector up by. A change here makes
@@ -590,6 +596,7 @@ __all__ = [
     "embedding_text",
     "fit_header",
     "outline",
+    "rerank_excerpt",
     "turn_spans",
     "window_plan",
 ]

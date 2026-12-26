@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 
 import httpx
 import idna
+from annotated_types import Ge, Le
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -7379,7 +7380,7 @@ def rerank_endpoints(urls: str, options: str) -> Mapping[str, RerankEndpoint]:
 
 
 # A rerank URL's fault when it holds userinfo, a query string or a fragment.
-_RERANK_URL_CARRIES: Final = "carries a credential or a query"
+RERANK_URL_CARRIES: Final = "carries a credential or a query"
 
 
 @functools.lru_cache(maxsize=16)
@@ -7413,12 +7414,12 @@ def rerank_url_key(url: str) -> str:
 def rerank_url_fault(url: str) -> str:
     """What keeps `url` from being a rerank endpoint's URL, which a stored and audited map
     may show: not http(s) with a host, or holding userinfo, a query string or a fragment
-    (`_RERANK_URL_CARRIES`); "" when nothing does."""
+    (`RERANK_URL_CARRIES`); "" when nothing does."""
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         return "is not an http(s) URL"
     if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
-        return _RERANK_URL_CARRIES
+        return RERANK_URL_CARRIES
     return ""
 
 
@@ -8275,7 +8276,7 @@ class ProviderSettings(ModelSettings):
             if fault := rerank_url_fault(url):
                 where = (
                     "; a credential goes in LOOM_RERANK_ENDPOINT_TOKENS_JSON, keyed by the URL"
-                    if fault == _RERANK_URL_CARRIES
+                    if fault == RERANK_URL_CARRIES
                     else ""
                 )
                 raise ValueError(f"{setting}: {name!r} {fault}{where}")
@@ -9147,10 +9148,14 @@ class StorageSettings(BaseModel):
         return v
 
 
+def lower_bound(model: type[BaseModel], field: str) -> int:
+    """The `ge` bound `field` of `model` declares."""
+    bound: Any = next(m.ge for m in model.model_fields[field].metadata if isinstance(m, Ge))
+    return int(bound)
+
+
 def upper_bound(model: type[BaseModel], field: str) -> int:
     """The `le` bound `field` of `model` declares."""
-    from annotated_types import Le
-
     bound: Any = next(m.le for m in model.model_fields[field].metadata if isinstance(m, Le))
     return int(bound)
 

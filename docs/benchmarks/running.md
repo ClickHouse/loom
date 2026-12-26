@@ -901,6 +901,9 @@ metrics and no interval. Reports that differ in corpus, query set, chunk count, 
 or the op searched are refused. The committed reports and their comparison are in
 [results](./results.md#document-search-with-and-without-a-model-reranker).
 
+A self-hosted reranker's latency profile, and the paired run a default reranker waits for,
+are in [reranker operations](../operations/reranker.md).
+
 A change to a ranking default, such as a fusion weight in `search_fusion_weights`, ships
 only with a `pass` from `bench/retrieval_gate.py`. It pairs two reports of one measurement,
 from `knowledge_retrieval.py` or `beir_knowledge.py`, that differ in one arm: a request knob

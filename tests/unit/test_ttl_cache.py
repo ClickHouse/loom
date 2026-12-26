@@ -544,7 +544,7 @@ UNTIMED_MEMOS: dict[str, str] = {
         "none: a relation spelling an admin's ontology register names"
     ),
     "server/knowledge/app/composite_run.py::_input_schema": "none: a model class",
-    "server/knowledge/app/knowledge_search.py::_index_head_max": "none: two settings' values",
+    "server/knowledge/app/knowledge_search.py::index_head_bound": "none: two settings' values",
     "server/knowledge/domain/catalog_card.py::_phrase_patterns": "none: a setting's phrases",
     "server/knowledge/domain/extraction.py::container_of": (
         "none: a source profile's container rule"

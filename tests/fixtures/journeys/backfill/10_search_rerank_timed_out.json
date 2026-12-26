@@ -1,0 +1,18 @@
+{
+  "op": "search.query",
+  "request": {"org": "acme", "namespace": "docs", "query": "refund window", "sections": ["knowledge"]},
+  "answer": {
+    "knowledge": {
+      "reranked_by": "",
+      "results": [
+        {"source_uri": "handbook/billing", "chunk_idx": 4, "content": "A refund posts to the original card.", "created_at": "2029-06-02T08:00:00Z", "ranked_by": "fusion"},
+        {"source_uri": "wiki/refunds", "chunk_idx": 0, "content": "Refunds settle within 14 days.", "created_at": "2030-02-25T09:00:00Z", "ranked_by": "fusion"}
+      ]
+    },
+    "coverage": {
+      "complete": true,
+      "summary": "Searched knowledge in docs. Rerank skipped: timed out.",
+      "legs": [{"leg": "knowledge", "state": "searched", "hits": 2, "rerank": {"endpoint": "cpu-small", "state": "skipped", "reason": "timeout", "words": "Rerank skipped: timed out."}}]
+    }
+  }
+}

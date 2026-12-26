@@ -1,0 +1,13 @@
+{
+  "op": "cost.summary",
+  "request": {"org": "acme", "namespace": "docs", "from_date": "2030-02-27", "to_date": "2030-03-01", "group_by": ["source", "model"]},
+  "answer": {
+    "rows": [
+      {"source": "src-wiki", "source_name": "wiki", "model": "acme-embed", "ops": 2000, "errors": 0, "tokens": 0, "embed_tokens": 412000000, "cost_usd": 8.24, "latency_p50_ms": 310.0, "latency_p95_ms": 920.0, "latency_p99_ms": 1400.0},
+      {"source": "src-wiki", "source_name": "wiki", "model": "", "ops": 2000, "errors": 0, "tokens": 0, "embed_tokens": 0, "cost_usd": 0.0, "latency_p50_ms": 120.0, "latency_p95_ms": 380.0, "latency_p99_ms": 610.0}
+    ],
+    "total_ops": 4000,
+    "total_errors": 0,
+    "total_cost_usd": 8.24
+  }
+}

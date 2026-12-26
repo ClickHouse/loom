@@ -65,7 +65,7 @@ import asyncio
 import logging
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
@@ -400,6 +400,21 @@ async def _dispatch(
     return await _rerank_with_endpoint(configured, prompt_template, query, candidates, timeout_s)
 
 
+def _shortest_first(texts: Sequence[str]) -> list[int]:
+    """The places of `texts`, shortest first (ties in input order), so a model server pads
+    each batch less."""
+    return sorted(range(len(texts)), key=lambda i: len(texts[i]))
+
+
+def common_shape_body(query: str, documents: Sequence[str]) -> tuple[dict[str, Any], list[int]]:
+    """The common shape's request for `documents`: the query, the documents shortest first
+    and `top_n` of all of them; with the place in `documents` of each one sent, in the
+    order sent, which a reply's `index` counts in."""
+    order = _shortest_first(documents)
+    body = {"query": query, "documents": [documents[i] for i in order], "top_n": len(order)}
+    return body, order
+
+
 async def _rerank_with_endpoint(
     endpoint: RerankEndpoint,
     prompt_template: str,
@@ -408,14 +423,15 @@ async def _rerank_with_endpoint(
     timeout_s: float | None,
 ) -> RerankOutcome:
     """A configured endpoint, in the shape its options name, with its bearer token."""
-    # Shortest first, so a model server pads each batch less. A `ranked` entry names its
-    # candidate by key, a common reply by its place in this batch.
-    batch = sorted(candidates, key=lambda c: len(c.content_excerpt))
+    # A `ranked` entry names its candidate by key, a common reply by its place in the batch.
     common = endpoint.shape == "common"
-    body = (
-        {"query": query, "documents": [c.content_excerpt for c in batch], "top_n": len(batch)}
-        if common
-        else {
+    excerpts = [c.content_excerpt for c in candidates]
+    if common:
+        body, order = common_shape_body(query, excerpts)
+        batch = [candidates[i] for i in order]
+    else:
+        batch = [candidates[i] for i in _shortest_first(excerpts)]
+        body = {
             "query": query,
             "prompt_template": prompt_template,
             "candidates": [
@@ -429,7 +445,6 @@ async def _rerank_with_endpoint(
                 for c in batch
             ],
         }
-    )
     # The operator endpoint is a plain HTTP hop with no LLM client behind it,
     # so nothing else would put it in the waterfall; without this span a slow
     # reranker read as slow retrieval.

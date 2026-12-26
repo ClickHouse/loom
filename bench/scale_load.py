@@ -456,11 +456,19 @@ def _json_ready(r: dict[str, Any]) -> dict[str, Any]:
 # --- measure ---------------------------------------------------------------------------
 
 
-def _pct(values: list[float], p: float) -> float:
+def nearest_rank(values: Sequence[float], q: float) -> float:
+    """The `q` quantile of `values` by nearest rank, with no interpolation; a `q` past 1
+    is the largest. ValueError on no value."""
     if not values:
-        return 0.0
-    s = sorted(values)
-    return s[min(len(s) - 1, max(0, math.ceil(p * len(s)) - 1))]
+        raise ValueError("no values to rank")
+    # round first: some q * n land just above an integer (0.07 * 100 is
+    # 7.000000000000001), which ceil would push to the next rank
+    rank = math.ceil(round(q * len(values), 9))
+    return sorted(values)[min(max(rank, 1), len(values)) - 1]
+
+
+def _pct(values: list[float], p: float) -> float:
+    return nearest_rank(values, p) if values else 0.0
 
 
 def _summary(lat: list[float], errors: dict[str, int]) -> dict[str, Any]:
@@ -1105,7 +1113,7 @@ def rate_shortfall(r: LoopResult, tolerance: float = 0.05) -> str:
 def quantile_ci(samples: Sequence[float], q: float, z: float = 1.96) -> tuple[float, float, float]:
     """(low, point, high) of the `q` quantile of `samples`, by order statistics over the
     sorted samples `x`, indexed from 0: low is x[floor(nq - h)] and high x[ceil(nq + h)],
-    h = z·sqrt(nq(1 - q)), around the point x[ceil(nq) - 1]. An index before the first
+    h = z·sqrt(nq(1 - q)), around the `nearest_rank` point. An index before the first
     sample or past the last leaves that end unbounded (-inf or inf): a sample too small
     to bound the quantile on one side says nothing on that side."""
     x = sorted(samples)
@@ -1116,7 +1124,7 @@ def quantile_ci(samples: Sequence[float], q: float, z: float = 1.96) -> tuple[fl
     lo, hi = math.floor(n * q - half), math.ceil(n * q + half)
     return (
         x[lo] if lo >= 0 else -math.inf,
-        x[max(0, math.ceil(n * q) - 1)],
+        nearest_rank(x, q),
         x[hi] if hi < n else math.inf,
     )
 

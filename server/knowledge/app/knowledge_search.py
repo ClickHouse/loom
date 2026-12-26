@@ -99,7 +99,7 @@ from server.knowledge.app.source_filter import SourceSelection
 from server.knowledge.app.source_search_proofs import SearchProofs
 from server.knowledge.domain import exact_keys, mark_notes, search_cursor
 from server.knowledge.domain import lifecycle as lifecycle_domain
-from server.knowledge.domain.chunking import embedding_text
+from server.knowledge.domain.chunking import rerank_excerpt
 from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.docset import DocSetFilter, FacetPredicate
 from server.knowledge.domain.document_review import ReviewRules
@@ -1897,18 +1897,20 @@ def _rerank_pool(endpoint: str) -> int:
 
 
 def index_head_max() -> int:
-    """The largest reranker head whose search keeps its vector leg on the index path: the
-    candidates the leg asks the index for (`candidate_count` of `fused_rows` of the rows a
-    search with no other field asks for, `page_rows`, at `vector_hnsw_rescore_multiplier`
-    per row) stay within `vector_index_candidate_ceiling`. Both settings are live, so it
-    is counted once for each pair of their values."""
-    return _index_head_max(
+    """`index_head_bound` at the live `vector_hnsw_rescore_multiplier` and
+    `vector_index_candidate_ceiling`."""
+    return index_head_bound(
         settings.vector_hnsw_rescore_multiplier, settings.vector_index_candidate_ceiling
     )
 
 
 @functools.cache
-def _index_head_max(per_row: float, ceiling: int) -> int:
+def index_head_bound(per_row: float, ceiling: int) -> int:
+    """The largest reranker head whose search keeps its vector leg on the index path: the
+    candidates the leg asks the index for (`candidate_count` of `fused_rows` of the rows a
+    search with no other field asks for, `page_rows`, at `per_row` per row) stay within
+    `ceiling`. They are the live `vector_hnsw_rescore_multiplier` and
+    `vector_index_candidate_ceiling` in a search, so it is counted once for each pair."""
     from server.knowledge.app.search_legs import fused_rows
 
     asked = KnowledgeSearchInput(org="-", namespace="-", query="")
@@ -1960,21 +1962,16 @@ async def _rerank(
         degradations.partial("rerank", "input_order_kept", "section cut")
         return RerankStep(hits, [], rerank_leg(endpoint, "skipped", "timeout"), False)
     chars = settings.knowledge_search_rerank_excerpt_chars
-    candidates = []
-    for i, h in enumerate(head):
-        # At most half the excerpt is context: a long description must not crowd out
-        # the chunk's own text, or every chunk of a document reads the same.
-        context = h._context[: chars // 2]
-        text = embedding_text(context, h.content)
-        candidates.append(
-            RerankCandidate(
-                memory_key=str(i),
-                namespace="",
-                content_excerpt=text[:chars],
-                memory_type="document",
-                similarity=h.similarity,
-            )
+    candidates = [
+        RerankCandidate(
+            memory_key=str(i),
+            namespace="",
+            content_excerpt=rerank_excerpt(h._context, h.content, chars),
+            memory_type="document",
+            similarity=h.similarity,
         )
+        for i, h in enumerate(head)
+    ]
     # A slow provider costs the page its rerank, never the search its answer. The call is
     # judged by the namespace storing each candidate, a mirror's included. builtin:local
     # bounds its own slot wait and inference by the timeout; `own_deadline` makes its cut
