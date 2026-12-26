@@ -77,7 +77,7 @@ def test_step_3_stops_what_a_1_4_release_runs() -> None:
     assert named(listing)[1] == set(ON_1_4.values())
 
 
-@pytest.mark.skipif(not shutil.which("helm"), reason="needs helm (the CI helm job runs it)")
+@pytest.mark.skipif(not shutil.which("helm"), reason="needs helm (CI's unit runners carry it)")
 @pytest.mark.parametrize("tag", ["v1.4.0", "v1.4.1", "v1.4.2"])
 def test_the_pin_is_what_each_1_4_chart_renders(tag: str, tmp_path: Path) -> None:
     archive = subprocess.run(
@@ -91,7 +91,7 @@ def test_the_pin_is_what_each_1_4_chart_renders(tag: str, tmp_path: Path) -> Non
     assert {k: v for k, v in pods.items() if v in ON_1_4.values()} == ON_1_4
 
 
-@pytest.mark.skipif(not shutil.which("helm"), reason="needs helm (the CI helm job runs it)")
+@pytest.mark.skipif(not shutil.which("helm"), reason="needs helm (CI's unit runners carry it)")
 def test_the_rollback_stops_and_step_6_resumes_what_the_chart_renders() -> None:
     rendered = objects(render(*sets(*EVERYTHING)))
     pods = pod_components(list(rendered.values()))
