@@ -5,17 +5,17 @@ token from `/oauth/token`, which copies the row's narrowing flags into the token
 server both read, carrying the claim a bot's row gives it:
 
 - a token carrying a flag this build does not enforce is refused 503 `bot_flags_pending`
-  with a 30-second retry before anything is read or any ledger row written, on HTTP and
-  MCP;
+  with a 30-second retry before anything is read or any ledger row written, on HTTP and,
+  where a call needs a bearer, on MCP;
 - a grants-only bot's read of a restricted namespace it holds admin on is answered as one
   of a namespace that does not exist, its ledger row names the refusal, and it writes no
   read receipt; it grants and revokes for persons up to its maximum role, and every other
   call is refused 403 `grants_only`, which its ledger row names too;
 - a strict bot acting for a person reads only what that person may read, within its own
   roles, a repository included;
-- `public` is no grant subject and no name self-signup gives, and a grant an older
-  account of that handle holds stays its person's, through their verified email, until
-  it is revoked.
+- `public` holds no grant on a plain namespace and is no name self-signup gives, and a
+  grant an older account of that handle holds stays its person's, through their verified
+  email, until it is revoked.
 
 The server counts each refusal in `loom.auth.refusals`, a counter of its own process:
 tests/unit/test_request_metrics.py reads it."""
@@ -315,7 +315,7 @@ def test_a_flag_this_server_does_not_enforce_is_refused_before_any_read(
     # row is in, a row a refused call wrote would be too.
     later = f"flags-{uuid.uuid4().hex}"
     read = {**at, "agent": "itest", "memory_key": "fact/1"}
-    assert _post(base, writer, "memory.get", read, request_id=later).status_code == 200
+    assert _post(signed_in, writer, "memory.get", read, request_id=later).status_code == 200
     wait_until(lambda: ledgered([later]) or None, max_wait=30, description="a later row")
     assert ledgered(refused) == []
 
