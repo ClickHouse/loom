@@ -68,6 +68,7 @@ from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import held_items
 from server.knowledge.store import sources as source_store
+from server.knowledge.store import vector_copy as copy_repo
 from server.memory.app import labels as write_labels
 from server.memory.domain.labels import LabelSet
 from server.settings import settings
@@ -1584,14 +1585,21 @@ def vectors(lane: ops._Library, monkeypatch: pytest.MonkeyPatch) -> _Vectors:
         return await insert_chunks(batch, **kw)
 
     async def vectors_by_input(
-        org: str, namespace: str, model: str, dim: int, shas: Any, *, source_uris: Any = None
+        org: str,
+        namespace: str,
+        model: str,
+        dim: int,
+        shas: Any,
+        *,
+        from_copy: bool,
+        source_uris: Any = None,
     ) -> dict[str, list[float]]:
         if source_uris is not None:
             fake.lookups.append(list(source_uris))
         return {sha: fake.stored[sha] for sha in shas if sha in fake.stored}
 
     monkeypatch.setattr(knowledge_repo, "insert_chunks", inserted)
-    monkeypatch.setattr(knowledge_repo, "vectors_by_input", vectors_by_input)
+    monkeypatch.setattr(copy_repo, "vectors_by_input", vectors_by_input)
     return fake
 
 
