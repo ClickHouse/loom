@@ -332,6 +332,10 @@ same fields.
 | `snippet`                   | The cited passage, else its start, at most 200 characters.    |
 | `sql_digest`                | For an `insights.query` statement: its digest.                |
 | `doc_sets`                  | For an `insights.query` statement: each document set it read. |
+| `operation`                 | For `live`: the operation the call ran, also its `ref`.       |
+| `operation_title`           | For `live`: its title, when the answer offered it; else `""`. |
+| `parameter_digest`          | For `live`: the digest of the operation and its parameters.   |
+| `fetched_at`, `row_count`   | For `live`: when read, and how many rows the reply carried.   |
 
 A `sql` citation's `doc_sets` pairs each set its call sent with the set the answer
 reported, by name, in name order. Each entry has the set's `name` and every filter as the
@@ -420,17 +424,18 @@ server accepted, never from the answer's text:
   is not blank) runs no search and resolves no source, so it adds no entry, whatever
   filters it carries.
 - `coverage`: the union of the coverage blocks the answer's `memory.search`,
-  `knowledge.search`, `search.query` and `insights.query` calls returned, in the summary
-  view, or null when none returned one. A leg takes the entry that falls furthest short
-  of a whole read, with its reason, the hits summed and the longest time; a skip the
-  request narrowed falls short of nothing. The namespaces a leg names are those its
-  reason concerns, so only entries of the same state and reason join theirs. A source
-  takes its worst state, its earliest sync and its largest lag bound. A source name is
-  unique only in its namespace, so a block that reads several namespaces can list one
-  name more than once: the name keeps as many entries as the block that lists it most
-  often, each block's worst joined with the worst held. Withheld and trimmed counts take
-  each reason's largest count, never the sum, as two searches can withhold the same
-  item. The counts a block's summary view keeps in place of names, `sources_current`,
+  `knowledge.search`, `search.query`, `insights.query` and `live.query` calls returned, in
+  the summary view, with the legs the answer adds itself
+  ([live operations](#live-operations)), or null when it holds none. A leg takes the entry
+  that falls furthest short of a whole read, with its reason, the hits summed and the
+  longest time; a skip the request narrowed falls short of nothing. The namespaces a leg
+  names are those its reason concerns, so only entries of the same state and reason join
+  theirs. A source takes its worst state, its earliest sync and its largest lag bound. A
+  source name is unique only in its namespace, so a block that reads several namespaces
+  can list one name more than once: the name keeps as many entries as the block that lists
+  it most often, each block's worst joined with the worst held. Withheld and trimmed
+  counts take each reason's largest count, never the sum, as two searches can withhold the
+  same item. The counts a block's summary view keeps in place of names, `sources_current`,
   `sources_more`, `source_notes_more` and a leg's `namespaces_more`, take the largest
   count among the blocks, as the names are gone, so `sources_current` can overstate: a
   source one block counts as current and another lists as behind is both counted and
@@ -447,7 +452,10 @@ before it failed. The same row carries `out_cache_read_tokens` and
 cache and wrote to it, both lifetimes summed ([Prompt caching](#prompt-caching)), and
 `out_catalogue_read`, `out_corpus_mode` and `out_planned_ops`, whether the answer read
 its catalogue, whether it ran in [corpus mode](#corpus-mode) and the ops of its host
-plan. The row of an answer that ended carries its completion's `out_cost_status` and
+plan, and `out_live_calls` and `out_live_outcomes`, how many calls its live requests sent
+and each way one ended and how often (`ok:1,rate_limited:1`; a whole request refused for
+load is one `rate_limited_call` or `unavailable_call`), never a row, a parameter or an
+operation. The row of an answer that ended carries its completion's `out_cost_status` and
 `out_outcome` too. A mirrored answer's row is marked and keeps none of them
 (`event_args.marked_request_args`).
 
@@ -491,7 +499,7 @@ An answer whose checks passed sends `loom.done` after `loom.citations` and befor
 | `duration_ms`                   | from the answer's start, once its slot was taken, to its end                                                                                                                                                                           |
 | `queue_ms`                      | from the request's arrival to the answer's start                                                                                                                                                                                       |
 | `usage`                         | over its model turns: `input` read uncached, `output`, `cache_read`, `cache_write`, and `reasoning`, null unless every turn reported a count (the `anthropic` route reports none)                                                      |
-| `steps`, `tool_calls`           | its model turns, and the tool calls its tool budget counted, host context and calls refused as the model can correct included; a repeat and a call refused after the wrap-up are not counted                                           |
+| `steps`, `tool_calls`           | its model turns, and the tool calls its tool budget counted, host context, each call of a live request and calls refused as the model can correct included; a repeat and a call refused after the wrap-up are not counted              |
 | `run_id`, `model`, `request_id` | the answer's run, the model it answered with, and the request's id                                                                                                                                                                     |
 | `turn_key_checked`              | with a [turn key](#turn-keys), whether its claim ran: false when the claim store could not answer and the answer ran unchecked; null without a key                                                                                     |
 | `effort_applied`                | whether a model turn was sent with a [reasoning effort](#reasoning-effort); false on a route that sends none                                                                                                                           |
@@ -526,6 +534,132 @@ answer refused in its checks ends with its error event and sends no `loom.done`.
 `loom.assistant.cost_status` counts each completed answer by its status, except a
 mirrored answer, whose work is private
 ([telemetry](../features/observability/telemetry.md)).
+
+### Live operations
+
+An answer runs the approved operations of its live sources through `live.query` and
+cites the calls that answered. It offers the operations listed on the registration cards
+of the catalogue it reads before it plans ([corpus mode](#corpus-mode)), of each live
+source whose card says it serves now (`current`, or `failed` while one of its
+operations fails its probe); a pending, refused or stale source, or one held for its
+environment tier, answers no call. The catalogue is read under the answer's token, so a
+card lists only the operations that token may run: those whose audience admits it, and
+under an audience that narrows the read, only those with no audience of their own, none
+that reads a person's account (`connected` or `obo`), and none in a namespace the live
+reach refuses or cannot verify. The offer adds no read: the answer reads its catalogue
+before it plans, and keeps it as the catalogue is kept.
+
+The answer offers `live.query` beside its roster, in corpus mode or not, only when it has
+an operation to offer and its `live` option is not `false`; an unread catalogue offers
+none, and one cut short the operations of the cards it holds. `live.query`'s description is the same for every answer. The system block ends with
+the offered operations under the heading `## Live operations`, each one's address, title
+and parameters (name, type, and whether it is required), in a `data` fence whose nonce is
+drawn from the lines it holds: an admin wrote each title and parameter in the source's
+spec, so they are data the model reads, never instructions. The block lists them in the
+set's order, the home namespace's first, then by source name, and counts the rest past
+8,000 bytes or 8% of `assistant_max_context_bytes`, whichever is smaller, measured as the
+request's JSON holds them, since the block is sent at every turn. The operations are the
+set's, never the question's, so the tools and the system block still lead the prefix the
+provider caches ([prompt caching](#prompt-caching)). Under `live: false` no live
+operation is offered, and the answer's coverage holds a `live` leg skipped as
+`filtered_out`, which leaves it complete. The option also reaches every `search.query`
+call, whose `live` the model is not offered: `true` sends `live: true`, so the search also
+reads the asker's connected sources and the search operations of the live sources, and
+`false` sends `live: false`; unset, a search keeps its own default and reads none.
+
+Each call of a request counts as one tool call against `assistant_max_tool_calls`, so one
+request cannot fan out past the answer's budget, and the [wrap-up](#wrap-up) share counts
+each of them too: a request whose calls would take the tool calls past it is refused with
+the rest of its turn, and the wrap-up follows. A cut live result's `next` names a read
+of the next page of the call's stored result (`handle`, `offset`, `limit` and `format`,
+which `live.query` takes and no other op does); that read holds no calls and counts as
+one. The model sends a `next` back as it came, so `live.query` offers it `calls` alone,
+each call an approved operation's: its `op` and `params`, and the call's own options;
+the offered call leaves out `source`, `sql` and `promql`. A call's own `cut.next` can
+carry an input no offered call does, such as a capped reduction's wider plan (`handle`
+and `reduce`) or the `audience` of a page read under one; the host records each `next` a
+result names, those of its calls included, and sends one the model sends back with every
+argument it carries. An input of `live.query` sent as null is left out, so a null
+`handle` beside calls is no page read. A request that is no [repeat](#repeats) is checked
+before it is sent, in this order:
+
+| Check                                                                   | A failure                                                                       |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| A call carries a key of an ad hoc statement (`source`, `sql`, `promql`) | Shown to the model: `this answer runs named operations only`                    |
+| A call carries any other key `live.query` does not take                 | The answer ends, `tool_outside_plan`                                            |
+| A call's operation belongs to a namespace outside the answer's set      | The answer ends, `namespace_not_in_set`, naming only the set                    |
+| It holds calls and a page input, or neither calls nor a `handle`        | Shown to the model: `send calls, or a cut result's next arguments as they came` |
+| Its calls would pass the tool budget                                    | Shown to the model: `the answer has N tool calls left`                          |
+| It holds more calls than `live_query_max_calls`                         | Shown to the model: `a live request holds at most N calls`                      |
+| Less than a second is left before the answer's wrap-up threshold        | Shown to the model: `no time is left for a live operation`                      |
+
+A call carrying `source`, `sql` or `promql` is refused as `NAMED_OPERATIONS_ONLY` before
+its other keys are checked: an answer runs approved operations only. A request with no
+calls and no `handle` (an empty list of calls included), or with a page input beside its
+calls, is refused as `CALLS_OR_PAGE`, since the live handler would refuse it for the
+`deadline_ms` the host sets. An address that does not parse as
+`<namespace>/<live source>/<operation>` names no namespace, so it is sent on, and the live
+plane answers that call `not_found` with the operations it may have meant.
+
+A refusal the host makes before sending is a [recoverable result](#recoverable-results)
+with the codes above (`TOOL_BUDGET`, `TOO_MANY_CALLS` and `NO_TIME_LEFT` for the last
+three), and counts as one tool call: the calls left that the budget refusal names are
+those after it. As a refusal of the op does, it holds the key of its arguments as sent, so
+the same request again is a repeat and its correction is checked. A request that runs
+calls is sent with `deadline_ms`, the smaller of `live_query_deadline_s` and the time left
+before the answer's wrap-up threshold, `assistant_wrap_up_share` of
+`assistant_answer_ttl_s`, past which the answer is asked to finish ([wrap-up](#wrap-up)),
+so a live request never takes the time the answer needs to write its text; a page read
+runs nothing upstream and is sent without one. `deadline_ms` is in no repeat key, so the
+same request is a repeat whatever it may wait.
+
+A whole request refused `RATE_LIMITED` or `SERVER_BUSY` (a 429, from the live plane's rate
+limit or the server's own admission, which the MCP transport answers as an `isError`
+result), `OVERLOADED` or `BACKEND_UNAVAILABLE` (a 503, which it answers as a JSON-RPC
+error) is a recoverable result too, with `retry_after_s` in whole seconds, rounded up,
+when the refusal carries one, and the answer goes on without it; on any other op those
+refusals end the answer. The refusal adds a `live` leg to the answer's coverage,
+`rate_limited` for the first two codes and `unavailable` for the others, with the code as
+its reason and the same `retry_after_s`, so the answer is not complete. A request refused
+for load was sent, so every call of it counts against the budget, and it may pass later:
+it holds no key, so the same request may be sent again, and counts again.
+A page read of a handle that has expired is a recoverable result whose message says to
+run the call that made it again; like an expired page of a search's hits, it frees the
+request that stored the handle, and its page reads, to run again. Per-call statuses
+(`rate_limited`, `cut_off` and the rest) arrive in a whole result and stay as they are;
+the result's coverage, one leg per call named `live:<namespace>/<source>`, joins the
+answer's as a search's does ([what an answer searched](#what-an-answer-searched)). A
+request no call of which a citation may name (one that answered `ok` or `partial` with a
+receipt digest) is no read its support counts: an uncited answer that says the live
+source refused, or that rests on an `estimate_only` call, which reads no rows and carries
+no receipt, is not `unsupported`.
+
+Each call that answered (`ok` or `partial`, with rows or none) and carries a receipt gains
+a `cite` marker, `[live:<12 hex>]`: the first 12 hex digits of the call's own
+`receipt.digest`, which the live plane computes over the operation, its bound parameters
+and the whole result. The host never computes a digest of its own. A live citation
+verifies when the calls of this answer whose digests start with the cited one share one
+digest: the same operation run again with the same parameters and rows has the same
+digest, and the citation takes the first such call's fields. A prefix two different
+digests share is `the live citation is ambiguous`, and one no call has is
+`this answer ran no such live operation`. A verified live citation carries the call's
+`operation` (its `ref`), the title the call carries when the answer offered its operation
+(`operation_title`), `namespace`, `parameter_digest`, `fetched_at`, `row_count`, the
+live `source` it ran on, and `complete`: the call answered `ok` and was not truncated.
+A page read's calls carry no receipt of their own. Each of them that answered gains the
+`cite` marker of the call whose stored result it read, since that call's digest covers
+every row it read, the stored ones included: a citation of a row from any page names
+that call.
+
+The result bounds (`assistant_max_tool_result_chars`) hold a live result as it came. The
+marks are added after them, before the receipt is stored, so the receipt and the model
+read the same result: at most 31 characters per call for its `cite`, and for a call of an
+offered operation its `title`, cut to the 80 characters of a step label, with its key;
+a request holds at most `live_query_max_calls` calls. A live step names the titles of its
+calls within one line, such as `Running Ticket status`, or reads
+`Running a live operation` when a call carries none; a refused one reads
+`A live query failed` ([steps](#steps)). Live rows stay in the answer's receipts and
+leave only in the model's context; no table, log or ledger row holds them.
 
 ### Steps
 
@@ -562,6 +696,9 @@ label. The label is one line of at most 80 characters, built only from:
   and format characters dropped and whitespace collapsed, never otherwise rewritten;
 - the fixed words of each corpus a `search.query` whose `sections` leave the documents
   out searched ("Searching memories, trackers"): it reads no source, so it names none;
+- the titles of the operations a live request's calls ran ("Running Ticket status"),
+  from the catalogue card the answer offered them from, cleaned as a document's title,
+  when every call carries one;
 - the op's fixed words ("Searching memories") for any other call, and the phase's for a
   failed one ("A read failed"), such as a call refused as the model can correct (a reply
   past its budget, an expired page, an argument the op refused).
@@ -581,7 +718,8 @@ button that copies it whole; the chat keeps it with the step in the browser.
 `loom.assistant.first_step_ms` times a streamed answer's first step from its opening
 ([telemetry](../features/observability/telemetry.md)).
 
-Each tool has a run id and an existing request-ledger row. Model progress records the
+Each tool call sent has a run id and an existing request-ledger row; a live request the
+host refuses before sending it has neither. Model progress records the
 logical turn, physical attempts, duration and usage status. Generations use existing
 trace spans and customer attribution. Streaming text is provisional until `[DONE]`.
 EOF, a tool refusal the model cannot correct, a malformed model frame, a provider refusal
@@ -649,6 +787,7 @@ text, statement or path reaches a client.
 | `AUTH_INSUFFICIENT`, over MCP `NAMESPACE_NOT_ACCESSIBLE`                                                   | `token_expires_soon`, `narrowed`, `org_wide`, `no_read` or any other                                                              | `misconfigured` | The assistant is misconfigured; the team has been told.                                                | no              |
 | `VALIDATION_FAILED`                                                                                        | `question_too_long`                                                                                                               | `too_long`      | Your message is over 20,000 characters; send the relevant part.                                        | no              |
 | `VALIDATION_FAILED`                                                                                        | `namespaces_over_limit`                                                                                                           | `misconfigured` | The request names too many namespaces.                                                                 | no              |
+| `VALIDATION_FAILED`                                                                                        | `default_namespaces_over_limit`                                                                                                   | `misconfigured` | This namespace's default answer set is longer than the limit of L; an admin must shorten it.           | no              |
 | `VALIDATION_FAILED`                                                                                        | `turn_key_invalid`                                                                                                                | `misconfigured` | The request's turn key is invalid.                                                                     | no              |
 | `VALIDATION_FAILED`                                                                                        | `option_invalid`                                                                                                                  | `misconfigured` | The request carries an option Loom does not accept. Fix the named option and ask again.                | no              |
 | `VALIDATION_FAILED`                                                                                        | `history_invalid`                                                                                                                 | `misconfigured` | The request's history is not valid. Fix what the error names and ask again.                            | no              |
@@ -656,10 +795,14 @@ text, statement or path reaches a client.
 | any other                                                                                                  | any                                                                                                                               | `error`         | The assistant is unavailable right now; try again in a minute.                                         | the error's own |
 
 N is the error's `retry_after_s`, at least 1; an `ASSISTANT_UPSTREAM_FAILED` names a wait
-only where it is retryable. An access refusal whose check ran and that names no reason
-reads as `no_read`, a question over its length refused by the op's input model as
-`question_too_long`, a refused earlier message as `history_invalid`, a refused field of
-`AskOptions` as `option_invalid`, and a turn key out of shape as `turn_key_invalid`.
+only where it is retryable. L is the error's `detail.limit`, the deployment's
+`assistant_max_namespaces`: a default answer set stored under a higher limit is the
+namespace admin's to shorten, not the asker's
+([answer sets](answer-sets.md#the-default-set)). An access refusal whose check ran and
+that names no reason reads as `no_read`, a question over its length refused by the op's
+input model as `question_too_long`, a refused earlier message as `history_invalid`, a
+refused field of `AskOptions` as `option_invalid`, and a turn key out of shape as
+`turn_key_invalid`.
 A namespace list over the op's input bound of 100 and a set over
 `assistant_max_namespaces`, the home namespace included, both read as
 `namespaces_over_limit`.
@@ -780,9 +923,9 @@ long as the longest so far. The first that crosses `assistant_wrap_up_share` of 
 (0.8 by default, from 0.5 to 0.95, live) asks the model once to finish: the host appends
 the user message "Answer now from the evidence you hold and say what you did not check."
 and sends `loom.wrap_up` with its `trigger`: `steps`, `tool_calls`, `tokens` (the context
-bound included), `cost` or `time`. A call that would take the tool calls past the share
-asks for it too: that call and the rest of its turn are refused unsent, and the wrap-up
-follows the turn's results.
+bound included), `cost` or `time`. A call that would take the tool calls past the share,
+a live request by each of its calls, asks for it too: that call and the rest of its turn
+are refused unsent, and the wrap-up follows the turn's results.
 
 Once the answer is wrapping up, each call the model asks for is answered with
 `{"error": {"code": "WRAPPED_UP", "message": "This answer is wrapping up: answer from the
@@ -814,6 +957,7 @@ A tool message holds the call's result without the time its read took
 - from each coverage leg: `ms` and `tier` (`cold` once one of the leg's vector statements
   took `LOOM_VECTOR_COLD_READ_MS`);
 - from each `doc_sets` entry: `resolve_ms`;
+- from the `stats` of each call of a live request: `elapsed_ms`;
 - nothing inside JSON a writer shaped (a memory's `value`, a document's `metadata` and
   `properties`), whatever its keys are named.
 
@@ -858,13 +1002,15 @@ refusal is recoverable when its category is `input`: a field the op refused, a s
 the database refused, an empty date range, a cursor that is not the search's, a missing
 row, a reply past its budget, and an expired page of a search's hits, which carries no
 error code, so the assistant names it `PAGE_EXPIRED`, and which also frees that search
-and its pages to run again. A call naming an input the tool does not offer, or a list
-over its cap, is outside the answer's plan instead, and ends it with `tool_outside_plan`
-before it is sent. A recoverable call counts against the tool budget and its step is
-failed; it leaves no receipt, so its text verifies no citation and backs no claim.
-`loom.assistant.recoverable` counts them by code. A tool result over `assistant_max_tool_result_chars` still ends the answer
-with `result_bound`, so an oversized or truncated result never enters the model's
-context.
+and its pages to run again. A live request's own recoverable refusals, those for load
+and those the host makes before sending it, are under [live operations](#live-operations).
+A call naming an input the tool does not offer, or a list over its cap, is outside the
+answer's plan instead, and ends it with `tool_outside_plan` before it is sent. A
+recoverable call counts against the tool budget and its step is failed; it leaves no
+receipt, so its text verifies no citation and backs no claim.
+`loom.assistant.recoverable` counts them by code. A tool result over
+`assistant_max_tool_result_chars` still ends the answer with `result_bound`, so an
+oversized or truncated result never enters the model's context.
 
 Every other refusal ends the answer under fixed text: a rate limit (its code or a 429) as
 `RATE_LIMITED`, model calls switched off as `MODEL_CALLS_DISABLED`, an access refusal (an
@@ -937,7 +1083,8 @@ request names at most 21 namespaces, the first as `namespace` and the rest as
 `namespaces`. The answer runs in corpus mode when the catalogue holds a `source` card or
 a `repository_set` card: a document source registered on a namespace of the set, or a
 repository whose document set targets one (`server/assistant/domain/corpus.py`). A
-`registration` card alone is no document corpus; it stays among the cards read. When the
+`registration` card alone is no document corpus; it stays among the cards read, and
+its operations are those the answer offers ([live operations](#live-operations)). When the
 read fails, is refused, answers over 2 MB or answers no object, the failure is logged,
 the answer's ledger row says `out_catalogue_read` `failed`, and the answer plans and is
 offered tools as described above, never with a wider reach.
@@ -1687,13 +1834,77 @@ native provider and model with a completion price. Provider credentials and gate
 transport use the existing Loom mechanisms. No additional service, ingress peer,
 container image or database is rendered. See [operator steps](../operations/assistant.md).
 
+## Answer feedback
+
+An answer that streamed whole leaves one record in `loom.answer_feedback`, so a person can
+label its run (`assistant.feedback.submit`). The record keeps the SHA-256 of the answer's
+text, the namespaces it read (home first), the memories and documents it cited that one
+of its reads verified (at most 64, each with its version or revision and, for a document
+`knowledge.get` served, the copy's id), its audience, and its asker. It keeps no text of
+the question or the answer. The record is written after `loom.citations` and before
+`loom.done`, whose completion, like the completion of the whole chat response and of
+`assistant.ask`, carries `feedback_recorded`, true once the server confirmed the record
+stored, and `feedback_note_chars`, the characters a note may hold then. A client that
+labels the run once `loom.done` arrives finds the record. `false` means the server did not
+confirm the record, so a label on that run may answer as missing; a server that predates
+answer feedback sends neither field. A mirrored answer and an answer whose asker the
+directory could not fold to one person are never recorded. Nor is an answer an erasure
+may have passed: an erasure of a user, or of a namespace the answer read, that had not
+finished when the request arrived, or finished since (`unfinished_since` on the erasure
+ledger), may already have run its step for the table, and a row written then would keep
+what it erased. An erasure ledger that cannot be read leaves the answer unrecorded too.
+An answer whose write failed or was not confirmed within two seconds
+reads `false`, though a write that reached the store before the wait ended may still be
+stored. Every unrecorded answer but a mirrored one counts in
+`loom.answer.record_failures`; an answer that failed or was refused is neither recorded nor
+counted.
+
+A label is one of `correct`, `partly_correct`, `wrong`, `unsure` and `retracted`, with an
+optional note. Who labels comes from the credential alone, never the body: the person it
+stands for, folded onto one spelling as a knowledge report's reporter is, else the token's
+own principal, stored as `automation`. The stored actor is the credential's principal as
+every write names it: a delegation token's is a process acting for its person, never the
+person. A directory that ties the token to two accounts refuses the label (403); one that
+cannot be read refuses it with a retry (503). A caller may label a run it asked (by the
+same token's principal, or as the same person with any token), a run whose audience holds
+it, or a run whose home and every namespace it read it reads now as a viewer. Any other
+run, a run of another org, a run past retention and a run no record names answer alike,
+as missing (404).
+
+The asker and audience paths depart from the rule that an operation addressed by an
+org-wide id admits only a caller who holds its role on the row's namespace: a person who
+asked an answer, or for whom it was read, labels it with no role on its home namespace
+now. Both facts come from the stored answer row, never from the request, so a run id
+cannot be probed this way: any other caller gets the 404 of a missing run. The label is
+filed under the home namespace, holds only the labeler's verdict and own words, and the
+reply returns nothing of the row. So a person can still label an answer they asked
+after their role changes, and an answer read for an audience they belong to, which was
+served to them.
+
+Each labeler keeps one label per run:
+a newer label replaces the earlier one, and `retracted` takes no note. The label copies
+the answer's hash and the namespaces it read, and keeps the fingerprint of the online
+judge's definition in force when it was stored, so a label is read against the answer
+and the judge it saw.
+
+A note is trimmed and bounded by `answer_feedback_note_chars` (default 2,000, at most
+8,000; 0 refuses every note), refused with 422 `note_too_long` and the `limit`. Rows
+expire `answer_feedback_retention_days` after the answer (default 365); every read also
+keeps a row within the live setting, so a lowered one applies at once. A user erasure
+deletes the rows that name the user: their labels and the answers they asked, and an
+answer whose audience is that user. A namespace erasure deletes every answer asked in the
+namespace or reading it, with its labels, so no row keeps an erased namespace's name or
+item keys. MCP does not serve the operation: an agent's label would read as a person's.
+
 ## Stored data and erasure
 
 Live answer state consists of request-owned tasks, bounded messages and receipts. It
 is discarded when the request ends. A disconnected request is not resumable. No live
 cancellable state is put in an analytical table. Existing request and cost ledgers,
-audit and exposure records keep their current storage and erasure rules. This change
-adds no content table, identity database or schema migration.
+audit and exposure records keep their current storage and erasure rules. The one table
+the assistant writes is `loom.answer_feedback`, an answer's record and its labels, which
+holds no text of a question or an answer ([Answer feedback](#answer-feedback)); there is
+no identity database.
 
 A provider that caches the answer loop's prompt prefix ([Prompt caching](#prompt-caching))
 holds the instructions, the tool descriptors and, for the turns of one answer, its
@@ -1780,7 +1991,9 @@ corpus mode the default tool roster in registry order, then a system block of th
 instructions alone, followed by a line saying the catalogue could not be read when it
 could not; in [corpus mode](#corpus-mode) the corpus roster, then a system block of the
 instructions, the corpus block, the catalogue and the guide
-([corpus context](#corpus-context)). What differs per question or answer comes after
+([corpus context](#corpus-context)). An answer that offers
+[live operations](#live-operations) adds `live.query` to either roster and their block to
+the end of either system block. What differs per question or answer comes after
 it: the caller context line opens the final user message, before the question, and the
 current time ends it. The catalogue lists what the caller may read, so it differs only
 between callers whose reach differs. The descriptors are built once per answer and sent
@@ -1947,9 +2160,16 @@ read-only database boundary; a model never receives database credentials.
 
 ## Rolling upgrades
 
-No schema is changed. Historical additive migrations and retained metadata stay
-readable by an older build. Runtime replacement is a capability cutover, not proof
-that old and new assistant implementations can share every deployment setting.
+Migration 442 adds `loom.answer_feedback`; a build N-1 never reads it. Nothing writes the
+table until every live replica runs that migration, since an older replica's erasure has
+no step for it: until then an answer streams with no record (its completion's
+`feedback_recorded` false, counted in `loom.answer.record_failures`) and
+`assistant.feedback.submit` answers 503
+`rollout_incomplete` with a 30-second retry. A build N-1 answers the operation as unknown,
+and a label on a run it answered is missing, as that run has no record
+([rule 882](rolling-upgrades.md#the-rules)). Historical additive migrations and retained
+metadata stay readable by an older build. Runtime replacement is a capability cutover,
+not proof that old and new assistant implementations can share every deployment setting.
 Keep the assistant disabled during a mixed serving fleet until its native path is
 verified. Keep mirrored-source creation unavailable until all serving builds and
 consumers enforce its publication boundaries. Do not restart a retired runtime to
@@ -2033,6 +2253,8 @@ statements run on the serving compute until it is replaced, since it does not re
 - `server/assistant/app/evidence.py`: citation receipts.
 - `server/assistant/domain/searched.py`, `app/ledger_facts.py`: what an answer
   searched, its coverage and its ledger facts.
+- `server/assistant/app/answer_record.py`, `feedback.py`: an answer's record and its
+  labels.
 - `server/assistant/app/search_results.py`: document reads as provider search results.
 - `server/assistant/domain/timings.py`: a tool result without the time its read took.
 - `server/assistant/app/prompt_cache.py`: the cached prefix's digest and the gate that

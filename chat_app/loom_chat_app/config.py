@@ -54,6 +54,7 @@ ConfigCode = Literal[
     "audience_map_duplicate",
     "owner_contact_required",
     "personal_namespace",
+    "marks_not_distinct",
 ]
 
 DEFAULT_PATH = Path("/etc/loom-chat-app/config.yaml")
@@ -312,10 +313,32 @@ class LimitsConfig(_Strict):
     per_person: PerPersonConfig = PerPersonConfig()
 
 
+_MARK = r"^[a-z0-9_+-]{1,100}$"
+
+
 class MarksConfig(_Strict):
-    # The platform mark, such as a reaction name, on a question refused under
+    # The platform marks, such as reaction names, on a question: while it is answered,
+    # once it is answered or stopped, once it failed, and when it was refused under
     # `limits.per_person`.
-    limited: str = Field(default="hourglass", pattern=r"^[a-z0-9_+-]{1,100}$")
+    start: str = Field(default="eyes", pattern=_MARK)
+    done: str = Field(default="white_check_mark", pattern=_MARK)
+    failed: str = Field(default="x", pattern=_MARK)
+    limited: str = Field(default="hourglass", pattern=_MARK)
+
+    @model_validator(mode="after")
+    def _distinct(self) -> MarksConfig:
+        # An end mark replaces the start mark, and a replay's end mark the failed one
+        # before it: with one name for both, removing the replaced mark leaves none.
+        seen: set[str] = set()
+        for key in ("start", "done", "failed"):
+            if (name := getattr(self, key)) in seen:
+                raise PydanticCustomError(
+                    "marks_not_distinct",
+                    "start, done and failed name three different marks",
+                    {"config_key": key},
+                )
+            seen.add(name)
+        return self
 
 
 class UiConfig(_Strict):
@@ -324,6 +347,8 @@ class UiConfig(_Strict):
     # one line, with no end mark of its own.
     help_pointer: str = Field(default="", max_length=200)
     marks: MarksConfig = MarksConfig()
+    # A Stop button on the progress message, which only the asker may use.
+    stop_button: bool = True
 
     @field_validator("help_pointer")
     @classmethod

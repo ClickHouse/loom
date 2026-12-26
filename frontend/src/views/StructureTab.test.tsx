@@ -790,7 +790,19 @@ describe("StructureTab", () => {
 
   // Fails if today's records, answered by a server that did not read the time, are shown
   // as the records of the time in the address.
-  it("shows no record when the answer for a time carries no coverage", async () => {
+  it.each([
+    ["no coverage", undefined],
+    ["today's coverage", { complete: true, summary: "Searched memory." }],
+  ])("shows no record when the answer for a time carries %s", async (_, coverage) => {
+    // Every records answer carries a block; a read of today's has no `clock`.
+    if (coverage) {
+      const row = { record_id: "r1", memory_key: "inv-1", record: { number: "A-1" }, status: "active" };
+      vi.mocked(api.queryRecords).mockResolvedValueOnce({
+        truncated: false,
+        rows: [{ ...row, valid_at: null, valid_to: null }],
+        coverage,
+      });
+    }
     signIn("viewer");
     window.history.replaceState(null, "", "/?known_as_of=" + THEN);
     render(<StructureTab />);
@@ -2629,5 +2641,23 @@ describe("StructureTab derived rules", () => {
     render(<StructureTab />);
     await userEvent.click(await screen.findByRole("button", { name: "Add rule" }));
     expect(await screen.findByRole("dialog", { name: "Add derived rule" })).toBeInTheDocument();
+  });
+
+  // Fails if a relation accepted in the vocabulary is missing from the Add rule dialog until
+  // the page reloads.
+  it("reads the relations a step may follow again after a vocabulary change", async () => {
+    vi.mocked(api.listDerivedRules)
+      .mockResolvedValueOnce({ rules: [], relations: ["fixes"], maxPath: 3 })
+      .mockResolvedValue({ rules: [], relations: ["fixes", "works_at"], maxPath: 3 });
+    vi.mocked(api.listOntology).mockResolvedValue(vocabulary(term("relation_verb", "works_at", { status: "pending" })));
+    signIn("admin");
+    render(<StructureTab />);
+    await userEvent.click(await screen.findByRole("button", { name: "Accept works_at" }));
+    await waitFor(() => expect(api.listDerivedRules).toHaveBeenCalledTimes(2));
+    await userEvent.click(screen.getByRole("button", { name: "Add rule" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add derived rule" });
+    await userEvent.click(within(dialog).getByLabelText("Step 1 relation"));
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    expect(await within(options).findByText("works_at")).toBeInTheDocument();
   });
 });

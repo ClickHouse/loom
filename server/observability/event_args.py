@@ -1684,6 +1684,7 @@ SERVED_LISTS: dict[str, tuple[str, ...]] = {
 
 _TABLE_FORM = "the table form the transport renders in place of `results`, from the same hits"
 _APPLIED = "the request options served otherwise than sent"
+_IGNORED = "the request fields the answer did not apply"
 _SKIPPED = "the parts of the read that did not run, each with why"
 _COUNTS = "counts by a property, not the rows they count"
 _IDENTITY = "the names the namespace's identity widened or hides"
@@ -1772,10 +1773,11 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "hold_ids": "the holds that preserve the document",
         "facet_explain": "the rule and source of each of the document's facet values",
         "applied": _APPLIED,
-        "ignored_args": "the request fields the answer did not apply",
+        "ignored_args": _IGNORED,
     },
     "search.query": {
         "applied": _APPLIED,
+        "ignored_args": _IGNORED,
         **{f"memory.{path}": reason for path, reason in _MEMORY_SEARCH_NOTES.items()},
         **{f"knowledge.{path}": reason for path, reason in _KNOWLEDGE_SEARCH_NOTES.items()},
         **{
@@ -1806,11 +1808,15 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
     "insights.query": {
         "columns": "the columns of `rows`",
         "doc_sets": "the document sets the statement read",
+        "applied": _APPLIED,
+        "ignored_args": _IGNORED,
     },
     "knowledge.query": {
         "columns": "the columns of `rows`",
         "row_ids": "the dataset row ids of each of `rows`",
         "incomplete": "why the result may not cover the source, one reason per dataset",
+        "applied": _APPLIED,
+        "ignored_args": _IGNORED,
     },
     "grants.list": {
         "defined_field_classes": "the field classes the deployment defines, built in and "
@@ -1894,6 +1900,10 @@ def _positive(value: Any) -> bool:
 _PRESENT: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
     # A presence verdict other than `present` is no find.
     ("code.symbol", "presence"): lambda row: row.get("verdict") == "present",
+    # A live call is a find when it answered rows; a refused or empty one is not.
+    ("live.query", "calls"): lambda row: (
+        row.get("status") in ("ok", "partial") and _positive(row.get("row_count"))
+    ),
 }
 # `out_hits` reads these: the rows of an op's list that are a find only when they say so,
 # by (op, path); every other row of a counted list is one.

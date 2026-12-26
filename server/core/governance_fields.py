@@ -833,6 +833,12 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     ),
     **_ordinary(
         "loom.namespaces",
+        "the namespaces an answer reads when its request names none, each within the "
+        "asker's reach; no access",
+        "assistant_default_namespaces",
+    ),
+    **_ordinary(
+        "loom.namespaces",
         "an address notices go to; no access",
         "contact_email",
         "budget_alert_inbox",

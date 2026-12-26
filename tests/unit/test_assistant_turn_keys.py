@@ -223,7 +223,7 @@ def test_a_client_that_leaves_releases_the_key_without_a_marker(
     async def leave() -> None:
         ticket = await runtime.open_answer(_caller(), ORG, NS, turn_key=KEY)
         held = routes._Held(ticket, routes._Row(_caller(), ORG, NS, "rid-1"), _org_slot(ORG), [])
-        chunks = runtime.stream(ticket, QUESTION, held.answer, live=True)
+        chunks = runtime.stream(ticket, QUESTION, held.answer, progress=True)
         response = routes._AnswerStream(routes._streamed(chunks, held), held)
 
         async def send(_message: dict[str, Any]) -> None:
@@ -264,7 +264,7 @@ def test_a_streamed_answer_is_marked_before_its_citations_go_out(
         with cluster.on(a):
             ticket = await runtime.open_answer(_caller(), ORG, NS, turn_key=KEY)
             answer = runtime.Answer(ticket.answer_set)
-            chunks = runtime.stream(ticket, QUESTION, answer, live=True)
+            chunks = runtime.stream(ticket, QUESTION, answer, progress=True)
             try:
                 async for chunk in chunks:
                     if b'"loom.citations"' in chunk:
@@ -459,7 +459,7 @@ def test_a_marker_is_written_past_the_requests_write_deadline(
             write_deadline.start()  # drawn at admission, and passed by the answer's end
             answer = runtime.Answer(ticket.answer_set)
             try:
-                async for _ in runtime.stream(ticket, QUESTION, answer, live=True):
+                async for _ in runtime.stream(ticket, QUESTION, answer, progress=True):
                     pass
             finally:
                 ticket.release()
@@ -503,7 +503,7 @@ def test_a_deadline_while_the_marker_is_written_fails_no_answer(
             ticket = await runtime.open_answer(_caller(), ORG, NS, turn_key=KEY)
             answer = runtime.Answer(ticket.answer_set)
             try:
-                return [c async for c in runtime.stream(ticket, QUESTION, answer, live=True)]
+                return [c async for c in runtime.stream(ticket, QUESTION, answer, progress=True)]
             finally:
                 ticket.release()
                 await ticket.end_turn()

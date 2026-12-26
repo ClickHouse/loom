@@ -3345,6 +3345,14 @@ async def _attribution_optout(ch: RecordingCH, c: dict[str, Any]) -> None:
     await namespaces_repo.person_grouping(ORG, [NS, "n2"], ch=ch)
 
 
+async def _answer_defaults(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """`collection.list`'s read-back of a page's default answer sets. The case pins the
+    ClickHouse authority: under Postgres the read goes to the registry's head."""
+    from server.identity.store import namespaces as namespaces_repo
+
+    await namespaces_repo.answer_defaults(ORG, [NS, "n2"], ch=ch)
+
+
 async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The worklist's corrections that stopped or whose plan waits: the namespace's, as
     an admin lists them, then one opener's."""
@@ -3726,6 +3734,38 @@ async def _private_note_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     notes: dict[str, Any] = {"scope": WHOLE_NAMESPACE, "private_tag": "private-to:team", "ch": ch}
     await list_by_namespace(every, preview=True, limit=51, **notes)
     await count_by_namespace(every, **notes)
+
+
+async def _answer_feedback(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """An answer's record and a label on its run as the store builds and inserts them, and
+    the run's answer row as `assistant.feedback.submit` reads it."""
+    from server.assistant.domain.feedback import AnswerRecord, CitedItem, FinishedAnswer
+    from server.assistant.store import feedback
+
+    run_id = "assistant-" + "0" * 32
+    cited = CitedItem("memory", "n2", "k1", 1, -1, True)
+    answer = FinishedAnswer(ORG, NS, run_id, "a" * 64, (NS, "n2"), (cited,), "")
+    answered = _DT.replace(tzinfo=None)
+    record = AnswerRecord(
+        ORG, NS, run_id, answered, "a" * 64, (NS, "n2"), "", "u1", "human:u1", 365
+    )
+    who: dict[str, Any] = {"user_id": "u1", "actor": "human:u1"}
+    await feedback.insert_rows(
+        [
+            feedback.answer_row(answer, answered_at=answered, retention_days=365, **who),
+            feedback.label_row(
+                record,
+                labeler="u1",
+                labeler_kind="person",
+                label="wrong",
+                note="",
+                fingerprint="",
+                source_class="asserted",
+                **who,
+            ),
+        ]
+    )
+    await feedback.answer_by_run(ORG, run_id, retention=365)
 
 
 async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -4316,6 +4356,9 @@ def cases() -> list[Case]:
         Case("private_note_reads", "server.memory.store.private_notes", _private_note_reads, {})
     )
     out.append(
+        Case("assistant_answer_feedback", "server.assistant.store.feedback", _answer_feedback, {})
+    )
+    out.append(
         Case(
             "definition_draft_reads",
             "server.knowledge.store.query_history",
@@ -4722,6 +4765,14 @@ def cases() -> list[Case]:
             "attribution_optout",
             "server.knowledge.store.attribution_optout",
             _attribution_optout,
+            {"storage_authority": ("clickhouse",)},
+        )
+    )
+    out.append(
+        Case(
+            "answer_defaults",
+            "server.identity.store.namespaces",
+            _answer_defaults,
             {"storage_authority": ("clickhouse",)},
         )
     )

@@ -31,7 +31,6 @@ from pathlib import Path
 import pytest
 
 from server.erasure.app import saga_steps
-from tests.integration.test_entity_person_erasure_ch import writable as writable  # the fixture
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
@@ -985,7 +984,6 @@ async def test_a_session_erasure_removes_one_session_and_keeps_its_facts(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("writable")
 async def test_a_user_erasure_removes_the_entity_record_of_their_email_and_its_mentions(
     mint_test_token, ch_client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1000,9 +998,17 @@ async def test_a_user_erasure_removes_the_entity_record_of_their_email_and_its_m
     from server.memory.domain.entity_kinds import address_of
     from server.operations.base import Role
     from tests.integration import _in_process
+    from tests.integration._entity_person import (
+        DOC,
+        KIND,
+        mention,
+        open_entity_writes,
+        put,
+        register,
+    )
     from tests.integration._resources import unique_org
-    from tests.integration.test_entity_person_erasure_ch import DOC, KIND, _mention, _put, _register
 
+    open_entity_writes(monkeypatch)
     org = unique_org("erase-entity-person")
     ada = f"ada-{uuid.uuid4().hex[:6]}@example.com"
     record = address_of(KIND, "ada")
@@ -1029,11 +1035,11 @@ async def test_a_user_erasure_removes_the_entity_record_of_their_email_and_its_m
             ).result_rows[0][0]
         )
 
-    _register(ch_client, org, "eng")
+    register(ch_client, org, "eng")
     async with _in_process.served(monkeypatch) as client:
-        await _put(org, "eng", "catalog:hr/list", "ada", email=[ada])
-        await _put(org, "eng", "catalog:hr/list", "bea", email=["bea@example.com"])
-        await _mention(org, "pub", "ada")
+        await put(org, "eng", "catalog:hr/list", "ada", email=[ada])
+        await put(org, "eng", "catalog:hr/list", "bea", email=["bea@example.com"])
+        await mention(org, "pub", "ada")
         assert (await resolved()).targets == (record,)
         r = await client.post(
             "/v1/erasure.request",

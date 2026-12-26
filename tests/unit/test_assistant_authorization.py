@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.assistant.api.models import AskOptions
 from server.assistant.app import runtime, tools
 from server.auth.jwt import AuthInfo
 from server.core.errors import (
@@ -25,6 +26,7 @@ from server.core.errors import (
     RateLimitedError,
     ValidationError,
 )
+from server.identity.app import answer_defaults
 from server.observability import cost_accumulator
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.run_context import current_ledger_run
@@ -55,7 +57,14 @@ def world(monkeypatch):
         # Requested namespaces the delegation leaves out, and the claims it minted.
         undelegable=set(),
         minted=None,
+        # Each namespace's default answer set; None: the sets cannot be read.
+        defaults={},
     )
+
+    async def stored(org, namespace):
+        if w.defaults is None:
+            raise ConnectionError("unreadable")
+        return list(w.defaults.get(namespace, ()))
 
     async def authorized(auth, role, org, ns):
         if w.denied:
@@ -135,6 +144,7 @@ def world(monkeypatch):
     monkeypatch.setattr(runtime, "delegate", delegate)
     monkeypatch.setattr(runtime, "_running", {})
     monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(answer_defaults, "stored", stored)
     return w
 
 
@@ -671,7 +681,7 @@ def test_the_ask_op_admits_its_scans_before_any_spend(monkeypatch: pytest.Monkey
 
     async def ask() -> None:
         with tenant_slots.hold(ORG), pytest.raises(RateLimitedError):
-            await runtime.ask(_caller(), ORG, NS, QUESTION)
+            await runtime.ask(_caller(), ORG, NS, QUESTION, options=AskOptions(namespaces=[]))
 
     asyncio.run(ask())
 
@@ -696,7 +706,7 @@ def test_an_answer_opened_on_room_stays_admitted_when_the_share_fills(
     async def answer() -> None:
         with tenant_slots.hold(ORG):
             with pytest.raises(_Opened):
-                await runtime.open_answer(_caller(), ORG, NS)
+                await runtime.open_answer(_caller(), ORG, NS, declared=[])
             tenant_slots._VECTOR_SCANS[ORG] = 1  # other requests fill the share
             with tenant_slots.vector_scan(ORG):  # the answer's tool call
                 assert tenant_slots._VECTOR_SCANS[ORG] == 2
