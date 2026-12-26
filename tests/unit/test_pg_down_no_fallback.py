@@ -574,12 +574,16 @@ _CHUNK = {
     "agent": "-",
     "session_id": "-",
     "source_class": "",
+    "author_kind": "",
+    "hidden_reason": "",
+    "hidden": 0,
+    "label_set_id": 0,
+    "reach_removed": [],
+    "revision": 0,
     "distance": 0.1,
 }
-# The two statements a document search reads a chunk by, each taken from the server's own
-# text, so the fake follows a change to either: the ranking of the chunks' rows of the
-# vector copy, up to its scope, and the read of the ranked keys' chunk rows, from its hit
-# columns on.
+# The two statements a document search reads a chunk by: the head of the server's ranking
+# of the vector copy, and the server's hit columns read from `loom.chunks`.
 _RANKING = lexical.ranked_sql("", keyed=False, limit="", settings="").partition(" WHERE ")[0]
 _HIT_ROWS = f"{source_candidates.HIT_FIELDS} FROM loom.chunks WHERE"
 
@@ -610,8 +614,7 @@ def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     recording = (
         RecordingCH(strict=False)
         .on("FROM loom.shared FINAL", [_SHARED])
-        # knowledge.search's ranking of the chunk's row of the vector copy, and its read
-        # of the chunk at the ranked key: without both it has no hit to ask Postgres about.
+        # knowledge.search: without both it has no hit to ask Postgres about.
         .on(_RANKING, [_CHUNK])
         .on(_HIT_ROWS, [_CHUNK])
         # knowledge.grep's key, size and text reads of the document.
