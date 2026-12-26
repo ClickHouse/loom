@@ -176,13 +176,16 @@ in ClickHouse as before.
    to send instead, and the read started again is served by either build.
    The `code_ingest` resume cursor names each cut as `org/namespace` in N; the other
    build finds no entry of that name and serves its entries in configured order for
-   that pass. The `knowledge_source_retire` resume cursor carries the copy age scan's
-   position in N, after the org hash in its second string. N-1 reads that string whole
-   as the queue's position, where it sorts as the hash does, so its page is the same; it
-   writes the cursor back without the scan's position, and N's scan starts over
-   (rule 81). The `adoption_telemetry` resume cursor appends the last processed snapshot
-   timestamp after the report window. The suffix preserves N-1's report window comparison.
-   If N-1 advances the report cursor, N can send a snapshot on its next pass.
+   that pass. N also cuts its dependents drain leg as `org/namespace:drain`: N-1's
+   `cut_points` finds no phase in that cut and skips it, and a cursor N-1 writes holds no
+   drain cut, so N's next drain leg starts at its first entry. The `knowledge_source_retire`
+   resume cursor carries the copy age scan's position in N, after the org hash in its second
+   string. N-1 reads that string whole as the queue's position, where it sorts as the hash
+   does, so its page is the same; it writes the cursor back without the scan's position, and
+   N's scan starts over (rule 81). The `adoption_telemetry` resume cursor appends the last
+   processed snapshot timestamp after the report window. The suffix preserves N-1's report
+   window comparison. If N-1 advances the report cursor, N can send a snapshot on its next
+   pass.
    The re-extraction's progress record (the `extractor_stamp` row's detail in
    `code_index_state`) names in N the last path healed (`through`) and the language families
    healed (`languages`). N writes both at once, an exception to this rule that is safe
