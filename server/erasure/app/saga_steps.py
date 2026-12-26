@@ -127,7 +127,7 @@ from server.memory.app import (
 from server.memory.app.code_links import queue_lease
 from server.memory.domain.lineage import ERASURE_CAUSE
 from server.memory.domain.run_reads import ERASED_KIND
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.observability import budget
 from server.workers.registry import DEADLINE_CAP_SECONDS
 
@@ -2174,6 +2174,27 @@ async def _step_drop_memory_vectors_by_ns(
     return await _drop_index_by_ns(MEMORY_INDEX, org, namespace, sleep)
 
 
+async def _step_drop_memory_chunk_vectors_by_user(
+    org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The memory chunk index of every namespace that holds a chunk vector or a memory
+    row of the user (`_drop_index_by_user`): the chunks of no user under the user's
+    memories and of a summary of them leave with the user's own."""
+    return await _drop_index_by_user(MEMORY_CHUNK_INDEX, org, user_id, sleep)
+
+
+async def _step_drop_memory_chunk_vectors_by_ns(
+    org: str, namespace: _NS, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The namespace's memory chunk index and its staging rows, after the wait of
+    `_drop_index_by_ns`, which reads the chunk index's own `build` row. Its state is the
+    memory index's table, which `memory_vectors.drop` deletes after this step."""
+    await wait_out_fill(MEMORY_CHUNK_INDEX, org, namespaces_of(namespace), sleep)
+    return await index_vector_steps.drop_index_by_namespace(
+        org, namespace, table=MEMORY_CHUNK_INDEX.index_table
+    )
+
+
 async def _step_drop_entity_class_vectors_by_user(
     org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
 ) -> int:
@@ -2336,6 +2357,25 @@ async def drop_memory_vectors_of_build(org: str, namespace: str) -> int:
 async def delete_memory_vector_build_row(org: str, namespace: str) -> None:
     """The memory index's `build` row of a namespace that holds no `method` row."""
     await ledger_steps.delete_index_build_row(org, namespace, table=MEMORY_INDEX.state_table)
+
+
+async def drop_memory_chunk_vectors_of_build(org: str, namespace: str) -> int:
+    """Every partition of the namespace in `loom.memory_chunk_vectors` and its staging
+    table, for the memory chunk index build: the rows are copies of vectors
+    `loom.memory_chunks` still holds."""
+    return await index_vector_steps.drop_index_by_namespace(
+        org, namespace, table=MEMORY_CHUNK_INDEX.index_table
+    )
+
+
+async def delete_memory_chunk_vector_build_row(org: str, namespace: str) -> None:
+    """The memory chunk index's `build` row of a namespace that holds no `method` row."""
+    await ledger_steps.delete_index_build_row(
+        org,
+        namespace,
+        table=MEMORY_CHUNK_INDEX.state_table,
+        slot=MEMORY_CHUNK_INDEX.slot(BUILD),
+    )
 
 
 UserStep = tuple[str, Callable[[str, str], Awaitable[int]]]
@@ -2594,6 +2634,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("link_suggestions.delete", _step_delete_link_suggestions_by_user),
     ("change_requests.delete", _step_delete_change_requests_by_user),
     ("memory_chunks.tombstone", memory_steps.delete_memory_chunks_by_user),
+    # The memory chunk index's partitions, after the step that removes the chunks they
+    # are copies of, and before `memory.retire`, whose rows name the namespaces.
+    ("memory_chunk_vectors.drop", _step_drop_memory_chunk_vectors_by_user),
     ("source_links.tombstone", graph_steps.delete_source_links_by_user),
     ("entity_vectors.delete", graph_steps.delete_entity_vectors_by_user),
     # The alias map rows and upgrade entries of the names only the user's rows held, read
@@ -2841,6 +2884,9 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
     # After the drop, as on ClickHouse: the index's state under the Postgres authority.
     ("pg_vector_state.delete", pg_steps.delete_pg_vector_state_by_namespace),
+    # Before the memory index's drop, which deletes the state both indexes keep: the
+    # chunk index's wait reads its `build` row.
+    ("memory_chunk_vectors.drop", _step_drop_memory_chunk_vectors_by_ns),
     ("memory_vectors.drop", _step_drop_memory_vectors_by_ns),
     (DOCUMENTS_TOMBSTONE_STEP, _step_delete_documents_by_ns),
     ("pg_document_catalog.delete", _step_delete_pg_document_catalog_by_ns),

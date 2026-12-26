@@ -1254,6 +1254,19 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate("loom.memory_vectors", UID, "memory_vectors.drop", "memory_vectors.drop"),
     # Its staging table, as the document index's.
     Substrate("loom.memory_vectors_staging", UID, "memory_vectors.drop", "memory_vectors.drop"),
+    # The index table for memory chunk vectors: a copy of each indexed chunk's vector
+    # under its identity, key and version. Its step drops whole partitions, as the memory
+    # index's does.
+    Substrate(
+        "loom.memory_chunk_vectors", UID, "memory_chunk_vectors.drop", "memory_chunk_vectors.drop"
+    ),
+    # Its staging table, as the document index's.
+    Substrate(
+        "loom.memory_chunk_vectors_staging",
+        UID,
+        "memory_chunk_vectors.drop",
+        "memory_chunk_vectors.drop",
+    ),
     # The shared graph tables of the conversation and entity classes, and their staging
     # tables: a copy of each indexed turn's, digest's and entity row's vector under its
     # identity, base table, key and version. Their steps drop whole partitions, so every
@@ -1520,6 +1533,11 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # The same for the memory index (and its purge and size rows: requests and counts);
     # its census rows are `loom.memory_vectors` and its staging table.
     "memory_vectors.drop": ("loom.memory_vector_state",),
+    # The memory chunk index's `build` and purge rows, in the memory index's table: a
+    # user erasure writes its reset requests there, and a namespace erasure leaves its
+    # rows to `memory_vectors.drop`. Its census rows are `loom.memory_chunk_vectors` and
+    # its staging table.
+    "memory_chunk_vectors.drop": ("loom.memory_vector_state",),
     # The same for each class with a shared graph table, whose `build` row's cursor and
     # recall sample are base rows' keys, which can encode a user id or an entity's text:
     # a user or session erasure deletes that row of each namespace whose index it drops.
