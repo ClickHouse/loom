@@ -28,12 +28,12 @@ tokens of a bot that keeps contexts apart, so the check names each such bot with
 command that restores it. Below the release that stores a task or run line with its
 items (`label_scope.LINE_PER_ITEM_MIGRATION`) a build would serve a line's text to every
 reader of its inbox or run, so the check refuses while a task, a task event, a run, a run
-intent or a run board row carries a line with items, and under the Postgres authority
-while a task or an unsent task event does. Every line reads with the deployment's
-credentials: ClickHouse, and the registered bots, the working-memory blocks, the thread
-heads, the label sets, the item reads, the tasks and the unsent task events from Postgres
-under the Postgres authority, which holds them there. It needs no running server
-(docs/operations/upgrades.md).
+intent, a run board row or a run check carries a line with items, and under the Postgres
+authority while a task or an unsent task event does. Every line reads with the
+deployment's credentials: ClickHouse, and the registered bots, the working-memory blocks,
+the thread heads, the label sets, the item reads, the tasks and the unsent task events
+from Postgres under the Postgres authority, which holds them there. It needs no running
+server (docs/operations/upgrades.md).
 """
 
 from __future__ import annotations
@@ -236,6 +236,7 @@ _LINE_TABLES = (
     "loom.run_state",
     "loom.agent_runs",
     "loom.run_intents",
+    "loom.run_checks",
 )
 _TASK_LINE = "SELECT 1 FROM {table} WHERE item_set_id != 0 LIMIT 1"
 # The same for the tasks the Postgres twin holds, and for the events its outbox has not
@@ -579,11 +580,11 @@ def _reads(timeout_s: float) -> Query:
 
 
 def _task_lines_line(query: Query, pg_query: Query | None) -> Line:
-    """FAIL while a task, a task event, a run or a run board row carries a line with items:
-    a build below `LINE_PER_ITEM_MIGRATION` reads no line, so it serves a kept line's text
-    and a labelled one to every reader. Under the Postgres memory authority (`pg_query`)
-    its tasks and its outbox's unsent events are read as well, since ClickHouse may not
-    yet hold a row Postgres committed."""
+    """FAIL while a task, a task event, a run, a run intent, a run board row or a run check
+    carries a line with items: a build below `LINE_PER_ITEM_MIGRATION` reads no line, so it
+    serves a kept line's text and a labelled one to every reader. Under the Postgres memory
+    authority (`pg_query`) its tasks and its outbox's unsent events are read as well, since
+    ClickHouse may not yet hold a row Postgres committed."""
     try:
         held = any(query(_TASK_LINE.format(table=t), {}) for t in _LINE_TABLES) or (
             pg_query is not None and any(pg_query(sql, {}) for sql in _PG_TASK_LINES)

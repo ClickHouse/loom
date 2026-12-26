@@ -2,13 +2,14 @@
 each request reads it.
 
 A task's outcome and reason, a task event's note, reason and patch, a run board row's
-`doing` and `last_action`, a run's `final_response` and `summary`, and a run intent's
-`summary` are each one line, stored with the per-item outcome of the write that made it
-(`labels.line_label`): `item_set_id` (0 for none) and `kept_person`. A kept line serves
-its text to its holder alone and `label_scope.KEPT_PRIVATE_TEXT` to every other reader,
-who still sees the row's state. A labelled line (`kept_person` '') is served only to a
-request every item's list admits: a task or event whose line its check refuses is not
-served, listed or counted, and a run's texts read as ''.
+`doing` and `last_action`, a run's `final_response` and `summary`, a run intent's
+`summary` and a run check's `command` and `summary` are each one line, stored with the
+per-item outcome of the write that made it (`labels.line_label`): `item_set_id` (0 for
+none) and `kept_person`. A kept line serves its text to its holder alone and
+`label_scope.KEPT_PRIVATE_TEXT` to every other reader, who still sees the row's state. A
+labelled line (`kept_person` '') is served only to a request every item's list admits: a
+task or event whose line its check refuses is not served, listed or counted, and a run's
+texts read as ''.
 """
 
 from __future__ import annotations
@@ -55,6 +56,9 @@ RUN_TEXT: Final[Mapping[str, str]] = MappingProxyType(
     }
 )
 INTENT_TEXT: Final[Mapping[str, str]] = MappingProxyType({"summary": KEPT_PRIVATE_TEXT})
+CHECK_TEXT: Final[Mapping[str, str]] = MappingProxyType(
+    {"command": KEPT_PRIVATE_TEXT, "summary": KEPT_PRIVATE_TEXT}
+)
 
 
 def _set_of(row: Mapping[str, Any]) -> int:
@@ -234,10 +238,10 @@ def event_text(row: Mapping[str, Any], patch: Any) -> tuple[str, str, Any]:
 def as_read(
     row: Mapping[str, Any], refused: frozenset[int], texts: Mapping[str, str]
 ) -> dict[str, Any]:
-    """`row` with its line's `texts` (`BOARD_TEXT`, `RUN_TEXT`, `INTENT_TEXT`) as the
-    request reads them, over the item sets its check `refused`: each text's placeholder
-    for a line kept for another identity, '' for a labelled line its check refuses. A
-    text with nothing in it stays empty."""
+    """`row` with its line's `texts` (`BOARD_TEXT`, `RUN_TEXT`, `INTENT_TEXT`,
+    `CHECK_TEXT`) as the request reads them, over the item sets its check `refused`: each
+    text's placeholder for a line kept for another identity, '' for a labelled line its
+    check refuses. A text with nothing in it stays empty."""
     out = dict(row)
     if private(row):
         kept = True
@@ -256,10 +260,12 @@ def board_row(row: Mapping[str, Any], refused: frozenset[int]) -> dict[str, Any]
     return as_read(row, refused, BOARD_TEXT)
 
 
-async def runs_as_read[R: Mapping[str, Any]](org: str, rows: Sequence[R]) -> list[R]:
-    """Run ledger rows with `final_response` and `summary` as the request reads them."""
+async def lines_as_read[R: Mapping[str, Any]](
+    org: str, rows: Sequence[R], texts: Mapping[str, str]
+) -> list[R]:
+    """`rows`, each with its line's `texts` as the request reads them (`as_read`)."""
     refused = await refused_sets(org, rows)
-    return [cast(R, as_read(r, refused, RUN_TEXT)) for r in rows]
+    return [cast(R, as_read(r, refused, texts)) for r in rows]
 
 
 # --- the line a write stores ----------------------------------------------------------------
@@ -290,10 +296,12 @@ async def text_line(
     return await labels.line_label(ctx(), stored=stored)
 
 
-def line_answer(line: Line | None) -> dict[str, Any]:
-    """The answer parts of a write that stored `line`, as a memory write answers them:
-    `applied`, `withheld` and `withheld_from_readers`, all null for no line. A write that
-    drew on no item answers how the line its text joined stores it (`Line.left`)."""
+def line_answer(*lines: Line | None) -> dict[str, Any]:
+    """The answer parts of a write that stored `lines`, as a memory write answers them:
+    `applied`, `withheld` and `withheld_from_readers` of the first line its reads settled
+    or that a write which drew on no item joined (`Line.left`, how that line stores its
+    text); all null when there is none."""
+    line = next((x for x in lines if x is not None and (x.label or x.left)), None)
     if line is not None and line.left is not None:
         return {"applied": None, "withheld": line.left, "withheld_from_readers": None}
     label = line.label if line is not None else None

@@ -603,7 +603,8 @@ class RunCompleteInput(PerItemOutcomeField):
         return [version_number(entry) for entry in v]
 
 
-# The per-item fields describe the line `final_response` and `summary` were stored with.
+# The per-item fields describe the line `final_response` and `summary` were stored with,
+# else the line of the checks' commands and summaries.
 class RunCompleteOutput(HoldsPrivateNotes, PerItemRow, PerItemApplied):
     run_id: str
     # The status the run was closed with. An agent's report closes nothing (`run.complete`
@@ -719,7 +720,8 @@ class RunProgressInput(PerItemOutcomeField):
     pr_number: int | None = Field(default=None, ge=1, le=PR_NUMBER_MAX)
 
 
-# The per-item fields describe the line `doing` and `last_action` were stored with.
+# The per-item fields describe the line `doing` and `last_action` were stored with, else
+# the line of the checks' commands and summaries.
 class RunProgressOutput(PerItemRow, PerItemApplied):
     # The run the report named.
     run_id: str

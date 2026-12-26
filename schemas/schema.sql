@@ -7963,6 +7963,8 @@ CREATE TABLE IF NOT EXISTS loom.run_checks
     `command` String DEFAULT '' CODEC(ZSTD(3)),
     `result` LowCardinality(String),
     `summary` String DEFAULT '' CODEC(ZSTD(3)),
+    `item_set_id` UInt64 DEFAULT 0,
+    `kept_person` String DEFAULT '',
     `requirement` String DEFAULT '',
     `source` LowCardinality(String) DEFAULT 'agent',
     `subagent` String DEFAULT '',

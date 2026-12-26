@@ -1963,6 +1963,14 @@ _REQUESTER = (
     "none: who asked for a removal or a change, an address or a Loom principal: the "
     "record of the request, which a user erasure blanks (`source_rules.blank_requester`)"
 )
+# A task or run line's holder (`kept_person`): docs/architecture/labels.md, "Tasks and the
+# run board".
+_LINE_HOLDER = (
+    "none: `kept_person`, the one Loom principal or writer identity that reads a task or run "
+    "line's text; a person erasure never names a Loom user, and a user erasure deletes the "
+    "rows the table's own user predicate names and leaves a line kept for the user on any "
+    "other row"
+)
 # A table that can hold a person's identifiers (an address, an upstream account id, a member
 # list, an upstream author, login or speaker, a requester, an addressee) names the person
 # erasure's step that erases them, which is its census row's `speaker_step`, or
@@ -2032,12 +2040,23 @@ PERSON_ID_TABLES: Mapping[str, str] = {
         "by which a user erasure deletes the row; a person erasure takes a reader's identity "
         "only from the receipts, the op ledger and its spend rollups (`speaker.receipts`)"
     ),
+    **dict.fromkeys(
+        (
+            "loom.agent_runs",
+            "loom.run_checks",
+            "loom.run_intents",
+            "loom.run_state",
+            "loom.task_events",
+        ),
+        _LINE_HOLDER,
+    ),
     "loom.scim_users": _PRINCIPALS,
     "loom.session_brief_revisions": _PRINCIPALS,
     "loom.session_briefs": _PRINCIPALS,
     "loom.speaker_suppressions": "none: keyed person hashes only, the keep-out guard",
     "loom.sso_links": _PRINCIPALS,
-    # A question's addressee, a Loom principal, whose question a user erasure deletes.
+    # A question's addressee, a Loom principal, whose question a user erasure deletes, and
+    # a line's holder (`kept_person`), as `_LINE_HOLDER` says.
     "loom.tasks": _PRINCIPALS,
 }
 

@@ -363,6 +363,8 @@ def check_rows(
                     "command": f"{name} tests/module_{k % 13}",
                     "result": _CHECK_RESULTS[(i + k // 3) % len(_CHECK_RESULTS)],
                     "summary": f"{k} failed, {100 + k} passed",
+                    "item_set_id": 0,
+                    "kept_person": "",
                     "requirement": f"R{k % 5}" if k % 3 == 0 else "",
                     "source": "hook",
                     "subagent": "",

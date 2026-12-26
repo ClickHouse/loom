@@ -3806,6 +3806,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         inbox="ops",
         ch=c,  # type: ignore[arg-type]
     ),
+    # The labelled task lines a cursor page drops every event of for a refused reader.
+    "labelled task lines of a cursor page": lambda c: task_repo.task_line_sets(
+        "acme",
+        [("ops", "00000000-0000-4000-8000-000000000001")],
+        ch=c,  # type: ignore[arg-type]
+    ),
 }
 
 

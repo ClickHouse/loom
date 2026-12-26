@@ -6,7 +6,8 @@
 -- readers see a fixed placeholder for a kept line, and a reader whose check refuses an
 -- item of a labelled line is not served, listed or counted the row, or reads its text
 -- as ''. A task event carries the line of the note or outcome it records, a run row the
--- line of its final response and summary, a run intent the line of its summary.
+-- line of its final response and summary, a run intent the line of its summary, a run
+-- check the line of its command and summary.
 --
 -- This file's number is the task line gate (label_scope.LINE_PER_ITEM_MIGRATION): a build
 -- that predates it would serve a kept line's text, so no line carries an item until
@@ -34,3 +35,8 @@ ALTER TABLE loom.run_intents
         AFTER `summary`,
     ADD COLUMN IF NOT EXISTS `kept_person` SimpleAggregateFunction(anyLast, String) DEFAULT ''
         AFTER `item_set_id`;
+
+-- Beside the texts the line covers.
+ALTER TABLE loom.run_checks
+    ADD COLUMN IF NOT EXISTS `item_set_id` UInt64 DEFAULT 0 AFTER `summary`,
+    ADD COLUMN IF NOT EXISTS `kept_person` String DEFAULT '' AFTER `item_set_id`;

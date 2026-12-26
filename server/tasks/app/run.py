@@ -52,7 +52,7 @@ from server.memory.app import (
     run_reads,
     run_retention,
 )
-from server.memory.app.labels import NO_LINE, Line, WriteContext, line_label
+from server.memory.app.labels import NO_LINE, Line, WriteContext, line_label, one_call
 from server.memory.domain import labels
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.domain.run_reads import PARENT_CHAIN_MAX
@@ -1324,20 +1324,24 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
             setattr(input, name, keys)
     await _cut_close(input, existing)
     report = _is_report(existing)
+    ctx = partial(_close_ctx, input)
     # Before any write: a line that cannot be settled closes nothing. A report stores no
-    # text, so it keeps the row's line.
-    line = None if report else await _close_line(input, existing)
+    # text, so it keeps the row's line; its checks store theirs. One read of the write's
+    # reads settles both.
+    with one_call():
+        line = None if report else await _close_line(input, existing, ctx)
+        checks_line = await run_progress.checks_line(ctx, input.checks)
     # Before the close and its credit: a close the run's limit of checks refuses, or whose
     # checks or links fail to land, closes nothing, so a retry never counts the run's
     # usage twice.
-    recorded = await run_progress.record_close_checks(ch, existing, input.checks)
+    recorded = await run_progress.record_close_checks(ch, existing, input.checks, checks_line)
     linked = await run_progress.record_close_links(ch, existing, input.commits, input.pr_number)
     if report:
         out = await _add_report(ch, input, existing)
     else:
         existing.pop("version", None)  # a close takes the clock's
         out = await _complete(ch, input, existing, line=line)
-    out = out.model_copy(update=per_item.line_answer(line))
+    out = out.model_copy(update=per_item.line_answer(line, checks_line))
     out.checks_recorded = recorded
     out.commits_recorded = linked
     if own is not None:
@@ -1345,27 +1349,34 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
     return out
 
 
-async def _close_line(input: RunCompleteInput, existing: RunLedgerRow) -> Line | None:
+async def _close_line(
+    input: RunCompleteInput, existing: RunLedgerRow, ctx: Callable[[], WriteContext]
+) -> Line | None:
     """The line a client's close stores `final_response` and `summary` with
-    (`per_item.text_line`), None when it writes neither: the row keeps its line. A first
-    close replaces the final response, empty or not; a later one only with one it sends.
-    A summary is replaced when one is sent."""
+    (`per_item.text_line` over `ctx()`), None when it writes neither: the row keeps its
+    line. A first close replaces the final response, empty or not; a later one only with
+    one it sends. A summary is replaced when one is sent."""
     written: dict[str, bool] = {}
     if input.final_response or not _closed_by_client(existing):
         written["final_response"] = bool(input.final_response)
     if input.summary is not None:
         written["summary"] = bool(input.summary.done or input.summary.dropped)
     return await per_item.text_line(
-        lambda: WriteContext.current(
-            input.org,
-            input.namespace,
-            "run.complete",
-            user_id=input.user_id,
-            requested=input.per_item_outcome,
-        ),
+        ctx,
         existing,
         written,
         left=any(existing.get(f) for f in per_item.RUN_TEXT if f not in written),
+    )
+
+
+def _close_ctx(input: RunCompleteInput) -> WriteContext:
+    """The context of the close's lines (`labels.line_label`)."""
+    return WriteContext.current(
+        input.org,
+        input.namespace,
+        "run.complete",
+        user_id=input.user_id,
+        requested=input.per_item_outcome,
     )
 
 
@@ -2223,7 +2234,7 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     from server.tasks.app import run_progress  # run_progress imports this module
 
     # Its closing texts as the caller reads their line.
-    (existing,) = await per_item.runs_as_read(input.org, [existing])
+    (existing,) = await per_item.lines_as_read(input.org, [existing], per_item.RUN_TEXT)
     run = _row_to_model(existing)
     await hide_store_writes([run], input.org, input.namespace)
     # run.get is refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS),
@@ -2514,7 +2525,9 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
         elif len(rows) < limit:
             total = offset + len(rows)
 
-    runs = [_row_to_model(r) for r in await per_item.runs_as_read(input.org, rows)]
+    runs = [
+        _row_to_model(r) for r in await per_item.lines_as_read(input.org, rows, per_item.RUN_TEXT)
+    ]
     await hide_store_writes(runs, input.org, input.namespace)
     project_rows(runs, RunRow, input.fields, always=frozenset({"run_id"}))
     out = RunListOutput(runs=runs, total=total, coverage=coverage)

@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, cast
 
 import pytest
@@ -24,7 +25,7 @@ from server.core.errors import (
 )
 from server.core.label_scope import KEPT_PRIVATE_TEXT, LINE_PER_ITEM_MIGRATION, ItemRef
 from server.knowledge.app import item_check
-from server.memory.api.models_labels import WITHHELD_MESSAGES
+from server.memory.api.models_labels import WITHHELD_MESSAGES, Withheld
 from server.memory.app import labels
 from server.memory.app.labels import NO_LINE, Line
 from server.settings import settings
@@ -1099,20 +1100,24 @@ def _close(**over: Any) -> RunCompleteInput:
     return RunCompleteInput(org=ORG, namespace="team", run_id="r1", status="completed", **over)
 
 
+async def _close_line(close: RunCompleteInput, row: dict[str, Any]) -> Line | None:
+    return await run._close_line(close, row, partial(run._close_ctx, close))
+
+
 async def test_a_close_stores_the_line_of_the_texts_it_writes(
     joined: list[tuple[str, Line]],
 ) -> None:
     # A first close writes the final response; the summary it leaves keeps its line.
-    assert await run._close_line(_close(final_response="done"), _run()) == Line(9, ANA, None)
+    assert await _close_line(_close(final_response="done"), _run()) == Line(9, ANA, None)
     assert joined == [("run.complete", Line(7, ANA))]
     # A summary sent replaces the stored one: nothing is left to join.
     summary = RunSummary(done="shipped")
-    assert await run._close_line(_close(final_response="x", summary=summary), _run())
+    assert await _close_line(_close(final_response="x", summary=summary), _run())
     assert joined[-1] == ("run.complete", NO_LINE)
     # A later close that sends neither text leaves the row's line alone.
-    assert await run._close_line(_close(), _run(status="completed")) is None
+    assert await _close_line(_close(), _run(status="completed")) is None
     # A first close that clears the only text stores no line.
-    assert await run._close_line(_close(), _run(summary="")) == NO_LINE
+    assert await _close_line(_close(), _run(summary="")) == NO_LINE
     assert len(joined) == 2
 
 
@@ -1261,8 +1266,8 @@ async def test_a_runs_texts_read_as_its_line_allows(checked: Any) -> None:
     refused_row = _run(final_response="the answer", item_set_id=REFUSED, kept_person="")
     short_row = _run(final_response="the answer", item_set_id=SHORT, kept_person="")
     admitted = _run(final_response="the answer", item_set_id=ADMITTED, kept_person="")
-    hidden, refused, short, shown = await per_item.runs_as_read(
-        ORG, [kept, refused_row, short_row, admitted]
+    hidden, refused, short, shown = await per_item.lines_as_read(
+        ORG, [kept, refused_row, short_row, admitted], per_item.RUN_TEXT
     )
     assert hidden["final_response"] == KEPT_PRIVATE_TEXT
     assert json.loads(hidden["summary"])["done"] == KEPT_PRIVATE_TEXT
@@ -1271,8 +1276,71 @@ async def test_a_runs_texts_read_as_its_line_allows(checked: Any) -> None:
     assert (short["final_response"], short["summary"]) == ("", "")
     assert shown == admitted
     # A text with nothing in it stays empty.
-    (empty,) = await per_item.runs_as_read(ORG, [{**kept, "final_response": ""}])
+    (empty,) = await per_item.lines_as_read(
+        ORG, [{**kept, "final_response": ""}], per_item.RUN_TEXT
+    )
     assert empty["final_response"] == ""
+
+
+async def test_a_runs_checks_read_as_their_line_allows(
+    checked: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`run.get` serves each check's command and summary as its line allows: the
+    placeholder for a line kept for another identity, '' for a labelled line the check
+    refuses; its name and result stay."""
+
+    def check(check_id: str, set_id: int = 0, kept: str = "") -> dict[str, Any]:
+        texts = {"command": "pytest -q", "summary": "1 failed"}
+        return {
+            "check_id": check_id,
+            "name": "pytest",
+            "result": "fail",
+            **texts,
+            **_row(set_id, kept),
+        }
+
+    stored = [
+        check("a"),
+        check("b", 7, "other@example.com"),
+        check("c", REFUSED),
+        check("d", ADMITTED),
+    ]
+
+    async def recent(ch: Any, org: str, ns: str, run_id: str, *, limit: int) -> Any:
+        return stored
+
+    async def summaries(ch: Any, org: str, pairs: Any, **kw: Any) -> Any:
+        return []
+
+    monkeypatch.setattr(run_progress.checks_store, "recent", recent)
+    monkeypatch.setattr(run_progress.checks_store, "summaries", summaries)
+    found = await run_progress._checks(None, _run())
+    assert [(r["command"], r["summary"], r["result"]) for r in found.rows] == [
+        ("pytest -q", "1 failed", "fail"),
+        (KEPT_PRIVATE_TEXT, KEPT_PRIVATE_TEXT, "fail"),
+        ("", "", "fail"),
+        ("pytest -q", "1 failed", "fail"),
+    ]
+
+
+async def test_a_writes_answer_describes_the_first_line_it_settled(
+    world: World, person_read: Any
+) -> None:
+    """A write that stores several lines (a run report's board line and its checks')
+    answers the first that its reads settled, or that it joined having drawn on no item."""
+    person_read(1, 2)
+    world.admitted = frozenset({P1})
+    kept = await _line(op="run.progress")
+    for answer in (per_item.line_answer(None, kept), per_item.line_answer(NO_LINE, kept)):
+        held = answer["withheld"]
+        assert held is not None and held.kept_in is not None
+    left = Line(7, "", None, left=Withheld(reason="derived_from_mirror", message="m"))
+    assert per_item.line_answer(left, kept)["withheld"] is left.left
+    assert per_item.line_answer(None, NO_LINE) == {
+        "applied": None,
+        "withheld": None,
+        "withheld_from_readers": None,
+    }
 
 
 async def test_an_intents_declared_summary_reads_as_its_line_allows(checked: Any) -> None:

@@ -2224,10 +2224,11 @@ in place; a begin keeps it with the summary; a `session.brief_save` that adds it
 items and dead ends to the summary joins the row's line, as a close that leaves both texts
 in place would, and one whose line cannot be settled leaves the summary as it was), and a
 run intent's line its declared `summary`, which overlaps serve to other runs' callers. A
-run's checks and commits carry no line: a check's command and one-line result are what a
-tool ran and printed, which the coding plugins read from the shell call, and a commit's
-subject is the one the run's repository holds for its own readers; both are masked as the
-run's other texts are, and text a client sends there is not held to this rule.
+run check's line covers its `command` and `summary`: a check replaces its id's row whole,
+so it carries the write's own line, which `run.progress` and `run.complete` settle once
+for the write's checks, and a check with neither text carries none. A commit carries no
+line: its subject is the one the run's repository holds for its own readers, masked as the
+run's other texts are, and a subject a client sends there is not held to this rule.
 
 A write that drew on no item keeps the stored line, and its answer says how the line
 stores the text: `withheld` with the labelled message for a labelled line, with `kept_in`
@@ -2281,8 +2282,9 @@ the brief: the summary fill does not cover the brief.
 - labelled: a request whose check refuses an item of the line
   (`namespace_labels.items_admitted`, over the whole item sets `labels.whole_item_sets`
   reads) is not served the task or event and does not count it; a run's texts read as ''
-  on `run.get`, `run.list`, `run.active`, a linked run and an overlap. A set that lost an
-  item, and one whose items cannot be read, refuses.
+  on `run.get`, `run.list`, `run.active`, a linked run and an overlap, and a check's
+  command and summary on `run.get`. A set that lost an item, and one whose items cannot be
+  read, refuses.
 
 The reads take the rule in `server/tasks/app/per_item.py`, which passes the store the
 sets to leave out (`rows.per_item_candidates`): a list or a pull reads its candidates with
@@ -2925,12 +2927,12 @@ before this one names `per_item_outcome` in `ignored_args`, on the bulk ops too,
 is a top-level field.
 
 A build before `label_scope.LINE_PER_ITEM_MIGRATION` (migration 458) reads a task row, a
-task event, a run, a run intent and a run board row without their line, so it would serve
-a kept line's text and copy a row forward without its line: a task write, a run board
-write, a `run.complete` or a `run.intent` whose line carries an item is refused 503
-`OVERLOADED`, reason `rollout_incomplete`, until every live process runs it, and nothing
-is stored. `loom doctor --rollback-to` refuses a rollback below it while a task, task
-event, run, run intent or run board row carries a line with items
+task event, a run, a run intent, a run board row and a run check without their line, so it
+would serve a kept line's text and copy a row forward without its line: a task write, a
+run board write, a `run.complete` or a `run.intent` whose line carries an item is refused
+503 `OVERLOADED`, reason `rollout_incomplete`, until every live process runs it, and
+nothing is stored. `loom doctor --rollback-to` refuses a rollback below it while a task,
+task event, run, run intent, run board row or run check carries a line with items
 (`rollback_task_lines`).
 
 `ops.capabilities` and `GET /v1/whoami` answer `write_labels: "enforced"` once every

@@ -458,7 +458,8 @@ class RunStateRow(TypedDict, total=False):
 
 class RunCheckRow(TypedDict):
     """One ``loom.run_checks`` version (``RUN_CHECK_COLUMNS``): the run's identity tuple,
-    the writer's ``actor`` and the check it reported."""
+    the writer's ``actor``, the check it reported and the line its command and summary
+    are stored with."""
 
     org: str
     namespace: str
@@ -473,6 +474,8 @@ class RunCheckRow(TypedDict):
     command: str
     result: str
     summary: str
+    item_set_id: int
+    kept_person: str
     requirement: str
     source: str
     subagent: str

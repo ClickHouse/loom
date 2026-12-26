@@ -1077,8 +1077,11 @@ async def _joined(
     `items_gone`, saying `items_gone`, when an erasure or a whole purge took one
     (`whole_item_sets`), since no set holds both."""
     held = stored.kept_person
-    writer = ctx.auth is not None and _held_by(ctx.auth, held)
-    if held and ((own.kept_person and own.kept_person != held) or not writer):
+    if held and (
+        (own.kept_person and own.kept_person != held)
+        or ctx.auth is None
+        or not _held_by(ctx.auth, held)
+    ):
         raise PreconditionFailedError(kept_for_another, reason="kept_for_another")
     try:
         whole = await whole_item_sets(ctx.org, (stored.item_set_id,))

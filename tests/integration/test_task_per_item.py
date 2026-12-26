@@ -2,8 +2,9 @@
 a server that requires a token (`per_item_writes`): x read the copy `P`, whose list names x
 and l, and writes into `eng`, which r reads too.
 
-x's note on a task, its failure and refusal reasons, its run board line and its run's final
-response, sent with no outcome, are kept for x: x reads their text, l reads the placeholder.
+x's note on a task, its failure and refusal reasons, its run board line, its checks' texts
+and its run's final response, sent with no outcome, are kept for x: x reads their text, l
+reads the placeholder.
 x's outcome sent `labelled` is stored for the readers `P`'s list admits: l gets, lists and
 counts the task; r, the bot b and an admin of every namespace, whom the list does not name,
 do none of these, nor does l once taken off the list; and the answer counts the one reader
@@ -177,10 +178,17 @@ async def test_a_run_board_line_and_a_final_response_are_kept_for_their_person(
     board: Board,
 ) -> None:
     await board.call("xw", "run.begin", {"agent": AGENT, "run_id": RUN, "goal": "Review prices"})
-    _kept(await board.call("xw", "run.progress", {"run_id": RUN, "doing": NOTE}))
+    grep = {"check_id": "c1", "name": "grep", "result": "pass", "command": "grep -r price"}
+    report = {"run_id": RUN, "doing": NOTE, "checks": [{**grep, "summary": NOTE}]}
+    _kept(await board.call("xw", "run.progress", report))
     mine = await board.call("xw", "run.get", {"run_id": RUN})
     theirs = await board.call("l", "run.get", {"run_id": RUN})
     assert (mine["state"]["doing"], theirs["state"]["doing"]) == (NOTE, KEPT_PRIVATE_TEXT)
+    # A check's command and summary are kept with the report's line.
+    assert [(c["command"], c["summary"]) for c in mine["check_runs"]] == [("grep -r price", NOTE)]
+    assert [(c["command"], c["summary"]) for c in theirs["check_runs"]] == [
+        (KEPT_PRIVATE_TEXT, KEPT_PRIVATE_TEXT)
+    ]
     closed = await board.call(
         "xw", "run.complete", {"run_id": RUN, "status": "completed", "final_response": NOTE}
     )
