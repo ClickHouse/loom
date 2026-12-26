@@ -21479,7 +21479,7 @@ in ClickHouse as before.
      N-1's 404; once N-1 stops, N's next answer recorded and labelled and N's 404 for the
      run it left unrecorded; beside an N-1 with the table, an answer recorded at once.
 
-883. **`memory.list` with `deleted_only` says which deleted rows a restore would refuse**
+883. **`memory.list` with `deleted_only` marks the deleted rows whose whole text is refused**
      (no migration, no stored form; a wire field added: `restore_refused` on a list
      entry). For a caller who holds the role `memory.restore` needs on the namespace, with
      a token not bounded below it, N marks the deleted entries whose whole text the refusal

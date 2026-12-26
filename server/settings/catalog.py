@@ -11463,9 +11463,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # a page at another time reads no link. "private": the caller's own private notes were
     # listed beside the page, cut at 300 ms (`private_notes.READ_S`); priced as the page and
     # its link read, which the private read runs beside. Not measured. "restore_marks": a
-    # `deleted_only` page whose deleted rows were matched against the refusal policy for
-    # their `restore_refused` marks, a match cut at 200 ms (`restore_marks.PROBE_WITHIN_S`)
-    # that runs after the link read; priced as the page, its link read and that match,
+    # `deleted_only` page whose deleted rows were looked up in the refusal policy for
+    # their `restore_refused` marks, a lookup cut at 200 ms (`restore_marks.PROBE_WITHIN_S`)
+    # that runs after the link read; priced as the page, its link read and that lookup,
     # which the private read runs beside. Not measured.
     "memory.list": {"past_time": 1500, "code_links": 400, "private": 400, "restore_marks": 600},
     # "definition": the namespace's claim around the name check and the writes.

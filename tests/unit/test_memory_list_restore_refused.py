@@ -1,7 +1,7 @@
-"""`memory.list` with `deleted_only` says which deleted rows a restore would refuse: the
-rows whose whole text the refusal policy of their user holds as a deleted value, for a
-caller who holds the role `memory.restore` needs. The mark rides every projection, and a
-row without it says nothing."""
+"""`memory.list` with `deleted_only` marks the deleted rows whose whole text the refusal
+policy of their user holds as a deleted value, for a caller who holds the role
+`memory.restore` needs: a restore of such a row is refused. The mark rides every
+projection, and a row without it says nothing."""
 
 from __future__ import annotations
 
