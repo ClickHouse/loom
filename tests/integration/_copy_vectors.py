@@ -2,29 +2,24 @@
 vector, for the tests of the reads that take a chunk's vector from the copy.
 
 `write` stores each document's row and its one chunk, embedded by the served embedder,
-with the digest of its embedding input, and fills the copy from the chunks with the copy
-back-fill's own statement; `revise` writes a later version of some of them and retires
-the version before. `serving` turns the reads' copy gate on or off for the test, and
-`copies_written` has every write take its copy rows, as once every live replica runs the
-copy's migration; the gate itself (a `ready` copy of the model, every replica past the
-back-fill's migration) is read as it is where a test says so. `logged` names a table or
-column as the query log does. The caller holds a connected `get_client()`.
+with the digest of its embedding input; `revise` writes a later version of some of them
+and retires the version before. `stored` writes chunk rows as a write does, each copy
+row first, and keeps the vector in the chunk too, as a build before the copy held it
+alone did: a test compares the copy's answer with the chunks' own vectors. `logged`
+names a table or column as the query log does. The caller holds a connected
+`get_client()`.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-import pytest
-
 from server.core.past_time import record_bound_ns
-from server.knowledge.app import vector_copy_fill
 from server.knowledge.app.search import HybridSearchQuery
 
 # The stamp the documents are written at, older than any time a test asks for.
@@ -47,9 +42,8 @@ def text(i: int, uri: str) -> str:
 
 
 async def _chunk(org: str, uri: str, content: str, version: int) -> tuple[str, int]:
-    """The one chunk of `uri` at `version`, embedded by the served embedder: its embedding
-    input's digest and its width."""
-    from server.core.ch import get_client
+    """The one chunk of `uri` at `version`, embedded by the served embedder, and its copy
+    row: its embedding input's digest and its width."""
     from server.embedding import get_embedder
     from server.knowledge.domain.chunking import embed_input_digest
 
@@ -57,8 +51,7 @@ async def _chunk(org: str, uri: str, content: str, version: int) -> tuple[str, i
     assert embedder.model_name.startswith("fake-"), "This fixture uses only fake embeddings"
     vector = await embedder.embed(content)
     digest = embed_input_digest(content)
-    await get_client().insert(
-        "loom.chunks",
+    await stored(
         [
             {
                 "org": org,
@@ -75,9 +68,25 @@ async def _chunk(org: str, uri: str, content: str, version: int) -> tuple[str, i
                 "embedding": vector,
                 "embed_input_sha256": digest,
             }
-        ],
+        ]
     )
     return digest, len(vector)
+
+
+async def stored(rows: list[dict[str, Any]]) -> None:
+    """Store chunk rows as a write does, their copy rows first (`vector_copy.copy_rows`;
+    a derived shadow's take none), each chunk keeping its vector. A column a row leaves
+    out takes the chunk table's default."""
+    from server.core.ch import get_client
+    from server.knowledge.domain import vector_copy
+    from server.knowledge.store import vector_copy as copy_repo
+
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    full = [{"agent": "-", "user_id": "-", "session_id": "-", "created_at": now, **r} for r in rows]
+    copies = vector_copy.copy_rows([r for r in full if vector_copy.holds(r["namespace"])])
+    if copies:
+        await copy_repo.insert_copy_rows(copies)
+    await get_client().insert("loom.chunks", full)
 
 
 async def write(org: str, count: int = 8, *, version: int = VERSION) -> Written:
@@ -87,7 +96,6 @@ async def write(org: str, count: int = 8, *, version: int = VERSION) -> Written:
     from server.core.ch import get_client
     from server.embedding import get_embedder
     from server.knowledge.store import pg_documents
-    from server.knowledge.store import vector_copy as copy_repo
 
     model = get_embedder().model_name
     ch = get_client()
@@ -115,8 +123,6 @@ async def write(org: str, count: int = 8, *, version: int = VERSION) -> Written:
         await ch.insert("loom.documents", [row])
         if pg.enabled():
             await pg_documents.commit([row], over={}, targets={uri: 1}, chunked={uri})
-    await copy_repo.fill_copy(org, NAMESPACE, model=model, uris=list(uris))
-    assert await copy_repo.copy_rows(org, NAMESPACE, model=model) == count
     return Written(org, model, uris, tuple(digests), dim)
 
 
@@ -132,7 +138,6 @@ async def revise(
     `retired_at`; and their copy rows. Only the chunks change: a past time's read ranks
     them alone."""
     from server.core.ch import get_client
-    from server.knowledge.store import vector_copy as copy_repo
 
     uris = [written.uris[i] for i in picked]
     for i, uri in zip(picked, uris, strict=True):
@@ -151,7 +156,33 @@ async def revise(
             for i, before in picked.items()
         ],
     )
-    await copy_repo.fill_copy(written.org, NAMESPACE, model=written.model, uris=uris)
+
+
+# The copy rows of a namespace's chunk rows that carry a vector, of those whose key the
+# copy does not hold, each in the fresh tier as a write takes it.
+COPY_WRITTEN = (
+    "INSERT INTO loom.chunk_ivf (org, namespace, embedding_model, set_id, cid, band, "
+    "source_uri, chunk_idx, doc_version, hidden, agent, user_id, session_id, label_set_id, "
+    "reach_removed, embed_input_sha256, embedding, created_at) "
+    "SELECT org, namespace, embedding_model, 0, 0, 0, source_uri, chunk_idx, doc_version, "
+    "hidden, agent, user_id, session_id, label_set_id, reach_removed, embed_input_sha256, "
+    "embedding, created_at FROM loom.chunks "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND embedding_dim > 0 "
+    "AND length(embedding) = embedding_dim "
+    "AND (embedding_model, source_uri, chunk_idx, doc_version) NOT IN ("
+    "SELECT embedding_model, source_uri, chunk_idx, doc_version "
+    "FROM loom.chunk_ivf WHERE org = {org:String} AND namespace = {ns:String})"
+)
+
+
+async def copy_written(org: str, namespace: str, *, ch: Any = None) -> None:
+    """The copy rows of the chunk rows of `namespace` a test wrote with a statement of
+    its own (`COPY_WRITTEN`), as a write takes them, through `ch` or the connected
+    client: the copy is where every read takes a chunk's vector from, and the chunks keep
+    theirs, as a build's rows did before the copy held them alone."""
+    from server.core.ch import get_client
+
+    await (ch or get_client()).execute(COPY_WRITTEN, {"org": org, "ns": namespace})
 
 
 def logged(name: str) -> str:
@@ -161,36 +192,6 @@ def logged(name: str) -> str:
 
     db, rest = name.split(".", 1)
     return f"{ch_names.physical(db)}.{rest}"
-
-
-def copies_written(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every write takes its copy rows, as once every live replica runs the copy's
-    migration: this process sends no heartbeat that would say so. The process's memory
-    that it saw the gate open goes when the test ends, so a later test's writes are
-    decided as before."""
-    from server.knowledge.app import chunk_writes
-
-    async def every_replica_at_copy() -> bool:
-        return True
-
-    monkeypatch.setattr(chunk_writes, "_replicas_at_copy", every_replica_at_copy)
-    monkeypatch.setattr(chunk_writes, "_copy_seen_open", chunk_writes._copy_seen_open)
-
-
-def serving(monkeypatch: pytest.MonkeyPatch, org: str) -> dict[str, bool]:
-    """The reads' copy gate for `org`'s namespaces, as the returned flag says: off until
-    the test turns it on. Every other org's reads take the chunks' vectors. The gate is
-    `vector_copy_fill.read_copies`, which `copies_serve` asks too, so the reads that ask
-    either take the copy alike: `fill_copy` writes no `copy/documents` row."""
-    flag = {"on": False}
-
-    async def read_copies(
-        asked: str, namespaces: Iterable[str], *, model: str, values: object = None
-    ) -> dict[str, int]:
-        return dict.fromkeys(namespaces, 0) if flag["on"] and asked == org else {}
-
-    monkeypatch.setattr(vector_copy_fill, "read_copies", read_copies)
-    return flag
 
 
 async def past_time_query(

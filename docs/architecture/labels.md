@@ -1416,9 +1416,9 @@ hold as a proposal, or that sends `proposed`, is refused 403 `review_required` f
 same reason. A document at the address the caller is not served is written over as none,
 and the reply's `chunks_superseded` counts none of its chunks.
 No index is built, and no method, cluster or copy kept, for a shadow: `state.write_build`,
-`write_method` and `write_slot` refuse one, a chunk write takes no copy row of a shadow's
-chunk (`vector_copy.holds`) and the copy back-fill walks no shadow, so no index, cluster
-or copy holds its rows. A shadow is searched by scan: a knowledge search that reads a
+`write_method` and `write_slot` refuse one, and a chunk write takes no copy row of a
+shadow's chunk (`vector_copy.holds`), which keeps its own vector, so no index, cluster or
+copy holds its rows. A shadow is searched by scan: a knowledge search that reads a
 target through its index, clusters or copy, whose statements name no shadow, scans the
 target's readable shadow beside it (`search._shadow_scan`), and one that scans the target
 reads its shadow in the same statement, so each shadow chunk is ranked once. A search
@@ -2132,9 +2132,7 @@ reads it. Its answer has no `label_checked`, so the SDKs report the fields as no
 (`server/operations/applied_fields.py`). It serves no shadow row, since it leaves every
 shadow out of each read, so a row this build stored labelled stays hidden from it. Its
 conflict resolver, which skips no shadow, finds no shadow row to judge, since this build
-flags none and leaves none owed. Its copy back-fill, which does not know shadows, may
-begin a walk on one; this build walks no shadow, counts none as a build in flight, and
-empties the copy row of a shadow it meets (`vector_copy_backfill._clear_shadows`).
+flags none and leaves none owed.
 
 A token from a build before this one names no credential kind, and its writer rules are
 read from its other claims; a build before this one ignores the `ck` claim. Such a build

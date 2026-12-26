@@ -313,12 +313,12 @@ async def _erase_copies(
     sleep: Callable[[float], Awaitable[None]],
 ) -> None:
     """The vector copies (`loom.chunk_ivf`) of the documents' `versions`, as the document
-    step `chunk_ivf.recentre` takes a document's under a filter: once no batch of the copy
-    back-fill and no fill of the document index that read their chunks before their
-    delete can still write one (the waits of `saga_steps.wait_out_copy_fill` and
-    `wait_out_fill`, with `sleep`), each cluster of `n` moves to the mean of its rows left
-    under the namespace's clusters lease, and the rows go
-    (`vector_ivf_maintenance.recentre_and_delete`). Every cluster moves: the copy's
+    step `chunk_ivf.recentre` takes a document's under a filter: once no batch of an
+    earlier build's copy back-fill and no fill of the document index that read their
+    chunks before their delete can still write one (the waits of
+    `saga_steps.wait_out_copy_fill` and `wait_out_fill`, with `sleep`), each cluster of
+    `n` moves to the mean of its rows left under the namespace's clusters lease, and the
+    rows go (`vector_ivf_maintenance.recentre_and_delete`). Every cluster moves: the copy's
     retention may have taken a row of a taken version that a centroid was computed from.
     A derived shadow has no copy (`vector_copy.holds`), so only a row found there moves
     one."""

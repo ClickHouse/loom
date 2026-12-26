@@ -34,8 +34,7 @@ STAMPED_SITES = {
     ),
     ("server/knowledge/store/vector_copy.py", "<module>"): (
         "the vector copy of the chunks a move, a re-flag or a tag rewrite copies: binds the "
-        "target's stamps, as the chunk copy sets them; the copy fill copies a namespace's "
-        "own chunks with their stamps"
+        "target's stamps, as the chunk copy sets them"
     ),
 }
 
@@ -83,6 +82,9 @@ COMPUTED_TARGETS = {
         "each rewritten in place"
     ),
     ("server/insights/domain/analysis.py", "entity_sql"): "an analyst sandbox table",
+    ("server/insights/store/provider_copy_twin.py", "write_copy_page"): (
+        "provider tables: a rebuild's copy twin, from the rows of its chunks twin"
+    ),
     ("server/insights/store/provider_prefix.py", "derive_staged_prefixes"): "provider tables",
     ("server/insights/store/provider_prepared.py", "prepare_live_table"): "provider tables",
     ("server/insights/store/provider_staging.py", "create_snapshot"): "copy of source rows",

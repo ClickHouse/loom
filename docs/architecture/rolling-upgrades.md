@@ -16049,7 +16049,7 @@ in ClickHouse as before.
      does not check this rule.
 
 694. **A document chunk's vector is copied into `loom.chunk_ivf` once every replica runs
-     the table's migration** (`361_chunk_ivf.sql`; `vector_copy.COPY_MIGRATION`): the
+     the table's migration** (`361_chunk_ivf.sql`): the
      migration adds the table, which no earlier build reads or writes. N writes a
      chunk's copy row before its index row and the chunk, and only once
      `instances.every_live_replica_at` says every live replica of the deployment runs
@@ -16074,10 +16074,8 @@ in ClickHouse as before.
      ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not reach the
      table, and a `ready` row kept over the emptied table would have N, once upgraded to
      again, read the namespace from a copy that lacks its rows. With them gone, N
-     copies every namespace again and trains its clusters again.
-     `tests/unit/test_chunk_copy_writes.py` checks N's gate, and the mixed-version gate
-     checks that a document N adds beside N-1 has no copy row and that one N adds once
-     N-1 stops has one for each chunk that carries a vector.
+     copies every namespace again and trains its clusters again. A build that runs
+     migration 441 writes every copy row with no gate (rule 881).
 
 695. **A build reads a speaker scope's namespaces as its parser does, and a later build
      that changes a scope below the parts the list checks bumps its version** (no
@@ -16903,7 +16901,7 @@ in ClickHouse as before.
 
 722. **The copy back-fill and the whole-copy reads start once every process erases what
      it copies and empties no copy a search still reads**
-     (`370_copy_backfill_gate.sql`, no statement; `vector_copy.COPY_BACKFILL_MIGRATION`):
+     (`370_copy_backfill_gate.sql`, no statement):
      N's user and namespace erasure of `loom.chunk_ivf` waits out every back-fill batch
      and training begun inside `vi.COPY_FILL_LIMIT_SECONDS` of its start, which the
      back-fill stamps on the namespace's `copy/documents` row, and the user erasure
@@ -16919,16 +16917,15 @@ in ClickHouse as before.
      which keeps no replica list. N's publication of an embedding rebuild clears the
      copies' `copy/documents` rows `vi.SEARCH_HOLD_SECONDS` before it swaps the emptied
      copy in, so no search whose cached state still says `ready` reads it; N-1 swaps
-     at once. So N reads a namespace through its whole copy only behind the same gate
-     (`vector_copy_fill.read_copies`); N's clustered reads, as N-1's, read the row
+     at once. So N reads a namespace through its whole copy only behind the same gate;
+     N's clustered reads, as N-1's, read the row
      again when they come back short. A rollback to N-1 stops the back-fill and the
      whole-copy reads, and N-1's writers and erasure keep the copy whole, so its
      `ready` rows still hold when N serves again. A rollback below migration 361
      empties the copy and deletes those rows with its `generation` rows (rule 694),
      so the upgrade that follows copies every namespace again; one below 363 empties
-     the trained centroids (rule 698). `tests/unit/test_vector_copy_backfill.py` and
-     `tests/unit/test_vector_index_read.py` check N's gate, and the mixed-version gate
-     does not check this rule.
+     the trained centroids (rule 698). A build that runs migration 441 has no back-fill
+     and finds every copy complete (rule 881).
 
 723. **Search filters by links** (no migration; wire change; `search_pages.store_page`).
      N's `search.query` and `knowledge.search` take `linked_to` and `not_linked`. N-1
@@ -21354,22 +21351,21 @@ in ClickHouse as before.
      state row. `tests/unit/test_knowledge_source_boards_wire.py` checks the gate; the
      mixed-version gate does not check this rule.
 
-878. **The reads of a chunk's vector take it from a complete coded copy** (no migration;
-     `vector_copy_fill.read_copies`): N's vector scans (at a past time, filtered,
-     brute-force, literal, the rewrite leg's and the audience count's), the rewrite leg's
-     distance from the query on the index, cluster and copy pages, the lexical leg's
-     distances and tie groups, a write's stored-vector lookup, the near-duplicate check and
-     the `hnsw` build's recall check read the vectors of a namespace whose `copy/documents`
-     row is `ready` for the model from `loom.chunk_ivf`, behind the gate of rule 722; N-1
-     reads them from `loom.chunks`. Both builds write each vector to both tables, the copy
-     row first, so each build's read finds every row the other wrote, and both hold the
-     same BFloat16 values, so the two builds rank, measure and reuse alike. A namespace
-     with no complete copy, a derived shadow among them, is read from `loom.chunks` by
-     both. A build may stop storing the vector in `loom.chunks` only behind a migration of
-     its own that `machines.fleet_at` says every live replica runs: a build that reads
+878. **The reads of a chunk's vector take it from a complete coded copy** (no
+     migration): N's vector scans (at a past time, filtered, brute-force, literal, the
+     rewrite leg's and the audience count's), the rewrite leg's distance from the query
+     on the index, cluster and copy pages, the lexical leg's distances and tie groups, a
+     write's stored-vector lookup, the near-duplicate check and the `hnsw` build's recall
+     check read the vectors of a namespace whose `copy/documents` row is `ready` for the
+     model from `loom.chunk_ivf`, behind the gate of rule 722; N-1 reads them from
+     `loom.chunks`. Both builds write each vector to both tables, the copy row first, so
+     each build's read finds every row the other wrote, and both hold the same BFloat16
+     values, so the two builds rank, measure and reuse alike. A namespace with no
+     complete copy, a derived shadow among them, is read from `loom.chunks` by both. A
+     build may stop storing the vector in `loom.chunks` only behind a migration of its
+     own that `machines.fleet_at` says every live replica runs: a build that reads
      `chunks.embedding`, N-1 here, would otherwise rank an empty vector or reuse it in a
-     write. `tests/unit/test_chunk_vector_reads.py` lists the statements that still read
-     `chunks.embedding`; the mixed-version gate does not check this rule.
+     write. Rule 881 is that migration.
 
 879. **An assistant answer reads a declared namespace set, and answers under an audience
      once every process reads an audience-bound token** (no migration, nothing stored;
@@ -21416,7 +21412,58 @@ in ClickHouse as before.
      command line prints as a refusal. Nothing waits for the fleet; the mixed-version
      gate checks that N answers it and that N-1 answers it 404.
 
-881. **An appended turn's vector follows the answer** (no migration;
+881. **A document chunk's vector is stored in `loom.chunk_ivf` alone once every replica
+     reads it there** (`441_chunk_vectors_in_copy.sql`, no statement;
+     `vector_copy.VECTORS_IN_COPY_MIGRATION`): the runner applies the migration only
+     once every namespace that holds chunk vectors has a `ready` copy of their model
+     (`prechecks.copy_backfill_complete`, which reads the `copy/documents` rows N-1's
+     back-fill writes, in Postgres under the Postgres authority), and otherwise refuses,
+     naming the first ones, while N-1 serves on. N reads the vectors of every namespace
+     but a derived shadow from the copy, whatever its row says, as N-1 reads every
+     `ready` one (rule 878), and writes every copy row with no gate: N-1 writes and
+     erases the copy too. N stores a chunk of a namespace whose vector is in the copy
+     (`vector_copy.drops_vector`: every namespace but an access mirror and a derived
+     shadow) with an empty `embedding` beside its width only while
+     `machines.fleet_at_cached` says every live replica of every deployment runs
+     migration 441 (`chunk_writes.vectors_dropped`, asked at every write, so an N-1
+     replica that starts again closes it), and the `chunk_vector_clear` worker
+     empties the vectors older rows hold only behind the same gate
+     (`machines.fleet_at`): a build before it, N-1 or one before that, reads
+     `chunks.embedding` for an access mirror's read and its index fill. Until then N-1's
+     and N's writes store the vector in both tables; on a coded `chunks.embedding`, N
+     pads an empty one to the coded width (`placeholders.PAD_WHEN_CODED`). A copy of
+     chunks N sends past the gate reads the vectors from the copy rows of the chunks it
+     copies (`vector_copy.keyed_copy_sql`), which N-1 wrote too. An embedding rebuild
+     N-1 publishes leaves the copy empty, and N reads every namespace's vectors there,
+     so the upgrade keeps N-1 from running one past migration 441: the runner refuses
+     every migration while a model change is pending (`boot.migrations_fence`), and N
+     neither acknowledges a model change nor runs its steps until
+     `machines.fleet_at_cached` says every live replica runs migration 441
+     (`provider_coordinator.coordinate_once`), so N-1's coordinator, whose barrier waits
+     for every participant, runs none once an N process enrolled, which it does before
+     it migrates (`provider_barrier.enroll_before_migrations`). A change N-1 began after
+     the command line applied the migration, before any N process enrolled, stages no
+     copy rows, and N's verification refuses it (`provider_copy_twin.COPY_TWIN_SHORT`);
+     the upgrade notes say to save no model change until every replica runs N. Past the
+     fleet gate, N's rebuild stages its chunks without the vectors its copy holds. A
+     rollback to N-1 before every replica ran N leaves only the migration's ledger row.
+     Once a chunk was stored without its vector or a partition was cleared, N-1 loses
+     those chunks at its next revision copy (a move, a re-flag or a tag rewrite), which
+     takes the vector from `chunks.embedding` and writes no copy or index row for a
+     chunk that holds none, and its `hnsw` index fill skips them: a rollback past that
+     point needs an embedding rebuild of the affected namespaces, and a rollback to a
+     build before N-1, which ranks `chunks.embedding`, is not supported.
+     `tests/unit/test_copy_backfill_precheck.py` checks the precheck,
+     `tests/unit/test_chunk_copy_writes.py` the write gate,
+     `tests/unit/test_chunk_vector_clear.py` the clear pass,
+     `tests/unit/test_provider_coordinator.py` that N takes no part in a model change
+     while N-1 serves, `tests/integration/test_chunk_vector_writes.py` the precheck
+     under the Postgres authority and the clear on a plain column, and
+     `tests/integration/test_provider_copy_twin_live_ch.py` the rebuild's copy twin and
+     its chunks without the copied vectors; the mixed-version gate checks that N stores
+     the vector in both tables while N-1 serves and in the copy alone once it stops.
+
+882. **An appended turn's vector follows the answer** (no migration;
      `conversations._embed_after_answer`, the `conversation_embed_repair` worker). N's
      `conversation.append` answers once the message row is stored, with `not_indexed`
      `pending`, and stores the turn's vector after the answer; N-1 embeds before it answers.

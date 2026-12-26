@@ -147,6 +147,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.identity.store.skills:held_namespace_acts",
             "server.identity.store.skills:held_skill_acts",
+            "server.knowledge.domain.vector_copy:keyed_copy_sql",
             "server.knowledge.store.archive_imports:import_copies",
             "server.knowledge.store.archive_imports:removed_since",
             "server.knowledge.store.archive_imports:undo_figures",
@@ -203,7 +204,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.thread_turns:live_threads",
             "server.knowledge.store.vector_copy:_chunk_vectors_sql",
             "server.knowledge.store.vector_copy:_copy_vectors_sql",
-            "server.knowledge.store.vector_copy:_from_chunks",
+            "server.knowledge.store.vector_copy:_revision_copy",
             "server.knowledge.store.vector_index:_copy_revision",
             "server.knowledge.store.vector_index:copy_revisions_rows",
             "server.memory.app.edge_links:_restore_kept_links",
@@ -506,6 +507,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.chunk_terms:batch_end",
             "server.knowledge.store.chunk_terms:fill",
             "server.knowledge.store.chunk_terms:missing",
+            "server.knowledge.store.chunk_vector_clear:pending_partitions",
             "server.knowledge.store.conversations:saved_page",
             "server.knowledge.store.conversations:saved_row_count",
             "server.knowledge.store.document_drafts:expired",
@@ -523,19 +525,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:chunk_rows",
             "server.knowledge.store.vector_copy:cluster_sizes",
             "server.knowledge.store.vector_copy:copy_namespaces",
-            "server.knowledge.store.vector_copy:copy_rows",
             "server.knowledge.store.vector_copy:copy_side_b",
             "server.knowledge.store.vector_copy:delete_copies",
             "server.knowledge.store.vector_copy:delete_moved",
             "server.knowledge.store.vector_copy:delete_rewritten",
             "server.knowledge.store.vector_copy:erased_namespaces",
             "server.knowledge.store.vector_copy:exact_copy_neighbours",
-            "server.knowledge.store.vector_copy:fill_copy",
-            "server.knowledge.store.vector_copy:fill_rows",
-            "server.knowledge.store.vector_copy:fill_uris",
             "server.knowledge.store.vector_copy:held_keys",
-            "server.knowledge.store.vector_copy:missing_copy",
-            "server.knowledge.store.vector_copy:missing_since",
             "server.knowledge.store.vector_copy:moved_keys",
             "server.knowledge.store.vector_copy:recall_sample",
             "server.knowledge.store.vector_copy:recall_vectors",
@@ -672,7 +668,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.sources:documents_at",
             "server.knowledge.store.sources:page_addresses",
             "server.knowledge.store.sources:revalidation_page",
-            "server.knowledge.store.sources:source_documents",
             "server.knowledge.store.sources:summaries_moved",
             "server.knowledge.store.sources:summary_orphans",
             "server.knowledge.store.sources:sync_copies",
@@ -681,6 +676,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.store_check:transcripts_at",
         ),
         _SOURCE,
+    ),
+    "server.knowledge.store.sources:source_documents": (
+        "a source's sync and retirement read every copy the source wrote, which they keep or "
+        "delete whatever a reader may see; inspect, which names them to every reader of the "
+        "namespace, applies the label test (`documents.label_hidden`) to the rows it returns"
     ),
     **dict.fromkeys(
         (
@@ -720,6 +720,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.core.ch:probe_reader_user",
             "server.core.pg_profile:_ch_holds_memory",
             "server.core.pg_profile:_require_authority",
+            "server.core.schema.prechecks:copy_backfill_complete",
             "server.core.schema.prechecks:no_ordinary_access_lists",
             "server.knowledge.domain.chunk_terms:view_select_sql",
             "server.memory.store.integrity:integrity_counts_sql",

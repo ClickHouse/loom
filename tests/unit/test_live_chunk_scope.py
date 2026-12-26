@@ -34,6 +34,7 @@ from server.knowledge.domain.live_chunks import (
     LIVE_CHUNK_SQL_ALL,
     live_chunk_at_sql,
     live_chunk_sql,
+    live_copy_sql,
 )
 from server.knowledge.domain.screen import HELD_UNEMBEDDED
 from server.knowledge.store import chunk_terms, source_candidates, source_documents, sources
@@ -46,7 +47,7 @@ from server.knowledge.store import vector_copy as copy_repo
 from server.knowledge.store import vector_index as vector_index_repo
 from server.memory.store import term_freq
 from tests.unit.ch_fake import RecordingCH, server_error
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, COPIED_CHUNKS, LocalCH, ddl
 
 ROOT = Path(__file__).resolve().parents[2]
 MODEL = "embed-a"
@@ -274,8 +275,10 @@ def test_every_request_path_statement_scopes_the_subquery(
 
 def test_the_search_legs_scope_the_subquery_by_model() -> None:
     """A search reads one embedding model, so its subquery reads that model's retired
-    ingestions only: fails when a leg drops the model from the scope."""
+    ingestions only: fails when a leg drops the model from the scope. The vector leg
+    ranks the copy rows, which carry no erasure stamp of their own."""
     scoped = live_chunk_sql(namespaces="nss", model="model")
+    copied = live_copy_sql(namespaces="nss", model="model")
     assert scoped.endswith(
         " WHERE org = {org:String} AND namespace IN {nss:Array(String)}"
         " AND embedding_model = {model:String})"
@@ -300,8 +303,11 @@ def test_the_search_legs_scope_the_subquery_by_model() -> None:
 
     asyncio.run(legs())
     assert len(ch.calls) == 3
-    for statement in ch.calls:
+    vector, *chunk_legs = ch.calls
+    assert " FROM loom.chunk_ivf WHERE " in vector.sql and copied in vector.sql
+    for statement in chunk_legs:
         assert scoped in statement.sql
+    for statement in ch.calls:
         assert statement.params["nss"] == ["a"] and statement.params["model"] == MODEL
 
 
@@ -445,6 +451,7 @@ def test_a_retired_version_in_another_namespace_does_not_hide_a_live_one() -> No
         "SET enable_quantized_codec = 1",
         ddl("chunks"),
         ddl("chunk_supersessions"),
+        ddl("chunk_ivf"),
         _chunk("o", "a", "doc"),
         _chunk("o", "b", "doc"),
         _retired("o", "b", "doc"),
@@ -454,6 +461,7 @@ def test_a_retired_version_in_another_namespace_does_not_hide_a_live_one() -> No
         _retired("o", "a", "doc", model=OTHER_MODEL),
         _chunk("o", "a", "old"),
         _retired("o", "a", "old"),
+        COPIED_CHUNKS,
     )
 
     def found(org: str, *namespaces: str, model: str = MODEL) -> set[tuple[str, str]]:
@@ -497,9 +505,11 @@ def test_a_retired_version_of_another_model_at_the_same_address_does_not_hide_a_
         "SET enable_quantized_codec = 1",
         ddl("chunks"),
         ddl("chunk_supersessions"),
+        ddl("chunk_ivf"),
         _chunk("o", "a", "doc"),
         _chunk("o", "a", "doc", model=OTHER_MODEL),
         _retired("o", "a", "doc", model=OTHER_MODEL),
+        COPIED_CHUNKS,
     )
 
     def found(query: HybridSearchQuery) -> set[tuple[str, str]]:

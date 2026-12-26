@@ -50,7 +50,7 @@ loom knowledge vector-search status --namespace docs
 
 ```text
 documents (default hnsw)
-  Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows) since 2026-12-01T10:00Z
+  Vector copy: ready
   whole namespace: configured hnsw; serving codes_first; building 61%
     The graph is being built; compressed scan serves until it passes its recall check.
     2,939,445 rows; 1,790,210 indexed; loaded 1.4 GiB (block model); 14 parts
@@ -235,10 +235,9 @@ status reports each class's block with its `default` and `exact_tables`:
 A document search reads the documents default: a namespace keeps the method its row
 stores, a stored `brute_force` read as the class's scan (`codes_first` on a coded
 column, else `exact`), and one with no row takes the default, `exact` and `codes_first`
-each ranked by its own scan, from its coded copy once that is complete
-([below](#searches-read-the-copy-once-it-is-complete)). An index or clusters are built
-only for a namespace whose row stores `hnsw` or `ivf`, so one whose `hnsw` or `ivf` comes
-from the default alone is ranked by the class's scan. The memory default sets the method
+each ranked by its own scan, from its coded copy ([below](#searches-read-the-copy)). An
+index or clusters are built only for a namespace whose row stores `hnsw` or `ivf`, so one
+whose `hnsw` or `ivf` comes from the default alone is ranked by the class's scan. The memory default sets the method
 of a write's conflict check candidate read in a namespace with no row, and `exact` keeps
 the main fact leg off the codes. No search reads the other defaults. A default is changed
 by a platform administrator (`/v1/admin/settings.set`; an org admin is refused with a
@@ -255,67 +254,50 @@ default `ivf` is refused while a server below this release is live.
 
 ## The coded copy
 
-Each document chunk that carries a vector also has a row in `loom.chunk_ivf`, a narrow
-copy of its vector under the Quantized codec, beside its key, identity, labels and hidden
-flag. A namespace whose method is `ivf` is read through this copy instead of
-`loom.chunks`. A write stores the copy row first, and a write whose copy row cannot be
-stored stores nothing and answers a retryable 503 (`BACKEND_UNAVAILABLE`). The copy is
-written once every server of the deployment runs the migration that adds it, and deletes,
-purges, erasure and the chunks' retention remove its rows with their chunks
+Each document chunk that carries a vector has a row in `loom.chunk_ivf`, a narrow copy
+of its vector under the Quantized codec, beside its key, identity, labels and hidden
+flag. That row is where the vector is stored: `loom.chunks` keeps the vector of an
+access mirror's and a derived shadow's chunks alone, and a derived shadow, which no
+search of its own reads, has no copy row. A write stores the copy row first, and a write
+whose copy row cannot be stored stores nothing and answers a retryable 503
+(`BACKEND_UNAVAILABLE`). Deletes, purges, erasure and the chunks' retention remove the
+copy rows with their chunks
 ([the coded copy](../architecture/clickhouse.md#the-coded-copy-of-document-vectors)).
 
-## Searches read the copy once it is complete
+## Searches read the copy
 
-The rows written before the copy existed are copied by a back-fill that the
-`knowledge_vector_index` worker runs after its index and cluster builds, once every
-server of every deployment runs the release that adds the back-fill. It copies the most
-searched namespaces of the last week first, then the largest, one namespace for each
-build slot the index and cluster builds leave free (`LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`,
-`LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG`); a copy holds its slot until it is ready.
-A namespace whose method row says `hnsw`, with at least
-`LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` live chunks, trains centroids on a sample of its
-chunks first, so each vector is copied once, into its cluster, and its clusters serve
-once their recall check passes. A namespace with no method row is copied as one cluster.
-A namespace whose method is `ivf` is copied by its own build.
+A search scores the vectors of every namespace but a readable derived shadow in their
+copy rows, codes first where the copy's column is coded, and reads only the hits' rows
+from `loom.chunks`; a readable shadow's chunks are scored beside, and the two lists merge
+by distance
+([reads of a chunk's vector](../architecture/clickhouse.md#reads-of-a-chunks-vector)).
+A namespace whose method is `ivf` is read through the copy's clusters
+([below](#namespaces-read-through-clusters)). One that a search ranks by a scan (its
+method or the documents default is `exact` or `codes_first`, the default is `hnsw` or
+`ivf` and the namespace has no method row, or its `hnsw` index is not built) is read
+whole from its copy, codes first, or at full precision where its scan is `exact`;
+`vector_methods` still names it `brute_force`, and `coverage.legs[].vector` names the
+copy's scan, while the copies one search reads this way hold no more rows together than
+`LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`, the rows a clustered read's probes are cut to
+under the same time limit, taken in the order the request names the namespaces. Each
+namespace's live chunk rows of the serving model, which every write copies first, are
+counted once a day by the `knowledge_vector_index` worker, and at once by an embedding
+rebuild's publication. The scan ranks the rest, from their copy rows too, codes first or
+at full precision as the scan reads, under the request's filters: a namespace not yet
+counted, and every namespace of a search with a filter other than the one that keeps the
+shared documents, a read at a past time, one that asks for hidden chunks or for brute
+force, or one that asks for a page past the candidate bound, and a namespace with a
+withheld source. The read of the copy applies the caller's label scope
+before it ranks, so a namespace whose rows the caller may not read is still scored in
+its copy. A search whose whole read of a copy fails or comes back short is answered by
+the scan, and so is each search of that namespace in the next 30 seconds; each names it
+in `vector_index_skipped` with `failed`.
 
-Once a namespace's copy is complete, a search that ranks it by a scan (its method or the
-documents default is `exact` or `codes_first`, the default is `hnsw` or `ivf` and the
-namespace has no method row, or its `hnsw` index is not built) scores its vectors in the
-copy, codes first, or at full precision where its scan is `exact`, and reads only the
-hits' rows from `loom.chunks`; `vector_methods` still names the namespace `brute_force`,
-and `coverage.legs[].vector` names the copy's scan. The copies one search reads this way
-hold no more rows together than `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`, the rows a
-clustered read's probes are cut to under the same time limit, taken in the order the
-request names the namespaces; the scan ranks the rest. A copy's rows are counted when it
-becomes complete and again at its hourly check. A search ranks by the scan instead when
-it has a filter other than the one that keeps the shared documents, reads at a past time,
-asks for hidden chunks or for brute force, or asks for a page past the candidate bound,
-and so does a namespace with a withheld source. The scan of namespaces whose copies are
-all complete ranks their copy rows too, codes first or at full precision as the scan
-reads, under the request's filters, and reads only the hits' rows from `loom.chunks`
-([reads of a chunk's vector](../architecture/clickhouse.md#reads-of-a-chunks-vector));
-it scans `loom.chunks` when a namespace's copy is incomplete, and for the readable
-derived shadows, which have no copy. The read of the copy applies the caller's label
-scope before it ranks, so a namespace whose rows the caller may not read is still scored
-in its copy. A search whose read of the copy fails or comes back short scans the
-namespace's chunks instead, and so does each search of it in the next 30 seconds; each
-names it in `vector_index_skipped` with `failed`. A search reads a copy in place of the
-chunks only once every server runs the release that adds the back-fill. An embedding
-rebuild empties every copy: it marks each copy incomplete first and waits out the
-searches that still read it as complete, about 30 seconds, before it publishes the
-emptied copies.
-
-The documents class's `vector_copy` block holds the copy's `state` (`waiting` until every server
-runs the release that adds the back-fill, `queued`, `backfilling` or `ready`), `copied`
-rows (an upper bound, never shown past `total`) and `total` rows, `progress` (whole
-percent, rounded down, and 100 only once ready), `started_at`, `ready_at`, and `reason`
-`copy_rows_missing` when the hourly check of a ready copy found a chunk row with no copy
-row and the copy is being filled again. The command and the dashboard print the same
-figure:
-
-```text
-Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows) since 2026-12-01T10:00:00Z
-```
+The documents class's `vector_copy` block holds the copy's `state`, `ready`, the
+namespace's live chunk rows of the serving model as `copied` and `total`, `progress`
+100, and `started_at` and `ready_at` from the namespace's copy row. A derived shadow and
+a namespace with no live chunk have no block. The command and the dashboard print it as
+`Vector copy: ready`.
 
 ## Namespaces read through clusters
 
@@ -371,9 +353,9 @@ no read missing a row meanwhile. An erasure moves each cluster an erased row was
 the mean of the rows left before it deletes them, and the other clusters keep theirs. A
 purge of document versions, or a write's delete of its own chunks, records the clusters
 it takes rows from, which the next erasure or hourly pass re-centres, so no centroid
-keeps an erased vector. An erasure also deletes the centroids the copy back-fill trained
-and no search uses yet for any other namespace it touched, whose copy is then read as
-one cluster; an erasure of a namespace deletes its centroids
+keeps an erased vector. An erasure also deletes the centroids an earlier release's copy
+back-fill trained and no search uses yet for any other namespace it touched, whose copy
+is then read as one cluster; an erasure of a namespace deletes its centroids
 ([clusters of the coded copy](../architecture/clickhouse.md#clusters-of-the-coded-copy)).
 
 ## Warm and cold reads

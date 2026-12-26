@@ -15,8 +15,8 @@ becomes an emptied one, which every read probes. Then every other generation is 
 among them any a training sampled before the erasure, and only then the erased rows. A
 step that stopped anywhere finds the erased rows again and runs the same sequence, or
 finds none, with nothing left to do. Each centroid a generation serves with is a mean of
-rows its id held when it was taken: the build and the copy back-fill move a training's
-centroids to the means of their clusters' copy rows before the generation serves
+rows its id held when it was taken: the build moves a training's centroids to the
+means of their clusters' copy rows before the generation serves
 (`vector_ivf_build.of_members`), and a re-centre and a split take their means by id;
 the `generation` row names such a generation `OF_MEMBERS`. So re-centring every cluster
 that holds an erased row leaves no centroid computed from it, but for rows deleted
@@ -165,9 +165,9 @@ SERVE_WAIT_SECONDS: Final = 30.0
 # How often a clustered namespace's clusters are counted.
 # not a setting: it paces a background count, and bounds no resource
 MAINTENANCE_INTERVAL_SECONDS: Final = 3_600
-# The end of the worker's pass kept for the upkeep: the `ivf` builds and the copy
-# back-fill, which run before it, stop this long before the pass's budget
-# (`vector_ivf_build.Pass.spent`), so a walk under way never leaves a split waiting.
+# The end of the worker's pass kept for the upkeep: the `ivf` builds, which run before
+# it, stop this long before the pass's budget (`vector_ivf_build.Pass.spent`), so a
+# build under way never leaves a split waiting.
 # not a setting: a share of the pass's own budget
 UPKEEP_SECONDS: Final = 20.0
 # not a setting: clusters split in one generation, which bounds a split's statements
@@ -335,9 +335,10 @@ UNSPLIT: Final = "unsplit"
 # What a re-centre of every cluster of a copy stamps on its `generation` row.
 RECENTRED_AT: Final = "recentred_at"
 # On a `generation` row, and on a copy's row: the generation whose every centroid is a
-# mean of rows its id holds (a build's or a back-fill's after `of_members`, and a
-# re-centre's or a split's of such a one). A generation, not a flag: a writer that names
-# another generation without it leaves a marker that no longer matches.
+# mean of rows its id holds (a build's, or an earlier build's back-fill's, after
+# `of_members`, and a re-centre's or a split's of such a one). A generation, not a flag:
+# a writer that names another generation without it leaves a marker that no longer
+# matches.
 OF_MEMBERS: Final = "of_members"
 # On a `generation` row while a re-centre of every cluster goes on over several holds:
 # [generation, cluster], every centroid of that generation up to that cluster a mean of
@@ -907,8 +908,8 @@ async def split_pending(org: str, namespace: str) -> bool:
 class _Pass:
     model: str
     started: float
-    # The `generation`, `copy/documents` and `maintenance` rows, as the pass read them
-    # after the builds and the back-fill, by (org, namespace, slot).
+    # The `generation` and `maintenance` rows, as the pass read them after the builds,
+    # by (org, namespace, slot).
     slots: dict[tuple[str, str, str], dict[str, Any]]
     # The fresh tier of each settled namespace, as its last count left it.
     fresh: dict[tuple[str, str], int] = field(default_factory=dict)
@@ -922,20 +923,19 @@ class _Pass:
         return self.slots.get((org, namespace, slot)) or {}
 
 
-# The rows a turn reads: the namespace's serving generation, its copy's state and its
-# upkeep's.
-_TURN_SLOTS: Final = [methods.GENERATION_SLOT, methods.COPY_SLOT, methods.MAINTENANCE_SLOT]
+# The rows a turn reads: the namespace's serving generation and its upkeep's.
+_TURN_SLOTS: Final = [methods.GENERATION_SLOT, methods.MAINTENANCE_SLOT]
 
 
 def settled(state: IndexState, slots: Callable[[str], Mapping[str, Any]]) -> bool:
     """Whether a namespace's clusters are its upkeep's to change: its method is `ivf`
-    with a build that is ready or failed, or `hnsw` with a complete copy, and it has a
-    serving generation. A build under way, or a back-fill walk or check, owns them."""
+    with a build that is ready or failed, or `hnsw`, and it has a serving generation. A
+    build under way owns them."""
     if not methods.generation_of(str(slots(methods.GENERATION_SLOT).get("value") or "")):
         return False
     if state.method == vi.IVF:
         return state.build in (vi.READY, vi.FAILED)
-    return state.method == vi.HNSW and str(slots(methods.COPY_SLOT).get("value") or "") == vi.READY
+    return state.method == vi.HNSW
 
 
 def _due(p: _Pass, org: str, namespace: str) -> bool:
@@ -948,7 +948,7 @@ def _due(p: _Pass, org: str, namespace: str) -> bool:
 
 async def run_once(after: build.AfterPass) -> dict[str, int]:
     """One pass over every clustered namespace, after the `ivf` builds and the copy
-    back-fill over the same state read and the same orgs that take work
+    count over the same state read and the same orgs that take work
     (`build.AfterPass`), inside the worker's pass budget: each split under way goes on,
     whatever the state of its build or the namespace's method (one moved off `ivf` and
     `hnsw` would keep its copies under both ids), and each settled namespace due a count
@@ -1053,15 +1053,14 @@ async def _recentre_recorded(
     stopped: _Moved | None = None,
 ) -> _Moved | None:
     """Move the clusters `due` records to the means of their rows as a new generation and
-    settle the record of those it moved: all of them, or those up to where the hold's
-    budget stopped it, the others left to the next hold (`stopped`) or turn. In a
-    namespace whose clusters are the upkeep's (`upkept`, as `settled` finds them) every
-    other generation is deleted. Elsewhere only the one it replaces is, and the record
-    is settled once the namespace holds no other generation: one a build under way or a
-    back-fill waiting for its check trained may hold a mean taken with a row since
-    deleted, so the record stays, and the upkeep re-centres those clusters once that
-    generation serves. The record stays too while a serving generation is not read under
-    `model` (one stored under the model before an embedder change, until a build
+    settle the record of those it moved: all of them, or those up to where the hold's budget
+    stopped it, the others left to the next hold (`stopped`) or turn. In a namespace whose
+    clusters are the upkeep's (`upkept`, as `settled` finds them) every other generation is
+    deleted. Elsewhere only the one it replaces is, and the record is settled once the
+    namespace holds no other generation: one a build under way trained may hold a mean taken
+    with a row since deleted, so the record stays, and the upkeep re-centres those clusters
+    once that generation serves. The record stays too while a serving generation is not read
+    under `model` (one stored under the model before an embedder change, until a build
     replaces it). None when nothing is recorded or no generation serves under `model`."""
     if not due.clusters:
         return None

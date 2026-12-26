@@ -20,6 +20,7 @@ from pydantic import BaseModel
 from bench import documents_scale as ds
 from bench.documents_scale_corpus import CorpusSpec
 from bench.scale_load import flush_logs
+from server.core.vectors.placeholders import EMPTY_VECTOR_SQL
 from server.identity.api.models import NamespaceRegisterInput
 from server.insights.app.admin_models import RatelimitSetInput, SettingsListInput
 from server.knowledge.api.models_source_worker import (
@@ -37,6 +38,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWorkerAssignInput,
     KnowledgeSourceWorkerAssignOutput,
 )
+from server.knowledge.domain import vector_copy
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.content_class import CONTENT_CLASSES
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
@@ -104,7 +106,9 @@ def _measured(rate: float = 1.0, p95: float = 100.0, **statement: Any) -> dict[s
     return {"rate": rate, "p95_ms": p95, "failed": {}, "statement": {**reads, **statement}}
 
 
-@pytest.mark.parametrize("table", ["memory", "documents", "chunks", "chunk_supersessions"])
+@pytest.mark.parametrize(
+    "table", ["memory", "documents", "chunks", "chunk_ivf", "chunk_supersessions"]
+)
 def test_the_loader_refuses_a_clickhouse_that_holds_other_rows(table: str) -> None:
     # A defect that dropped one table's check would let the run merge and alter a store
     # that serves another organization.
@@ -159,6 +163,71 @@ def test_generated_rows_have_the_columns_the_row_builder_writes() -> None:
         author={"agent": "-", "user_id": "-", "session_id": "-", "source_class": "asserted"},
     )
     assert set(ds.CHUNK_COLUMNS) == set(built[0])
+    # and its copy row, but for the columns that place it in the fresh tier
+    built[0]["embedding"] = [0.0]
+    (copied,) = vector_copy.copy_rows(built)
+    assert set(ds.COPY_COLUMNS) == set(copied) - {"set_id", "cid", "band"}
+
+
+@pytest.mark.parametrize(("namespace", "kept"), [("a", False), ("acl-" + "0" * 24, True)])
+def test_a_loaded_chunk_takes_its_copy_row_first_and_no_vector_outside_a_mirror(
+    namespace: str, kept: bool
+) -> None:
+    # A search reads every namespace's vectors from the copy: a load without copy rows
+    # would be searched as empty, and one whose chunks kept their vectors would be held
+    # to the bytes of two full copies.
+    store = _Store({})
+    ds.insert_rows(store, namespace, "SELECT 1")
+    copy, chunks, documents = store.commands
+    drawn = ds.CHUNK_COLUMNS["embedding"]
+    assert copy.startswith("INSERT INTO loom.chunk_ivf (org, namespace, embedding_model, ")
+    assert drawn in copy
+    assert chunks.startswith("INSERT INTO loom.chunks (")
+    assert (drawn in chunks, EMPTY_VECTOR_SQL in chunks) == (kept, not kept)
+    assert documents.startswith("INSERT INTO loom.documents (")
+
+
+class _Stored:
+    """A ClickHouse client that answers the `stored-bytes` leg's reads: the `embedding`
+    bytes of each table's parts, and the counts of the copy rows, the index rows and the
+    chunks that keep their vector."""
+
+    def __init__(self, stored: dict[str, int], copies: int, indexed: int, kept: int) -> None:
+        self.stored, self.copies, self.indexed, self.kept = stored, copies, indexed, kept
+
+    def query(self, sql: str, parameters: dict[str, Any] | None = None) -> _Result:
+        if "system.parts_columns" in sql:
+            return _Result(list(self.stored.items()))
+        if "max(embedding_dim)" in sql:
+            return _Result([(8,)])
+        if "FROM loom.chunk_ivf" in sql:
+            return _Result([(self.copies,)])
+        if "FROM loom.chunk_vectors" in sql:
+            return _Result([(self.indexed,)])
+        assert "notEmpty(embedding)" in sql and "acl-" in sql
+        return _Result([(self.kept,)])
+
+
+def test_the_stored_bytes_are_held_to_one_full_copy_its_codes_and_the_index() -> None:
+    run = _run()
+    # 100 copy rows of 8 values: 1,600 bytes at full precision, 100 bytes of codes; 50
+    # index rows, 800 bytes; 10 mirror chunks that keep theirs, 160 bytes.
+    within = {"chunks": 160 + 16, "chunk_ivf": 1_700, "chunk_vectors": 800}
+    row = ds.stored_bytes(replace(run, ch=_Stored(within, 100, 50, 10)), lambda r: None)
+    assert row["misses"] == [] and row["stored_bytes"] == within
+    assert (row["copy_rows"], row["index_rows"], row["kept_rows"], row["dim"]) == (100, 50, 10, 8)
+    # a chunk table that still holds the copy's vectors, and a copy twice as large
+    both = {"chunks": 1_760, "chunk_ivf": 1_700, "chunk_vectors": 800}
+    row = ds.stored_bytes(replace(run, ch=_Stored(both, 100, 50, 10)), lambda r: None)
+    assert [m.split(" ")[:3] for m in row["misses"]] == [
+        ["the", "chunks'", "vector"],
+        ["the", "vector", "bytes"],
+    ]
+    twice = {**within, "chunk_ivf": 3_400}
+    row = ds.stored_bytes(replace(run, ch=_Stored(twice, 100, 50, 10)), lambda r: None)
+    assert len(row["misses"]) == 1
+    # a store with no copy row: a build that does not store the copy
+    assert "not_built" in ds.stored_bytes(replace(run, ch=_Stored({}, 0, 0, 0)), lambda r: None)
 
 
 def test_the_planted_literals_and_the_vocabulary_are_what_the_sql_spells() -> None:

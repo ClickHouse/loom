@@ -50,13 +50,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from server.core import label_scope, naming
+from server.core import label_scope
 from server.core.background import gather_or_cancel
 from server.core.ch import query_step_tag, stops_when_cut
 from server.core.repo_base import _default_client
 from server.knowledge.app import bm25 as knowledge_bm25
-from server.knowledge.app import copy_freshness, coverage_tally, search, vector_copy_fill
-from server.knowledge.domain import bm25_prune, ranked_page
+from server.knowledge.app import copy_freshness, coverage_tally, search
+from server.knowledge.domain import bm25_prune, ranked_page, vector_copy
 from server.knowledge.domain.assigned_source import counted_columns, stale_column
 from server.knowledge.domain.chunk_terms import TERM_MAX_BYTES
 from server.knowledge.store import chunk_terms, lexical, source_candidates
@@ -80,8 +80,8 @@ _FIELDS = source_candidates.HIT_FIELDS
 # What the exact-key leg's row read returns: the query's keys the chunk holds too.
 _KEY_FIELDS = f"{_FIELDS}, {lexical.KEYS_MATCHED} AS matched"
 
-# The exact distance a row read of a namespace whose copy no read takes returns beside its
-# columns (`vector_copy_fill.copies_serve`).
+# The exact distance a row read of a readable shadow, which has no copy and keeps its
+# chunks' own vectors, returns beside its columns.
 _CHUNK_DISTANCE = "cosineDistance(embedding, {q:Array(Float32)}) AS distance"
 # The distance of a hit ranked without its row, until a tie or the page needs the exact one,
 # and of a key whose copy row is missing: it orders last, never first.
@@ -389,7 +389,6 @@ async def keys_page(
             matched_n=plan.bits,
             places=plan.places,
             page_rows=top_k,
-            copy=await _copy_ranks(common),
         )
 
     page = await _page(
@@ -421,9 +420,10 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
 
     A key that holds several rows is one hit: the ranking keeps one row of a key, with
     the best of its scores, and the row read returns one row of it. The group
-    statement returns rows, so a key repeated among a group's nearest chunk rows fills
-    its places once and the page is shorter by the repeats; a group ranked on the copy
-    reads spare rows for its repeats (`lexical.nearest`)."""
+    statement ranks the group's copy rows and reads spare rows for a key whose copy row
+    was written twice (`lexical.nearest`); a readable shadow's chunks, ranked on their
+    own vectors, return rows, so a key repeated among them fills its places once and
+    the page is shorter by the repeats."""
     # served: hidden_text.served
     scope, common, held = await search._held_where(q, ch)
     where = search._leaving_out(scope, common, held)
@@ -455,7 +455,6 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
             scored,
             bits=plan.bits,
             places=plan.places,
-            copy=await _copy_ranks(common),
         )
 
     page = await _page(
@@ -786,7 +785,6 @@ async def _ranked_postings(reads: _Postings) -> LexicalPage:
             shared_only=q.shared_only,
             include_hidden=q.include_hidden,
             pruning=reads.pruning,
-            copy=await _copy_ranks(common),
         )
 
     ranked = await reads.next()
@@ -967,18 +965,16 @@ async def _rows(
 ) -> dict[source_candidates.VersionKey, dict[str, Any]]:
     """`fields` of each of `keys` the leg's scope still holds, `KEYED_BATCH` keys a
     statement, and with `distance` each one's exact distance from the query. The
-    distance of a key of a namespace whose coded copy a read takes (`_copied`) is read
-    from the copy, in statements sent beside the rows', and one the copy lacks takes
-    `_UNREAD_DISTANCE`; any other key's, a readable shadow's among them, is read with its
-    row."""
+    distance of a key the copy holds (`vector_copy.holds`) is read from the copy, in
+    statements sent beside the rows', and one the copy lacks takes `_UNREAD_DISTANCE`; a
+    readable shadow's key's is read with its row."""
     if not distance:
         return await _read_rows(ch, keys, where, common, fields)
-    copied = await _copied(common, keys)
-    measured = [key for key in keys if key[0] in copied]
+    measured = [key for key in keys if vector_copy.holds(key[0])]
     beside = f"{fields}, {_CHUNK_DISTANCE}" if fields else _CHUNK_DISTANCE
     if not measured:
         return await _read_rows(ch, keys, where, common, beside)
-    rest = [key for key in keys if key[0] not in copied]
+    rest = [key for key in keys if not vector_copy.holds(key[0])]
 
     async def read_both() -> dict[source_candidates.VersionKey, dict[str, Any]]:
         rows = await _read_rows(ch, measured, where, common, fields)
@@ -996,25 +992,6 @@ async def _rows(
         if key in rows:
             rows[key]["distance"] = distances.get(key, _UNREAD_DISTANCE)
     return rows
-
-
-async def _copied(common: dict[str, Any], keys: Sequence[source_candidates.VersionKey]) -> set[str]:
-    """The namespaces of `keys` whose vectors are read from their coded copies: those
-    whose copy, complete for the scope's model, a read takes
-    (`vector_copy_fill.read_copies`). A readable shadow has none."""
-    namespaces = {key[0] for key in keys}
-    if not namespaces:
-        return set()
-    return set(await vector_copy_fill.read_copies(common["org"], namespaces, model=common["model"]))
-
-
-async def _copy_ranks(common: dict[str, Any]) -> bool:
-    """Whether a tie group of the scope `common` binds ranks the namespaces' coded copies:
-    every name the scope reads but its readable shadows holds a complete copy for its
-    model. A shadow has none: the group ranks its chunks on their own vectors beside
-    (`lexical.nearest`)."""
-    names = [name for name in common["nss"] if not naming.is_shadow(name)]
-    return await vector_copy_fill.copies_serve(common["org"], names, model=common["model"])
 
 
 async def _read_rows(
