@@ -20,7 +20,7 @@ from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
 from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
 from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
 from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
-from server.knowledge.domain.link_checks import LINK_CHECKS_MIGRATION
+from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LINK_CHECKS_MIGRATION
 from server.knowledge.domain.mail_guard import MAIL_SOURCES_MIGRATION
 from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
 from server.knowledge.domain.recording_scope import (
@@ -573,6 +573,7 @@ def test_the_journal_files() -> None:
         "462_decision_lineage_links_gate.sql",
         "463_per_item_write_gate.sql",
         "464_decision_removals_gate.sql",
+        "457_link_check_labels.sql",
     ]
 
 
@@ -587,6 +588,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{ENTITY_PAIRS_MIGRATION}_entity_pairs.sql").is_file()
     assert (MIGRATIONS / f"{ENTITY_PERSON_MIGRATION}_entity_person_erasure.sql").is_file()
     assert (MIGRATIONS / f"{LINK_CHECKS_MIGRATION}_link_target_checks.sql").is_file()
+    assert (MIGRATIONS / f"{LINK_CHECK_LABELS_MIGRATION}_link_check_labels.sql").is_file()
     assert (MIGRATIONS / f"{DERIVED_RULES_MIGRATION}_namespace_ontology_derived.sql").is_file()
     assert (MIGRATIONS / f"{SERVED_TEXT_MIGRATION}_served_text_derive_gate.sql").is_file()
     assert (MIGRATIONS / f"{PROVENANCE_MIGRATION}_provenance_columns.sql").is_file()

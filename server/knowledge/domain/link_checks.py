@@ -8,7 +8,10 @@ A link a source's item asserts gets one check row, keyed as the link is: whether
 target resolves to a stored document or entity, which ordinary namespaces hold it, and
 whether a mirror holds it. A link to a scheme its source declares unresolvable is stored
 `unresolvable` and never looked up. Links asserted by an agent or a person, and links to a
-person entity, get no row: the checks cover what sources extract.
+person entity, get no row: the checks cover what sources extract. A check row is derived
+from its one link row, so it carries that row's removals (`reach_removed`), and it records
+in `holder_removed` the removals of the rows that hold its target, which a report judges
+per reader (docs/architecture/links.md#coverage-unresolved-references).
 
 Pure: no I/O.
 """
@@ -30,6 +33,10 @@ from server.knowledge.domain.addresses import PERSON_KIND, parse_entity
 # row is written until every live replica runs it: an older build's erasure has no step
 # for the table.
 LINK_CHECKS_MIGRATION: Final = 381
+# The migration that adds the label columns and `holder_removed`
+# (schemas/migrations/457_link_check_labels.sql). The worker writes nothing until every
+# live replica runs it: an older build's rewrite of a check row drops them.
+LINK_CHECK_LABELS_MIGRATION: Final = 457
 TABLE: Final = "loom.link_target_checks"
 # The state namespace of the worker's `loom.code_index_state` rows (org ''): a namespace's
 # cursor (`cursor_key`) and the keys of a page's rows, written before its first insert,
@@ -94,6 +101,8 @@ class LinkEnd:
     session_id: str
     actor: str
     source_class: str
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
 
     def link_key(self) -> LinkKey:
         return (self.owner_uri, self.asserter, self.relation, self.to_key, self.from_key)
@@ -104,11 +113,12 @@ class LinkEnd:
 
 @dataclass(frozen=True, slots=True)
 class Holder:
-    """A namespace that holds a link's target, and whether it is a mirror or another
-    reserved namespace, which a row never names."""
+    """A namespace that holds a link's target, whether it is a mirror or another reserved
+    namespace, which a row never names, and the removals of the row that holds it there."""
 
     namespace: str
     mirror: bool
+    reach_removed: tuple[str, ...] = ()
 
 
 def cursor_key(org: str, namespace: str) -> str:
@@ -222,11 +232,26 @@ def parse_schemes(values: Sequence[str]) -> tuple[str, ...]:
     return tuple(sorted(out))
 
 
-def settle(holders: Sequence[Holder]) -> tuple[CheckState, tuple[str, ...], bool]:
+def settle(
+    holders: Sequence[Holder],
+) -> tuple[CheckState, tuple[str, ...], bool, tuple[str, ...]]:
     """(state, the ordinary holders sorted and HOLDERS_MAX at most, whether a mirror holds
-    the target): `resolved` when any namespace holds it, else `unresolved`."""
-    ordinary = tuple(sorted({h.namespace for h in holders if not h.mirror})[:HOLDERS_MAX])
-    return ("resolved" if holders else "unresolved"), ordinary, any(h.mirror for h in holders)
+    the target, the holders' removals): `resolved` when any namespace holds it, else
+    `unresolved`. The removals are the sorted union, over the ordinary holders kept, of
+    each one's: none when any of its holding rows carries none, so a target a plain row
+    holds resolves for every reader of the namespace, else the union of its rows'. A mirror
+    adds none: a target only a mirror holds counts as unresolved."""
+    carried: dict[str, frozenset[str] | None] = {}  # None: a row of it carries none
+    for h in holders:
+        if not h.mirror:
+            held = carried.get(h.namespace, frozenset())
+            carried[h.namespace] = (
+                held | set(h.reach_removed) if held is not None and h.reach_removed else None
+            )
+    ordinary = tuple(sorted(carried)[:HOLDERS_MAX])
+    removed = sorted({e for ns in ordinary for e in carried[ns] or ()})
+    state: CheckState = "resolved" if holders else "unresolved"
+    return state, ordinary, any(h.mirror for h in holders), tuple(removed)
 
 
 def check_row(
@@ -237,11 +262,15 @@ def check_row(
     holders: Sequence[str],
     mirrored: bool,
     at: datetime,
+    holder_removed: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """The check row of `end`, every column: the link's identity tuple, actor and source
-    class copied from it, and its `version` the link's, so the rows of a link's versions
-    stand in the link's own order whatever the clocks of the replicas their inserts
-    reach, a retraction's tombstone above the row of the version it retracts."""
+    """The check row of `end`, every column: the link's identity tuple, actor, source
+    class and removals copied from it, the removals of its target's holders
+    (`holder_removed`, from `settle`), and its `version` the link's, so the rows of a
+    link's versions stand in the link's own order whatever the clocks of the replicas
+    their inserts reach, a retraction's tombstone above the row of the version it
+    retracts. Its label set is 0: a derivation reads no link row that carries one
+    (`labels.derivable`)."""
     scheme, container = address_parts(end.to_address)
     return {
         "org": end.org,
@@ -266,12 +295,16 @@ def check_row(
         "session_id": end.session_id,
         "actor": end.actor,
         "source_class": end.source_class,
+        "label_set_id": 0,
+        "reach_removed": sorted(end.reach_removed),
+        "holder_removed": sorted(holder_removed),
         "version": end.link_version,
     }
 
 
 def tombstone_row(end: LinkEnd, *, source_name: str, at: datetime) -> dict[str, Any]:
-    """The check row of a retracted link: `unresolved`, no holders, `removed` 1."""
+    """The check row of a retracted link: `unresolved`, no holders and no holders'
+    removals, `removed` 1, with the link's own removals."""
     row = check_row(
         end, source_name=source_name, state="unresolved", holders=(), mirrored=False, at=at
     )
