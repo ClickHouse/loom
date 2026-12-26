@@ -248,6 +248,37 @@ def test_a_fork_names_the_class_its_source_row_is_read_by(
     assert fenced["memory_key"] == "procedure_ship_it"
 
 
+@pytest.mark.parametrize(
+    ("stored", "declared"),
+    [
+        ("imported", "imported"),
+        ("external", "external"),
+        ("derived", "derived"),
+        ("", "imported"),
+        ("asserted", None),
+        ("extracted", None),
+    ],
+    ids=["imported", "external", "derived", "unclassed", "asserted", "extracted"],
+)
+def test_a_fork_writes_its_copy_under_the_class_its_source_row_is_read_by(
+    monkeypatch: pytest.MonkeyPatch, stored: str, declared: str | None
+) -> None:
+    """The row a fork creates holds its source's name, situation, steps and graph: its
+    write declares the class the source row is read by where a request may declare it
+    (`imported`, `external`, `derived`, and `imported` for a source that stores none), so
+    a copy of a copied procedure is read as copied, and declares none for any other
+    source, as before."""
+    from server.memory.api.models_procedure import ProcedureForkInput
+    from server.memory.app.procedure_evolve import handle_procedure_fork
+
+    rec = _wire(monkeypatch, auth=_auth(namespaces=("team", "library")), stored=stored)
+    asked = ProcedureForkInput(
+        org="o", namespace="team", from_namespace="library", memory_key="procedure_ship_it"
+    )
+    asyncio.run(handle_procedure_fork(asked))
+    assert [write.source_class for write in rec["sets"]] == [declared]
+
+
 def test_a_fork_s_lineage_keeps_its_source_s_two_run_counts_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

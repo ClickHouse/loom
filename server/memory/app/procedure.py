@@ -11,10 +11,13 @@ from __future__ import annotations
 import logging
 from typing import Any, NamedTuple
 
+import pydantic
+
 from server.core import label_scope
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import NotFoundError, ValidationError
+from server.core.naming import named
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_crud import MemoryGetInput, MemoryListInput, MemorySetInput
 from server.memory.api.models_procedure import (
@@ -39,15 +42,18 @@ from server.memory.domain import fact_scope
 from server.memory.domain.pack_rule import PackRule, rule_of
 from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
 from server.memory.domain.procedure_evidence import two_axis_score
-from server.memory.domain.procedure_graph import utility_from_stats
-from server.memory.domain.provenance import fenced_class, strictest_of
+from server.memory.domain.procedure_graph import ProcedureGraph, utility_from_stats
+from server.memory.domain.provenance import fenced_class, is_declarable, strictest_of
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX
 from server.memory.domain.trust import row_content_sha256
 from server.observability import degradations
 from server.observability.metrics import record_memory_drop
 
 log = logging.getLogger(__name__)
-_REJECTED_PUBLIC_KEYS = ("revision", "digest", "reason", "before", "after", "steps")
+# The fields Loom writes on a quarantine mark and on a revision its gate rejected that a
+# match serves as the row holds them, each with the type Loom writes there.
+_QUARANTINE_FIELDS: dict[str, type] = {"at": str, "strikes": int, "reason": str}
+_REJECTED_FIELDS: dict[str, type] = {"revision": int, "digest": str, "reason": str}
 _STATUS_RANK: dict[str, int] = {
     "template": 0,
     "exercised": 0,
@@ -87,12 +93,84 @@ def _row_class(row: Any) -> str:
     return fenced_class(row.source_class)
 
 
+def _write_back_class(read_as: str) -> str | None:
+    """The class a write over a procedure's row declares, so the version it writes is read
+    by the class the row was (`read_as`) and not by the class of that write: `read_as`
+    where a request may declare it (`provenance.is_declarable`), and none for any other
+    row, whose write is classed as before."""
+    return read_as if is_declarable(read_as) else None
+
+
 def _run_counts(stats: Any) -> dict[str, int]:
     """The `{total, ok}` counts a procedure's value holds at `stats`, and nothing else of
     it: an answer serves no other key a row holds there, and a count that is no integer
-    as 0."""
+    as 0. A boolean is no count."""
     held = stats if isinstance(stats, dict) else {}
-    return {k: int(n) if isinstance(n := held.get(k), int) else 0 for k in ("total", "ok")}
+    return {
+        k: n if isinstance(n := held.get(k), int) and not isinstance(n, bool) else 0
+        for k in ("total", "ok")
+    }
+
+
+def _agent_of(name: Any) -> str | None:
+    """The agent `name` names, as the per-agent counts are keyed: stripped, and none for
+    one that is no text or names no agent (`naming.named`: empty, `-` or `*`)."""
+    return named(name.strip(), wildcard=True) if isinstance(name, str) else None
+
+
+def _agent_counts(value: dict[str, Any]) -> dict[str, dict[str, int]]:
+    """The run counts a procedure's `value` holds per agent, as an answer serves them: the
+    two counts (`_run_counts`) under each key that names an agent as the fold writes it
+    (`_agent_of`), and no other entry."""
+    held = value.get("run_stats_by_agent")
+    if not isinstance(held, dict):
+        return {}
+    return {
+        agent: _run_counts(counts)
+        for agent, counts in held.items()
+        if _agent_of(agent) == agent and isinstance(counts, dict)
+    }
+
+
+def _own_fields(held: dict[str, Any], kinds: dict[str, type]) -> dict[str, Any]:
+    """The fields of `held` that `kinds` names, each where it holds the type Loom writes
+    there (a boolean is no integer): no other key, and no value of another type."""
+    return {
+        k: held[k]
+        for k, kind in kinds.items()
+        if isinstance(held.get(k), kind) and not isinstance(held[k], bool)
+    }
+
+
+def _rejected_revision(held: dict[str, Any]) -> dict[str, Any]:
+    """A revision the gate rejected, as a match serves it and a refusal names it: the
+    revision number, digest and reason Loom wrote, the two run counts of each side and the
+    steps, and no other key the row holds there."""
+    steps = held.get("steps")
+    return {
+        **_own_fields(held, _REJECTED_FIELDS),
+        "before": _run_counts(held.get("before")),
+        "after": _run_counts(held.get("after")),
+        "steps": [s for s in steps if isinstance(s, str)] if isinstance(steps, list) else [],
+    }
+
+
+def _rejected_revisions(value: dict[str, Any]) -> list[dict[str, Any]]:
+    """Each revision the gate rejected that a procedure's `value` holds
+    (`_rejected_revision`)."""
+    held = value.get("rejected")
+    entries = held if isinstance(held, list) else []
+    return [_rejected_revision(r) for r in entries if isinstance(r, dict)]
+
+
+def _stored_graph(value: dict[str, Any]) -> ProcedureGraph | None:
+    """The graph a procedure's `value` holds, read through the graph's model as
+    `procedure.locate` reads it, or none for a value that holds no graph or one the model
+    refuses."""
+    try:
+        return ProcedureGraph.model_validate(value.get("graph"))
+    except pydantic.ValidationError:
+        return None
 
 
 def _procedure_memory_key(name: str) -> str:
@@ -384,30 +462,21 @@ async def _matched(
         is_template = bool(value.get("template", False))
         if input.templates_only and not is_template:
             continue
-        status = _procedure_status(value)
+        run_stats = _run_counts(value.get("run_stats"))
+        # The status of the counts the match serves, so the two name one total.
+        status = _procedure_status(value | {"run_stats": run_stats})
         if status == "candidate" and not input.include_candidates:
             continue
         if status == "quarantined" and not input.include_quarantined:
             continue
-        raw_stats = value.get("run_stats") or {}
-        run_stats = {
-            "total": int(raw_stats.get("total", 0)),
-            "ok": int(raw_stats.get("ok", 0)),
-        }
-        graph = value.get("graph")
-        nodes = graph.get("nodes", []) if isinstance(graph, dict) else []
-        fail_prone_steps = [
-            str(n.get("text") or n.get("id") or "")
-            for n in nodes
-            if isinstance(n, dict) and n.get("fail_prone")
-        ]
+        # The row's objects are served in Loom's own shape: the graph through its model,
+        # and of the others the fields Loom writes there.
+        graph = _stored_graph(value)
+        nodes = graph.nodes if graph is not None else []
+        fail_prone_steps = [n.text or n.id for n in nodes if n.fail_prone]
         overlap = 0.0
         if input.recent_tools:
-            tools = {
-                str(n.get("tool") or n.get("id") or "").lower()
-                for n in nodes
-                if isinstance(n, dict)
-            }
+            tools = {(n.tool or n.id).lower() for n in nodes}
             wanted = {t.lower() for t in input.recent_tools if t}
             overlap = len(wanted & tools) / len(wanted) if wanted else 0.0
         # Ledger-proven utility: pure function of the folded
@@ -415,16 +484,8 @@ async def _matched(
         utility = utility_from_stats(run_stats["total"], run_stats["ok"])
         goal_sim = goal_sims.get((hit.namespace or input.namespace, hit.memory_key))
         axes = two_axis_score(float(hit.similarity), goal_sim)
-        by_agent_raw = value.get("run_stats_by_agent")
-        by_agent = (
-            {
-                str(k): {"total": int(v.get("total", 0)), "ok": int(v.get("ok", 0))}
-                for k, v in by_agent_raw.items()
-                if isinstance(v, dict)
-            }
-            if isinstance(by_agent_raw, dict)
-            else {}
-        )
+        by_agent = _agent_counts(value)
+        mark = value.get("quarantined")
         matched.append(hit)
         matches.append(
             _ProcedureMatch(
@@ -436,12 +497,12 @@ async def _matched(
                 similarity=hit.similarity,
                 memory_key=hit.memory_key,
                 namespace=hit.namespace or input.namespace,
-                graph=graph if isinstance(graph, dict) else None,
+                graph=graph.model_dump() if graph is not None else None,
                 template=is_template,
                 run_stats=run_stats,
                 status=status,
                 quarantined=(
-                    value.get("quarantined") if isinstance(value.get("quarantined"), dict) else None
+                    _own_fields(mark, _QUARANTINE_FIELDS) if isinstance(mark, dict) else None
                 ),
                 fail_prone_steps=fail_prone_steps,
                 revision=int(value.get("revision", 1) or 1),
@@ -449,15 +510,11 @@ async def _matched(
                 utility=utility,
                 goal_similarity=goal_sim,
                 score=round(axes + input.tool_boost * overlap + u_weight * utility, 6),
-                for_agent=by_agent.get(input.agent, {}) if input.agent not in ("*", "-") else {},
+                for_agent=by_agent.get(input.agent, {}),
                 actor=str(getattr(row, "actor", "") or ""),
                 source_class=_row_class(row),
                 run_stats_by_agent=by_agent,
-                rejected_revisions=[
-                    {k: r.get(k) for k in _REJECTED_PUBLIC_KEYS}
-                    for r in (value.get("rejected") or [])
-                    if isinstance(r, dict)
-                ],
+                rejected_revisions=_rejected_revisions(value),
             )
         )
         guidance_rows.append(
@@ -572,7 +629,8 @@ class _ProcedureRead(NamedTuple):
     content_sha256: str
     # The agent, user and session the row is held under, as the answer names them.
     stored: dict[str, str]
-    # The class the row's text is read by (`_row_class`), for the answer that serves it.
+    # The class the row's text is read by (`_row_class`), for the answer that serves it and
+    # the write over it (`_write_back_class`).
     source_class: str
 
 
@@ -657,7 +715,7 @@ async def handle_procedure_record_run(
         memory_key=input.memory_key,
         since=since,
     )
-    folded = value.get("run_stats") or {}
+    folded = _run_counts(value.get("run_stats"))
     try:
         from server.observability.metrics import record_procedure_run
 
@@ -668,8 +726,8 @@ async def handle_procedure_record_run(
         memory_key=input.memory_key,
         version=0,
         run_stats={
-            "total": int(folded.get("total", 0) or 0) + pending_total,
-            "ok": int(folded.get("ok", 0) or 0) + pending_ok,
+            "total": folded["total"] + pending_total,
+            "ok": folded["ok"] + pending_ok,
             "unfolded": pending_total,
         },
     )
@@ -732,16 +790,12 @@ async def handle_procedure_locate(input: ProcedureLocateInput) -> ProcedureLocat
         rendered += "\nRecent failure notes on the transitions ahead:\n" + "\n".join(
             f"- [{n['src']}] -> [{n['dst']}]: {n['note']}" for n in notes
         )
-    by_agent = value.get("run_stats_by_agent")
-    for_agent = (
-        by_agent.get(input.agent)
-        if isinstance(by_agent, dict) and input.agent not in ("*", "-")
-        else None
-    )
+    run_stats = _run_counts(value.get("run_stats"))
     return ProcedureLocateOutput(
         memory_key=input.memory_key,
         name=name,
-        status=_procedure_status(value),
+        # The status of the counts the answer serves, so the two name one total.
+        status=_procedure_status(value | {"run_stats": run_stats}),
         matched=ctx.matched,
         active=ctx.active.model_dump() if ctx.active is not None else None,
         hops=[[t.model_dump() for t in layer] for layer in ctx.hops],
@@ -752,7 +806,7 @@ async def handle_procedure_locate(input: ProcedureLocateInput) -> ProcedureLocat
         exits=list(ctx.exits),
         failure_notes=notes,
         rendered=rendered,
-        run_stats=_run_counts(value.get("run_stats")),
-        for_agent=_run_counts(for_agent) if for_agent else {},
+        run_stats=run_stats,
+        for_agent=_agent_counts(value).get(input.agent, {}),
         source_class=read.source_class,
     )

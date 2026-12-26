@@ -6,22 +6,27 @@ for a row that stores none or a class Loom does not know (`provenance.fenced_cla
 MCP fence then reads a copied procedure's text as data and leaves one written in Loom as
 it is. Each case fails when its read names no class, or when the fence does not know a
 field that holds the procedure's text. `procedure.fork` has its case with the fork's own
-(`test_procedure_fork.py`)."""
+(`test_procedure_fork.py`). A match serves Loom's own shape of the objects its row holds,
+a write over a row declares the class the row is read by, and every answer reads a row's
+run counts the same way."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime
 from types import SimpleNamespace as NS
 from typing import Any
 
 import pytest
 
+from server.core.errors import ValidationError
 from server.memory.api.models_procedure import (
     ProcedureEvolveInput,
     ProcedureListInput,
     ProcedureLocateInput,
     ProcedureMatchInput,
+    ProcedureRecordRunInput,
     ProcedureReviseInput,
 )
 from server.memory.app import procedure_ledger
@@ -29,8 +34,10 @@ from server.memory.app.procedure import (
     handle_procedure_list,
     handle_procedure_locate,
     handle_procedure_match,
+    handle_procedure_record_run,
 )
 from server.memory.app.procedure_evolve import handle_procedure_evolve, handle_procedure_revise
+from server.memory.domain.procedure_graph import ProcedureGraph, graph_digest
 from server.memory.domain.prompt_fence import fence_untrusted
 from server.transport.lean_results import mcp_op_result
 
@@ -52,6 +59,21 @@ _NAMED = pytest.mark.parametrize(
     ids=["unclassed", "unknown", "imported", "external", "asserted", "derived"],
 )
 _COPIED = frozenset({"imported", "external"})
+# Each class a row stores and the class a write over it declares: the class the row is
+# read by where a request may declare it, and none for any other row.
+_WRITTEN_BACK = pytest.mark.parametrize(
+    ("stored", "declared"),
+    [
+        ("imported", "imported"),
+        ("external", "external"),
+        ("derived", "derived"),
+        ("", "imported"),
+        ("asserted", None),
+        ("extracted", None),
+    ],
+    ids=["imported", "external", "derived", "unclassed", "asserted", "extracted"],
+)
+CHOSEN = "a key its writer chose"
 _SCOPE = object()  # the token's read scope, as request_scope() answers it
 
 
@@ -182,7 +204,8 @@ def test_a_match_names_the_class_its_row_is_read_by(
         "revision": 2,
         "digest": "abc",
         "reason": SAID,
-        "before": {"ok": 3},
+        "before": {"total": 5, "ok": 3},
+        "after": {"total": 5, "ok": 1},
         "steps": [SAID],
     }
     mark = {"at": "2026-05-17", "strikes": 3, "reason": SAID}
@@ -220,11 +243,122 @@ def test_a_match_names_the_class_its_row_is_read_by(
         "revision": 2,
         "digest": _fenced("rejected_revisions", "abc"),
         "reason": _fenced("rejected_revisions", SAID),
-        "before": {"ok": 3},
+        "before": {"total": 5, "ok": 3},
+        "after": {"total": 5, "ok": 1},
         "steps": [_fenced("rejected_revisions", SAID)],
     }
     # what addresses the procedure is left as it is
     assert (match["memory_key"], match["namespace"]) == (KEY, "ns")
+
+
+@pytest.mark.parametrize("stored", ["imported", "asserted"])
+def test_a_match_serves_loom_s_own_shape_of_the_objects_its_row_holds(
+    monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """A match serves its row's graph through the graph's model, its quarantine mark and
+    each revision its gate rejected as the fields Loom writes there, and the two run
+    counts of each key that names an agent. A key the row's writer chose in any of the
+    four is not in the answer, whatever class the row stores."""
+    graph = _graph() | {CHOSEN: 1}
+    graph["nodes"][0][CHOSEN] = CHOSEN
+    graph["edges"][0][CHOSEN] = CHOSEN
+    mark = {"at": "2026-05-17", "strikes": 3, "reason": "3 failed runs"}
+    rejected = {
+        "revision": 2,
+        "digest": "abc",
+        "reason": "slower",
+        "before": {"total": 5, "ok": 4},
+        "after": {"total": 5, "ok": 1},
+        "steps": ["a", "b"],
+    }
+    _stub_rows(
+        monkeypatch,
+        stored,
+        graph=graph,
+        quarantined=mark | {CHOSEN: CHOSEN},
+        rejected=[
+            rejected | {CHOSEN: CHOSEN, "before": {"total": 5, "ok": 4, CHOSEN: 1}},
+            CHOSEN,
+        ],
+        run_stats_by_agent={
+            "coder": {"total": 2, "ok": 1, CHOSEN: 3},
+            "planner": CHOSEN,
+            **dict.fromkeys(("*", "-", ""), {"total": 9, "ok": 9}),
+        },
+    )
+    asked = ProcedureMatchInput(
+        org="o", namespace="ns", agent="coder", situation="x", include_quarantined=True
+    )
+    out = asyncio.run(handle_procedure_match(asked))
+    (match,) = out.model_dump(mode="json")["matches"]
+    assert match["graph"] == ProcedureGraph.model_validate(_graph()).model_dump()
+    assert match["quarantined"] == mark
+    assert match["rejected_revisions"] == [rejected]
+    assert match["run_stats_by_agent"] == {"coder": {"total": 2, "ok": 1}}
+    assert match["for_agent"] == {"total": 2, "ok": 1}
+    assert CHOSEN not in json.dumps(match)
+
+
+def test_a_match_of_a_row_whose_graph_its_model_refuses_serves_no_graph(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stored graph the graph's model refuses (a node with no id) is served as no graph,
+    with no step read from it, and the match still answers its row."""
+    _stub_rows(monkeypatch, "imported", graph={"nodes": [{"text": SAID, "fail_prone": True}]})
+    asked = ProcedureMatchInput(org="o", namespace="ns", situation="x", recent_tools=["run_tests"])
+    (match,) = asyncio.run(handle_procedure_match(asked)).matches
+    assert match.graph is None and match.fail_prone_steps == []
+    assert (match.steps, match.tool_overlap) == ([SAID, "done"], 0.0)
+
+
+@pytest.mark.parametrize(
+    ("held", "counts"),
+    [
+        ("many", {"total": 0, "ok": 0}),
+        ([3, 2], {"total": 0, "ok": 0}),
+        ({"total": 2.5, "ok": "3"}, {"total": 0, "ok": 0}),
+        ({"total": 4, "ok": True}, {"total": 4, "ok": 0}),
+    ],
+    ids=["string", "list", "float_and_digits", "boolean"],
+)
+def test_a_row_s_run_counts_read_the_same_on_every_answer(
+    monkeypatch: pytest.MonkeyPatch, held: Any, counts: dict[str, int]
+) -> None:
+    """A row whose `run_stats` is no object of integers fails no read: `procedure.match`,
+    `procedure.list`, `procedure.locate`, `procedure.record_run` and `procedure.evolve`
+    answer, each count that is no integer read as 0, a boolean included, and the status a
+    match and a locate name follows the total they serve."""
+    by_agent = {"coder": {"total": 2, "ok": True}}
+    _stub_rows(monkeypatch, "asserted", run_stats=held, run_stats_by_agent=by_agent)
+    _listed(monkeypatch, "asserted")
+    _stub_row(monkeypatch, "asserted", run_stats=held, run_stats_by_agent=by_agent)
+
+    async def _none(**_k: Any) -> Any:
+        return []
+
+    async def _no_runs(**_k: Any) -> tuple[int, int]:
+        return 0, 0
+
+    for read in ("record", "unfolded"):
+        monkeypatch.setattr(procedure_ledger, read, _none)
+    monkeypatch.setattr(procedure_ledger, "count_since", _no_runs)
+    at = {"org": "o", "namespace": "ns", "agent": "coder"}
+    (match,) = asyncio.run(handle_procedure_match(ProcedureMatchInput(situation="x", **at))).matches
+    listed = asyncio.run(handle_procedure_list(ProcedureListInput(**at)))
+    located = asyncio.run(
+        handle_procedure_locate(ProcedureLocateInput(memory_key=KEY, include_notes=False, **at))
+    )
+    recorded = asyncio.run(
+        handle_procedure_record_run(ProcedureRecordRunInput(memory_key=KEY, **at))
+    )
+    evolved = asyncio.run(handle_procedure_evolve(ProcedureEvolveInput(memory_key=KEY, **at)))
+    status = "exercised" if counts["total"] else "authored"
+    assert (match.run_stats, match.status) == (counts, status)
+    assert (located.run_stats, located.status) == (counts, status)
+    assert match.for_agent == located.for_agent == {"total": 2, "ok": 0}
+    assert [row.memory_key for row in listed.procedures] == [KEY]
+    assert recorded.run_stats == counts | {"unfolded": 0}
+    assert evolved.run_stats == counts
 
 
 def _listed(monkeypatch: pytest.MonkeyPatch, named_by_list: str) -> None:
@@ -317,6 +451,21 @@ def test_a_listed_procedure_that_takes_its_tags_from_its_listed_row_names_the_st
     assert row["tags"] == [_fenced("tags", SAID)]
 
 
+def test_a_listed_procedure_whose_body_holds_its_tags_names_the_body_s_class_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A body that holds its own tags is the one row the summary's text is read from: it
+    names the body's class beside a copied listed row, whose tags it does not show, so a
+    procedure written in Loom is served as written."""
+    _stub_rows(monkeypatch, "asserted")
+    _listed(monkeypatch, "imported")
+    out = asyncio.run(handle_procedure_list(ProcedureListInput(org="o", namespace="ns")))
+    sent, fenced, count = _sent("procedure.list", out)
+    (row,) = fenced["procedures"]
+    assert row["source_class"] == "asserted"
+    assert count == 0 and fenced is sent
+
+
 @_NAMED
 def test_a_located_procedure_names_the_class_its_row_is_read_by(
     monkeypatch: pytest.MonkeyPatch, stored: str, named: str
@@ -374,18 +523,16 @@ def test_a_located_procedure_serves_the_calling_agent_s_two_run_counts_alone(
 def test_an_evolved_procedure_names_the_class_of_the_row_it_read(
     monkeypatch: pytest.MonkeyPatch, stored: str, named: str
 ) -> None:
-    """`procedure.evolve` serves the steps no run took and the steps its runs fail on, read
-    from the row it writes over: it names that row's class, and a copied one's are fenced."""
+    """`procedure.evolve` serves the steps no run took and the steps and transitions its
+    runs fail on, read from the row it writes over: it names that row's class, and a
+    copied one's are fenced, the node ids of a transition included."""
     _stub_row(monkeypatch, stored)
-
-    async def _unfolded(**_k: Any) -> list[dict[str, Any]]:
-        return []
-
-    monkeypatch.setattr(procedure_ledger, "unfolded", _unfolded)
+    _no_unfolded_runs(monkeypatch)
     out = asyncio.run(
         handle_procedure_evolve(ProcedureEvolveInput(org="o", namespace="ns", memory_key=KEY))
     )
     assert (out.dead_end_steps, out.fail_prone_steps) == ([f"{SAID} twice"], [SAID])
+    assert out.fail_prone_transitions == ["s -> t", "t -> d"]
     sent, fenced, count = _sent("procedure.evolve", out)
     assert fenced["source_class"] == named
     if named not in _COPIED:
@@ -393,7 +540,58 @@ def test_an_evolved_procedure_names_the_class_of_the_row_it_read(
         return
     assert fenced["dead_end_steps"] == [_fenced("dead_end_steps", f"{SAID} twice")]
     assert fenced["fail_prone_steps"] == [_fenced("fail_prone_steps", SAID)]
-    assert fenced["fail_prone_transitions"] == sent["fail_prone_transitions"]
+    assert fenced["fail_prone_transitions"] == [
+        _fenced("fail_prone_transitions", "s -> t"),
+        _fenced("fail_prone_transitions", "t -> d"),
+    ]
+
+
+def _no_unfolded_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The run ledger holds no run the row has not folded."""
+
+    async def _unfolded(**_k: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(procedure_ledger, "unfolded", _unfolded)
+
+
+_REVISED = {
+    "nodes": [{"id": "s", "text": "start"}, {"id": "d", "text": SAID}],
+    "edges": [{"src": "s", "dst": "d"}],
+}
+
+
+@_WRITTEN_BACK
+def test_an_evolve_and_a_revise_write_the_row_back_under_the_class_it_is_read_by(
+    monkeypatch: pytest.MonkeyPatch, stored: str, declared: str | None
+) -> None:
+    """`procedure.evolve` and `procedure.revise` write a version of the row they read: it
+    declares the class that row is read by where a request may declare it (`imported`,
+    `external`, `derived`, and `imported` for a row that stores none), so the version
+    stays what the row was, and declares none over any other row, as before."""
+    sets = _stub_row(monkeypatch, stored)
+    _no_unfolded_runs(monkeypatch)
+    at = {"org": "o", "namespace": "ns", "memory_key": KEY}
+    asyncio.run(handle_procedure_evolve(ProcedureEvolveInput(**at)))
+    asyncio.run(handle_procedure_revise(ProcedureReviseInput(graph=_REVISED, **at)))
+    assert [write.source_class for write in sets] == [declared, declared]
+
+
+def test_a_revise_refusal_prints_no_text_of_the_rejected_revision_it_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The refusal of a graph the gate rejected names the revision only when the row holds
+    an integer there and the two success counts as counts, so text a row holds in their
+    place is not in the message."""
+    digest = graph_digest(ProcedureGraph.model_validate(_REVISED))
+    held = {"digest": digest, "revision": SAID, "before": SAID, "after": {"total": SAID, "ok": 3}}
+    _stub_row(monkeypatch, "imported", rejected=[held])
+    asked = ProcedureReviseInput(org="o", namespace="ns", memory_key=KEY, graph=_REVISED)
+    with pytest.raises(ValidationError) as refused:
+        asyncio.run(handle_procedure_revise(asked))
+    said = str(refused.value)
+    assert "this topology was rejected (success" in said and SAID not in said
+    assert "{'total': 0, 'ok': 0} -> {'total': 0, 'ok': 3}" in said
 
 
 @_NAMED
@@ -403,13 +601,9 @@ def test_a_revised_procedure_names_the_class_of_the_row_it_read(
     """`procedure.revise` serves the step list of the graph it now serves, with the row it
     read: it names that row's class, and the steps beside a copied one are fenced."""
     sets = _stub_row(monkeypatch, stored)
-    graph = {
-        "nodes": [{"id": "s", "text": "start"}, {"id": "d", "text": SAID}],
-        "edges": [{"src": "s", "dst": "d"}],
-    }
     out = asyncio.run(
         handle_procedure_revise(
-            ProcedureReviseInput(org="o", namespace="ns", memory_key=KEY, graph=graph)
+            ProcedureReviseInput(org="o", namespace="ns", memory_key=KEY, graph=_REVISED)
         )
     )
     assert out.steps == ["start", SAID] and len(sets) == 1

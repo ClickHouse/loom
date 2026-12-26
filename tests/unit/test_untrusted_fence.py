@@ -2656,11 +2656,21 @@ _ANCHORS = "server.knowledge.api.models_anchors"
 _KNOWLEDGE = "server.knowledge.api.models_knowledge"
 _GUIDANCE = "server.memory.domain.use_guidance"
 _PROCEDURE = "server.memory.api.models_procedure"
-_LOCATED = (
-    "an open object of `procedure.locate`, whose fields the census cannot see: the fence "
-    "wraps its text by name (the node's `text`, a transition's text under `hops`, a note "
-    "under `failure_notes`; `test_procedure_reads_name_their_class.py` holds each), and "
-    "leaves the node ids and tool name beside it, which a call sends back to name a node"
+# What `procedure.locate` serves in an open object, whose fields the census cannot see:
+# `test_every_string_a_located_procedure_serves_is_fenced_or_named` walks each.
+_LOCATED_NODE = (
+    "the node the agent is at: the fence wraps its `text` and leaves its id and tool "
+    "name, which a call sends back to name the node (`LOCATED_UNFENCED`)"
+)
+_LOCATED_HOPS = (
+    "the transitions ahead: the fence wraps each one's next node text, condition, guidance "
+    "and pitfalls, and leaves the ids of its two nodes and the next node's tool name, "
+    "which a call sends back to name a node (`LOCATED_UNFENCED`)"
+)
+_LOCATED_NOTES = (
+    "the notes of failed runs: the fence wraps each `note` and leaves the ids of the "
+    "transition the run ended on, the agent that reported it and the time the server "
+    "stamped on it (`LOCATED_UNFENCED`)"
 )
 # Each content field of an item a walked op serves (`_walked_verdicts`) that names its
 # class (`source_class`), or of a record nested in one, that the fence leaves as it is, by
@@ -2856,14 +2866,9 @@ FENCE_EXEMPT: dict[str, str] = {
     "server.memory.api.models_brief:MemoryBriefOutput.grounding": (
         "`memory.ask`'s grounding of the answer, one of Loom's words (`memory`, `mixed`)"
     ),
-    **dict.fromkeys(
-        (
-            f"{_PROCEDURE}:ProcedureLocateOutput.active",
-            f"{_PROCEDURE}:ProcedureLocateOutput.hops",
-            f"{_PROCEDURE}:ProcedureLocateOutput.failure_notes",
-        ),
-        _LOCATED,
-    ),
+    f"{_PROCEDURE}:ProcedureLocateOutput.active": _LOCATED_NODE,
+    f"{_PROCEDURE}:ProcedureLocateOutput.hops": _LOCATED_HOPS,
+    f"{_PROCEDURE}:ProcedureLocateOutput.failure_notes": _LOCATED_NOTES,
     f"{_PROCEDURE}:ProcedureForkOutput.forked_from": (
         "the lineage Loom writes of a fork: its source's scope, key, revision, digest, "
         "template flag and two run counts, the caller's subject and the reason the "
@@ -3191,9 +3196,8 @@ _FINDING = (
     "or link as the document declares it, as `FENCE_EXEMPT` keeps those"
 )
 _CHECKED = "the text the request sends (`check_texts`), checked and not stored"
-# The reads that serve a copied document's text, or the lines that name it, and the ops
-# that serve a procedure's text, from records that each name their class
-# (`source_class`), so the fence reaches them.
+# The reads that serve a copied document's text, or the lines that name it, from records
+# that each name their class (`source_class`), so the fence reaches them.
 CLASSED_READS = frozenset(
     {
         "knowledge.inspect",
@@ -3201,19 +3205,17 @@ CLASSED_READS = frozenset(
         "knowledge.list",
         "knowledge.outline",
         "knowledge.grep",
-        "procedure.match",
-        "procedure.list",
-        "procedure.locate",
-        "procedure.evolve",
-        "procedure.revise",
-        "procedure.fork",
     }
 )
+# The families whose every op is such a read: a memory op serves a memory's text and a
+# procedure op a procedure's, so an op added to either is held to it with no list to
+# update.
+_CLASSED_FAMILIES = ("memory.", "procedure.")
 _M = "server.memory.api"
 _COVER = "server.knowledge.api.models_covering"
 _WRITE_NOTE = "Loom's note on the write the caller just made"
 _SENT_FILES = "a path or line of the files the caller sent, or a path Loom's index holds"
-# Each content field of a `CLASSED_READS` or `memory.*` answer that no record naming its
+# Each content field of a classed read's answer (`_classed_read`) that no record naming its
 # class holds, that the fence does not wrap whatever the class and that `FENCE_EXEMPT` does
 # not leave as it is, by its census key, and why it holds no copied text.
 NO_CLASS: dict[str, str] = {
@@ -3440,17 +3442,23 @@ def _fenced_any_class(path: str) -> bool:
     )
 
 
+def _classed_read(name: str) -> bool:
+    """Whether the op `name` is a read whose every record of copied text names its class:
+    one of `CLASSED_READS`, or any op of `_CLASSED_FAMILIES`."""
+    return name in CLASSED_READS or name.startswith(_CLASSED_FAMILIES)
+
+
 def _unclassed_content() -> dict[str, list[str]]:
     """The census key, and each op and path where it is met, of each content field of a
-    `CLASSED_READS` or `memory.*` answer that no record naming its class holds, that the
-    fence does not wrap whatever the class, and that `FENCE_EXEMPT` does not leave as it
-    is."""
+    classed read's answer (`_classed_read`) that no record naming its class holds, that
+    the fence does not wrap whatever the class, and that `FENCE_EXEMPT` does not leave as
+    it is."""
     from server.operations.registry import ALL_OPERATIONS
 
     answers = {op.name: op.output_model for op in ALL_OPERATIONS}
     unclassed: dict[str, list[str]] = {}
     for name, verdicts in _walked_verdicts():
-        if name not in CLASSED_READS and not name.startswith("memory."):
+        if not _classed_read(name):
             continue
         items = _classed(verdicts) | _declared_class(answers[name], verdicts)
         for v in verdicts:
@@ -3462,7 +3470,7 @@ def _unclassed_content() -> dict[str, list[str]]:
 
 
 def test_every_record_of_a_read_that_serves_copied_text_names_its_class() -> None:
-    """Fails when a content field of a `CLASSED_READS` or `memory.*` answer sits on a
+    """Fails when a content field of a classed read's answer (`_classed_read`) sits on a
     record that names no class, so the fence cannot reach it, and is in none of
     `NO_CLASS`, `FENCED_IN_TEXT`, `UNFENCED_COPIED` and `CLASSED_BY_KEY` with its reason,
     or is in two, or when an entry of one is held by a record that names its class now, is
@@ -3542,6 +3550,87 @@ def test_the_guard_finds_a_participant_s_email_and_the_speakers_unfenced(
         f"{module}:Turn.speaker",
         f"{module}:DiscussionHit.speakers",
     } <= _unfenced_content().keys()
+
+
+_SENT_AS_AT = "which a call sends back as `at` to say where the agent is"
+# Each string field of what `procedure.locate` serves in its open objects (the node the
+# agent is at, a transition ahead, a failed run's note) that the fence leaves as it is on
+# a copied procedure, and why.
+LOCATED_UNFENCED: dict[str, str] = {
+    "id": f"a node's id, {_SENT_AS_AT} and in `procedure.record_run`'s `path`",
+    "tool": f"a node's tool name, {_SENT_AS_AT}",
+    "src": "the id of the node a transition leaves, a node's id as `id` is",
+    "dst": f"the id of the node a transition leads to, {_SENT_AS_AT}",
+    "dst_tool": f"the next node's tool name, {_SENT_AS_AT}",
+    "agent": "the agent that reported the failed run, left as a row's `agent` is on every read",
+    "ts": "the time the server stamped on the failed run",
+}
+
+
+async def _located_strings(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
+    """The string fields of each open object `procedure.locate` serves, by the key that
+    holds it: the node's and a transition's as the census reads their models
+    (`content.text_shape`), and a failed run's note's as the ledger read builds it."""
+    from server.memory.app import procedure_ledger
+    from server.memory.domain.procedure_graph import GraphNode, LocalTransition
+    from server.operations import content
+
+    class Ledger:
+        async def query_all(self, _sql: str, _params: Any) -> list[dict[str, Any]]:
+            return [{}]
+
+    monkeypatch.setattr("server.core.ch.get_client", Ledger)
+    (note,) = await procedure_ledger.failure_notes(org="o", namespace="n", memory_key="k")
+    models = {"active": GraphNode, "hops": LocalTransition}
+    served = {
+        under: [name for name, tp in content.record_fields(model) if content.text_shape(tp)[0]]
+        for under, model in models.items()
+    }
+    return served | {"failure_notes": [k for k, held in note.items() if isinstance(held, str)]}
+
+
+def _located_unfenced(served: dict[str, list[str]]) -> set[str]:
+    """The fields of `served` (`_located_strings`) the fence leaves on a copied answer."""
+    return {
+        name for under, names in served.items() for name in names if not _fenced_path([name], under)
+    }
+
+
+@pytest.mark.asyncio
+async def test_every_string_a_located_procedure_serves_is_fenced_or_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a string field of the node, a transition or a failed run's note that
+    `procedure.locate` serves is neither wrapped by the fence on a copied procedure nor in
+    `LOCATED_UNFENCED` with its reason, when an entry there names a field that is fenced
+    now or gone, or when one of the three objects holds no field the fence wraps."""
+    served = await _located_strings(monkeypatch)
+    left = _located_unfenced(served)
+    assert sorted(left - LOCATED_UNFENCED.keys()) == []
+    assert sorted(LOCATED_UNFENCED.keys() - left) == []
+    assert all(LOCATED_UNFENCED.values())
+    assert {under: sorted(set(names) - left) for under, names in served.items()} == {
+        "active": ["text"],
+        "hops": ["condition", "dst_text", "guidance", "pitfalls"],
+        "failure_notes": ["note"],
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_guard_finds_a_located_transition_s_text_unfenced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the transitions' entry taken off the fence's map, the walk names the text a
+    transition serves."""
+    served = await _located_strings(monkeypatch)
+    under = {k: v for k, v in prompt_fence.UNTRUSTED_FIELDS_UNDER.items() if k != "hops"}
+    monkeypatch.setattr(prompt_fence, "UNTRUSTED_FIELDS_UNDER", under)
+    assert _located_unfenced(served) - LOCATED_UNFENCED.keys() == {
+        "dst_text",
+        "condition",
+        "guidance",
+        "pitfalls",
+    }
 
 
 def test_a_table_s_rows_are_fenced_as_the_items_they_stand_for() -> None:

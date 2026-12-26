@@ -344,8 +344,9 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # beside the text around a preview's match, a copied procedure's text on its match
     # (`_ProcedureMatch`): its name, its situation, its steps, the steps its runs fail on
     # and every string value of its graph, its quarantine mark and the revisions its gate
-    # rejected, which are served as the row holds them, their keys left as they are; its
-    # tags and metadata are of `UNTRUSTED_TEXT_FIELDS`
+    # rejected, which a match serves in Loom's own shape (the graph through its model, of
+    # the other two the fields Loom writes there), so their keys are Loom's and left as
+    # they are; its tags and metadata are of `UNTRUSTED_TEXT_FIELDS`
     "matches": frozenset(
         {
             "before",
@@ -410,8 +411,9 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # followed; and one that serves a procedure's text beside the class of its row, its
     # name (`ProcedureLocateOutput.name`, `ProcedureForkOutput.name`), the text of where
     # the agent stands (`ProcedureLocateOutput.rendered`), the step list
-    # (`ProcedureReviseOutput.steps`, `ProcedureForkOutput.steps`) and the steps no run
-    # took or its runs fail on (`ProcedureEvolveOutput`)
+    # (`ProcedureReviseOutput.steps`, `ProcedureForkOutput.steps`), the steps no run took
+    # or its runs fail on and the transitions its runs fail on, each written with the ids
+    # of its two nodes (`ProcedureEvolveOutput`)
     "": frozenset(
         {
             "answer",
@@ -423,6 +425,7 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
             "steps",
             "dead_end_steps",
             "fail_prone_steps",
+            "fail_prone_transitions",
         }
     ),
     # a merge's summary, written by a model over its members' text
