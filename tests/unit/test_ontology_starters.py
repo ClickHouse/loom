@@ -234,6 +234,8 @@ async def test_a_bulk_accept_keeps_the_starter_on_every_row(
     input = NamespaceApplyOntologyInput(org="acme", namespace="eng", **body)
     summary = opa.apply_audit_subject(input, out.model_dump())
     assert (summary["source_class"], summary["starter"]) == ("", "customer@1")
+    # the renderers say "Accepted 11 terms from customer@1" only when the two counts agree
+    assert (summary["written"], summary["accepted"]) == (11, 11)
 
 
 @pytest.mark.parametrize(

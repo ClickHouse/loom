@@ -863,6 +863,17 @@ def test_a_starter_s_apply_says_when_extraction_uses_its_terms_or_how_to_accept_
     )
 
 
+def test_a_starter_s_apply_sends_the_version_its_plan_previewed(
+    server: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the apply sends the bare name again, which a server of another build may
+    resolve to another version than the plan's."""
+    server.plan = _starter_plan(ADD)
+    assert _run(capsys, "apply", "--starter", "engineering", "--apply")[0] == 0
+    sent = [b["starter"] for b in (*server.bodies(PLAN), *server.bodies(APPLY))]
+    assert sent == ["engineering", "engineering@1"]
+
+
 @pytest.mark.parametrize(
     ("argv", "said"),
     [
@@ -908,7 +919,7 @@ def test_a_server_without_starters_is_named(
     if op == PLAN:
         server.plans = refusal
     else:
-        server.plan = _plan(ADD)
+        server.plan = _starter_plan(ADD)
         server.applies = refusal
     assert _run(capsys, "apply", "--starter", "engineering", "--apply") == (
         1,
@@ -966,6 +977,13 @@ def test_accept_source_with_nothing_pending_or_with_names_sends_no_plan(
     assert _run(capsys, "accept")[::2] == (
         2,
         "loom ontology accept: give pending terms or --source\n",
+    )
+    # --kind narrows NAME: beside --source it would be ignored
+    assert _run(capsys, "accept", "--source", ENGINEERING, "--kind", "entity_type") == (
+        2,
+        "",
+        "loom ontology accept: --source accepts every pending term from starter:engineering@1; "
+        "leave out --kind\n",
     )
     assert server.bodies(PLAN) == []
 

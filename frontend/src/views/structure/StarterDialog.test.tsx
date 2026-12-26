@@ -1,11 +1,13 @@
 /**
  * Settings → Structure → More → Add starter vocabulary: the starters listed with their
  * words, the picked one planned, a refused term unticked and locked so "Add 11 terms"
- * stays available, the ticks sent as `only` with Add as, a re-plan on Add as that leaves
- * the focus on its radio, only the latest plan's answer shown, the first-types line and
- * the types warning following the ticks, a term the apply refuses put back in the table, a
- * busy apply and a busy vocabulary said, the newer version line, also over rows a bulk
- * Accept kept and only for a version that adds terms, the list's loading, failure and
+ * stays available, the ticks sent as `only` with Add as, a pick and a re-plan on Add as
+ * that leave the focus on their radio and a Retry that moves it to the summary, only the
+ * latest plan's answer shown, the first-types line and the types warning following the
+ * ticks, a term the apply refuses put back in the table, busy file checks on the plan and
+ * the apply and a busy vocabulary said, the newer version line, also over rows a bulk
+ * Accept kept, only for a version that adds terms and counting a seed relation the
+ * namespace stores no row of, the list's loading, failure and
  * absent states, a plan or an apply a server without starters refused, a viewer's preview,
  * and the status line's sentence, which under Pending counts a seed relation as accepted.
  */
@@ -230,17 +232,35 @@ describe("StarterDialog", () => {
     );
   });
 
-  // Fails when Add as moves the focus to the summary, out of the radio group.
-  it("moves the focus to the summary for a picked starter and leaves it on Add as", async () => {
-    vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
-    vi.mocked(planOntology).mockResolvedValue(plan([row("service", "add")]));
+  // Fails when a pick or Add as moves the focus to the summary, out of the radio group, so
+  // an arrow key, which checks the next starter, cannot browse them in place; or when the
+  // focus stays on the Retry button the plan removes.
+  it("leaves the focus on the radio picked and moves it to the summary after a Retry", async () => {
+    vi.mocked(listStarters).mockResolvedValue([ENGINEERING, CUSTOMER]);
+    vi.mocked(planOntology)
+      .mockResolvedValueOnce(plan([row("service", "add")]))
+      .mockRejectedValueOnce(new ApiError({ status: 500, code: "INTERNAL" }))
+      .mockResolvedValue(plan([row("account", "add")], { version: "customer@1" }));
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
     show();
-    await pick(/^Engineering/);
+    const engineering = await screen.findByRole("radio", { name: /^Engineering/ });
+    await userEvent.click(engineering);
+    await screen.findByRole("table");
+    await frame();
+    expect(engineering).toHaveFocus();
+    // held down: Radix moves the focus a tick after the key and checks the option it lands
+    // on only while an arrow key is down
+    await userEvent.keyboard("{ArrowDown>}");
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    await userEvent.keyboard("{/ArrowDown}");
+    expect(planOntology).toHaveBeenLastCalledWith(scope, { starter: "customer@1", status: "accepted" });
+    expect(screen.getByRole("radio", { name: /^Customer/ })).toHaveFocus();
+    await userEvent.click(retry);
     await waitFor(() => expect(screen.getByText("Add 1 · Refused 0 · 0 same")).toHaveFocus());
     const pending = screen.getByRole("radio", { name: "Pending (accept each first)" });
     await userEvent.click(pending);
-    await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(2));
-    await new Promise((resolve) => requestAnimationFrame(resolve));
+    await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(4));
+    await frame();
     expect(pending).toHaveFocus();
   });
 
@@ -359,21 +379,25 @@ describe("StarterDialog", () => {
     ]);
   });
 
-  it("says when the server is busy, and sends a lease-busy apply once more before saying so", async () => {
+  // Fails when a busy plan or apply is said as anything but the file checks both spend.
+  it("says when file checks are busy, and sends a lease-busy apply once more before saying so", async () => {
+    const busy = new ApiError({ status: 429, code: "RATE_LIMITED", detail: { retry_after_s: 3 } });
     vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
-    vi.mocked(planOntology).mockResolvedValue(plan([row("service", "add")]));
+    vi.mocked(planOntology)
+      .mockRejectedValueOnce(busy)
+      .mockResolvedValue(plan([row("service", "add")]));
     vi.mocked(applyOntology)
-      .mockRejectedValueOnce(new ApiError({ status: 429, code: "RATE_LIMITED", detail: { retry_after_s: 3 } }))
+      .mockRejectedValueOnce(busy)
       .mockRejectedValue(new ApiError({ status: 503, code: "OVERLOADED", detail: {} }));
     show();
-    await pick(/^Engineering/);
-    const add = screen.getByRole("button", { name: "Add 1 term" });
+    await userEvent.click(await screen.findByRole("radio", { name: /^Engineering/ }));
+    const said = "Too many file checks in billing right now; try again in 3 s";
+    expect(await screen.findByText(said)).toBeInTheDocument();
+    expect(screen.getByText("Could not check the starter vocabulary.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    const add = await screen.findByRole("button", { name: "Add 1 term" });
     await userEvent.click(add);
-    expect(
-      await screen.findByText(
-        "Too many vocabulary changes in billing right now; try again in 3 s. Nothing was changed.",
-      ),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(said)).toBeInTheDocument();
     expect(screen.getByText("Could not add the starter vocabulary.")).toBeInTheDocument();
     expect(add).toHaveFocus();
     await userEvent.click(add);
@@ -396,6 +420,12 @@ describe("StarterDialog", () => {
     expect(newerLines([older, next], [entry("service")])).toEqual([]);
     expect(newerLines([older, next], [entry("service", "starter:engineering@2")])).toEqual([]);
     expect(newerLines([older, next], [...all, entry("runbook")])).toEqual([]);
+    // a newer version's `follow: seed` entry adds a row over a seed relation the namespace
+    // lists and stores none of
+    const dependsOn = { ...starterTerm("depends_on"), kind: "relation_verb" as const, follow: "seed" as const };
+    const follows = { ...next, terms: [...ENGINEERING.terms, dependsOn] };
+    const seed = { kind: "relation_verb", name: "depends_on", origin: "seed", sha256: "absent" } as OntologyEntry;
+    expect(newerLines([older, follows], [...all, seed])).toEqual(["engineering@2 is available: 1 new term"]);
   });
 
   it("says while the starters load, offers Retry when they could not be read, and names an older server", async () => {
