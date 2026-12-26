@@ -6,7 +6,7 @@ those the read finds.
 - ClickHouse-only: the map's one statement against `context._granted_namespaces`, the
   read the search fan-out sends on each request; the gate decides on the map.
 - Postgres authority (with LOOM_PG_DSN, the grants written to their head): the map's ties
-  from ClickHouse and its ranks from the head, which the search fan-out takes its grants
+  and ranks from their heads, which the search fan-out takes its grants
   from, against a read of the head's live grants over the aliases (`_read_in_postgres`).
 
 A defect these fail on: a map that admits a spelling the aliases leave out (an
@@ -30,13 +30,13 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from server.auth import aliases, context  # noqa: E402
+from server.auth import aliases, context, pg_sso_links  # noqa: E402
 from server.core import grant_cache, pg, pg_grants  # noqa: E402
 from server.core.grant_sql import LIVE_GRANT  # noqa: E402
 from server.settings import settings  # noqa: E402
 from tests.integration._in_process import run, stores  # noqa: E402
 from tests.integration._pg_database import own_database  # noqa: E402
-from tests.integration._resources import unique_org  # noqa: E402
+from tests.integration._resources import in_postgres, seed_namespaces, unique_org  # noqa: E402
 
 # (subject, the inheriting creator whose grants it reads through) -> its live grants
 EXPECTED = {
@@ -110,11 +110,9 @@ def _insert(ch_client: Any, table: str, rows: list[dict[str, Any]]) -> None:
 
 
 def _identity(ch_client: Any, org: str) -> None:
-    """The org's accounts and an email link, in ClickHouse: under Postgres the mirror the
-    ties are read from."""
-    _insert(
+    """The org's accounts and email link in the stores the grant map and alias read use."""
+    seed_namespaces(
         ch_client,
-        "loom.namespaces",
         [
             _account(org, "ann", "ann@example.com"),  # an SSO account: verified
             _account(org, "bob", "bob@example.com", password="h"),  # self-signup: unverified
@@ -123,21 +121,20 @@ def _identity(ch_client: Any, org: str) -> None:
             _account(org, "eve", "eve@example.com", released=("old@example.com",)),
         ],
     )
-    _insert(
-        ch_client,
-        "loom.sso_links",
-        [
-            {
-                "email": "cat@example.com",
-                "org": org,
-                "namespace": "personal-cat",
-                "linked": 1,
-                "linked_by": "owner",
-                "linked_at": datetime.now(UTC),
-                "version": 1,
-            }
-        ],
-    )
+    links = [
+        {
+            "email": "cat@example.com",
+            "org": org,
+            "namespace": "personal-cat",
+            "linked": 1,
+            "linked_by": "owner",
+            "linked_at": datetime.now(UTC),
+            "version": 1,
+        }
+    ]
+    _insert(ch_client, "loom.sso_links", links)
+    if pg.enabled():
+        in_postgres(lambda conn: pg_sso_links.copy_rows(conn, links))
 
 
 async def _same_live_grants(
