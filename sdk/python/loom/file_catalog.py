@@ -16,6 +16,7 @@ from loom.file_selection import (
     looks_named,
     repository_path,
 )
+from loom.file_sources import SourceCatalog, source_catalog, source_paths
 from loom.file_topics import Topic, match, topic
 from loom.pointers import implementation_path
 
@@ -32,8 +33,14 @@ class _Declaration:
     name: str
 
 
-def _module(path: str, rows: list[_Declaration]) -> Topic:
-    return topic(path, ((r.name, r.qualified, r.kind) for r in rows))
+def _module(path: str, rows: list[_Declaration], file: Mapping[str, Any]) -> Topic:
+    size = file.get("size_bytes")
+    return topic(
+        path,
+        ((r.name, r.qualified, r.kind) for r in rows),
+        size_bytes=size if type(size) is int else None,
+        loc=file["loc"],
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +67,21 @@ class FileCatalog:
             for row in self._owners.get(leaf, ())
             if ("." + row.qualified.replace("::", ".")).endswith("." + name)
         ]
+
+    @property
+    def source_paths(self) -> tuple[str, ...]:
+        """All required implementation paths, or () if the listing cannot take sources."""
+        return source_paths(self._modules) if len(self._modules) <= _FILES else ()
+
+    def with_sources(
+        self, sources: Mapping[str, str], *, expected_commit: str
+    ) -> SourceCatalog | None:
+        """Index the caller's authorized, unmodified checkout in memory, or return None.
+
+        Check repository, revision and access before supplying the complete texts.
+        The listing can confirm byte and line counts but cannot verify file contents.
+        """
+        return source_catalog(self, sources, expected_commit)
 
     def _linked(self, anchors: tuple[str, ...]) -> tuple[str, ...]:
         """Use a path for each distinct named endpoint, preserving mention order."""
@@ -237,7 +259,7 @@ def from_files(
             return None
         paths.add(path)
         if implementation_path(path):
-            modules.append(_module(path, records))
+            modules.append(_module(path, records, row))
             for record in records:
                 owners[record.name].append(record)
     if not owners:

@@ -1,0 +1,344 @@
+"""A source suggestion belongs to one complete checkout and never overrides a catalog answer."""
+
+from __future__ import annotations
+
+from dataclasses import FrozenInstanceError
+from typing import Any
+
+import pytest
+from loom.file_catalog import FileCatalog, from_files
+
+_COMMIT = "a" * 40
+_CHARGE = "Where does checkout record the invoice currency before rounding fractional charges?"
+_RETRY = "Where does the pending notification queue resume delivery after a temporary outage?"
+_SOURCES = {
+    "src/jobs.py": (
+        "def process_order(checkout):\n"
+        "    currency = checkout.record_invoice_currency()\n"
+        "    return rounding.fractional_charges(currency)\n"
+    ),
+    "src/worker.py": (
+        "def flush():\n"
+        "    if temporary_outage():\n"
+        "        pending_notification_queue.resume_delivery()\n"
+    ),
+    "src/empty.py": "",
+}
+
+
+def _row(path: str, source: str) -> dict[str, Any]:
+    name = source.split("(", 1)[0].removeprefix("def ")
+    loc = source.count("\n") + 1
+    return {
+        "path": path,
+        "loc": loc,
+        "size_bytes": len(source.encode()),
+        "indexed_commit": "b" * 40,
+        "declarations": [
+            {
+                "name": name,
+                "qualified_name": path[:-3].replace("/", ".") + "::" + name,
+                "kind": "function",
+                "start_line": 1,
+                "end_line": loc,
+                "tier": "treesitter",
+            }
+        ]
+        if name
+        else [],
+    }
+
+
+def _catalog(sources: dict[str, str], **first: Any) -> FileCatalog:
+    rows = [_row(p, s) for p, s in sources.items()]
+    rows[0].update(first)
+    rows.extend([_row("src/tests/test_orders.py", ""), _row("src/notes.md", "")])
+    reply = {
+        "files": rows,
+        "total": len(rows),
+        "truncated": False,
+        "as_of": {"commit": _COMMIT, "status": "fresh"},
+    }
+    catalog = from_files("org", "code-a", reply, path_prefix="src/")
+    assert catalog is not None
+    return catalog
+
+
+def test_local_source_answers_only_the_questions_that_names_leave_open():
+    sources = dict(_SOURCES)
+    catalog = _catalog(sources)
+    assert catalog.source_paths == tuple(sources)
+    assert not catalog.shortlist(_CHARGE, expected_commit=_COMMIT)
+    assert not catalog.shortlist(_RETRY, expected_commit=_COMMIT)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    sources.clear()
+    assert local.shortlist(_CHARGE, expected_commit=_COMMIT) == ("src/jobs.py",)
+    assert local.shortlist(_RETRY, expected_commit=_COMMIT) == ("src/worker.py",)
+    assert not catalog.shortlist(_RETRY, expected_commit=_COMMIT)
+    assert "currency" not in repr(local) and "jobs.py" not in repr(local)
+    with pytest.raises(FrozenInstanceError):
+        local.catalog = catalog
+
+
+def test_exact_named_linked_and_topic_decisions_win():
+    sources = {
+        **_SOURCES,
+        "src/jobs.py": _SOURCES["src/jobs.py"].replace("process_order", "start_job"),
+    }
+    catalog = _catalog(sources)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    for question in (
+        "start_job",
+        "Does start_job call src.worker.flush?",
+        "jobs and the pending notification queue resume delivery",
+    ):
+        expected = catalog.shortlist(question, expected_commit=_COMMIT)
+        assert expected
+        assert local.shortlist(question, expected_commit=_COMMIT) == expected
+
+
+def test_source_and_name_lookups_both_check_the_callers_revision():
+    catalog = _catalog(_SOURCES)
+    assert catalog.with_sources(_SOURCES, expected_commit="b" * 40) is None
+    local = catalog.with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert local is not None
+    for question in (_CHARGE, "process_order"):
+        assert local.shortlist(question, expected_commit="b" * 40) == ()
+
+
+@pytest.mark.parametrize(
+    "other", ["other/orders.py", "src/tests/test_orders.py", "src/notes.md", "../elsewhere.py"]
+)
+def test_only_the_exact_set_of_implementation_paths_can_compete(other):
+    catalog = _catalog(_SOURCES)
+    missing = dict(_SOURCES)
+    del missing["src/empty.py"]
+    for sources in [missing, {**missing, other: ""}, {**_SOURCES, other: ""}]:
+        assert catalog.with_sources(sources, expected_commit=_COMMIT) is None
+
+
+@pytest.mark.parametrize("end", ["", "\n", "\r\n"])
+def test_index_counts_utf8_bytes_and_lf_separators(end):
+    sources = {**_SOURCES, "src/empty.py": "", "src/labels.py": f"def name(): return 'café'{end}"}
+    catalog = _catalog(sources)
+    assert catalog.with_sources(sources, expected_commit=_COMMIT) is not None
+    for bad in ("", "def name(): return 'cafe'" + end, None, b"not text", "\udcff"):
+        assert (
+            catalog.with_sources({**sources, "src/labels.py": bad}, expected_commit=_COMMIT) is None
+        )
+    changed = _SOURCES["src/jobs.py"].replace("\n", " ", 1)
+    assert (
+        catalog.with_sources({**sources, "src/jobs.py": changed}, expected_commit=_COMMIT) is None
+    )
+
+
+@pytest.mark.parametrize("size", [True, -1, None, 0, "99", 2**32])
+def test_unusable_metadata_does_not_invalidate_the_base_catalog(size):
+    catalog = _catalog(_SOURCES, size_bytes=size)
+    assert catalog.with_sources(_SOURCES, expected_commit=_COMMIT) is None
+    assert catalog.shortlist("process_order", expected_commit=_COMMIT) == ("src/jobs.py",)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "checkout currency",
+        "invoice invoice invoice currency currency",
+        "Where does checkout record the invoice currency and where does the queue drain?",
+        "Which files record the invoice currency before rounding fractional charges?",
+        "Trace checkout through recording invoice currency before rounding fractional charges.",
+        "Show checkout recording invoice currency and the definition of rounding fractional charges.",
+        "Which tests record the invoice currency before rounding fractional charges?",
+        "Which docs describe checkout recording invoice currency before rounding fractional charges?",
+        "Where does AnotherProcessor record invoice currency before rounding fractional charges?",
+        "Where does unknown_method record invoice currency before rounding fractional charges?",
+        "Where does unknown() record invoice currency before rounding fractional charges?",
+        "Where does `unknown` record invoice currency before rounding fractional charges?",
+        "Where does src/helper.py record invoice currency before rounding fractional charges?",
+        "Where does checkout skip rounding fractional charges, not record invoice currency?",
+        _CHARGE + " " + _RETRY,
+        _CHARGE + " à",
+        _CHARGE + "\0",
+        _CHARGE + " x" * 128,
+    ],
+)
+def test_weak_unsupported_or_multiple_questions_stay_open(query):
+    catalog = _catalog(_SOURCES)
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    local = catalog.with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist(query, expected_commit=_COMMIT) == ()
+
+
+def test_an_equally_strong_document_or_a_competing_passage_rules_out_a_choice():
+    rival = _SOURCES["src/jobs.py"].replace("process_order", "replay_order")
+    for copy in (rival, rival + "    inspect(checkout)\n"):
+        sources = {**_SOURCES, "src/parallel.py": copy}
+        local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+        assert local is not None
+        assert local.shortlist(_CHARGE, expected_commit=_COMMIT) == ()
+
+
+def test_bound_each_source_and_the_whole_snapshot_before_ranking():
+    for extra in (
+        {"src/null.py": "def invalid(): return '\x00'"},
+        {"src/big.py": "def huge(): pass\n#" + "x" * (256 * 1024)},
+        {"src/terms.py": "def many(): pass\n#" + "id " * 65_536},
+        {f"src/m{i}.py": "def work(): pass\n#" + "x" * (250 * 1024) for i in range(17)},
+        {f"src/t{i}.py": "def work(): pass\n#" + "id " * 60_000 for i in range(9)},
+    ):
+        sources = {**_SOURCES, **extra}
+        assert _catalog(sources).with_sources(sources, expected_commit=_COMMIT) is None
+
+
+def test_one_source_must_support_each_part_of_a_list():
+    local = _catalog(_SOURCES).with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert local is not None
+    one = "Where does checkout record invoice currency and round fractional charges?"
+    assert local.shortlist(one, expected_commit=_COMMIT) == ("src/jobs.py",)
+    for split in (
+        "Where does checkout record invoice currency and resume delivery?",
+        "Where does checkout record invoice currency and finalize purchases?",
+        "Where does checkout record invoice currency and how are fractional charges rounded?",
+        "Where does checkout record invoice currency and the code that rounds fractional charges?",
+    ):
+        assert local.shortlist(split, expected_commit=_COMMIT) == ()
+
+
+def test_a_short_match_needs_an_ordered_pair_and_a_term_unique_to_one_source():
+    local = _catalog(_SOURCES).with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist("invoice currency recorded", expected_commit=_COMMIT) == ("src/jobs.py",)
+    for weak in ("currency invoice recorded", "invoice extra currency recorded"):
+        assert local.shortlist(weak, expected_commit=_COMMIT) == ()
+    sources = {
+        **_SOURCES,
+        "src/incoming.py": "def read(): return invoice()",
+        "src/balance.py": "def build(): return record(currency())",
+    }
+    shared = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+    assert shared is not None
+    assert shared.shortlist("invoice currency recorded", expected_commit=_COMMIT) == ()
+
+
+def test_scattered_terms_cannot_substitute_for_a_passage():
+    separated = ("fallback()\n    " * 50).join(
+        (
+            "record()",
+            "checkout()",
+            "invoice()",
+            "currency()",
+            "rounding()",
+            "fractional()",
+            "charges()",
+        )
+    )
+    sources = {**_SOURCES, "src/jobs.py": "def process_order():\n    " + separated}
+    local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist(_CHARGE, expected_commit=_COMMIT) == ()
+
+
+def test_unsupported_paths_do_not_silently_shrink_the_catalog():
+    sources = {**_SOURCES, "src/logo.png": ""}
+    catalog = _catalog(sources)
+    assert not catalog.source_paths
+    assert catalog.with_sources(sources, expected_commit=_COMMIT) is None
+    assert catalog.with_sources(_SOURCES, expected_commit=_COMMIT) is None
+
+
+def test_named_constant_needs_its_exact_spelling_in_the_winning_passage():
+    query = "Where does checkout record the invoice currency when APPLY_CHARGE_LIMIT is set?"
+    for check, expected in (
+        ("APPLY_CHARGE_LIMIT", ("src/jobs.py",)),
+        ("apply_charge_limit", ()),
+        ("APPLY_CHARGE_LIMIT_OTHER", ()),
+        ("apply.charge.limit", ()),
+        ("APPLY_CHARGE_LIMIT\n" + "    fallback()\n" * 50 + "    apply_charge_limit", ()),
+    ):
+        src = _SOURCES["src/jobs.py"].replace(
+            "    currency =", f"    if {check}: pass\n    currency ="
+        )
+        sources = {**_SOURCES, "src/jobs.py": src}
+        local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+        assert local is not None
+        assert local.shortlist(query, expected_commit=_COMMIT) == expected
+
+
+def test_a_caller_cannot_claim_an_explicit_name_declared_elsewhere():
+    body = _SOURCES["src/jobs.py"].replace("record_invoice_currency", "recordInvoiceCurrency")
+    sources = {
+        **_SOURCES,
+        "src/jobs.py": body,
+        "src/delegate.py": "def recordInvoiceCurrency(): pass\n",
+    }
+    local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    query = "Where does checkout use recordInvoiceCurrency before rounding fractional charges?"
+    assert local.shortlist(query, expected_commit=_COMMIT) == ()
+
+
+def test_two_complete_declarations_can_distinguish_an_owner_from_a_caller():
+    question = (
+        "Where does closing an escrow transaction restore the previous balance after rollback?"
+    )
+    owner = (
+        "def close(): return escrow(rollback(transaction()))\n"
+        "def escrow(): return restore(previous_balance())\n"
+        "def restore(value): return transaction.rollback(value)\n"
+    )
+    caller = (
+        "def retry():\n"
+        "    result = close(escrow(transaction()), restore(previous_balance()), rollback())\n"
+        "    return schedule(result, policy, timeout, attempt, region, context, priority)\n"
+    )
+    sources = {"src/core.py": owner, "src/retry.py": caller, "src/setup.py": ""}
+    declarations = [
+        {**_row("src/core.py", line)["declarations"][0], "start_line": i, "end_line": i}
+        for i, line in enumerate(owner.splitlines(), start=1)
+    ]
+    catalog = _catalog(sources, declarations=declarations)
+    assert not catalog.shortlist(question, expected_commit=_COMMIT)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist(question, expected_commit=_COMMIT) == ("src/core.py",)
+
+
+def test_a_reference_to_an_unresolved_symbol_is_not_its_declaration():
+    local = _catalog(_SOURCES).with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert local is not None
+    for query in ("record_invoice_currency", "Where is record_invoice_currency defined?"):
+        assert local.shortlist(query, expected_commit=_COMMIT) == ()
+
+
+def test_a_constant_in_a_tied_best_passage_can_confirm_the_spelling():
+    query = "Where does checkout record the invoice currency when APPLY_CHARGE_LIMIT is set?"
+    text = _SOURCES["src/jobs.py"] + "    if apply_charge_limit and APPLY_CHARGE_LIMIT: pass\n"
+    sources = {**_SOURCES, "src/jobs.py": text}
+    local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist(query, expected_commit=_COMMIT) == ("src/jobs.py",)
+
+
+def test_distinct_identifiers_have_a_separate_bound():
+    sources = {
+        **_SOURCES,
+        **{
+            f"src/values{i}.py": "def keys():\n    return "
+            + ", ".join(f"tag_{i}_{j}" for j in range(17_000))
+            for i in range(4)
+        },
+    }
+    catalog = _catalog(sources)
+    assert catalog.source_paths
+    assert catalog.with_sources(sources, expected_commit=_COMMIT) is None
+
+
+@pytest.mark.parametrize("path", ["src/.GIT/file.py", "src/Tests/file.py"])
+def test_case_insensitive_reserved_paths_are_not_checkout_sources(path):
+    sources = {**_SOURCES, path: ""}
+    catalog = _catalog(sources)
+    assert not catalog.source_paths
+    assert catalog.with_sources(sources, expected_commit=_COMMIT) is None
