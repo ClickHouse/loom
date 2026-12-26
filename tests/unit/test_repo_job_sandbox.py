@@ -250,14 +250,14 @@ def test_prlimit_sets_the_rlimits_in_front_of_bwrap_and_nproc_inside(monkeypatch
     from server.settings import settings
 
     monkeypatch.setattr(settings, "code_sandbox_cpu_seconds", 60)
-    monkeypatch.setattr(settings, "code_sandbox_memory_mb", 1)
+    monkeypatch.setattr(settings, "code_sandbox_memory_mb", 1024)
     monkeypatch.setattr(settings, "code_sandbox_max_pids", 64)
     monkeypatch.setattr(settings, "code_sandbox_max_file_mb", 2)
     monkeypatch.setattr(sandbox.shutil, "which", lambda name: f"/usr/bin/{name}")
     assert sandbox._prlimit_argv() == [
         "/usr/bin/prlimit",
         "--cpu=60:60",
-        "--data=1048576:1048576",
+        "--data=1073741824:1073741824",
         "--fsize=2097152:2097152",
         "--",
     ]
@@ -267,6 +267,17 @@ def test_prlimit_sets_the_rlimits_in_front_of_bwrap_and_nproc_inside(monkeypatch
 
 
 _SYSCTL_REFUSED = b"bwrap: sysctl user.max_user_namespaces = 1: Permission denied"
+
+
+def _fake_bwrap(monkeypatch: pytest.MonkeyPatch, help_text: str) -> None:
+    """An x86_64 host with bwrap and prlimit installed, whose bwrap help lists `help_text`."""
+    monkeypatch.setattr(sandbox.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(sandbox.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(
+        sandbox.subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=f"  {help_text}  ..."),
+    )
 
 
 @pytest.mark.parametrize(
@@ -285,17 +296,13 @@ _SYSCTL_REFUSED = b"bwrap: sysctl user.max_user_namespaces = 1: Permission denie
 def test_the_probe_retries_without_disable_userns_when_the_sysctl_is_refused(
     monkeypatch, help_text: str, stderr: dict[bool, bytes], available: bool, tried: list[bool]
 ) -> None:
-    monkeypatch.setattr(sandbox.shutil, "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr(sandbox.platform, "machine", lambda: "x86_64")
-    monkeypatch.setattr(
-        sandbox.subprocess,
-        "run",
-        lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=f"  {help_text}  ..."),
-    )
+    _fake_bwrap(monkeypatch, help_text)
     runs = []
 
     def job(disable_userns: bool) -> subprocess.CompletedProcess[bytes]:
         runs.append(disable_userns)
+        # the flag a real job reads changes only after the last probe job
+        assert sandbox._disable_userns is False
         err = stderr.get(disable_userns, b"")
         return subprocess.CompletedProcess([], int(bool(err)), b"", err)
 
@@ -309,13 +316,7 @@ def test_threads_asking_at_once_probe_once_and_read_the_final_flag(monkeypatch) 
     """Callers in worker threads (asyncio.to_thread) can ask while the first probe runs:
     the second waits for it and reads the flag it settled on, never the one it tried
     first."""
-    monkeypatch.setattr(sandbox.shutil, "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr(sandbox.platform, "machine", lambda: "x86_64")
-    monkeypatch.setattr(
-        sandbox.subprocess,
-        "run",
-        lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="  --disable-userns  ..."),
-    )
+    _fake_bwrap(monkeypatch, "--disable-userns")
     monkeypatch.setattr(sandbox, "_available", None)
     monkeypatch.setattr(sandbox, "_disable_userns", False)
     runs: list[bool] = []
@@ -330,16 +331,17 @@ def test_threads_asking_at_once_probe_once_and_read_the_final_flag(monkeypatch) 
     def job(disable_userns: bool) -> subprocess.CompletedProcess[bytes]:
         runs.append(disable_userns)
         if len(runs) == 1:
-            second.start()  # asks while this probe runs
+            second.start()
+            # times out: the second thread waits on the probe lock; this gives it time to
+            # get there
             second.join(timeout=0.5)
         err = _SYSCTL_REFUSED if disable_userns else b""
         return subprocess.CompletedProcess([], int(bool(err)), b"", err)
 
     monkeypatch.setattr(sandbox, "_probe_job", job)
-    first = threading.Thread(target=ask)
-    first.start()
-    first.join()
-    second.join()
+    ask()
+    second.join(timeout=5)
+    assert not second.is_alive()
     assert runs == [True, False]
     assert seen == [False, False]
 
