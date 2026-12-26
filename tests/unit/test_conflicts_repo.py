@@ -334,7 +334,6 @@ async def test_settle_writes_rmt_versions(
         skip=None,
         strong=False,
         skip_on=None,
-        on_read=None,
         **flags,
     ):
         captured["flags"] = flags

@@ -7800,39 +7800,6 @@ async def test_a_deleted_kind_rows_record_retires_where_it_is_published(
     assert isinstance(error, pg.PostgresUnavailableError) and events == ["tried"]
 
 
-async def test_a_cascade_draws_its_version_once_every_row_is_read(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The tombstones' version is drawn after the reads, so a write that landed before a
-    read sorts below it."""
-    from server.memory.store import lifecycle
-
-    events: list[str] = []
-
-    async def _row(mid: str, **_: Any) -> Any:
-        events.append(f"read {mid}")
-        return _head(mid, "x")
-
-    def _version() -> int:
-        events.append("drawn")
-        return 2
-
-    async def _noop(*_: Any, **__: Any) -> None:
-        return None
-
-    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(_row))
-    monkeypatch.setattr(lifecycle, "next_version", _version)
-    monkeypatch.setattr(lifecycle, "build_memory_version_row", lambda e, **kw: dict(kw))
-    monkeypatch.setattr(lifecycle, "memory_change", lambda e, v: {"version": v})
-    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", _noop)
-    monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", _noop)
-    done = await lifecycle.tombstone_cascade_by_ids(
-        "o", ["m1", "m2"], when=datetime.now(UTC), namespace="n", ch=object()
-    )
-    assert events == ["read m1", "read m2", "drawn"]
-    assert [c["version"] for c in done] == [3, 3]
-
-
 async def test_a_bulk_read_answers_from_the_authority(monkeypatch: pytest.MonkeyPatch) -> None:
     """memory.bulk_get under Postgres reads the authority's heads, a newer one not yet in
     ClickHouse included, leaving out a 'high' head past its retention window as

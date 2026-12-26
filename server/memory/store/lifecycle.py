@@ -226,7 +226,6 @@ async def write_versions_by_ids(
     ch: _CHClient | None = None,
     skip: Callable[[MemoryRow], bool] | None = None,
     skip_on: Executor | None = None,
-    on_read: Callable[[], None] | None = None,
     strong: bool = False,
     on_written: Callable[[list[dict[str, Any]]], None] | None = None,
     on_unconfirmed: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None,
@@ -243,10 +242,9 @@ async def write_versions_by_ids(
     any is written; `skip` and `update` run once every row is read. `namespace`: the
     rows of that namespace (`reads.heads_by_ids_for_write`). `skip` leaves a row as it
     is; `skip_on`: the threads it judges every row on before `update` runs for any, for a
-    `skip` that runs a caller's regex over each text. `on_read` runs before that, once
-    every row is read: `update` must then set a version drawn there, or it buries a write
-    that lands while the rows are judged. `strong` reads read-your-writes, the status
-    mirror's vector rows included.
+    `skip` that runs a caller's regex over each text; `update` then sets a version drawn
+    before the call, or it buries a write that lands while the rows are judged. `strong`
+    reads read-your-writes, the status mirror's vector rows included.
     `guard_sha256` keeps additional heads at their reviewed hashes through the write
     fence, without changing those rows.
     `on_written` / `on_unconfirmed` hear what the re-read confirmed or could not (see
@@ -279,8 +277,6 @@ async def write_versions_by_ids(
         if head is None or str(head.content_sha256 or "") != expected:
             return 0
         guard_heads[identity_key(head)] = head
-    if on_read is not None:
-        on_read()
     if skip is not None and skip_on is not None:
         left = await _judged_on(skip_on, skip, found)
         skip = lambda head: str(head.memory_id) in left  # noqa: E731 — judged already
@@ -1699,17 +1695,12 @@ async def tombstone_cascade_by_ids(
     ch = ch or _default_client()
     tombstoned: list[dict[str, Any]] = []
     kinds: dict[str, set[str]] = {}  # each kind's keys
-    # The tombstones' version, which the vector retire carries: drawn once every row is
-    # read and before any is judged, so a write that landed before the read sorts below it
-    # and one that lands while the rows are judged above it. It goes above a head written
-    # on a replica whose clock is ahead (`version_over`).
-    drawn: int | None = None
+    # The tombstones' version, which the vector retire carries: drawn before the read, so a
+    # write drawn while the rows are read or judged outranks them, and lifted above a head
+    # the read found newer (`version_over`).
+    drawn = next_version()
     kind_version = 0  # the highest of the kind rows' tombstones
     listed = {str(m) for m in memory_ids}
-
-    def _draw() -> None:
-        nonlocal drawn
-        drawn = next_version()
 
     def _tombstone(existing: MemoryRow) -> dict[str, Any]:
         nonlocal kind_version
@@ -1745,7 +1736,6 @@ async def tombstone_cascade_by_ids(
         namespace=namespace,
         skip=skip,
         skip_on=skip_on,
-        on_read=_draw,
         strong=strong,
         exact=exact,
         guard_sha256=guard_sha256,
