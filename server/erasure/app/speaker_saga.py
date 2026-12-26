@@ -1406,7 +1406,7 @@ async def _held(run: SpeakerRun, ns: str, uris: Sequence[str]) -> set[str]:
     the census counts it."""
     # Decision reads: these decide what a purge and the census leave to a release.
     with decision_reads():
-        listed = await run.values("held", ns, list(uris))
+        listed = await run.values("held", ns, uris)
         if not listed:
             return set()
         rows = await waits_store.stored_rows(run.org, ns, run.erasure_id, sorted(listed))

@@ -790,15 +790,23 @@ async def _speaker_gone_judgement(client: _SettingsRecorder) -> None:
 
 async def _speaker_held_addresses(client: _SettingsRecorder) -> None:
     """The saga's read of the addresses of a page it holds: the items it listed `held`,
-    then the wait rows of the erasure at those addresses, read at sequential consistency.
-    An address both name is left by `speaker.purge_versions` and the census to the release
-    of its hold; a listed one no wait row names is among the page's unheld."""
+    then the wait rows of the erasure at those addresses, read at sequential consistency
+    for the run's org, the page's namespace and the erasure. An address both name is left
+    by `speaker.purge_versions` and the census to the release of its hold; a listed one no
+    wait row names is among the page's unheld."""
     uri = "zoom://acme/meetings/planning"
     waiting = {"erasure_id": sw.ERASURE_ID, "source_uri": uri, "state": "waiting"}
+    bound = {"org": sw.ORG, "ns": sw.NS, "eid": sw.ERASURE_ID, "uris": [uri]}
+
+    def of_the_run(rows: Rows) -> Callable[[dict[str, Any]], Rows]:
+        """`rows` for a statement bound to the run's org, the page's namespace, the
+        erasure and the listed address; no row for any other."""
+        return lambda p: rows if all(p.get(k) == v for k, v in bound.items()) else []
+
     for rows, unheld in (([waiting], []), ([], [uri])):
-        answers: dict[str, Rows] = {
+        answers: dict[str, Rows | Callable[[dict[str, Any]], Rows]] = {
             "FROM loom.speaker_erasure_items": [{"key": uri, "value": ""}],
-            "FROM loom.erasure_hold_waits": rows,
+            "FROM loom.erasure_hold_waits": of_the_run(rows),
         }
         read: list[str] = []
         with pytest.MonkeyPatch.context() as patch:
