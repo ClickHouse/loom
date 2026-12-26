@@ -247,6 +247,25 @@ def test_a_sign_changes_a_reading_only_on_the_same_subject(
             "The minimum storage temperature is now 2 degrees.",
             "The maximum storage temperature is 5 degrees.",
         ),
+        ("The minimum retry rate is 8 per day.", "The maximum retry rate is 12 per day."),
+        ("The minimum retry count is 4.", "The maximum retry count is 12."),
+        ("The minimum error rate is 2%.", "The maximum error rate is 1%."),
+        (
+            "The minimum retry rate is 40 events per 1000.",
+            "The maximum retry rate is 12 events per 1000.",
+        ),
+        (
+            "The minimum retry rate is 8 rows per tenant_id.",
+            "The maximum retry rate is 12 rows per tenant_id.",
+        ),
+        (
+            "The minimum retry rate is 40 per client per day.",
+            "The maximum retry rate is 12 per client per day.",
+        ),
+        (
+            "The minimum retry rate is 8 requests per client each hour.",
+            "The maximum retry rate is 12 requests per client each hour.",
+        ),
         (
             "The minimum storage temperature is 6 degrees.",
             "The maximum storage temperature is now 5 degrees.",

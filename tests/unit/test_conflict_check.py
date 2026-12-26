@@ -788,6 +788,28 @@ async def test_a_current_restatement_below_the_duplicate_threshold_is_no_dispute
             "The retry limit is 40 attempts per batch. This applies to billing.",
             "The retry limit is 40 attempts per batch, up from 12 attempts per batch for billing.",
         ),
+        (
+            "The retry limit is 40 attempts per batch.",
+            "The retry limit is 40 attempts per batch. It was 12 attempts per batch.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch for billing.",
+            "The retry limit is 40 attempts per batch for billing. It was 12 attempts per batch.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch for billing.",
+            "The retry limit is 40 attempts per batch for billing, up from 12 attempts per batch.",
+        ),
+        (
+            "The retry limit is 40 requests per client each hour for billing.",
+            "The retry limit is 40 requests per client each hour."
+            " It was 12 requests per client each hour. This applies to billing.",
+        ),
+        (
+            "The retry limit is 40 requests per client each hour for billing.",
+            "The retry limit changed from 12 requests per client each hour for billing"
+            " to 40 requests per client each hour for billing.",
+        ),
         ("The lead is now Dana, previously Taylor.", "The lead is now Dana, previously Chris."),
         (
             "The altitude went from 1000 ft to 1700 ft.",
@@ -861,6 +883,11 @@ async def test_only_the_restatement_leaves_the_disputed_pairs(
     "change",
     [
         "The retry limit changed from 12 attempts per day to 40 attempts per batch for billing.",
+        "The retry limit is 40 attempts per batch. It was 12 attempts per day for billing.",
+        "The retry limit is 40 attempts per batch. It was 12 attempts per batch for shipping.",
+        "The retry limit is 40 attempts per batch for billing. It was 12 seconds.",
+        "The retry limit is 40 attempts per batch for billing. It was 12 attempts per batch for shipping.",
+        "The retry limit changed from 12 attempts per batch for shipping to 40 attempts per batch for billing.",
         "The retry limit changed from 12 attempts per batch to 40 attempts per batch for shipping.",
         "The retry limit changed from 12 to 40 attempts per batch. This applies to billing. Ask Pat.",
     ],
@@ -1081,6 +1108,19 @@ def test_an_alarm_change_must_quote_the_whole_time() -> None:
         (
             "The retry limit is 12 attempts per batch for billing.",
             "The retry limit changed from 12 attempts per batch to 40 attempts per batch for billing.",
+        ),
+        (
+            "The retry limit is 12 attempts per batch.",
+            "The retry limit is 40 attempts per batch. It was 12 attempts per batch.",
+        ),
+        (
+            "The timeout is 12 seconds.",
+            "The timeout is 40 seconds. It changed from 12 seconds.",
+        ),
+        (
+            "The retry limit is 12 attempts per batch for billing.",
+            "The retry limit changed from 12 attempts per batch for billing"
+            " to 40 attempts per batch for billing.",
         ),
         (
             "The retry limit is 12 requests per client each hour for billing.",

@@ -1629,6 +1629,28 @@ async def test_a_count_and_a_duration_do_not_displace_each_other(
         ("The release owner changed from Riley to Morgan.", "The release owner is Morgan."),
         ("The retry limit is 40, up from 12.", "The retry limit is 40."),
         ("The retry limit is 40. It was 12.", "The retry limit is 40."),
+        (
+            "The retry limit is 40 attempts per batch.",
+            "The retry limit is 40 attempts per batch. It was 12 attempts per batch.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch for billing.",
+            "The retry limit is 40 attempts per batch for billing. It was 12 attempts per batch.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch for billing.",
+            "The retry limit is 40 attempts per batch for billing, up from 12 attempts per batch.",
+        ),
+        (
+            "The retry limit is 40 requests per client each hour for billing.",
+            "The retry limit is 40 requests per client each hour."
+            " It was 12 requests per client each hour. This applies to billing.",
+        ),
+        (
+            "The retry limit is 40 requests per client each hour for billing.",
+            "The retry limit changed from 12 requests per client each hour for billing"
+            " to 40 requests per client each hour for billing.",
+        ),
         ("The retry limit was 12, now 40", "The retry limit is 40."),
         ("The lead is now Dana, who took over from Taylor.", "The lead is Dana."),
         ("The team lead is now Dana, previously Taylor.", "The team lead is Dana."),
@@ -1975,6 +1997,22 @@ async def test_a_sign_can_be_the_only_difference_in_a_dispute(
         ("The retry limit is 12.", "The retry limit changed from 12 to 40 on March 12, 2025."),
         ("The retry limit is 12.", "The retry limit changed from 12 to 40 on 12 March 2025."),
         ("The retry limit is 12.", "The retry limit is 40. It was 12."),
+        (
+            "The retry limit is 12 attempts per batch.",
+            "The retry limit is 40 attempts per batch. It was 12 attempts per batch.",
+        ),
+        (
+            "The retry limit is 12 requests per client each hour.",
+            "The retry limit is 40 requests per client each hour. It was 12 requests per client each hour.",
+        ),
+        (
+            "The retry limit is 12 per user per project per day.",
+            "The retry limit changed from 12 to 40 per user per project per day.",
+        ),
+        (
+            "The timeout is 12 seconds.",
+            "The timeout is 40 seconds. It changed from 12 seconds.",
+        ),
         ("The release owner is Sam.", "We switched the release owner from Sam to Pat."),
         ("The meeting is at 12:30.", "The meeting changed from 12:30 to 12:45."),
         (
@@ -1984,6 +2022,11 @@ async def test_a_sign_can_be_the_only_difference_in_a_dispute(
         (
             "The retry limit is 12 for billing.",
             "The retry limit is 40 instead of 12 for billing.",
+        ),
+        (
+            "The retry limit is 12 attempts per batch for billing.",
+            "The retry limit changed from 12 attempts per batch for billing"
+            " to 40 attempts per batch for billing.",
         ),
         (
             "The retry limit is 12 for Billing.",
@@ -2574,6 +2617,31 @@ async def test_an_explicit_service_survives_the_measurement(
             "inverted_bounds",
         ),
         (
+            "The minimum retry rate is 40 per day.",
+            "The maximum retry rate is 12 per day.",
+            "inverted_bounds",
+        ),
+        (
+            "The minimum retry rate is 40 events per 1000.",
+            "The maximum retry rate is 12 events per 1000.",
+            "inverted_bounds",
+        ),
+        (
+            "The minimum retry count is 4.",
+            "The maximum retry count is 12.",
+            "compatible_bounds",
+        ),
+        (
+            "The minimum error rate is 2%.",
+            "The maximum error rate is 1%.",
+            "inverted_bounds",
+        ),
+        (
+            "The minimum retry rate is 8 requests per client each hour.",
+            "The maximum retry rate is 12 requests per client each hour.",
+            "compatible_bounds",
+        ),
+        (
             "The minimum order size is 10 items.",
             "The maximum order size is 12 items.",
             "compatible_bounds",
@@ -2639,6 +2707,22 @@ async def test_linked_rates_for_the_same_service_stay_in_review(
     ("previous", "change"),
     [
         ("The retry limit is 12.", "The retry limit is 40. It was 12."),
+        (
+            "The retry limit is 12 attempts per batch.",
+            "The retry limit is 40 attempts per batch. It was 12 attempts per batch.",
+        ),
+        (
+            "The retry limit is 12 requests per client each hour.",
+            "The retry limit is 40 requests per client each hour. It was 12 requests per client each hour.",
+        ),
+        (
+            "The retry limit is 12 per user per project per day.",
+            "The retry limit changed from 12 to 40 per user per project per day.",
+        ),
+        (
+            "The timeout is 12 seconds.",
+            "The timeout is 40 seconds. It changed from 12 seconds.",
+        ),
         (
             "The retry limit is 12 attempts per batch.",
             "The retry limit changed from 12 to 40 attempts per batch.",

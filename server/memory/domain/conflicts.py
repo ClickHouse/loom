@@ -274,7 +274,8 @@ _VALUE_WORD = r"(?:[^\s.,;!?()]|\.(?=\w)|,(?=\d)){1,128}"
 # A rate can repeat on both sides of a change. Keep each denominator
 # with its amount, including when the number has no separate unit word.
 _AMOUNT = _VALUE_RE.pattern + r"(?:\s+(?!(?:per|each|every)\b)[a-z]{1,20})?"
-_PER = r"(?:\s+(?:per|each|every)\s+[a-z][a-z-]{0,31})"
+_DENOMINATOR = r"\s+(?:per|each|every)\s+"
+_PER = rf"(?:{_DENOMINATOR}[a-z][a-z-]{{0,31}})"
 _RATE = _AMOUNT + _PER + r"{0,3}"
 _OLD_VALUE = rf"(?:{_AMOUNT}{_PER}{{1,3}}|{_VALUE_WORD}(?:\s+(?!to\b){_VALUE_WORD}){{0,2}})"
 _MONTH = (
@@ -345,7 +346,7 @@ _TIME = re.compile(r":|(?:am|pm)$", re.I)
 _MEASURE_VERB = (
     r"\b(?:is|are|costs?|equals?)\s+(?:(?:now|currently)\s+)?(?:(?:set\s+)?(?:at|for|to)\s+)?"
 )
-_MEASURE = re.compile(_MEASURE_VERB + r"$", re.I)
+_MEASURE = re.compile(rf"{_MEASURE_VERB}(?P<value>{_RATE})$", re.I)
 _CHANGE_DATE = re.compile(
     rf"(?P<value>{_MEASURED_VALUE.pattern})(?P<date>\s+on\s+{_CALENDAR_DAY}[.!?]?\s*$)", re.I
 )
@@ -364,13 +365,10 @@ def _current_place(claim: str) -> bool:
 
 def _same_measure(claim: str, previous: str) -> bool:
     """An order number in one sentence need not be a price in the next."""
-    if not _VALUE_RE.fullmatch(previous):
+    if not _MEASURED_VALUE.fullmatch(previous):
         return False
-    last = next((m for m in _VALUE_RE.finditer(claim) if m.end() == len(claim)), None)
-    if last is None or not _MEASURE.search(claim[: last.start()]):
-        return False
-
-    return _unit(last[0]) == _unit(previous)
+    amount = _MEASURE.search(claim)
+    return amount is not None and _unit(amount["value"]) == _unit(previous)
 
 
 def _unit(value: str) -> str:
@@ -386,6 +384,7 @@ def _ambiguous_change(text: str) -> bool:
     """A reversed or denied change does not establish a new value."""
     if applies := _APPLIES.search(text):
         text = text[: applies.start()]
+    text = _one_service(text)
     claim, _ = _history_target(text)
     change = _CHANGE_FROM.search(text) or _WAS_NOW.search(text) or _HISTORY_END.search(claim)
     return bool(change and (_REVERSAL.search(text) or "not" in negations(text)))
@@ -500,7 +499,29 @@ def _previous_value(claim: str, tail: re.Match[str]) -> str:
     return previous if re.fullmatch(r"\w+ing (?:it|them)", previous, re.I) else ""
 
 
+def _one_service(text: str) -> str:
+    if text.casefold().count(" for ") < 2:
+        return text
+    return _REPEATED_SERVICE.sub(r"\g<rate>", text)
+
+
 def _history_target(text: str) -> tuple[str, str]:
+    """A service can follow either amount. Compare the two amounts
+    without it only if the units agree and they name at most one service."""
+    body, target = _trailing_target(text)
+    tail = _HISTORY_END.search(body)
+    if not tail or not _MEASURED_VALUE.fullmatch(tail["previous"]):
+        return body, target
+    claim = body[: tail.start()]
+    inline = _FOR_TARGET.search(claim)
+    if not inline or not _same_measure(claim[: inline.start()], tail["previous"]):
+        return body, target
+    if target and target.rstrip(".!?").casefold() != inline[0].casefold():
+        return text, ""
+    return claim[: inline.start()] + body[tail.start() :], inline[0]
+
+
+def _trailing_target(text: str) -> tuple[str, str]:
     """In “was 12, now 40 for billing” the service follows the current
     amount. In “40, up from 12 for billing” it follows the earlier one."""
     target = _FOR_TARGET.search(text.rstrip(".!?"))
@@ -521,11 +542,12 @@ def _stated_values(text: str) -> tuple[str, list[str]]:
     """The current claim and the values explicitly named as earlier ones."""
     # Read the history up to the end of its sentence. Keep the following
     # service on the claim when comparing it with another current value.
+    original = text
     suffix = ""
     if applies := _APPLIES.search(text):
         suffix = text[applies.start() - 1 :]
         text = text[: applies.start()]
-    text, target = _history_target(text)
+    text, target = _history_target(_one_service(text))
     previous: list[str] = []
     date = ""
 
@@ -555,6 +577,8 @@ def _stated_values(text: str) -> tuple[str, list[str]]:
         if old := _previous_value(claim, tail):
             previous.append(old)
             value = claim + tail["previous"][len(old) :] + (tail["day"] or "")
+    if not previous:
+        return original, []
     value += target
     if suffix:
         value = value.rstrip(".!?") + suffix
@@ -693,9 +717,13 @@ def opposite_signs(a: str, b: str) -> bool:
 
 
 _BOUND_WORD = re.compile(r"\b(?:minimum|maximum)\b", re.I)
+# Bounds compare the full unit literally, including identifiers and
+# numeric denominators such as “events per 1000”.
+_BOUND_PER = rf"(?:{_DENOMINATOR}[\w-]+)"
 _BOUND = re.compile(
     r"(?:the )?(?P<bound>minimum|maximum) (?P<property>[\w-]+(?: [\w-]+){0,10}) is (?:now )?"
-    r"(?P<number>[+−-]?[0-9]{1,18}(?:\.[0-9]{1,12})?) (?P<unit>[a-z]+(?: per [\w-]+)?|°[cf]|%)\.?",
+    r"(?P<number>[+−-]?[0-9]{1,18}(?:\.[0-9]{1,12})?)"
+    rf"(?P<unit>(?: [a-z]+| ?°[cf]| ?%)?{_BOUND_PER}{{0,3}})\.?",
     re.I,
 )
 
@@ -760,8 +788,14 @@ def _locations(text: str) -> dict[str, set[Decimal]]:
 _CONTEXT = re.compile(rf"\b(?:{_LOCATION}|count|number|quantity)\b", re.I)
 
 
-_FOR_TARGET = re.compile(
-    r"\s+for\s+(?P<scope>[^\W\d_][\w-]*(?:\s+(?!(?:to|is|are|for)\b)[\w-]+){0,7})$",
+_FOR_SERVICE = r"\s+for\s+(?P<scope>[^\W\d_][\w-]*(?:\s+(?!(?:to|is|are|for)\b)[\w-]+){0,7})"
+_FOR_TARGET = re.compile(_FOR_SERVICE + r"$", re.I)
+# A change can repeat a service on both rates. Remove it from the first
+# only when the entire qualifier appears again after the second.
+_REPEATED_SERVICE = re.compile(
+    rf"(?P<rate>{_RATE})(?P<service>{_FOR_SERVICE})"
+    rf"(?=(?:\s+to|[,;.]\s*(?:but\s+)?(?:(?:it\s+is\s+)?now|it\s+was))"
+    rf"\s+{_RATE}(?P=service)[.!?]?\s*$)",
     re.I,
 )
 _MEASURE_START = re.compile(_MEASURE_VERB, re.I)
@@ -923,6 +957,7 @@ def explicit_replacement(
         and (
             object_substitution(_MINUS.sub("minus", a), _MINUS.sub("minus", b)) is not None
             or _same_schedule(a, b)
+            or _different_amounts(a, b)
         )
         and not _keys_name_their_values(a, b, old_key, new_key)
     )
@@ -1194,7 +1229,7 @@ def _keys_name_their_values(old: str, new: str, old_key: str, new_key: str) -> b
 _QUALIFIED_MEASURE = re.compile(
     rf"{_MEASURE_VERB}(?P<value>{_RATE})"
     rf"(?:(?:,\s*(?:(?:up|down)\s+from|previously|formerly)|\s+instead\s+of)"
-    rf"\s+{_RATE})?(?P<context>{_QUALIFIER.pattern}.*)",
+    rf"\s+{_RATE})?(?P<context>{_QUALIFIER.pattern}.*|$)",
     re.I,
 )
 _FROM = re.compile(_CHANGE_PREFIX, re.I)
@@ -1235,7 +1270,7 @@ def _value_context(text: str) -> str:
         return ""
     if len(values) != 2:
         return ""
-    return " ".join(_qualifier(value) for value in values).strip()
+    return " ".join(dict.fromkeys(_qualifier(value) for value in values)).strip()
 
 
 def _qualifier(value: str) -> str:
@@ -1245,17 +1280,26 @@ def _qualifier(value: str) -> str:
 
 
 def different_qualified_readings(a: str, b: str, *, old_key: str, new_key: str) -> bool:
-    """A long service name after a limit can put the value outside the object matcher."""
+    """A long service name or unit can put the value outside the object matcher."""
     a, b = _scoped_statement(a), _scoped_statement(b)
-    left, right = _QUALIFIED_MEASURE.search(a), _QUALIFIED_MEASURE.search(b)
+    return _different_amounts(a, b) and not _keys_name_their_values(a, b, old_key, new_key)
+
+
+def _different_amounts(a: str, b: str) -> bool:
+    """Use the full rate for review, even if no service follows it."""
+    left, right = (
+        _QUALIFIED_MEASURE.search(a.rstrip(".!?")),
+        _QUALIFIED_MEASURE.search(b.rstrip(".!?")),
+    )
     if not left or not right or not _QUANTITY.search(a[: left.start()]):
+        return False
+    if not left["context"] and not re.search(_PER, left["value"], re.I):
         return False
     return (
         a[: left.start("value")].casefold() == b[: right.start("value")].casefold()
         and left["context"].casefold() == right["context"].casefold()
         and _unit(left["value"]) == _unit(right["value"])
         and values_differ(left["value"], right["value"])
-        and not _keys_name_their_values(a, b, old_key, new_key)
     )
 
 
