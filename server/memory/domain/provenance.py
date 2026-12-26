@@ -354,6 +354,8 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:knowledge-chunk-terms",
         "process:knowledge-vector-index",
         "process:knowledge-write",
+        # The label upkeep worker's summary entries (`label_upkeep.ACTOR`).
+        "process:label-upkeep",
         LINK_SUGGESTIONS_ACTOR,
         # The live_registration_check worker's notice of a refused live source.
         "process:live_check",

@@ -116,6 +116,7 @@ from server.memory.app import vector_index_build as memory_vector_index_build
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import vector_index as memory_index
 from server.memory.domain.vector_index import INDEX_SPECS, state_spec
+from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
 
@@ -260,10 +261,12 @@ def _when(epoch: object) -> datetime | None:
 async def _replicas(index: vi.IndexState) -> list[ReplicaWarmth]:
     """Each replica of the cluster and whether it holds the namespace's graphs loaded, as
     the build's warm-ups recorded it against the replicas' starts now. With the
-    replicas unread, the replicas the warm-ups recorded, none of them warm: no search
-    reads the graphs then. A platform admin reads each host name, anyone else its place
-    in host-name order."""
+    replicas unread, the replicas the warm-ups recorded, none of them warm, as no search
+    reads the graphs then, and `degraded` says so. A platform admin reads each host name,
+    anyone else its place in host-name order."""
     reps = await warm.replicas()
+    if reps is None:
+        degradations.partial("knowledge", "vector_replicas_unread")
     known = {r.replica: r for r in reps or ()}
     names = sorted(known) if reps is not None else sorted(index.detail.get(vi.WARM) or {})
     hosts = authz.is_platform_admin(current_auth())

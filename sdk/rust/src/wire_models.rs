@@ -2993,6 +2993,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "knowledge.suites.decision_label",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "knowledge.vector_search_status",
         true,
         true,
@@ -89144,6 +89151,448 @@ impl KnowledgeSuitesAddDraftInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum DecisionLabelOutputTaskState {
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "closed")]
+    Closed,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LabelItemOutItemKind {
+    #[serde(rename = "precision")]
+    Precision,
+    #[serde(rename = "labelling")]
+    Labelling,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LabelItemOutOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
+    #[serde(rename = "document")]
+    Document,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LabelItemOutAccess {
+    #[serde(rename = "namespace")]
+    Namespace,
+    #[serde(rename = "per_item")]
+    PerItem,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LabelItemOutState {
+    #[serde(rename = "claimed")]
+    Claimed,
+    #[serde(rename = "labelled")]
+    Labelled,
+    #[serde(rename = "agreed")]
+    Agreed,
+    #[serde(rename = "needs_adjudication")]
+    NeedsAdjudication,
+    #[serde(rename = "adjudicated")]
+    Adjudicated,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "drifted")]
+    Drifted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpanIn {
+    #[serde(default = "default_span_in_turn")]
+    pub turn: Integer,
+    #[serde(default = "default_span_in_start")]
+    pub start: Integer,
+    #[serde(default = "default_span_in_end")]
+    pub end: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PointerIn {
+    pub item_id: String,
+    pub span: SpanIn,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GoldDecisionIn {
+    #[serde(rename = "ref")]
+    pub r#ref: String,
+    pub support: Vec<SpanIn>,
+    #[serde(default = "default_gold_decision_in_maker")]
+    pub maker: Option<SpanIn>,
+    #[serde(default = "default_gold_decision_in_owner")]
+    pub owner: Option<SpanIn>,
+    #[serde(default = "default_gold_decision_in_due")]
+    pub due: Option<String>,
+    #[serde(default = "default_gold_decision_in_same_as")]
+    pub same_as: Vec<PointerIn>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LabelItemOut {
+    pub item_id: String,
+    pub item_kind: LabelItemOutItemKind,
+    pub origin: LabelItemOutOrigin,
+    pub namespace: String,
+    pub access: LabelItemOutAccess,
+    pub source_uri: String,
+    pub revision: Integer,
+    pub set_id: String,
+    #[serde(default = "default_label_item_out_memory_id")]
+    pub memory_id: String,
+    #[serde(default = "default_label_item_out_memory_key")]
+    pub memory_key: String,
+    pub state: LabelItemOutState,
+    #[serde(default = "default_label_item_out_turns")]
+    pub turns: Integer,
+    #[serde(default = "default_label_item_out_label")]
+    pub label: Vec<GoldDecisionIn>,
+    #[serde(default = "default_label_item_out_label_version")]
+    pub label_version: Integer,
+    #[serde(default = "default_label_item_out_other_labels")]
+    pub other_labels: Vec<Vec<GoldDecisionIn>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DecisionLabelOutput {
+    #[serde(default = "default_decision_label_output_task_id")]
+    pub task_id: String,
+    pub task_state: DecisionLabelOutputTaskState,
+    #[serde(default = "default_decision_label_output_items")]
+    pub items: Vec<LabelItemOut>,
+    #[serde(default = "default_decision_label_output_none_left")]
+    pub none_left: bool,
+    #[serde(default = "default_decision_label_output_next_cursor")]
+    pub next_cursor: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DecisionLabelInputAction {
+    #[serde(rename = "list")]
+    List,
+    #[serde(rename = "claim")]
+    Claim,
+    #[serde(rename = "get")]
+    Get,
+    #[serde(rename = "label")]
+    Label,
+    #[serde(rename = "adjudicate")]
+    Adjudicate,
+    #[serde(rename = "release")]
+    Release,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DecisionLabelInputItemKind {
+    #[serde(rename = "labelling")]
+    Labelling,
+    #[serde(rename = "precision")]
+    Precision,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DecisionLabelInputSpanIn {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub turn: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub start: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub end: Option<Integer>,
+}
+impl Default for DecisionLabelInputSpanIn {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl DecisionLabelInputSpanIn {
+    pub fn new() -> Self {
+        Self {
+            turn: None,
+            start: None,
+            end: None,
+        }
+    }
+    pub fn turn(mut self, turn: impl Into<Integer>) -> Self {
+        self.turn = Some(turn.into());
+        self
+    }
+    pub fn start(mut self, start: impl Into<Integer>) -> Self {
+        self.start = Some(start.into());
+        self
+    }
+    pub fn end(mut self, end: impl Into<Integer>) -> Self {
+        self.end = Some(end.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DecisionLabelInputPointerIn {
+    pub item_id: String,
+    pub span: DecisionLabelInputSpanIn,
+}
+impl DecisionLabelInputPointerIn {
+    pub fn new(item_id: impl Into<String>, span: DecisionLabelInputSpanIn) -> Self {
+        Self {
+            item_id: item_id.into(),
+            span,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DecisionLabelInputGoldDecisionIn {
+    #[serde(rename = "ref")]
+    pub r#ref: String,
+    pub support: Vec<DecisionLabelInputSpanIn>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub maker: Option<Option<DecisionLabelInputSpanIn>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub owner: Option<Option<DecisionLabelInputSpanIn>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub due: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub same_as: Option<Vec<DecisionLabelInputPointerIn>>,
+}
+impl DecisionLabelInputGoldDecisionIn {
+    pub fn new(r#ref: impl Into<String>, support: Vec<DecisionLabelInputSpanIn>) -> Self {
+        Self {
+            r#ref: r#ref.into(),
+            support,
+            maker: None,
+            owner: None,
+            due: None,
+            same_as: None,
+        }
+    }
+    pub fn maker(mut self, maker: DecisionLabelInputSpanIn) -> Self {
+        self.maker = Some(Some(maker));
+        self
+    }
+    pub fn maker_null(mut self) -> Self {
+        self.maker = Some(None);
+        self
+    }
+    pub fn owner(mut self, owner: DecisionLabelInputSpanIn) -> Self {
+        self.owner = Some(Some(owner));
+        self
+    }
+    pub fn owner_null(mut self) -> Self {
+        self.owner = Some(None);
+        self
+    }
+    pub fn due(mut self, due: impl Into<String>) -> Self {
+        self.due = Some(Some(due.into()));
+        self
+    }
+    pub fn due_null(mut self) -> Self {
+        self.due = Some(None);
+        self
+    }
+    pub fn same_as(mut self, same_as: Vec<DecisionLabelInputPointerIn>) -> Self {
+        self.same_as = Some(same_as);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DecisionLabelInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub task_id: Option<String>,
+    pub action: DecisionLabelInputAction,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub item_kind: Option<DecisionLabelInputItemKind>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub count: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cursor: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub item_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub decisions: Option<Vec<DecisionLabelInputGoldDecisionIn>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub revisions: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub if_version: Option<Integer>,
+}
+impl DecisionLabelInput {
+    pub fn new(action: DecisionLabelInputAction) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            task_id: None,
+            action,
+            item_kind: None,
+            count: None,
+            limit: None,
+            cursor: None,
+            item_id: None,
+            decisions: None,
+            revisions: None,
+            if_version: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn task_id(mut self, task_id: impl Into<String>) -> Self {
+        self.task_id = Some(task_id.into());
+        self
+    }
+    pub fn item_kind(mut self, item_kind: DecisionLabelInputItemKind) -> Self {
+        self.item_kind = Some(item_kind);
+        self
+    }
+    pub fn count(mut self, count: impl Into<Integer>) -> Self {
+        self.count = Some(count.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(cursor.into());
+        self
+    }
+    pub fn item_id(mut self, item_id: impl Into<String>) -> Self {
+        self.item_id = Some(item_id.into());
+        self
+    }
+    pub fn decisions(mut self, decisions: Vec<DecisionLabelInputGoldDecisionIn>) -> Self {
+        self.decisions = Some(decisions);
+        self
+    }
+    pub fn revisions(mut self, revisions: std::collections::HashMap<String, Integer>) -> Self {
+        self.revisions = Some(revisions);
+        self
+    }
+    pub fn if_version(mut self, if_version: impl Into<Integer>) -> Self {
+        self.if_version = Some(if_version.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<DecisionLabelOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.suites.decision_label", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum DecisionSampleOutputState {
     #[serde(rename = "open")]
     Open,
@@ -89198,6 +89647,12 @@ pub struct OriginProgress {
     pub documents_drawn: Integer,
     #[serde(default = "default_origin_progress_linked_drawn")]
     pub linked_drawn: Integer,
+    #[serde(default = "default_origin_progress_claimed")]
+    pub claimed: Integer,
+    #[serde(default = "default_origin_progress_labelled_twice")]
+    pub labelled_twice: Integer,
+    #[serde(default = "default_origin_progress_adjudicated")]
+    pub adjudicated: Integer,
     #[serde(default = "default_origin_progress_left")]
     pub left: Integer,
     #[serde(default = "default_origin_progress_short")]
@@ -176060,6 +176515,57 @@ fn default_worker_resources_output_next_cursor() -> Option<String> {
 fn default_worker_resources_output_complete() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_decision_label_output_task_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_label_item_out_memory_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_label_item_out_memory_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_label_item_out_turns() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_span_in_turn() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_span_in_start() -> Integer {
+    serde_json::from_str("-1").expect("schema default")
+}
+fn default_span_in_end() -> Integer {
+    serde_json::from_str("-1").expect("schema default")
+}
+fn default_gold_decision_in_maker() -> Option<SpanIn> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_gold_decision_in_owner() -> Option<SpanIn> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_gold_decision_in_due() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_gold_decision_in_same_as() -> Vec<PointerIn> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_label_item_out_label() -> Vec<GoldDecisionIn> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_label_item_out_label_version() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_label_item_out_other_labels() -> Vec<Vec<GoldDecisionIn>> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_decision_label_output_items() -> Vec<LabelItemOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_decision_label_output_none_left() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_decision_label_output_next_cursor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_decision_sample_output_task_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -176103,6 +176609,15 @@ fn default_origin_progress_documents_drawn() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_origin_progress_linked_drawn() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_origin_progress_claimed() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_origin_progress_labelled_twice() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_origin_progress_adjudicated() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_origin_progress_left() -> Integer {

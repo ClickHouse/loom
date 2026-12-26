@@ -139,7 +139,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         memory_page = found
     listed_at = datetime.now(UTC)
     plan = await build_plan(input, parked=memory_page, served=served)
-    expanding = await _expanding(input, plan)
+    expanding = await expanding_for(input, plan)
     payload, cov = await search_sections(plan, BudgetDeadline())
     recent = await _listing(input, plan, payload, listed_at) if plan.order == "recent" else None
     with private_work() if mirror_marked() else nullcontext():
@@ -387,7 +387,7 @@ async def _listing(
     return note
 
 
-async def _expanding(input: SearchInput, plan: SearchPlan) -> links_expand.Expanding | None:
+async def expanding_for(input: SearchInput, plan: SearchPlan) -> links_expand.Expanding | None:
     """`expand` as the knowledge section serves it (`links_expand.prepare`), checked once
     the plan refused what it refuses, as knowledge.search checks it, over the namespaces
     that section reads, the repository's among them. None when the section reads

@@ -2797,7 +2797,7 @@
         "code_search_pick_model": {
           "default": "",
           "type": "string",
-          "description": "code.search's listwise pick (a request's `rerank: \"builtin:pick\"`): for an issue-shaped query it reads one line for each of the first 100 ranked units and names the definitions a fix changes, with how sure it is. After a pick it is sure of, a second call of the model reads the report and the text of the first three picks and states the cause in one sentence. The provider's smallest model is the one the pick was measured on. The coding-agent plugins ask for it on every issue-shaped prompt they search. \"\" = off: such a request keeps the plain ranking."
+          "description": "code.search's listwise pick (a request's `rerank: \"builtin:pick\"`): for an issue-shaped query it reads one line for each of the first 100 ranked units and names the definitions a fix changes, with how sure it is. After a pick it is sure of, a second call of the model reads the report and the text of the first three picks and states the cause in one sentence. The provider's smallest model is the one the pick was measured on. The coding-agent plugins ask for it on every issue-shaped prompt they search, and on none under their `LOOM_PROMPT_PLAN=compact`, where a search names `rerank: \"none\"` and a prompt gets at most one pointer. \"\" = off: such a request keeps the plain ranking."
         },
         "code_search_places_query_max_words": {
           "default": 32,
@@ -8400,7 +8400,7 @@
         "otel_excluded_urls": {
           "default": "/v1/health",
           "type": "string",
-          "description": "Comma-separated path regexes the FastAPI instrumentation opens no span for (health polls). \"\" = instrument every path but the sign-in routes (/oauth/, /v1/connect/ and /worker-connect/), which are always left out: their URLs carry codes. Call spans (an HTTP op or an MCP `tools/call`) are still recorded on an excluded path."
+          "description": "Comma-separated path regexes the FastAPI instrumentation opens no span for (health polls). \"\" = instrument every path but the sign-in routes (/oauth/, /v1/connect/ and /worker-connect/), which are always left out: their URLs carry codes. Call spans (an HTTP op or an MCP `tools/call`) are still recorded on an excluded path; any other span that would start a trace there, such as an outbound call, is dropped."
         },
         "otel_exporter": {
           "default": "",

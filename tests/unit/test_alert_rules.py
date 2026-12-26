@@ -140,11 +140,11 @@ class _Meter:
 def instruments(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, tuple[str, str]]]:
     """Every instrument a server process makes at startup, Postgres ones included. The
     registrations keep their instruments in module globals, restored afterwards."""
-    from server.observability import metrics, metrics_gauges, otel, pg_pipeline
+    from server.observability import metrics, metrics_gauges, otel, pg_pipeline, roots
     from server.settings import settings
 
     monkeypatch.setattr(settings, "pg_dsn", "postgres://loom@pg/loom")
-    modules: list[ModuleType] = [otel, metrics, metrics_gauges, pg_pipeline]
+    modules: list[ModuleType] = [otel, metrics, metrics_gauges, pg_pipeline, roots]
     saved = [(m, dict(vars(m))) for m in modules]
     try:
         meter = _Meter()

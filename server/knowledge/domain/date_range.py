@@ -7,9 +7,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Any, Protocol
 
 from server.core.datetimes import to_naive_utc, to_naive_utc_second
 from server.core.errors import DateRangeEmptyError
+from server.knowledge.domain.kinds import created_date_kinds
 
 # The first and last second a DateTime column holds. A bound outside them is moved to
 # the nearer one, which keeps the rows the bound keeps. An `until` before the first is
@@ -78,3 +80,39 @@ def date_range(since: datetime | None, until: datetime | None) -> DateRange | No
 
 
 __all__ = ["DateRange", "date_range"]
+
+
+class DatedRequest(Protocol):
+    """The fields of a search request its date bounds come from."""
+
+    @property
+    def since(self) -> datetime | None: ...
+
+    @property
+    def until(self) -> datetime | None: ...
+
+    @property
+    def date(self) -> str | None: ...
+
+
+def date_filters(request: DatedRequest) -> dict[str, Any]:
+    """The date bounds a search of `request` reads by, as its query and a link filter's
+    candidates (`link_filters._candidates`) both take them, so the candidates stay a
+    superset of what the legs read: `since` and `until` on each document's date, or on
+    its creation under `date: "created"`, and the kinds an unset `date` compares by
+    their creation (`created_kinds`)."""
+    window = date_range(request.since, request.until)
+    created = request.date == "created"
+    return {
+        "dated": None if created else window,
+        "created": window if created else None,
+        "created_kinds": created_kinds(request),
+    }
+
+
+def created_kinds(request: DatedRequest) -> tuple[str, ...]:
+    """The kinds whose documents an unset `date` compares by their creation, when a bound
+    is set; () otherwise."""
+    if request.date is not None or (request.since is None and request.until is None):
+        return ()
+    return created_date_kinds()

@@ -230,6 +230,8 @@ have spared.
 `replicas` in the status names each replica: by host name to a platform administrator,
 and by its place among the replicas (`1`, `2`, ...) to anyone else. `warmup_seconds` is
 the time from the replica's last restart until the build found the graphs loaded on it.
+When the replica list cannot be read, `replicas` lists the replicas the warm-ups
+recorded, none of them warm, and `degraded` names `knowledge: vector_replicas_unread`.
 `loom knowledge vector-search status` prints one line a replica, and the dashboard one
 row a replica. `loom.vector_index.cold_scopes` counts the ready document indexes each
 replica has not loaded, and every one under `replica="unread"` when the build could not
