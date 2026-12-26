@@ -8034,11 +8034,16 @@ read with `memory.record.query`: [findings as links](memory/writing.md#findings-
 `namespace`, `source_class` (where its text came from, as a document read names it; left
 out for an entity) and `state`: `live`; `revised` when a link that found it names an
 older revision of it; `gone` when it is deleted; or `unresolved` for an entity that
-resolves to no record, or only to leads. A node whose item moved names the address the
-link holds in `moved_from`. An address is one node: when the links to one address find
-items in different namespaces, all of them name the first live item a link finds in key
-order (below), else the first deleted one. When the finding records cannot be read, the
-answer leaves out every link that has a finding at an end or is owned by one, and
+resolves to no record, or only to leads. An entity node that one record answers strongly,
+whose kind binds a live operation, also names `live`, the call that reads the record's
+current state, which no read runs ([reading an entity](#reading-an-entity)). The node
+names no namespace: `live.query` addresses the operation as
+`<namespace>/<registration>/<operation>`, with the `entity_record.namespace` that
+`knowledge.get` of the node's address answers. A node whose item moved names the address
+the link holds in `moved_from`. An address is one node: when the links to one address
+find items in different namespaces, all of them name the first live item a link finds in
+key order (below), else the first deleted one. When the finding records cannot be read,
+the answer leaves out every link that has a finding at an end or is owned by one, and
 `degraded` names `knowledge: finding_records_unread`.
 
 A link is served only when you read the item that asserts it and the item at its other
@@ -8167,6 +8172,71 @@ path is longer than the limit allows now). The dashboard's document view lists t
 derived links and these warnings under **Include derived** in its **Links** section
 ([the Documents page](dashboard.md#documents)). How rules are checked and walked:
 [derived rules](../architecture/links.md#derived-rules).
+
+### Reading an entity
+
+`knowledge.get` of an entity address, `entity:<kind>/<key>`, answers the
+[entity record](../architecture/entity-identity.md#entity-kinds-and-records) you may read
+there and the items that mention it. `loom_fetch` takes the address as its `source_uri`.
+
+```bash
+loom call knowledge.get source_uri=entity:service/billing
+loom call knowledge.get source_uri=entity:service/billing links.relations=member_of links.direction=out
+```
+
+- `entity_record` holds the record's identity alone: `address`, `kind`, `key`, the
+  `namespace` that holds it, its display `names`, its identity `attributes`, `state`
+  (`live` or `retired`, with `retired_at`), `first_seen` and `last_seen`, the `origin`
+  that writes it (`catalog:<source>/<operation>` or `stream:<source>`), the records
+  `joined` to it by a verified key or a decision, and `live`. Of the address's records in
+  the namespaces of its kind you read, the one last changed is served. When its namespace is another than
+  the call's, it is checked as a namespace a call names is: a restricted one leaves its
+  audit row, its rules judge the call, and one your request may not read answers as a
+  missing address. The namespace counts as one the answer was read from. A name or
+  attribute of a [field class](../architecture/sharing.md#field-classes) your access to
+  that namespace does not include reads `masked`, as does `joined` when the record's key
+  is of such a class, since each joined address holds a key. Over MCP the names and
+  attributes are fenced as data, as a catalogue read them from an upstream.
+- `live`, when the record's kind binds a live operation
+  ([a live binding](#a-live-binding)), is the call that reads the record's current state:
+  `registration`, `operation` and `params`, which hold the record's key under the
+  binding's parameter and nothing else. The read never runs it: run it with `live.query`
+  (`loom_query` over MCP), which reads under your own access, as the operation
+  `<namespace>/<registration>/<operation>` with the record's `namespace`.
+- `graph` holds the items that mention the record, read as
+  [an item's links](#reading-an-items-links) are, with the record as the node at `hop` 0.
+  The default is `relations: ["mentions"]`, `direction: "in"` and `authority: "all"`:
+  every mention is stored as a lead, so a strong-only walk finds none. A `links` you send
+  replaces the default whole, strong links alone unless it sends `authority: "all"`.
+  Every rule of a links read holds: an item you cannot read is absent and counted
+  nowhere, and the caps, cuts, cursors and reply budget apply. No derived link is
+  computed for a record: a `links.derived` you send is named in `ignored_args`.
+- An address no record you may read answers, one of a kind no namespace registers and a
+  key no entity address holds (a contact address) answer `found: false`, exactly as a
+  missing document does, so no answer tells a record you cannot read from none.
+- `lines`, `chars`, `revision`, `known_as_of`, `include_superseded`, `include_turns`,
+  `turns_cursor`, `draft`, `draft_id`, `include_hidden` and `explain` are refused with 422
+  `entity_option`, the fields sent named in `fields`, before anything is read: a record has
+  no text or revisions.
+- With `fresh`, the answer is the stored record with `fresh_unavailable: "unavailable"`.
+- The read stores nothing of the record: no row, and no read receipt, since a record is
+  no document. A record held in a restricted namespace leaves that namespace's audit row,
+  as a read that names the namespace does.
+
+With `items`, an entity address is one item: it answers its record in `entity_record`,
+its `namespace` the one that holds the record, and with `links` the call's one graph walks
+from it as from a document. The records of every entity item are found, and their
+namespaces checked, before any item is read, so a rule that refuses the call refuses it
+whether the reply budget serves the entity item or defers it. An entity item's own
+`lines` and `chars` are refused with 422 `entity_option` before any item is read; the
+call's `include_superseded`, `include_hidden` and `explain` apply to its documents alone.
+A server a release behind answers an entity address as a missing document.
+
+`knowledge.add`, `.upsert`, `.bulk_add` and `.ingest` store no new document at an
+`entity:<kind>/<key>` address: where no live document is, they answer 422
+`VALIDATION_FAILED` with `detail.reason` `entity_address`. A document an earlier release
+stored at such an address is still listed, searched, written and deleted, and
+`knowledge.get` reads its address as the entity's.
 
 ### Expanding hits with links
 

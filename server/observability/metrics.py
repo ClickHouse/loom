@@ -96,6 +96,7 @@ _extractor_matches: Any = None
 _entity_resolutions: Any = None
 _entity_suggestions: Any = None
 _label_summary_repaired: Any = None
+_entity_fetches: Any = None
 _instruction_plans: Any = None
 _suggestion_events: dict[str, Any] = {}
 _anchoring: Any = None
@@ -109,6 +110,7 @@ _unfurl_links: Any = None
 _hidden_reads: Any = None
 _hidden_spans_stale: Any = None
 _person_only_refusals: Any = None
+_mail_mailboxes_refused: Any = None
 _hidden_recheck: Any = None
 _stt_jobs: Any = None
 _stt_audio_seconds: Any = None
@@ -1016,8 +1018,9 @@ def _init_entity_instruments(meter: Any) -> None:
     """Entity links resolved per served link, by `outcome` (exact, verified, suggested,
     tied, unresolved); and entity suggestions by the state they entered: `open` and
     `dropped` from the suggestion pass, `decided` when a decision on entity addresses
-    settles one, `reopened` when that decision's revoke opens it again."""
-    global _entity_resolutions, _entity_suggestions
+    settles one, `reopened` when that decision's revoke opens it again; and the reads of an
+    entity address by `outcome` (found, missing)."""
+    global _entity_resolutions, _entity_suggestions, _entity_fetches
     _entity_resolutions = meter.create_counter(
         name="loom.entity.resolution",
         description="Entity links resolved per served link, by outcome",
@@ -1029,6 +1032,11 @@ def _init_entity_instruments(meter: Any) -> None:
             "Entity suggestions by the state they entered: opened or dropped by the suggestion "
             "pass, decided by a decision on entity addresses, reopened by its revoke"
         ),
+        unit="1",
+    )
+    _entity_fetches = meter.create_counter(
+        name="loom.entity.fetch",
+        description="Reads of an entity address by knowledge.get, by outcome: found or missing",
         unit="1",
     )
 
@@ -1131,7 +1139,7 @@ def _init_unfurl_instruments(meter: Any) -> None:
 def _init_hidden_text_instruments(meter: Any) -> None:
     """The instruments of text an original file hid, and of the acts only a person takes."""
     global _hidden_marked, _hidden_reads, _hidden_spans_stale, _person_only_refusals
-    global _hidden_recheck
+    global _hidden_recheck, _mail_mailboxes_refused
     _hidden_marked = meter.create_counter(
         name="loom.knowledge.hidden_passages_marked",
         description="Hidden passages document writes stored as an ingest, a source sync or an "
@@ -1152,6 +1160,12 @@ def _init_hidden_text_instruments(meter: Any) -> None:
     _person_only_refusals = meter.create_counter(
         name="loom.knowledge.person_only_refusals",
         description="Acts only a person may take refused, by act and why: agent or mcp",
+        unit="1",
+    )
+    _mail_mailboxes_refused = meter.create_counter(
+        name="loom.knowledge.mail_mailboxes_refused",
+        description="Mailboxes of mail sources a turn's claim withheld as refused by the "
+        "personal-mailbox guard, by rule, counted at each claim",
         unit="1",
     )
     _hidden_recheck = meter.create_counter(
@@ -3342,6 +3356,18 @@ def record_entity_resolution(outcome: str, n: int = 1) -> None:
 
 
 @public_only
+def record_entity_fetch(outcome: str) -> None:
+    """One tick of `loom.entity.fetch` for a `knowledge.get` of an entity address: `found`
+    or `missing`. It carries no kind, so its series stay few. Never raises."""
+    if _entity_fetches is None:
+        return
+    try:
+        _entity_fetches.add(1, attributes={"outcome": str(outcome)[:16]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_entity_suggestions(state: str, n: int) -> None:
     """Count `n` entity suggestions that entered `state`: `open` or `dropped` by the
     suggestion pass, `decided` by a decision on entity addresses, `reopened` by its revoke.
@@ -3935,6 +3961,18 @@ def record_person_only_refusal(*, act: str, why: str) -> None:
         return
     try:
         _person_only_refusals.add(1, attributes={"act": str(act)[:24], "why": str(why)[:8]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_mail_mailbox_refused(*, rule: str) -> None:
+    """One mailbox a claim withheld as refused by the personal-mailbox guard: an event of
+    the claim, so a mailbox refused for several passes counts once a pass. Which mailboxes
+    stand refused is the source's state, shown by `knowledge.source.inspect`."""
+    if _mail_mailboxes_refused is None:
+        return
+    try:
+        _mail_mailboxes_refused.add(1, attributes={"rule": str(rule)[:32]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

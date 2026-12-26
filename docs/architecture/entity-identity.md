@@ -200,8 +200,8 @@ binding is checked against the registration's approved spec when a register sets
 (an operation with an `audience`, or whose key parameter is not a string, is refused, since every
 reader of a record is handed it with the key); a register that sends the stored binding again,
 or a spec without `live`, keeps it unchecked. A later spec that gives the bound operation an
-`audience` is refused, and `entity_read.describe` carries the binding with the record's key as
-the parameter, never running it.
+`audience` is refused, and a read of a record (`entity_read.served_records`) carries the binding
+with the record's key as the parameter, never running it.
 
 The caller builds each record with `record_input`, after loading the entity hash key: the key,
 trimmed, matches `key_pattern` and holds no contact (`contact_in_clear`); attributes are the
@@ -513,15 +513,85 @@ there and the answer carries `entity_targets_capped`. Every link counts once in
 `loom.entity.resolution` by its outcome. An entity node of a links read is `live` when its link
 resolves strongly and `unresolved` otherwise, and the link read's `resolve` answers the same state
 for the same link (`entity_read.node_state`). A links read carries the resolution on each entity
-edge (`entity`).
+edge (`entity`), and the live call of a node one record answers strongly
+([fetching an entity](#fetching-an-entity)).
 
-`describe` serves one record and the records joined to it: the others of its namespace and kind
-that hold one of its match keys or that a `same` decision in force joins it to, less those a
-`different` keeps apart (at most 8, one hop). `joined` answers the same for a list of addresses,
-with one read of the holders and one of the decisions per kind.
+`describe_served` describes the record a read serves with the records joined to it: the others
+of its namespace and kind that hold one of its match keys or that a `same` decision in force
+joins it to, less those a `different` keeps apart (at most 8, one hop). `joined` answers the
+same for a list of addresses, with one read of the holders and one of the decisions per kind.
 
-`entity.decide` and `entity.history` take entity addresses as well as stored names; the next
-section covers what they do with them.
+`entity.decide` and `entity.history` take entity addresses as well as stored names; the
+[decisions](#decisions-on-entity-addresses) section covers what they do with them.
+
+## Fetching an entity
+
+`knowledge.get` of an entity address answers the record `served_records` serves the caller
+(`server/knowledge/app/entity_fetch.py`): of the address's records in the namespaces of its kind
+the caller may read, the one last changed, by namespace on a tie. The answer's `entity_record`
+holds the record's identity alone, the fields `loom.entity_records` keeps: its address, kind, key
+and namespace, names, identity attributes, state, the times a write first and last recorded it,
+its origin and the records joined to it. Nothing else of an upstream reaches it, since a catalogue
+stores only declared identity columns, and the read stores nothing of the record: no row, no cache
+entry, and no read receipt, since the record is no document. The one row it can leave is the
+audit row of a restricted namespace that holds the record, below. A `fields` that leaves the
+record out, as a cut graph's `next` does, reads neither the records joined to it nor its masking.
+
+The record's names and identity attributes are masked by the field classes its namespace hides
+from the reader, by each attribute's own name and by the column of the catalogue's live
+operation it is read from ([field classes](sharing.md#field-classes)), and its joined records
+when the catalogue's key column is hidden, since each joined address holds a key. The names and
+attributes are fenced as data over MCP whatever their class, as a catalogue read them from an
+upstream ([provenance](../features/provenance.md)).
+
+The record's namespace may be another than the one the call names, so it passes the gate of a
+namespace a reference names before the record is served, as the namespace of an item of a read of
+several does (`fetch_items.NamespaceGate`): `restricted_access.named_namespaces`, which leaves the
+audit row of a restricted namespace, then that namespace's rules (`policy_gate.gate_namespace`). A
+record whose namespace the gate refuses answers as missing. The namespace is then noted as one the
+reply serves from (`request_work.note_served`), so a run's record of its reads names it and a
+later write of the run that restates the record is labelled with it.
+
+An address no readable record answers, one of a kind no namespace registers and a key no entity
+address can hold (a contact address, for which nothing is read) answer `found: false` through
+the same constructor a missing document's answer uses, so no answer tells a record the caller
+cannot read from none. The fields of a document's text, past, drafts or turns are refused with 422
+`entity_option` before anything is read. `loom.entity.fetch` counts each read as `found` or
+`missing`, with no kind, so its series stay few.
+
+An entity address is never a document's: a write of a caller's text that would store a new
+document at one is refused with 422 `entity_address` (`document_review.refuse_reserved_address`),
+as one at a catalogue card's `catalog://` address is with `card_address`. A document an earlier
+release stored at such an address is still listed, searched, written and deleted, and
+`knowledge.get` reads its address as the entity's.
+
+The answer's `graph` walks from the record as a links read walks from an item, the record's node at
+hop 0. Its seed keys are its address's and those of the aliases its namespace asserts for it, and
+the scope is the call's namespaces with the record's. The default walk is the items that mention
+it, `mentions` read inward at both authorities: the seed relation `mentions` is lead-class, so every
+stored mention is a lead and a strong-only walk would find none. A `links` the caller sends
+replaces that default, with every rule of a links read but derived links, which a read of a record
+does not compute: a `links.derived` sent is named in `ignored_args`. An item the caller cannot read
+is absent and counted nowhere.
+
+A read of several items finds the records of all its entity items before it reads any item, 500 at
+a time (`entity_fetch.gated_records`), and passes each record's namespace through the same gate,
+once for the call. A denial of any of them refuses the call whether the reply budget serves the
+entity item or defers it. Each entity item's read answers from those records, reading only the
+records joined to its own, and with `links` the call's one graph walks from each record as from a
+document. An entity item names the namespace that holds its record, as a read of its address alone
+does; only its own `lines` and `chars` are refused, since the call's other fields are meant for its
+documents.
+
+`live` is the call the record's kind binds ([a live binding](../features/knowledge.md#a-live-binding)):
+the registration, the operation and, as its only parameter, the record's key under the binding's
+`key_param`, so no other value of the record reaches a query log upstream. A links read sets the
+same `live` on an entity node one record answers strongly, from one `live_calls` call per 500
+records; the node names no namespace, so the namespace `live.query` addresses the operation in
+is the `entity_record.namespace` a `knowledge.get` of the node's address answers. No read runs
+it: search, `expand`, a walk and a fetch only carry it as a value, and the caller's own
+`live.query` runs it under the caller's reach. A fetch with `fresh` answers the stored record
+with `fresh_unavailable: "unavailable"`.
 
 ## Decisions on entity addresses
 
@@ -573,9 +643,9 @@ refuses every decision until they are replaced.
 
 A resolution applies a decision alias alone in its namespace, and a `same` between two records an
 address reaches keeps the kept one; a `different` stops a verified join and leaves both out of
-each other's joined records. `joined` and `describe` list a `same` partner only while the record
-read serves it, one key read of the partners outside the records asked about. A decision names
-its two ends only: no read joins A and C from decisions on (A, B) and (B, C).
+each other's joined records. `joined` and `describe_served` list a `same` partner only while the
+record read serves it, one key read of the partners outside the records asked about. A decision
+names its two ends only: no read joins A and C from decisions on (A, B) and (B, C).
 
 The dry run reads the `mentions` links of the affected addresses (the mention's, or both records'
 and the live aliases they own) from `item_link_ends` in its sort-key order, in blocks of one
@@ -808,8 +878,12 @@ until the item's next write here ([rule 779](rolling-upgrades.md#the-rules)). A 
 entity suggestions list answers `entity.suggestions` as an unknown op, which the dashboard reads as
 the rollout. One that refuses entity addresses answers `entity.decide` and `entity.history` on an
 `entity:` address with 422 `entity_address_unsupported`, `detail.field` naming the field, and writes
-nothing; the call succeeds on a replica of this build. What an older build does with decisions, and
-what an erasure it runs leaves, while it serves beside this one is in
+nothing; the call succeeds on a replica of this build. A build that reads no entity record answers
+`knowledge.get` of an entity address as a missing document, which confirms nothing, serves
+entity nodes without `live`, and stores a new document at an entity address, which this build
+lists, searches and writes as one an earlier release stored
+([rule 876](rolling-upgrades.md#the-rules)). What an older build does with decisions, and what
+an erasure it runs leaves, while it serves beside this one is in
 [rolling upgrades](rolling-upgrades.md).
 
 ## Related

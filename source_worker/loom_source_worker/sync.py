@@ -220,6 +220,7 @@ from .sync_types import (
     Profiled,
     ReaderCode,
     ReaderError,
+    ReadsMailboxes,
     RemovalNeedsProof,
     ReportsContract,
     ReportsOptions,
@@ -305,6 +306,9 @@ _ASKS_REMOVED = frozenset({"protocol", "not_found"})
 # The word that says a commit takes the error `api_version_changed` and its
 # `observed_api_version`, and holds the source blocked with both versions shown.
 API_VERSION_HOLD = "api_version_hold"
+# The word that says the server decides a mail source's mailboxes from the evidence a
+# last commit carries.
+MAIL_SOURCES = "mail_sources"
 
 _COUNTS = (
     "listed",
@@ -1093,6 +1097,10 @@ class _Turn(_Paced):
         # Whether the server stores a declared contract, and the one the last commit sends.
         self._declares = CONTRACT_DECLARED in features
         self._contract: dict[str, Any] | None = None
+        # A mail source's turn names its mailboxes; the last commit carries what a reader
+        # of mailbox evidence reports of each.
+        self._mail = MAIL_SOURCES in features and isinstance(source.get("mailboxes"), list)
+        self._mailbox_evidence: list[dict[str, Any]] | None = None
         self._mirrored = self._binding.access == "mirrored"
         # The access probe the turn's qualification names, put only where the server
         # reads copies by their lists, and whether the put was stored.
@@ -1228,8 +1236,9 @@ class _Turn(_Paced):
         return self._report("done", listing, error, paced)
 
     async def _bind_and_sync(self) -> str:
-        """Bind the reader, qualify the spec when the claim asks, and sync unless the turn
-        binds a revision: the last commit's `listing`."""
+        """Bind the reader, qualify the spec when the claim asks, and unless the turn binds
+        a revision read a mail source's mailbox evidence and sync: the last commit's
+        `listing`."""
         reader = await self._backend.bind(self._binding)
         if not reader.budgeted and not self.pacer.declared:
             # An upstream that answers no rate limit is paced to a declared rate alone.
@@ -1260,7 +1269,22 @@ class _Turn(_Paced):
             self._counter = reader
         if self._revision_turn:
             return "partial"
+        if self._mail:
+            self._mailbox_evidence = await self._mailboxes(reader)
         return await self._sync(reader)
+
+    async def _mailboxes(self, reader: SourceReader) -> list[dict[str, Any]] | None:
+        """The evidence of a mail source's mailboxes, as the reader reports it. A reader
+        that cannot read mailbox evidence reports none, so the server keeps each mailbox
+        pending rather than unmapped by a mapping it does not have. The turn's deadline
+        reached while the share holds a call back fails the read as a `timeout`, which
+        ends the turn."""
+        if not isinstance(reader, ReadsMailboxes):
+            return None
+        try:
+            return await reader.mailbox_evidence(deadline=self._deadline)
+        except _Spent:
+            raise ReaderError("timeout") from None
 
     async def _qualify_spec(self) -> None:
         """Qualify the spec the turn binds, within the turn's deadline and
@@ -1367,12 +1391,13 @@ class _Turn(_Paced):
         and what the contract checks found, from a reader that reads under one,
         `absence_cut` when the deadline cut the absence check, `absence_checked` when that
         check ran to its end, `absence_retires` false when the turn retires no copy by
-        absence (`_absence_retires`), and `held` when the turn kept its cursor on a page
-        with a document that may read at the next pass. Each commit once the reader is
-        bound names the digest of its field profile, '' for none (`fields_digest`), each
-        once a document failed says why the turn's failed so far (`failed_reasons`), each
-        once a conversion left an element out carries the turn's `dropped_elements` so
-        far, and each once the reader estimated the listing's documents the estimate
+        absence (`_absence_retires`), `held` when the turn kept its cursor on a page with
+        a document that may read at the next pass, and the evidence of a mail source's
+        mailboxes (`mailbox_evidence`). Each commit once the reader is bound names the
+        digest of its field profile, '' for none (`fields_digest`), each once a document
+        failed says why the turn's failed so far (`failed_reasons`), each once a
+        conversion left an element out carries the turn's `dropped_elements` so far, and
+        each once the reader estimated the listing's documents the estimate
         (`total_estimate`). A server that does not read these names them ignored and
         records the rest. `disabled_action`, sent only when set, says what an upstream
         admin does to turn the API on again after `upstream_disabled`;
@@ -1424,6 +1449,8 @@ class _Turn(_Paced):
             arguments["held"] = True
         if self._failed_reasons:
             arguments["failed_reasons"] = dict(self._failed_reasons)
+        if done and self._mailbox_evidence is not None:
+            arguments["mailbox_evidence"] = self._mailbox_evidence
         if disabled_action:
             arguments["disabled_action"] = disabled_action
         if observed_api_version is not None:

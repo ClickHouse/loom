@@ -719,6 +719,7 @@ _CATALOGUE = frozenset(
         "namespace_protected",
         "namespace_protected_no_actor",
         "person_token_rules",
+        "attestation_person_only",
         "policy_person_only",
         "prefix_protected",
         "prefix_protected_no_actor",
