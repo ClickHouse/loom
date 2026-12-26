@@ -1446,7 +1446,7 @@ def test_set_reports_listing_and_preview_notes_once_on_standard_error(
     server = wired(_term("customer"))
     server.degraded = ["partial listing"]
     server.tried = _preview()
-    # A field the command does not send: the server names it only as a note.
+    # A field the command does not send, so the command prints it as a note and exits 0.
     server.tried[1].update(
         ignored_args=["zz_field"], degraded=["partial listing", "partial preview"]
     )
