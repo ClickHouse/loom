@@ -6718,10 +6718,11 @@ async def test_a_batch_a_rewrite_dropped_marks_the_files_the_build_past_it_wrote
     assert await repo.scip_stale_paths(org, ns, paths) == {other, moved}
 
 
-# Commits after `seed` (a name, the one before it and the file it changes; `=` puts back
-# `seed`'s text), then the batches that apply (commit, base and the files their build wrote),
-# and the files that read stale after the last. A build that writes `lib/imp.ts` moved its
-# rows while its bytes stayed, as those of a file that imports a changed one.
+# Commits after `seed` (a name, the one before it and the file it changes; a name that starts
+# with `=` puts back `seed`'s text), then the batches that apply (commit, base and the files
+# their build wrote), and the files that read stale after the last. A build that writes
+# `lib/imp.ts` moved its rows while its bytes stayed, as those of a file that imports a changed
+# one. A file's rows are its batch's own, but for one named with the rows it gets (`path=rows`).
 _OTHER, _IMP, _THIRD = "pkg/b.ts", "lib/imp.ts", "lib/c.ts"
 _FOUR = [TS, _OTHER, _IMP, _THIRD]
 _TWO = [("a", "seed", _THIRD), ("b", "a", _OTHER)]
@@ -6828,9 +6829,53 @@ _STRAYS = {
     # but `x`'s late batch wrote `lib/imp.ts`, which `b`'s build, over the window from
     # `seed`, did not list, and `w`, which holds `b`'s text, does not list it either
     "pushed-back-and-built-from-the-dropped-past-a-change": (
-        [("x", "seed", _OTHER), ("=", "x", _OTHER), ("b", "=", _THIRD), ("w", "b", TS)],
-        [("b", "seed", [_THIRD]), ("x", "b", [_OTHER, _IMP, _THIRD]), ("w", "b", [TS])],
-        {_OTHER, _IMP, _THIRD},
+        [("x", "seed", _OTHER), ("=", "x", _OTHER), ("b", "=", "README.md"), ("w", "b", TS)],
+        [("b", "seed", []), ("x", "b", [_OTHER, _IMP]), ("w", "b", [TS])],
+        {_OTHER, _IMP},
+    ),
+    # a push back to the commit the watermark's build ran from, which had added a path: its
+    # batch, built from `a`, leaves what `b` wrote
+    "pushed-back-to-where-the-last-ran-from": (
+        [("a", "seed", _OTHER), ("b", "a", "README.md")],
+        [("a", "seed", [_OTHER, _IMP]), ("b", "seed", [_OTHER, _IMP]), ("seed", "a", [_OTHER])],
+        {_OTHER, _IMP},
+    ),
+    # a second push then drops `x` and the `b` it kept: `w`'s build and `b`'s ran from `seed`,
+    # where the rows both left hold, though the way back from `x` removes a path
+    "pushed-back-and-dropped": (
+        [("x", "seed", "README.md"), ("b", "x", _OTHER), ("w", "seed", _THIRD)],
+        [("b", "seed", [_OTHER, _IMP]), ("x", "b", [_OTHER]), ("w", "seed", [_THIRD])],
+        {_OTHER, _IMP},
+    ),
+    # past a push back, `z` applies before the `w` it ran from. What `b` wrote and `x` left, or
+    # found alike, holds at `w` too, though the way back from the dropped `b` removes a path
+    "pushed-back-past-an-unbuilt-window": (
+        [
+            ("x", "seed", TS),
+            ("m", "x", "README.md"),
+            ("n", "m", _IMP),
+            ("b", "n", _OTHER),
+            ("w", "x", _THIRD),
+            ("z", "w", _OTHER),
+        ],
+        [
+            ("b", "seed", [TS, _OTHER, f"{_IMP}=two"]),
+            ("x", "b", [_OTHER, f"{_IMP}=two"]),
+            ("z", "w", [_OTHER]),
+        ],
+        {_THIRD},
+    ),
+    # as above, but `w` adds a path, so each file `z` does not list is marked with the window
+    # from `x`, and `w`'s batch, late then, ends the marks
+    "pushed-back-past-a-window-built-late": (
+        [
+            ("x", "seed", TS),
+            ("b", "x", "README.md"),
+            ("w", "x", "NOTES.md"),
+            ("z", "w", _OTHER),
+        ],
+        [("b", "seed", [TS]), ("x", "b", []), ("z", "w", [_OTHER]), ("w", "x", [])],
+        set(),
     ),
     # a push back past the watermark's commit: `l`'s build and `x`'s both ran from `k`, so
     # `x`'s batch does not list what `l` moved
@@ -6849,6 +6894,24 @@ _STRAYS = {
             ("x", "k", [_OTHER]),
         ],
         set(_FOUR),
+    ),
+    # `h`'s late batch kept `b`, which also added a path, and both ran from `h`
+    "late-between-sibling-past-a-new-path": (
+        [("h", "seed", TS), ("m", "h", "README.md"), ("b", "m", _OTHER), ("x", "h", TS)],
+        [("b", "h", [_OTHER, _IMP]), ("h", "seed", [TS]), ("x", "h", [TS])],
+        {_OTHER, _IMP},
+    ),
+    # every job ran from `seed`: `a`'s late batch finds `pkg/b.ts` as `b`'s build wrote it, so
+    # no row of the file names `a`, and `=d` holds `seed`'s text of it
+    "put-back-past-a-late-batch-that-agrees": (
+        [("a", "seed", _OTHER), ("b", "a", _THIRD), ("=c", "b", _OTHER), ("=d", "=c", _THIRD)],
+        [
+            ("b", "seed", [f"{_OTHER}=two", _THIRD]),
+            ("=c", "seed", [_THIRD]),
+            ("a", "seed", [f"{_OTHER}=two"]),
+            ("=d", "seed", []),
+        ],
+        {_OTHER, _THIRD},
     ),
     # the dropped commits of a sibling also added a path, which can move any export
     "sibling-past-a-new-path": (
@@ -6885,6 +6948,8 @@ _STRAYS = {
         ("put-back", "unfetched"),
         ("none-dropped", "unfetched"),
         ("sibling", "none"),
+        ("pushed-back", "pruned"),
+        ("pushed-back-past-an-unbuilt-window", "pruned"),
     ],
 )
 async def test_a_batch_marks_the_files_whose_last_build_it_does_not_vouch_for(
@@ -6893,13 +6958,14 @@ async def test_a_batch_marks_the_files_whose_last_build_it_does_not_vouch_for(
     """No window's diff names `lib/imp.ts`, which a build of `_STRAYS` moved the rows of. It
     reads stale once a batch that does not list it moves the watermark to a commit without
     the change that moved it, and stays current where the commit has that change, whether
-    the mirror holds the last batch's commit or has yet to fetch it."""
+    the mirror holds the last batch's commit or has yet to fetch it, or has pruned by then
+    each commit that one does not follow."""
     root = tmp_path / "mirror"
     commits, steps, stale = _STRAYS[shape]
     c = _commits(root, [("seed", {p: f"// {p}\n" for p in _FOUR} | {"package.json": "{}"})])
     for name, onto, path in commits:
         _git(root, "checkout", "-q", "-B", "main", c[onto])
-        (root / path).write_text(f"// {path if name == '=' else name}\n")
+        (root / path).write_text(f"// {path if name.startswith('=') else name}\n")
         _git(root, "add", "-A")
         _git(root, "commit", "-qm", name)
         c[name] = _git(root, "rev-parse", "HEAD")
@@ -6915,7 +6981,11 @@ async def test_a_batch_marks_the_files_whose_last_build_it_does_not_vouch_for(
     repo = await _repo()
     _fast_tier_writes(ch_client, org, ns, _FOUR, _ago(180))
     for step, (name, base, files) in enumerate([("seed", "", _FOUR), *steps]):
-        listed = [_symbol_file(p, f"{p}@{step}") for p in files]
+        if mirror == "pruned" and step == len(steps):
+            _git(root, "branch", "-q", "-D", *(f"at-{n}" for n in range(2, len(c) + 1)))
+            _entry(monkeypatch, org, ns, str(_behind(root, c[name])))
+        named = [f.partition("=") for f in files]
+        listed = [_symbol_file(p, rows or f"{p}@{step}") for p, _, rows in named]
         delta = ScipDelta(commit=c[name], base=c.get(base, ""), files=listed)
         await _stage_and_apply(repo, org, ns, monkeypatch, delta, 150 - 20 * step)
     assert await repo.get_state(org, ns, "scip_commit_ts") == c[steps[-1][0]]
