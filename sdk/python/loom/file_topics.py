@@ -143,16 +143,24 @@ def _supports(words: list[str], module: Topic) -> bool:
     return False
 
 
-def _variants(modules: tuple[Topic, ...], terms: set[str]) -> dict[str, set[str]]:
-    """Collect distinct owners. The same word cannot name the type and the action."""
-    groups: dict[str, set[str]] = defaultdict(set)
+def _variants(modules: tuple[Topic, ...], terms: set[str]) -> dict[str, set[tuple[str, str]]]:
+    """The same word cannot name the type and the action."""
+    groups: dict[str, set[tuple[str, str]]] = defaultdict(set)
     for module in modules:
         for owner, action in module.families:
-            if owner in terms and any(
-                action in (word, word.removesuffix("ation")) for word in terms - {owner}
-            ):
-                groups[module.path].add(owner)
+            if owner in terms:
+                for word in terms - {owner}:
+                    if action in (word, word.removesuffix("ation")):
+                        groups[module.path].add((owner, word))
     return groups
+
+
+def _rival(module: Topic, terms: set[str], phrases: list[tuple[str, str]]) -> bool:
+    """A longer name or compound filename can cover the same topic."""
+    if len(_parts(PurePosixPath(module.path).stem) & terms) >= 2:
+        return True
+    overlaps: set[str] = set()
+    return _declared(module, terms, phrases, overlaps) or bool(overlaps)
 
 
 def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
@@ -195,7 +203,7 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
     if winner:
         if competing != {winner}:
             return ()
-        if pair and any(m.path != winner and m.compounds.intersection(phrases) for m in modules):
+        if pair and any(m.path != winner and _rival(m, roots, phrases) for m in modules):
             return ()
         return (winner,)
     exact = set(words)
@@ -209,11 +217,15 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
     if not (methods or competing) and (families := _variants(modules, terms)):
         if len(families) != 1:
             return ()
-        path, owners = next(iter(families.items()))
+        path, pairs_found = next(iter(families.items()))
+        owners = {owner for owner, _ in pairs_found}
+        # A longer declaration must compete for the action and its owner.
+        # Keep exact competing phrases anywhere in the question.
+        subject = owners | {word for _, word in pairs_found}
         for module in modules:
             if module.path != path and (
                 any(_root(word) in owners for word in module.simple)
-                or _declared(module, terms, phrases, set())
+                or _rival(module, subject, phrases)
             ):
                 return ()
         return (path,)

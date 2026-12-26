@@ -383,9 +383,16 @@ def test_both_words_of_a_short_topic_must_have_evidence():
         assert catalog.shortlist(q, expected_commit=_HEAD) == ("src/billing.py",)
     for q in ("billing", "billing event", "how billing uses receipts", "billing with"):
         assert not catalog.shortlist(q, expected_commit=_HEAD)
-    alternative = _file("lib/tax.py", _symbol("billing_receipts"))
-    assert not _catalog(owner, alternative).shortlist("billing receipts", expected_commit=_HEAD)
-    for competitor in ("pkg/receipt.py", "pkg/receipt/core.ts", "pkg/billing.go"):
+    for name in ("billing_receipts", "list_billing_receipts", "ReceiptForBilling"):
+        alternative = _file("lib/tax.py", _symbol(name))
+        assert not _catalog(owner, alternative).shortlist("billing receipts", expected_commit=_HEAD)
+        assert not _catalog(owner, alternative).shortlist("receipt billing", expected_commit=_HEAD)
+    for competitor in (
+        "pkg/receipt.py",
+        "pkg/receipt/core.ts",
+        "pkg/billing.go",
+        "pkg/list_billing_receipts.py",
+    ):
         assert not _catalog(owner, _file(competitor)).shortlist(
             "billing receipts", expected_commit=_HEAD
         )
@@ -415,8 +422,21 @@ def test_variants_of_an_action_need_one_declared_type():
         _packet_methods("lib/open.py", "valid_header", "valid_length", "valid_value"),
         _packet_methods("lib/other.py", "valid_name"),
         _file("lib/protect.py", _symbol("packet_validation")),
+        _file("lib/protect.py", _symbol("run_packet_validation")),
+        _file("lib/packet_validation.py"),
+        _file("lib/packetValidation.ts"),
+        _file("lib/packet-validation.go"),
         _file("lib/validation.py"),
         _file("pkg/packet/process.py"),
     ):
         assert not _catalog(parser, competitor).shortlist(query, expected_commit=_HEAD)
     assert not _catalog(parser).shortlist("how a packet invalidates work", expected_commit=_HEAD)
+
+
+def test_a_longer_name_must_cover_the_action_as_well_as_the_type():
+    query = "How does packet validation work over streams?"
+    parser = _packet_methods("lib/decode.py", "validHeader", "validLength", "validChecksum")
+    other = _file("lib/remote.py", _symbol("read_packet_stream"))
+    assert _catalog(parser, other).shortlist(query, expected_commit=_HEAD) == ("lib/decode.py",)
+    rival = _file("lib/remote.py", _symbol("check_packet_stream_validation"))
+    assert not _catalog(parser, rival).shortlist(query, expected_commit=_HEAD)
