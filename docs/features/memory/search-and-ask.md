@@ -236,7 +236,9 @@ says what taking a namespace up is).
   read of which namespaces were taken up, the namespaces' reads and the read of the
   current rows of the hits. A namespace whose read fails, or has not answered when its
   share of the bound ends, is left out of that answer, and `degraded` names it:
-  `memory.search: taken_up_namespace_dropped (<namespace>)`. When the read of which
+  `memory.search: taken_up_namespace_dropped (<namespace>)`. A page of the answer's hits
+  that a reply budget cut repeats that note only to a reader who still reads the
+  namespace. When the read of which
   namespaces were taken up fails or has not answered by then (`taken_up_unread`), or the
   read of the current rows of the hits fails or does not answer inside what is left of
   the bound (`taken_up_rows_unread`), no taken-up hit is answered. The search itself
@@ -432,9 +434,9 @@ hits alone; the caller's home is named only to its owner, as their private notes
 request that combines the field with `scope: "shared"` answers 422 `entity_type_scope`
 (type rows exist for private rows only), and one with `recent_first`, `anchor_first`,
 `as_of` or `known_as_of` answers 422 naming the field. Every page of a typed search
-serves the rows its first call kept, with the `type_check` of the namespaces those rows
-were searched in, less any the caller no longer reads; a page call that sends another
-`entity_type` answers 422. A server that does not know the field answers hits of every
+serves the rows its first call kept, with the `type_check` of the search's own pass, not
+of the taken-up or private-note reads beside it, less any namespace the caller no longer
+reads; a page call that sends another `entity_type` answers 422. A server that does not know the field answers hits of every
 type and names it in `ignored_args`: the Python and TypeScript SDKs raise
 `NotAppliedError`, and `loom memory-search --entity-type <type>` prints no hit and exits
 with status 1.

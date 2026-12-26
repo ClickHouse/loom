@@ -971,6 +971,40 @@ async def test_a_page_a_reply_cut_parks_from_a_taken_up_search_answers_the_passs
     assert later.type_check == TypeCheck(ranked_only=[HOME], skipped=[], partial=False)
 
 
+@pytest.mark.parametrize("reads", [True, False])
+async def test_a_page_names_a_dropped_taken_up_namespace_only_to_its_reader(
+    world: _World, monkeypatch: pytest.MonkeyPatch, reads: bool
+) -> None:
+    """A page a reply budget cut from a `taken_up` search whose read of `billing` did not
+    answer. Fails when the page drops the note that names `billing` while its reader reads
+    it, or restores it once they no longer do: the note would name a namespace to a reader
+    outside it."""
+    from server.memory.app import search_pages
+
+    _reader_reads(monkeypatch, *(["billing"] if reads else []))
+    monkeypatch.setattr(search_pages, "get_client", lambda: world.ch)
+    _billing_taken_up(world, monkeypatch)
+    world.ch.fail["set:billing"] = RuntimeError("the read did not answer")
+    first = await _search(entity_type="account", namespace_scope="taken_up")
+    dropped = "memory.search: taken_up_namespace_dropped (billing)"
+    assert dropped in degradations.current()
+    asked = MemorySearchInput(
+        org="o",
+        namespace=HOME,
+        agent="a",
+        query="q",
+        auto_touch=False,
+        entity_type="account",
+        namespace_scope="taken_up",
+    )
+    park = search_pages.memory_search_parker(first, None, asked)
+    parked = await park([first.results[1].model_dump()], 1)
+    assert parked is not None
+    later = await _search(page=parked.arguments["page"])
+    assert _keys(later) == ["globex-contract"]
+    assert (dropped in later.degraded) is reads
+
+
 async def _with_private_notes(world: _World, monkeypatch: pytest.MonkeyPatch, **more: Any) -> Any:
     """A search whose caller keeps private notes about the namespace in `~ada`."""
     from server.memory.app import private_notes
@@ -1167,3 +1201,52 @@ async def test_each_namespace_is_counted_by_how_its_type_is_applied(
     kinds.clear()
     await _search()
     assert kinds == []
+
+
+async def test_a_search_query_page_answers_the_passs_check_less_the_callers_home(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `search.query` page of a typed `all_mine` search's memory tail, whose first page
+    named `ops`, which the type is not one of, and the caller's home, whose notes were
+    checked on their ranked hits alone. Fails when the page leaves out the check of the
+    search's own pass, names `ops` once its reader no longer reads it, or names the home,
+    in its answer or in what the team's ledger row counts; or when the next page call it
+    names leaves out the type, which the agent reads the check against."""
+    from server.auth.fanout import Fanout
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import handler as search_query
+    from server.memory.app.loom_search import parked
+
+    async def fanout(org: str, *_: object) -> Fanout:
+        return Fanout(org=org, namespaces=(HOME, "ops"), cap=32)
+
+    monkeypatch.setattr("server.memory.app.search.scope.resolve_fanout", fanout)
+    monkeypatch.setattr(parked, "get_client", lambda: world.ch)
+    monkeypatch.setattr(type_check, "TYPE_SET_MAX", 1)
+    world.trees["ops"] = type_tree.build([TypeEntry("ticket", "accepted")])
+    world.trees["~ada"] = TYPES
+    world.row("note-acme", 0.95, ["acme"], ns="~ada")
+    for i in range(3):
+        world.row(f"acme-{i}", 0.5 - i / 100, ["acme"])
+    first = await _with_private_notes(
+        world, monkeypatch, paging=True, top_k=2, namespace_scope="all_mine"
+    )
+    assert first.type_check == TypeCheck(ranked_only=[HOME, "~ada"], skipped=["ops"])
+    asked = SearchInput(
+        org="o",
+        namespace=HOME,
+        query="what did we agree with the customer",
+        page=first.next_page,
+        sections=["memory"],
+        entity_type="account",
+        top_k=1,
+    )
+    for reads, skipped in ((("~ada", "ops"), ["ops"]), (("~ada",), [])):
+        _reader_reads(monkeypatch, *reads)
+        out = await search_query.handle_search(asked)
+        memory = out.memory
+        assert [h["memory_key"] for h in memory["results"]] == ["acme-0"]
+        checked = TypeCheck(ranked_only=[HOME], skipped=skipped).model_dump()
+        assert memory["type_check"] == checked
+        assert (out._team_part or out).memory["type_check"] == checked
+        assert memory["cut"].next.arguments["entity_type"] == "account"

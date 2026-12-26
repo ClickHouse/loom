@@ -170,9 +170,8 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
             "tags, tags_every and exclude_tags cannot change between pages: "
             "send the first page's or none"
         )
-    # The ranking's notes, and the note of a failed head read for the tail.
-    _degradations.restore(payload.get("degraded"))
     readable = await _readable_namespaces(input.org, input.namespace, payload)
+    _degradations.restore(_readable_notes(payload, readable))
     # Count authorized first-page hits as well as the tail when access changed.
     first_page = payload.get("first_page_scope") or []
     parked_rows = first_page + (payload.get("hits") or [])
@@ -199,6 +198,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     total = len(parked_rows) - withheld if withheld else int(payload.get("candidates_total") or 0)
     unit_counts = await _shape_page_hits(hits, input)
     verdict = _page_verdict(hits, nxt, offset)
+    checked = type_check.parked(payload.get("type_check"), readable)
     out = MemorySearchOutput(
         results=hits,
         embedding_model=_embedder_name(),
@@ -219,9 +219,11 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         abstain_reason=verdict.abstain_reason,
         retrieval_risk=verdict.retrieval_risk,
         score_explanation=verdict.score_explanation,
-        type_check=type_check.parked(payload.get("type_check"), readable),
+        type_check=checked,
     )
-    out._pass_type_check = type_check.parked(payload.get("type_check"), readable)
+    # A copy of its own, as a first page keeps (`_build_search_output`): a read after the
+    # pass adds to the answer's check in place.
+    out._pass_type_check = None if checked is None else checked.model_copy(deep=True)
     # The page's own filters, which the call that reads it need not send again.
     out._page_filters = PageFilters(
         bool(payload.get("reviewed_only")),
@@ -490,6 +492,23 @@ async def _review_window(
         await enforce_reviewed_only([h for h in hits if not h.governed], input, {})
 
 
+def _parked_notes(payload: dict[str, Any]) -> list[str]:
+    """The notes a page parked: the ranking's, and the note of a failed head read for the
+    tail."""
+    stored = payload.get("degraded")
+    return [str(note) for note in stored] if isinstance(stored, list) else []
+
+
+def _readable_notes(payload: dict[str, Any], readable: Collection[str]) -> list[str]:
+    """The notes a page parked (`_parked_notes`) less one that names a namespace outside
+    `readable`, those the reader still reads, as `type_check` leaves one out."""
+    return [
+        note
+        for note in _parked_notes(payload)
+        if not (ns := taken_up.dropped_namespace(note)) or ns in readable
+    ]
+
+
 async def _readable_namespaces(org: str, namespace: str, payload: dict[str, Any]) -> set[str]:
     """The namespaces of a parked page the caller may still read: the
     addressed one, and the others while they are in the caller's fan-out now.
@@ -506,6 +525,7 @@ async def _readable_namespaces(org: str, namespace: str, payload: dict[str, Any]
         *(payload.get("namespaces_skipped") or []),
         *checked.get("ranked_only", ()),
         *checked.get("skipped", ()),
+        *(taken_up.dropped_namespace(note) for note in _parked_notes(payload)),
     }
     if named <= authorized:
         return authorized

@@ -21857,8 +21857,9 @@ in ClickHouse as before.
      `tests/unit/test_conversation_embed_repair.py` check N's side; the mixed-version gate
      does not check this rule.
 
-897. **`memory.search` and `search.query` filter by entity type** (no migration; no stored
-     form; `entity_type` added to both inputs and `type_check` to the memory answer). N
+897. **`memory.search` and `search.query` filter by entity type** (no migration;
+     `entity_type` added to both inputs, `type_check` to the memory answer and to a page it
+     parks). N
      serves only the memory rows naming an entity of the asked type or a subtype, and
      `search.query` then searches no other corpus. N-1 does not know the field: it answers
      hits of every type and names `entity_type` in `ignored_args`, which the SDKs raise as
@@ -21869,8 +21870,10 @@ in ClickHouse as before.
      names neither, so N answers no check on it and refuses a later page of it sent with
      a type. A build that knows the field but parks no check writes a page that names the
      type and holds no check: N serves it with no `type_check` and accepts a later page of
-     it sent with the same type. Nothing is stored in another form, so a rollback needs no
-     step.
+     it sent with the same type. The next page call N names in a `search.query` memory
+     section carries the type: N-1 serves that page as parked and names the field in
+     `ignored_args`. A rollback needs no step: N-1 ignores the `type_check` key of a page N
+     parked, and the page expires with its TTL.
      `tests/unit/test_memory_search_entity_type.py` checks N's side; the mixed-version gate
      does not check this rule.
 
