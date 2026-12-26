@@ -493,7 +493,7 @@ more than `erasure_keep_out_max_entries` active entries. Any other failure is a 
 the build and answers 500.
 
 The stored-link lookup reads `loom.documents` by `source_link`, which the
-`source_link_bloom` skip index (migration 438) narrows; a part written before the
+`source_link_bloom` skip index (migration 440) narrows; a part written before the
 migration is read whole until a merge rewrites it, and each read stops after 10 seconds.
 When many of a link's mirror copies are hidden from a caller below platform admin, the
 stream checks each of them before the caller's own copies fill the pool, so it can reach

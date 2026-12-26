@@ -21403,8 +21403,8 @@ in ClickHouse as before.
      refuses an audience the Python SDK sends before the answer starts
      (`answer_sets_across`).
 
-877. **A link is checked from stored state, with an index both builds keep**
-     (`knowledge.source.locate`, migration `438_documents_source_link_index.sql`): the
+880. **A link is checked from stored state, with an index both builds keep**
+     (`knowledge.source.locate`, migration `440_documents_source_link_index.sql`): the
      migration adds a bloom filter skip index on `loom.documents.source_link`, a metadata
      change N-1 neither reads nor writes around. Inserts and merges on either build write
      it into every new part, and a part written before it is read whole by the link

@@ -540,7 +540,7 @@ def test_the_journal_files() -> None:
         "437_person_address_history.sql",
         "438_github_boards_gate.sql",
         "439_person_erasure_copies_gate.sql",
-        "438_documents_source_link_index.sql",
+        "440_documents_source_link_index.sql",
     ]
 
 
