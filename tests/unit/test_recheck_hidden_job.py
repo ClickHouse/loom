@@ -259,6 +259,36 @@ def test_each_run_is_counted_by_how_it_ended(
     assert counted == ["retried", "reflagged"]
 
 
+def test_a_recheck_whose_job_row_is_gone_deletes_the_chunk_version_it_copied(
+    world: World,  # noqa: F811
+    copies: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A recheck whose job's row is deleted after its copy deletes the chunk version it
+    copied: the published version stays whole and nothing is retired."""
+    before = _written_unchecked(world, HIDDEN_PAGE)
+    stored = len(world.chunks)
+    copy = chunk_writes.copy_revision
+    copied: list[int] = []
+    job_id = _recheck(world)
+
+    async def copy_then_the_job_goes(*a: Any, **k: Any) -> bool:
+        landed = await copy(*a, **k)
+        copied.append(k["to_version"])
+        world.jobs[:] = [j for j in world.jobs if j["ingestion_id"] != job_id]
+        return landed
+
+    monkeypatch.setattr(chunk_writes, "copy_revision", copy_then_the_job_goes)
+    assert _run(world, job_id) is None
+
+    [version] = copied
+    assert version > before["version"] and world.deleted == [(URI, version)]
+    # the copied version is gone, the published one is whole, and nothing is retired
+    assert len(world.chunks) == stored
+    assert {c["doc_version"] for c in world.chunks} == {before["version"]}
+    assert world.retired == [] and len(world.documents) == 1
+
+
 @pytest.mark.parametrize(
     ("raised", "state", "outcome"),
     [
