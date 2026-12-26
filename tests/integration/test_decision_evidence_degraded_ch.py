@@ -82,6 +82,7 @@ async def test_evidence_the_model_cannot_check_stores_asserted_and_says_so(
         "owner_basis": rec["owner_basis"],
         "due": rec["due"],
         "due_basis": rec["due_basis"],
+        "unlinked": ["decision_maker", "owner"],
     }
 
 

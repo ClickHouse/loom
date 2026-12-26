@@ -39,19 +39,20 @@ from server.memory.api.models_trust import (
     PEOPLE_SERVED,
     CheckFlagOut,
     Confirmation,
+    DecisionPeopleFields,
     DecisionPeopleOptional,
-    DecisionPeopleOut,
     DecisionTrustOut,
     QuoteOut,
     ReviewEntry,
 )
 from server.memory.app.code_link_reads import guidance_code_states
+from server.memory.app.decision_people_resolve import served_addresses
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.provenance import deciding_actor
 from server.memory.app.use_guidance import guidance_source_states
 from server.memory.domain import memory_stage, trust
-from server.memory.domain.decision_people import People, read_people
+from server.memory.domain.decision_people import People, PeopleAddresses, read_people
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.lineage import (
     EXTRACTOR_AGENT,
@@ -110,6 +111,8 @@ TRUST_WIRE: Final = (
 # The people fields `trust_fields` reads from the decisions' active records, only for a read
 # whose `want` names one: a read that serves every trust field (`want` None) reads none.
 PEOPLE_WIRE: Final = frozenset(PEOPLE_SERVED)
+# The people fields that read the persons' addresses for the reader as well.
+ADDRESS_WIRE: Final = frozenset({"decision_maker_address", "owner_address"})
 # The fields read from a decision's review records: a check flag's `reviewed` is.
 REVIEW_WIRE: Final = frozenset({"confirmation", "reviews", "check_flags"}) | ACTION_WIRE
 # The trust fields a decision's use guidance is decided with (`facts_of`).
@@ -154,8 +157,10 @@ class TrustFields:
     caller_participant: bool | None = None
     caller_review: str | None = None  # the action of the caller's standing review, or ''
     # Only for a read whose `want` names a people field: the active record's people fields,
-    # None when the record was not read.
+    # None when the record was not read, and with an address field their addresses for
+    # the reader.
     people: People | None = None
+    people_addresses: PeopleAddresses | None = None
 
     def offer_nothing(self) -> None:
         """No review action, for a read that could not decide which the caller may take."""
@@ -318,9 +323,12 @@ def apply_trust(model: BaseModel, t: TrustFields | DecisionTrustOut | None) -> N
     for name in declared_trust_fields(type(model)):
         if hasattr(t, name):
             setattr(model, name, getattr(t, name))
-    people = t.people if isinstance(t, TrustFields) else None
-    if people is not None and isinstance(model, (DecisionPeopleOut, DecisionPeopleOptional)):
-        model.set_people(people)
+    if (
+        isinstance(model, (DecisionPeopleFields, DecisionPeopleOptional))
+        and isinstance(t, TrustFields)
+        and t.people is not None
+    ):
+        model.set_people(t.people, t.people_addresses)
 
 
 def quote_out(
@@ -599,7 +607,11 @@ async def trust_fields(
         )
         if reviewed
         else skipped(None),
-        _people_round(org, decisions, timeout_s=timeout_s) if wanted & PEOPLE_WIRE else skipped({}),
+        _people_round(
+            org, decisions, with_addresses=bool(wanted & ADDRESS_WIRE), timeout_s=timeout_s
+        )
+        if wanted & PEOPLE_WIRE
+        else skipped({}),
     )
     own = {mid: own_edge(mid, edges.get(_key(r), [])) for mid, r in mined.items()}
     # A row whose citation was not read is left out rather than read as a document.
@@ -619,8 +631,8 @@ async def trust_fields(
             out[mid] = _edge_fields(edge, docs.facts, docs.readable | page)
         elif mid in fallback:
             out[mid] = TrustFields(origin=fallback[mid])
-        if mid in out:
-            out[mid].people = people.get(mid)
+        if mid in out and mid in people:
+            out[mid].people, out[mid].people_addresses = people[mid]
     # Each mined decision's cited document's facts, for whether the caller took part;
     # absent where they could not be read.
     row_docs = (
@@ -646,12 +658,13 @@ async def trust_fields(
 
 
 async def _people_round(
-    org: str, decisions: Sequence[Row], *, timeout_s: float | None
-) -> dict[str, People]:
+    org: str, decisions: Sequence[Row], *, with_addresses: bool, timeout_s: float | None
+) -> dict[str, tuple[People, PeopleAddresses | None]]:
     """memory_id -> the people fields of each decision's active record, its writer's, as
-    `read_people` serves them: one record read per namespace, side by side, each under
-    `timeout_s`. A decision whose record was not found is absent. A read that fails, or
-    runs past its bound, leaves the page's people unset and names
+    `read_people` serves them, and `with_addresses` their addresses for the reader (one
+    lookup for the page, `served_addresses`): one record read per namespace, side by side,
+    each under `timeout_s`. A decision whose record was not found is absent. A read that
+    fails, or runs past its bound, leaves the page's people unset and names
     `decision_trust: people_unread` in `degraded`."""
     by_ns: dict[str, dict[tuple[str, str, str, str], str]] = {}
     for r in decisions:
@@ -671,15 +684,18 @@ async def _people_round(
     except Exception as e:  # noqa: BLE001 — trust fields degrade, never fail a read
         degradations.partial("decision_trust", "people_unread", e)
         return {}
-    out: dict[str, People] = {}
+    people: dict[str, People] = {}
     for ns, records in zip(names, found, strict=True):
         for rec in records:
             mid = by_ns[ns].get((*rec.identity, rec.memory_key))
             if mid is not None:
-                out[mid] = read_people(
+                people[mid] = read_people(
                     parse_record_json(rec.record_json), writer_agent=rec.identity[0]
                 )
-    return out
+    if not with_addresses:
+        return {mid: (p, None) for mid, p in people.items()}
+    addresses = await served_addresses(org, list(people.values()))
+    return {mid: (p, a) for (mid, p), a in zip(people.items(), addresses, strict=True)}
 
 
 async def skipped[T](value: T) -> T:
@@ -1225,6 +1241,7 @@ async def _row_trust(
 
 __all__ = [
     "ACTION_WIRE",
+    "ADDRESS_WIRE",
     "GUIDANCE_WIRE",
     "PEOPLE_WIRE",
     "ROW_GUIDANCE_TIMEOUT_S",

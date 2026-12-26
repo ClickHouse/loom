@@ -22,6 +22,7 @@ from server.core.hashing import served_content_sha256
 from server.core.paths import REPO_ROOT
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
 from server.memory.app import review_queue as rq
+from server.memory.domain.decision_people import People, PeopleAddresses
 from server.memory.domain.lineage import CheckFlag, Quote
 from server.memory.domain.review_copy import OPEN_TO_REVIEW
 from server.memory.domain.review_state import SENSITIVE
@@ -223,9 +224,19 @@ async def test_a_confirm_at_an_earlier_text_leaves_the_row_waiting_with_its_revi
     assert served.review_actions == ["confirm", "withdraw"]
 
 
-async def test_the_statement_parts_come_from_the_writers_decision_record(queue: _Queue) -> None:
-    """Fails when a row's statement or people fields are not its writer's record's, or a
-    high decision's row serves its outcome, scenario, hash or people."""
+async def test_the_statement_parts_come_from_the_writers_decision_record(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a row's statement or people fields are not its writer's record's, its
+    persons' addresses are not the page's one lookup, or a high decision's row serves its
+    outcome, scenario, hash, people or their addresses."""
+    pages: list[list[People]] = []
+
+    async def served_addresses(org: str, people: list[People]) -> list[PeopleAddresses]:
+        pages.append(list(people))
+        return [PeopleAddresses(owner="entity:person/ben") for _ in people]
+
+    monkeypatch.setattr(rq, "served_addresses", served_addresses)
     row = queue.add(1)
     record = {
         "outcome": "ship Friday",
@@ -235,6 +246,7 @@ async def test_the_statement_parts_come_from_the_writers_decision_record(queue: 
         "decision_maker_basis": "asserted",
         "owner": "Ben Ode",
         "owner_basis": "stated",
+        "owner_ref": json.dumps({"name": "Ben Ode", "keys": ["kb"], "group": ""}),
         "due": "2031-04-02",
         "due_basis": "asserted",
     }
@@ -258,6 +270,9 @@ async def test_the_statement_parts_come_from_the_writers_decision_record(queue: 
     assert served.model_dump(include=set(people), mode="json") == {
         name: record[name] for name in people
     }
+    assert (served.owner_address, served.decision_maker_address) == ("entity:person/ben", None)
+    (page,) = pages
+    assert [p.owner.keys for p in page if p.owner is not None] == [("kb",)]
     high = row.model_copy(update={"sensitivity": "high"})
     queue.heads[str(row.memory_id)] = high
     (served,) = (await _list()).rows
@@ -265,6 +280,7 @@ async def test_the_statement_parts_come_from_the_writers_decision_record(queue: 
     assert (served.category, served.sensitivity) == ("release", "high")
     dumped = served.model_dump(mode="json")
     assert dumped["decision_maker"] == "" and not set(people[1:]) & dumped.keys()
+    assert "owner_address" not in dumped and pages[-1] == []
     assert not [w for w in ("Ana Ruiz", "Ben Ode", "2031-04-02") if w in served.model_dump_json()]
 
 

@@ -101,12 +101,15 @@ class DecisionRecordInput(PerItemInput, AudienceInput):
     # "Decided ...", and its row is tagged `decision:proposed`; recording it again as
     # "decided", or recording its outcome with decision.outcome, drops both.
     stage: Stage = "decided"
-    # Who decided, a person or an agent; "" records the calling `agent`. The server sets
-    # how it is known (`people.decision_maker_basis`): a decision maker left out or equal
-    # to the caller is `self`.
+    # Who decided, a person or an agent; "" records the calling `agent`. An email of
+    # someone with a Loom account, or a person's address, links the person; other text is
+    # kept as a name and is not linked. The server sets how it is known
+    # (`people.decision_maker_basis`): a decision maker left out or equal to the caller is
+    # `self`.
     decision_maker: str = Field(default="", max_length=200)
-    # Who carries the decision out, as the decision names them; "" records none. Stored
-    # as a name.
+    # Who carries the decision out; "" records none. An email of someone with a Loom
+    # account, or a person's address, links the person; other text is kept as a name and
+    # is not linked.
     owner: str = Field(default="", max_length=200)
     # The date the owner committed to; null records none.
     due: date | None = None
@@ -220,8 +223,9 @@ class DecisionRecordOutput(AudienceEcho):
     # How many you can read of the first 1000 documents resting on those decisions, in
     # (namespace, source_uri) order.
     resting_documents_total: int = 0
-    # The people fields as stored, each with the basis the server set; a field not stored
-    # is left out. A basis sent in the request is never stored and is named in
+    # The people fields as stored, each with the basis the server set and each person's
+    # address for you; a field not stored is left out, and `unlinked` names the persons
+    # stored as a name alone. A basis sent in the request is never stored and is named in
     # `ignored_args`.
     people: DecisionPeopleOut = Field(default_factory=DecisionPeopleOut)
     # Request fields not applied: `answered_via` when it was not stored as sent, and

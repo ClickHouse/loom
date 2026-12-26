@@ -8114,12 +8114,15 @@ type DecisionPartOut struct {
 
 // DecisionPeopleOut is a model used by Loom operations.
 type DecisionPeopleOut struct {
-	DecisionMaker      *string          `json:"decision_maker,omitempty"`
-	DecisionMakerBasis Optional[string] `json:"decision_maker_basis,omitempty"`
-	Owner              *string          `json:"owner,omitempty"`
-	OwnerBasis         Optional[string] `json:"owner_basis,omitempty"`
-	Due                Optional[string] `json:"due,omitempty"`
-	DueBasis           Optional[string] `json:"due_basis,omitempty"`
+	DecisionMaker        *string          `json:"decision_maker,omitempty"`
+	DecisionMakerBasis   Optional[string] `json:"decision_maker_basis,omitempty"`
+	DecisionMakerAddress Optional[string] `json:"decision_maker_address,omitempty"`
+	Owner                *string          `json:"owner,omitempty"`
+	OwnerBasis           Optional[string] `json:"owner_basis,omitempty"`
+	OwnerAddress         Optional[string] `json:"owner_address,omitempty"`
+	Due                  Optional[string] `json:"due,omitempty"`
+	DueBasis             Optional[string] `json:"due_basis,omitempty"`
+	Unlinked             *[]string        `json:"unlinked,omitempty"`
 }
 
 // DecisionPrBlockInput is the request to decision.pr_block.
@@ -8343,38 +8346,40 @@ type DecisionReviewQueueOutput struct {
 
 // DecisionRow is a model used by Loom operations.
 type DecisionRow struct {
-	DecisionMaker      *string            `json:"decision_maker,omitempty"`
-	DecisionMakerBasis Optional[string]   `json:"decision_maker_basis,omitempty"`
-	Owner              *string            `json:"owner,omitempty"`
-	OwnerBasis         Optional[string]   `json:"owner_basis,omitempty"`
-	Due                Optional[string]   `json:"due,omitempty"`
-	DueBasis           Optional[string]   `json:"due_basis,omitempty"`
-	Origin             *string            `json:"origin,omitempty"`
-	Confirmation       *Confirmation      `json:"confirmation,omitempty"`
-	CheckFlags         *[]CheckFlagOut    `json:"check_flags,omitempty"`
-	MemoryKey          string             `json:"memory_key"`
-	Namespace          *string            `json:"namespace,omitempty"`
-	SourceClass        *string            `json:"source_class,omitempty"`
-	MemoryID           *string            `json:"memory_id,omitempty"`
-	ContentSHA256      *string            `json:"content_sha256,omitempty"`
-	Version            *int64             `json:"version,omitempty"`
-	Quote              Optional[QuoteOut] `json:"quote,omitempty"`
-	Category           *string            `json:"category,omitempty"`
-	Scenario           *string            `json:"scenario,omitempty"`
-	Reasoning          *string            `json:"reasoning,omitempty"`
-	Outcome            *string            `json:"outcome,omitempty"`
-	Alternatives       *[]string          `json:"alternatives,omitempty"`
-	Confidence         Optional[float64]  `json:"confidence,omitempty"`
-	RunID              *string            `json:"run_id,omitempty"`
-	RealizedOutcome    *string            `json:"realized_outcome,omitempty"`
-	Success            Optional[bool]     `json:"success,omitempty"`
-	MadeAt             *string            `json:"made_at,omitempty"`
-	Stage              *string            `json:"stage,omitempty"`
-	Similarity         *float64           `json:"similarity,omitempty"`
-	AnsweredVia        *string            `json:"answered_via,omitempty"`
-	AddressedTo        *string            `json:"addressed_to,omitempty"`
-	QuestionID         *string            `json:"question_id,omitempty"`
-	RecordID           *string            `json:"record_id,omitempty"`
+	DecisionMaker        *string            `json:"decision_maker,omitempty"`
+	DecisionMakerBasis   Optional[string]   `json:"decision_maker_basis,omitempty"`
+	DecisionMakerAddress Optional[string]   `json:"decision_maker_address,omitempty"`
+	Owner                *string            `json:"owner,omitempty"`
+	OwnerBasis           Optional[string]   `json:"owner_basis,omitempty"`
+	OwnerAddress         Optional[string]   `json:"owner_address,omitempty"`
+	Due                  Optional[string]   `json:"due,omitempty"`
+	DueBasis             Optional[string]   `json:"due_basis,omitempty"`
+	Origin               *string            `json:"origin,omitempty"`
+	Confirmation         *Confirmation      `json:"confirmation,omitempty"`
+	CheckFlags           *[]CheckFlagOut    `json:"check_flags,omitempty"`
+	MemoryKey            string             `json:"memory_key"`
+	Namespace            *string            `json:"namespace,omitempty"`
+	SourceClass          *string            `json:"source_class,omitempty"`
+	MemoryID             *string            `json:"memory_id,omitempty"`
+	ContentSHA256        *string            `json:"content_sha256,omitempty"`
+	Version              *int64             `json:"version,omitempty"`
+	Quote                Optional[QuoteOut] `json:"quote,omitempty"`
+	Category             *string            `json:"category,omitempty"`
+	Scenario             *string            `json:"scenario,omitempty"`
+	Reasoning            *string            `json:"reasoning,omitempty"`
+	Outcome              *string            `json:"outcome,omitempty"`
+	Alternatives         *[]string          `json:"alternatives,omitempty"`
+	Confidence           Optional[float64]  `json:"confidence,omitempty"`
+	RunID                *string            `json:"run_id,omitempty"`
+	RealizedOutcome      *string            `json:"realized_outcome,omitempty"`
+	Success              Optional[bool]     `json:"success,omitempty"`
+	MadeAt               *string            `json:"made_at,omitempty"`
+	Stage                *string            `json:"stage,omitempty"`
+	Similarity           *float64           `json:"similarity,omitempty"`
+	AnsweredVia          *string            `json:"answered_via,omitempty"`
+	AddressedTo          *string            `json:"addressed_to,omitempty"`
+	QuestionID           *string            `json:"question_id,omitempty"`
+	RecordID             *string            `json:"record_id,omitempty"`
 }
 
 // DecisionStage is a model used by Loom operations.
@@ -19039,81 +19044,83 @@ type MemoryGetByIDInput struct {
 
 // MemoryGetByIDOutput is the response from memory.get_by_id.
 type MemoryGetByIDOutput struct {
-	IgnoredArgs         *[]string                   `json:"ignored_args,omitempty"`
-	DidYouMean          *map[string]string          `json:"did_you_mean,omitempty"`
-	Mirrored            *bool                       `json:"mirrored,omitempty"`
-	Degraded            *[]string                   `json:"degraded,omitempty"`
-	Version             Optional[int64]             `json:"version,omitempty"`
-	VersionText         Optional[string]            `json:"version_text,omitempty"`
-	Audience            Optional[string]            `json:"audience,omitempty"`
-	KindState           Optional[KindState]         `json:"kind_state,omitempty"`
-	DecisionMaker       Optional[string]            `json:"decision_maker,omitempty"`
-	DecisionMakerBasis  Optional[string]            `json:"decision_maker_basis,omitempty"`
-	Owner               Optional[string]            `json:"owner,omitempty"`
-	OwnerBasis          Optional[string]            `json:"owner_basis,omitempty"`
-	Due                 Optional[string]            `json:"due,omitempty"`
-	DueBasis            Optional[string]            `json:"due_basis,omitempty"`
-	Origin              Optional[string]            `json:"origin,omitempty"`
-	Confirmation        Optional[Confirmation]      `json:"confirmation,omitempty"`
-	CheckFlags          Optional[[]CheckFlagOut]    `json:"check_flags,omitempty"`
-	CodeState           json.RawMessage             `json:"code_state,omitempty"`
-	ChangedSince        *string                     `json:"changed_since,omitempty"`
-	Verdict             Optional[string]            `json:"verdict,omitempty"`
-	RecordedAt          Optional[string]            `json:"recorded_at,omitempty"`
-	ValidFrom           Optional[string]            `json:"valid_from,omitempty"`
-	ValidBasis          Optional[string]            `json:"valid_basis,omitempty"`
-	Since               Optional[string]            `json:"since,omitempty"`
-	SupersededAt        Optional[string]            `json:"superseded_at,omitempty"`
-	StatusDated         Optional[bool]              `json:"status_dated,omitempty"`
-	RedactedAt          Optional[string]            `json:"redacted_at,omitempty"`
-	RedactionReason     Optional[string]            `json:"redaction_reason,omitempty"`
-	Withheld            Optional[string]            `json:"withheld,omitempty"`
-	Found               bool                        `json:"found"`
-	Coverage            Optional[Coverage]          `json:"coverage,omitempty"`
-	Status              Optional[string]            `json:"status,omitempty"`
-	MemoryID            *string                     `json:"memory_id,omitempty"`
-	Namespace           *string                     `json:"namespace,omitempty"`
-	Agent               *string                     `json:"agent,omitempty"`
-	UserID              *string                     `json:"user_id,omitempty"`
-	SessionID           *string                     `json:"session_id,omitempty"`
-	MemoryKey           *string                     `json:"memory_key,omitempty"`
-	MemoryType          Optional[string]            `json:"memory_type,omitempty"`
-	Value               json.RawMessage             `json:"value,omitempty"`
-	Confidence          Optional[float64]           `json:"confidence,omitempty"`
-	CreatedAt           Optional[string]            `json:"created_at,omitempty"`
-	ExpiresAt           Optional[string]            `json:"expires_at,omitempty"`
-	ValidAt             Optional[string]            `json:"valid_at,omitempty"`
-	ValidTo             Optional[string]            `json:"valid_to,omitempty"`
-	Pinned              *bool                       `json:"pinned,omitempty"`
-	ContentSHA256       *string                     `json:"content_sha256,omitempty"`
-	VerifiedBy          *string                     `json:"verified_by,omitempty"`
-	VerifiedAt          Optional[string]            `json:"verified_at,omitempty"`
-	Verification        *string                     `json:"verification,omitempty"`
-	Sensitivity         *string                     `json:"sensitivity,omitempty"`
-	Actor               *string                     `json:"actor,omitempty"`
-	SourceClass         *string                     `json:"source_class,omitempty"`
-	Label               Optional[LabelView]         `json:"label,omitempty"`
-	LockMode            *string                     `json:"lock_mode,omitempty"`
-	LockReason          *string                     `json:"lock_reason,omitempty"`
-	LockUntil           Optional[string]            `json:"lock_until,omitempty"`
-	LockedBy            *string                     `json:"locked_by,omitempty"`
-	OnExpire            *string                     `json:"on_expire,omitempty"`
-	ExpireReason        *string                     `json:"expire_reason,omitempty"`
-	InstructionRefs     *[]InstructionRef           `json:"instruction_refs,omitempty"`
-	UpstreamChanges     *[]UpstreamChange           `json:"upstream_changes,omitempty"`
-	UpstreamChangesMore *int64                      `json:"upstream_changes_more,omitempty"`
-	NamesReplaced       *[]NamesReplaced            `json:"names_replaced,omitempty"`
-	NamesReplacedMore   *int64                      `json:"names_replaced_more,omitempty"`
-	Quote               Optional[QuoteOut]          `json:"quote,omitempty"`
-	SourceGone          *bool                       `json:"source_gone,omitempty"`
-	Reviews             Optional[[]ReviewEntry]     `json:"reviews,omitempty"`
-	ReviewActions       Optional[[]string]          `json:"review_actions,omitempty"`
-	ReviewRefusals      Optional[map[string]string] `json:"review_refusals,omitempty"`
-	ReviewRefusalText   Optional[map[string]string] `json:"review_refusal_text,omitempty"`
-	CallerParticipant   Optional[bool]              `json:"caller_participant,omitempty"`
-	CallerReview        Optional[string]            `json:"caller_review,omitempty"`
-	UseGuidance         Optional[UseGuidance]       `json:"use_guidance,omitempty"`
-	EntityTypes         Optional[map[string]string] `json:"entity_types,omitempty"`
+	IgnoredArgs          *[]string                   `json:"ignored_args,omitempty"`
+	DidYouMean           *map[string]string          `json:"did_you_mean,omitempty"`
+	Mirrored             *bool                       `json:"mirrored,omitempty"`
+	Degraded             *[]string                   `json:"degraded,omitempty"`
+	Version              Optional[int64]             `json:"version,omitempty"`
+	VersionText          Optional[string]            `json:"version_text,omitempty"`
+	Audience             Optional[string]            `json:"audience,omitempty"`
+	KindState            Optional[KindState]         `json:"kind_state,omitempty"`
+	DecisionMaker        Optional[string]            `json:"decision_maker,omitempty"`
+	DecisionMakerBasis   Optional[string]            `json:"decision_maker_basis,omitempty"`
+	DecisionMakerAddress Optional[string]            `json:"decision_maker_address,omitempty"`
+	Owner                Optional[string]            `json:"owner,omitempty"`
+	OwnerBasis           Optional[string]            `json:"owner_basis,omitempty"`
+	OwnerAddress         Optional[string]            `json:"owner_address,omitempty"`
+	Due                  Optional[string]            `json:"due,omitempty"`
+	DueBasis             Optional[string]            `json:"due_basis,omitempty"`
+	Origin               Optional[string]            `json:"origin,omitempty"`
+	Confirmation         Optional[Confirmation]      `json:"confirmation,omitempty"`
+	CheckFlags           Optional[[]CheckFlagOut]    `json:"check_flags,omitempty"`
+	CodeState            json.RawMessage             `json:"code_state,omitempty"`
+	ChangedSince         *string                     `json:"changed_since,omitempty"`
+	Verdict              Optional[string]            `json:"verdict,omitempty"`
+	RecordedAt           Optional[string]            `json:"recorded_at,omitempty"`
+	ValidFrom            Optional[string]            `json:"valid_from,omitempty"`
+	ValidBasis           Optional[string]            `json:"valid_basis,omitempty"`
+	Since                Optional[string]            `json:"since,omitempty"`
+	SupersededAt         Optional[string]            `json:"superseded_at,omitempty"`
+	StatusDated          Optional[bool]              `json:"status_dated,omitempty"`
+	RedactedAt           Optional[string]            `json:"redacted_at,omitempty"`
+	RedactionReason      Optional[string]            `json:"redaction_reason,omitempty"`
+	Withheld             Optional[string]            `json:"withheld,omitempty"`
+	Found                bool                        `json:"found"`
+	Coverage             Optional[Coverage]          `json:"coverage,omitempty"`
+	Status               Optional[string]            `json:"status,omitempty"`
+	MemoryID             *string                     `json:"memory_id,omitempty"`
+	Namespace            *string                     `json:"namespace,omitempty"`
+	Agent                *string                     `json:"agent,omitempty"`
+	UserID               *string                     `json:"user_id,omitempty"`
+	SessionID            *string                     `json:"session_id,omitempty"`
+	MemoryKey            *string                     `json:"memory_key,omitempty"`
+	MemoryType           Optional[string]            `json:"memory_type,omitempty"`
+	Value                json.RawMessage             `json:"value,omitempty"`
+	Confidence           Optional[float64]           `json:"confidence,omitempty"`
+	CreatedAt            Optional[string]            `json:"created_at,omitempty"`
+	ExpiresAt            Optional[string]            `json:"expires_at,omitempty"`
+	ValidAt              Optional[string]            `json:"valid_at,omitempty"`
+	ValidTo              Optional[string]            `json:"valid_to,omitempty"`
+	Pinned               *bool                       `json:"pinned,omitempty"`
+	ContentSHA256        *string                     `json:"content_sha256,omitempty"`
+	VerifiedBy           *string                     `json:"verified_by,omitempty"`
+	VerifiedAt           Optional[string]            `json:"verified_at,omitempty"`
+	Verification         *string                     `json:"verification,omitempty"`
+	Sensitivity          *string                     `json:"sensitivity,omitempty"`
+	Actor                *string                     `json:"actor,omitempty"`
+	SourceClass          *string                     `json:"source_class,omitempty"`
+	Label                Optional[LabelView]         `json:"label,omitempty"`
+	LockMode             *string                     `json:"lock_mode,omitempty"`
+	LockReason           *string                     `json:"lock_reason,omitempty"`
+	LockUntil            Optional[string]            `json:"lock_until,omitempty"`
+	LockedBy             *string                     `json:"locked_by,omitempty"`
+	OnExpire             *string                     `json:"on_expire,omitempty"`
+	ExpireReason         *string                     `json:"expire_reason,omitempty"`
+	InstructionRefs      *[]InstructionRef           `json:"instruction_refs,omitempty"`
+	UpstreamChanges      *[]UpstreamChange           `json:"upstream_changes,omitempty"`
+	UpstreamChangesMore  *int64                      `json:"upstream_changes_more,omitempty"`
+	NamesReplaced        *[]NamesReplaced            `json:"names_replaced,omitempty"`
+	NamesReplacedMore    *int64                      `json:"names_replaced_more,omitempty"`
+	Quote                Optional[QuoteOut]          `json:"quote,omitempty"`
+	SourceGone           *bool                       `json:"source_gone,omitempty"`
+	Reviews              Optional[[]ReviewEntry]     `json:"reviews,omitempty"`
+	ReviewActions        Optional[[]string]          `json:"review_actions,omitempty"`
+	ReviewRefusals       Optional[map[string]string] `json:"review_refusals,omitempty"`
+	ReviewRefusalText    Optional[map[string]string] `json:"review_refusal_text,omitempty"`
+	CallerParticipant    Optional[bool]              `json:"caller_participant,omitempty"`
+	CallerReview         Optional[string]            `json:"caller_review,omitempty"`
+	UseGuidance          Optional[UseGuidance]       `json:"use_guidance,omitempty"`
+	EntityTypes          Optional[map[string]string] `json:"entity_types,omitempty"`
 }
 
 // MemoryGetInput is the request to memory.get.
@@ -19157,8 +19164,10 @@ type MemoryGetOutput struct {
 	KindState               Optional[KindState]         `json:"kind_state,omitempty"`
 	DecisionMaker           Optional[string]            `json:"decision_maker,omitempty"`
 	DecisionMakerBasis      Optional[string]            `json:"decision_maker_basis,omitempty"`
+	DecisionMakerAddress    Optional[string]            `json:"decision_maker_address,omitempty"`
 	Owner                   Optional[string]            `json:"owner,omitempty"`
 	OwnerBasis              Optional[string]            `json:"owner_basis,omitempty"`
+	OwnerAddress            Optional[string]            `json:"owner_address,omitempty"`
 	Due                     Optional[string]            `json:"due,omitempty"`
 	DueBasis                Optional[string]            `json:"due_basis,omitempty"`
 	Origin                  Optional[string]            `json:"origin,omitempty"`
@@ -21895,8 +21904,10 @@ type ModelMemoryGetOutput struct {
 	KindState               Optional[KindState]         `json:"kind_state,omitempty"`
 	DecisionMaker           Optional[string]            `json:"decision_maker,omitempty"`
 	DecisionMakerBasis      Optional[string]            `json:"decision_maker_basis,omitempty"`
+	DecisionMakerAddress    Optional[string]            `json:"decision_maker_address,omitempty"`
 	Owner                   Optional[string]            `json:"owner,omitempty"`
 	OwnerBasis              Optional[string]            `json:"owner_basis,omitempty"`
+	OwnerAddress            Optional[string]            `json:"owner_address,omitempty"`
 	Due                     Optional[string]            `json:"due,omitempty"`
 	DueBasis                Optional[string]            `json:"due_basis,omitempty"`
 	Origin                  Optional[string]            `json:"origin,omitempty"`
@@ -26178,35 +26189,37 @@ type QueueQuote struct {
 
 // QueueRow is a model used by Loom operations.
 type QueueRow struct {
-	DecisionMaker      *string               `json:"decision_maker,omitempty"`
-	DecisionMakerBasis Optional[string]      `json:"decision_maker_basis,omitempty"`
-	Owner              *string               `json:"owner,omitempty"`
-	OwnerBasis         Optional[string]      `json:"owner_basis,omitempty"`
-	Due                Optional[string]      `json:"due,omitempty"`
-	DueBasis           Optional[string]      `json:"due_basis,omitempty"`
-	Origin             *string               `json:"origin,omitempty"`
-	Confirmation       *Confirmation         `json:"confirmation,omitempty"`
-	CheckFlags         *[]CheckFlagOut       `json:"check_flags,omitempty"`
-	MemoryID           string                `json:"memory_id"`
-	Namespace          string                `json:"namespace"`
-	MemoryKey          string                `json:"memory_key"`
-	SourceClass        *string               `json:"source_class,omitempty"`
-	Sensitivity        *string               `json:"sensitivity,omitempty"`
-	ContentSHA256      string                `json:"content_sha256"`
-	Version            int64                 `json:"version"`
-	Outcome            string                `json:"outcome"`
-	Category           string                `json:"category"`
-	Scenario           string                `json:"scenario"`
-	Item               QueueItem             `json:"item"`
-	Quote              Optional[QueueQuote]  `json:"quote,omitempty"`
-	MoreQuotesCount    *int64                `json:"more_quotes_count,omitempty"`
-	MoreQuotes         *[]QuoteOut           `json:"more_quotes,omitempty"`
-	ReviewActions      *[]string             `json:"review_actions,omitempty"`
-	ReviewRefusals     *map[string]string    `json:"review_refusals,omitempty"`
-	ReviewRefusalText  *map[string]string    `json:"review_refusal_text,omitempty"`
-	CallerParticipant  *bool                 `json:"caller_participant,omitempty"`
-	CallerReview       *string               `json:"caller_review,omitempty"`
-	UseGuidance        Optional[UseGuidance] `json:"use_guidance,omitempty"`
+	DecisionMaker        *string               `json:"decision_maker,omitempty"`
+	DecisionMakerBasis   Optional[string]      `json:"decision_maker_basis,omitempty"`
+	DecisionMakerAddress Optional[string]      `json:"decision_maker_address,omitempty"`
+	Owner                *string               `json:"owner,omitempty"`
+	OwnerBasis           Optional[string]      `json:"owner_basis,omitempty"`
+	OwnerAddress         Optional[string]      `json:"owner_address,omitempty"`
+	Due                  Optional[string]      `json:"due,omitempty"`
+	DueBasis             Optional[string]      `json:"due_basis,omitempty"`
+	Origin               *string               `json:"origin,omitempty"`
+	Confirmation         *Confirmation         `json:"confirmation,omitempty"`
+	CheckFlags           *[]CheckFlagOut       `json:"check_flags,omitempty"`
+	MemoryID             string                `json:"memory_id"`
+	Namespace            string                `json:"namespace"`
+	MemoryKey            string                `json:"memory_key"`
+	SourceClass          *string               `json:"source_class,omitempty"`
+	Sensitivity          *string               `json:"sensitivity,omitempty"`
+	ContentSHA256        string                `json:"content_sha256"`
+	Version              int64                 `json:"version"`
+	Outcome              string                `json:"outcome"`
+	Category             string                `json:"category"`
+	Scenario             string                `json:"scenario"`
+	Item                 QueueItem             `json:"item"`
+	Quote                Optional[QueueQuote]  `json:"quote,omitempty"`
+	MoreQuotesCount      *int64                `json:"more_quotes_count,omitempty"`
+	MoreQuotes           *[]QuoteOut           `json:"more_quotes,omitempty"`
+	ReviewActions        *[]string             `json:"review_actions,omitempty"`
+	ReviewRefusals       *map[string]string    `json:"review_refusals,omitempty"`
+	ReviewRefusalText    *map[string]string    `json:"review_refusal_text,omitempty"`
+	CallerParticipant    *bool                 `json:"caller_participant,omitempty"`
+	CallerReview         *string               `json:"caller_review,omitempty"`
+	UseGuidance          Optional[UseGuidance] `json:"use_guidance,omitempty"`
 }
 
 // QuoteOut is a model used by Loom operations.

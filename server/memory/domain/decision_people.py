@@ -14,7 +14,7 @@ import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from server.memory.domain.decision_schema import BASES, MAKER_TAG, OWNER_TAG, PEOPLE_FAMILY
 from server.memory.domain.decision_schema import Basis as Basis  # re-exported: a people type
@@ -46,6 +46,23 @@ class People:
     due: date | None = None
     due_basis: Basis | None = None
     due_text: str = ""
+
+
+class PeopleAddresses(NamedTuple):
+    """The person address one reader resolves for each person of a decision, None for a
+    person with no keys or none the reader's reach resolves."""
+
+    decision_maker: str | None = None
+    owner: str | None = None
+
+
+def unlinked(people: People) -> list[str]:
+    """The person fields of `people` stored as a name alone: no person keys and no group."""
+    return [
+        name
+        for name, ref in (("decision_maker", people.decision_maker), ("owner", people.owner))
+        if ref is not None and not ref.keys and not ref.group
+    ]
 
 
 def _text(record: Mapping[str, Any], name: str) -> str:

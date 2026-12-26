@@ -638,6 +638,14 @@ from its record; when that read fails they are left out and `degraded` holds `de
 not stored is left out, except `decision_maker`, which is `""` when no one is known: a decision the extractor recorded
 names no decision maker.
 
+- **Linked people**: a `decision_maker` or `owner` that is an email a Loom account holds verified, or a person's address
+  (`entity:<kind>/<key>`) whose record you can read, links the person: the record stores the value with the person's
+  keys, and the decision's memory row carries a people tag per key. Any other text is stored as a name and is not
+  linked, so typing a name never links a decision to a person. `people.unlinked` in the answer names the people fields
+  stored as a name alone. Each read that serves the people fields also serves `decision_maker_address` and
+  `owner_address`: the linked person's address as your own access resolves it, left out when the field is a name, no
+  record you can read holds the person, or the lookup failed. When a lookup fails, `degraded` holds
+  `decision_people: person_unread`.
 - **Evidence**: each `evidence` entry names a stored meeting or chat document by `source_uri`, in the call's namespace
   or another readable `namespace` (`@me` for your personal collection), and one `turn` (from 1) or one `offset_ms` in
   its recording. The server reads the turn and its neighbours, or the turns within 30 seconds of the offset, at most
@@ -648,12 +656,12 @@ names no decision maker.
   else, for a document the namespace holds only in a mirror of one of its sources, only a copy your access list admits
   now. An entry in a namespace the caller cannot read, one that names a mirror, a derived copy or a code store itself, a
   document your labels or your list do not let you read, or a document that is gone or holds no turns states nothing and
-  is not named back. Each document whose turns the model is sent is recorded among the run's reads. The decision's
-  fields pass the blacklist before the model is sent them. A person in their own session needs none: their fields are
-  `reviewed`.
-- **Evidence that cannot be checked**: when the turns cannot be read, or the model fails, times out or answers
-  nothing readable, the fields are stored `asserted`, the answer's `degraded` holds `decision_evidence: unread` and
-  `next` says to send `evidence` again. When the org's model calls are switched off, `next` says so instead.
+  is not named back. Each document whose turns were read is recorded among the run's reads. The decision's fields pass
+  the blacklist before the model is sent them. A person in their own session needs none: their fields are `reviewed`.
+- **Evidence that cannot be checked**: when the turns cannot be read, whether you may read a namespace or a mirrored
+  copy cannot be checked, or the model fails, times out or answers nothing readable, the fields are stored `asserted`,
+  the answer's `degraded` holds `decision_evidence: unread` and `next` says to send `evidence` again. When the org's
+  model calls are switched off, `next` says so instead.
 - **Bases are the server's**: a body that sends `decision_maker_basis`, `owner_basis` or `due_basis` is served, the
   key is named in `ignored_args`, and nothing of it is stored.
 - **During an upgrade**: a server of an earlier release stores none of `owner`, `due` and `evidence` and names them in

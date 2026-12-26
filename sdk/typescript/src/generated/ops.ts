@@ -1642,8 +1642,10 @@ export interface CheckSummaryView {
 export interface DecisionRow {
   decision_maker?: string;
   decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  decision_maker_address?: string | null;
   owner?: string;
   owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner_address?: string | null;
   due?: string | null;
   due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   origin?: "meeting" | "chat" | "document" | "recorded";
@@ -6759,10 +6761,13 @@ export interface SupersedeSkipped {
 export interface DecisionPeopleOut {
   decision_maker?: string;
   decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  decision_maker_address?: string | null;
   owner?: string;
   owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner_address?: string | null;
   due?: string | null;
   due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  unlinked?: string[];
 }
 
 export interface DecisionRecordOutput {
@@ -6851,8 +6856,10 @@ export interface DecisionReviewQueueInput {
 export interface QueueRow {
   decision_maker?: string;
   decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  decision_maker_address?: string | null;
   owner?: string;
   owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner_address?: string | null;
   due?: string | null;
   due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   origin?: "meeting" | "chat" | "document" | "recorded";
@@ -19579,8 +19586,10 @@ export interface MemoryGetOutput {
   kind_state?: KindState | null;
   decision_maker?: string | null;
   decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  decision_maker_address?: string | null;
   owner?: string | null;
   owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner_address?: string | null;
   due?: string | null;
   due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
@@ -21131,8 +21140,10 @@ export interface MemoryGetByIdOutput {
   kind_state?: KindState | null;
   decision_maker?: string | null;
   decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  decision_maker_address?: string | null;
   owner?: string | null;
   owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner_address?: string | null;
   due?: string | null;
   due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;

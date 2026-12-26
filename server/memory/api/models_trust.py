@@ -10,13 +10,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import date, datetime
-from typing import Annotated, Any, Final, Literal
+from typing import Annotated, Any, ClassVar, Final, Literal
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from server.core.content_tag import CONTENT
 from server.memory.api.models_kinds import without_unset_kind
-from server.memory.domain.decision_people import People
+from server.memory.domain.decision_people import People, PeopleAddresses, unlinked
 from server.memory.domain.decision_schema import Basis
 from server.memory.domain.quote_turns import LinkKind
 from server.memory.domain.review_state import AS_AGENT, ReviewRecord
@@ -174,8 +174,10 @@ class ReviewEntry(BaseModel):
 # answer when it holds nothing.
 PEOPLE_OMITTED_WHEN_EMPTY: Final = (
     "decision_maker_basis",
+    "decision_maker_address",
     "owner",
     "owner_basis",
+    "owner_address",
     "due",
     "due_basis",
 )
@@ -183,32 +185,39 @@ PEOPLE_OMITTED_WHEN_EMPTY: Final = (
 PEOPLE_SERVED: Final = ("decision_maker", *PEOPLE_OMITTED_WHEN_EMPTY)
 
 
-def people_wire(people: People) -> dict[str, Any]:
+def people_wire(people: People, addresses: PeopleAddresses | None = None) -> dict[str, Any]:
     """The people fields' wire values from `people`, a record's as `read_people` serves
-    them: `decision_maker` and `owner` '' when no one is named."""
+    them, and the reader's `addresses` of its persons: `decision_maker` and `owner` ''
+    when no one is named."""
     maker, owner = people.decision_maker, people.owner
+    found = addresses or PeopleAddresses()
     return {
         "decision_maker": maker.name if maker is not None else "",
         "decision_maker_basis": people.decision_maker_basis,
+        "decision_maker_address": found.decision_maker if maker is not None else None,
         "owner": owner.name if owner is not None else "",
         "owner_basis": people.owner_basis,
+        "owner_address": found.owner if owner is not None else None,
         "due": people.due,
         "due_basis": people.due_basis,
     }
 
 
-class DecisionPeopleOut(BaseModel):
+class DecisionPeopleFields(BaseModel):
     """Who decided, who carries the decision out and when it is due, as the decision's
     record holds them, each with how it is known: `stated` (a source quotes it), `field`
     (a source's own field names it), `asserted` (sent with no support), `reviewed` (set by
     a person signed in) or `self` (the writing agent or person, for the decision maker
     only). The server sets every basis."""
 
+    # The fields the answer leaves out when they hold nothing.
+    omitted_when_empty: ClassVar[tuple[str, ...]] = PEOPLE_OMITTED_WHEN_EMPTY
+
     @model_serializer(mode="wrap")
     def _omit_empty_people(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
-        for name in PEOPLE_OMITTED_WHEN_EMPTY:
-            if getattr(self, name) in (None, ""):
+        for name in self.omitted_when_empty:
+            if getattr(self, name) in (None, "", []):
                 data.pop(name, None)
         return data
 
@@ -216,23 +225,47 @@ class DecisionPeopleOut(BaseModel):
     decision_maker: Annotated[str, CONTENT] = ""
     # How the decision maker is known; left out with no decision maker.
     decision_maker_basis: Basis | None = None
+    # The decision maker's person address for you (entity:<kind>/<key>); left out when the
+    # decision maker is stored as a name, no record you can read holds their keys, too
+    # many do, or the lookup failed.
+    decision_maker_address: str | None = None
     # Who carries the decision out, as stored; left out when no one is named.
     owner: Annotated[str, CONTENT] = ""
     # How the owner is known; left out with no owner.
     owner_basis: Basis | None = None
+    # The owner's person address for you, as `decision_maker_address` is the decision
+    # maker's.
+    owner_address: str | None = None
     # The date the owner committed to, as stated: no overdue state is kept; left out when
     # none is.
     due: date | None = None
     # How the due date is known; left out with no due date.
     due_basis: Basis | None = None
 
-    def set_people(self, people: People) -> None:
-        """Set the people fields from `people`, a record's as `read_people` serves them."""
-        for name, value in people_wire(people).items():
+    def set_people(self, people: People, addresses: PeopleAddresses | None = None) -> None:
+        """Set the people fields from `people`, a record's as `read_people` serves them,
+        and the reader's `addresses` of its persons."""
+        for name, value in people_wire(people, addresses).items():
             setattr(self, name, value)
 
 
-class DecisionTrustOut(DecisionPeopleOut):
+class DecisionPeopleOut(DecisionPeopleFields):
+    """Who decided, who carries the decision out and when it is due, as a write stored
+    them, each as DecisionRow serves it, and which persons the write linked."""
+
+    omitted_when_empty: ClassVar[tuple[str, ...]] = (*PEOPLE_OMITTED_WHEN_EMPTY, "unlinked")
+
+    # The person fields (`decision_maker`, `owner`) stored as a name alone, linked to no
+    # person: an email of someone with a Loom account, or a person's address, links the
+    # person; other text is kept as a name. Left out when empty.
+    unlinked: list[str] = Field(default_factory=list)
+
+    def set_people(self, people: People, addresses: PeopleAddresses | None = None) -> None:
+        super().set_people(people, addresses)
+        self.unlinked = unlinked(people)
+
+
+class DecisionTrustOut(DecisionPeopleFields):
     """The fields every decision row carries."""
 
     # Where the decision came from: meeting (a meeting transcript), chat (a Slack thread or
@@ -295,19 +328,24 @@ class DecisionPeopleOptional(BaseModel):
     decision_maker: Annotated[str | None, CONTENT] = None
     # How the decision maker is known: stated, field, asserted, reviewed or self.
     decision_maker_basis: Basis | None = None
+    # The decision maker's person address for you, as DecisionRow's.
+    decision_maker_address: str | None = None
     # Who carries the decision out, as stored; left out when no one is named.
     owner: Annotated[str | None, CONTENT] = None
     # How the owner is known: stated, field, asserted or reviewed.
     owner_basis: Basis | None = None
+    # The owner's person address for you, as DecisionRow's.
+    owner_address: str | None = None
     # The date the owner committed to, as stated; left out when none is.
     due: date | None = None
     # How the due date is known: stated, field, asserted or reviewed.
     due_basis: Basis | None = None
 
-    def set_people(self, people: People) -> None:
-        """Set the people fields from `people`; a field the record does not hold stays
-        unset, `decision_maker` excepted, which is '' when no one is known."""
-        for name, value in people_wire(people).items():
+    def set_people(self, people: People, addresses: PeopleAddresses | None = None) -> None:
+        """Set the people fields from `people` and the reader's `addresses` of its persons;
+        a field the record does not hold stays unset, `decision_maker` excepted, which is
+        '' when no one is known."""
+        for name, value in people_wire(people, addresses).items():
             setattr(self, name, None if value == "" and name != "decision_maker" else value)
 
 

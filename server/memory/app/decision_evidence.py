@@ -7,24 +7,23 @@ caller's personal collection) and a turn or a time in its recording. The documen
 one `knowledge.get` serves the caller at its address: the namespace's own head the
 request's label scope admits, under the namespace or its derived shadow
 (`source_claims.served_documents`), else a copy in the namespace's mirrors the caller's
-access list admits now (`source_documents.admitted_copies`). Its turn map and text are
-read at the revision found, as the review queue reads them (`discussion_reads`); a
-copy's as `source_documents.get` reads its text, as private work with sequential
-consistency. Each document whose turns are sent to the model is noted as the request's
-read as `knowledge.get` notes it (`read_receipts.note_document`), beside the call's own
-namespace, so the run's record holds them (`server.memory.app.run_reads`). One model call
-per record asks, for each field, for the words that state it, as private work once the
-request planned a mirror read, as `knowledge.synthesize` calls a model. A field is stated
-only when its words are found in a reference's turns (`decision_extract.quote_range`),
-hold at least MIN_SPAN_CHARS and a word beyond the value and the speakers' labels, and
-name its value. A reference in a namespace the caller cannot read, one that names a
-mirror, a code store or a derived shadow itself, a head the label scope does not admit, a
-copy the caller's list does not admit, and a document that is gone, withheld or holds no
-turn map support nothing and are never named back. A read that fails (a mirror's
-admission that could not be checked included), or a call that fails, is refused by the
-org's model-call switch, runs past `EVIDENCE_CHECK_TIMEOUT_S` or answers no readable
-reply, supports nothing either, and notes `decision_evidence: unread` in the answer's
-`degraded`.
+access list admits now (`source_documents.admitted_copies`). Its turn map and text are read
+at the revision found, as the review queue reads them (`discussion_reads`); a copy's as
+`source_documents.get` reads its text, as private work with sequential consistency. Each
+document whose turns were read is noted as the request's read as `knowledge.get` notes it
+(`read_receipts.note_document`), beside the call's own namespace, so the run's record holds
+them (`server.memory.app.run_reads`). One model call per record asks, for each field, for
+the words that state it, as private work once the request planned a mirror read, as
+`knowledge.synthesize` calls a model. A field is stated only when its words are found in a
+reference's turns (`decision_extract.quote_range`), hold at least MIN_SPAN_CHARS and a word
+beyond the value and the speakers' labels, and name its value. A reference in a namespace
+the caller cannot read, one that names a mirror, a code store or a derived shadow itself, a
+head the label scope does not admit, a copy the caller's list does not admit, and a
+document that is gone, withheld or holds no turn map support nothing and are never named
+back. A read that fails (a namespace's read check or a mirror's admission that could not
+run included), or a call that fails, is refused by the org's model-call switch, runs past
+`EVIDENCE_CHECK_TIMEOUT_S` or answers no readable reply, supports nothing either, and notes
+`decision_evidence: unread` in the answer's `degraded`.
 """
 
 from __future__ import annotations
@@ -38,6 +37,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Final
 
+from server.auth import fail_closed
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
 from server.core import naming, request_work
@@ -97,8 +97,11 @@ class _Head:
     reach_removed: tuple[str, ...] | None = None
 
 
-class _MirrorUnread(Exception):
-    """The readers of a mirrored copy could not be checked: every mirror read fails closed."""
+class _Unchecked(Exception):
+    """Whether the caller may read a reference could not be checked: a namespace's read
+    check, or a mirrored copy's admission, could not run. The evidence goes unread rather
+    than read past the check, so a reference the caller can read is never left out
+    unsaid."""
 
 
 async def check(
@@ -136,8 +139,8 @@ async def check(
 
 def _note_reads(namespace: str, heads: Sequence[_Head]) -> None:
     """Note the call's own namespace, which the record holds when nothing is noted, and
-    each document whose turns the model is sent as `knowledge.get` notes the document it
-    serves: its revision and label columns, and a mirrored copy as a served item."""
+    each document whose turns were read as `knowledge.get` notes the document it serves:
+    its revision and label columns, and a mirrored copy as a served item."""
     request_work.note_served(namespace)
     for h in dict.fromkeys(heads):
         read_receipts.note_document(
@@ -176,7 +179,8 @@ async def _windows(
 ) -> list[tuple[_Head, dx.EvidenceWindow]]:
     """The window of each reference whose turns the caller may read, with where they were
     read; a namespace the caller cannot read, one with a reserved name and `@me` from a
-    caller with no personal collection read none."""
+    caller with no personal collection read none. Raises when a namespace's read check
+    could not run."""
     auth = current_auth()
     by_ns: defaultdict[str, list[EvidenceRef]] = defaultdict(list)
     for ref in refs:
@@ -185,11 +189,10 @@ async def _windows(
         except ValueError:
             continue
     others = sorted(n for n in by_ns if n != namespace)
-    readable = [
-        n
-        for n in await readable_subset(org, namespace, others)
-        if n in by_ns and not naming.is_reserved_name(n)
-    ]
+    names, unverified = await fail_closed.noting_failures(readable_subset(org, namespace, others))
+    if unverified:
+        raise _Unchecked
+    readable = [n for n in names if n in by_ns and not naming.is_reserved_name(n)]
     found = await asyncio.gather(*(_namespace_windows(org, n, by_ns[n]) for n in readable))
     return [pair for pairs in found for pair in pairs]
 
@@ -248,7 +251,7 @@ async def _mirrored_heads(org: str, namespace: str, uris: Sequence[str]) -> dict
     ]
     admitted = await source_documents.admitted_copies(plan, namespace, pairs) if pairs else []
     if plan.failed or plan.unread:
-        raise _MirrorUnread
+        raise _Unchecked
     out: dict[str, _Head] = {}
     for item in sorted(admitted, key=lambda a: to_naive_utc_second(a.document["ingested_at"])):
         doc = item.document

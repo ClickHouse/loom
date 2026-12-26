@@ -11961,6 +11961,12 @@ pub struct MemoryGetOutput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub decision_maker_address: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub owner: Option<Option<String>>,
     #[serde(
         default,
@@ -11968,6 +11974,12 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_nullable"
     )]
     pub owner_basis: Option<Option<MemoryGetOutputOwnerBasis>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub owner_address: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -21996,10 +22008,14 @@ pub struct DecisionRow {
     pub decision_maker: String,
     #[serde(default = "default_decision_row_decision_maker_basis")]
     pub decision_maker_basis: Option<DecisionRowDecisionMakerBasis>,
+    #[serde(default = "default_decision_row_decision_maker_address")]
+    pub decision_maker_address: Option<String>,
     #[serde(default = "default_decision_row_owner")]
     pub owner: String,
     #[serde(default = "default_decision_row_owner_basis")]
     pub owner_basis: Option<DecisionRowOwnerBasis>,
+    #[serde(default = "default_decision_row_owner_address")]
+    pub owner_address: Option<String>,
     #[serde(default = "default_decision_row_due")]
     pub due: Option<String>,
     #[serde(default = "default_decision_row_due_basis")]
@@ -47220,14 +47236,20 @@ pub struct DecisionPeopleOut {
     pub decision_maker: String,
     #[serde(default = "default_decision_people_out_decision_maker_basis")]
     pub decision_maker_basis: Option<DecisionPeopleOutDecisionMakerBasis>,
+    #[serde(default = "default_decision_people_out_decision_maker_address")]
+    pub decision_maker_address: Option<String>,
     #[serde(default = "default_decision_people_out_owner")]
     pub owner: String,
     #[serde(default = "default_decision_people_out_owner_basis")]
     pub owner_basis: Option<DecisionPeopleOutOwnerBasis>,
+    #[serde(default = "default_decision_people_out_owner_address")]
+    pub owner_address: Option<String>,
     #[serde(default = "default_decision_people_out_due")]
     pub due: Option<String>,
     #[serde(default = "default_decision_people_out_due_basis")]
     pub due_basis: Option<DecisionPeopleOutDueBasis>,
+    #[serde(default = "default_decision_people_out_unlinked")]
+    pub unlinked: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -48065,10 +48087,14 @@ pub struct QueueRow {
     pub decision_maker: String,
     #[serde(default = "default_queue_row_decision_maker_basis")]
     pub decision_maker_basis: Option<QueueRowDecisionMakerBasis>,
+    #[serde(default = "default_queue_row_decision_maker_address")]
+    pub decision_maker_address: Option<String>,
     #[serde(default = "default_queue_row_owner")]
     pub owner: String,
     #[serde(default = "default_queue_row_owner_basis")]
     pub owner_basis: Option<QueueRowOwnerBasis>,
+    #[serde(default = "default_queue_row_owner_address")]
+    pub owner_address: Option<String>,
     #[serde(default = "default_queue_row_due")]
     pub due: Option<String>,
     #[serde(default = "default_queue_row_due_basis")]
@@ -99717,6 +99743,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub decision_maker_address: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub owner: Option<Option<String>>,
     #[serde(
         default,
@@ -99724,6 +99756,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         deserialize_with = "present_nullable"
     )]
     pub owner_basis: Option<Option<MemoryBulkGetOutputMemoryGetOutputOwnerBasis>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub owner_address: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -106865,10 +106903,14 @@ pub struct MemoryGetByIdOutput {
     pub decision_maker: Option<String>,
     #[serde(default = "default_memory_get_by_id_output_decision_maker_basis")]
     pub decision_maker_basis: Option<MemoryGetByIdOutputDecisionMakerBasis>,
+    #[serde(default = "default_memory_get_by_id_output_decision_maker_address")]
+    pub decision_maker_address: Option<String>,
     #[serde(default = "default_memory_get_by_id_output_owner")]
     pub owner: Option<String>,
     #[serde(default = "default_memory_get_by_id_output_owner_basis")]
     pub owner_basis: Option<MemoryGetByIdOutputOwnerBasis>,
+    #[serde(default = "default_memory_get_by_id_output_owner_address")]
+    pub owner_address: Option<String>,
     #[serde(default = "default_memory_get_by_id_output_due")]
     pub due: Option<String>,
     #[serde(default = "default_memory_get_by_id_output_due_basis")]
@@ -164204,10 +164246,16 @@ fn default_decision_row_decision_maker() -> String {
 fn default_decision_row_decision_maker_basis() -> Option<DecisionRowDecisionMakerBasis> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_decision_row_decision_maker_address() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_decision_row_owner() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_decision_row_owner_basis() -> Option<DecisionRowOwnerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_decision_row_owner_address() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_decision_row_due() -> Option<String> {
@@ -168317,10 +168365,16 @@ fn default_decision_people_out_decision_maker_basis() -> Option<DecisionPeopleOu
 {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_decision_people_out_decision_maker_address() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_decision_people_out_owner() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_decision_people_out_owner_basis() -> Option<DecisionPeopleOutOwnerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_decision_people_out_owner_address() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_decision_people_out_due() -> Option<String> {
@@ -168329,8 +168383,11 @@ fn default_decision_people_out_due() -> Option<String> {
 fn default_decision_people_out_due_basis() -> Option<DecisionPeopleOutDueBasis> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_decision_people_out_unlinked() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_decision_record_output_people() -> DecisionPeopleOut {
-    serde_json::from_str("{\"decision_maker\":\"\",\"decision_maker_basis\":null,\"owner\":\"\",\"owner_basis\":null,\"due\":null,\"due_basis\":null}").expect("schema default")
+    serde_json::from_str("{\"decision_maker\":\"\",\"decision_maker_basis\":null,\"decision_maker_address\":null,\"owner\":\"\",\"owner_basis\":null,\"owner_address\":null,\"due\":null,\"due_basis\":null,\"unlinked\":[]}").expect("schema default")
 }
 fn default_decision_record_output_ignored_args() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -168371,10 +168428,16 @@ fn default_queue_row_decision_maker() -> String {
 fn default_queue_row_decision_maker_basis() -> Option<QueueRowDecisionMakerBasis> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_queue_row_decision_maker_address() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_queue_row_owner() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_queue_row_owner_basis() -> Option<QueueRowOwnerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_queue_row_owner_address() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_queue_row_due() -> Option<String> {
@@ -178207,10 +178270,16 @@ fn default_memory_get_by_id_output_decision_maker_basis(
 ) -> Option<MemoryGetByIdOutputDecisionMakerBasis> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_get_by_id_output_decision_maker_address() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_get_by_id_output_owner() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_get_by_id_output_owner_basis() -> Option<MemoryGetByIdOutputOwnerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_owner_address() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_get_by_id_output_due() -> Option<String> {

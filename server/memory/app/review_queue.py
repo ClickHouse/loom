@@ -45,6 +45,7 @@ from server.memory.api.models_decision import (
     QueueRow,
 )
 from server.memory.api.models_trust import Origin, QuoteOut
+from server.memory.app.decision_people_resolve import served_addresses
 from server.memory.app.decision_review import review_fleet_ready
 from server.memory.app.decision_trust import (
     CitedDocs,
@@ -66,7 +67,7 @@ from server.memory.app.decision_trust import (
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.provenance import deciding_actor
 from server.memory.domain import trust
-from server.memory.domain.decision_people import People, read_people
+from server.memory.domain.decision_people import People, PeopleAddresses, read_people
 from server.memory.domain.lineage import (
     EXTRACTOR_AGENT,
     LineageEdge,
@@ -114,6 +115,10 @@ GUIDANCE_TIMEOUT_S: Final = 0.2
 _Writer = tuple[str, str, str, str]
 # (doc_namespace, source_uri, revision): a turn map and the text it indexes.
 _DocRevision = tuple[str, str, int]
+
+
+def _writer(head: MemoryRow) -> _Writer:
+    return (head.agent, head.user_id, head.session_id, head.memory_key)
 
 
 class _Parts(NamedTuple):
@@ -178,6 +183,7 @@ class _Context(NamedTuple):
     facts: Mapping[str, _Facts]  # memory_id -> the facts of the document the row cites
     trust: Mapping[str, TrustFields]  # memory_id -> the row's trust fields
     guidance: Mapping[str, UseGuidance]  # memory_id -> its use guidance, where decided
+    addresses: Mapping[str, PeopleAddresses]  # memory_id -> its persons' addresses
 
 
 class _Page(NamedTuple):
@@ -492,8 +498,9 @@ async def _served(
     grants: _Grants | None,
 ) -> list[QueueRow]:
     """The rows `kept` as served, after one round of reads side by side: the turns around
-    their quotes in the namespaces the caller reads, and their use guidance's inputs
-    within what the request's budget leaves, at most GUIDANCE_TIMEOUT_S."""
+    their quotes in the namespaces the caller reads, the addresses of the persons of the
+    rows that serve them, and their use guidance's inputs within what the request's budget
+    leaves, at most GUIDANCE_TIMEOUT_S."""
     wanted: dict[str, set[tuple[str, int]]] = {}
     for r in kept:
         e = r.edge
@@ -501,14 +508,18 @@ async def _served(
             wanted.setdefault(e.doc_namespace, set()).add((e.source_uri, e.doc_revision))
     facts: dict[str, _Facts] = {}
     trusted: dict[str, TrustFields] = {}
+    people: dict[str, People] = {}
     for r in kept:
         mid = str(r.head.memory_id)
         facts[mid] = _facts_of(r, docs)
         trusted[mid] = _trust(r, facts[mid].shown)
+        if not r.high and (part := parts.get(_writer(r.head))) is not None:
+            people[mid] = part.people
     left = min(GUIDANCE_TIMEOUT_S, request_time_left_s(_OP))
-    (maps, texts), guidance = await asyncio.gather(
+    (maps, texts), guidance, addresses = await asyncio.gather(
         _turn_context(input.org, wanted) if wanted else skipped(({}, {})),
         decision_guidance(input.org, [r.head for r in kept], trusted, timeout_s=left, op=_OP),
+        served_addresses(input.org, list(people.values())),
     )
     ctx = _Context(
         caller,
@@ -522,6 +533,7 @@ async def _served(
         facts,
         trusted,
         guidance,
+        dict(zip(people, addresses, strict=True)),
     )
     return [_queue_row(r, ctx, include_quotes=input.include_quotes) for r in kept]
 
@@ -554,7 +566,7 @@ def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
     head, edge, high = r.head, r.edge, r.high
     # A rejected head's record may be gone: the marked view serves the statement as
     # memory.get_by_id does, and the record's category and scenario while it stands.
-    parts = ctx.parts.get((head.agent, head.user_id, head.session_id, head.memory_key))
+    parts = ctx.parts.get(_writer(head))
     if parts is None:
         parts = _Parts(_statement(head.value), "", "")
     elif ctx.marked:
@@ -584,7 +596,7 @@ def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
         use_guidance=ctx.guidance.get(mid),
     )
     if not high:  # a high decision's people are its words, blanked as its outcome is
-        row.set_people(parts.people)
+        row.set_people(parts.people, ctx.addresses.get(mid))
     doc_ns = edge.doc_namespace if edge is not None else r.cite[0] if r.cite else ""
     unread = r.origin in DISCUSSION_ORIGINS and doc_ns in ctx.docs.unread
     if ctx.aliases is None or ctx.grants is None or unread:

@@ -547,7 +547,10 @@ def test_registered_factory_defaults_match_server_values() -> None:
                         continue
                     value = factory()
                     if isinstance(value, BaseModel):
-                        own = {f.alias or n: f.default for n, f in type(value).model_fields.items()}
+                        own = {
+                            f.alias or n: f.get_default(call_default_factory=True)
+                            for n, f in type(value).model_fields.items()
+                        }
                         value = value.model_dump(mode="json")
                         # A model whose serializer leaves out a null key (`omit_none`), or a
                         # key that holds its field's default (an empty people field), keeps

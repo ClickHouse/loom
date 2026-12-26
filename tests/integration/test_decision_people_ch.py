@@ -105,6 +105,7 @@ async def test_an_agents_owner_is_asserted_or_stated_as_its_evidence_finds_it(
         "owner_basis": "stated",
         "due": "2031-04-02",
         "due_basis": "stated",
+        "unlinked": ["decision_maker", "owner"],
     }
     (prompt,) = model.prompts
     assert OWNER_TURN[1] in prompt

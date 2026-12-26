@@ -1424,8 +1424,10 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `kind_state` | `KindState \| None` | The row's kind and state; left out for a row of no kind and for a decision that is not set aside (its stage is `stage`). |
 | `decision_maker` | `str \| None` | Who decided, a person or an agent, as DecisionRow's; '' when no one is known, left out for a row that is no decision. |
 | `decision_maker_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the decision maker is known: stated, field, asserted, reviewed or self. |
+| `decision_maker_address` | `str \| None` | The decision maker's person address for you, as DecisionRow's. |
 | `owner` | `str \| None` | Who carries the decision out, as stored; left out when no one is named. |
 | `owner_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the owner is known: stated, field, asserted or reviewed. |
+| `owner_address` | `str \| None` | The owner's person address for you, as DecisionRow's. |
 | `due` | `date \| None` | The date the owner committed to, as stated; left out when none is. |
 | `due_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the due date is known: stated, field, asserted or reviewed. |
 | `origin` | `Literal['meeting', 'chat', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, document or recorded; left out for a row that is no decision. |
@@ -1559,8 +1561,10 @@ Fetch a memory by its UUID (not memory_key).
 | `kind_state` | `KindState \| None` | The row's kind and state; left out for a row of no kind and for a decision that is not set aside (its stage is `stage`). |
 | `decision_maker` | `str \| None` | Who decided, a person or an agent, as DecisionRow's; '' when no one is known, left out for a row that is no decision. |
 | `decision_maker_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the decision maker is known: stated, field, asserted, reviewed or self. |
+| `decision_maker_address` | `str \| None` | The decision maker's person address for you, as DecisionRow's. |
 | `owner` | `str \| None` | Who carries the decision out, as stored; left out when no one is named. |
 | `owner_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the owner is known: stated, field, asserted or reviewed. |
+| `owner_address` | `str \| None` | The owner's person address for you, as DecisionRow's. |
 | `due` | `date \| None` | The date the owner committed to, as stated; left out when none is. |
 | `due_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the due date is known: stated, field, asserted or reviewed. |
 | `origin` | `Literal['meeting', 'chat', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, document or recorded; left out for a row that is no decision. |

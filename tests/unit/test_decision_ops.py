@@ -2087,7 +2087,11 @@ def test_before_the_marks_a_record_stores_no_people_key_and_reads_self(env) -> N
     assert _value(fields, "decision_maker") == "claude"
     for name in ("decision_maker_basis", "decision_maker_ref", "owner", "revision"):
         assert _value(fields, name) is None
-    assert out.people.model_dump() == {"decision_maker": "claude", "decision_maker_basis": "self"}
+    assert out.people.model_dump() == {
+        "decision_maker": "claude",
+        "decision_maker_basis": "self",
+        "unlinked": ["decision_maker"],
+    }
 
 
 def test_after_the_marks_the_server_sets_each_basis(env, monkeypatch) -> None:
@@ -2107,6 +2111,7 @@ def test_after_the_marks_the_server_sets_each_basis(env, monkeypatch) -> None:
         "owner_basis": "asserted",
         "due": date(2031, 4, 2),
         "due_basis": "asserted",
+        "unlinked": ["decision_maker", "owner"],
     }
     # A named decision maker who is not the writer is asserted too.
     other = asyncio.run(h.handle_decision_record(record_input(decision_maker="Bob Lee")))
@@ -2114,6 +2119,49 @@ def test_after_the_marks_the_server_sets_each_basis(env, monkeypatch) -> None:
         "Bob Lee",
         "asserted",
     )
+
+
+def test_a_verified_email_or_person_address_is_stored_with_its_person_keys(
+    env, monkeypatch
+) -> None:
+    """Fails when a sent email an account holds verified, or a person address, is stored
+    with no person keys, its row with no people tags, or served with no address and named
+    unlinked; or when a name, or an email no account holds verified, gains keys."""
+    from server.memory.app import person_identity
+    from server.memory.domain.person_identity import PersonIdentity
+
+    _, calls, h = env
+    _marks(monkeypatch, h)
+    verified = {"ana@example.com": ("k-ana",)}
+
+    async def identify_principal(org, subject, **kw):
+        return PersonIdentity(verified.get(subject, ()))
+
+    async def keys_of_address(org, address):
+        return PersonIdentity(("k-bob",)) if address == "entity:person/bob" else None
+
+    async def addresses(org, identities, **kw):
+        return [f"entity:person/{i.keys[0].removeprefix('k-')}" for i in identities]
+
+    monkeypatch.setattr(person_identity, "identify_principal", identify_principal)
+    monkeypatch.setattr(person_identity, "keys_of_address", keys_of_address)
+    monkeypatch.setattr(person_identity, "addresses", addresses)
+    sent = record_input(decision_maker="entity:person/bob", owner="ana@example.com")
+    out = asyncio.run(h.handle_decision_record(sent))
+    fields = calls["record"][-1].fields
+    assert json.loads(_value(fields, "owner_ref"))["keys"] == ["k-ana"]
+    assert json.loads(_value(fields, "decision_maker_ref"))["keys"] == ["k-bob"]
+    assert {"decision:owner:k-ana", "decision:maker:k-bob"} <= set(calls["set"][-1].tags)
+    assert (out.people.owner_address, out.people.decision_maker_address) == (
+        "entity:person/ana",
+        "entity:person/bob",
+    )
+    assert out.people.unlinked == []
+    for name in ("Ana Ruiz", "carol@example.com"):
+        out = asyncio.run(h.handle_decision_record(record_input(owner=name)))
+        assert json.loads(_value(calls["record"][-1].fields, "owner_ref"))["keys"] == []
+        assert out.people.owner_address is None and "owner" in out.people.unlinked
+        assert not [t for t in calls["set"][-1].tags if t.startswith("decision:owner:")]
 
 
 def test_a_person_in_their_own_session_records_reviewed_fields(env, monkeypatch) -> None:

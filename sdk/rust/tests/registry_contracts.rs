@@ -2714,6 +2714,11 @@ fn memory_get_by_id() {
         "memory.get_by_id:decision_maker_basis"
     );
     assert_eq!(
+        encoded["decision_maker_address"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:decision_maker_address"
+    );
+    assert_eq!(
         encoded["owner"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:owner"
@@ -2722,6 +2727,11 @@ fn memory_get_by_id() {
         encoded["owner_basis"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:owner_basis"
+    );
+    assert_eq!(
+        encoded["owner_address"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:owner_address"
     );
     assert_eq!(
         encoded["due"],
@@ -12598,7 +12608,7 @@ fn decision_record() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "decision.record:resting_documents_total"
     );
-    assert_eq!(encoded["people"], serde_json::from_str::<serde_json::Value>("{\"decision_maker\":\"\",\"decision_maker_basis\":null,\"owner\":\"\",\"owner_basis\":null,\"due\":null,\"due_basis\":null}").unwrap(), "decision.record:people");
+    assert_eq!(encoded["people"], serde_json::from_str::<serde_json::Value>("{\"decision_maker\":\"\",\"decision_maker_basis\":null,\"decision_maker_address\":null,\"owner\":\"\",\"owner_basis\":null,\"owner_address\":null,\"due\":null,\"due_basis\":null,\"unlinked\":[]}").unwrap(), "decision.record:people");
     assert_eq!(
         encoded["ignored_args"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),

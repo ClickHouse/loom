@@ -12335,8 +12335,10 @@ class DecisionRow(TypedDict, total=False):
     decision_maker_basis: NotRequired[
         Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
     ]
+    decision_maker_address: NotRequired[Optional[str]]
     owner: NotRequired[str]
     owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_address: NotRequired[Optional[str]]
     due: NotRequired[Optional[str]]
     due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     origin: NotRequired[Literal["meeting", "chat", "document", "recorded"]]
@@ -19556,16 +19558,19 @@ class SupersedeSkipped(TypedDict, total=False):
 
 
 class DecisionPeopleOut(TypedDict, total=False):
-    "Who decided, who carries the decision out and when it is due, as the decision's"
+    "Who decided, who carries the decision out and when it is due, as a write stored"
 
     decision_maker: NotRequired[str]
     decision_maker_basis: NotRequired[
         Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
     ]
+    decision_maker_address: NotRequired[Optional[str]]
     owner: NotRequired[str]
     owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_address: NotRequired[Optional[str]]
     due: NotRequired[Optional[str]]
     due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    unlinked: NotRequired[list[str]]
 
 
 class DecisionReviewInput(TypedDict, total=False):
@@ -19676,8 +19681,10 @@ class QueueRow(TypedDict, total=False):
     decision_maker_basis: NotRequired[
         Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
     ]
+    decision_maker_address: NotRequired[Optional[str]]
     owner: NotRequired[str]
     owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_address: NotRequired[Optional[str]]
     due: NotRequired[Optional[str]]
     due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     origin: NotRequired[Literal["meeting", "chat", "document", "recorded"]]
@@ -35105,8 +35112,10 @@ class MemoryGetOutput(TypedDict, total=False):
     decision_maker_basis: NotRequired[
         Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
     ]
+    decision_maker_address: NotRequired[Optional[str]]
     owner: NotRequired[Optional[str]]
     owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_address: NotRequired[Optional[str]]
     due: NotRequired[Optional[str]]
     due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
@@ -37235,8 +37244,10 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     decision_maker_basis: NotRequired[
         Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
     ]
+    decision_maker_address: NotRequired[Optional[str]]
     owner: NotRequired[Optional[str]]
     owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_address: NotRequired[Optional[str]]
     due: NotRequired[Optional[str]]
     due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]

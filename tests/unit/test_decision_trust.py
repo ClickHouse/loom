@@ -804,6 +804,42 @@ async def test_a_read_that_wants_a_people_field_reads_each_namespace_once(reads,
 
 
 @pytest.mark.asyncio
+async def test_a_read_that_wants_an_address_looks_up_the_page_s_people_once(
+    reads, records, monkeypatch
+):
+    """Fails when the persons' addresses are looked up per row or per namespace, or for a
+    read that serves no address field."""
+    import json
+
+    from server.memory.domain.decision_people import PeopleAddresses
+
+    pages: list[list[Any]] = []
+
+    async def served_addresses(org, people):
+        pages.append(list(people))
+        return [PeopleAddresses(owner=f"entity:person/{i}") for i, _ in enumerate(people)]
+
+    monkeypatch.setattr(decision_trust, "served_addresses", served_addresses)
+    mine = _row("beta-date", agent="claude")
+    away = _row("launch", agent="claude", ns=OTHER)
+    ref = json.dumps({"name": "Ana Ruiz", "keys": ["ka"], "group": ""})
+    records.by_ns = {
+        NS: [_people_record(mine, owner="Ana Ruiz", owner_ref=ref)],
+        OTHER: [_people_record(away, owner="Bob Lee")],
+    }
+    found = await trust_fields(ORG, [mine, away], want=frozenset({"owner", "owner_address"}))
+    (page,) = pages
+    assert sorted(p.owner.name for p in page) == ["Ana Ruiz", "Bob Lee"]
+    served = {found[r["memory_id"]].people_addresses for r in (mine, away)}
+    assert served == {
+        PeopleAddresses(owner="entity:person/0"),
+        PeopleAddresses(owner="entity:person/1"),
+    }
+    names = await trust_fields(ORG, [mine], want=frozenset({"owner"}))
+    assert len(pages) == 1 and names[mine["memory_id"]].people_addresses is None
+
+
+@pytest.mark.asyncio
 async def test_a_read_of_every_trust_field_reads_no_record(reads, records):
     """Fails when a page read that serves no people field pays a record read for them."""
     await trust_fields(ORG, [_row("beta-date", agent="claude")])
@@ -847,7 +883,7 @@ def test_a_decision_read_alone_serves_the_people_fields_its_record_holds():
     """Fails when a single-row read serves a people field its record does not hold, or
     serves any on a row that is no decision."""
     from server.memory.api.models_crud import MemoryGetByIdOutput
-    from server.memory.domain.decision_people import read_people
+    from server.memory.domain.decision_people import PeopleAddresses, read_people
 
     def served(out: MemoryGetByIdOutput) -> dict[str, Any]:
         names = models_trust.PEOPLE_SERVED
@@ -855,11 +891,14 @@ def test_a_decision_read_alone_serves_the_people_fields_its_record_holds():
 
     people = read_people({"owner": "Ana Ruiz", "owner_basis": "asserted"}, writer_agent="claude")
     decision = MemoryGetByIdOutput.model_construct()
-    apply_trust(decision, TrustFields(origin="recorded", people=people))
+    found = PeopleAddresses(decision_maker="entity:person/nobody", owner="entity:person/ana")
+    apply_trust(decision, TrustFields(origin="recorded", people=people, people_addresses=found))
+    # No decision maker is stored, so none has an address.
     assert served(decision) == {
         "decision_maker": "",
         "owner": "Ana Ruiz",
         "owner_basis": "asserted",
+        "owner_address": "entity:person/ana",
     }
     unread = MemoryGetByIdOutput.model_construct()
     apply_trust(unread, TrustFields(origin="recorded"))

@@ -3082,7 +3082,7 @@ DECISION_TEXT_UNCLASSED: dict[str, str] = {
     "server.knowledge.api.models_conversations:_ConversationEntry.reasoning": (
         "a model's reasoning for a turn of a conversation, not a decision's"
     ),
-    "server.memory.api.models_trust:DecisionPeopleOut.decision_maker": (
+    "server.memory.api.models_trust:DecisionPeopleFields.decision_maker": (
         "the decision maker `decision.record` stored on this call (`people`), from its own "
         "request or the answer the server proved, not read from a stored row"
     ),

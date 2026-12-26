@@ -294,6 +294,25 @@ def test_a_reference_that_reads_no_turn_states_nothing_with_no_call(
     assert llm.calls == [] and served == set()
 
 
+def test_a_namespace_whose_read_check_could_not_run_notes_the_evidence_unread(
+    docs, monkeypatch
+) -> None:
+    """Fails when a namespace whose read check could not run (an authz store outage) is
+    dropped as a refused one is: the caller may read it, so its evidence goes unread, with
+    the note and no model call, rather than ignored unsaid."""
+    from server.auth import fail_closed
+
+    async def outage(org: str, namespace: str, names: list[str]) -> list[str]:
+        fail_closed.note_unreadable()
+        return [namespace]
+
+    monkeypatch.setattr(decision_evidence, "readable_subset", outage)
+    llm = _llm(monkeypatch)
+    ref = EvidenceRef(namespace="other", source_uri=URI, turn=2)
+    verdicts, notes = _check({"owner": "Ana Ruiz"}, REF, ref)
+    assert verdicts.unread and notes == ["decision_evidence: unread"] and llm.calls == []
+
+
 def test_a_reference_in_another_readable_namespace_is_read(docs, monkeypatch) -> None:
     _llm(monkeypatch, _reply(owner="Ana Ruiz owns the rollout"))
     served: set[str] = set()

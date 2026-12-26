@@ -543,6 +543,19 @@ async def test_handle_memory_bulk_get_projects_every_entry(monkeypatch) -> None:
     }
 
 
+@pytest.mark.asyncio
+async def test_a_bulk_read_refuses_a_whitelist_naming_a_people_field() -> None:
+    """Fails when memory.bulk_get takes a decision's people field in `fields`: it serves
+    none, so the name would answer nothing where an unknown name answers a 422."""
+    from server.memory.app import query as Q
+
+    sent = MemoryBulkGetInput(org="o", namespace="n", agent="a", memory_keys=["a"], fields=[])
+    for name in PEOPLE_SERVED:
+        with pytest.raises(ValidationError) as ei:
+            await Q.handle_memory_bulk_get(sent.model_copy(update={"fields": ["value", name]}))
+        assert ei.value.extra["unknown_fields"] == [name]
+
+
 class _CH:
     """Records statements; answers the list reads with two rows."""
 
