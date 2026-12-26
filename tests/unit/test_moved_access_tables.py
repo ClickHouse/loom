@@ -146,7 +146,6 @@ SITES = {
     "server/auth/login.py::_refreshed_account": "pg: the heads joined",
     "server/auth/login.py::refreshed_roles": "ch_only: _refreshed_account joins the heads under Postgres",
     "server/auth/login.py::resolve_identity_for_email": "ch_only: pg_sso_links.reaching joins the heads under Postgres",
-    "server/auth/login.py::widen_with_restricted_grants": "ch_only: _PG_RESTRICTED_GRANTS reads the heads under Postgres",
     "server/auth/machines.py::active_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/auth/namespace_rows.py::_journalled": (
         "mention: the table its governed write classifies, in the head's transaction"
@@ -374,7 +373,6 @@ GRANT_SITES = {
     "server/auth/delegation.py::_creator_account": "pg: the heads joined (_PG_ACCOUNT)",
     "server/auth/jit.py::_admission": "ch_only: the head under Postgres",
     "server/auth/jit.py::_ever_granted": "ch_only: the head under Postgres",
-    "server/auth/login.py::widen_with_restricted_grants": "ch_only: the head under Postgres",
     "server/auth/personal_namespace.py::ensure_personal_namespace_cached": "ch_only: the head under Postgres",
     "server/auth/scim.py::_orgs_beyond": "ch_only: the head under Postgres",
     "server/auth/self_signup.py::_write_grant": "mention: the table its governed write classifies",
