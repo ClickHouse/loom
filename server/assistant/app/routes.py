@@ -668,6 +668,8 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
         wrapped_up=answer.wrapped_up,
         not_checked=answer.not_checked,
         history_used=answer.history_used,
+        charts=answer.charts,
+        charts_dropped=answer.charts_dropped,
         usage=ChatUsage(
             prompt_tokens=answer.prompt_tokens,
             completion_tokens=answer.completion_tokens,

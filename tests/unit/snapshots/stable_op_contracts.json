@@ -27563,6 +27563,23 @@
       "string"
      ]
     },
+    "entries[].entity_types": {
+     "default": null,
+     "maxProperties": 32,
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "entries[].entity_types{}": {
+     "maxLength": 200,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
     "entries[].evidence": {
      "default": "",
      "required": false,
@@ -28156,6 +28173,13 @@
       "number"
      ]
     },
+    "types_resolved": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
     "unchecked": {
      "required": false,
      "type": [
@@ -28543,6 +28567,23 @@
      ]
     },
     "entities[]": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "entity_types": {
+     "default": null,
+     "maxProperties": 32,
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "entity_types{}": {
+     "maxLength": 200,
+     "minLength": 1,
      "required": true,
      "type": [
       "string"
@@ -35740,6 +35781,115 @@
   },
   "/v1/assistant/chat/completions": {
    "contract": 1,
+   "event:loom.chart": {
+    "$": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "chart": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "chart.color": {
+     "maxLength": 64,
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "chart.lower_bound": {
+     "required": true,
+     "type": [
+      "boolean"
+     ]
+    },
+    "chart.mark": {
+     "enum": [
+      "bar",
+      "line",
+      "point",
+      "arc"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "chart.points": {
+     "minimum": 0,
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "chart.receipt": {
+     "maxLength": 100,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "chart.spec": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "chart.spec{}": {
+     "required": true,
+     "type": []
+    },
+    "chart.title": {
+     "maxLength": 134,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "chart.x": {
+     "maxLength": 64,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "chart.y": {
+     "maxLength": 64,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "choices": {
+     "maxItems": 0,
+     "required": true,
+     "type": [
+      "array"
+     ]
+    },
+    "choices[]": {
+     "required": true,
+     "type": []
+    },
+    "id": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "object": {
+     "const": "loom.chart",
+     "required": true,
+     "type": [
+      "string"
+     ]
+    }
+   },
    "event:loom.citations": {
     "$": {
      "required": true,
@@ -35751,6 +35901,40 @@
      "required": false,
      "type": [
       "null",
+      "string"
+     ]
+    },
+    "charts_dropped": {
+     "required": true,
+     "type": [
+      "array"
+     ]
+    },
+    "charts_dropped[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "charts_dropped[].reason": {
+     "enum": [
+      "unknown_receipt",
+      "missing_column",
+      "non_numeric",
+      "too_many_points",
+      "too_many_series",
+      "too_many_charts",
+      "rows_cut"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "charts_dropped[].title": {
+     "maxLength": 120,
+     "required": true,
+     "type": [
       "string"
      ]
     },
@@ -37539,6 +37723,123 @@
      "required": false,
      "type": [
       "null",
+      "string"
+     ]
+    },
+    "charts": {
+     "required": true,
+     "type": [
+      "array"
+     ]
+    },
+    "charts[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "charts[].color": {
+     "maxLength": 64,
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "charts[].lower_bound": {
+     "required": true,
+     "type": [
+      "boolean"
+     ]
+    },
+    "charts[].mark": {
+     "enum": [
+      "bar",
+      "line",
+      "point",
+      "arc"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "charts[].points": {
+     "minimum": 0,
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "charts[].receipt": {
+     "maxLength": 100,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "charts[].spec": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "charts[].spec{}": {
+     "required": true,
+     "type": []
+    },
+    "charts[].title": {
+     "maxLength": 134,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "charts[].x": {
+     "maxLength": 64,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "charts[].y": {
+     "maxLength": 64,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "charts_dropped": {
+     "required": true,
+     "type": [
+      "array"
+     ]
+    },
+    "charts_dropped[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "charts_dropped[].reason": {
+     "enum": [
+      "unknown_receipt",
+      "missing_column",
+      "non_numeric",
+      "too_many_points",
+      "too_many_series",
+      "too_many_charts",
+      "rows_cut"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "charts_dropped[].title": {
+     "maxLength": 120,
+     "required": true,
+     "type": [
       "string"
      ]
     },

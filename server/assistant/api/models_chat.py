@@ -17,10 +17,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from server.assistant.api.models import (
     NOT_CHECKED_MAX,
     AskOptions,
+    AssistantChart,
     AssistantCitation,
     AssistantCompletion,
     AssistantHistoryUsed,
     AssistantNotChecked,
+    ChartDropped,
     MessageSpeaker,
 )
 from server.assistant.domain.limits import MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS, MAX_NAME_CHARS
@@ -178,12 +180,17 @@ class _ChatHead(BaseModel):
 
 
 # Pydantic lists the fields of the last base first: the chat completion's own head, then
-# the checks, then the usage, the completion and the request's options it did not read.
+# the checks, then the charts, the usage, the completion and the request's options it did
+# not read.
 class ChatCompletionAnswer(AnswerChecks, _ChatHead):
     """A whole answer (`stream: false`)."""
 
     model_config = ConfigDict(extra="forbid")
 
+    # The charts the answer declared over its query results, in order.
+    charts: list[AssistantChart]
+    # The charts it declared and left out, each once, with why.
+    charts_dropped: list[ChartDropped]
     usage: ChatUsage
     completion: AssistantCompletion
     # The `loom` keys this build does not read, each as `loom.<key>`; only when any.
@@ -215,10 +222,20 @@ class TextDoneEvent(_TextlessEvent):
     object: Literal["loom.text_done"]
 
 
+class ChartEvent(_TextlessEvent):
+    """One chart the answer declared over its query results, sent after its text and
+    before its checks."""
+
+    object: Literal["loom.chart"]
+    chart: AssistantChart
+
+
 class CitationsEvent(AnswerChecks, _TextlessEvent):
-    """What the answer's checks found, and every step it took."""
+    """What the answer's checks found, the charts it declared and left out, and every
+    step it took."""
 
     object: Literal["loom.citations"]
+    charts_dropped: list[ChartDropped]
     steps: list[AnswerStep]
 
 
@@ -247,6 +264,7 @@ CHAT_EVENTS: Final[Mapping[str, type[BaseModel]]] = {
     "mirrored": MirroredEvent,
     "loom.step": StepEvent,
     "loom.text_done": TextDoneEvent,
+    "loom.chart": ChartEvent,
     "loom.citations": CitationsEvent,
     "loom.done": DoneEvent,
 }
@@ -256,6 +274,7 @@ __all__ = [
     "CHAT_EVENTS",
     "AnswerChecks",
     "AnswerStep",
+    "ChartEvent",
     "ChatAnswerMessage",
     "ChatChoice",
     "ChatCompletionAnswer",

@@ -545,14 +545,15 @@ def test_schemas_agree_with_the_stable_snapshot() -> None:
 def test_each_stream_event_holds_to_its_pinned_model() -> None:
     """Every pinned event of every example stream validates against the route's model of
     it, which refuses a key it does not declare; the `ok` stream sends each of them but
-    the head frame only a private answer sends."""
-    sent: set[str] = set()
+    the head frame, which only a private answer sends, and `loom.chart`, which the
+    `chart` stream sends."""
+    sent: dict[str, set[str]] = {}
     for name, events in _snapshot()["streams"].items():
         if not isinstance(events, list):
             continue  # a refusal, answered before any event
         for event in events:
             if (kind := _kind(event)) in CHAT_EVENTS:
                 CHAT_EVENTS[kind].model_validate(event)
-                if name == "ok":
-                    sent.add(kind)
-    assert sent == CHAT_EVENTS.keys() - {"mirrored"}
+                sent.setdefault(name, set()).add(kind)
+    assert sent["ok"] == CHAT_EVENTS.keys() - {"mirrored", "loom.chart"}
+    assert "loom.chart" in sent["chart"]

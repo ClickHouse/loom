@@ -136,7 +136,8 @@ See [Task inbox](../features/tasks-and-decisions.md) for the watch stream.
 `POST /v1/assistant/chat/completions` is a [stable route](./operations.md#stable-contracts)
 at contract 1. Its contract pins the body keys it reads (`messages`, `stream` and the
 `loom` options), the whole answer, and the `{"mirrored": true}` head frame and the
-`loom.step`, `loom.text_done`, `loom.citations` and `loom.done` events of a streamed one.
+`loom.step`, `loom.text_done`, `loom.chart`, `loom.citations` and `loom.done` events of a
+streamed one.
 Only `user` and `assistant` messages are read: any other role (`system`, `developer`,
 `tool`) is accepted and its message dropped. A message's `content` is text or a list of
 parts, whose `text` parts are read. Any other key of a chat-completions body is accepted
