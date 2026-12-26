@@ -83,14 +83,23 @@ def answer_post(platform: MemoryPlatform) -> Any:
     return answer
 
 
+ANSWERED = "Deploys freeze from Friday noon [1]."
+
+
+def header_lines(post: Any) -> list[str]:
+    """The lines an answer post shows before the answer's own text."""
+    lines = [line for line in post.text.split("\n") if line]
+    return lines[: lines.index(ANSWERED)]
+
+
 def test_the_rendering_helpers_write_one_plain_form() -> None:
     assert threads.ref_text("general", "C1") == "#general (id C1)"
     assert threads.ref_text("", "C1") == "#(id C1)"
-    assert threads.link_text("the guide", "https://example.com/g") == (
+    assert ir.link_text("the guide", "https://example.com/g") == (
         "the guide (https://example.com/g)"
     )
-    assert threads.link_text("", "https://example.com/g") == "https://example.com/g"
-    assert threads.link_text("https://example.com/g", "https://example.com/g") == (
+    assert ir.link_text("", "https://example.com/g") == "https://example.com/g"
+    assert ir.link_text("https://example.com/g", "https://example.com/g") == (
         "https://example.com/g"
     )
     assert threads.attachment_text("n" * 200) == f"[attachment: {'n' * 120}]"
@@ -107,11 +116,11 @@ def test_the_delivery_header_quotes_the_question_on_one_line_and_links_to_it() -
     link = "https://chat.example.com/channel-1/m1"
     short = threads.delivery_header("When are\ndeploys frozen?", link)
     assert short == (
-        ir.Text("> When are deploys frozen?"),
-        ir.Markdown(f"[Original message]({link})"),
+        ir.Quote((ir.Paragraph((ir.Text("When are deploys frozen?"),)),)),
+        ir.Paragraph((ir.Link("Original message", link),)),
     )
     quoted, _ = threads.delivery_header("w" * 400, link)
-    assert quoted == ir.Text("> " + "w" * 300 + "…")
+    assert quoted == ir.Quote((ir.Paragraph((ir.Text("w" * 300 + "…"),)),))
 
 
 async def test_a_follow_up_sends_the_newest_messages_of_its_thread_each_cut_and_labelled(
@@ -309,8 +318,7 @@ async def test_a_late_answer_starts_with_how_many_messages_were_posted_since_its
         )
     await put(store, platform, "m1", posted_at=T0)
     await both_passes(store, make_runner(clock=lambda: at(late_s)))
-    answer = answer_post(platform)
-    assert answer.payload.header == ((ir.Context(line),) if line else ())
+    assert header_lines(answer_post(platform)) == ([line] if line else [])
 
 
 async def test_a_question_behind_the_asker_s_open_one_in_its_thread_gets_the_queued_note(
@@ -387,7 +395,7 @@ async def test_an_edit_s_late_line_counts_from_the_edit_not_from_its_message(
             ref, "member-1", "later", edited + timedelta(seconds=offset_s)
         )
     await both_passes(store, make_runner(clock=lambda: edited + timedelta(seconds=answered_s)))
-    assert answer_post(platform).payload.header == ((ir.Context(line),) if line else ())
+    assert header_lines(answer_post(platform)) == ([line] if line else [])
 
 
 @pytest.mark.parametrize("history_messages", [50, 1])
@@ -409,10 +417,10 @@ async def test_an_answer_delivered_to_the_asker_starts_with_the_question_and_a_f
     answer = answer_post(platform)
     link = await platform.permalink(MessageRef("channel-1", "m1"))
     assert answer.target == Target(dm_conversation("member-1"), "")
-    assert answer.payload.header == (
-        ir.Text("> " + asked.strip()[:300] + "…"),
-        ir.Markdown(f"[Original message]({link})"),
-    )
+    assert header_lines(answer) == [
+        "> " + asked.strip()[:300] + "…",
+        f"Original message ({link})",
+    ]
     # A reply under the delivered answer is a follow-up of the question it answered.
     dm = dm_conversation("member-1")
     tid = await put(
@@ -456,10 +464,9 @@ async def test_a_failed_read_for_the_answer_s_first_lines_leaves_them_out_not_th
     )
     await both_passes(store, make_runner(clock=lambda: at(90)))
     assert (await turn(store, tid)).state == "posted"
-    header = answer_post(platform).payload.header
-    late = ir.Context("1 message was posted since you asked.")
+    header = header_lines(answer_post(platform))
     if failing == "count_since":
         # The question and its link alone.
-        assert [type(n) for n in header] == [ir.Text, ir.Markdown]
+        assert [line.split(" ")[0] for line in header] == [">", "Original"]
     else:
-        assert header == (late,)
+        assert header == ["1 message was posted since you asked."]

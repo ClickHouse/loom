@@ -22,7 +22,9 @@ import loom
 from loom.assistant import (
     AssistantAnswer,
     AssistantCitation,
+    AssistantCompletion,
     AssistantHistoryUsed,
+    AssistantNotChecked,
     AssistantProgress,
     AssistantStep,
     AssistantTextRetry,
@@ -75,6 +77,16 @@ class AnswerResult:
     # What Loom did with the history to fit its budget; None from a server that does
     # not fit it.
     history_used: AssistantHistoryUsed | None = None
+    # How far the answer rests on what Loom holds: supported, unsupported, unchecked or
+    # none, for an answer that found nothing.
+    support: str = "unchecked"
+    # One entry per distinct search the answer ran, as its sources and filters read.
+    searched: tuple[str, ...] = ()
+    # Whether it stopped early as a budget ran out, and the calls refused after that.
+    wrapped_up: bool = False
+    not_checked: tuple[AssistantNotChecked, ...] = ()
+    # Its time and cost; None when the stream carried no completion.
+    completion: AssistantCompletion | None = None
 
 
 @dataclass(frozen=True)
@@ -455,4 +467,9 @@ def _result(answer: AssistantAnswer) -> AnswerResult:
         answer.namespaces_read,
         answer.coverage,
         answer.history_used,
+        answer.support,
+        answer.searched,
+        answer.wrapped_up,
+        answer.not_checked,
+        done,
     )

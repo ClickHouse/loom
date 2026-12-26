@@ -1,5 +1,6 @@
 """The core suite runs on each in-memory platform, and checks each post it records: the
-post's entry exists, and its entry, vars and header preview to the posted body."""
+post's entry exists, and an entry with a template previews to the posted body from its
+vars; a composed answer's messages each fit the platform's limits."""
 
 from __future__ import annotations
 
@@ -18,9 +19,10 @@ def platform(request: pytest.FixtureRequest) -> Iterator[MemoryPlatform]:
     yield made  # type: ignore[misc]
     for post in made.posts:
         assert post.payload.entry in inventory.ids()
-        shown = inventory.preview(
-            made.name, post.payload.entry, post.payload.vars, header=post.payload.header
-        )
+        if post.payload.entry == "answer":
+            assert post.payload.omitted == 0
+            continue
+        shown = inventory.preview(made.name, post.payload.entry, post.payload.vars)
         assert shown == dict(post.payload.body)
 
 

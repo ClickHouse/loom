@@ -23,7 +23,7 @@ def _store(cfg: ChatAppConfig) -> PostgresStore:
 
 if __name__ == "__main__":
     store.for_config = _store  # type: ignore[assignment]
-    adapters.register(pg_platform.NAME, pg_platform.factory, pg_platform.render)
+    adapters.register(pg_platform.NAME, pg_platform.factory, pg_platform.render, pg_platform.LIMITS)
     cfg = config.load(Path(sys.argv[1]))
     store_cfg = cfg.store.model_copy(update={"lease_ttl_s": 3})
     limits = cfg.limits.model_copy(update={"inflight_per_replica": 128})
