@@ -318,6 +318,45 @@ describe("the Stewardship tab", () => {
     expect(screen.queryByText("Loading groups…")).toBeNull();
   });
 
+  it("stops waiting for a stalled second grant page and keeps the typed group", async () => {
+    seed("admin");
+    vi.mocked(listGrants)
+      .mockResolvedValueOnce({ rows: [], next_cursor: "next" })
+      .mockImplementationOnce(
+        (_id, opts) =>
+          new Promise((_resolve, reject) => {
+            opts?.signal?.addEventListener("abort", () => reject(new Error("Read timed out")));
+          }),
+      );
+    vi.mocked(getStewardship).mockResolvedValue({ found: false });
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    try {
+      dialog();
+      const picker = await screen.findByRole("combobox", { name: "Review owner" });
+      await userEvent.click(picker);
+      expect(await screen.findByRole("option", { name: /group:ops/ })).toBeVisible();
+      expect(listGrants).toHaveBeenCalledWith(SCOPE, expect.objectContaining({ cursor: "next" }));
+      await userEvent.type(picker, "group:network");
+      expect(screen.getByText("Loading groups…")).toBeVisible();
+      act(() => deadline.abort());
+      timeout.mockRestore();
+      await waitFor(() => expect(screen.queryByText("Loading groups…")).toBeNull());
+      expect(screen.queryByText(/Could not load members|No matching/)).toBeNull();
+      expect(picker).toHaveValue("group:network");
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() =>
+        expect(assignStewardship).toHaveBeenCalledWith(
+          SCOPE,
+          { kind: "memory", key: "refund-window", agent: "-" },
+          { steward: "group:network", review_every_days: 90 },
+        ),
+      );
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
   it("keeps a typed group usable if the member lookup fails", async () => {
     seed("admin");
     vi.mocked(listGrants).mockRejectedValueOnce(new Error("Unavailable"));

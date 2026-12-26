@@ -49,7 +49,7 @@ export function OwnerPicker({
   useAbortableEffect(
     async (signal, live) => {
       try {
-        const { rows, cut } = await allGrants({ org, namespace }, signal);
+        const { rows, cut } = await allGrants({ org, namespace }, queueReadSignal(signal));
         if (!live()) return;
         setGranted(rows.filter((g) => g.status === "active" && g.subject.startsWith("group:")).map((g) => g.subject));
         const mine = mySpellings(me, rows);
