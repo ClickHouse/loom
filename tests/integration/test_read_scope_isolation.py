@@ -79,12 +79,12 @@ _OK = {200, 404}
 # required field has one of these types (a schema's fields, a policy's rule, a skill
 # folder's files, a worker source's resources, an assigned source's selection word and
 # its host ids, a worker's approved modes, a copy rule's conditions, a review's content
-# hash, a worker upload's text hash and type, a report's evidence references, a change
-# list's earlier bound, a schema check's declared columns, an amended period's two ends,
-# a consolidation's previewed clusters, a tune's selected drafts, a comparison's two
-# versions, a plan's repository, an import's batch id, a hook's events, an offer's id, a
-# legal hold's id, a suppression entry's id, a removal's target, a hold's targets, the
-# namespaces named, a speaker's identifiers, a group consent's end).
+# hash, a report's evidence references, a change list's earlier bound, a schema check's
+# declared columns, an amended period's two ends, a consolidation's previewed clusters,
+# a tune's selected drafts, a comparison's two versions, a plan's repository, an
+# import's batch id, a hook's events, an offer's id, a legal hold's id, a suppression
+# entry's id, a removal's target, a hold's targets, the namespaces named, a speaker's
+# identifiers, a group consent's end).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # A schema's fields, or a record's values by field name (memory.record.write).
     "fields": {list: [{"name": "canary"}], dict: {"canary": {"value": "canary"}}},
@@ -168,10 +168,8 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "namespaces": {list: ["canary"]},
     # erasure.speaker_preview: one person, by email.
     "identifiers": {SpeakerIdentifiersInput: {"emails": ["canary@example.com"]}},
-    # namespace.restore: an empty snapshot, which restores nothing if the refusal regressed;
-    # knowledge.source.worker.put: its text, one string.
+    # namespace.restore: an empty snapshot, which restores nothing if the refusal regressed.
     "payload": {
-        str: "canary",
         NamespaceSnapshotOutput: {
             "snapshot_id": "00000000-0000-4000-8000-000000000000",
             "org": "canary",

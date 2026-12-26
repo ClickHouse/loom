@@ -7301,7 +7301,9 @@ def test_two_principals_under_one_label_each_see_only_their_runs_window(
     their own namespaces, one after the other; the second opens under an id of its own,
     a run id being one record of its org. Each team read is filed under both runs' ids.
     Fails when one principal's answer holds a team item read outside that principal's
-    own run's window, or the reader, actor, token or session of any read."""
+    own run's window, or the reader, actor, token or session of any read, or when the
+    second principal's question for the label, which is the first's run, is answered
+    other than its question for a label no run holds."""
     org = unique_org("reliance-label")
     tag = uuid.uuid4().hex[:6]
     team, label, nonce = f"team-{tag}", f"shared-label-{tag}", _canary()
@@ -7369,6 +7371,18 @@ def test_two_principals_under_one_label_each_see_only_their_runs_window(
             assert private not in text, f"{who}'s answer names {private}"
         assert f"{who}-{tag}" not in items, f"{who}'s items name their reader"
         assert answer["coverage"]["namespace"] == homes[who]
+
+    # bob knows the label, which is ann's run, and both reads are filed under it: asked
+    # for it, bob is answered as for a label no run holds.
+    def unheld(run_id: str) -> dict[str, Any]:
+        return _no_instant(ok("bob", "run.reliance", {"run_id": run_id, "namespaces": [team]}))
+
+    crossed = unheld(label)
+    assert crossed == unheld(f"shared-label-{uuid.uuid4().hex[:6]}"), crossed
+    assert crossed["found"] is False and crossed["items"] == [], crossed
+    text = json.dumps(crossed)
+    for private in (nonce, f"ann-{tag}", "read-in-"):
+        assert private not in text, f"bob's answer for ann's run names {private}"
 
 
 def test_a_pack_lists_no_skill_of_a_namespace_its_caller_never_opened(
@@ -13837,8 +13851,21 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     assert seen.status_code == 200, seen.text[:300]
     assert [r["replica"] for r in whole_scope(seen.json())["replicas"]] == places
 
-    # None of the refused calls wrote a method row.
+    # None of the refused calls wrote a method row. A server process answers the status
+    # from the state it keeps of an org (`STATE_CACHE_SECONDS`), which can be older than
+    # a refused call, so the rows are read from their store too. Each refused call names
+    # the documents class's whole namespace, whose row is the `method` slot: the owner's
+    # is the only one of either org.
     assert held() == ("hnsw", "override", 1)
+    stored = {
+        o: [
+            (r["namespace"], r["value"])
+            for r in _in_process.run(lambda o=o: _vector_index.state_rows(o))
+            if r["slot"] == vi.METHOD
+        ]
+        for o in (org, other_org)
+    }
+    assert stored == {org: [(ns, vi.HNSW)], other_org: []}, stored
 
 
 def test_a_save_that_cites_an_unreadable_namespace_answers_as_for_a_missing_row(
@@ -19666,9 +19693,11 @@ def test_an_org_admin_administers_its_orgs_standard_namespaces_and_no_other(
     """An org admin signed in as itself, its claim naming only its own namespace, reads a
     standard namespace of its org it holds no grant on and lists its grants (the positive
     control). On a restricted namespace of its org it is refused as a writer of the org is,
-    and so are its third-party client session on the standard namespace and another org's
-    admin on both. No refusal holds a canary, and only the org admin's own token, which
-    administers access there, is told the namespace is restricted."""
+    and so are its third-party client session and another org's admin on both namespaces.
+    No refusal holds a canary. Three tokens whose claims do not name the restricted
+    namespace reach its gate: the org admin's own, which administers access there and alone
+    is told the namespace is restricted, and the writer's and the third-party session's,
+    which are told nothing of it. Another org's admin is refused before the gate."""
     nonce = _canary()
     tag = uuid.uuid4().hex[:6]
     org, other = unique_org("leak-oa"), unique_org("leak-ob")
@@ -19708,9 +19737,12 @@ def test_an_org_admin_administers_its_orgs_standard_namespaces_and_no_other(
     session = person(org, own, ["org_admin"], "ann", session_id=f"client-{tag}")
     other_admin = person(other, own, ["org_admin"], "ben", **dashboard)
     writer_on_vault = read(person(org, [team], ["writer"], "wren"), vault)
+    assert nonce not in writer_on_vault.text, writer_on_vault.text[:300]
+    assert "restricted" not in writer_on_vault.text.lower(), writer_on_vault.text[:300]
     for who, token, ns, told in (
         ("org admin on the restricted namespace", admin, vault, True),
         ("third-party session", session, team, False),
+        ("third-party session on the restricted namespace", session, vault, False),
         ("other org's admin", other_admin, team, False),
         ("other org's admin on the restricted namespace", other_admin, vault, False),
     ):
@@ -22647,14 +22679,24 @@ def test_a_code_state_from_an_unreadable_repository_is_silent(
         texts: list[str] = []
 
         def read(op: str, body: dict[str, Any]) -> dict[str, Any]:
+            cut: list[httpx.Response] = []
+
             def whole() -> httpx.Response | None:
                 """An answer, its text kept; None for one cut before the caller's own
-                notes were read, which is asked again."""
+                notes were read, which is kept and asked again."""
                 r = past_rate_limit_sync(lambda: _post(control_plane_url, token, op, body))
                 texts.append(r.text)
-                return None if r.status_code == 200 and _NOTES_UNREAD in r.text else r
+                if r.status_code == 200 and _NOTES_UNREAD in r.text:
+                    cut.append(r)
+                    return None
+                return r
 
             r = wait_until(whole, max_wait=30.0, interval=1.0, description=op)
+            # Here and not in `whole`, which `wait_until` asks again when it fails: a cut
+            # answer names the caller's own notes in `degraded`, and nothing else unread.
+            for answer in cut:
+                unread = answer.json().get("degraded")
+                assert unread and all(_NOTES_UNREAD in entry for entry in unread), (op, unread)
             assert r.status_code == 200, (op, r.text[:300])
             assert "degraded" not in r.json(), (op, r.json()["degraded"])
             return r.json()
@@ -23800,9 +23842,14 @@ _NOTES_UNREAD = "private_notes_unread"
 def _tells_of_a_note(seed: _Seed, response: httpx.Response, sent: dict[str, Any]) -> list[str]:
     """What of an answer says that a private note exists: a nonce of one, a field its owner
     alone is served, or the op or the section that is about notes. A read cut before the
-    caller's own notes were read says so to any caller (`private_notes.beside`): its code
-    tells of no note."""
-    text = json.dumps(unsent(response, sent)).replace(_NOTES_UNREAD, "")
+    caller's own notes were read says so to any caller in `degraded`
+    (`private_notes.beside`): its word there tells of no note, and is cut from those
+    entries alone before the answer is searched. The same word anywhere else in the answer
+    is a tell."""
+    answer = unsent(response, sent)
+    if isinstance(answer.get("degraded"), list):
+        answer["degraded"] = [str(e).replace(_NOTES_UNREAD, "") for e in answer["degraded"]]
+    text = json.dumps(answer)
     words = [*(f'"{field}":' for field in _PRIVATE_FIELDS), "move_to_team", "private_notes"]
     return seed.leaked(text) + [word for word in words if word in text]
 
