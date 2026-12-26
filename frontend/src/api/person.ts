@@ -37,7 +37,7 @@ export function removePerson(org: string, subject: string, eraseRows: boolean): 
 }
 
 /** The same call as a dry run: what the removal would revoke and erase, changing nothing,
- *  and its refusals, `eraseRows`'s included. */
+ *  and what the real call would refuse, `eraseRows` as given. */
 export function previewRemoval(org: string, subject: string, eraseRows: boolean): Promise<PersonRemoved> {
   return post<PersonRemoved>("/v1/person.remove", { org, subject, erase_rows: eraseRows, dry_run: true });
 }

@@ -997,8 +997,9 @@ reaches every spelling the directory ties to the user, as `erasure.request` does
 `erase_rows` is refused (409, `reason: "unverified_email"`) before any step while an
 unverified email ties the person to a spelling, and `memories_written_left` is read under
 the verified spellings. A self-signup account's own email is unverified until it is linked,
-so `erase_rows` takes only people whose every email is verified; the dashboard's preview
-asks with the checkbox's value, so the refusal shows before the confirmation. An erasure
+so `erase_rows` takes only people whose every email is verified; the **Remove person**
+dialog's dry run sends `erase_rows` as its **Also erase the rows filed under their user id
+across the org** box is ticked, so the refusal shows before the confirmation. An erasure
 that did not complete (`failed`, or `in_progress` when it handed what was left to recovery
 near its deadline) answers 503 before the release: the release clears the owner and the
 address its resumed steps read.

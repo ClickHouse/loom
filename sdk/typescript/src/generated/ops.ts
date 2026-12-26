@@ -23371,7 +23371,7 @@ export interface PersonRemoveInput {
   org: string;
   /** The person: their subject as admin.users lists it, or an email verified for their account (single sign-on, or a linked address). */
   subject: string;
-  /** Also erase the rows filed under the person's user id across the org, with a receipt of its own; only when every email tied to them is verified, else 409. The er */
+  /** Also erase the rows filed under their user id across the org; 409 unverified_email while an email tied to them is unverified (a self-signup's is until linked). */
   erase_rows?: boolean;
   /** Answer what the removal would revoke and erase, changing nothing: the counts are 0 and no erasure starts. */
   dry_run?: boolean;

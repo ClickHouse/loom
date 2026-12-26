@@ -609,8 +609,9 @@ order:
    to the person is verified. A self-signup account's own email is not until it is linked,
    so for such an account, or for a person named by an address a self-signup typed,
    `erase_rows` answers 409 `PRECONDITION_FAILED` (`reason: "unverified_email"`) naming the
-   spelling, before anything changes: remove the person without it. The dashboard's preview
-   asks with the checkbox's value, so it shows the refusal before the confirmation. An
+   spelling, before anything changes: remove the person without it. The **Remove person**
+   dialog's dry run sends `erase_rows` as its **Also erase the rows filed under their user
+   id across the org** box is ticked, so the refusal shows before the confirmation. An
    erasure that does not complete, one that failed or handed what was left to recovery,
    answers 503 `BACKEND_UNAVAILABLE` naming it, with `reason: "erasure_unfinished"`, and
    nothing is released.

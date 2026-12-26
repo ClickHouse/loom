@@ -68,7 +68,7 @@ Remove a person from the org: their org admin row, tokens, sign-in sessions, the
 | --- | --- | --- | --- |
 | `org` | `str` | required | The org the person leaves: the caller's own. |
 | `subject` | `str` | required | The person: their subject as admin.users lists it, or an email verified for their account (single sign-on, or a linked address). |
-| `erase_rows` | `bool` | `False` | Also erase the rows filed under the person's user id across the org, with a receipt of its own; only when every email tied to them is verified, else 409. |
+| `erase_rows` | `bool` | `False` | Also erase the rows filed under their user id across the org; 409 unverified_email while an email tied to them is unverified (a self-signup's is until linked). |
 | `dry_run` | `bool` | `False` | Answer what the removal would revoke and erase, changing nothing: the counts are 0 and no erasure starts. |
 
 | Output field | Type | Meaning |
