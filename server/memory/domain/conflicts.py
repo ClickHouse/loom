@@ -608,7 +608,7 @@ _DECISION = re.compile(
 )
 _OPPOSED = (
     ({"approved", "accepted"}, {"rejected", "declined", "denied"}),
-    ({"enabled"}, {"disabled"}),
+    ({"enabled", "on"}, {"disabled", "off"}),
     ({"open"}, {"closed"}),
 )
 
@@ -644,6 +644,7 @@ def different_restored_values(a: str, b: str, *, old_key: str, new_key: str) -> 
 
 def opposing_decisions(a: str, b: str, *, old_key: str, new_key: str) -> bool:
     """Opposite decisions on one named subject, with the rest of the claim unchanged."""
+    a, b = _without_shared_target(a, b)
     left, right = _DECISION.match(a), _DECISION.match(b)
     if not left or not right or left["subject"] != right["subject"]:
         return False
@@ -734,12 +735,35 @@ def _locations(text: str) -> dict[str, set[Decimal]]:
 _CONTEXT = re.compile(rf"\b(?:{_LOCATION}|count|number|quantity)\b", re.I)
 
 
+_FOR_TARGET = re.compile(
+    r"\s+for\s+(?P<scope>[^\W\d_][\w-]*(?:\s+(?!(?:to|is|are|for)\b)[\w-]+){0,7})$",
+    re.I,
+)
+_MEASURE_START = re.compile(_MEASURE_VERB, re.I)
+
+
+def _inline_target(text: str) -> tuple[str, str]:
+    """Keep the service after a complete amount or state, whatever the unit.
+    A schedule such as “set for 6 pm” supplies the value itself."""
+    claim = first_statement(text).rstrip(".!?")
+    target = _FOR_TARGET.search(claim)
+    if not target:
+        return text, ""
+    body = claim[: target.start()]
+    value = _MEASURE_START.search(body) or _CHANGE_FROM.search(body)
+    if not value:
+        return text, ""
+    stated = body[value.end() :]
+    if not _VALUE_RE.match(stated) and not any(stated.casefold() in states for states in _STATES):
+        return text, ""
+    return body + text[len(claim) :], " ".join(target["scope"].casefold().split())
+
+
 def _split_target(text: str) -> tuple[str, str]:
-    """A separate “This applies to …” names a target whatever precedes it.
-    Keep other sentences, including an account of the previous value."""
+    """Keep other sentences, including an account of the previous value."""
     match = _APPLIES.search(text)
     if not match:
-        return text, ""
+        return _inline_target(text)
     target = first_statement(match["scope"])
     body = text[: match.start()] + text[match.start("scope") + len(target) :]
     return body, " ".join(target.rstrip(".!?").casefold().split())
@@ -1141,10 +1165,13 @@ def _keys_name_their_values(old: str, new: str, old_key: str, new_key: str) -> b
     return bool(names_old and names_new)
 
 
+# Read the whole rate before looking for a service. A qualifier after
+# “12 requests per client each hour” has the same role as one after “12”.
+_RATE = _MEASURED_VALUE.pattern + r"(?:\s+(?:per|each|every)\s+[a-z][a-z-]{0,31}){0,3}"
 _QUALIFIED_MEASURE = re.compile(
-    rf"{_MEASURE_VERB}(?P<value>{_MEASURED_VALUE.pattern})"
+    rf"{_MEASURE_VERB}(?P<value>{_RATE})"
     rf"(?:(?:,\s*(?:(?:up|down)\s+from|previously|formerly)|\s+instead\s+of)"
-    rf"\s+{_MEASURED_VALUE.pattern})?(?P<context>{_QUALIFIER.pattern}.*)",
+    rf"\s+{_RATE})?(?P<context>{_QUALIFIER.pattern}.*)",
     re.I,
 )
 _FROM = re.compile(_CHANGE_PREFIX, re.I)

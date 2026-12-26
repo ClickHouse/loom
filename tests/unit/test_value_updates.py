@@ -85,18 +85,19 @@ def test_a_different_prior_limit_on_another_day_does_not_replace_the_same_curren
     ]
 
 
+@pytest.mark.parametrize("target", [". This applies to {}", " for {}"])
 @pytest.mark.parametrize("reverse", [True, False])
 @pytest.mark.parametrize("limit", [12, 40])
 @pytest.mark.parametrize(
     "unit", ["attempts per batch", "on Monday", "requests per client each hour"]
 )
 def test_distinct_services_do_not_supersede_in_a_batch_or_across_days(
-    reverse: bool, limit: int, unit: str
+    reverse: bool, limit: int, unit: str, target: str
 ) -> None:
     from server.memory.domain.conflicts import intra_batch_supersessions
 
-    a = f"The retry limit is 12 {unit}. This applies to billing."
-    b = f"The retry limit is {limit} {unit}. This applies to shipping."
+    a = f"The retry limit is 12 {unit}{target.format('billing')}."
+    b = f"The retry limit is {limit} {unit}{target.format('shipping')}."
     if reverse:
         a, b = b, a
     assert not intra_batch_supersessions([a, b], ["first", "next"])
