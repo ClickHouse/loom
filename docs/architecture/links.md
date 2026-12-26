@@ -268,7 +268,8 @@ checks a registration and turns a stated link into its stored form, and
 `server/identity/app/namespace_ontology.py` reads and writes the rows. Memory verbs, the
 relation words extraction is offered for a fact's triples, are `relation_verb` entries
 too. Their aliases count for declared cardinality, for a closure, for the ontology
-warnings and for the names the facts reads serve. A verb's inverse is read the other way
+notes a memory write answers and for the names the facts reads serve, and a fact a write
+states under an alias is stored under the verb's own form. A verb's inverse is read the other way
 round: a closure over it walks the verb's facts the other way, and the facts reads serve a
 fact stated under it under the verb's name with its ends swapped
 ([relation names](../features/entity-graph.md#relation-names)). The other relation fields
@@ -413,9 +414,11 @@ lineage writes links under them, and a namespace cannot take their names over:
 - a read serves a row under one of their names or inverses only when the lineage
   asserter wrote it.
 
-`namespace.list_ontology` answers the four with `reserved: true` and never lists a
-namespace row of their names in their place; that row is listed with
-`origin: namespace`, and the register answers it as stored. `shadowed: true` marks a
+`namespace.list_ontology` answers the four with `reserved: true`. A namespace row of one
+of their names is listed in the seed entry's place, with `origin: seed`, the seed's
+relation fields, which links read, and the row's status, memory-facts use and `sha256`,
+so a change sent back over it names the row it changes; the register answers the row as
+stored. `shadowed: true` marks a
 live namespace relation, one with relation fields or a derived rule, that shares a
 spelling with a decision relation: on a seed entry, the namespace's row of its name; on
 a namespace entry, a relation named as one of their inverses, or one that lists one of
@@ -428,13 +431,15 @@ stored links are no longer served, the next derive of each item tombstones them,
 profile or a schema that still names it is refused until it names another relation. A
 relation also loses every other spelling it lists. The way out is to register the
 relation under another name, point the profiles and schemas at it (a profile change
-derives the stored items again, so the links come back under the new name), and retire
-the old relation: from its Structure menu for a decision relation's name, with the
-row's **Retire** for an inverse. A relation that lists one of their spellings as its
+derives the stored items again, so the links come back under the new name), and take
+the old relation out: for a decision relation's name, the row's **Drop this namespace's copy**
+(`namespace.set_inherited_ontology` with `follow`), which drops its relation fields; for
+an inverse, the row's **Retire**. A relation that lists one of their spellings as its
 inverse or an alias keeps its name and loses that spelling: an edit gives it another,
 since an edit that keeps it is refused `relation_alias_conflict`. A retire is a
 registration with status `tombstoned`, which keeps the stored fields and is never
-refused for a decision relation's spelling.
+refused for a decision relation's spelling; a register that sends `tombstoned` for one
+of the four names is refused `inherited_term`, since a namespace never hides one.
 
 A namespace entry of a seed name replaces the seed entry, and its spellings shadow the
 seed's. An entry of a seed name whose seven relation fields are all at their defaults,

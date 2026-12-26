@@ -203,6 +203,23 @@ async def test_an_unknown_looping_too_deep_or_pending_parent_type_is_refused(
     }
 
 
+async def test_a_retire_that_sets_a_parent_type_checks_it(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a write that retires a type stores a new parent type unchecked: a later
+    restore would be refused for a value nobody was warned about. A retire that keeps the
+    stored parent type checks nothing, as a chain cut since never blocks it."""
+    await _type("service")
+    await _type("microservice", parent_type="service")
+    clock[0] += timedelta(seconds=5)
+    unknown = await _refused(name="microservice", parent_type="missing", status="tombstoned")
+    assert unknown.extra == {"reason": "parent_type_unknown", "field": "parent_type"}
+    loop = await _refused(name="service", parent_type="microservice", status="tombstoned")
+    assert loop.extra["reason"] == "parent_type_cycle"
+    retired = await _type("microservice", status="tombstoned")
+    assert retired.entry is not None and retired.entry.parent_type == "service"
+
+
 async def test_a_save_the_name_and_parent_checks_both_refuse_is_told_of_the_name(
     table: Ontology, fleet: list[int]
 ) -> None:

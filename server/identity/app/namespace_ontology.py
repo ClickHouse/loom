@@ -1869,12 +1869,19 @@ def _check_types(
     types: Mapping[str, type_tree.TypeEntry] = live
     before = str(stored["status"]) if stored is not None else ""
     status, parent = str(row["status"]), str(row["parent_type"])
+    moved = parent != str((stored or {}).get("parent_type") or "")
+    written = type_tree.TypeEntry(input.name, status, parent=parent)
     if status in _LIVE_TYPE:
-        written = type_tree.TypeEntry(input.name, status, parent=parent)
         types = ChainMap({input.name: written}, live)
-        if before != status or parent != str((stored or {}).get("parent_type") or ""):
+        if before != status or moved:
             if refused := type_tree.check_parent(types, children, input.name):
                 raise _type_refusal(input, refused, parent, status)
+    elif parent and moved:
+        # A retired type's new parent type is checked too, so a restore is never refused
+        # for a parent type this write stored unchecked.
+        held = ChainMap({input.name: written}, live)
+        if refused := type_tree.check_parent(held, children, input.name):
+            raise _type_refusal(input, refused, parent, status)
     if status not in (before, "accepted"):
         # A pending parent type holds no accepted subtype; a retired one, none at all. A
         # restore to pending is checked too: an older build's retire may have left

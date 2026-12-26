@@ -10912,10 +10912,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "namespace.plan_ontology": 2000,
     "namespace.register": 30,
     "namespace.register_category": 400,
-    # Up to 8 code ref resolutions in parallel, each one key-range read of the index's
-    # paths and one file's rows; a ref equal to a stored one reads nothing. A register
-    # that changes ref rows takes the repositories' refs leases, waiting at most 2 s, and
-    # leaves owed items when they are held: it is never refused for a busy lease.
+    # The namespace's vocabulary claim taken and released (lease writes, the release held
+    # until the insert can no longer land), one read of the namespace's live terms and
+    # relation verbs, up to 8 code ref resolutions in parallel, each one key-range read of
+    # the index's paths and one file's rows (a ref equal to a stored one reads nothing),
+    # and one insert: p99 110 ms measured on a local ClickHouse over 600 registers. A
+    # register that waits for another save of the namespace's vocabulary (up to 5 s) is
+    # outside the budget, as its 503 OVERLOADED is. One that changes ref rows then takes
+    # the repositories' refs leases, waiting at most 2 s, and leaves owed items when they
+    # are held: it is never refused for a busy refs lease.
     "namespace.register_ontology": 250,
     # Two reads (the live category and the grouped link count), each made again under the
     # name's claim, the version read and one insert; no embedding.

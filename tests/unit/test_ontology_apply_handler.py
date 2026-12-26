@@ -50,7 +50,7 @@ from server.identity.api.models_ontology_files import (
 from server.identity.app import code_refs, namespace_kinds, ontology_lease
 from server.identity.app import namespace_ontology as onto
 from server.identity.app import ontology_plan_apply as opa
-from server.identity.domain import relation_map, relations
+from server.identity.domain import ontology_offer, relation_map, relations
 from server.identity.store import ontology_files as files_store
 from server.knowledge.app import facet_reads
 from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
@@ -463,6 +463,16 @@ async def test_a_plan_whose_file_versions_were_not_read_says_so(
     out = await _plan(_doc({"name": "customer"}), source=SOURCE)
     assert out.last_applied is None and out.totals == {"add": 1}
     assert degradations.current() == ["namespace.plan_ontology: files_unread (ConnectionError)"]
+
+
+async def test_a_plan_answers_how_many_types_extraction_offers_per_input(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a plan answers another offer size than extraction's."""
+    await _register(kind="entity_type", name="service")
+    out = await _plan(_doc({"name": "customer"}))
+    assert out.offered_per_input == ontology_offer.OFFERED_ONTOLOGY_NAMES
+    assert out.types_accepted == 1
 
 
 def _no_ref_read(monkeypatch: pytest.MonkeyPatch) -> None:

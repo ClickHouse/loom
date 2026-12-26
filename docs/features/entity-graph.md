@@ -528,7 +528,8 @@ owned_by bob` from `acme` is a `subject`.
 - **As stored.** A verb the namespace does not register, one whose stored form two registered spellings share
   ([how the graph is built](#how-the-graph-is-built), step 4), and every verb of a namespace with no registered verb
   are served as stored, with the statements those reads run with no registry. A read that cannot read the namespace's
-  ontology serves the verbs as stored too and lists `<op>: ontology_unread` in `degraded`.
+  ontology serves the verbs as stored too and lists `<op>: ontology_unread` in `degraded`, except a closure, which
+  fails instead: it walks only a relation it reads as transitive.
 - **Recall.** The graph leg of `memory.search` matches a query's verb against its aliases' facts too, never its
   inverse's: a query triple binds each end to its side.
 

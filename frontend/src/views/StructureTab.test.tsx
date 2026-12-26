@@ -1838,7 +1838,8 @@ describe("StructureTab team vocabulary", () => {
     });
 
     // Fails if a pending copy offers no way to drop it but Accept or a hide of the whole
-    // relation, or if its follow offers an Undo: a register stores no row as pending.
+    // relation, or if its follow offers an Undo: over the followed row a register refuses a
+    // pending status.
     it("drops a pending seed copy with Follow the seed, with no Undo", async () => {
       const pending = causedBy({ status: "pending", copy_of: "seed", inverse: "causes", sha256: "e".repeat(64) });
       const followed = causedBy({ sha256: "f".repeat(64) });

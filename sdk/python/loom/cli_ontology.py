@@ -140,16 +140,15 @@ inverse is written as the closure reads it, its arrow naming the inverse:
 `cart -depends_on (read from needed_by)-> pricing` for `pricing needed_by cart`.
 
 `--json` prints the operation's answer: the term as listed for `show`, the document in
-`document` for `export`, the plan for `apply`, `accept` and `retire` with a subtypes
-flag without --apply and the apply's answer with it, the `files` list for `applied`
-(with --source its one file, or null), for a run without
---apply `{"register_ontology": <the body --apply sends>}`, with `preview` (the try answer
-for the term, null from a server that cannot try one), `preview_without` (the fields a
-server a release behind could not try, which the preview leaves out; absent when none)
-and `new` for `set`, and for
-`stale` `{"namespace": ..., "terms": [...]}`, each term as listed with its
-`confirm_command`, or null and the `confirm_refusal` that says why the server would refuse
-it.
+`document` for `export`, the plan for `apply`, `accept` and `retire` with a subtypes flag
+without --apply and the apply's answer with it, the `files` list for `applied` (with
+--source its one file, or null), for a run without --apply
+`{"register_ontology": <the body --apply sends>}`, with `preview` (the try answer for the
+term, null from a server that cannot try one), `preview_without` (the fields a server a
+release behind could not try, which the preview leaves out; absent when none) and `new`
+for `set`, and for `stale` `{"namespace": ..., "terms": [...]}`, each term as listed with
+its `confirm_command`, or null and the `confirm_refusal` that says why the server would
+refuse it.
 
 Exit 0 when the command did what it printed, a run without --apply, a save that changes
 nothing and a prompt that delivers nothing included; 1 when the server refused or did not
