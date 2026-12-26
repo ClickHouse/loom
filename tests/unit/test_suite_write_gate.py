@@ -628,7 +628,9 @@ _VERIFIED = {
 @pytest.mark.parametrize("written", ["ns", shadow_of("ns")])
 @pytest.mark.parametrize("held", ["ns", shadow_of("ns")])
 @pytest.mark.parametrize("proposal", [None, "live", "deleted"])
-@pytest.mark.parametrize("columns", [{}, _PROPOSED, _VERIFIED, {**_PROPOSED, **_VERIFIED}])
+@pytest.mark.parametrize(
+    "columns", [{}, {"user_id": ""}, _PROPOSED, _VERIFIED, {**_PROPOSED, **_VERIFIED}]
+)
 async def test_a_hidden_versions_text_is_refused_as_its_commit_refuses_another_text(
     monkeypatch: pytest.MonkeyPatch,
     written: str,
@@ -645,7 +647,8 @@ async def test_a_hidden_versions_text_is_refused_as_its_commit_refuses_another_t
     if proposal:
         gone = None if proposal == "live" else datetime(2026, 1, 1)
         name = "ns" if held != "ns" else shadow_of("ns")
-        heads.append(_row(namespace=name, value="Later.", tombstoned_at=gone, **_PROPOSED))
+        other = {"user_id": hidden.user_id, "tombstoned_at": gone, **_PROPOSED}
+        heads.append(_row(namespace=name, value="Later.", **other))
     row = {"namespace": written, "status": "active", "requires_review": False}
     row |= {"verified_by": "", "verified_at": None, "verified_sha256": ""}
     repeats, another = (_next(hidden, value=v, **row) for v in (_NEW, _OLD))

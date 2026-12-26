@@ -10,7 +10,7 @@ from server.core.hashing import sha256_value
 from server.core.repo_base import _CHClient
 from server.memory.domain.admission import admit
 from server.memory.domain.labels import Pair
-from server.memory.domain.proposal_review import other_name, row_identity, served_sha256
+from server.memory.domain.proposal_review import other_name, served_sha256
 from server.memory.domain.protection import person_verified
 from server.memory.store import protection_gate, review_gate, suite_gate
 from server.memory.store.reads import memory_rows_by_identity_keys
@@ -39,7 +39,7 @@ async def admit_early(
     current = await memory_rows_by_identity_keys(
         [key, other_name(key)], ch=ch, sequential=True, include_tombstoned=True
     )
-    hidden = {row_identity(h) for h in pair.hidden}
+    hidden = {identity_key(h) for h in pair.hidden}
     heads = {k: _of_another_text(h, row) if k in hidden else h for k, h in current.items()}
     async with protection_gate.refusals():
         admit(
