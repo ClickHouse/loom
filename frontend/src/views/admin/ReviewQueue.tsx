@@ -564,10 +564,12 @@ export function tabWork(work: Work, kinds: readonly string[]): "hidden" | "unkno
   return n === 0 && capped ? "unknown" : { n, capped, settleRole: "" };
 }
 
-/** Whether the Reports tab's count is answer reports alone: no knowledge report waits. */
+/** Whether the Reports tab's count is answer reports alone: the knowledge reports are
+ *  counted, exactly, as none. A count that failed, is unknown or is a floor may hide some. */
 export function onlyAnswerReports(work: Work): boolean {
   if (work === null || work === "failed") return false;
-  return (work.counts.report?.n ?? 0) === 0 && (work.counts.answer_report?.n ?? 0) > 0;
+  const reports = work.counts.report;
+  return reports?.n === 0 && !reports.capped && (work.counts.answer_report?.n ?? 0) > 0;
 }
 
 /** Whether a To decide tab's count says something waits in it. */

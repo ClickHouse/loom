@@ -1656,9 +1656,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # (`identity: answer_reach_unverified`). A close it leaves unverified refuses with a
         # 503 (BACKEND_UNAVAILABLE), which the request's row already counts as the server's.
         ("server/assistant/app/feedback.py", "_reach_of", never),
-        # A person's `wrong` is stored either way; this picks whether a review draft is
-        # filed on a cited item, which it is only where the labeler reads now.
-        ("server/knowledge/app/reports.py", "_file_answer_draft", never),
+        # A person's `wrong` is stored either way; this picks whether review drafts are
+        # filed in a cited item's namespace, which they are only where the labeler reads now.
+        ("server/knowledge/app/reports.py", "_takes_drafts", never),
     }
 
 

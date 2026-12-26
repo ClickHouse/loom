@@ -452,6 +452,14 @@ async def test_only_a_persons_wrong_drafts_and_a_persons_thumbs_down_note_waits(
     assert current_budget_shape() == (feedback.DRAFTS_SHAPE if drafts else "")
 
 
+async def test_a_wrong_citing_nothing_to_draft_on_keeps_the_base_budget(world: World) -> None:
+    """Fails when a person's `wrong` that files no draft is held to the drafts' budget,
+    which would hide a slow label of it."""
+    world.answers(_answer_row(citations=[("memory", HOME, "refunds/cutoff", 2, -1, 0, "")]))
+    out = await world.submit(_auth(ASKER), label="wrong")
+    assert (out.drafts_opened, world.drafted, current_budget_shape()) == (0, [], "")
+
+
 async def test_a_wrong_files_one_draft_per_verified_cited_version(world: World) -> None:
     world.answers(
         _answer_row(

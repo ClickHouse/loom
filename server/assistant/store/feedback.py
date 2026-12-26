@@ -109,7 +109,10 @@ LIMIT {{limit:UInt32}}"""
 # each). Filters on a label read that label, so a run a person marked `correct` is never
 # listed under `wrong` because automation said so. A close copies its label's `ts`, so
 # the version breaks the tie. Every row of a run carries its answer's `answered_at`, so
-# grouping on it keeps one row per run and lets the cursor compare stored columns.
+# grouping on it keeps one row per run and lets the cursor compare stored columns. The
+# PREWHERE holds sort-key columns only, as `_OPEN_REPORTS_FROM`'s does, so the answer rows,
+# which carry the citations, are dropped before FINAL merges, also over the whole
+# retention an `open_only` page reads.
 _PERSON: Final = "kind = 'label' AND labeler_kind = 'person' AND label != 'retracted'"
 _AUTOMATION: Final = "kind = 'label' AND labeler_kind = 'automation' AND label != 'retracted'"
 _JUDGE: Final = "kind = 'judge' AND label != 'retracted'"
@@ -126,8 +129,8 @@ SELECT answered_at, run_id,
        multiIf(persons > 0, 'person', autos > 0, 'automation',
                judges > 0, 'judge', '') AS effective_kind
 FROM {TABLE} FINAL
-WHERE org = {{org:String}} AND namespace = {{ns:String}} AND kind IN ('label', 'judge')
-  AND answered_at >= {{since:DateTime64(3)}} AND answered_at < {{until:DateTime64(3)}}
+PREWHERE org = {{org:String}} AND namespace = {{ns:String}} AND kind IN ('label', 'judge')
+WHERE answered_at >= {{since:DateTime64(3)}} AND answered_at < {{until:DateTime64(3)}}
   AND {LIVE_ROWS_SQL}"""
 # The optional pieces of the page, each a whole clause; every value is a parameter.
 _ONE_RUN: Final = " AND run_id = {run_id:String}"

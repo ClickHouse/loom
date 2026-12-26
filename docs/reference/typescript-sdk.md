@@ -404,8 +404,10 @@ cannot read, of another org, past retention or with no record throws the 404
 `RESOURCE_NOT_FOUND` of a missing run. A note longer than `completion.feedbackNoteChars`
 (the server's `answer_feedback_note_chars`, 2,000 by default) throws the 422 with `reason`
 `note_too_long` and the `limit`; it is never cut. It resolves to the server's output
-(`AnswerFeedback`: `run_id`, `label`, `labeler_kind`, `person` or `automation`, and
-`recorded_at`).
+(`AnswerFeedback`: `run_id`, `label`, `labeler_kind`, `person` or `automation`,
+`recorded_at`, `drafts_opened`, the review drafts a person's `wrong` filed or found on the
+cited items, and `answer_report`, whether the label waits for the namespace's admins). An
+older server sends neither of the last two.
 
 ### Audience labels
 

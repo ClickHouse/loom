@@ -2278,9 +2278,13 @@ a label. Each draft is filed under the server's own actor `process:answer-feedba
 again and a user erasure removes it. Its problem text names the run and where a note can
 be read, never the note or the namespace the answer was asked in. An item is skipped when
 the labeler does not read its namespace now, when that namespace's history rules deny the
-call (a draft is written there, so they judge it as the home namespace's rules did), or
-when a read of it now no longer finds the cited version (or the cited copy of a
-document). The same label repeated files nothing new, as the problem text is the same.
+call, or when a read of it now no longer finds the cited version (or the cited copy of a
+document). The rules of an item's namespace judge the call as a write, since the draft is
+written there: rules that cannot be evaluated refuse the draft, as they refuse a report
+filed there, also in the namespace the answer was asked in, whose rules admitted the
+label itself as a viewer's call. Each namespace is judged once a label, so a denial
+skips every item in it. The same label repeated files nothing new, as the problem text
+is the same.
 The submit answers `drafts_opened`, how many drafts it filed or found on the items it did
 not skip; a skipped item counts none, even when an earlier submit filed its draft.
 Automation's and the judge's labels open none.

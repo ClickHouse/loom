@@ -125,6 +125,18 @@ def test_every_read_keeps_a_row_within_both_retention_bounds() -> None:
     assert "toIntervalDay(retention_days) > now()" in feedback_store.LIVE_ROWS_SQL
 
 
+def test_a_prewhere_names_only_sort_key_columns() -> None:
+    """Fails when a statement's PREWHERE holds a column outside the sort key. PREWHERE is
+    read before FINAL merges, so a condition on a column the versions of a row differ in,
+    such as a close's `closed_at`, would let through the version a newer one replaces."""
+    [key] = re.findall(r"^ORDER BY \(([^)]*)\)", DDL, re.M)
+    sort_key = {c.strip() for c in key.split(",")}
+    for sql in (feedback_store._OPEN_REPORTS_FROM, feedback_store._PAGE_SELECT):
+        [prewhere] = re.findall(r"^PREWHERE (.*)$", sql, re.M)
+        columns = set(re.findall(r"\b(\w+) (?:=|IN) ", prewhere))
+        assert columns and columns <= sort_key, prewhere
+
+
 async def test_the_answer_lookup_is_a_sequential_decision_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

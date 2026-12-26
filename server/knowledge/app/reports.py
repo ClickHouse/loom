@@ -862,44 +862,57 @@ async def file_answer_drafts(
 ) -> int:
     """The review drafts a person's `wrong` label on an answer's run opens: one open
     `incorrect` report per target, in the target's namespace, filed under
-    `ANSWER_FEEDBACK_ACTOR` with the labeler as its reporter. A target is skipped when the
-    labeler does not read its namespace now, or when a read of it now no longer holds the
-    cited version (and the cited copy, when the answer read one). A memory target is read
-    as a namespace-wide `memory.get` reads it, so a person's own row never takes a draft
-    from someone else's label. The problem text names the run, so a repeat of the label
-    files nothing new. Returns how many targets hold a draft this call filed or found; a
-    target skipped counts none, even when an earlier call filed its draft. A target whose
-    namespace's history rules deny the call, or whose reads or filing meet an erasure, an
-    overload or an unavailable backend, is skipped and logged by the error's class: the
-    label is stored already, and the other targets still take theirs."""
+    `ANSWER_FEEDBACK_ACTOR` with the labeler as its reporter. A target is skipped when its
+    namespace takes no drafts (`_takes_drafts`), or when a read of it now no longer holds
+    the cited version (and the cited copy, when the answer read one). A memory target is
+    read as a namespace-wide `memory.get` reads it, so a person's own row never takes a
+    draft from someone else's label. The problem text names the run, so a repeat of the
+    label files nothing new. Returns how many targets hold a draft this call filed or
+    found; a target skipped counts none, even when an earlier call filed its draft. A
+    target whose checks, read or filing meet an erasure, an overload or an unavailable
+    backend is skipped and logged by the error's class: the label is stored already, and
+    the other targets still take theirs."""
     held = 0
     started_s = int(time.time())
+    # Each namespace is decided once: the gate asks a namespace once a call, so a later
+    # target there would pass a rule that denied the first.
+    takes: dict[str, bool] = {}
     for target in targets:
         try:
-            if await _file_answer_draft(org, run_id, target, labeler, started_s):
+            if target.namespace not in takes:
+                takes[target.namespace] = await _takes_drafts(org, target.namespace)
+            if takes[target.namespace] and await _file_answer_draft(
+                org, run_id, target, labeler, started_s
+            ):
                 held += 1
-        except (
-            ErasureRunningError,
-            OverloadedError,
-            BackendUnavailableError,
-            policy_gate.PolicyForbiddenError,
-        ) as e:
+        except (ErasureRunningError, OverloadedError, BackendUnavailableError) as e:
             log.info("answer draft skipped: %s", type(e).__name__)
     return held
+
+
+async def _takes_drafts(org: str, namespace: str) -> bool:
+    """Whether a person's `wrong` files review drafts in `namespace`: the labeler reads it
+    now, and its history rules admit the label's call there judged as a write, since the
+    drafts are written there, so a rule set that cannot be evaluated refuses them as it
+    refuses a report filed there. A denial is logged by its class."""
+    from server.auth.authz import row_in_scope
+    from server.operations.base import Role
+
+    if not await row_in_scope(org, namespace, Role.VIEWER, hides_answer=False):
+        return False
+    try:
+        await policy_gate.gate_namespace("assistant.feedback.submit", org, namespace, as_write=True)
+    except policy_gate.PolicyForbiddenError as e:
+        log.info("answer draft skipped: %s", type(e).__name__)
+        return False
+    return True
 
 
 async def _file_answer_draft(
     org: str, run_id: str, target: CitedItem, labeler: str, started_s: int
 ) -> bool:
-    """`file_answer_drafts` for one target: whether its draft exists now."""
-    from server.auth.authz import row_in_scope
-    from server.operations.base import Role
-
-    if not await row_in_scope(org, target.namespace, Role.VIEWER, hides_answer=False):
-        return False
-    # The draft is written in the item's namespace, so that namespace's rules judge the
-    # label's call too, as the home namespace's did before the label was stored.
-    await policy_gate.gate_namespace("assistant.feedback.submit", org, target.namespace)
+    """`file_answer_drafts` for one target in a namespace that takes drafts: whether its
+    draft exists now."""
     row = {
         **blank_version(org, target.namespace, labeler),
         "kind": "incorrect",

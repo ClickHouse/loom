@@ -96,13 +96,13 @@ _LABELER_KINDS: frozenset[str] = frozenset(get_args(LabelerKind))
 # A run's answer row as the list reads it, and its citations.
 type _Answer = tuple[Mapping[str, Any], list[CitedItem]]
 # A close by an admin who does not read every namespace the answer read: it names none.
-CLOSE_NOTE_UNREADABLE = (
+CLOSE_NOTE_UNREADABLE: Final = (
     "only an admin who reads every namespace this answer read can close its report"
 )
 # A close reads the erasure ledger once for each namespace whose erasure deletes the label.
 _ERASURE_CHECKS_AT_ONCE: Final = 8  # not a setting: one call's fan-out
 # The budget shape of a submit that files review drafts (`OP_SHAPE_BUDGETS_P99_MS`).
-DRAFTS_SHAPE = "drafts"
+DRAFTS_SHAPE: Final = "drafts"
 
 
 @dataclass(frozen=True, slots=True)
@@ -288,10 +288,15 @@ async def handle_assistant_feedback_submit(
     await feedback_store.insert_rows([row])
     metrics.record_answer_feedback(label=input.label, labeler_kind=labeler.kind)
     drafts = 0
-    if labeler.kind == "person" and input.label == "wrong":
+    # Only a submit that files drafts is held to their shape's budget.
+    if (
+        labeler.kind == "person"
+        and input.label == "wrong"
+        and (targets := draft_targets(record.citations))
+    ):
         note_budget_shape(DRAFTS_SHAPE)
         drafts = await reports.file_answer_drafts(
-            input.org, input.run_id, draft_targets(record.citations), labeler=labeler.key
+            input.org, input.run_id, targets, labeler=labeler.key
         )
     return AssistantFeedbackSubmitOutput(
         run_id=input.run_id,

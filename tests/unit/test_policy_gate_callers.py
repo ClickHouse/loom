@@ -45,9 +45,10 @@ ASKS: dict[tuple[str, str], tuple[str, str]] = {
 # one the call names (`gate_namespace`), and which namespace that is.
 NAMESPACE_ASKS: dict[tuple[str, str], str] = {
     (GATE_FILE, "gate_row"): "the namespace of the row the call acts on, which the handler noted",
-    ("server/knowledge/app/reports.py", "_file_answer_draft"): (
+    ("server/knowledge/app/reports.py", "_takes_drafts"): (
         "the namespace of each item a person's `wrong` on an assistant answer files a review "
-        "draft in, once the labeler passed the viewer check there and before the item is read"
+        "draft in, judged as a write, once the labeler passed the viewer check there and "
+        "before any item there is read"
     ),
     ("server/knowledge/app/fetch_items.py", "authorize_items"): (
         "each other namespace an item of a `knowledge.get` of several documents is read in, "

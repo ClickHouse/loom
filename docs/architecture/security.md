@@ -2470,8 +2470,9 @@ answer's home namespace once it has admitted the caller to label the run and che
 there as a viewer; a run's asker or audience member that check refuses labels it, and the
 call is filed under no namespace, while one that check cannot verify is refused 503. For a
 person's `wrong` it also asks for the namespace of each item it files a review draft in,
-once the labeler passed the viewer check there and before the item is read; a draft a rule
-there denies is not filed, and the stored label stands. The handler of
+the home namespace included, judged as a write, once the labeler passed the viewer check
+there and before any item there is read; no draft is filed there when a rule denies it or
+the rules cannot be evaluated, and the stored label stands. The handler of
 `assistant.feedback.close` asks for the answer's home namespace once it has admitted the
 caller there as an admin. A call to such an op whose handler admits the caller on no
 single namespace is judged by no namespace's rules
@@ -2484,7 +2485,8 @@ the record is found: for a read of one address before the record is served, and 
 entity item before it reads any item of the call. In `enforce`:
 
 - a denial is 403 `POLICY_FORBIDDEN`;
-- an evaluation error denies a write-shaped op (`writer` or above) and allows a read.
+- an evaluation error denies a write-shaped op (`writer` or above) and a review draft, and
+  allows a read.
 
 A `breadth_within` rule, over `loom.memory_exposures`, caps how much of a namespace one
 credential is shown per window. A call files its exposure rows under the agent of its

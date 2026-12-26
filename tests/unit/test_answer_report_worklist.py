@@ -30,7 +30,7 @@ from tests.unit import clickhouse_local
 from tests.unit.ch_fake import RecordingCH
 
 ORG, HOME = "acme", "support"
-RUN_A, RUN_B, RUN_C = ("assistant-" + c * 32 for c in "abc")
+RUN_A, RUN_B, RUN_C, RUN_D = ("assistant-" + c * 32 for c in "abcd")
 AT = datetime(2026, 3, 1, 12, 0)
 RETENTION = 90
 
@@ -148,8 +148,8 @@ def _value(
 
 
 def _seed(now: datetime) -> tuple[list[str], dict[str, str]]:
-    """Three runs answered in the hour before `now`; the labels that wait, by labeler."""
-    a, b, c = (now - timedelta(minutes=50 - 10 * i) for i in range(3))
+    """Four runs answered in the hour before `now`; the labels that wait, by labeler."""
+    a, b, c, d = (now - timedelta(minutes=50 - 10 * i) for i in range(4))
     values = [
         # Waits: a person's wrong with a note.
         _value(RUN_A, a, "ada", "wrong", note="cutoff moved", minutes=1),
@@ -166,6 +166,9 @@ def _seed(now: datetime) -> tuple[list[str], dict[str, str]]:
         _value(RUN_C, c, "fay", "wrong", note="old", version=5, minutes=2),
         _value(RUN_C, c, "fay", "wrong", note="old", closed=True, version=6, minutes=2),
         _value(RUN_C, c, "fay", "partly_correct", note="new", version=9, minutes=3),
+        # Closed, and the run's only label: the run holds no label that waits.
+        _value(RUN_D, d, "gus", "wrong", note="stale", version=5, minutes=1),
+        _value(RUN_D, d, "gus", "wrong", note="stale", closed=True, version=6, minutes=1),
     ]
     insert = f"INSERT INTO loom.answer_feedback ({_COLUMNS}) VALUES " + ", ".join(values)
     return [clickhouse_local.ddl("answer_feedback"), insert], {
@@ -217,7 +220,8 @@ async def test_the_list_keeps_only_the_runs_holding_a_waiting_label(local: dict[
         "retention": 365,
     }
     every = await feedback_store.page_runs(ORG, HOME, **args)
-    assert {p["run_id"] for p in every} == {RUN_A, RUN_B, RUN_C}
+    assert {p["run_id"] for p in every} == {RUN_A, RUN_B, RUN_C, RUN_D}
+    # The PREWHERE runs before FINAL merges: a closed copy still hides the label it closed.
     waiting = await feedback_store.page_runs(ORG, HOME, **args, open_only=True)
     assert [p["run_id"] for p in waiting] == [RUN_C, RUN_A]
 
