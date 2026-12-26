@@ -208,15 +208,14 @@ function appendLine(file, raw) {
   throw Object.assign(new Error(`${file} was moved or cut short again and again while appended`), { code: "EMOVED" });
 }
 
-/** `list` without a second copy of a write (one Idempotency-Key of one server
- *  and token), the first kept: a failed put-back can leave a line both in the
- *  spool and in the claim it came from. */
+/** One write's identity: one Idempotency-Key of one server and token. */
+const idOf = ({ line }) => `${line.srv}|${line.tid}|${line.key}`;
+
+/** `list` without a second copy of a write, the first kept: a failed put-back
+ *  can leave a line both in the spool and in the claim it came from. */
 function distinct(list) {
   const seen = new Set();
-  return list.filter((l) => {
-    const id = `${l.line.srv}|${l.line.tid}|${l.line.key}`;
-    return !seen.has(id) && seen.add(id);
-  });
+  return list.filter((l) => !seen.has(idOf(l)) && seen.add(idOf(l)));
 }
 
 /** Drop what is no line, a second copy or expired; then, only when what is left is past
@@ -718,6 +717,8 @@ export function sweepExpiredSpools({ tmp = os.tmpdir(), now = Date.now() } = {})
     for (const { file, st } of ownFilesAnyLinks(tmp, SPOOL_TMP_RE)) {
       if (now - st.mtimeMs >= TMP_STALE_MS) removeFile(file);
     }
+    // Across files: a spool and a claim can hold one write, which is one drop.
+    const counted = new Set();
     for (const { name, file, st } of ownFiles(tmp, SPOOL_RE, CLAIM_RE)) {
       // A young claim (ctime, the rename's) is a live replayer's or trim's: taking it counts its lines twice.
       if (CLAIM_RE.test(name) && !claimStale(st, now)) continue;
@@ -729,11 +730,13 @@ export function sweepExpiredSpools({ tmp = os.tmpdir(), now = Date.now() } = {})
       if (!read) continue; // unreadable: the claim stays, and a later sweep takes it over
       const fresh = [];
       const ids = new Map();
-      for (const l of distinct(read.map(parsed).filter(Boolean))) {
+      for (const l of read.map(parsed).filter(Boolean)) {
         if (now - l.ts <= MAX_AGE_MS) {
           fresh.push(l);
           continue;
         }
+        if (counted.has(idOf(l))) continue;
+        counted.add(idOf(l));
         const id = `${l.line.srv}|${l.line.tid}`;
         ids.set(id, { srv: l.line.srv, tid: l.line.tid, n: (ids.get(id)?.n ?? 0) + 1 });
       }

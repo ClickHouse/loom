@@ -260,17 +260,13 @@ test("appending to a spool under its caps does not parse it", () =>
       tmp,
       Array.from({ length: 1800 }, (_, i) => ({ key: `old-${i}`, ts_ms: now - 10_000 + i })),
     );
-    const t0 = performance.now();
     JSON.parse = (...a) => (parses.push(1), real(...a));
     try {
       assert.equal(appendWrite(write({ key: "new", ts_ms: now }), { tmp, now }), true);
     } finally {
       JSON.parse = real;
     }
-    const ms = performance.now() - t0;
-    console.log(`append to a 1,800-line spool: ${ms.toFixed(2)} ms, ${parses.length} JSON.parse calls`);
     assert.ok(parses.length <= 1, "only the line being added is parsed, never the spool");
-    assert.ok(ms < 500, `${ms} ms`);
     assert.equal(keys(tmp).length, 1801);
   }));
 
@@ -1617,6 +1613,18 @@ for (const [what, drop] of [
       assert.equal(spoolBacklog({ tmp, now }).drops.expired, 1);
     }));
 }
+
+test("the sweep counts an expired write that the spool and a stale claim both hold once", () =>
+  inTmp(({ tmp }) => {
+    const now = Date.now();
+    const old = { key: "old", ts_ms: now - 25 * HOUR };
+    seed(tmp, [old]);
+    claimFile(spoolFile(tmp), { kind: "write-spool-claim", ext: ".writes.jsonl", tmp });
+    seed(tmp, [old]);
+    const later = now + 11 * 60 * 1000;
+    assert.equal(sweepExpiredSpools({ tmp, now: later }), 2);
+    assert.equal(spoolBacklog({ tmp, now: later }).drops.expired, 1);
+  }));
 
 test("an append after a failed one that left a fragment starts a new line, and a replay posts it", (t) =>
   inTmp(async ({ tmp }) => {

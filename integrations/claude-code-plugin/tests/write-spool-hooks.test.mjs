@@ -200,7 +200,7 @@ async function until(pred, ms = 5000) {
 }
 /** Whether `hook`, a running hook, exits while `loom` keeps back the answer to
  *  the write `key` that its replayer posts; false once HOLD_MS passed since that
- *  write arrived. The answer is released in every case. */
+ *  write arrived. In every case the answer is released and the hook has exited. */
 async function exitsUnanswered(hook, loom, key) {
   const done = new AbortController();
   const { signal } = done;
@@ -213,6 +213,7 @@ async function exitsUnanswered(hook, loom, key) {
   } finally {
     done.abort();
     loom.release();
+    await hook;
   }
 }
 /** Replay `box`'s spool in this process against `url`, as the replayer will. */
@@ -491,8 +492,8 @@ test("cost.record_turns that times out keeps its 1.5 s bound and is spooled", as
     const r = await stop(box, loom.url, { LOOM_HOOK_TIMEOUT_MS: "8000", LOOM_HOOK_EXIT_MS: "8000" });
     assert.deepEqual([r.code, r.stdout], [0, ""]);
     // How long the hook left its request open, without the time the hook took to start and to exit.
+    assert.ok(await until(() => loom.ofOp("cost.record_turns")[0]?.openMs > 0));
     const [sent] = loom.ofOp("cost.record_turns");
-    assert.ok(await until(() => sent.openMs > 0));
     assert.ok(sent.openMs < 5000, `closed after ${sent.openMs} ms, not at the 1500 ms bound`);
     const [line] = spooled(box);
     assert.equal(line.op, "cost.record_turns");
