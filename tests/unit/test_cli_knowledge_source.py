@@ -773,6 +773,18 @@ def test_dry_run_calls_the_preview_operation(
         (404, {}, 2, "This server cannot preview; nothing was written."),
         (
             404,
+            {
+                "detail": {
+                    "code": "UNKNOWN_OP",
+                    "message": "no operation 'knowledge.source.worker_assign_preview'",
+                    "did_you_mean": [],
+                }
+            },
+            2,
+            "This server cannot preview; nothing was written.",
+        ),
+        (
+            404,
             {"detail": {"code": "NAMESPACE_NOT_FOUND", "message": "no namespace 'fleet-scout'"}},
             1,
             "knowledge.source.worker_assign_preview → HTTP 404 NAMESPACE_NOT_FOUND: "
@@ -786,7 +798,7 @@ def test_dry_run_calls_the_preview_operation(
             "managed by host",
         ),
     ],
-    ids=["no-such-path", "no-such-method", "no-detail", "coded-404", "refusal"],
+    ids=["no-such-path", "no-such-method", "no-detail", "unknown-op", "coded-404", "refusal"],
 )
 def test_an_unknown_operation_is_reported_as_nothing_written(
     monkeypatch: pytest.MonkeyPatch,
@@ -804,9 +816,13 @@ def test_an_unknown_operation_is_reported_as_nothing_written(
     printed = capsys.readouterr()
     assert printed.out == "" and printed.err.strip() == line
     assert [call["op"] for call in sent] == ["knowledge.source.worker_assign_preview"]
-    # The assignment itself keeps its one line for the same answer.
+    # The assignment prints its own refusal line for the same answer, then, from a server
+    # that does not serve the op, that it does not.
     assert run_source(ASSIGN) == 1
-    assert "cannot preview" not in capsys.readouterr().err
+    refusal, *rest = capsys.readouterr().err.splitlines()
+    assert refusal.startswith(f"knowledge.source.worker_assign → HTTP {status}")
+    unserved = cli.UNSERVED_LINE.format(op="knowledge.source.worker_assign")
+    assert rest == ([unserved] if code == 2 else [])
 
 
 @pytest.mark.parametrize(
@@ -1936,10 +1952,10 @@ def test_list_says_how_long_a_rolling_source_keeps_its_copies(
     # Once the governance pass read its copies: the oldest's age and those removed.
     swept = {**sync, "max_derived_age_s": 25 * 86400 + 3600, "purged_unrederived": 3}
     assert _list_lines(monkeypatch, capsys, {**decks, "sync": swept}) == [
-        "decks: 28-day window: 12 copies re-derived; oldest copy 25 d; 3 removed unrederived"
+        "decks: 28-day window: 12 copies re-derived; oldest copy 25 days 1 h; 3 removed unrederived"
     ]
-    # Under a day the age is in hours.
-    for age, words in ((5 * 3600 + 60, "5 h"), (59 * 60, "<1 h")):
+    # The age in its two largest units, as every age `list` prints.
+    for age, words in ((5 * 3600 + 60, "5 h 1 min"), (59 * 60, "59 min")):
         young = {**sync, "max_derived_age_s": age}
         assert _list_lines(monkeypatch, capsys, {**decks, "sync": young}) == [
             f"decks: 28-day window: 12 copies re-derived; oldest copy {words}"

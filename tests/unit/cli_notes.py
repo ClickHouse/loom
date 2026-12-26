@@ -1,7 +1,8 @@
 """The two keys any answer served over HTTP can carry, as the tests of the SDK's commands
 add them to a scripted answer, and the lines a text command prints for them on standard
-error; the answer of an older server to a command that sent a field it does not know; and
-a fake server for each package's commands (`sdk_answers`, `server_answers`)."""
+error; the answer of an older server to a command that sent a field it does not know, and
+of one that re-queued failed items; and a fake server for each package's commands
+(`sdk_answers`, `server_answers`)."""
 
 from __future__ import annotations
 
@@ -18,6 +19,9 @@ IGNORED_NOTE, DEGRADED_NOTE = NOTES.splitlines()
 # The answer of a server a release behind to a command that sent `retention`: it names the
 # one field it did not apply.
 UNAPPLIED: dict[str, Any] = {"ignored_args": ["retention"]}
+# The answer of a server that gave the items of the failure classes a retry named one more
+# try: how many of each.
+REQUEUED: dict[str, Any] = {"requeued": {"item": 0, "dependency": 12}}
 
 
 def in_calls(note: str, calls: int) -> str:

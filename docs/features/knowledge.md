@@ -4063,9 +4063,11 @@ fetches it. `retry` is a namespace administrator's, refused (`VALIDATION_FAILED`
 items the server does not keep. When a dependency recovers, the next clean turn of a
 source holding items given up because that dependency failed records the same request
 with `["dependency"]` itself. From the command line,
-`loom call knowledge.source.sync_now --namespace <ns> name=<source> retry:='["dependency"]'`
-sends it; on the dashboard, Health → Sources shows **Retry failed** on a source with
-failed items to a namespace admin, one entry per class. A mirrored source keeps its
+`loom knowledge source sync-now --retry dependency` sends it (below), and
+`loom call knowledge.ingest_retry --namespace <ns> ingestion_id=<id>` runs one failed
+upload job again ([retrying a failed job](#retrying-a-failed-job)); on the dashboard,
+Health → Sources shows **Retry failed** on a source with failed items to a namespace
+admin, one entry per class. A mirrored source keeps its
 failed items under its mirror, and its `sync` shows no counts (`failed_counts` is null),
 so its row has no **Retry failed**: `sync_now` with `retry` re-queues its items, and the
 answer's `requeued` is null, as its counts would describe what the mirror holds.
@@ -4101,6 +4103,79 @@ sync and stored worker copies are on). For a worker source it adds the sentence 
 answer's `copies`, and its dialog offers a registration no full listing, which the server
 ignores for one. A refresh of a source that was paused after the list was read is refused
 with `SOURCE_PAUSED` and reads "Paused: resume it first."
+
+**Qualifying a source's spec.** `--qualify` asks the worker of a source assigned to a
+worker subject to qualify the source's spec at its next claim
+([qualification](../architecture/source-contract.md#qualification)). The command then
+reads `knowledge.source.inspect` every 10 seconds, up to `--wait` seconds (600 by
+default, at most 3600), and once the report lands it prints each declared capability
+word as `proven <day>`, `failed: <rule>`, `not proven: <reason>` or
+`declared, not proven yet`, then the link pattern's fixture check:
+
+```bash
+loom knowledge source sync-now --namespace docs --name decks --qualify
+```
+
+```text
+source: decks
+sync enabled on the server: yes
+starts: at the sync worker's next pass (an assigned source: at its worker subject's next claim)
+Stored copies are kept.
+waiting up to 10 min for the qualification report, checking every 10 s; Ctrl-C stops waiting and keeps the request
+qualification: live at 2026-12-01 09:30 UTC (API version 2024-06)
+listing: proven 2026-12-01
+list_changes: failed: cursor_gap
+facets: declared, not proven yet
+```
+
+The `waiting` line goes to standard error. `--wait 0` returns once the request is
+recorded, and Ctrl-C, or a read of the source that fails, stops the wait; either way the
+request stays recorded and `loom knowledge source inspect` shows the report when it
+lands. A report that fails a word is a result, not a refusal. A native kind's words are
+proven by the release's conformance run, so for one the command prints them from the
+first read and asks for nothing. With `--json` it prints the last answer of each op it
+called, under the op's name.
+
+To change a source's spec, mount the revision beside the assigned one and qualify it
+with `--qualify --profile-digest <sha256>`: the command waits for that revision's
+report and ends with `approvable: yes` or `approvable: no (<reason>)`. Then
+`loom knowledge source assign`, with the source's assignment and
+`--profile-digest <sha256>`, sent by the account that assigned the source, approves the
+revision. Until the revision qualifies, the server refuses that approval with 422
+`BAD_CONFIG` and one of three reasons, which the command prints before it exits 1:
+`revision_unqualified` (no report of the revision yet), `link_pattern_failed` (its link
+pattern failed its fixture check or was never checked) and `rung_unproven` (it does not
+prove the words of a rung chosen for one of its data sets). `--dry-run` asks the same
+question without assigning.
+
+**Retrying failed items from the command line.** `--retry dependency`, `--retry item` or
+`--retry item,dependency` sends `sync_now` with `retry`, which gives the items given up
+with those failure classes one more try, and prints the answer's `requeued` counts
+(`requeued: 0 item, 12 dependency`), or `requeued: not counted for this source` for a
+mirrored source, whose answer counts none. `--retry` and `--qualify` exclude each
+other and `--accept-absent`, and neither runs with `--full`.
+
+The command exits 0 once the request is recorded or the report printed, 1 when the
+server refused the request or served it without `qualify`, `profile_digest` or `retry`
+(`not applied by this server: <field>; try again after the upgrade` on standard error),
+when the source's contract could not be read, and when a wait timed out or was stopped,
+and 2 for flags it cannot run as given. A server that does not serve an op answers 404
+`UNKNOWN_OP`, or, as an older build does, a 404 or 405 with no Loom refusal, and the
+command adds `this server does not serve <op>; try again after the upgrade`.
+
+`loom knowledge source list` adds, on standard error, a contract line and a health line
+for each source whose entry carries them:
+
+```text
+wiki: contract: proven listing (2026-12-01), list_changes (2026-12-01); failed removal_evidence (cursor_gap); declared live_ops
+wiki: health behind; last synced 2026-12-13 15:05 UTC; success age 3 h 5 min (bound 2 h); failures: 3 failed (item) · 12 failed (dependency) · 5 queued
+```
+
+The contract line adds the link pattern's check, `requalify` when a run lost a word an
+earlier run proved, and whether a pending revision is approvable. The success age runs
+from the source's registration when no turn has succeeded yet. The health line adds
+`paused until <time>` while the upstream budget holds the source back, and the failures
+when the entry counts them.
 
 A turn lists the source's files. Its first turn, a turn `sync_now(full=true)` or an
 `update` asked for (a later `sync_now` without `full` leaves that request as it is) and

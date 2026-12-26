@@ -681,6 +681,24 @@
   },
   {
     "cli": "server",
+    "words": ["doctor"],
+    "ops": ["knowledge.vector_search_report"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["doctor", "--capacity", "--capacity-org", "acme", "--check", "--json"],
+    "answers": {
+      "knowledge.vector_search_report": {
+        "entries": [],
+        "next_cursor": null,
+        "last_pass_at": "2026-11-02T10:05:00Z",
+        "report_share": 0.8
+      }
+    },
+    "checks": "server.cli.doctor_capacity.vector_method_checks",
+    "other_checks": ["server.cli.doctor._run_doctor_checks", "server.cli.doctor_capacity._capacity"]
+  },
+  {
+    "cli": "server",
     "words": ["knowledge", "source", "import-archive"],
     "ops": ["knowledge.source.import_archive"],
     "json": true,
@@ -787,6 +805,63 @@
   },
   {
     "cli": "server",
+    "words": ["knowledge", "source", "sync-now"],
+    "ops": ["knowledge.source.inspect", "knowledge.source.sync_now"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "knowledge",
+      "source",
+      "sync-now",
+      "--org",
+      "acme",
+      "--namespace",
+      "docs",
+      "--name",
+      "decks",
+      "--qualify",
+      "--wait",
+      "0",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.source.inspect": {
+        "name": "decks",
+        "kind": "gdrive",
+        "contract": {
+          "version": 2,
+          "engine": "worker",
+          "spec_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "words": {
+            "listing": {
+              "declared": true,
+              "proven": true,
+              "proven_at": "2026-11-02T10:00:00Z",
+              "reason": ""
+            }
+          },
+          "lag_bounds": {
+            "content_s": 3600,
+            "permissions_s": 3600,
+            "discoverability_s": 3600,
+            "deletion_s": 86400
+          },
+          "terms": { "storage": "allowed" },
+          "credential_mode": "service",
+          "data_sets": [],
+          "qualification": {
+            "stage": "live",
+            "api_version": "",
+            "ran_at": "2026-11-02T10:00:00Z",
+            "requalify": false
+          }
+        }
+      },
+      "knowledge.source.sync_now": { "name": "decks", "enabled": true, "starts_after": "" }
+    }
+  },
+  {
+    "cli": "server",
     "words": ["knowledge", "source", "update"],
     "ops": ["knowledge.source.update"],
     "json": true,
@@ -836,6 +911,22 @@
             "trust": { "added": ["own_fields"] }
           }
         }
+      }
+    }
+  },
+  {
+    "cli": "server",
+    "words": ["knowledge", "vector-search", "report"],
+    "ops": ["knowledge.vector_search_report"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["knowledge", "vector-search", "report", "--org", "acme", "--json"],
+    "answers": {
+      "knowledge.vector_search_report": {
+        "entries": [],
+        "next_cursor": null,
+        "last_pass_at": "2026-11-02T10:05:00Z",
+        "report_share": 0.8
       }
     }
   },

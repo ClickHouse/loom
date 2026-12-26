@@ -54687,7 +54687,7 @@
             "list": {
              "prog": "loom knowledge source list",
              "usage": null,
-             "description": "List the namespace's sources, items and sync state (knowledge.source.list).",
+             "description": "List the namespace's sources, items and sync state, with each source's contract words and sync health (knowledge.source.list).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -57378,7 +57378,7 @@
             "sync-now": {
              "prog": "loom knowledge source sync-now",
              "usage": null,
-             "description": null,
+             "description": "Record a request to sync a source and print when its sync pass starts; nothing is fetched on the request (knowledge.source.sync_now). --qualify then waits for the qualification report (knowledge.source.inspect).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -57404,11 +57404,25 @@
                 "profile",
                 "name",
                 "full",
-                "accept_absent"
+                "accept_absent",
+                "qualify",
+                "retry",
+                "wait",
+                "profile_digest",
+                "json"
                ]
               }
              ],
-             "mutually_exclusive": [],
+             "mutually_exclusive": [
+              {
+               "required": false,
+               "dests": [
+                "accept_absent",
+                "qualify",
+                "retry"
+               ]
+              }
+             ],
              "arguments": [
               {
                "option_strings": [
@@ -57545,6 +57559,81 @@
                "type": null,
                "required": false,
                "help": "Run a full sync pass that may retire every document the source no longer lists. Use after `loom knowledge source list` shows a held retirement you have checked.",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--qualify"
+               ],
+               "dest": "qualify",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Ask the worker of a source assigned to a worker subject to qualify its spec at its next claim, wait for the report and print each declared word proven with its date or failed with its reason; a native kind's words are printed and nothing is asked",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--retry"
+               ],
+               "dest": "retry",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source_sync:retry_classes",
+               "required": false,
+               "help": "Give the items given up with these failure classes one more try: item, dependency, or both separated by a comma; prints how many were re-queued",
+               "metavar": "CLASSES"
+              },
+              {
+               "option_strings": [
+                "--wait"
+               ],
+               "dest": "wait",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source_sync:wait_seconds",
+               "required": false,
+               "help": "With --qualify: how long to wait for the report, 0 to 3600 (default 600); 0 returns once the request is recorded",
+               "metavar": "SECONDS"
+              },
+              {
+               "option_strings": [
+                "--profile-digest"
+               ],
+               "dest": "profile_digest",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source_sync:digest_hex",
+               "required": false,
+               "help": "With --qualify: the SHA-256 of a revision of the spec mounted beside the assigned one; waits for the revision's report and prints whether it can be approved, which `loom knowledge source assign --profile-digest` does",
+               "metavar": "DIGEST"
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print the op's answer as JSON; with --qualify, the last answer of each op under its name",
                "metavar": null
               }
              ]
@@ -57784,7 +57873,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "The approved reader profile's SHA-256",
+               "help": "The approved reader profile's SHA-256. On an assigned source another digest approves that revision of its spec, refused until the revision qualifies (sync-now --qualify --profile-digest)",
                "metavar": null
               },
               {
@@ -62433,7 +62522,7 @@
            "choices_help": [
             {
              "dest": "list",
-             "help": "List the namespace's sources, items and sync state (knowledge.source.list).",
+             "help": "List the namespace's sources, items and sync state, with each source's contract words and sync health (knowledge.source.list).",
              "metavar": "list"
             },
             {
@@ -62468,7 +62557,7 @@
             },
             {
              "dest": "sync-now",
-             "help": "Record a request to sync a source and print when its sync pass starts; nothing is fetched on the request (knowledge.source.sync_now).",
+             "help": "Record a request to sync a source and print when its sync pass starts; nothing is fetched on the request (knowledge.source.sync_now). --qualify then waits for the qualification report (knowledge.source.inspect).",
              "metavar": "sync-now"
             },
             {
@@ -63015,7 +63104,7 @@
             "report": {
              "prog": "loom knowledge vector-search report",
              "usage": null,
-             "description": null,
+             "description": "List the vector scopes past their method's report share, or whose graph is not helping their searches, ranked by their share of the scan CPU (knowledge.vector_search_report).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -75754,7 +75843,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "With --capacity: fail when a vector scope of --capacity-org (of every org without it) is past its method's threshold, or the vector method watch has not completed a pass in 15 minutes; warn when one is past its report share.",
+       "help": "With --capacity: fail when a vector scope's row of knowledge.vector_search_report, read from the stores, of --capacity-org (of every org without it) is past its method's threshold, or the vector method watch has not completed a pass in 15 minutes; warn when one is past its report share.",
        "metavar": null
       },
       {

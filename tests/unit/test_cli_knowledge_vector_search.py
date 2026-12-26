@@ -1,4 +1,4 @@
-"""`loom knowledge vector-search status|set`: the op body each command sends and what
+"""`loom knowledge vector-search status|set|report`: the op body each command sends and what
 it prints.
 
 A defect these fail on: a `set` without `--apply` that changes the method, an apply sent
@@ -8,8 +8,9 @@ their defaults (which a server a release behind ignores), a method outside the c
 set sent to the server, a `--json` that prints two documents or words the answer, a
 status that prints a class with no scope, drops a class default, a scope's warning or
 the org's budget line, a progress or cluster count printed where the answer holds none,
-an older server's status read as a namespace with no vectors, and a dry run that drops
-a figure or a warning's setting.
+an older server's status read as a namespace with no vectors or as the class asked for,
+a report a server does not serve read as a refusal alone, and a dry run that drops a
+figure or a warning's setting.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ import pytest
 
 from server.cli import knowledge_source
 from server.cli import knowledge_vector_search as cli
+from server.cli._client import not_applied_line
 from server.knowledge.domain.vector_search_option import duration_text, size
 from tests.unit.cli_notes import NOTED, NOTES
 
@@ -261,17 +263,18 @@ def test_a_refused_dry_run_sends_no_write(
 
 
 @pytest.mark.parametrize("json_flag", [(), ("--json",)], ids=["text", "json"])
-def test_a_server_that_ignores_the_class_gets_no_apply(
+def test_set_apply_after_an_unapplied_dry_run_sends_no_write(
     server: _Server, capsys: pytest.CaptureFixture[str], json_flag: tuple[str, ...]
 ) -> None:
     """A server a release behind ignores `vector_class` and would set the documents
-    method: the command stops after the dry run, with one sentence and no note."""
+    method: the command stops after the dry run with the not-applied line, no note, and
+    1."""
     dry = _set_answer(True, ignored_args=["vector_class", "zz_field"])
     server.answers = [(200, dry), (200, _set_answer(False))]
-    assert _run("set", "hnsw", "--class", "memory", "--apply", *json_flag) == 2
+    assert _run("set", "hnsw", "--class", "memory", "--apply", *json_flag) == 1
     assert server == [(SET, _body(method="hnsw", vector_class="memory", dry_run=True))]
     printed = capsys.readouterr()
-    assert printed.err == "The server does not take vector_class yet; nothing was changed.\n"
+    assert printed.err == not_applied_line(["vector_class"]) + "\n"
     if json_flag:
         assert json.loads(printed.out) == dry
     else:
@@ -313,6 +316,25 @@ def test_a_documents_call_goes_through_whatever_the_server_ignores(server: _Serv
 
 
 # --- JSON ---
+
+
+@pytest.mark.parametrize("json_flag", [(), ("--json",)], ids=["text", "json"])
+def test_status_with_a_class_an_older_server_ignored_exits_1(
+    server: _Server, capsys: pytest.CaptureFixture[str], json_flag: tuple[str, ...]
+) -> None:
+    """A server that ignored `vector_class` did not answer for the class asked for: the
+    command prints what it answered, then the not-applied line in place of a note, and
+    fails."""
+    answer = _status(ignored_args=["vector_class", "zz_field"])
+    server.answers = [(200, answer)]
+    assert _run("status", "--class", "memory", *json_flag) == 1
+    printed = capsys.readouterr()
+    notes = [] if json_flag else ["not applied by the server: zz_field"]
+    assert printed.err.splitlines() == [*notes, not_applied_line(["vector_class"])]
+    if json_flag:
+        assert json.loads(printed.out) == answer
+    # Without --class nothing was sent that the server could ignore.
+    assert _run("status") == 0
 
 
 def test_status_json_prints_the_answer(server: _Server, capsys: pytest.CaptureFixture[str]) -> None:
@@ -787,6 +809,23 @@ THRESHOLD: dict[str, Any] = {
     "flags": ["method_threshold_passed"],
     "evaluated_at": "2026-01-01T00:00:00Z",
 }
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [{"code": "UNKNOWN_OP", "message": "no such operation", "did_you_mean": []}, "Not Found"],
+)
+def test_report_against_a_server_without_the_op_exits_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], detail: object
+) -> None:
+    """A server without the op answers 404 `UNKNOWN_OP`, and an older build its
+    transport's 404, which names no Loom code."""
+    _report_server(monkeypatch, {"detail": detail}, status=404)
+    args = _parse_report("--org", "acme")
+    assert args.func(args) == 1
+    assert capsys.readouterr().err.splitlines()[-1] == knowledge_source.UNSERVED_LINE.format(
+        op=cli.REPORT_OP
+    )
 
 
 def test_status_prints_the_threshold_line_of_a_reported_scope(
