@@ -21381,8 +21381,13 @@ in ClickHouse as before.
      stored item keeps `boards` and the kind options keep `board_rules`, which N-1 reads
      nothing from; the board links stay as written until their item's deletion, since
      N-1's source removal retracts only its rules' rows, and N-1 never reads the board
-     state row. `tests/unit/test_knowledge_source_boards_wire.py` checks the gate; the
-     mixed-version gate does not check this rule.
+     state row. N's board step leaves a source whose state row a later build wrote, of a
+     version past `source_boards.VERSION` (`written_later`). Rolled back from a build
+     that raises that version, N lists and retracts none of such a source's boards, so a
+     board deselected meanwhile keeps its `member_of` links until that build serves
+     again; a raise keeps the state readable by N or accepts that freeze.
+     `tests/unit/test_knowledge_source_boards_wire.py` checks the gate; the mixed-version
+     gate does not check this rule.
 
 878. **The reads of a chunk's vector take it from a complete coded copy** (no
      migration): N's vector scans (at a past time, filtered, brute-force, literal, the

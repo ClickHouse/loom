@@ -401,7 +401,7 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
         lane.admitted.append(uri)
         raise Answered("unchanged", source_uri=uri)
     # As a put answers it: a copy past retention is left to the governance pass.
-    if await turns.kept_by_controls(turn, upload.date, holds_copy=functools.partial(lane.holds, i)):
+    if await turns.kept_by_controls(turn, upload.date, copy_held=functools.partial(lane.holds, i)):
         lane.admitted.append(uri)
         raise Answered("unchanged", source_uri=uri)
     if textual:
