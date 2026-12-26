@@ -64,8 +64,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, NamedTuple
 from urllib.parse import unquote, urlsplit
 
-from server.auth import machines
 from server.clients import recording
+from server.core import instances
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.errors import (
     ChecksRequiredError,
@@ -849,7 +849,7 @@ async def _turn(
         src,
         session,
         recording_links=links,
-        fleet_reads_options=await machines.fleet_at_cached(
+        fleet_reads_options=await instances.fleet_at_cached(
             recording_scope.RECORDING_CONTENT_MIGRATION
         ),
         follows_store=follows_store,

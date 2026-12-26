@@ -20,8 +20,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import machines
-from server.core import keyed_hash, leases
+from server.core import instances, keyed_hash, leases
 from server.core.errors import OverloadedError, ValidationError
 from server.erasure.domain.person_hash import person_hash
 from server.knowledge.app import item_links_write, suppression
@@ -305,7 +304,7 @@ class Records:
                 yield
                 self.events.append(("released", name))
 
-        monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+        monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
         monkeypatch.setattr(suppression, "suppressor", suppressor)
         monkeypatch.setattr(suppression, "entry_ids", entry_ids)
         monkeypatch.setattr(leases, "cluster_lease", cluster_lease)

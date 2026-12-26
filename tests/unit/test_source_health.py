@@ -25,10 +25,10 @@ from typing import Any, get_args
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
-from server.auth import authz, context, machines, reach
+from server.auth import authz, context, reach
 from server.auth.context import OrgScopeFilter
 from server.auth.jwt import AuthInfo
-from server.core import request_work
+from server.core import instances, request_work
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.paths import REPO_ROOT
@@ -240,7 +240,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def every_replica_records(migration: int) -> bool:
         return True
 
-    monkeypatch.setattr(machines, "fleet_at_cached", every_replica_records)
+    monkeypatch.setattr(instances, "fleet_at_cached", every_replica_records)
     # The handler's clock is the one the rows are written against: a pause two minutes
     # ahead stays ahead however long after import the test runs.
     monkeypatch.setattr(source_health, "utc_now", lambda: NOW)

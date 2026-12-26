@@ -267,6 +267,19 @@ def test_an_owned_row_with_its_owner_is_the_tables(row: str, read: str, table: s
     assert selected == {"owner_uri", *fields}, selected ^ {"owner_uri", *fields}
 
 
+def test_a_decision_stratum_row_is_read_and_written_over_every_column() -> None:
+    """A close writes the task row again as `COLUMNS` read it, with its org and namespace:
+    a column of loom.decision_strata left out would read its DEFAULT after every close.
+    The DDL stamps `ts` and `version`."""
+    from server.knowledge.store import decision_strata
+
+    cols = ["org", "namespace", *decision_strata.COLUMNS]
+    assert len(cols) == len(set(cols)), "COLUMNS repeats a column"
+    schema = set(column_names("decision_strata", materialized=False)) - {"ts", "version"}
+    assert set(cols) == schema, set(cols) ^ schema
+    assert set(decision_strata.BLANK) | decision_strata.REQUIRED <= schema
+
+
 async def test_source_push_put_carries_every_persisted_registration_column() -> None:
     from server.knowledge.domain.source_push import PushRegistration
     from server.knowledge.store import source_push

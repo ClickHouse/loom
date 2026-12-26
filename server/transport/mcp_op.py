@@ -528,6 +528,11 @@ _INSTEAD: dict[str, str] = {
         "assistant answers",
         "the CLI's `loom call` with this operation and the namespace",
     ),
+    "knowledge.suites.decision_sample": operator_read(
+        "over HTTP or an SDK, where a namespace admin draws, reads and closes a decision "
+        "sample of the namespace",
+        "the CLI's `loom call` with this operation, the namespace and the action",
+    ),
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
     ),

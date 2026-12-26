@@ -58,6 +58,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, Final, Literal
 
+from server.core import instances
 from server.core.ch import query_tag
 from server.core.errors import (
     AudienceRequestError,
@@ -742,11 +743,9 @@ def audience_cut() -> bool:
 async def state() -> Literal["pending", "enforced"]:
     """`enforced` once every live replica runs `AUDIENCE_MIGRATION` or later, so each
     narrows a content read by its audience; `pending` before, and when the fleet cannot
-    be read. Kept `machines.FLEET_CACHE_S` in this process, a failed read for no later
+    be read. Kept `instances.FLEET_CACHE_S` in this process, a failed read for no later
     call."""
-    from server.auth import machines
-
-    return "enforced" if await machines.fleet_at_cached(AUDIENCE_MIGRATION) else "pending"
+    return "enforced" if await instances.fleet_at_cached(AUDIENCE_MIGRATION) else "pending"
 
 
 __all__ = [

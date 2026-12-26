@@ -49,7 +49,7 @@ async def test_sweep_tombstones_matches_through_the_cascade_and_records_drops(mo
     )
 
     async def fake_cascade(
-        org, ids, *, when, namespace, update=None, ch=None, skip=None, strong=False
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None, strong=False
     ):
         assert strong, "the text judged again is the current one"
         # One call per namespace: a restored namespace keeps the memory ids.
@@ -110,7 +110,7 @@ async def test_a_match_the_caller_cannot_read_goes_unannounced(monkeypatch) -> N
     tombstoned: list[tuple[str, str]] = []
 
     async def fake_cascade(
-        org, ids, *, when, namespace, update=None, ch=None, skip=None, strong=False
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None, strong=False
     ):
         tombstoned.extend((namespace, mid) for mid in ids)
         return [{"memory_id": mid, "version": 7} for mid in ids]
@@ -157,7 +157,7 @@ async def test_matches_the_caller_cannot_read_neither_truncate_nor_crowd_out_its
     tombstoned: list[str] = []
 
     async def fake_cascade(
-        org, ids, *, when, namespace, update=None, ch=None, skip=None, strong=False
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None, strong=False
     ):
         tombstoned.extend(ids)
         return [{"memory_id": mid, "version": 7} for mid in ids]
@@ -217,7 +217,9 @@ async def test_a_failure_over_matches_the_caller_cannot_read_answers_as_no_match
     async def no_record(*_a: Any, **_kw: Any) -> list[str]:
         raise GovernanceOutboxUnavailable()
 
-    async def cascade(org, ids, *, when, namespace, update=None, ch=None, skip=None, strong=False):
+    async def cascade(
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None, strong=False
+    ):
         if namespace == "a~derived":
             raise RuntimeError("the store is down")
         return [{"memory_id": mid, "version": 7} for mid in ids]
@@ -248,7 +250,7 @@ async def test_a_row_rewritten_since_the_match_stays(monkeypatch, pattern_type: 
             return await super().query_all(sql, params)
 
     async def fake_cascade(
-        org, ids, *, when, namespace, update=None, ch=None, skip=None, strong=False
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None, strong=False
     ):
         heads = [SimpleNamespace(memory_id=mid, value_text=texts[mid]) for mid in ids]
         return [{"memory_id": h.memory_id, "version": 7} for h in heads if not skip(h)]
@@ -275,7 +277,7 @@ async def test_a_row_rewritten_since_the_match_stays(monkeypatch, pattern_type: 
 
 async def test_sweep_reports_truncation_and_a_failed_regex(monkeypatch) -> None:
     async def fake_cascade(
-        org, ids, *, when, namespace, update=None, ch=None, skip=None, strong=False
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None, strong=False
     ):
         return [{"memory_id": mid} for mid in ids]
 
@@ -343,7 +345,7 @@ async def test_the_sweep_records_its_pattern_within_the_body_bound(
     from server.settings import settings
 
     async def fake_cascade(
-        org, ids, *, when, namespace, update=None, ch=None, skip=None, strong=False
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None, strong=False
     ):
         return [{"memory_id": mid, "version": 7} for mid in ids]
 

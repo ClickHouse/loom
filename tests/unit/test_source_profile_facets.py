@@ -581,7 +581,7 @@ async def test_a_github_copy_takes_its_kind_s_default_facets_after_the_source_s_
     async def behind(_: int) -> bool:
         return False  # the kind's link gate reads closed: its facet rules apply alone
 
-    monkeypatch.setattr(source_profile.machines, "fleet_state_cached", behind)
+    monkeypatch.setattr(source_profile.instances, "fleet_state_cached", behind)
     state = {
         "id": "review-state",
         "field": "state",

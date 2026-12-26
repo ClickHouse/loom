@@ -27,7 +27,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from server.auth import machines
+from server.core import instances
 from server.core.ch import query_tag
 from server.core.datetimes import naive_utc_now
 from server.erasure.domain.owner_notices import (
@@ -224,7 +224,7 @@ async def _send_all(
     returns how many this call sent. The rollout is read once, and the registrants of the
     mail notices in one read."""
     pending = [n for n in notices if n.state == "pending"]
-    ready = any(n.channel == "webhook" for n in pending) and await machines.fleet_at_cached(
+    ready = any(n.channel == "webhook" for n in pending) and await instances.fleet_at_cached(
         OWNER_NOTICE_MIGRATION
     )
     if mail.can_send():

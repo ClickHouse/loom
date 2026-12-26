@@ -441,6 +441,8 @@ class _Journal:
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         if "FROM loom.service_accounts" in sql:
             return [_BO_TOKEN]
+        if "octet_length(v) > length(v)" in sql:
+            return []  # no writer with a capital beyond ASCII
         if "FROM loom.memory_current" in sql and "$3" in sql:
             assert args[2] == [_BO_TOKEN_ACTOR]
             return [{"namespace": "team", "memory_id": m} for m in self.by_token if m in args[1]]
@@ -533,7 +535,10 @@ def test_the_postgres_rewrite_takes_each_principal_and_the_writer_and_marker_by_
     # the same after the rewrite, and its marker by the pattern alone.
     copied = steps_pg.pg_people()["memory_current"]
     assert "lower(regexp_replace(row->>'locked_by'" in copied
-    assert "->>'actor', '^(human:(user:)?|process:)', '')) = ANY($3::text[]) AND " in copied
+    assert (
+        "->>'actor', '^(human:(user:)?|process:)', '') COLLATE \"C\") = ANY($3::text[]) AND "
+        in copied
+    )
     assert "(namespace, memory_id) NOT IN (SELECT * FROM unnest($5::text[], $6::uuid[]))" in copied
     assert "(row->>'source_trace') ~ $4" in copied and "$7" not in copied
     own = memory_names.Named(writes=[("team", OTHER)], own=[("team", OWN)])
