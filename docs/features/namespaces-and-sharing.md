@@ -351,19 +351,19 @@ A field that takes a dry run is sent first without `--apply` (a namespace) or wi
 `dry_run=true` (a collection), then again with the `preview_sha256=<hash>` the dry run
 answers, as [the attribution opt-out](#attribution-opt-out) shows.
 
-| Field                                                   | Tab        | Role      | Dry run | `<field>=<value>`                         |
-| ------------------------------------------------------- | ---------- | --------- | ------- | ----------------------------------------- |
-| `archived_on`                                           | General    | admin     | no      | `archived_on=2026-01-31`                  |
-| `preferred_namespaces`                                  | General    | admin     | no      | `preferred_namespaces=eng`                |
-| `archived_down_rank_factor`                             | (none)     | admin     | no      | `archived_down_rank_factor=0.5`           |
-| `assistant_default_namespaces` | (none) | admin | no | `assistant_default_namespaces=docs-public` |
-| `facet_person_grouping`                                 | General    | admin     | no      | `facet_person_grouping=deny`              |
-| `attribution_opt_out_add`, `attribution_opt_out_remove` | Governance | admin     | yes     | `attribution_opt_out_add=ana@example.com` |
-| `default_label`                                         | Governance | org admin | yes     | `default_label=hr`                        |
-| `working_for`                                           | Governance | org admin | yes     | `working_for=support-bot`                 |
-| `declassify_role`                                       | Governance | admin     | no      | `declassify_role=group:eng`               |
-| `label_person_writes`                                   | Governance | admin     | no      | `label_person_writes=true`                |
-| `declassify_review`                                     | Governance | admin     | no      | `declassify_review=true`                  |
+| Field                                                   | Tab        | Role      | Dry run | `<field>=<value>`                          |
+| ------------------------------------------------------- | ---------- | --------- | ------- | ------------------------------------------ |
+| `archived_on`                                           | General    | admin     | no      | `archived_on=2026-01-31`                   |
+| `preferred_namespaces`                                  | General    | admin     | no      | `preferred_namespaces=eng`                 |
+| `archived_down_rank_factor`                             | (none)     | admin     | no      | `archived_down_rank_factor=0.5`            |
+| `assistant_default_namespaces`                          | (none)     | admin     | no      | `assistant_default_namespaces=docs-public` |
+| `facet_person_grouping`                                 | General    | admin     | no      | `facet_person_grouping=deny`               |
+| `attribution_opt_out_add`, `attribution_opt_out_remove` | Governance | admin     | yes     | `attribution_opt_out_add=ana@example.com`  |
+| `default_label`                                         | Governance | org admin | yes     | `default_label=hr`                         |
+| `working_for`                                           | Governance | org admin | yes     | `working_for=support-bot`                  |
+| `declassify_role`                                       | Governance | admin     | no      | `declassify_role=group:eng`                |
+| `label_person_writes`                                   | Governance | admin     | no      | `label_person_writes=true`                 |
+| `declassify_review`                                     | Governance | admin     | no      | `declassify_review=true`                   |
 
 The five label fields are explained in [labels](../architecture/labels.md#default-label):
 `working_for` needs a default label, `declassify_role` takes `group:<id>` on a collection
