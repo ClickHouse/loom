@@ -3082,7 +3082,11 @@ pub(crate) const PAST_TIME_OPS: &[(&str, &[&str], &str)] = &[
 pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     (
         "assistant.ask",
-        &[("namespaces", "namespaces_read"), ("audience", "audience")],
+        &[
+            ("live", "live"),
+            ("namespaces", "namespaces_read"),
+            ("audience", "audience"),
+        ],
     ),
     (
         "audit.list",
@@ -15872,6 +15876,8 @@ pub enum AssistantCitationKind {
     Code,
     #[serde(rename = "sql")]
     Sql,
+    #[serde(rename = "live")]
+    Live,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -15995,6 +16001,16 @@ pub struct AssistantCitation {
     pub sql_digest: String,
     #[serde(default = "default_assistant_citation_doc_sets")]
     pub doc_sets: Vec<CitationDocSet>,
+    #[serde(default = "default_assistant_citation_operation")]
+    pub operation: String,
+    #[serde(default = "default_assistant_citation_operation_title")]
+    pub operation_title: String,
+    #[serde(default = "default_assistant_citation_parameter_digest")]
+    pub parameter_digest: String,
+    #[serde(default = "default_assistant_citation_fetched_at")]
+    pub fetched_at: Option<String>,
+    #[serde(default = "default_assistant_citation_row_count")]
+    pub row_count: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -16112,6 +16128,8 @@ pub struct AssistantAskOutput {
     pub namespaces_read: Option<Vec<String>>,
     #[serde(default = "default_assistant_ask_output_namespaces_unread_count")]
     pub namespaces_unread_count: Option<Integer>,
+    #[serde(default = "default_assistant_ask_output_live")]
+    pub live: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -16253,6 +16271,12 @@ pub struct AssistantAskInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub live: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl AssistantAskInput {
@@ -16268,6 +16292,7 @@ impl AssistantAskInput {
             history_budget_chars: None,
             effort: None,
             namespaces: None,
+            live: None,
             include_per_item: None,
         }
     }
@@ -16325,6 +16350,14 @@ impl AssistantAskInput {
     }
     pub fn namespaces_null(mut self) -> Self {
         self.namespaces = Some(None);
+        self
+    }
+    pub fn live(mut self, live: bool) -> Self {
+        self.live = Some(Some(live));
+        self
+    }
+    pub fn live_null(mut self) -> Self {
+        self.live = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -161013,6 +161046,21 @@ fn default_citation_doc_set_cut() -> String {
 fn default_assistant_citation_doc_sets() -> Vec<CitationDocSet> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_assistant_citation_operation() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_operation_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_parameter_digest() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_fetched_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_assistant_citation_row_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_assistant_ask_output_citations() -> Vec<AssistantCitation> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -161068,6 +161116,9 @@ fn default_assistant_ask_output_namespaces_read() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_assistant_ask_output_namespaces_unread_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_assistant_ask_output_live() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_audit_list_output_next_cursor() -> Option<String> {

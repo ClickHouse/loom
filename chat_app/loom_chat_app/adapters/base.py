@@ -21,6 +21,8 @@ Part = Literal["answer", "progress", "stopped", "note", "chart", "pointer"]
 ConversationKind = Literal["direct", "group_direct", "public", "private"]
 # The platform's session status of a thread: working on an answer, or not.
 SessionState = Literal["processing", "idle"]
+# The most messages `Adapter.thread` reads of one thread, its oldest first.
+THREAD_MAX: Final = 2000
 
 
 @dataclass(frozen=True)
@@ -106,6 +108,10 @@ class PlatformEvent:
     # button is on. A platform stop (kind "stop") names its thread in `thread_key`.
     action: str = ""
     value: str = ""
+    # An edit (kind "edit"), which an adapter delivers only from a direct conversation
+    # with the app: whether it added a mention of the app the message lacked. `key` and
+    # `posted_at` are the edited message's own.
+    mention_added: bool = False
 
     @property
     def ref(self) -> MessageRef:
@@ -133,10 +139,20 @@ class Person:
 
 @dataclass(frozen=True)
 class ThreadMessage:
+    """A message as the core reads it, in the one plain rendering every adapter writes
+    with `threads`' helpers: conversation references, mentions and links as text, the
+    app's own mention removed, attachments as lines, and for the app's answers the
+    sources as their titles."""
+
     ref: MessageRef
-    author: str
+    author: str  # the author's platform user id; a bot's id for a bot without a user
     text: str
-    from_bot: bool
+    from_bot: bool  # posted by any bot or app, the app itself included
+    author_name: str  # a display name, a bot's name, or "": a label, never identity
+    is_self: bool  # posted by the app
+    files: tuple[str, ...]  # the names of its attachments
+    meta_part: str  # the `part` of the app's post metadata; "" on any other message
+    sent_at: datetime
 
 
 # The code of a directory read past the most people the adapter reads: unlike another
@@ -197,6 +213,24 @@ class Adapter(Protocol):
 
     async def message(self, ref: MessageRef) -> ThreadMessage | None:
         """The message as it reads now; None once it was deleted."""
+
+    async def thread(self, ref: ThreadRef, *, before: datetime, keep: int) -> list[ThreadMessage]:
+        """The thread's messages, the app's own included, oldest first from its root, at
+        most `THREAD_MAX`; [] once the thread is gone. Of the others' messages, only the
+        newest `keep` with text sent before `before` need their text and author's name:
+        an adapter may leave both "" on the rest rather than look up the names they
+        show."""
+
+    async def count_since(
+        self, conversation: str, thread_key: str, after: datetime, *, limit: int
+    ) -> tuple[int, bool]:
+        """How many messages anyone but the app posted after `after`: in the thread
+        `thread_key`, or at the top of the conversation when it is "". At most `limit`,
+        and whether there were more, or more than the adapter reads."""
+
+    async def permalink(self, ref: MessageRef, thread_key: str = "") -> str:
+        """A link that opens the message, a reply in the thread `thread_key` when one is
+        named."""
 
     async def person(self, user_id: str) -> Person:
         """The platform user; `PlatformError` when the lookup fails."""

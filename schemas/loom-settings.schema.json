@@ -202,7 +202,7 @@
           "maximum": 64,
           "minimum": 1,
           "type": "integer",
-          "description": "Total host-context and model-selected tool calls allowed in one answer."
+          "description": "Total host-context and model-selected tool calls allowed in one answer: each call of a live.query request counts as one, and so does a request refused before it is sent."
         },
         "assistant_max_tool_result_chars": {
           "default": 20000,

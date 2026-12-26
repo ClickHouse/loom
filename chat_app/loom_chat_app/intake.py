@@ -1,18 +1,22 @@
 """Platform events into turns: a turn row commits before its event is acked.
 
-A mention, a direct message or a follow-up in a thread starts a turn. A bot's post
-starts one only when `identity.automations` lists the bot, as an `automation` turn. A
-Stop, a click on the Stop button or the platform's stop of a session, goes to its
-handler once acked.
+A mention, a direct message or a follow-up in a thread starts a turn. So does an edit in
+a direct conversation that adds a mention of the app within `ui.edit_window_s` of the
+message; its turn is the message's own, so a message that already has a turn gets no
+second one. A bot's post starts one only when `identity.automations` lists the bot, as
+an `automation` turn. A Stop, a click on the Stop button or the platform's stop of a
+session, goes to its handler once acked.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Collection
+from datetime import UTC, datetime
 from typing import Final, cast
 
 from loom_chat_app import logs, metrics
 from loom_chat_app.adapters.base import Adapter, PlatformEvent
+from loom_chat_app.config import EDIT_WINDOW_S
 from loom_chat_app.store.base import EventKind, NewTurn, Store, StoreUnavailable, turn_id
 
 
@@ -29,11 +33,21 @@ OnStop = Callable[[PlatformEvent], None]
 KEPT_SUBTYPES: Final = frozenset({"", "file", "broadcast_reply"})
 
 
-def skipped(e: PlatformEvent, automations: Collection[str] = ()) -> bool:
-    """Events that start no turn: anything but a question, a system message, and a
-    bot's post unless `automations` lists the bot. Edits wait for an edit rule."""
+def _asks(e: PlatformEvent, edit_window_s: float) -> bool:
+    if e.kind == "edit":
+        age = (datetime.now(UTC) - e.posted_at).total_seconds()
+        return e.mention_added and age <= edit_window_s
+    return e.kind in ("mention", "direct", "follow_up")
+
+
+def skipped(
+    e: PlatformEvent, automations: Collection[str] = (), *, edit_window_s: float = EDIT_WINDOW_S
+) -> bool:
+    """Events that start no turn: anything but a question or an edit that adds a
+    mention of the app within `edit_window_s` of its message, a system message, and a
+    bot's post unless `automations` lists the bot."""
     return (
-        e.kind not in ("mention", "direct", "follow_up")
+        not _asks(e, edit_window_s)
         or e.subtype not in KEPT_SUBTYPES
         or (e.from_bot and not (e.bot_id and e.bot_id in automations))
     )
@@ -46,12 +60,13 @@ async def take(
     wake: Callable[[], None],
     *,
     automations: Collection[str] = (),
+    edit_window_s: float = EDIT_WINDOW_S,
     on_stop: OnStop | None = None,
 ) -> None:
     """Store the event's turn, then ack it. A store failure raises before the ack, so the
     platform redelivers the event, and the turn id absorbs the redelivery. A Stop is
     acked, then handed to `on_stop`."""
-    if skipped(e, automations):
+    if skipped(e, automations, edit_window_s=edit_window_s):
         await adapter.ack(e)
         if on_stop is not None and (e.kind == "stop" or (e.kind, e.action) == ("action", "stop")):
             on_stop(e)
@@ -88,13 +103,22 @@ async def run(
     wake: Callable[[], None],
     *,
     automations: Collection[str] = (),
+    edit_window_s: float = EDIT_WINDOW_S,
     on_stop: OnStop | None = None,
 ) -> None:
     """Take each event until cancelled; an event the store could not take is not acked.
     Raises `IntakeEnded` when the adapter's events end."""
     async for e in adapter.events():
         try:
-            await take(e, store, adapter, wake, automations=automations, on_stop=on_stop)
+            await take(
+                e,
+                store,
+                adapter,
+                wake,
+                automations=automations,
+                edit_window_s=edit_window_s,
+                on_stop=on_stop,
+            )
         except StoreUnavailable as error:
             logs.warning("event_not_stored", error=str(error))
     raise IntakeEnded(f"the {adapter.name} adapter's events ended")

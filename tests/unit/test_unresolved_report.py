@@ -393,18 +393,19 @@ async def test_a_report_cached_before_the_walk_or_a_lap_ended_is_read_again(
     checks: _Checks,
 ) -> None:
     checks.rows = [_row("tracker_a", "issue://example/app")]
-    # the first walk runs, and the rotation has ended a lap of the rows it wrote
+    # the first walk runs, and the rotation has ended a lap: the first turn ends one over
+    # the namespace's check rows before the walk writes any
     checks.cursor = WALKED | {"backfill": {"to": 9, "key": []}}
     walking = (await _fill([_source("tracker_a")]))[1][0].unresolved
     checks.cursor = dict(WALKED)
-    walked_ = (await _fill([_source("tracker_a")]))[1][0].unresolved
+    done = (await _fill([_source("tracker_a")]))[1][0].unresolved
     later = AT + timedelta(minutes=20)
     checks.cursor = WALKED | {"lap_at": int(later.timestamp())}
     lapped = (await _fill([_source("tracker_a")]))[1][0].unresolved
     # counts read while the walk ran are never served as complete, nor older ones with a
     # later lap's time
-    assert len(checks.reports) == 3 and walking and walked_ and lapped
-    assert [(r.complete, r.checked_at) for r in (walking, walked_, lapped)] == [
+    assert len(checks.reports) == 3 and walking and done and lapped
+    assert [(r.complete, r.checked_at) for r in (walking, done, lapped)] == [
         (False, AT),
         (True, AT),
         (True, later),
