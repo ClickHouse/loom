@@ -11,13 +11,13 @@ deletes every generation taken before it.
 
 A defect these fail on: a write that leaves a chunk out of the copy, a copy that drops a
 chunk's label columns, or a build that never writes `ready`; a search of a copy read
-whole that does not read it, or that returns a row farther than the scan's last; a
-clustered build that never serves, a clustered read below the recall floor, one that
-misses a row written after the training, one whose cut probes the answer does not name,
-one that answers another org or a caller with no role on the namespace; an erasure after
-which an erased row is returned, or a generation taken before it is left or still
-serves; and a status with no `ivf` block, or one that does not say why the copy is read
-whole.
+whole that does not read it, that returns a row farther than the scan's last, or that
+leaves out a row nearer than the scan's last for one that ties it; a clustered build
+that never serves, a clustered read below the recall floor, one that misses a row
+written after the training, one whose cut probes the answer does not name, one that
+answers another org or a caller with no role on the namespace; an erasure after which an
+erased row is returned, or a generation taken before it is left or still serves; and a
+status with no `ivf` block, or one that does not say why the copy is read whole.
 
 The test writes the method row `knowledge.vector_search_set` writes for `ivf` through
 the state module. The clustered case sets the scan threshold and the rows a
@@ -178,7 +178,7 @@ async def test_an_ivf_namespace_below_the_threshold_reads_its_whole_copy(
         # than that place is served.
         reference = _ranked(exact)
         floor = min(reference.values())
-        nearer = {key for key, similarity in reference.items() if similarity > floor + 1e-4}
+        nearer = {key for key, similarity in reference.items() if similarity > floor + _TIE}
         assert nearer <= _rows(served), query
         assert _found(served, exact) == 5 and len(_rows(served)) == 5, query
 
@@ -197,6 +197,10 @@ def _said(words: Sequence[str], rng: random.Random, n: int = 7) -> str:
     return " ".join(rng.sample(list(words), n))
 
 
+# Two similarities closer than this tie.
+_TIE = 1e-4
+
+
 def _ranked(answer: dict[str, Any]) -> dict[tuple[str, int], float]:
     return {(hit["source_uri"], hit["chunk_idx"]): hit["similarity"] for hit in answer["results"]}
 
@@ -208,7 +212,7 @@ def _found(served: dict[str, Any], exact: dict[str, Any]) -> int:
     return sum(
         1
         for key, similarity in _ranked(served).items()
-        if key in reference or similarity >= floor - 1e-4
+        if key in reference or similarity >= floor - _TIE
     )
 
 
