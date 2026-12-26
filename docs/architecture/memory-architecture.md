@@ -1868,21 +1868,22 @@ and shared duplicate selection by phrase completion.
    it (`pool.py`, `fold_set_chunks`): one read of the writer's served rows of the key with
    the newest vectors over `memory_embeddings` (`memory_search_set_chunk_rows` of them),
    then keyed reads of their values over `memory` (the rows' heads under the Postgres
-   authority), a form field at a time, only when a private-scope pool holds such a chunk.
-   The first read also takes each row's class and attestation at its newest version. A
-   chunk none of those rows' values cuts is dropped, and so is every chunk of the pool when
-   the read fails. Under shared scope (`fold_shared_set_chunks`) a chunk folds onto a pooled
-   fact of its key, or becomes the hit of the key's promoted row `(_shared, -, -)`. A
-   chunk that out-scores the fact it folds onto lends it its passage. Under shared scope,
-   where the chunk may be another writer's, a copied passage also lends the stricter class
-   of the two, and the fact is held by probation when the chunk's key or the fact's own row
-   holds an `external` row nobody attested; a chunk made the promoted row's hit keeps its
-   own class and flag. Under private scope the passage is the row's own current value, so
-   the row keeps its class and attestation, and a chunk made its row's hit takes that
-   row's. The
-   match recomputes a row's chunks with the running build's chunker (`set_chunks.py`): a
-   change to its geometry leaves stored chunks unmatched until their keys are re-set, and
-   lowering the chunk cap leaves the chunks past the new cap unmatched.
+   authority), a form field at a time, only under private scope. The reads start once
+   stage 1 of the chunk leg names such a chunk, for every writer and key its candidates
+   name, and run beside stage 2 (`SetRowsAhead`); a pooled chunk whose writer they left out
+   is read after the legs. The first read also takes each row's class and attestation at its
+   newest version. A chunk none of those rows' values cuts is dropped, and so is every chunk
+   of the pool when the read fails. Under shared scope (`fold_shared_set_chunks`) a chunk
+   folds onto a pooled fact of its key, or becomes the hit of the key's promoted row
+   `(_shared, -, -)`. A chunk that out-scores the fact it folds onto lends it its passage.
+   Under shared scope, where the chunk may be another writer's, a copied passage also lends
+   the stricter class of the two, and the fact is held by probation when the chunk's key or
+   the fact's own row holds an `external` row nobody attested; a chunk made the promoted
+   row's hit keeps its own class and flag. Under private scope the passage is the row's own
+   current value, so the row keeps its class and attestation, and a chunk made its row's hit
+   takes that row's. The match recomputes a row's chunks with the running build's chunker
+   (`set_chunks.py`): a change to its geometry leaves stored chunks unmatched until their
+   keys are re-set, and lowering the chunk cap leaves the chunks past the new cap unmatched.
 
    Additive pools follow: sub-queries, set expansion, the entity and date anchor pool
    (`anchor_pool.py`) and the key-match arm (`key_match.py`). The key-match arm's read starts

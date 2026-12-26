@@ -11,7 +11,8 @@ from typing import Any
 import pytest
 
 from server.core.ch_params import FIELD_BYTES, chunks
-from server.memory.app.retrieval.pool import SetChunkRow, _set_chunk_rows
+from server.memory.app.retrieval import pool
+from server.memory.app.retrieval.pool import SetChunkRow, _set_chunk_rows, read_set_rows
 from server.memory.app.set_chunks import plan_set_chunks, set_chunk_identities
 from server.memory.domain.search_types import SearchHit
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, VECTOR, LocalCH, ddl
@@ -257,3 +258,28 @@ async def test_one_text_under_two_types_is_cut_by_each_type() -> None:
     ch = _local_ch(_row("u", "s1", 1, text), _row("u", "s2", 2, text, memory_type="procedural"))
     chunk = _chunk("u", procedure)  # a chunk of its semantic (JSON) text
     assert await _set_chunk_rows(ch, _q(), [chunk]) == _named(chunk, "s1", 1)
+
+
+@pytest.mark.asyncio
+async def test_a_read_of_every_stage_one_writer_names_what_a_read_of_the_pool_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # the chunk leg reads the writers of every set chunk stage 1 finds (`SetRowsAhead`): a
+    # writer none of whose chunks was pooled changes nothing, and nothing is read again
+    ch = _local_ch(_row("u", "s1", 1, LONG_V1), _row("v", "s2", 2, LONG_V1))
+    chunk = _chunk("u", LONG_V1)
+    ahead = read_set_rows(ch, _q(), {("bot", "u", "lesson_a"), ("bot", "v", "lesson_a")})
+
+    async def again(*args: Any) -> None:
+        raise AssertionError("read again")
+
+    monkeypatch.setattr(pool, "read_set_rows", again)
+    assert await _set_chunk_rows(ch, _q(), [chunk], ahead) == _named(chunk, "s1", 1)
+
+
+@pytest.mark.asyncio
+async def test_a_pooled_writer_the_early_read_left_out_is_read_after_it() -> None:
+    ch = _local_ch(_row("u", "s1", 1, LONG_V1), _row("v", "s2", 2, LONG_V2))
+    chunk = _chunk("u", LONG_V1)
+    ahead = read_set_rows(ch, _q(), {("bot", "v", "lesson_a")})
+    assert await _set_chunk_rows(ch, _q(), [chunk], ahead) == _named(chunk, "s1", 1)
