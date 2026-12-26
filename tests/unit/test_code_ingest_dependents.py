@@ -2646,6 +2646,24 @@ def test_a_checkpoint_lists_its_own_steps_lookups_and_clears_when_the_step_compl
     assert _checkpoint(repo) is None
 
 
+def test_a_checkpoint_an_earlier_build_wrote_starts_the_step_at_its_first_lookup(
+    monkeypatch,
+) -> None:
+    """An earlier build checkpoints a step as a hash of its listed lookups and a position.
+    This build reads no lookup from it: the step saves from its first lookup and writes a
+    checkpoint of its own."""
+    monkeypatch.setattr(d, "_SCAN_BYTES", 15000)  # one unread batch of 1000 targets fits
+    ids = [f"s{i:05}" for i in range(3000)]
+    repo = _Repo()
+    detail = {"since": None, "scans": [], "resume": ["f" * 64, 2]}
+    repo.state[d.DEPENDENTS_SCANS_KEY] = {"value": "0", "detail": json.dumps(detail)}
+    delta = d.CommitDelta(touched_paths={"src/def.cpp"}, symbols_tombstoned=set(ids))
+    with pytest.raises(d.ScanQueueFull, match="at lookup 2 of 3,"):
+        _run(repo, delta, stop_after=0)
+    step, saved, listed = _checkpoint(repo)
+    assert step != "f" * 64 and saved == [_retired(ids[:1000])] and listed == 3
+
+
 def test_a_step_whose_lookups_keep_changing_saves_more_each_retry_and_completes(
     monkeypatch,
 ) -> None:

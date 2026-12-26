@@ -943,7 +943,7 @@ async def _retire_refused(
             if await _retire_spent(budget, keep, after, result, cfg, f"retire@0/{len(owed)}"):
                 return
             if not await _settle_retired_dependents(
-                repo, cfg, owed_head(state) or head, owed, result, budget, keep, after
+                repo, cfg, owed_head(state, head), owed, result, budget, keep, after
             ):
                 return
             owed = {}
@@ -1101,9 +1101,9 @@ async def _maybe_reconcile(
         owed = owed_in(prev)
         if owed:
             # The drain leg freed what room it could before the walk (`_drain_leg`). No new
-            # writes before the retry: they could change the target groups and make the
-            # saved checkpoint unusable.
-            await _retry_owed(repo, cfg, owed_head(prev) or head, owed, result, budget)
+            # writes before the retry: a write that changes a lookup's targets makes the
+            # retry save that lookup again.
+            await _retry_owed(repo, cfg, owed_head(prev, head), owed, result, budget)
             return
         found = await find_stale_paths(
             repo,

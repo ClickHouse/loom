@@ -304,11 +304,11 @@ def _admit_scans(
     returns where it stopped; one that can save none raises and leaves the record as it was.
 
     The checkpoint names the step by the revision it runs at and the paths it covers alone.
-    Each retry lists the lookups again, from rows a drain or another build can rewrite and
-    through reads a deadline or a ceiling cuts, so a lookup can change its targets or its
-    place in the list. A retry skips each lookup the step saved before, wherever it now
-    falls, and saves a changed one as new; the checkpoint keeps only the lookups still
-    listed. Another step starts at its first lookup."""
+    Each retry lists the lookups again, from rows a drain, a compiler tier or another build
+    can rewrite and through reads a deadline or a ceiling cuts, so a lookup can change its
+    targets or its place in the list. A retry skips each lookup the step saved before,
+    wherever it now falls, and saves a changed one as new; the checkpoint keeps only the
+    lookups still listed. Another step starts at its first lookup."""
     step = _step_name(head, touched)
     resume = detail["resume"]
     listed = [_lookup_id(page.scan) for page in pages]
@@ -431,11 +431,11 @@ def owed_revision(state: Mapping[str, Any]) -> str:
     return str(_owed_detail(state).get("sha") or "")
 
 
-def owed_head(state: IndexState) -> str:
+def owed_head(state: IndexState, head: str = "") -> str:
     """The revision a retry of the owed step runs at: the record's, or the indexed head for
     a record without one, so a retry matches the commit walk even after the mirror moved
-    on. "" before the first index."""
-    return owed_revision(state) or state_value(state, "git_head")
+    on. `head` before the first index, which the status passes as ""."""
+    return owed_revision(state) or state_value(state, "git_head") or head
 
 
 def _owed_detail(state: Mapping[str, Any]) -> dict[str, Any]:
