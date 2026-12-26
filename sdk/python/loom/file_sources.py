@@ -33,6 +33,7 @@ _TOTAL_TERMS = 524_288
 _VOCABULARY = 65_536
 _WINDOW = 48
 _LEAD = 4 / 3
+_MAX_PARTS = 4  # Each part can require a pass over the matching positions.
 _WORD = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+")
 _IDENTIFIER = re.compile(r"\w+")
 _SPELLED = re.compile(r"_|[a-z0-9][A-Z]|[A-Z][A-Z][a-z]")
@@ -57,6 +58,15 @@ _SKIP = (
     )
 )
 _REQUEST = re.compile(r"\b(?:find|how|identify|locate|show|what|where|which|who|why)\b", re.I)
+_DEFINITION = re.compile(
+    r"\b(?:defin(?:e[ds]?|ing|itions?)|declar(?:e[ds]?|ing|ations?)|implement(?:s|ed|ing|ations?)?)\b",
+    re.I,
+)
+_SEPARATOR = re.compile(
+    r"(?:,\s*)?\b(?:and|or|plus|while|(?:before|after)(?=\s+[a-z]+ing\b)"
+    r"|as\s+well\s+as|alongside|(?:along|together)\s+with|in\s+addition\s+to)\b|,",
+    re.I,
+)
 _MULTIPLE = re.compile(
     r"(?:^|[.!]\s+|\b(?:please|you)\s+)trace\b"
     r"|\bboth\b.*\band\b"
@@ -126,7 +136,7 @@ class _Document:
     names: frozenset[bytes]
 
 
-def _document(module: Topic, text: str, remaining: int) -> _Document | None:
+def _document(module: Topic, text: str, names: set[str], remaining: int) -> _Document | None:
     if type(text) is not str or len(text) > _FILE_BYTES or "\x00" in text:
         return None
     try:
@@ -150,7 +160,7 @@ def _document(module: Topic, text: str, remaining: int) -> _Document | None:
         module.path,
         length,
         MappingProxyType({key: tuple(indices) for key, indices in positions.items()}),
-        frozenset(d for name in module.names if (d := _digest(name)) in positions),
+        frozenset(term for name in names for term in _terms(name) if term in positions),
     )
 
 
@@ -162,11 +172,21 @@ def source_catalog(
     paths = catalog.source_paths
     if not paths or len(sources) != len(paths) or set(sources) != set(paths):
         return None
+    # Stem original spellings like source and prose. Topic names are already shortened.
+    names: dict[str, set[str]] = defaultdict(set)
+    declarations: dict[tuple[bytes, ...], set[str]] = defaultdict(set)
+    for name, rows in catalog._owners.items():
+        key = tuple(_terms(name))
+        for row in rows:
+            names[row.path].add(name)
+            names[row.path].update(row.qualified.split("::")[1:-1])
+            if 1 <= len(key) <= 4:
+                declarations[key].add(row.path)
     total = 0
     documents = []
     frequency: Counter[bytes] = Counter()
     for module in catalog._modules:
-        doc = _document(module, sources[module.path], _TOTAL_TERMS - total)
+        doc = _document(module, sources[module.path], names[module.path], _TOTAL_TERMS - total)
         if doc is None:
             return None
         total += doc.length
@@ -177,11 +197,6 @@ def source_catalog(
     count = len(documents)
     weights = {w: log((count + 1) / (n + 0.5)) for w, n in frequency.items()}
     unique = frozenset(w for w, n in frequency.items() if n == 1)
-    declarations: dict[tuple[bytes, ...], set[str]] = defaultdict(set)
-    for name, rows in catalog._owners.items():
-        key = tuple(_terms(name))
-        if 1 <= len(key) <= 4:
-            declarations[key].update(row.path for row in rows)
     owners = MappingProxyType({k: frozenset(paths) for k, paths in declarations.items()})
     return SourceCatalog(
         catalog, tuple(documents), MappingProxyType(weights), unique, max(1, total / count), owners
@@ -277,24 +292,48 @@ class SourceCatalog:
                 lead = 2
         return _Match(doc, document, passage, document + passage + names + phrase, lead, supported)
 
-    def _supports(
-        self, query: str, parts: list[tuple[bytes, ...]], anchor: str, best: _Match
-    ) -> bool:
-        # One well-supported clause must not hide an unrelated second request.
-        positions = best.doc.positions
-        if any(len(set(part) & positions.keys()) < min(2, len(set(part))) for part in parts):
+    def _supports_part(self, part: tuple[bytes, ...], winner: _Document) -> bool:
+        """One well-supported clause must not hide an unrelated or ambiguous request."""
+        terms = set(part)
+        covered = len(terms & winner.positions.keys())
+        if covered < min(2, len(terms)) or covered * 2 < len(terms):
             return False
+        adjacent = {(a, b) for a, b in pairwise(part) if a != b}
+
+        def score(doc: _Document) -> float:
+            positions = {w: doc.positions[w] for w in terms if w in doc.positions}
+            window, _, phrase, _ = _passage(positions, self._weights, adjacent, (), 0)
+            return round(window + phrase, 8)
+
+        support = score(winner)
+        return all(support > score(doc) for doc in self._documents if doc is not winner)
+
+    def _supports_names(
+        self, query: str, terms: list[bytes], anchor: str, winner: _Document
+    ) -> bool:
+        names = set()
         if anchor:
             # A reference can repeat every word in a missing declaration.
-            context = {term for part in parts for term in part if term in positions}
+            context = winner.positions.keys() & set(terms)
             if len(context.difference(_terms(anchor))) < 2:
                 return False
-            if any(d.path != best.doc.path for d in self.catalog._matches(anchor)):
-                return False
-        for word in re.finditer(r"\b[A-Z][A-Za-z]+\b", query):
-            if not word.start() and word[0].istitle():
+            names.add(anchor)
+        for word in re.finditer(r"\b[A-Z][A-Za-z0-9]*\b", query):
+            name = word[0]
+            if name in self.catalog._owners:
+                names.add(name)
+            if not word.start() and name.istitle():
                 continue
-            if any(term not in positions for term in _terms(word[0])):
+            if any(term not in winner.positions for term in _terms(name)):
+                return False
+            if name.lower() not in _COMMON and len(name) > 1:
+                names.add(name)
+        definition = _DEFINITION.search(query)
+        if definition and not names:
+            return False
+        for name in names:
+            rows = self.catalog._matches(name)
+            if (definition and not rows) or any(d.path != winner.path for d in rows):
                 return False
         return True
 
@@ -337,14 +376,14 @@ class SourceCatalog:
         """Use the original catalog first, then require agreement on one source path."""
         if type(query) is not str or expected_commit != self.catalog.commit:
             return ()
-        paths = self.catalog.shortlist(query, expected_commit=expected_commit)
-        if paths or len(query) > 256 or not query.isprintable() or not _question(query.strip()):
-            return paths
         query = query.strip()
-        parts = [tuple(_terms(part)) for part in re.split(r"\b(?:and|or)\b", query, flags=re.I)]
+        paths = self.catalog.shortlist(query, expected_commit=expected_commit)
+        if paths or len(query) > 256 or not query.isprintable() or not _question(query):
+            return paths
+        parts = [tuple(_terms(part)) for part in _SEPARATOR.split(query)]
         terms = sorted({term for part in parts for term in part})
         anchors = _ordered_anchors(query)
-        if len(terms) < 3 or not all(parts) or len(anchors) > 1:
+        if len(terms) < 3 or not all(parts) or len(parts) > _MAX_PARTS or len(anchors) > 1:
             return ()
         anchor = anchors[0] if anchors else ""
         literal = _digest("@" + anchor) if anchor else b""
@@ -357,7 +396,9 @@ class SourceCatalog:
             best.document <= r.document or best.score <= r.score for r in rivals
         ):
             return ()
-        if not best.supported or not self._supports(query, parts, anchor, best):
+        if not best.supported or not self._supports_names(query, terms, anchor, best.doc):
+            return ()
+        if len(parts) > 1 and any(not self._supports_part(part, best.doc) for part in parts):
             return ()
         if all(
             best.passage >= r.passage and best.score > best.lead * r.score for r in rivals

@@ -196,8 +196,12 @@ def test_bound_each_source_and_the_whole_snapshot_before_ranking():
 def test_one_source_must_support_each_part_of_a_list():
     local = _catalog(_SOURCES).with_sources(_SOURCES, expected_commit=_COMMIT)
     assert local is not None
-    one = "Where does checkout record invoice currency and round fractional charges?"
-    assert local.shortlist(one, expected_commit=_COMMIT) == ("src/jobs.py",)
+    for one in (
+        "Where does checkout record invoice currency and round fractional charges?",
+        "Where does checkout record invoice currency as well as round fractional charges?",
+        "Where does checkout record invoice currency, process an order, and round fractional charges?",
+    ):
+        assert local.shortlist(one, expected_commit=_COMMIT) == ("src/jobs.py",)
     for split in (
         "Where does checkout record invoice currency and resume delivery?",
         "Where does checkout record invoice currency and finalize purchases?",
@@ -294,6 +298,26 @@ def test_two_complete_declarations_can_distinguish_an_owner_from_a_caller():
         "    result = close(escrow(transaction()), restore(previous_balance()), rollback())\n"
         "    return schedule(result, policy, timeout, attempt, region, context, priority)\n"
     )
+    _assert_declaration_owner(question, owner, caller)
+
+
+@pytest.mark.parametrize("action", ["skipped", "running"])
+def test_inflected_declarations_match_the_same_words_in_source_and_prose(action):
+    question = f"Where are {action} transactions applied to the previous balance after retries?"
+    owner = (
+        f"def {action}(): return applied(rollback(transaction()))\n"
+        "def applied(): return retries(previous_balance())\n"
+        "def retries(value): return transaction.rollback(value)\n"
+    )
+    caller = (
+        "def report():\n"
+        f"    result = {action}(applied(transaction()), retries(previous_balance()), rollback())\n"
+        "    return schedule(result, policy, timeout, attempt, region, context, priority)\n"
+    )
+    _assert_declaration_owner(question, owner, caller)
+
+
+def _assert_declaration_owner(question: str, owner: str, caller: str):
     sources = {"src/core.py": owner, "src/retry.py": caller, "src/setup.py": ""}
     declarations = [
         {**_row("src/core.py", line)["declarations"][0], "start_line": i, "end_line": i}
@@ -342,3 +366,105 @@ def test_case_insensitive_reserved_paths_are_not_checkout_sources(path):
     catalog = _catalog(sources)
     assert not catalog.source_paths
     assert catalog.with_sources(sources, expected_commit=_COMMIT) is None
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where does checkout record invoice currency, resume delivery, and round fractional charges?",
+        "Where does checkout record invoice currency, resume delivery and round fractional charges?",
+        "Where does checkout record invoice currency before rounding fractional charges, as well as resume delivery?",
+        "Where does checkout record invoice currency before rounding fractional charges as well as resume delivery?",
+        "Where does checkout record invoice currency before rounding fractional charges plus resume delivery?",
+        "Where does checkout record invoice currency before rounding fractional charges while resuming delivery?",
+        "Where does checkout record invoice currency and round fractional charges before resuming delivery?",
+        "Where does checkout record invoice currency and round fractional charges after resuming delivery?",
+    ],
+)
+def test_an_unrelated_list_item_cannot_hide_inside_a_strong_clause(question):
+    catalog = _catalog(_SOURCES)
+    assert not catalog.shortlist(question, expected_commit=_COMMIT)
+    local = catalog.with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(question, expected_commit=_COMMIT)
+
+
+def test_an_ambiguous_list_item_stays_open():
+    sources = {**_SOURCES, "src/other.py": "def retry(): return rounding.fractional_charges()\n"}
+    question = "Where does checkout record invoice currency and round fractional charges?"
+    catalog = _catalog(sources)
+    assert not catalog.shortlist(question, expected_commit=_COMMIT)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(question, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Which file defines Checkout for recording invoice currency before rounding fractional charges?",
+        "Where does Checkout record invoice currency before rounding fractional charges?",
+        "Checkout records invoice currency before rounding fractional charges",
+    ],
+)
+def test_capitalized_declarations_outweigh_normalized_source_words(question):
+    sources = {**_SOURCES, "src/other.py": "def Checkout(): pass\n"}
+    catalog = _catalog(sources)
+    assert not catalog.shortlist(question, expected_commit=_COMMIT)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(question, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where is record_invoice_currency defined for fractional charges?",
+        "Where is record_invoice_currency implemented for fractional charges?",
+        "Show the declaration of record_invoice_currency for fractional charges",
+        "Which file defines Checkout for recording invoice currency before rounding fractional charges?",
+    ],
+)
+def test_context_cannot_supply_a_missing_declaration(question):
+    catalog = _catalog(_SOURCES)
+    assert not catalog.shortlist(question, expected_commit=_COMMIT)
+    local = catalog.with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(question, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("name", "question"),
+    [
+        (
+            "Checkout",
+            "Which file defines Checkout for recording invoice currency before rounding fractional charges?",
+        ),
+        (
+            "record_invoice_currency",
+            "Where is record_invoice_currency defined for fractional charges?",
+        ),
+    ],
+)
+def test_matching_declarations_can_still_support_definition_questions(name, question):
+    sources = {
+        **_SOURCES,
+        "src/jobs.py": _SOURCES["src/jobs.py"].replace("process_order", name),
+    }
+    catalog = _catalog(sources)
+    assert not catalog.shortlist(question, expected_commit=_COMMIT)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist(question, expected_commit=_COMMIT) == ("src/jobs.py",)
+    rival = {**sources, "src/other.py": f"def {name}(): pass\n"}
+    ambiguous = _catalog(rival).with_sources(rival, expected_commit=_COMMIT)
+    assert ambiguous is not None
+    assert not ambiguous.shortlist(question, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("padding", ["\r\n", " " * 256])
+def test_source_questions_use_the_catalog_whitespace_rules(padding):
+    local = _catalog(_SOURCES).with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist(padding + _CHARGE + padding, expected_commit=_COMMIT) == ("src/jobs.py",)
+    assert not local.shortlist(_CHARGE.replace("invoice ", "invoice\n"), expected_commit=_COMMIT)
