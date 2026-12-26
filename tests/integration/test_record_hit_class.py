@@ -35,6 +35,15 @@ _RECORDS: dict[str, tuple[str | None, str]] = {
     "desk/orchard": (None, "asserted"),
 }
 _NAMED = {key: named for key, (_, named) in _RECORDS.items()}
+# By record key: its vendor and its extension. The two records share few words beyond the
+# query's, since a search serves one hit for records whose text is nearly the same.
+_TEXT: dict[str, tuple[str, str]] = {
+    "desk/harbour": ("the harbour vendor desk beside the ferry quay", "phone extension 4417"),
+    "desk/orchard": (
+        "orchard fruit vendor desk on the north road",
+        "phone extension 9026 after noon",
+    ),
+}
 # Every word of it stands in each record, so the record leg ranks both.
 _QUERY = "vendor desk phone extension"
 _READS = {
@@ -68,8 +77,8 @@ def written(control_plane_url: str, mint_test_token: Callable[..., str]) -> tupl
             "schema_name": _SCHEMA["name"],
             "memory_key": key,
             "fields": {
-                "vendor": {"value": f"the {key.rsplit('/', 1)[-1]} vendor desk"},
-                "extension": {"value": "phone extension 4417"},
+                "vendor": {"value": _TEXT[key][0]},
+                "extension": {"value": _TEXT[key][1]},
             },
         }
         if declared is not None:
