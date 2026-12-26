@@ -622,6 +622,60 @@ async def test_a_keep_stands_when_its_replaced_rows_are_not_retired(
 
 
 @needs_clickhouse
+async def test_a_keep_stands_and_reads_every_replaced_rows_standing_when_its_label_scope_is_unread(
+    desk: _Bench, keep: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a label scope that cannot be read after the keep landed fails the call,
+    passes unrecorded, or lets the keep retire a replaced row without reading its
+    standing: which rows the decider was shown is unknown, so none counts as shown."""
+    from server.core import label_scope
+    from server.memory.app import proposals
+
+    async def unread(org: str, targets: tuple[str, ...] | None) -> Any:
+        raise RuntimeError("grant read failed")
+
+    surface = proposals._surface_conflicts
+
+    async def stored(*args: Any) -> None:
+        # The decision, its mirrors and its audit rows are in: the scope fails from here.
+        await surface(*args)
+        monkeypatch.setattr(label_scope, "_loader", unread)
+
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda p, effect, *_: noted.append((p, effect)))
+    monkeypatch.setattr(proposals, "_surface_conflicts", stored)
+    own_namespace(monkeypatch, True)
+    await _seed(
+        desk, _row(1, "deploy_day", OLD), _row(4, SIBLING, NEW, status="proposed", peers=(1,))
+    )
+    [out] = await _keep(desk, AGENT, {SIBLING: NEW})
+
+    assert (out.decided, out.status) == (True, "active")
+    assert ("memory", "label_scope_unread") in noted
+    [kw] = keep
+    assert [p.memory_id for p in kw["refined_peers"]] == [_id(1)]
+    assert kw["decided"] == []
+
+
+async def test_an_accept_that_replaces_nothing_reads_no_label_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an accept that replaces no row reads the label scope: nothing there
+    needs it, and a read that fails would be noted on an answer it does not change."""
+    from server.core import label_scope
+    from server.memory.app import proposals
+
+    async def unread(org: str, targets: tuple[str, ...] | None) -> Any:
+        raise AssertionError("the label scope was read")
+
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda p, effect, *_: noted.append((p, effect)))
+    monkeypatch.setattr(label_scope, "_loader", unread)
+    await proposals._retire_replaced("o", "n", [])
+    assert noted == []
+
+
+@needs_clickhouse
 async def test_the_held_key_read_finds_the_live_siblings_of_each_base_key(
     desk: _Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:

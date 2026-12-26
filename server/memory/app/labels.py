@@ -395,15 +395,16 @@ async def label_for_write(
     `derived_from_mirror`, `label_too_wide` and `derivation_required`, which a personal
     agent's undeclared write into a namespace that labels people's writes gets on every op;
     503 `derivation_pending` when a record, label state, grant or item it needs could not be
-    read, or a person's run lost reads there. A bot's write that declares nothing after
-    reading nothing is stored without a label (`checked` false) instead, when
-    `_stores_unchecked` says so. Last, a label that names a namespace waits for every live
-    build to store labelled rows, and one that drops a namespace for every reader of the
-    target for every build to apply removals: 503 `rollout_incomplete` until then.
-    `replaced`: the label of the version the write revises, when that version is served to
-    the writer, which the answer keeps (`labels.union`), refused `label_too_wide` as a
-    computed label is where the union widens past the limit (`held_to_width`). The writer
-    rule and kind go on the call's ledger row."""
+    read, or when a person's run, a run it continues or the run it cites lost reads there.
+    A bot's write that declares nothing after reading nothing is stored without a label
+    (`checked` false) instead, when `_stores_unchecked` says so. Last, a label that names a
+    namespace waits for every live build to store labelled rows, and one that drops a
+    namespace for every reader of the target for every build to apply removals: 503
+    `rollout_incomplete` until then. `replaced`: the label of the version the write
+    revises, when that version is served to the writer, which the answer keeps
+    (`labels.union`), refused `label_too_wide` as a computed label is where the union
+    widens past the limit (`held_to_width`). The writer rule and kind go on the call's
+    ledger row."""
     label = await _computed(ctx, declared)
     if replaced is not None:
         label = revised(replaced, label)

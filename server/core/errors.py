@@ -2678,7 +2678,9 @@ class DerivationPendingError(BackendUnavailableError):
         super().__init__(message, retry_after_s=None, reason="derivation_pending", retryable=False)
         self.extra["category"] = "configuration"
         # No resend passes, so the row's retry step does not apply.
-        self.extra["next_step"] = "Begin a new run for this write."
+        self.extra["next_step"] = (
+            "Write from a new run that neither continues nor cites a run that lost reads."
+        )
 
 
 class GovernanceOutboxUnavailable(BackendUnavailableError):

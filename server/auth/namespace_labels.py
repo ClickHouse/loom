@@ -745,7 +745,7 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     row that carries one (`_removals`); a grant that cannot be read raises, and the request
     fails. Each read that takes the scope notes the shadows it lets in on the running read
     (`request_work.note_admitted`), whose reply names their targets, and marks the open
-    count partial when the audience cut labelled rows of it (`_note_served`)."""
+    count partial when the audience cut labelled rows of it (`_note_taken`)."""
     from server.auth import context
 
     auth = context.current_auth()
@@ -760,7 +760,7 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     key = (org, targets, label_scope.lets_in_per_item())
     found = memo.get(key)
     if found is not None:
-        _note_served(found)
+        _note_taken(found)
         return found
     # Each gate check below reads the configured code entries: derive them once per scope.
     with code_entries_once():
@@ -768,7 +768,7 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
         if targets is not None:
             found = await _with_shadows(org, found)
     memo[key] = found
-    _note_served(found)
+    _note_taken(found)
     log.debug(
         "label scope: org %s, %s targets, %d with unheld entries, %d readable shadows, "
         "summary unread %s",
@@ -781,7 +781,7 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     return found
 
 
-def _note_served(scope: LabelScope) -> None:
+def _note_taken(scope: LabelScope) -> None:
     """Note what `scope` lets in on the running read (`request_work.note_admitted`) and,
     when the request's audience cut labelled rows of it, on the count open around the read
     (`reach.note_uncounted`): each read that takes the scope, a repeat that the request's
