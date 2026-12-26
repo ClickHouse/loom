@@ -58,6 +58,7 @@ def freeze_plan(
     public_metadata_factory,
     inference: dict,
     budget_usd: str | None,
+    attempt_budget_usd: str | None,
     reporting: dict | None = None,
 ) -> Path:
     validate_schedule(prepared["schedule"])
@@ -111,7 +112,7 @@ def freeze_plan(
         "index_content_file": setup["index_content_file"],
         "index_content_sha256": setup["index_content_sha256"],
         "public_inputs": {**prepared["public_inputs"], **setup["files"]},
-        "attempt_budget": None,
+        "attempt_budget_usd": attempt_budget_usd,
         "visible_test_call_limit": None,
         "max_physical_loom_requests": None,
         "reporting": reporting or {},

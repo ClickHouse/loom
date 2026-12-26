@@ -11,6 +11,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+from .native_trace import BUDGET_STOP, summarize
 from .runtime import write
 
 LOOM_TOOL_PREFIXES = (
@@ -140,7 +141,9 @@ def reported_usage(trial: Path):
                 continue
             if event.get("type") == "result":
                 usage = event.get("usage")
-                totals = usage if isinstance(usage, dict) else {}
+                # A budget stop writes zero top-level usage, so its token counts stay unknown.
+                stopped = event.get("subtype") == BUDGET_STOP
+                totals = usage if isinstance(usage, dict) and not stopped else {}
             if (
                 event.get("type") == "assistant"
                 and event.get("parent_tool_use_id") is None
@@ -207,24 +210,31 @@ def capture_turn_usage(trial: Path, target: Path) -> None:
 
 def measurements(raw: dict, trial: Path) -> dict:
     """Harbor's Claude Code trajectory includes normalized subagent tool calls."""
-    from .native_trace import summarize
-
     path = trial / "agent/trajectory.json"
     trajectory = json.loads(path.read_text()) if path.exists() else None
     if trajectory is not None and trajectory.get("agent", {}).get("name") != "claude-code":
         raise ValueError("Expected the native Harbor Claude Code trajectory")
     metrics = (trajectory or {}).get("final_metrics") or {}
+    trace = summarize(trial)
+    provider, first_provider = reported_usage(trial)
+    answered = {call["tool_call_id"] for call in trace["calls"] if call["result_observed"]}
     calls = None
     if trajectory is not None:
         calls = {}
         for step in trajectory.get("steps", []):
             if step.get("is_copied_context"):
                 continue
+            for result in (step.get("observation") or {}).get("results") or []:
+                answered.add(result.get("source_call_id"))
             for call in step.get("tool_calls") or []:
                 key = call["tool_call_id"]
                 if key in calls and calls[key] != call:
                     raise ValueError("Native trajectory has conflicting tool call identifiers")
                 calls[key] = call
+        if trace["budget_stopped"]:
+            # After a budget stop, a call counts only with a result in either source: Harbor
+            # omits empty output, and the main stream may lack a subagent's calls.
+            calls = {key: call for key, call in calls.items() if key in answered}
     counts = (
         Counter(call["function_name"] for call in calls.values()) if calls is not None else None
     )
@@ -239,7 +249,6 @@ def measurements(raw: dict, trial: Path) -> dict:
         if isinstance(cmd, str)
     )
     extra = metrics.get("extra") or {}
-    provider, first_provider = reported_usage(trial)
     cache = cache_usage(provider)
     incoming = reported_input(provider, cache)
     outgoing = number(provider.get("output_tokens"))
@@ -251,13 +260,14 @@ def measurements(raw: dict, trial: Path) -> dict:
     cost = number(metrics.get("total_cost_usd")) if cost_source == "claude-code-reported" else None
     return {
         **initialization(trial),
-        **summarize(trial)["metrics"],
+        **trace["metrics"],
         "measurement_source": "native Harbor Claude Code trajectory and trial timing",
         "solver": "claude-code",
         "solver_version": ((trajectory or {}).get("agent") or {}).get("version"),
         "generation_cost_usd": cost,
         "generation_cost_source": cost_source,
         "solver_token_source": "anthropic-reported" if provider else None,
+        "budget_stopped": trace["budget_stopped"],
         "model_input_tokens": incoming,
         "model_output_tokens": outgoing,
         "model_total_tokens": incoming + outgoing

@@ -13,7 +13,10 @@ ANTHROPIC_API_KEY=... python3 -m examples.software_factory run --eval flask --ou
 Use a fresh output directory. Model changes define separate cohorts; compare arms within
 one cohort, and retain results from earlier models. The solver and blind judge use
 `claude-opus-5-5`. Loom model-backed operations use its separately recorded default
-`claude-sonnet-5-5`. Native coding runs have no dollar cap; a gateway allowance is refused, and the corrections study's `--max-spend-usd` is a controller stop between attempts. An interrupted phase refuses automatic replay;
+`claude-sonnet-5-5`. `run --attempt-budget-usd` caps each coding session and defines a
+separate cohort; [the
+architecture](../../../../docs/architecture/software-factory-evaluation.md) says what
+the cap stops and what stays uncapped. An interrupted phase refuses automatic replay;
 inspect retained receipts before explicit resume or cleanup:
 
 ```bash
@@ -94,7 +97,7 @@ Harbor uses its built-in `claude-code` agent, pinned by
 issue and the same submission note in an ordinary shallow checkout at its buggy
 base. The note scopes changes to the implementation and its tests. Claude
 chooses its reads, edits, commands, retrieval, subagents and
-stopping point. There is no
+stopping point, unless a per-attempt budget cap ends the session first. There is no
 factory coding loop, injected source context, forced Loom call or final review turn.
 
 All four Loom arms receive the same [retrieval guidance](../../harbor/project-guidance.md)
@@ -128,11 +131,12 @@ request to reset before reaching Loom. Closing each request avoids that stale
 connection across all Loom arms, without retries or execution deadlines. This
 does not change Loom's server defaults or the tools available to Claude.
 
-Harbor trajectories supply tool calls, tokens and native reported cost, with a
-marked estimate when reported cost is unavailable. Agent time is Harbor's native
-agent execution interval. End-to-end time also includes setup, artifact transfer,
-hidden verification and index audits. Explicit test commands can be counted from
-shell calls; commands that hide tests inside scripts are not classified as test runs.
+Harbor trajectories supply tool calls and native reported cost, with a marked
+estimate when reported cost is unavailable. Token totals come from the result event
+Claude Code prints when the session ends. Agent time is Harbor's native agent
+execution interval. End-to-end time also includes setup, artifact transfer, hidden
+verification and index audits. Explicit test commands can be counted from shell
+calls; commands that hide tests inside scripts are not classified as test runs.
 
 The trusted controller retains the dataset's evaluator and reference patches.
 Runtime outputs and task tokens belong outside version control. The resource

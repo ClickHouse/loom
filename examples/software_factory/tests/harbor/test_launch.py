@@ -260,7 +260,7 @@ class PublicLauncher(unittest.TestCase):
         for invalid in ("0", "-1", "NaN", "Infinity"):
             with self.assertRaises(launch.argparse.ArgumentTypeError):
                 launch.budget(invalid)
-        with self.assertRaisesRegex(launch.LaunchError, "without a spending cap"):
+        with self.assertRaisesRegex(launch.LaunchError, "--budget-usd is a gateway allowance"):
             launch.execute("run", self.output, "10", root=self.root, docker=docker)
         self.output.mkdir()
         docker.key = "fixture-key"
@@ -273,8 +273,70 @@ class PublicLauncher(unittest.TestCase):
         self.assertEqual(launch.execute("run", self.output, root=self.root, docker=docker), 0)
         record = launch.read(self.output / "launch.json")
         self.assertIsNone(record["budget_usd"])
+        self.assertIsNone(record["attempt_budget_usd"])
         create = next(args for args, _ in docker.calls if args[0] == "create")
         self.assertNotIn("--budget-usd", create)
+
+    def test_attempt_budget_reaches_plan_and_launch_record_and_corrections_refuse_it(self):
+        stdout = io.StringIO()
+        argv = ["plan", "--pilot-task", "pallets__flask-4230", "--attempt-budget-usd", "0.60"]
+        with contextlib.redirect_stdout(stdout):
+            self.assertEqual(launch.main([*argv, "--json"]), 0)
+        described = json.loads(stdout.getvalue())
+        self.assertEqual(described["native_solver"]["options"]["max_budget_usd"], "0.6")
+        self.assertNotIn("max_budget_usd", launch.plan()["native_solver"]["options"])
+        docker = FakeDocker()
+        with self.assertRaisesRegex(
+            launch.LaunchError, "--attempt-budget-usd does not apply to --study corrections"
+        ):
+            launch.execute(
+                "run",
+                self.output,
+                root=self.root,
+                docker=docker,
+                study="corrections",
+                attempt_budget_usd="0.6",
+            )
+        self.assertEqual(docker.calls, [])
+        stderr = io.StringIO()
+        run = ["run", "--output", str(self.output), "--study", "corrections"]
+        with contextlib.redirect_stderr(stderr):
+            self.assertEqual(launch.main([*run, "--attempt-budget-usd", "0.6"]), 2)
+        self.assertIn(
+            "--attempt-budget-usd does not apply to --study corrections", stderr.getvalue()
+        )
+        self.assertEqual(
+            launch.execute(
+                "run", self.output, root=self.root, docker=docker, attempt_budget_usd="0.6"
+            ),
+            0,
+        )
+        self.assertEqual(launch.read(self.output / "launch.json")["attempt_budget_usd"], "0.6")
+
+    def test_attempt_budget_refuses_cache_disabled_and_workspace_runs(self):
+        refusal = (
+            "--attempt-budget-usd does not apply with --disable-prompt-caching or "
+            "FACTORY_ANTHROPIC_WORKSPACE_MANIFEST"
+        )
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            plan = ["plan", "--disable-prompt-caching", "--attempt-budget-usd", "0.6"]
+            self.assertEqual(launch.main(plan), 2)
+            # An unknown evaluation is refused the same way as with run.
+            self.assertEqual(launch.main(["plan", "--eval", "nosuch"]), 2)
+        self.assertIn(refusal, stderr.getvalue())
+        self.assertIn("Factory launcher refused (FileNotFoundError)", stderr.getvalue())
+        run = ["run", "--output", str(self.output), "--attempt-budget-usd", "0.6"]
+        manifest = str(self.root / "workspaces.json")
+        for extra, workspaces in ((["--disable-prompt-caching"], None), ([], manifest)):
+            stderr = io.StringIO()
+            with patch.dict(os.environ), contextlib.redirect_stderr(stderr):
+                os.environ.pop(launch.MANIFEST_ENV, None)
+                if workspaces:
+                    os.environ[launch.MANIFEST_ENV] = workspaces
+                self.assertEqual(launch.main([*run, *extra]), 2)
+            self.assertIn(refusal, stderr.getvalue())
+        self.assertFalse(self.output.exists())
 
     def test_interrupt_gracefully_cleans_without_replaying_a_paid_run(self):
         docker = FakeDocker(interrupt=True)

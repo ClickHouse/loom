@@ -101,7 +101,8 @@ def audit_fairness(protocol, entries, *, billing=None):
             == task_instruction(public["problem"]).encode("utf-8"),
             "native_solver": agent.get("name") == "claude-code" and not agent.get("import_path"),
             "same_model": agent.get("model_name") == protocol["model_id"],
-            "same_solver_options": agent.get("kwargs") == claude_code_options(protocol["solver"]),
+            "same_solver_options": agent.get("kwargs")
+            == claude_code_options(protocol["solver"], protocol["attempt_budget_usd"]),
             "expected_agent_image": config["environment"]["docker_image"]
             == agent_image(protocol["harbor_images"], slot),
             "project_guidance_scope": (

@@ -1389,6 +1389,7 @@ class Stops(TestCase):
                             "source_root": str(ROOT),
                             "evaluation": "flask",
                             "budget_usd": None,
+                            "attempt_budget_usd": None,
                             "containers": [{"id": "c" * 64}],
                             "pilot_task": None,
                             "study": "corrections",

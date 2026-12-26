@@ -118,6 +118,11 @@ class HarborCharts(unittest.TestCase):
             self.assertIsNone(row[key])
         self.assertEqual(data["metrics"], METRICS)
 
+    def test_budget_stop_is_kept_on_its_attempt_row(self):
+        self.entries[0]["result"]["budget_stopped"] = True
+        row = chart_data(self.protocol, self.entries, self.views)["attempts"][0]
+        self.assertIs(row["budget_stopped"], True)
+
     def test_invalid_cost_is_unknown_and_grading_errors_are_not_successes(self):
         self.entries[0]["result"].update(
             harbor_reward_valid=False,

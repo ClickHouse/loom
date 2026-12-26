@@ -425,6 +425,7 @@ def execute(args):
                     output / "plan",
                     inference=inference,
                     budget_usd=args.budget_usd,
+                    attempt_budget_usd=launch["attempt_budget_usd"],
                 )
             ),
         )

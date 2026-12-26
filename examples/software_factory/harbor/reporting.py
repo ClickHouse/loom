@@ -402,6 +402,7 @@ def _summary(slots, observed):
         "resolved": resolved,
         "success_rate": resolved / len(slots) if complete and slots else None,
         "infrastructure_errors": sum(not r.get("harbor_reward_valid", False) for r in records),
+        "budget_stopped": sum(r.get("budget_stopped") is True for r in records),
         "generation_cost_usd": session_cost,
         "mean_claude_cost_usd": session_cost / len(records) if session_cost is not None else None,
         "mean_agent_time_s": agent_time / len(records) if agent_time is not None else None,
@@ -759,6 +760,9 @@ def _generate(
         text += "At least one Loom session completed without recorded indexed source.\n\n"
     if report["prompt_cache_verified"] is False:
         text += "Provider receipts failed the configured prompt-cache verification.\n\n"
+    stopped = sum(entry["result"].get("budget_stopped") is True for entry in observed.values())
+    if stopped:
+        text += f"The per-attempt budget cap ended {stopped} coding session(s).\n\n"
     text += _table(primary) + "\n"
     text += " · ".join(f"[{key}]({value})" for key, value in links.items())
     for family, cohort in cohort_reports.items():

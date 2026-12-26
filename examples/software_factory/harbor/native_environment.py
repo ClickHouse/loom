@@ -15,11 +15,14 @@ PROXY_ENV = dict.fromkeys(
 MCP_SCHEMA_PROFILES = ("standard", "compact")
 
 
-def claude_code_options(solver: dict) -> dict[str, str]:
-    """Use the same native options for every solver attempt."""
+def claude_code_options(solver: dict, max_budget_usd: str | None = None) -> dict[str, str]:
+    """Use the same native options for every solver attempt. With a budget, Claude Code
+    ends each session once its own reported spend passes it."""
     options = {"version": solver["version"]}
     if "append_system_prompt" in solver:
         options["append_system_prompt"] = solver["append_system_prompt"]
+    if max_budget_usd is not None:
+        options["max_budget_usd"] = max_budget_usd
     return options
 
 

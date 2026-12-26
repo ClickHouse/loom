@@ -17,7 +17,7 @@ from examples.software_factory.harbor.index import TABLES
 from examples.software_factory.harbor.mcp_qualification import qualified_catalog, qualify
 from examples.software_factory.harbor.native_environment import agent_settings, mcp_settings
 from examples.software_factory.harbor.project_guidance import guidance, stage, task_instruction
-from examples.software_factory.harbor.runtime import write
+from examples.software_factory.harbor.runtime import read, write
 
 
 class NativeTreatment(TestCase):
@@ -195,7 +195,7 @@ class NativeTreatment(TestCase):
 
 
 class PublicPromptBytes(TestCase):
-    def test_auditor_preserves_crlf_and_rejects_normalized_or_modified_prompts(self):
+    def test_auditor_keeps_crlf_and_rejects_changed_prompts_and_solver_options(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             task = root / "tasks/slot-00"
@@ -211,7 +211,7 @@ class PublicPromptBytes(TestCase):
                         "agent": {
                             "name": "claude-code",
                             "model_name": "claude-sonnet-5-5",
-                            "kwargs": {"version": "pinned"},
+                            "kwargs": {"version": "pinned", "max_budget_usd": "0.6"},
                         }
                     }
                 },
@@ -250,6 +250,7 @@ class PublicPromptBytes(TestCase):
                 "model_id": "claude-sonnet-5-5",
                 "index_tier": "per-arm",
                 "solver": {"version": "pinned"},
+                "attempt_budget_usd": "0.6",
                 "project_guidance": instructions,
                 "files": {str(manifest): hashlib.sha256(manifest.read_bytes()).hexdigest()},
                 "historical_manifest": str(manifest),
@@ -297,3 +298,11 @@ class PublicPromptBytes(TestCase):
                     for name, value in receipt["attempts"][0].items():
                         if name not in {"order", "public_prompt", "passed"}:
                             self.assertIs(value, True, name)
+            # A trial that ran without the frozen cap is not the same solver.
+            (task / "instruction.md").write_bytes(task_instruction(problem).encode("utf-8"))
+            uncapped = read(trial / "result.json")
+            uncapped["config"]["agent"]["kwargs"].pop("max_budget_usd")
+            write(trial / "result.json", uncapped)
+            receipt = audit_fairness(protocol, entries, billing=billing)
+            self.assertIs(receipt["attempts"][0]["same_solver_options"], False)
+            self.assertIs(receipt["passed"], False)
