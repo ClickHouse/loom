@@ -12228,6 +12228,13 @@ type InstructionMarker struct {
 	LoadedBy *[]string `json:"loaded_by,omitempty"`
 }
 
+// InstructionPrivate is a model used by Loom operations.
+type InstructionPrivate struct {
+	MemoryID  string `json:"memory_id"`
+	Key       string `json:"key"`
+	Namespace string `json:"namespace"`
+}
+
 // InstructionRef is a model used by Loom operations.
 type InstructionRef struct {
 	Repo            string  `json:"repo"`
@@ -12285,6 +12292,7 @@ type InstructionsPlanOutput struct {
 	Close            *[]InstructionLine    `json:"close,omitempty"`
 	Refused          *[]InstructionRefusal `json:"refused,omitempty"`
 	Copied           *[]InstructionCopied  `json:"copied,omitempty"`
+	Private          *[]InstructionPrivate `json:"private,omitempty"`
 	Reason           *string               `json:"reason,omitempty"`
 	RefusedNamespace *string               `json:"refused_namespace,omitempty"`
 	Scanned          *InstructionsScanned  `json:"scanned,omitempty"`
@@ -26009,6 +26017,7 @@ type PrBlockRemoved struct {
 type PrBlockWithheld struct {
 	Private     *int64        `json:"private,omitempty"`
 	Sensitive   *int64        `json:"sensitive,omitempty"`
+	Restricted  *int64        `json:"restricted,omitempty"`
 	PrivateKeys *[]PrBlockKey `json:"private_keys,omitempty"`
 }
 

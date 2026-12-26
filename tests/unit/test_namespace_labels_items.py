@@ -450,6 +450,45 @@ async def test_under_a_none_ceiling_no_item_is_loaded_or_checked(
     assert world.check.asked == [[A, B, C]]
 
 
+async def test_per_item_sets_answers_under_a_none_ceiling_and_notes_no_read(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A surface that reads under a `none` ceiling counts, for its caller alone, the rows
+    it left out: the sets every item's list admits the caller to, none noted on the read."""
+    noted: list[Any] = []
+    monkeypatch.setattr(namespace_labels.request_work, "note_admitted", lambda *a: noted.append(a))
+    with label_scope.per_item_ceiling(Rows.NONE):
+        found = await namespace_labels.per_item_sets(ORG, ["d", "c", "c~derived"])
+    assert found == {SHADOW: frozenset({21, 22})}
+    assert world.check.asked == [[A, B, C]] and noted == []
+    # One item a list refuses refuses each set that carries it.
+    namespace_labels.items_memo.set((world.principal, namespace_labels.ItemMemo()))
+    world.check.admits = {A, C, D}
+    with label_scope.per_item_ceiling(Rows.NONE):
+        assert await namespace_labels.per_item_sets(ORG, ["c"]) == {}
+
+
+async def test_per_item_sets_answers_none_with_no_caller_or_no_set_that_carries_items(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: None)
+    assert await namespace_labels.per_item_sets(ORG, ["c"]) == {}
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: world.principal)
+
+    async def plain(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {s: ShadowSets(SETS[3:]) for s in shadows}
+
+    monkeypatch.setattr(namespace_labels, "shadow_sets", plain)
+    assert await namespace_labels.per_item_sets(ORG, ["c"]) == {}
+
+    async def down(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        raise ConnectionError("replica down")
+
+    monkeypatch.setattr(namespace_labels, "shadow_sets", down)
+    assert await namespace_labels.per_item_sets(ORG, ["c"]) == {}
+    assert world.check.asked == [] and world.loads == []
+
+
 async def test_an_unread_item_set_serves_no_row_that_carries_items(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

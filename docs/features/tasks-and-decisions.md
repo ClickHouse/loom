@@ -1690,6 +1690,12 @@ after a blank line, and `changed`; the client writes that to the forge. Without 
   private decision that belongs to another PR of its run counts in `elsewhere`, so it is counted in one block only. The
   block names no namespace and no host. A namespace the caller cannot read is not read, so its decisions are counted
   nowhere.
+- **Decisions on items only some readers may open.** The block reaches every reader of the PR, whom no item's list was
+  checked for, so it never reads a decision whose current record is stored under a label that carries items, whoever
+  calls. `withheld.restricted` counts the runs' decisions left out so, but only for a caller every item's list admits;
+  for any other caller, a namespace token included, it is 0. Such a decision is never named, never in `private_keys`
+  or `elsewhere`, and never in the block's last line, which counts `private` and `sensitive` only, so the block is the
+  same text for every caller.
 - **Later calls.** A decision the sent block shows is never cut, wherever it belongs. One that left is listed in
   `removed` with `why`: `superseded` (with its successor's line in `successor_line`, when the block may show it),
   `retired`, `expired`, or `private` once its row turns private. `added` lists the entries new to the block. The start

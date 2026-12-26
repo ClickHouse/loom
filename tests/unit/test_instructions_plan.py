@@ -17,7 +17,8 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 from loom import instruction_sync as sync
 
-from server.auth import authz
+from server.auth import authz, namespace_labels
+from server.auth.namespace_labels import ShadowSet, ShadowSets
 from server.code.app import memory_links
 from server.code.domain.index import repos
 from server.code.domain.index.repos import RegistryUnread
@@ -29,6 +30,7 @@ from server.memory.api.models_instructions import InstructionsPlanInput
 from server.memory.app import event_ref_reads, instructions_plan
 from server.memory.app.code_link_reads import memory_inputs
 from server.memory.app.embedder_calibration import CalibrationResult, derive_thresholds
+from server.memory.app.labels import SUPERSEDED_TRACE
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.instruction_lines import id12
 from server.memory.store import code_links as link_store
@@ -613,6 +615,77 @@ async def test_cited_line_of_a_derived_shadow_row_the_request_may_not_read_stays
     world.ref(1, ns=SHADOW)
     out = await plan({"AGENTS.md": f"# App\n{line(1, RULE)}\n"})
     assert (out.removed, out.updated, out.edits, out.new_text) == ([], [], [], None)
+
+
+def _admitted(monkeypatch: pytest.MonkeyPatch, found: dict[str, frozenset[int]]) -> list[Any]:
+    """The shadow sets that carry items the caller's every item's list admits it to."""
+    asked: list[Any] = []
+
+    async def per_item_sets(org: str, targets: Any) -> dict[str, frozenset[int]]:
+        asked.append(list(targets))
+        return found
+
+    monkeypatch.setattr(namespace_labels, "per_item_sets", per_item_sets)
+    return asked
+
+
+@pytest.mark.parametrize("admitted", [True, False])
+async def test_rules_on_items_are_named_private_only_to_whom_every_list_admits(
+    world: World, monkeypatch: pytest.MonkeyPatch, admitted: bool
+) -> None:
+    """The plan reads no memory whose label carries items: a caller every item's list
+    admits gets those of the repository's rules named in `private`, with no text and in no
+    count; any other caller, a namespace token among them, gets none. Fails when such a
+    rule is added, counted, or named to a caller a list leaves out."""
+    _label_scope(monkeypatch, shadows={SHADOW: (1, 2)}, per_item={SHADOW: frozenset({2})})
+    asked = _admitted(monkeypatch, {SHADOW: frozenset({2})} if admitted else {})
+    world.memory(1)
+    world.memory(
+        2, "Deploy only from the release branch.", ns=SHADOW, label_set_id=2, located=False
+    )
+    world.memory(3, ns=SHADOW, label_set_id=2, located=False, user_id="u9")
+    out = await plan()
+    assert asked == [["P"]] and added_ids(out) == [mid(1)]
+    named = [(p.memory_id, p.key, p.namespace) for p in out.private]
+    assert named == ([(mid(2), "rules/k2", "P")] if admitted else [])
+    assert world.private_reads == ([{SHADOW: {2}}] if admitted else [])
+    assert out.scanned.repo_tagged == 1 and out.copied == []
+    assert "release branch" not in out.model_dump_json()
+
+
+@pytest.mark.parametrize(("item_set", "removed"), [(102, False), (0, True)])
+async def test_a_line_whose_memory_moved_to_a_label_with_items_stays(
+    world: World, monkeypatch: pytest.MonkeyPatch, item_set: int, removed: bool
+) -> None:
+    """A revision under a label that carries items stores the next version in the derived
+    shadow and deletes the one under the namespace. Fails when the plan removes the line as
+    a deleted memory, which tells every reader of the file that the rule changed; a move
+    to a label with no item is a deletion the plan reads as before."""
+    world.memory(1)
+    world.ref(1)
+    world.memory(1, ns=SHADOW, label_set_id=7, located=False)
+    world.revise(1, tombstoned_at=datetime(2026, 12, 9, tzinfo=UTC), source_trace=SUPERSEDED_TRACE)
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {
+            s: ShadowSets((ShadowSet(7, ("r1#0",), item_set, 1 if item_set else 0),))
+            for s in shadows
+        }
+
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    out = await plan({"AGENTS.md": f"# App\n{line(1, RULE)}\n"})
+    assert [r.reason for r in out.removed] == (["deleted in Loom"] if removed else [])
+    assert (out.updated, bool(out.edits)) == ([], removed)
+
+
+async def test_a_deleted_memory_reads_no_shadow(world: World) -> None:
+    """Only a version a labelled revision deleted is followed to its shadow."""
+    world.memory(1)
+    world.ref(1)
+    world.revise(1, tombstoned_at=datetime(2026, 12, 9, tzinfo=UTC))
+    out = await plan({"AGENTS.md": f"# App\n{line(1, RULE)}\n"})
+    assert [r.reason for r in out.removed] == ["deleted in Loom"]
+    assert not any(k[1] == SHADOW for keys in world.label_reads for k in keys)
 
 
 # ---- eligibility

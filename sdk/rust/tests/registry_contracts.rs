@@ -1089,6 +1089,11 @@ fn memory_instructions_plan() {
         "memory.instructions_plan:copied"
     );
     assert_eq!(
+        encoded["private"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.instructions_plan:private"
+    );
+    assert_eq!(
         encoded["reason"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.instructions_plan:reason"
@@ -13045,7 +13050,7 @@ fn decision_pr_block() {
     assert_eq!(
         encoded["withheld"],
         serde_json::from_str::<serde_json::Value>(
-            "{\"private\":0,\"sensitive\":0,\"private_keys\":[]}"
+            "{\"private\":0,\"sensitive\":0,\"restricted\":0,\"private_keys\":[]}"
         )
         .unwrap(),
         "decision.pr_block:withheld"

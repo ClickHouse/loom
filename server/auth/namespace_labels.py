@@ -1342,7 +1342,9 @@ def _log_sets_cut(org: str) -> None:
         )
 
 
-async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
+async def _with_shadows(
+    org: str, scope: LabelScope, *, check_items: bool | None = None
+) -> LabelScope:
     """`scope` with each target's shadow label sets the request may read (`shadows`): a set is
     readable when the request's reach holds every entry of it at the namespace's current
     incarnation (`label_scope.set_admitted`) and, for a set that carries items, when
@@ -1350,11 +1352,12 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
     lists admit the request and a collection limit of its clamp refuses it is readable on
     the reader's own rows alone (`own_only`, bound to the request's writer,
     `per_item_scope.PerItemScope.own_actor`). Under a `none` ceiling no item is checked and
-    no such set is read. A shadow whose sets one read could not load whole is `capped`, and
-    a statement judges its sets in SQL by what the request holds of the namespaces the
-    loaded sets name (`admit`); under the Postgres authority no statement can read the
-    sets, so a scope holds no `admit` and a term binds the readable ids it holds. A person
-    entry is held by whom the request reads as. A set that names a namespace the caller
+    no such set is read, unless `check_items` says to check them (`per_item_sets`). A
+    shadow whose sets one read could not load whole is `capped`, and a statement judges its
+    sets in SQL by what the request holds of the namespaces the loaded sets name (`admit`);
+    under the Postgres authority no statement can read the sets, so a scope holds no
+    `admit` and a term binds the readable ids it holds. A person entry is held by whom the
+    request reads as. A set that names a namespace the caller
     reads and the audience does not (`_admission`), or a person entry the caller holds and
     the audience hides, costs rows no read counts (`uncounted`). Label state that cannot be
     read serves no shadow row, and a namespace a set names whose grant the gate could not
@@ -1391,9 +1394,9 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
         shadow: [s for s in held.sets if label_scope.set_admitted(s.entries, admit)]
         for shadow, held in sets.items()
     }
-    per_item, own_only = (
-        await _per_item_sets(org, entered) if label_scope.lets_in_per_item() else ({}, {})
-    )
+    if check_items is None:
+        check_items = label_scope.lets_in_per_item()
+    per_item, own_only = await _per_item_sets(org, entered) if check_items else ({}, {})
     shadows: dict[str, tuple[int, ...]] = {}
     kept_person_entries: dict[str, frozenset[str]] = {}
     for shadow, held in entered.items():
@@ -1454,6 +1457,29 @@ async def sets_by_id(org: str, shadow: str, ids: Collection[int]) -> dict[int, t
         set_ids.u64(int(r["label_set_id"])): tuple(str(e) for e in r["input_namespaces"] or ())
         for r in rows
     }
+
+
+async def per_item_sets(org: str, targets: Iterable[str]) -> dict[str, frozenset[int]]:
+    """Each shadow of `targets` with its label sets that carry items and that the request
+    would read if its reads let them in: every entry held and every item's list admitting
+    the request, as a read's scope lets them in (`_with_shadows`), whatever the block's
+    `per_item_ceiling`. For a surface that reads under a `none` ceiling and counts, for its
+    caller alone, the rows it left out: nothing is noted on the running read, so the
+    count records no read of an item. None for a request with no caller, and none when the
+    label state cannot be read."""
+    from server.auth.context import current_auth
+
+    names = tuple(sorted({t for t in targets if not naming.is_reserved_name(t)}))
+    if current_auth() is None or not names:
+        return {}
+    try:
+        held = await shadow_sets(org, [naming.shadow_of(t) for t in names])
+    except Exception as e:  # noqa: BLE001 — unread label state counts no row
+        log.warning("label sets of org %s unread: %s", log_value(org), error_summary(e))
+        return {}
+    if not any(s.item_set_id for sets in held.values() for s in sets.sets):
+        return {}
+    return dict((await _with_shadows(org, LabelScope(targets=names), check_items=True)).per_item)
 
 
 async def _per_item_sets(

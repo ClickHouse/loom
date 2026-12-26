@@ -1203,7 +1203,8 @@ template with `{doc_path}` links the documentation site, not a commit, and gives
 
 Decisions lists the decided decisions of the trunk whose files or code links touch the
 scope, as a pull request's Loom block shows them: none kept for one person, session or
-branch, none of sensitivity `medium` or `high`, credentials masked. Each is listed with
+branch, none of sensitivity `medium` or `high`, none whose label carries items only some
+readers may open, credentials masked. Each is listed with
 its scenario and outcome, and named in the frontmatter's `decisions`. Undecided decisions
 are counted in one sentence that links to the trunk's Memories page, and never named. A
 decision [set aside](../../concepts/memory.md#set-aside-not-refuted) is neither listed nor

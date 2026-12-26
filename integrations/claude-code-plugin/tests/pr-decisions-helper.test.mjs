@@ -291,6 +291,15 @@ test("row 6: nothing to show prints why and exits 0; with --apply it stores the 
     `  memory.apply_everywhere with namespace coding and memory_key ${b}`,
     "  and 1 more",
   ]);
+  // Decisions that drew on items only some readers may open are counted, never named.
+  const items = "drew on items only some readers may open";
+  const alone = { private: 0, sensitive: 0, restricted: 2, private_keys: [] };
+  assert.deepEqual((await helper(dir, ["42"], { post: stubPost(answer({ decisions: [], withheld: alone })) }))[1], [
+    `${head()}2 decisions ${items}; nothing added.`,
+  ]);
+  const both = { ...held, restricted: 1 };
+  const lines = (await helper(dir, ["42"], { post: stubPost(answer({ decisions: [], withheld: both })) }))[1];
+  assert.equal(lines.at(-1), `1 more ${items}.`);
   const gh = stubGh();
   const stored = await helper(dir, ["42", "--apply"], {
     gh,

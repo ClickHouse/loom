@@ -145,6 +145,12 @@ export function copiedLine(copied) {
   return `  x Left out ${copied.key} (${copied.memory_id}): ${reason}.`;
 }
 
+/** The line for a rule the plan left out because it draws on items only some readers may
+ *  open (`private`): its key and id, never the items. */
+export function privateLine(entry) {
+  return `  x Left out ${entry.key} (${entry.memory_id}): private, it draws on items only some readers may open.`;
+}
+
 /** The line for a plan's `reason`; "" for none. */
 export function reasonLine(out, { target, slug, canonical, ci = false }) {
   const scanned = out.scanned || {};
@@ -272,6 +278,7 @@ export function renderPlan(
   const context = { namespaces: list(out.scanned?.namespaces).join(", "), slug, target };
   for (const refusal of list(out.refused)) lines.push(refusalLine(refusal, context));
   for (const copied of list(out.copied)) lines.push(copiedLine(copied));
+  for (const entry of list(out.private)) lines.push(privateLine(entry));
 
   entries.forEach(({ op, line }, i) => {
     if (op !== "+") return;

@@ -10,7 +10,7 @@ the older one back, so every read selects `state` and the caller filters in Pyth
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any
@@ -166,6 +166,66 @@ async def locate_repo_keys(
         )
         for r in rows
     ]
+
+
+# The keys of derived shadows whose newest tagged version is live, active, filed under the
+# team or one user, and stored under a label set bound for its shadow: the repository's
+# memories a plan leaves out because their label carries items. Keys and ids only, never a
+# value.
+_LOCATE_PER_ITEM_SQL = """
+SELECT namespace, memory_key, argMax(memory_id, version) AS head_id
+FROM loom.memory
+WHERE org = {{org:String}}
+  AND namespace IN {{shadows:Array(String)}}
+  AND has(tags, {{repo:String}})
+  AND user_id IN ('-', '', {{uid:String}}){scope}
+GROUP BY namespace, agent, user_id, session_id, memory_key
+HAVING (namespace, argMax(label_set_id, version)) IN {{sets:Array(Tuple(String, UInt64))}}
+   AND argMax(tombstoned_at IS NULL, version)
+   AND argMax(status, version) = 'active'
+ORDER BY max(updated_at) DESC
+LIMIT {{cap:UInt32}}
+"""
+
+
+async def locate_per_item_keys(
+    org: str,
+    label_sets: Mapping[str, Collection[int]],
+    repo_tag: str,
+    *,
+    user_id: str,
+    scope: ReadFilters,
+    cap: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str, str]]:
+    """`(namespace, memory_key, memory_id)` of each key of the derived shadows of
+    `label_sets` whose newest tagged version carries `repo_tag`, live and active, filed
+    under the team or `user_id`, and stored under one of its shadow's `label_sets`; the
+    most recently updated first, at most `cap`. ClickHouse's copy under either authority,
+    as `locate_repo_keys` reads it, and like it raises `LocateTooBroad` past
+    `memory_instructions_locate_max_rows_to_read` rows read."""
+    pairs = sorted((shadow, i) for shadow, ids in label_sets.items() for i in ids)
+    if not pairs:
+        return []
+    params: dict[str, Any] = {
+        "org": org,
+        "shadows": sorted(label_sets),
+        "repo": repo_tag,
+        "uid": user_id,
+        "sets": pairs,
+        "cap": cap,
+    }
+    sql = _LOCATE_PER_ITEM_SQL.format(scope=scope_and(scope, params))
+    try:
+        with statement_ceilings(
+            max_rows_to_read=settings.memory_instructions_locate_max_rows_to_read
+        ):
+            rows = await (ch or _default_client()).query_all(sql, params)
+    except Exception as e:
+        if error_code(e) == TOO_MANY_ROWS_CODE:
+            raise LocateTooBroad from e
+        raise
+    return [(str(r["namespace"]), str(r["memory_key"]), str(r["head_id"])) for r in rows]
 
 
 # In sort-key order, so a cut past the cap is the same rows every time, and each namespace

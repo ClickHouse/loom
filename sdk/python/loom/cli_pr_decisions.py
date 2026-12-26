@@ -433,15 +433,20 @@ def _parts(codes: Sequence[str]) -> str:
 
 def _nothing_to_show(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
     """Why there is nothing to show, the first line to follow the head: every decision
-    kept private (with the commands that let the private ones in), none current, or none
-    recorded."""
+    kept private (with the commands that let the private ones in) or drawn on items only
+    some readers may open, none current, or none recorded."""
     withheld = answer.get("withheld") or {}
     private, sensitive = int(withheld.get("private") or 0), int(withheld.get("sensitive") or 0)
+    restricted = int(withheld.get("restricted") or 0)
+    if not private + sensitive and restricted:
+        decisions = count_noun(restricted, "decision")
+        return [PR_LINES["all_restricted"].format(decisions=decisions)]
     if private + sensitive:
         kept = count_noun(private + sensitive, "decision")
         text = PR_LINES["all_private"].format(decisions=kept, private=private, sensitive=sensitive)
+        also = [PR_LINES["also_restricted"].format(count=restricted)] if restricted else []
         if not private:
-            return [text]
+            return [text, *also]
         keys = [k for k in withheld.get("private_keys") or [] if isinstance(k, Mapping)]
         spaces = {str(k.get("namespace")) for k in keys}
         where = spaces.pop() if len(spaces) == 1 else PR_LINES["private_where_many"]
@@ -457,7 +462,7 @@ def _nothing_to_show(args: argparse.Namespace, answer: Mapping[str, Any]) -> lis
         ]
         if private > len(shown):
             out.append(PR_LINES["and_more"].format(count=private - len(shown)))
-        return out
+        return out + also
     gone = answer.get("not_current") or {}
     counts = {why: int(gone.get(why) or 0) for why in REASON_WORDS}
     if total := sum(counts.values()):
@@ -496,7 +501,7 @@ def _paste(
 
 def _header(ask: _Ask, answer: Mapping[str, Any]) -> str:
     """dry_header: the decisions shown, the runs by how they were found, and the
-    decisions kept private."""
+    decisions kept private or drawn on items only some readers may open."""
     groups: dict[str, list[str]] = {}
     runs_from = zip(answer.get("runs") or [], answer.get("runs_from") or [], strict=False)
     for run_id, source in runs_from:
@@ -517,6 +522,8 @@ def _header(ask: _Ask, answer: Mapping[str, Any]) -> str:
         if private + sensitive
         else ""
     )
+    if restricted := int(withheld.get("restricted") or 0):
+        kept += PR_LINES["restricted_tail"].format(count=restricted)
     decisions = count_noun(len(answer.get("decisions") or []), "decision")
     return PR_LINES["dry_header"].format(decisions=decisions, runs=runs, kept=kept)
 

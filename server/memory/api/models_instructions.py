@@ -34,6 +34,8 @@ from server.operations.reply_shape import ReplyChars
 MARKER_PATTERN = r"^loom:[0-9a-f]{12}\.[0-9a-f]{8}$"
 # A file's text in the plan, in UTF-8 bytes.
 MAX_FILE_BYTES = 262_144  # not a setting: the generated wire schema holds it
+# The private rules a plan names.
+PRIVATE_MAX = 20  # not a setting: the generated wire schema holds it
 
 
 class InstructionFile(BaseModel):
@@ -182,6 +184,18 @@ class InstructionCopied(BaseModel):
     reason: str = ""
 
 
+class InstructionPrivate(BaseModel):
+    """A rule the plan left out because it drew on items only some readers may open.
+    Named only to a caller every item's list admits, with no item and no rule text."""
+
+    # The memory's id.
+    memory_id: str
+    # The memory's key.
+    key: str
+    # The namespace it belongs to.
+    namespace: str
+
+
 class InstructionsScanned(BaseModel):
     """What the plan looked at. Each memory counted in `repo_tagged` is counted once more,
     in `eligible` or in one refusal count, unless `truncated`."""
@@ -258,6 +272,9 @@ class InstructionsPlanOutput(AudienceEcho):
     # Memories, named or found, left out because their text was copied from outside Loom,
     # and those whose line keeps the file's text for that reason, each once.
     copied: list[InstructionCopied] = Field(default_factory=list)
+    # The repository's rules left out because they drew on items only some readers may
+    # open, at most 20: named only to a caller every item's list admits, and in no count.
+    private: list[InstructionPrivate] = Field(default_factory=list, max_length=PRIVATE_MAX)
     # Why nothing was added: no_namespace, not_readable, no_repo_tagged_memories,
     # none_eligible, no_room (the 32 KiB Codex reads), only_close, all_stated.
     reason: PlanReason = ""

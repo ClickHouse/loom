@@ -48874,6 +48874,8 @@ pub struct PrBlockWithheld {
     pub private: Integer,
     #[serde(default = "default_pr_block_withheld_sensitive")]
     pub sensitive: Integer,
+    #[serde(default = "default_pr_block_withheld_restricted")]
+    pub restricted: Integer,
     #[serde(default = "default_pr_block_withheld_private_keys")]
     pub private_keys: Vec<PrBlockKey>,
 }
@@ -113361,6 +113363,14 @@ pub struct InstructionCopied {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct InstructionPrivate {
+    pub memory_id: String,
+    pub key: String,
+    pub namespace: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum InstructionsPlanOutputReason {
@@ -113456,6 +113466,8 @@ pub struct InstructionsPlanOutput {
     pub refused: Vec<InstructionRefusal>,
     #[serde(default = "default_instructions_plan_output_copied")]
     pub copied: Vec<InstructionCopied>,
+    #[serde(default = "default_instructions_plan_output_private")]
+    pub private: Vec<InstructionPrivate>,
     #[serde(default = "default_instructions_plan_output_reason")]
     pub reason: InstructionsPlanOutputReason,
     #[serde(default = "default_instructions_plan_output_refused_namespace")]
@@ -178062,11 +178074,14 @@ fn default_pr_block_withheld_private() -> Integer {
 fn default_pr_block_withheld_sensitive() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_pr_block_withheld_restricted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_pr_block_withheld_private_keys() -> Vec<PrBlockKey> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_decision_pr_block_output_withheld() -> PrBlockWithheld {
-    serde_json::from_str("{\"private\":0,\"sensitive\":0,\"private_keys\":[]}")
+    serde_json::from_str("{\"private\":0,\"sensitive\":0,\"restricted\":0,\"private_keys\":[]}")
         .expect("schema default")
 }
 fn default_pr_block_not_current_superseded() -> Integer {
@@ -189203,6 +189218,9 @@ fn default_instruction_copied_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_instructions_plan_output_copied() -> Vec<InstructionCopied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_instructions_plan_output_private() -> Vec<InstructionPrivate> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_instructions_plan_output_reason() -> InstructionsPlanOutputReason {

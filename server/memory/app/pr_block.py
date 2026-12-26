@@ -7,6 +7,9 @@ names, the runs the sent block's `Loom-Run:` lines name, and, when no run is lin
 named, the caller's own runs on the PR's branch. Their decisions are read in the trunk,
 the runs' namespaces and the named ones, each only when the caller reads it, through the
 caller's read scope; then selected (`pr_block_select`), rendered and spliced (`pr_block`).
+The block reaches readers no item's list was checked for, so it reads no row whose label
+carries items; the runs' decisions it leaves out for that are counted in
+`withheld.restricted` for a caller every item's list admits, and in no text it renders.
 A read: nothing is stored, and the logs hold counts and ids, never body text. A part that
 cannot be read names itself in `degraded`, and the answer still renders.
 """
@@ -21,6 +24,7 @@ from datetime import datetime
 from operator import itemgetter
 from typing import Final, NamedTuple, cast
 
+from server.auth import namespace_labels
 from server.code.app import history, pr_decisions_state, run_links
 from server.code.app.repo_scope import ReadableRepository, readable_repository
 from server.code.domain.index.remote import remote_parts, repo_id_of
@@ -168,15 +172,17 @@ async def _pr_block(inp: DecisionPrBlockInput) -> DecisionPrBlockOutput:
     run_ids = [r.run_id for r in runs]
     marker = list(sent.keys) if sent else []
     scope = request_scope()
-    (reads, failed), places = cast(
-        tuple[tuple[list[_NsRead], int], _Places],
+    (reads, failed), places, left_out = cast(
+        tuple[tuple[list[_NsRead], int], _Places, set[str]],
         await gather_or_cancel(
             _read_all(org, nss, run_ids, marker, scope),
             _places(org, ref.repo_id, trunk, inp, runs, nss, degraded),
+            _restricted(org, nss, run_ids, scope),
         ),
     )
     cands, departed, unresolved, unread = await _assemble(org, reads, marker, scope)
     failed += unread
+    restricted = len(left_out.difference(c.key for c in cands))
     owner = pr_block_select.owners(
         cands, inp.pr_number, places.run_prs, places.paths, places.complete
     )
@@ -220,13 +226,15 @@ async def _pr_block(inp: DecisionPrBlockInput) -> DecisionPrBlockOutput:
             degraded.append(spliced.error)
         body, changed = spliced.body, spliced.changed
     log.info(
-        "decision.pr_block repo=%s pr=%d runs=%d shown=%d more=%d withheld=%d degraded=%s",
+        "decision.pr_block repo=%s pr=%d runs=%d shown=%d more=%d withheld=%d restricted=%d"
+        " degraded=%s",
         log_value(ref.repo_id),
         inp.pr_number,
         len(runs),
         len(sel.shown),
         sel.more,
         len(sel.withheld),
+        restricted,
         ",".join(degraded),
     )
     withheld = Counter(c.privacy for c in sel.withheld)
@@ -250,6 +258,7 @@ async def _pr_block(inp: DecisionPrBlockInput) -> DecisionPrBlockOutput:
         withheld=PrBlockWithheld(
             private=withheld["private"],
             sensitive=withheld["sensitive"],
+            restricted=restricted,
             private_keys=[
                 PrBlockKey(key=c.key, namespace=c.namespace)
                 for c in sel.withheld
@@ -391,6 +400,30 @@ async def _read_all(
     got = await _each_namespace(nss, (_read_ns(org, ns, run_ids, marker, scope) for ns in nss))
     reads = [g for g in got if g is not None]
     return reads, len(got) - len(reads)
+
+
+async def _restricted(org: str, nss: list[str], run_ids: list[str], scope: ReadFilters) -> set[str]:
+    """The keys of the runs' current decisions in the shadows of `nss` that the block leaves
+    out because their label carries items, of those the caller would read if the block let
+    such rows in (`namespace_labels.per_item_sets`): every entry held and every item's
+    list admitting the caller. None for any other caller, so the count says nothing to a
+    reader no list admits. Keys only, and no read of an item is recorded: the block shows
+    none of them. A count that cannot be read counts none, and never fails the block."""
+    if not run_ids:
+        return set()
+    try:
+        admitted = await namespace_labels.per_item_sets(org, nss)
+        found = await bounded_gather(
+            NAMESPACE_READS,
+            (
+                records.per_item_run_keys(org, shadow, run_ids, ids, scope=scope, per_run=PER_RUN)
+                for shadow, ids in admitted.items()
+            ),
+        )
+    except Exception as e:  # noqa: BLE001 — an uncounted restriction never fails the block
+        log.warning("decision.pr_block: restricted decisions uncounted: %s", e)
+        return set()
+    return {key for keys in found for key in keys}
 
 
 async def _places(

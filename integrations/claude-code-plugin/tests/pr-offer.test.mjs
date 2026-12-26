@@ -249,6 +249,16 @@ test("a private offer has --apply; a public one and one of unknown visibility ar
   assert.match(lines[5], / 4182 --apply$/);
 });
 
+test("the offer counts decisions that drew on items only some readers may open after the private ones", async (t) => {
+  const b = box(t);
+  const withheld = { private: 1, sensitive: 0, restricted: 2, private_keys: [] };
+  const { text } = await offer(b, created(b), { post: stubPost(answer({ withheld })).post });
+  assert.equal(
+    text.split("\n")[0],
+    "Loom has 2 decisions to show for acme/shop#4182 from the runs behind it (private repository); 1 more is kept private (for a person, session or branch); 2 more drew on items only some readers may open:",
+  );
+});
+
 test("the first offer of a session names LOOM_PR_DECISIONS=off on a line of its own, and no later one does", async (t) => {
   const b = box(t);
   let n = 0;

@@ -625,3 +625,56 @@ def test_merged_lists_at_the_read_cap_are_partial(
     partial = inp.model_copy(update={"pr_files_complete": False})
     _, complete = asyncio.run(app._pr_paths("o", "code-acme", partial, run_prs, degraded))
     assert complete == {8} and degraded == []
+
+
+def test_decisions_on_items_are_counted_apart_and_the_block_is_one_text(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The runs' decisions stored under a label that carries items are never read for the
+    block: `restricted` counts them for a caller every item's list admits, apart from
+    `private`, and neither `private_keys` nor the block's text changes with the count. A
+    key the block also reads as a candidate is counted once, there."""
+    world.decide(1)
+    private = world.decide(2, minutes=1, writer=("claude", "u1", "-"))
+    admitted: dict[str, frozenset[int]] = {f"{NS}~derived": frozenset({21, 22})}
+
+    async def per_item_sets(org: str, targets: Any) -> dict[str, frozenset[int]]:
+        world.note("per_item_sets", list(targets))
+        return admitted
+
+    async def per_item_run_keys(
+        org: str, shadow: str, run_ids: Any, sets: Any, *, scope: Any, per_run: int
+    ) -> list[str]:
+        world.note("per_item_run_keys", (shadow, list(run_ids), sorted(sets)))
+        return [_key(3), _key(4), _key(1)]
+
+    monkeypatch.setattr(app.namespace_labels, "per_item_sets", per_item_sets)
+    monkeypatch.setattr(records, "per_item_run_keys", per_item_run_keys)
+    out = _call(run_id="r1")
+    assert world.calls["per_item_run_keys"] == [(f"{NS}~derived", ["r1"], [21, 22])]
+    assert (out.withheld.restricted, out.withheld.private, out.withheld.sensitive) == (2, 1, 0)
+    assert [k.key for k in out.withheld.private_keys] == [private]
+    assert [d.key for d in out.decisions] == [_key(1)]
+    # A caller no list admits is counted none, and reads the same block.
+    admitted = {}
+    other = _call(run_id="r1")
+    assert other.withheld.restricted == 0 and other.withheld.private == 1
+    assert other.block == out.block and other.hash == out.hash
+
+
+def test_a_restricted_count_that_fails_counts_none_and_the_block_renders(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.decide(1)
+
+    async def per_item_sets(org: str, targets: Any) -> dict[str, frozenset[int]]:
+        return {f"{NS}~derived": frozenset({21})}
+
+    async def fails(*_: Any, **__: Any) -> list[str]:
+        raise RuntimeError("timeout")
+
+    monkeypatch.setattr(app.namespace_labels, "per_item_sets", per_item_sets)
+    monkeypatch.setattr(records, "per_item_run_keys", fails)
+    out = _call(run_id="r1")
+    assert out.withheld.restricted == 0 and out.degraded == []
+    assert [d.key for d in out.decisions] == [_key(1)]

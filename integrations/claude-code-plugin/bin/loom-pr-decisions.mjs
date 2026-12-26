@@ -219,15 +219,19 @@ function parts(codes) {
 }
 
 /** Why there is nothing to show, the first line to follow the head: every decision kept
- *  private (with the commands that let the private ones in), none current, or none
- *  recorded. */
+ *  private (with the commands that let the private ones in) or drawn on items only some
+ *  readers may open, none current, or none recorded. */
 function nothingToShow(answer) {
   const withheld = answer.withheld ?? {};
   const priv = Number(withheld.private) || 0;
   const sensitive = Number(withheld.sensitive) || 0;
+  const restricted = Number(withheld.restricted) || 0;
+  if (!(priv + sensitive) && restricted)
+    return [fill(L.all_restricted, { decisions: countNoun(restricted, "decision") })];
   if (priv + sensitive) {
     const text = fill(L.all_private, { decisions: countNoun(priv + sensitive, "decision"), private: priv, sensitive });
-    if (!priv) return [text];
+    const also = restricted ? [fill(L.also_restricted, { count: restricted })] : [];
+    if (!priv) return [text, ...also];
     const keys = list(withheld.private_keys).filter((k) => k && typeof k === "object");
     const spaces = new Set(keys.map((k) => String(k.namespace)));
     const where = spaces.size === 1 ? [...spaces][0] : L.private_where_many;
@@ -235,7 +239,7 @@ function nothingToShow(answer) {
     const out = [text + fill(L.all_private_apply, { where })];
     for (const k of shown) out.push(fill(L.helper_apply_everywhere, { key: k.key, namespace: k.namespace }));
     if (priv > shown.length) out.push(fill(L.and_more, { count: priv - shown.length }));
-    return out;
+    return [...out, ...also];
   }
   const gone = answer.not_current ?? {};
   const counts = Object.keys(PR_TEXT.reason_words).map((why) => [why, Number(gone[why]) || 0]);
@@ -269,7 +273,7 @@ function paste(args, ask, answer) {
 }
 
 /** dry_header: the decisions shown, the runs by how they were found, and the decisions
- *  kept private. */
+ *  kept private or drawn on items only some readers may open. */
 function header(ask, answer) {
   const groups = new Map();
   const sources = list(answer.runs_from);
@@ -286,7 +290,10 @@ function header(ask, answer) {
     .join(" and ");
   const priv = Number(answer.withheld?.private) || 0;
   const sensitive = Number(answer.withheld?.sensitive) || 0;
-  const kept = priv + sensitive ? fill(L.kept_tail, { count: priv + sensitive, private: priv, sensitive }) : "";
+  const restricted = Number(answer.withheld?.restricted) || 0;
+  const kept =
+    (priv + sensitive ? fill(L.kept_tail, { count: priv + sensitive, private: priv, sensitive }) : "") +
+    (restricted ? fill(L.restricted_tail, { count: restricted }) : "");
   return fill(L.dry_header, { decisions: countNoun(list(answer.decisions).length, "decision"), runs, kept });
 }
 

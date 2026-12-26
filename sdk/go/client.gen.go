@@ -2783,6 +2783,9 @@ type InstructionLine = wire.InstructionLine
 // InstructionMarker is a model used by Loom operations.
 type InstructionMarker = wire.InstructionMarker
 
+// InstructionPrivate is a model used by Loom operations.
+type InstructionPrivate = wire.InstructionPrivate
+
 // InstructionRef is a model used by Loom operations.
 type InstructionRef = wire.InstructionRef
 

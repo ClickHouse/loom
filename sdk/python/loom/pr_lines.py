@@ -22,6 +22,9 @@ PR_LINES: Final[dict[str, str]] = {
     "kept_tail": (
         "; {count} kept private ({private} for a person, session or branch, {sensitive} sensitive)"
     ),
+    # After kept_tail in dry_header's `{kept}` when the answer's `withheld.restricted` counts
+    # any: decisions no caller is shown, counted only to one who could open them all.
+    "restricted_tail": "; {count} drew on items only some readers may open",
     "decision_line": "  {namespace}/{key}  {line}",
     "decision_link": "    {url}",
     "preview_title": "Preview, as reviewers read it with every decision expanded:",
@@ -78,6 +81,10 @@ PR_LINES: Final[dict[str, str]] = {
     # One line a private key, with that key's own namespace.
     "apply_everywhere": "  loom memory apply-everywhere {key} --namespace {namespace}",
     "and_more": "  and {count} more",
+    # In place of all_private when only `withheld.restricted` counts, and after all_private's
+    # lines when both do.
+    "all_restricted": "{decisions} drew on items only some readers may open; nothing added.",  # PR
+    "also_restricted": "{count} more drew on items only some readers may open.",
     "offers_off": "PR decisions blocks are off for {repo_name} (set by its maintainers).",
     "no_open_pr": (
         "No open PR for branch {branch} in {repo}; paste this when you open it, or pass "
@@ -192,7 +199,8 @@ PR_LINES: Final[dict[str, str]] = {
     "diff_too_long": "(diff too long; compare the description on GitHub)",
     # The offer the coding plugins add to the agent's context after `gh pr create` or
     # `gh pr edit` (lib/pr-offer.mjs). `{kept}` is "" or offer_kept_one or
-    # offer_kept_many, whose `{why}` is a why_* line; `{visibility}` is a visibility_*
+    # offer_kept_many, whose `{why}` is a why_* line, then offer_restricted when the
+    # answer's `withheld.restricted` counts any; `{visibility}` is a visibility_*
     # line; `{proposed}` is "" or offer_proposed. The instruction is offer_private on a
     # private repository, offer_public on a public one and offer_unknown when gh did not
     # say; a session's first offer ends with offer_first.
@@ -202,6 +210,7 @@ PR_LINES: Final[dict[str, str]] = {
     ),
     "offer_kept_one": "; {count} more is kept private ({why})",
     "offer_kept_many": "; {count} more are kept private ({why})",
+    "offer_restricted": "; {count} more drew on items only some readers may open",
     "offer_item": "  ({i}) {line}{proposed}",
     "offer_proposed": " (proposed)",
     "offer_run": (

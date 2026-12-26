@@ -60,6 +60,14 @@ who reviews one and writes it again with `memory.set` under their own token stor
 their own (`asserted`), and the next plan judges it as any other memory; `memory.update_by_id`
 keeps a memory's class.
 
+An instruction file reaches every reader of the repository, whom no item's list was checked
+for, so the plan never reads a memory whose label carries items only some readers may open,
+whoever calls. It names the repository's rules left out so in `private`, at most 20, with
+their id, key and namespace, only to a caller every item's list admits; it counts them
+nowhere, and a caller any item's list leaves out, a namespace token included, gets none. A
+line Loom wrote earlier whose memory was revised under such a label stays as the file holds
+it, for every caller.
+
 ## The marker
 
 Every line Loom writes ends with a marker:
@@ -144,6 +152,7 @@ looks at that memory:
 | No longer one line of text                                                             | remove, `no longer one line of text`              |
 | [Out of date](#out-of-date-memories)                                                   | remove, `out of date: PR #812 merged 2026-12-09`  |
 | Changed since the line was written, active, and its text copied from outside Loom      | leave the line, and list the memory in `copied`   |
+| Revised under a label that carries items                                               | leave the line                                    |
 | Changed since the line was written, and active (not waiting for review or in conflict) | rewrite, `that memory changed since it was added` |
 | Otherwise                                                                              | leave the line                                    |
 
@@ -218,7 +227,8 @@ Ask the agent to put Loom's rules for the repository into its instruction file. 
 - numbers each line it added, rewrote, removed or skipped, and warns with a `!` line about a
   rule from your private namespace, which anyone who reads the repository will see;
 - prints an `x Left out <key> (<id>): <reason>` line for each memory in `copied`, so you
-  can review it and write it again with `memory.set` to make it a rule.
+  can review it and write it again with `memory.set` to make it a rule, and one for each
+  rule in `private`, whose text the plan never reads.
 
 Then say, in the same session or a later one:
 

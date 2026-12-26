@@ -106,6 +106,8 @@ class World:
     ood_reads: list[tuple[str, tuple[str, ...], int, Callable[[Mapping[str, Any]], bool]]] = field(
         default_factory=list
     )
+    # The label sets each read of the rules left out for their items asked for.
+    private_reads: list[dict[str, set[int]]] = field(default_factory=list)
 
     def memory(
         self,
@@ -205,6 +207,29 @@ class World:
             and (not scope.narrowed or r.user_id == scope.user_id)
         ][:cap]
 
+    async def locate_per_item_keys(
+        self,
+        org: str,
+        label_sets: Mapping[str, Any],
+        tag: str,
+        *,
+        user_id: str,
+        scope: ReadFilters,
+        cap: int,
+    ) -> list[tuple[str, str, str]]:
+        """The live, active heads of the shadows of `label_sets`, tagged `tag` and filed
+        under the team or `user_id`, stored under one of their shadow's sets."""
+        self.private_reads.append({s: set(ids) for s, ids in label_sets.items()})
+        return [
+            (r.namespace, r.memory_key, str(r.memory_id))
+            for r in self.heads.values()
+            if r.label_set_id in label_sets.get(r.namespace, ())
+            and tag in r.tags
+            and r.status == "active"
+            and r.tombstoned_at is None
+            and r.user_id in ("-", "", user_id)
+        ][:cap]
+
     async def refs_for_repo(self, org: str, repo_id: str) -> dict[tuple[str, str], RefRow]:
         assert (org, repo_id) == (ORG, self.tag.removeprefix("repo:"))
         return dict(self.refs)
@@ -263,11 +288,10 @@ class World:
         return {k: self.heads[k] for k in keys if k in self.heads}
 
     async def label_heads(
-        self, keys: list[tuple[str, ...]], *, include_tombstoned: bool
+        self, keys: list[tuple[str, ...]], *, include_tombstoned: bool = False
     ) -> dict[tuple[str, ...], dict[str, Any]]:
         """Each key's head with its version and label columns alone, as the store's read of
-        them gives it."""
-        assert include_tombstoned
+        them gives it: a deleted one only with `include_tombstoned`."""
         if keys:  # the store sends no statement for no key
             self.label_reads.append(list(keys))
         columns = ("version", "input_namespaces", "label_set_id", "reach_removed", "tombstoned_at")
@@ -275,7 +299,7 @@ class World:
             k: dict(zip(_IDENTITY, k, strict=True))
             | {c: getattr(self.heads[k], c) for c in columns}
             for k in keys
-            if k in self.heads
+            if k in self.heads and (include_tombstoned or self.heads[k].tombstoned_at is None)
         }
         if self.after_label_read:
             self.after_label_read.pop(0)()

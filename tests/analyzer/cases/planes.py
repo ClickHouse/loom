@@ -2465,7 +2465,8 @@ async def _question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _decision_target_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a decision key's state: its record history, its decision rows inside a
-    read scope (also as a PR block's row facts), the namespaces holding an active record
+    read scope (also as a PR block's row facts, and the keys of the runs' records a PR block
+    leaves out for the items their label carries), the namespaces holding an active record
     at it; and a namespace's decision keys whose rows or records took a version after a
     cut cursor and below a bound, and whose live rows lapse after a cut cursor."""
     from server.memory.domain.upstream import ChangeCursor, LapseCursor
@@ -2480,6 +2481,9 @@ async def _decision_target_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await records.decision_record_history(ORG, NS, keys, ch=ch)
     await records.decision_rows_in_scope(ORG, NS, keys, scope=scope, ch=ch)
     await records.key_row_facts(ORG, NS, keys, scope=scope, ch=ch)
+    await records.per_item_run_keys(
+        ORG, f"{NS}~derived", ["r1", "r2"], {21, 22}, scope=scope, per_run=50, ch=ch
+    )
     await records.namespaces_holding(ORG, keys[0], limit=11, ch=ch)
     since = 1_700_000_000_000_000_000
     await upstream_reads.decision_changes_since(
