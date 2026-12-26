@@ -4084,6 +4084,12 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_permission_lag_max_seconds: Annotated[int, LIVE] = Field(
         default=21_600, ge=60, le=604_800
     )
+    # Per-item content recall and automatic reads serve agents, bots, tokens and CLI logins where a
+    # collection's recall_per_item is '': any caller, people (a person's own calls) or off (none).
+    knowledge_recall_per_item_default: Annotated[Literal["any", "people", "off"], LIVE] = "any"
+    # As knowledge_recall_per_item_default, for the bulk reads (memory.list, memory.keys,
+    # memory.bulk_get, memory.export_evidence, namespace.snapshot) where bulk_per_item is ''.
+    knowledge_bulk_per_item_default: Annotated[Literal["any", "people", "off"], LIVE] = "any"
     # Most aliases (extra email addresses an org admin enters for a person) one person holds,
     # pending and verified together; an alias past it is refused.
     knowledge_identity_alias_max_per_person: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)

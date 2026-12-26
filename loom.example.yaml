@@ -4634,6 +4634,16 @@ settings:
   # it widens. [live]
   # knowledge_source_permission_lag_max_seconds: 21600
 
+  # Per-item content recall and automatic reads serve agents, bots, tokens and CLI
+  # logins where a collection's recall_per_item is '': any caller, people (a person's
+  # own calls) or off (none). [live]
+  # knowledge_recall_per_item_default: "any"
+
+  # As knowledge_recall_per_item_default, for the bulk reads (memory.list, memory.keys,
+  # memory.bulk_get, memory.export_evidence, namespace.snapshot) where bulk_per_item is
+  # ''. [live]
+  # knowledge_bulk_per_item_default: "any"
+
   # Most aliases (extra email addresses an org admin enters for a person) one person
   # holds, pending and verified together; an alias past it is refused. [live]
   # knowledge_identity_alias_max_per_person: 10

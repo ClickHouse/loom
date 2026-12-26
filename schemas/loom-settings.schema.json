@@ -4306,6 +4306,16 @@
           "type": "integer",
           "description": "The boards a github source reads at most, 1 to 500, selected on its repository items; an add or update past it is refused with 422 `BOARDS_MAX`, and proposals past the room selection leaves are counted, not listed."
         },
+        "knowledge_bulk_per_item_default": {
+          "default": "any",
+          "enum": [
+            "any",
+            "people",
+            "off"
+          ],
+          "type": "string",
+          "description": "As knowledge_recall_per_item_default, for the bulk reads (memory.list, memory.keys, memory.bulk_get, memory.export_evidence, namespace.snapshot) where bulk_per_item is ''."
+        },
         "knowledge_change_alias_commits_max": {
           "default": 50,
           "maximum": 5000,
@@ -4958,6 +4968,16 @@
           "minimum": 1,
           "type": "integer",
           "description": "Days of finished SELECT query history a turn groups."
+        },
+        "knowledge_recall_per_item_default": {
+          "default": "any",
+          "enum": [
+            "any",
+            "people",
+            "off"
+          ],
+          "type": "string",
+          "description": "Per-item content recall and automatic reads serve agents, bots, tokens and CLI logins where a collection's recall_per_item is '': any caller, people (a person's own calls) or off (none)."
         },
         "knowledge_recording_account_max_users": {
           "default": 10000,

@@ -5650,6 +5650,8 @@ type CollectionEntry struct {
 	FacetPersonGrouping        Optional[string]           `json:"facet_person_grouping,omitempty"`
 	LabelPersonWrites          Optional[bool]             `json:"label_person_writes,omitempty"`
 	LabelSettings              Optional[LabelSettingsOut] `json:"label_settings,omitempty"`
+	RecallPerItem              Optional[string]           `json:"recall_per_item,omitempty"`
+	BulkPerItem                Optional[string]           `json:"bulk_per_item,omitempty"`
 }
 
 // CollectionListInput is the request to collection.list.
@@ -5714,6 +5716,8 @@ type CollectionSettingsSetInput struct {
 	DeclassifyRole             Optional[string]   `json:"declassify_role,omitempty"`
 	LabelPersonWrites          Optional[bool]     `json:"label_person_writes,omitempty"`
 	DeclassifyReview           Optional[bool]     `json:"declassify_review,omitempty"`
+	RecallPerItem              Optional[string]   `json:"recall_per_item,omitempty"`
+	BulkPerItem                Optional[string]   `json:"bulk_per_item,omitempty"`
 }
 
 // CollectionSettingsSetOutput is the response from collection.settings_set.
@@ -5732,6 +5736,8 @@ type CollectionSettingsSetOutput struct {
 	LabelPersonWrites      Optional[bool]               `json:"label_person_writes,omitempty"`
 	LabelPreview           Optional[LabelPreview]       `json:"label_preview,omitempty"`
 	LabelSettings          Optional[LabelSettingsOut]   `json:"label_settings,omitempty"`
+	RecallPerItem          Optional[string]             `json:"recall_per_item,omitempty"`
+	BulkPerItem            Optional[string]             `json:"bulk_per_item,omitempty"`
 }
 
 // CommitIn is a model used by Loom operations.
@@ -22619,6 +22625,8 @@ type NamespaceGetOutput struct {
 	AttributionOptOut                   Optional[[]OptOutEntryOut]             `json:"attribution_opt_out,omitempty"`
 	FacetPersonGrouping                 Optional[string]                       `json:"facet_person_grouping,omitempty"`
 	LabelPersonWrites                   Optional[bool]                         `json:"label_person_writes,omitempty"`
+	RecallPerItem                       Optional[string]                       `json:"recall_per_item,omitempty"`
+	BulkPerItem                         Optional[string]                       `json:"bulk_per_item,omitempty"`
 	LabelSettings                       Optional[LabelSettingsOut]             `json:"label_settings,omitempty"`
 	CreatedAt                           Optional[string]                       `json:"created_at,omitempty"`
 	UpdatedAt                           Optional[string]                       `json:"updated_at,omitempty"`

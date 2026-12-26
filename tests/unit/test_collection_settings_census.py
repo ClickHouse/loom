@@ -4,11 +4,13 @@ both read it back, unless `NAMESPACE_ONLY` says why not.
 `EARLIER_FIELDS` is the frozen list of `namespace.register` fields that came before the
 archive; every other input field is classified here: set on both subjects
 (`SHARED_FIELDS`, with the path `namespace.get` and the `collection.list` item read it back
-by), a request option of the call itself (`REQUEST_OPTIONS`), or a namespace's own
-(`NAMESPACE_ONLY`, with why). A field set on both carries the same type and bounds on
+by), a request option of the call itself (`REQUEST_OPTIONS`), a namespace's own
+(`NAMESPACE_ONLY`, with why), or a collection's own (`COLLECTION_ONLY`, with why, read back
+by the same paths). A field set on both carries the same type and bounds on
 `collection.settings_set`, and the dashboard's settings dialogs show a row for it
 (`SETTING_FIELDS` in `frontend/src/flows/namespaceSettings/fields.ts`), unless `NO_ROW`
-says why not. The dialogs' opt-out and replacement limits are the server's.
+says why not; a collection's own field's row shows on a collection's dialog alone. The
+dialogs' opt-out and replacement limits are the server's.
 
 `tests/integration/test_collection_settings_census.py` sets each field both ways on both
 subjects and reads it back.
@@ -62,6 +64,15 @@ NAMESPACE_ONLY: dict[str, str] = {
     "clean_up_auto": "the daily clean-up reads only namespaces of kind `memory` "
     "(clean_up.clean_up_namespaces), so on a collection it would expire nothing",
 }
+# A collection's own setting, which `namespace.register` does not take, with why.
+COLLECTION_ONLY: dict[str, str] = {
+    name: "a collection administrator's limit on the per-item content agents, bots, tokens "
+    "and CLI logins are served from the collection, journalled as it narrows or widens; the "
+    "per-item content of a namespace that is no collection follows the deployment default"
+    for name in ("recall_per_item", "bulk_per_item")
+}
+# The fields that address the call on both inputs.
+ADDRESS = frozenset({"org", "namespace"})
 # A field set on both that the settings dialogs show no row for, with why.
 NO_ROW: dict[str, str] = {
     "archived_down_rank_factor": "a search tuning factor set with `loom call`; the dialogs "
@@ -154,8 +165,31 @@ def test_every_new_field_is_classified() -> None:
         )
 
 
+def test_every_collection_field_is_shared_or_its_own() -> None:
+    known = ADDRESS | SHARED_FIELDS.keys() | REQUEST_OPTIONS | COLLECTION_ONLY.keys()
+    for name in COLLECTION_FIELDS:
+        assert name in known, (
+            f"classify {name}: add it to namespace.register and SHARED_FIELDS, or to "
+            "COLLECTION_ONLY with a reason"
+        )
+    assert not COLLECTION_ONLY.keys() & NAMESPACE_FIELDS.keys()
+
+
+@pytest.mark.parametrize("field", list(COLLECTION_ONLY))
+@pytest.mark.parametrize("model", [NamespaceGetOutput, _CollectionEntry])
+def test_a_collections_own_field_reads_back(field: str, model: type[BaseModel]) -> None:
+    """A collection's dialog reads its settings through `namespace.get` on its name."""
+    _resolve(model, field)
+
+
 def test_the_classes_do_not_overlap() -> None:
-    classes = [EARLIER_FIELDS, SHARED_FIELDS.keys(), REQUEST_OPTIONS, NAMESPACE_ONLY.keys()]
+    classes = [
+        EARLIER_FIELDS,
+        SHARED_FIELDS.keys(),
+        REQUEST_OPTIONS,
+        NAMESPACE_ONLY.keys(),
+        COLLECTION_ONLY.keys(),
+    ]
     named = [name for c in classes for name in c]
     assert len(named) == len(set(named))
     assert NO_ROW.keys() <= SHARED_FIELDS.keys()
@@ -177,15 +211,33 @@ def test_namespace_only_not_on_collection() -> None:
     assert not NAMESPACE_ONLY.keys() & COLLECTION_FIELDS.keys()
 
 
+def _setting_rows() -> dict[str, str]:
+    """Each `SETTING_FIELDS` row of the dialogs by the field it sets, with its text."""
+    [rows] = re.findall(r"SETTING_FIELDS: [^=]*= \[(.*?)\n\];", FIELDS_TS.read_text(), re.S)
+    return {
+        name: row
+        for row in re.findall(r"\n  \{\n(.*?)\n  \},", rows, re.S)
+        for name in re.findall(r'\bname: "(\w+)"', row)
+    }
+
+
 def test_setting_fields_match() -> None:
     """Each row of the dialogs sets a field of the census, and each field the server
     serves has its row."""
-    [rows] = re.findall(r"SETTING_FIELDS: [^=]*= \[(.*?)\n\];", FIELDS_TS.read_text(), re.S)
-    shown = set(re.findall(r'\bname: "(\w+)"', rows))
+    shown = set(_setting_rows())
     assert shown
-    assert shown <= {_row(f) for f in SHARED_FIELDS}
-    missing = {_row(f) for f in SHARED_FIELDS if f not in NO_ROW} - shown
+    assert shown <= {_row(f) for f in SHARED_FIELDS} | COLLECTION_ONLY.keys()
+    served = {_row(f) for f in SHARED_FIELDS if f not in NO_ROW} | COLLECTION_ONLY.keys()
+    missing = served - shown
     assert not missing, f"no SETTING_FIELDS row for {sorted(missing)}: add one, or a NO_ROW reason"
+
+
+def test_a_collections_own_row_shows_on_a_collection_alone() -> None:
+    """A namespace's dialog saves through `namespace.register`, which would name a
+    collection's own field in `ignored_args`."""
+    for name, row in _setting_rows().items():
+        own = 'subjects: ["collection"]' in row
+        assert own == (name in COLLECTION_ONLY), name
 
 
 def test_the_opt_out_limit_matches_the_server() -> None:

@@ -310,6 +310,8 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `attribution_opt_out` | `list[OptOutEntryOut] \| None` | The attribution opt-out list, oldest first; null unless the caller administers the namespace. |
 | `facet_person_grouping` | `Literal['allow', 'deny'] \| None` | `deny` when facet counts and facets group_by over person-typed fields are refused here (a stored value this build does not know reads as deny), else `allow`; None when not found. |
 | `label_person_writes` | `bool \| None` | Whether people's writes here are labelled from their runs' reads (`label_person_writes`); None when not found, or when the label settings could not be read. |
+| `recall_per_item` | `Literal['', 'any', 'people', 'off'] \| None` | A collection's limit on the per-item content a clamped recall read serves (`collection.settings_set`): `any`, `people` or `off`, '' for the deployment default (a stored value this build does not know reads as off); None when not found. |
+| `bulk_per_item` | `Literal['', 'any', 'people', 'off'] \| None` | A collection's limit on the per-item content a clamped bulk read serves, as `recall_per_item`; None when not found. |
 | `label_settings` | `LabelSettingsOut \| None` | The label settings; null when each holds its default, or when they could not be read, which the answer's degraded notes name (label_settings_unread). |
 | `created_at` | `datetime \| None` | When the namespace was first registered (UTC). |
 | `updated_at` | `datetime \| None` | When the registry row was last written (UTC). |

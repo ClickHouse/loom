@@ -36,6 +36,7 @@ from server.core.label_scope import (
     LABEL_READER_MIGRATION,
     PER_ITEM_MIGRATION,
 )
+from server.core.per_item_scope import LIMIT_NAMES, LIMIT_ORDER, LIMITS_MIGRATION
 
 Effect = Literal["restrictive", "widening"]
 FiledOn = Literal["namespace", "org", "deployment"]
@@ -79,6 +80,10 @@ class FieldRule:
     redo: str = ""  # the op or route that makes a widening change again
     no_redo: str = ""  # a rule that can widen with no `redo`: why no op makes it again
     order: tuple[str, ...] = ()  # rank: least access first; another value, or none, below
+    # rank: values another rule resolves (a collection's limit left to the deployment
+    # default), which may sit on either side of a ranked one, so a change to or from one
+    # records both.
+    resolved: tuple[str, ...] = ()
     # per_value: each value's effect: None records nothing, and "both" is a value another
     # rule resolves (a namespace's `inherit` follows its org), so a change to it records
     # both. A committed value it does not list is a classification error (`classify`). A
@@ -280,6 +285,20 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         "flag_off_restrictive", "namespace", _NS_REDO, default=False
     ),
     ("loom.namespaces", "released_aliases"): FieldRule("set_diff", "namespace", _NS_REDO),
+    # A collection's limits on the per-item content a clamped read serves: '' takes the
+    # deployment default, which may be either side of a set limit.
+    **{
+        ("loom.namespaces", name): FieldRule(
+            "rank",
+            "namespace",
+            "collection.settings_set",
+            order=LIMIT_ORDER,
+            resolved=("",),
+            default="",
+            since=LIMITS_MIGRATION,
+        )
+        for name in LIMIT_NAMES
+    },
     # `people` keeps agents from changing what a person pinned or verified.
     ("loom.namespaces", "memory_protection"): FieldRule(
         "per_value",
@@ -655,10 +674,6 @@ ROW_KINDS: Final[Mapping[tuple[str, str, str], Mapping[str, FieldRule]]] = {
     },
 }
 
-# The per-item read defaults, least access first: items checked per reader are served to
-# nobody, to people only, or to any reader.
-_PER_ITEM_ORDER: Final = ("off", "people", "any")
-
 # Runtime settings whose override widens or restricts, each with the setting's default, which
 # a cleared override falls back to; any other setting is ordinary.
 GOVERNED_SETTINGS: Final[Mapping[str, FieldRule]] = {
@@ -701,20 +716,17 @@ GOVERNED_SETTINGS: Final[Mapping[str, FieldRule]] = {
     # stored, so a lower one refuses more writes.
     "kept_label_max_items": FieldRule("limit", "deployment", _SETTINGS_REDO, default=4_096),
     "knowledge_recall_per_item_default": FieldRule(
-        "rank", "deployment", _SETTINGS_REDO, order=_PER_ITEM_ORDER, default="any"
+        "rank", "deployment", _SETTINGS_REDO, order=LIMIT_ORDER, default="any"
     ),
     "knowledge_bulk_per_item_default": FieldRule(
-        "rank", "deployment", _SETTINGS_REDO, order=_PER_ITEM_ORDER, default="any"
+        "rank", "deployment", _SETTINGS_REDO, order=LIMIT_ORDER, default="any"
     ),
 }
 
 # The `GOVERNED_SETTINGS` keys the settings catalog does not define yet, each with what
 # adds the setting. The change that defines one takes its key out, and the rule applies
 # from then on (tests/unit/test_governance_fields.py).
-PENDING_SETTINGS: Final[Mapping[str, str]] = {
-    "knowledge_recall_per_item_default": "per-item read defaults",
-    "knowledge_bulk_per_item_default": "per-item read defaults",
-}
+PENDING_SETTINGS: Final[Mapping[str, str]] = {}
 
 # Override kinds whose value is a limit: the keys of the value that hold its numbers (none:
 # the value itself; `budget.*` values are milliseconds or "<n>x" of the class budget) and
@@ -1533,8 +1545,11 @@ def effect_of(rule: FieldRule, old: Any, new: Any) -> Effects:
         def rank(v: Any) -> int:
             return rule.order.index(v) if v in rule.order else _RANK_ABSENT
 
-        up, down = rank(new) > rank(old), rank(new) < rank(old)
-        effects = {"widening"} if up else ({"restrictive"} if down else set())
+        if old != new and (old in rule.resolved or new in rule.resolved):
+            effects = {"restrictive", "widening"}
+        else:
+            up, down = rank(new) > rank(old), rank(new) < rank(old)
+            effects = {"widening"} if up else ({"restrictive"} if down else set())
         return effects, {"old": canon(old), "new": canon(new)}
     if kind == "set_diff":
         before, after = members(rule, old), members(rule, new)

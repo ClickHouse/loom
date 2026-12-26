@@ -123,7 +123,13 @@ describe("A long document in the preview", () => {
     let land: (doc: KnowledgeDocument) => void = () => {};
     pages = [FIRST, new Promise((resolve) => (land = resolve))];
     const dialog = await openTides();
-    expect(reads[0]).toEqual({ org: "acme", namespace: "team", source_uri: URI, reply_chars: 100_000 });
+    expect(reads[0]).toEqual({
+      include_per_item: true,
+      org: "acme",
+      namespace: "team",
+      source_uri: URI,
+      reply_chars: 100_000,
+    });
     const line = within(dialog).getByText("Characters 1–100,000 of 150,000");
     expect(line).toHaveAttribute("aria-live", "polite");
     expect(dialog).toHaveTextContent(FIRST.content ?? "");
@@ -132,7 +138,7 @@ describe("A long document in the preview", () => {
     expect(more).toHaveAttribute("aria-disabled", "true");
     await userEvent.click(more);
     expect(reads).toHaveLength(2);
-    expect(reads[1]).toEqual({ org: "acme", ...NEXT.arguments });
+    expect(reads[1]).toEqual({ include_per_item: true, org: "acme", ...NEXT.arguments });
     await act(async () => land(SECOND));
     await waitFor(() => expect(line).toHaveTextContent("Characters 1–150,000 of 150,000. Complete"));
     expect(dialog).toHaveTextContent(`${FIRST.content}${SECOND.content}`);
@@ -151,7 +157,7 @@ describe("A long document in the preview", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(dialog).toHaveTextContent("Characters 1–150,000 of 150,000. Complete"));
     expect(reads.slice(1)).toEqual([reads[1], reads[1]]);
-    expect(reads[2]).toEqual({ org: "acme", ...NEXT.arguments });
+    expect(reads[2]).toEqual({ include_per_item: true, org: "acme", ...NEXT.arguments });
     expect(within(dialog).queryByRole("alert")).toBeNull();
   });
 

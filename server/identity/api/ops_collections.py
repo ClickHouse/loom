@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from server.core.per_item_scope import LIMIT_NAMES
 from server.identity.api.models_collections import (
     CollectionBudgetSetInput,
     CollectionBudgetSetOutput,
@@ -32,6 +33,15 @@ from server.identity.app.collections import (
 )
 from server.identity.app.label_settings import person_fields as settings_person_fields
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
+
+
+def _settings_person_fields(input: CollectionSettingsSetInput) -> tuple[str, ...]:
+    """The fields of a settings change only a person sends, which MCP refuses: the
+    attribution opt-out lists and the label fields (`label_settings.person_fields`), and
+    the per-item limits, which bind agents."""
+    limits = tuple(name for name in LIMIT_NAMES if getattr(input, name) is not None)
+    return settings_person_fields(input) + limits
+
 
 collection_create = Operation(
     name="collection.create",
@@ -85,7 +95,7 @@ collection_settings_set = Operation(
     required_role=Role.ADMIN,
     audit=True,
     audit_subject=attribution_audit_subject,
-    person_fields=settings_person_fields,
+    person_fields=_settings_person_fields,
 )
 
 collection_document_rules_set = Operation(
