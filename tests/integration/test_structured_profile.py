@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration._eventually import eventually, wait_until
 from tests.integration._resources import unique_org
 
 ORG = unique_org("structprofile")
@@ -99,6 +100,30 @@ async def _build(ns: str) -> None:
     assert result.errors == 0
 
 
+def _read_as(base: str, token: str, ns: str, user: str, status: str) -> dict[str, Any]:
+    """The user's profile once its status is `status`. The status compares the facts in
+    ClickHouse, where one can land after its `memory.set` answered (`_eventually`)."""
+
+    def read() -> dict[str, Any] | None:
+        got = _read(base, token, ns, user)
+        return got if got["status"] == status else None
+
+    got = wait_until(read, description=f"the profile of {user} to read {status}")
+    assert got is not None
+    return got
+
+
+async def _built(base: str, token: str, ns: str, *users: str) -> None:
+    """`_build` until the profile of each of `users` is ready: the scan reads the facts
+    where `_read_as` does."""
+
+    async def ready() -> bool:
+        await _build(ns)
+        return all(_read(base, token, ns, user)["status"] == "ready" for user in users)
+
+    await eventually(ready, description=f"the profiles of {', '.join(users)} to be ready")
+
+
 @pytest.mark.asyncio
 async def test_a_profile_is_built_in_the_schema_shape_and_kept_current(
     control_plane_url: str, admin: str, ns: str, ch_client
@@ -123,14 +148,13 @@ async def test_a_profile_is_built_in_the_schema_shape_and_kept_current(
     _remember(base, admin, ns, "u1", "u1_secret", "My timezone is Atlantis.", sensitivity="high")
     _remember(base, admin, ns, "u2", "u2_tz", "My timezone is Asia/Tokyo.")
 
-    pending = _read(base, admin, ns, "u1")
-    assert pending["status"] == "pending"
+    pending = _read_as(base, admin, ns, "u1", "pending")
     assert pending["profile"] == {"timezone": None, "languages": None}
     # A user with no facts gets no row from the worker, so the read answers ready now.
     empty = _read(base, admin, ns, "u3")
     assert empty["status"] == "ready" and empty["profile"] == {"timezone": None, "languages": None}
 
-    await _build(ns)
+    await _built(base, admin, ns, "u1")
     ready = _read(base, admin, ns, "u1")
     assert ready["status"] == "ready", ready
     assert ready["profile"] == {
@@ -158,8 +182,8 @@ async def test_a_profile_is_built_in_the_schema_shape_and_kept_current(
 
     # A new fact puts the profile behind its memories until the next pass.
     _remember(base, admin, ns, "u1", "u1_tz", "My timezone is America/New_York.")
-    assert _read(base, admin, ns, "u1")["status"] == "stale"
-    await _build(ns)
+    _read_as(base, admin, ns, "u1", "stale")
+    await _built(base, admin, ns, "u1")
     again = _read(base, admin, ns, "u1")
     assert again["status"] == "ready"
     assert again["profile"]["timezone"] == "My timezone is America/New_York"
@@ -181,8 +205,7 @@ async def test_a_profile_is_built_in_the_schema_shape_and_kept_current(
     stale = _read(base, admin, ns, "u1")
     assert stale["status"] == "stale"
     assert stale["profile"] == {"timezone": "My timezone is America/New_York", "pronouns": None}
-    await _build(ns)
-    assert _read(base, admin, ns, "u1")["status"] == "ready"
+    await _built(base, admin, ns, "u1")
 
     cleared = _ok(_post(base, admin, "profile_schema.clear", {"org": ORG, "namespace": ns}))
     assert cleared["found"] and cleared["json_schema"] == changed
@@ -230,7 +253,7 @@ async def test_a_proposed_decision_stays_out_of_the_rendered_profile(
 
     # The fake model lists every fact that names a build tool, so a build that read
     # the proposed decision would print "Pants".
-    await _build(ns)
+    await _built(base, admin, ns, "u1")
     render = {"org": ORG, "namespace": ns, "agent": "bot", "user_id": "u1", "format": "markdown"}
     rendered = _ok(_post(base, admin, "profile.render", render))["rendered"]
     assert "Decided Bazel" in rendered
@@ -273,7 +296,7 @@ async def test_a_token_pinned_to_a_user_reads_only_that_users_profile(
     )
     _remember(base, admin, ns, "alice", "alice_tz", "My timezone is Europe/Paris.")
     _remember(base, admin, ns, "bob", "bob_tz", "My timezone is Europe/Rome.")
-    await _build(ns)
+    await _built(base, admin, ns, "alice", "bob")
 
     alice = mint_token(
         subject="alice-app",
@@ -312,8 +335,7 @@ async def test_erasing_a_user_removes_their_profile(
     body = {"org": ORG, "namespace": ns, "json_schema": SCHEMA}
     _ok(_post(base, admin, "profile_schema.set", body))
     _remember(base, admin, ns, "carol", "carol_tz", "My timezone is Europe/Madrid.")
-    await _build(ns)
-    assert _read(base, admin, ns, "carol")["status"] == "ready"
+    await _built(base, admin, ns, "carol")
 
     org_admin = mint_test_token(org=ORG, namespaces=["*"], roles=["org_admin", "admin", "writer"])
     async with Agent(org=ORG, namespace=ns, agent="ops", base_url=base, api_key=org_admin) as a:
