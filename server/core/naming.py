@@ -13,8 +13,9 @@ The shape: 1–128 chars of lowercase `[a-z0-9-]`, starting with a letter
 or digit (a trailing hyphen is legal). Callers with *extra* rules (e.g.
 the settings validator reserving `personal-*` for per-subject
 auto-provisioning) layer them on top. Four forms are each kept for one writer
-here: single sign-on's `u-…` names, a mirror's `acl-` and 24 hex digits, a code
-store's `crs-` and 24 hex digits, and a derived shadow's `<namespace>~derived`.
+here: single sign-on's `u-…` names where it creates them, a mirror's `acl-` and
+24 hex digits, a code store's `crs-` and 24 hex digits, and a derived shadow's
+`<namespace>~derived`.
 """
 
 from __future__ import annotations
