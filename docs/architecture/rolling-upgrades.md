@@ -21812,6 +21812,20 @@ in ClickHouse as before.
      `frontend/src/views/recent/DeletedMemoryFooter.test.tsx` check N's side; the
      mixed-version gate does not check this rule.
 
+896. **An appended turn's vector follows the answer** (no migration;
+     `conversations._embed_after_answer`, the `conversation_embed_repair` worker). N's
+     `conversation.append` answers once the message row is stored, with `not_indexed`
+     `pending`, and stores the turn's vector after the answer; N-1 embeds before it answers.
+     A client built from the closed enum of `not_indexed` reads `pending` once regenerated,
+     and an older Rust client fails to parse N's append answer, though the turn is stored.
+     N's walk embeds a turn either build left without a vector, as N-1's own replayed import
+     would; N-1 runs no such worker. A rollback leaves the worker's `loom.worker_status`
+     rows, which N-1 does not read; a turn N appended whose vector had not landed is found
+     by its words, and a re-sent `conversation.import` embeds it.
+     `tests/unit/test_conversation_append.py` and
+     `tests/unit/test_conversation_embed_repair.py` check N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

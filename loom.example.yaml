@@ -3812,6 +3812,18 @@ settings:
   # `lexical_truncated`. [live]
   # conversation_search_max_candidates: 50000
 
+  # Embed the recent user and assistant turns that hold no vector row: an append whose
+  # vector, built after its answer, never landed. false leaves them without one.
+  # [restart]
+  # conversation_embed_repair_enabled: true
+
+  # Seconds between the conversation embedding repair walk's passes. [restart]
+  # conversation_embed_repair_interval_seconds: 60
+
+  # How far back the repair walk reaches, in seconds: a turn stored longer ago when the
+  # walk reaches it is left without a vector. [restart]
+  # conversation_embed_repair_window_seconds: 86400
+
   # LLM-title untitled threads in namespaces with conversation_logging_enabled (the
   # Record conversations switch on the dashboard's Conversations page is the
   # off-switch). Skipped with the fake LLM. [restart]

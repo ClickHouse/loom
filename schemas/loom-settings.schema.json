@@ -3202,6 +3202,22 @@
           "type": "integer",
           "description": "context.offload: largest single parked tool result, in bytes."
         },
+        "conversation_embed_repair_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Embed the recent user and assistant turns that hold no vector row: an append whose vector, built after its answer, never landed. false leaves them without one."
+        },
+        "conversation_embed_repair_interval_seconds": {
+          "default": 60,
+          "type": "integer",
+          "description": "Seconds between the conversation embedding repair walk's passes."
+        },
+        "conversation_embed_repair_window_seconds": {
+          "default": 86400,
+          "minimum": 600,
+          "type": "integer",
+          "description": "How far back the repair walk reaches, in seconds: a turn stored longer ago when the walk reaches it is left without a vector."
+        },
         "conversation_search_excerpt_chars": {
           "default": 200,
           "maximum": 2048,
