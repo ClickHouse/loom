@@ -638,7 +638,10 @@ the answer says those memories are kept, and its lists read per-item rows as
 `automatic_per_item` says: with `false` they leave those memories out, and the report
 counts them apart from the ones it lists. A save the server extracts later has no answer
 to read: with `false`, its report counts only the memories its list returns, and where the
-list returns none, it says Loom could not confirm what the save kept.
+list returns none, it says Loom could not confirm what the save kept. A save whose write
+did not answer in time has no answer to read either: its report lists the save's own scope
+alone, so where every memory the save kept is in your own memories, it says Loom could not
+confirm what the save kept.
 
 ## Requirements
 

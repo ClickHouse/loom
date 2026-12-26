@@ -59,16 +59,17 @@
 // `--prompt` is the first prompt. The report's `read_at` is the index in
 // `requests` of the first request made from that PostToolUse on, and `prompts`
 // what each prompt's hooks printed. Every request carries its X-Loom-Read
-// header as `read`. With `--lineage on` (Claude Code only), the session's shell
-// file is CLAUDE_ENV_FILE, and the sessions that descend from it follow, each
-// played as Claude Code starts it: a subagent the agent starts for a task, the
-// session resumed, a `claude -p` started from its shell (a session of its own
-// whose hooks run with what the shell file exports) and a fork (a new id,
-// started as a resume, whose transcript begins with the rows it copied), each
-// but the subagent with a prompt and a reply. The report's `lineage` holds, for
-// each of them, the indexes in `requests` of its first request (`from`) and of
-// the first after it (`to`), and what its hooks printed (`printed`); `run_id`
-// is the session's run.
+// header as `read`, and each `context.pack`, `memory.get`, `session.brief_list`
+// and `run.begin` its `answer`. With `--lineage on` (Claude Code only), the
+// session's shell file is CLAUDE_ENV_FILE, and the sessions that descend from
+// it follow, each played as Claude Code starts it: a subagent the agent starts
+// for a task, the session resumed, a `claude -p` started from its shell (a
+// session of its own whose hooks run with what the shell file exports) and a
+// fork (a new id, started as a resume, whose transcript begins with the rows it
+// copied), each but the subagent with a prompt and a reply. The report's
+// `lineage` holds, for each of them, the indexes in `requests` of its first
+// request (`from`) and of the first after it (`to`), and what its hooks printed
+// (`printed`); `run_id` is the session's run.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -91,8 +92,15 @@ const SCENARIOS = ["ledger", "overlap-a", "overlap-b", "questions", "labels", "p
 // The hook writes whose answers the `labels` report keeps.
 const HOOK_WRITES = new Set(["/v1/working_memory.set", "/v1/memory.set"]);
 // The requests whose answers the report keeps, whatever their status: the hook writes,
-// the packs the hooks read, and the run's begin, which names the run it continues.
-const ANSWERED = new Set([...HOOK_WRITES, "/v1/context.pack", "/v1/run.begin"]);
+// the packs, repository rows and brief lists the hooks read, and the run's begin, which
+// names the run it continues.
+const ANSWERED = new Set([
+  ...HOOK_WRITES,
+  "/v1/context.pack",
+  "/v1/memory.get",
+  "/v1/session.brief_list",
+  "/v1/run.begin",
+]);
 const USAGE =
   "usage: run-ledger-session.mjs --plugin claude-code|codex --server <url> --org <org> --namespace <ns> " +
   "--scenario ledger|overlap-a|overlap-b|questions|labels|per-item [--branch <name>] " +

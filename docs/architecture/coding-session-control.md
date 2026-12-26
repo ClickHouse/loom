@@ -521,7 +521,9 @@ for at most 10 minutes from the post's answer (`SAVE_POLL_MS`), each request bou
   window is never resent, since a resend could extract it twice. The flusher lists the
   rows tagged `save:<id>` every 30 seconds (`LIST_POLL_MS`) and reports the first list
   that finds any; with none by the deadline, the line says Loom could not confirm what
-  the save kept.
+  the save kept. With no answer to name where a row was kept, those lists read the
+  window's own scope alone, so a save whose rows were all kept in the person's own
+  memories reads as could not confirm.
 - **Deferred** (a reply with a queue id, as after the order check): the flusher asks
   memory.extraction_status_mine every 15 seconds (`STATUS_POLL_MS`) and lists the rows
   once the batch is done. A batch that failed, that the server does not know for the

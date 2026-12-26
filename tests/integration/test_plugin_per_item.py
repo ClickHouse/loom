@@ -21,6 +21,13 @@ namespace with no mirrored source go on sending. With a collection's `recall_per
 `bulk_per_item` at `off`, the packs of a session at `true` leave out a row another reader
 labelled with that collection's copy and name the recall limit in their answers.
 
+A session whose first prompt reads as a bug report reads its repository's row, which the
+person wrote after its search and so is kept in their own scope, and its start lists the
+workstream briefs saved from its branch: the person's, kept the same way, and the second
+reader's, saved asking `labelled`. The read returns the person's row and the list names the
+person's brief at `own`, neither does at `false`, the list names the labelled brief at
+neither, and the session stays unflagged.
+
 A `loom: save` of another session (`tests/e2e/save-session.mjs`) is a write drawn from the
 same reads. Its case holds the server to keeping every memory the save extracts in the
 person's own scope, naming `withheld.kept_in` on each written row, and the save's report to
@@ -93,6 +100,13 @@ PROGRESS_KEYS = {"org", "namespace", "session_id", "run_id", "turn_open", "waiti
 KEPT_ASIDE = re.compile(
     r"in your own memories only: (?:it|they) drew on content not every reader here may see\."
 )
+# The origin of the driver's checkout (`ORIGIN` in run-ledger-session.mjs), the slug the
+# plugin names its repository by (`repoIdentity` in lib/loom-client.mjs) and the branch
+# the checkout is on.
+ORIGIN, REPO, BRANCH = "https://github.com/loom-e2e/app.git", "loom-e2e/app", "fix/f1"
+# A first prompt that reads as a bug report (`issueShaped` in lib/prompt-pack.mjs), for
+# which the prompt hooks read the repository's rows (hooks/loom-prompt-rows.mjs).
+BUG_REPORT = "the nightly export job fails with an error after the vault door closes"
 # The `include_per_item` spellings an MCP endpoint may carry, as its URL holds them: none,
 # the values, a word in another case, one Python's strip trims and JavaScript's does not,
 # one JavaScript's trim drops and Python's keeps, and one neither reads.
@@ -253,15 +267,18 @@ def _session(
     peritem: str = "true",
     *,
     lineage: bool = False,
+    prompt: str = "",
 ) -> dict[str, Any]:
     """The `per-item` session of `plugin` under `automatic_per_item: peritem`, its hooks
-    writing to `notes`, its first prompt the world's and its agent's search the one of
-    `searched`, and with `lineage` the sessions that descend from it; its report."""
+    writing to `notes`, its first prompt `prompt` (the world's when '') and its agent's
+    search the one of `searched`, and with `lineage` the sessions that descend from it; its
+    report."""
     result, report = tmp / "search.json", tmp / "report.json"
     result.write_text(json.dumps(world["searches"][searched]))
     args = ["--plugin", plugin, "--server", world["url"], "--org", world["org"]]
     args += ["--namespace", NOTES, "--scenario", "per-item", "--peritem", peritem]
-    args += ["--prompt", world["prompt"], "--toolresult", str(result), "--report", str(report)]
+    args += ["--prompt", prompt or world["prompt"], "--toolresult", str(result)]
+    args += ["--report", str(report)]
     if lineage:
         args += ["--lineage", "on"]
     _node(DRIVER, args, {"LOOM_API_KEY": world["token"]}, timeout=480)
@@ -439,6 +456,76 @@ def test_a_search_of_no_mirrored_source_leaves_the_session_sending(
     assert [_said(printed) for printed in session["prompts"]] == [0, 0]
 
 
+@pytest.fixture(scope="module")
+def checkout_rows(world: dict[str, Any]) -> dict[str, Any]:
+    """What `notes` holds of the driver's checkout, each written after its writer's search
+    of the copy: the repository row a bug report reads (`flagsKey` in
+    lib/command-flags.mjs), whose first version the person writes (`row`); the person's
+    workstream brief saved from the checkout's branch (`kept`); and the second reader's,
+    saved there asking `labelled` (`labelled`). The key and answer of each."""
+    from server.code.domain.index.remote import repo_tag
+
+    tag = uuid.uuid4().hex[:8]
+    row = {
+        "memory_key": f"{repo_tag(ORIGIN)}/command-flags/shell",
+        "value": "Sessions here add --verbose to the build command after its first run.",
+        "wait_for_verdict": True,
+    }
+
+    def brief(key: str, goal: str, token: str = "", **asked: Any) -> dict[str, Any]:
+        saved = {"brief_key": key, "repo": REPO, "branch": BRANCH, "sections": {"goal": goal}}
+        return {"key": key, "answer": _write(world, "session.brief_save", saved | asked, token)}
+
+    out = {
+        "row": {"key": row["memory_key"], "answer": _write(world, "memory.set", row)},
+        "kept": brief(f"work/door-{tag}", "Fix the vault door schedule."),
+        "labelled": brief(
+            f"work/alarm-{tag}",
+            "Move the vault alarm code into the handbook.",
+            world["other_token"],
+            per_item_outcome="labelled",
+        ),
+    }
+    acl_change_adopted()  # the writes' label sets, new to every other server process
+    return out
+
+
+@pytest.mark.parametrize("peritem", ["own", "false"])
+def test_a_bug_reports_repository_row_and_the_starts_brief_list_serve_the_persons_kept_ones(
+    world: dict[str, Any], checkout_rows: dict[str, Any], peritem: str, tmp_path: Path
+) -> None:
+    """Fails when the person's repository row or brief, written after its search served the
+    copy, is stored for every reader of `notes` and not kept in the person's own scope, or
+    the second reader's brief saved asking `labelled` is not stored for the readers the
+    copy's list admits; when a content read the hooks make on their own names another
+    `include_per_item` than the setting or no `X-Loom-Read` mark; when the bug report's
+    `memory.get` of the row does not return the person's row at `own` or returns any row at
+    `false`, where the key has no other version; when the start's `session.brief_list`
+    leaves out the person's brief at `own`, names it at `false` or names the labelled brief
+    at either; or when a prompt says that Loom keeps nothing from the session."""
+    row, kept, labelled = (checkout_rows[name] for name in ("row", "kept", "labelled"))
+    assert _kept_for(world, row["answer"]) and _kept_for(world, kept["answer"]), checkout_rows
+    answer = labelled["answer"]
+    assert (answer.get("withheld"), answer.get("withheld_from_readers")) == (None, 1), answer
+    session = _session(world, "claude-code", NOTES, tmp_path, peritem, prompt=BUG_REPORT)
+    _packs(session, peritem)  # every content read before the search names the setting
+    requests = session["requests"]
+    [read] = [
+        r
+        for r in requests
+        if _op(r) == "memory.get" and json.loads(r["body"]).get("memory_key") == row["key"]
+    ]
+    served = json.loads(read["answer"])
+    sha = served.get("content_sha256") if served.get("found") else None
+    assert sha == (row["answer"]["content_sha256"] if peritem == "own" else None), served
+    lists = [r for r in requests if _op(r) == "session.brief_list"]
+    assert lists and all(r.get("status") == 200 for r in lists), lists
+    listed = {b["brief_key"] for r in lists for b in json.loads(r["answer"]).get("briefs", [])}
+    named = {brief["key"]: brief["key"] in listed for brief in (kept, labelled)}
+    assert named == {kept["key"]: peritem == "own", labelled["key"]: False}, listed
+    assert [_said(printed) for printed in session["prompts"]] == [0, 0]
+
+
 @pytest.mark.parametrize("searched", [ARCHIVE, NOTES])
 def test_the_sessions_that_descend_from_a_session_follow_its_flag(
     world: dict[str, Any], searched: str, tmp_path: Path
@@ -541,7 +628,7 @@ def test_a_saves_report_counts_by_key_what_its_write_kept_in_the_persons_own_sco
     count the rows those lists kept and, by key, the written rows they returned (`aside`)
     and those they left out (`unlisted`); when the next prompt says a memory went to the
     person's own scope with none counted, or says nothing of one counted; or when it says
-    that Loom keeps nothing from the session, which the lists' answers flagged."""
+    that Loom keeps nothing from the session, as if the lists' answers had flagged it."""
     session = _save(world, "save", peritem, tmp_path)
     [post] = _posts(session, "/v1/memory.set_from_messages")
     written = (post.get("answer") or {}).get("written") or []
