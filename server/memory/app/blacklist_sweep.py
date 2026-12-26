@@ -31,6 +31,7 @@ PROJECTION_BEHIND past the bound), then reaches the live heads ClickHouse keeps 
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import itertools
 import logging
@@ -199,11 +200,13 @@ async def _tombstone_parked(
     after: tuple[str, int] | None = None
     while True:
         page = await pg_memory.parked_heads(tombstoner.org, names, after=after, limit=limit)
-        matched = {
-            (h.namespace, h.memory_id): label_scope.admits(h, reader)
-            for h in page
-            if (h.namespace, h.memory_id) not in seen and matches(h.value_text)
-        }
+        unseen = [h for h in page if (h.namespace, h.memory_id) not in seen]
+        # On a thread, as the cascade judges its heads: a page of long texts under a costly
+        # regex takes seconds.
+        held = await asyncio.to_thread(
+            lambda rows: [h for h in rows if matches(h.value_text)], unseen
+        )
+        matched = {(h.namespace, h.memory_id): label_scope.admits(h, reader) for h in held}
         await tombstoner.tombstone({m for m, read in matched.items() if read})
         await tombstoner.tombstone({m for m, read in matched.items() if not read}, announced=False)
         if len(page) < limit:

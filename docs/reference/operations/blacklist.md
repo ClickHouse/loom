@@ -94,7 +94,7 @@ Tombstone the live rows an existing pattern matches.
 | `matched` | `int` | Live rows the pattern matched in this call: at most 5,000 in ClickHouse, plus, under the Postgres authority, the parked heads this call tombstoned or left protected. |
 | `tombstoned` | `int` | Rows this call tombstoned. |
 | `truncated` | `bool` | True when more rows matched than one call takes; call again. |
-| `error` | `str` | "" when the sweep finished, else `<code>: <message>` once rows may have landed (call again), RE2's reason when a regex cannot run (no query ran), or the kind of error the match query failed with; a failure before that is the call's. |
+| `error` | `str` | "" when the sweep finished, else `<code>: <message>` once rows may have landed (call again), the reason the write path refuses the regex (no query ran), or the kind of error the match query failed with; a failure before that is the call's. |
 | `skipped_protected` | `int` | Matched rows this call left: a person pinned or verified them, and the namespace's `memory_protection` lets only a person's own call delete one. |
 
 <!-- prettier-ignore-end -->

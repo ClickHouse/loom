@@ -11,6 +11,7 @@ import json
 import logging
 import math
 import re
+import threading
 import time
 import uuid
 import weakref
@@ -7949,7 +7950,8 @@ async def test_a_sweep_under_postgres_judges_every_head_the_authority_holds(
     """Each head ClickHouse matched, or whose row it keeps refusing (read a page at a
     time), is judged as the authority holds it, with ClickHouse's RE2 match: one
     rewritten or redacted since is left, and `matched` counts what ClickHouse matched and
-    the parked heads that match."""
+    the parked heads that match. No text is judged on the event loop, which a costly regex
+    over a page of them would hold for seconds."""
     from server.memory.app import blacklist_sweep
 
     heads = {
@@ -7983,6 +7985,19 @@ async def test_a_sweep_under_postgres_judges_every_head_the_authority_holds(
         sequential.append(True)
         yield
 
+    threads: set[int] = set()
+    matcher = blacklist_sweep._matcher
+
+    def _watched(*pattern: str) -> Any:
+        matches = matcher(*pattern)
+
+        def judge(text: str) -> bool:
+            threads.add(threading.get_ident())
+            return matches(text)
+
+        return judge
+
+    monkeypatch.setattr(blacklist_sweep, "_matcher", _watched)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "parked_heads", _parked)
     monkeypatch.setattr(blacklist_sweep, "sequential_reads", _sequential)
@@ -8001,6 +8016,7 @@ async def test_a_sweep_under_postgres_judges_every_head_the_authority_holds(
     assert sorted(written) == ["m1", "m4", "m5", "m7", "m9"]
     assert retired == []  # under Postgres the tombstones' publication retires the records
     assert (result.matched, result.tombstoned) == (7, 5)
+    assert threads and threading.get_ident() not in threads
 
 
 async def test_a_clickhouse_sweep_tombstones_what_still_matches(

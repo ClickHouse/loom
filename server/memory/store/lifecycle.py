@@ -223,9 +223,10 @@ async def write_versions_by_ids(
     """Write a new version of each live row in `memory_ids`: `update(existing)`'s
     overrides on every persisted column carried forward, a fresh `version` unless it
     sets one; an `update` that raises writes nothing, since every row is built before
-    any is written; `skip` and `update` run once every row is read. `namespace`: the
-    rows of that namespace (`reads.heads_by_ids_for_write`). `skip` leaves a row as it
-    is; `strong` reads read-your-writes, the status mirror's vector rows included.
+    any is written; `skip` and `update` run once every row is read, `skip` on another
+    thread. `namespace`: the rows of that namespace (`reads.heads_by_ids_for_write`).
+    `skip` leaves a row as it is; `strong` reads read-your-writes, the status mirror's
+    vector rows included.
     `guard_sha256` keeps additional heads at their reviewed hashes through the write
     fence, without changing those rows.
     `on_written` / `on_unconfirmed` hear what the re-read confirmed or could not (see
@@ -260,9 +261,12 @@ async def write_versions_by_ids(
         guard_heads[identity_key(head)] = head
     rows: list[dict[str, Any]] = []
     sources: list[MemoryRow] = []
-    for existing in found:
-        if existing is None or (skip is not None and skip(existing)):
-            continue
+    changing = [h for h in found if h is not None]
+    if skip is not None:
+        # A `skip` may run a caller's regex over each text: thousands of them would hold the
+        # event loop for seconds.
+        changing = await asyncio.to_thread(lambda: [h for h in changing if not skip(h)])
+    for existing in changing:
         overrides = dict(update(existing))
         if "version" not in overrides:
             overrides["version"] = version_over(existing)
