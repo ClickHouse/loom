@@ -287,9 +287,10 @@ def suggest(name: str, readable: list[str], *, limit: int = 3, fill: bool = True
 def suggestable(org: str, names: Callable[[str, str], bool], *, trackers: bool = True) -> list[str]:
     """The namespaces a refusal may name to this caller: the configured code and, with
     `trackers`, tracker namespaces, a restricted one, or one that may be closed
-    (`may_be_closed`), only where `names(org, namespace)` says the token's claim names it
-    literally (`authz.names_namespace`: a `*` claim names none, as the restricted gate reads
-    it), and the checkout's own code scope first when it is one of them. The scope is the
+    (`may_be_closed`), only where `names(org, namespace)` counts it named
+    (`authz.naming_predicate`: the token's claim names it literally, and a `*` claim names
+    none, as the restricted gate reads it; or a person's own sign-in holds a live grant
+    there), and the checkout's own code scope first when it is one of them. The scope is the
     client's header, so it counts only as any other name does."""
     from server.code.domain.index.repos import derived_once
     from server.code.domain.scope import current_code_scope
@@ -302,8 +303,8 @@ def suggestable(org: str, names: Callable[[str, str], bool], *, trackers: bool =
             if org and r.org != org:
                 continue
             # The directory row may say restricted where the configuration does not yet. A
-            # closed namespace is left out as a restricted one is, for its members too, who
-            # find it in `code.repos`.
+            # closed namespace is left out as a restricted one is, for a member `names` does
+            # not count too, who finds it in `code.repos`.
             restricted = r.classification == "restricted" or is_restricted_cached(
                 r.org, r.namespace
             )
