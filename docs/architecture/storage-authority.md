@@ -842,8 +842,12 @@ seals them before it serves, after those copies (`content_keys.seal_at_boot`): u
 session advisory lock, so processes booting together seal once, it walks each table whose
 writer seals (the memory heads, journal and shared heads, the knowledge heads and
 deliveries, and the replay answers; `server/boot.py` names them) in key order, a page of
-rows a transaction, seals each plain row under its key, rewrites the six tables with
-`VACUUM FULL`, so no plain copy an update left in a freed page stays, and sets the mark.
+rows a transaction, seals each plain row under its key, rewrites the tables with
+`VACUUM FULL`, so no plain copy an update left in a freed page stays, and sets the mark. It
+walks and rewrites each journal partition left out of the journal as it does the journal: a
+drop that stops before its `DROP TABLE` leaves one, detached or with its detach pending,
+which a later drop attaches again when a delivery or a marker points into it
+([the journal](#the-journal-and-the-vector-stage)).
 `VACUUM FULL` keeps a dead row version that an older snapshot can still see, and its own
 snapshot counts every transaction of the server that holds an xid as running, so before it
 the boot waits until no snapshot of a session of the database or a standby (through its
@@ -857,11 +861,11 @@ the row to scrub it again. A page is up to 1,000 rows, and past the first only w
 rows before it store under 32 MiB, as a document's text can be megabytes. Its keys are read
 with each row's stored size alone, which reads no document; only the rows of the page are
 then read whole, to lock and seal those stored plain. A boot cut short walks again and skips
-the sealed rows. A boot whose six tables (the journal through its partitions) and their
-TOAST tables hold no page, as in a new deployment, has no row to seal or rewrite: it sets
-the mark with no walk, wait or rewrite. A boot that finds no mark follows the
-[full stop](rolling-upgrades.md#the-first-release-after-14-needs-a-full-stop) or the
-[authority switch](authority-migration.md), and every booting process that finds no mark
+the sealed rows. A boot whose tables (the journal through its partitions, those left out of
+it included) and their TOAST tables hold no page, as in a new deployment, has no row to
+seal or rewrite: it sets the mark with no walk, wait or rewrite. A boot that finds no mark
+follows the [full stop](rolling-upgrades.md#the-first-release-after-14-needs-a-full-stop) or
+the [authority switch](authority-migration.md), and every booting process that finds no mark
 takes the lock and reads the mark again before it serves, so no request waits on the walk or
 the rewrite. A process tries the lock every second rather than waiting in it: a statement
 waiting for a lock holds a snapshot, which the walk's wait before the rewrite would then
