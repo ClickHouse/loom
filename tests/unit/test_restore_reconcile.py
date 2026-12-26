@@ -1795,8 +1795,8 @@ def test_a_clickhouse_reconcile_counts_the_heads_past_the_horizon_it_settled(
     assert rc == 0
     said = (
         "  past the restore horizon: 2 of 3 deleted heads published again without text; "
-        "of 6 live heads, 4 moved onto ClickHouse's row of their source and 1 deleted "
-        "where it holds none\n"
+        "of 6 live heads, 4 moved onto ClickHouse's row of their source and 1 deleted, "
+        "as ClickHouse holds no row of their source\n"
     )
     assert said in capsys.readouterr().out
     assert [s.rows for s in steps if s.step == "past_horizon"] == [7]
@@ -1810,14 +1810,14 @@ def test_a_postgres_reconcile_prints_the_heads_it_moved_and_dropped(
     dropped, as ClickHouse lost the row; the dry run, the heads it would move."""
 
     async def ahead(*a: Any, **k: Any) -> knowledge_reconcile.Ahead:
-        return knowledge_reconcile.Ahead(moved=2, dropped=1 if apply else 0)
+        return knowledge_reconcile.Ahead(followed=2, dropped=1 if apply else 0)
 
     monkeypatch.setattr(knowledge_reconcile, "documents_ahead", ahead)
     steps: list[Any] = []
     asyncio.run(cli_restore._documents_ahead(_now(), _CH(), steps, apply=apply))
     said = (
-        "  document heads behind ClickHouse's row: 2 moved onto it, 1 deleted where it "
-        "no longer holds one\n"
+        "  document heads behind ClickHouse's row: 2 moved onto it, 1 deleted, as "
+        "ClickHouse no longer holds a row of their source\n"
         if apply
         else "  document heads behind ClickHouse's row, to move onto it: 2\n"
     )
