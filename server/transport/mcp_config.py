@@ -92,17 +92,23 @@ def protocol_version_supported(version: Any, *, modern: bool) -> bool:
 _last_narrowed: str | None = None
 
 
+def _newly_narrowed(value: str | None) -> bool:
+    """Record `value`, the setting when it narrows the served revisions past
+    `WIDELY_SPOKEN_VERSION` and else None, and whether it is a narrowing that differs
+    from the one recorded before."""
+    global _last_narrowed
+    last, _last_narrowed = _last_narrowed, value
+    return value is not None and value != last
+
+
 def warn_if_narrowed_past_clients() -> None:
     """Log one warning when the served revisions leave out `WIDELY_SPOKEN_VERSION`: at
     start, and once per changed value as the live settings refresh."""
-    global _last_narrowed
     from server.settings import settings
 
     value = settings.mcp_protocol_versions
     narrowed = WIDELY_SPOKEN_VERSION not in served_versions()
-    last = _last_narrowed
-    _last_narrowed = value if narrowed else None
-    if not narrowed or value == last:
+    if not _newly_narrowed(value if narrowed else None):
         return
     log.warning(
         "mcp_protocol_versions=%r leaves out %s: the coding-agent plugins and the SDK "
