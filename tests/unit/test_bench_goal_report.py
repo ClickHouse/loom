@@ -918,7 +918,7 @@ def test_a_changed_trust_snapshot_is_refused_naming_the_file_and_both_digests(
 @pytest.mark.parametrize(
     ("edit", "message"),
     [
-        (lambda p: p.update(plan_version=2), "the plan's version is 4, not 5; write it again"),
+        (lambda p: p.update(plan_version=4), "the plan's version is 4, not 5; write it again"),
         (lambda p: p["judge"].pop("fingerprint"), "fingerprint"),
         (lambda p: p["judge"].update(fingerprint="judge-model"), "is not a fingerprint"),
         (lambda p: p["judge"].update(gold="model_written"), "judge.gold 'model_written' is not"),

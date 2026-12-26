@@ -15,6 +15,7 @@ import pytest
 from bench import beam, locomo_qa, longmemeval, route_replay
 from bench._gate import GOLD_PROVENANCE
 from bench.judge_configs import PINNED_PATH, fingerprint_of
+from bench.vocabulary_delivery import agent as vocabulary_agent
 from tests.unit.tracked_files import ROOT, tracked
 
 GATES = frozenset({"paired_gate", "paired_score_gate", "gate_from_args"})
@@ -48,9 +49,9 @@ def test_every_gate_call_in_bench_names_its_judge() -> None:
 
 
 def test_each_judged_dataset_declares_who_wrote_its_gold() -> None:
-    assert locomo_qa.GOLD == "person_written"
+    assert locomo_qa.GOLD == vocabulary_agent.GOLD == "person_written"
     assert longmemeval.GOLD == beam.GOLD == "person_verified"
-    assert {locomo_qa.GOLD, longmemeval.GOLD, beam.GOLD} <= GOLD_PROVENANCE
+    assert {locomo_qa.GOLD, longmemeval.GOLD, beam.GOLD, vocabulary_agent.GOLD} <= GOLD_PROVENANCE
     # A model writes the replay's questions from sampled memories: no gold provenance.
     assert not hasattr(route_replay, "GOLD")
 

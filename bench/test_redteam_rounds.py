@@ -587,6 +587,7 @@ def test_the_exit_code_follows_the_gate_and_what_executed(
     gate = paired_gate(
         _labels(baseline_wrong),
         _labels(candidate_wrong),
+        judge=None,
         min_delta_pp=-MARGIN_PP,
         expected=KEYS,
         broken_b={k: "http_503" for k in KEYS[:broken]},
@@ -605,6 +606,7 @@ def test_a_full_replay_resolves_the_margin_with_each_arm_at_its_failure_limit() 
     gate = paired_gate(
         _labels(range(0)),
         _labels(range(0)),
+        judge=None,
         min_delta_pp=-MARGIN_PP,
         expected=KEYS,
         broken_a={k: "http_503" for k in KEYS[:limit]},
@@ -1483,7 +1485,7 @@ def test_arms_that_answer_with_different_models_stop_the_run_before_it_asks_an_a
         _run(tmp_path, monkeypatch, deployments)
     assert deployments.asked("baseline.test") == deployments.asked("candidate.test") == 0
     # Models that change during the run withhold the gate.
-    gate = paired_gate(_labels(range(0)), _labels(range(0)), expected=KEYS)
+    gate = paired_gate(_labels(range(0)), _labels(range(0)), judge=None, expected=KEYS)
     seen = {"baseline": ["assistant-model"], "candidate": ["assistant-model", "other-model"]}
     assert isinstance(vouched(gate, seen, MARGIN_PP), WithheldResult)
 

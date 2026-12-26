@@ -622,7 +622,7 @@ def test_gate_from_args_names_the_flag_of_a_calibration_it_cannot_read(tmp_path:
     ):
         args = argparse.Namespace(judge_calibration=spec)
         with pytest.raises(ValueError) as e:
-            gate_from_args(args, {"q": ["CORRECT"]}, {"q": ["CORRECT"]})
+            gate_from_args(args, {"q": ["CORRECT"]}, {"q": ["CORRECT"]}, judge=None)
         assert str(e.value) == f"--judge-calibration: {why}"
 
 
