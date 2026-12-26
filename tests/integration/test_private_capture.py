@@ -35,6 +35,7 @@ from server.memory.workers import observe_extract
 from server.settings import settings
 from server.tasks.api.models_run import RunBeginInput
 from server.tasks.app import run as run_handlers
+from tests.integration import _in_process
 from tests.integration._extraction_claims import claim_org
 from tests.integration.test_private_notes import (
     ANN,
@@ -73,6 +74,14 @@ def _bash(said: str = SAID) -> dict[str, Any]:
     }
 
 
+async def _record(team: _Team, who: str, **call: Any) -> dict[str, Any]:
+    """`observe.record`'s answer once its row is in loom.memory: a capture in a session
+    answers when it is accepted (`queued`), and its row lands after the answer."""
+    seen = await team.ok(who, "observe.record", **call)
+    await _in_process.drain()
+    return seen
+
+
 def _messages(said: str = SAID) -> list[dict[str, str]]:
     return [
         {"role": "user", "content": f"Please save it. {said}"},
@@ -93,11 +102,11 @@ async def _values(team: _Team) -> str:
 
 
 async def test_capture_leaves_no_fact_or_evidence_turn(team: _Team) -> None:
-    before = await team.ok("ann", "observe.record", **_bash())
+    before = await _record(team, "ann", **_bash())
     await team.ok("ann", "memory.delete", agent="helper", memory_key=before["memory_key"])
     await _noted(team)
-    seen = await team.ok("ann", "observe.record", **{**_bash(), "session_id": "window-2"})
-    again = await team.ok("ann", "observe.record", **{**_bash(), "session_id": "window-2"})
+    seen = await _record(team, "ann", **{**_bash(), "session_id": "window-2"})
+    again = await _record(team, "ann", **{**_bash(), "session_id": "window-2"})
     # The key is made from the call as it was sent, before and after the note was saved.
     assert seen["memory_key"].split(":")[-1] == before["memory_key"].split(":")[-1]
     assert again["memory_key"] == seen["memory_key"]
@@ -142,8 +151,8 @@ async def test_an_observation_older_than_the_note_teaches_nothing_of_it(
         real = getattr(trajectory_notes, name)
         monkeypatch.setattr(trajectory_notes, name, partial(with_parrot, real))
     monkeypatch.setattr(settings, "observe_extract_notes_min_observations", 1)
-    first = await team.ok("ann", "observe.record", **_bash())
-    second = await team.ok("ann", "observe.record", **{**_bash(), "tool_name": "Shell"})
+    first = await _record(team, "ann", **_bash())
+    second = await _record(team, "ann", **{**_bash(), "tool_name": "Shell"})
     await _noted(team)
     await team.landed(TEAM)
     await team.ok("ann", "observe.crystallize", agent="helper", session_id="window-1")
@@ -186,7 +195,7 @@ async def test_notes_are_cut_whatever_servers_run(
     for who in ("ann", "tool"):
         if who == "tool":
             await team.ok("bob", "grants.create", subject=ANN, role="writer")
-        await team.ok(who, "observe.record", **_bash())
+        await _record(team, who, **_bash())
         assert (await team.ok(who, "memory.set_from_messages", **queued))["deferred"]
     assert await _left(team) == set()
 
@@ -219,9 +228,9 @@ async def test_a_fact_the_extractor_puts_together_is_dropped_and_counted(
 async def test_note_of_another_window_or_another_team_is_caught(team: _Team) -> None:
     await team.ok("bob", "grants.create", subject=ANN, role="writer")  # `tool` acts within it
     await _noted(team, namespace="audit", agent="another-window")
-    await team.ok("ann", "observe.record", **_bash())
+    await _record(team, "ann", **_bash())
     # Her hooks call under a token of the team's alone.
-    await team.ok("tool", "observe.record", **{**_bash(), "session_id": "window-2"})
+    await _record(team, "tool", **{**_bash(), "session_id": "window-2"})
     assert await _left(team) == set()
 
 
@@ -233,7 +242,7 @@ async def test_a_note_that_moved_to_the_team_is_the_teams(team: _Team) -> None:
     await _noted(team, value=f"{KEPT} {added}")
     await team.ok("ann", "memory.move_to_team", memory_key=KEY)
     said = f"{KEPT} {NOTE} {added}"
-    seen = await team.ok("ann", "observe.record", **_bash(said))
+    seen = await _record(team, "ann", **_bash(said))
     row = await team.ok("bob", "memory.get", agent="helper", memory_key=seen["memory_key"])
     assert row["value"]["error"] == f"exit 1\n{KEPT} {added}"
     await team.ok("ann", "run.begin", run_id="run-5", agent="helper", goal=said)
@@ -267,7 +276,7 @@ async def test_an_earlier_text_the_history_lacks_is_cut(
         *of_first,
     )
     try:
-        await team.ok("ann", "observe.record", **_bash())
+        await _record(team, "ann", **_bash())
     finally:
         await pg.execute(
             "DELETE FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2 AND seq IN "
@@ -547,7 +556,7 @@ async def test_another_persons_session_is_not_filtered(team: _Team) -> None:
     """Only the person's own sessions: another's text says nothing of her note, and cutting
     it would tell him that she has one."""
     await _noted(team)
-    seen = await team.ok("bob", "observe.record", **_bash())
+    seen = await _record(team, "bob", **_bash())
     row = await team.ok("bob", "memory.get", agent="helper", memory_key=seen["memory_key"])
     assert row["value"]["narrative"].count(NOTE) >= 2
     out = await team.ok("bob", "memory.set_from_messages", **SESSION, messages=_messages())

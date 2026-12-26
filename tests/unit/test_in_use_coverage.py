@@ -215,6 +215,12 @@ EXEMPT: dict[str, str] = {
     # transient
     "loom.agent_run_claims": _TRANSIENT,
     "loom.graph_projections": _TRANSIENT,
+    "loom.capture_inbox": (
+        "a capture waiting to land, in Keeper: the namespace erasure deletes the name's "
+        "entries; one it misses is refused when it lands if it was accepted before the "
+        "erasure was requested or within 5 s after, and one accepted later waits for the "
+        "erasure to finish, then lands, as a write retried after the erasure does"
+    ),
     # configuration
     "loom.blacklist": _CONFIG,
     "loom.categories": _CONFIG,

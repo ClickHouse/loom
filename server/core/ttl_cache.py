@@ -102,6 +102,7 @@ CACHE_NAMES = frozenset(
         "budget.bot_failed_at",
         "budget.failed_at",
         "budget.namespace",
+        "capture.unqueued",
         "code.agent_use",
         "code.as_of",
         "code.as_of_unread_logged",
