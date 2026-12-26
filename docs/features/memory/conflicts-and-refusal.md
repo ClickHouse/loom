@@ -341,11 +341,11 @@ refine the other leave one of them served.
 A `memory.bulk_set` reads the namespace's policy and conflict thresholds once per call,
 and again each time the call starts over: under the Postgres authority when another write
 changed the namespace or one of its keys, on ClickHouse when a blacklist sweep deleted one
-of its keys, and on either when its commit is refused for a memory protected meanwhile.
-Its verdicts, same-key marks and supersessions follow that read, so a change made during
-the call applies to them from the next call or the next start. When the read fails, each
-step reads them itself. The retirement of a row whose single-valued relation a new value
-closes reads the policy again when it runs.
+of its keys, and on either when its commit is refused for a protected memory. Its
+verdicts, same-key marks and supersessions follow that read, so a change made during the
+call applies to them from the next call or the next start. When the read fails, each step
+reads them itself. The retirement of a row whose single-valued relation a new value closes
+reads the policy again when it runs.
 
 Superseded rows are served only to reads that pass `include_superseded=true` (or an
 `as_of` read of a time they held), and a served one names its successor. Under every
@@ -1161,7 +1161,8 @@ stops that group. Earlier decisions stand. Documents and model-assisted merges a
 `keep_both` only clears the duplicate's tag, so a later write can flag the pair again.
 `keep_duplicate` deletes the canonical only while it holds the text it had when the call
 read the pair. A canonical rewritten since, or one that keeps changing, stays: the answer
-has `canonical_tombstoned: false`, both memories are active and the pair is resolved.
+has `canonical_tombstoned: false`, both memories are active and the pair is resolved. One
+deleted since gives the same answer, and only the duplicate is active.
 `memory.restore` brings back the side that `keep_canonical` or `keep_duplicate` deleted,
 within 14 days. A restored duplicate is a duplicate of its canonical again, back in
 `memory.dedup_list`, while the canonical is served. Once the canonical is gone, it comes
