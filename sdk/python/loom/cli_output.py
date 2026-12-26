@@ -361,7 +361,7 @@ def op_not_served(e: LoomError) -> bool:
 
 def refusal_json(e: LoomError) -> str:
     """The error's code and the server's detail as `--json` prints them, less
-    `consent_link`: the link is the person's the call acts for alone (`DELEGATION_LINE`)."""
+    `consent_link`, which goes only to the person the call acts for (`DELEGATION_LINE`)."""
     shown = {k: v for k, v in e.detail.items() if k != "consent_link"}
     return json.dumps({"code": e.code, **shown}, indent=2, default=str)
 

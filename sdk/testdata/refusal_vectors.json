@@ -126,7 +126,7 @@
           "reason": "audience_unsupported",
           "category": "auth",
           "retryable": false,
-          "next_step": "Name an audience only on an op that keeps its answer to one, over MCP in the tool call's `audience` argument, or name none."
+          "next_step": "Read through an op that keeps its answer to an audience (over MCP, the tool call's `audience` argument), or send no audience where none is required."
         }
       },
       "expect": {
@@ -614,7 +614,9 @@
           "code": "VALIDATION_FAILED",
           "message": "refused: reads_as_person",
           "reason": "reads_as_person",
-          "targets": "x",
+          "targets": [
+            "user:person@example.com"
+          ],
           "category": "input",
           "retryable": false,
           "next_step": "Read as a person only through their consented delegation; map a service identity, shared identity or group."
@@ -638,7 +640,13 @@
           "code": "VALIDATION_FAILED",
           "message": "refused: personal_mailbox",
           "reason": "personal_mailbox",
-          "mailboxes": "x",
+          "mailboxes": [
+            {
+              "address": "shared@example.com",
+              "rule": "x",
+              "text": "x"
+            }
+          ],
           "category": "input",
           "retryable": false,
           "next_step": "Read a shared, group, list or resource mailbox that no person holds or held."
@@ -662,7 +670,13 @@
           "code": "VALIDATION_FAILED",
           "message": "refused: credential_too_wide",
           "reason": "credential_too_wide",
-          "mailboxes": "x",
+          "mailboxes": [
+            {
+              "address": "shared@example.com",
+              "rule": "x",
+              "text": "x"
+            }
+          ],
           "category": "input",
           "retryable": false,
           "next_step": "Scope the credential to the named mailboxes, or a person admin acknowledges one whose reach cannot be checked."
@@ -686,10 +700,16 @@
           "code": "VALIDATION_FAILED",
           "message": "refused: mailbox_evidence_missing",
           "reason": "mailbox_evidence_missing",
-          "mailboxes": "x",
+          "mailboxes": [
+            {
+              "address": "shared@example.com",
+              "rule": "x",
+              "text": "x"
+            }
+          ],
           "category": "input",
           "retryable": false,
-          "next_step": "Map the mailbox's type, or a person admin attests its purpose."
+          "next_step": "Map the mailbox's type, or a person admin attests its purpose and owner."
         }
       },
       "expect": {
@@ -710,7 +730,7 @@
           "code": "VALIDATION_FAILED",
           "message": "refused: cadence_unmeetable",
           "reason": "cadence_unmeetable",
-          "smallest_s": "x",
+          "smallest_s": 60,
           "category": "input",
           "retryable": false,
           "next_step": "Set the cadence or bound to at least `smallest_s` seconds."
@@ -735,7 +755,7 @@
           "message": "refused: bound_above_cap",
           "reason": "bound_above_cap",
           "setting": "x",
-          "limit": "x",
+          "limit": 3600,
           "category": "input",
           "retryable": false,
           "next_step": "Send a bound of at most `limit` seconds, or a platform admin raises the setting."
@@ -968,8 +988,10 @@
           "message": "refused: unknown_source",
           "reason": "unknown_source",
           "field": "x",
-          "index": "x",
-          "nearest": "x",
+          "index": 0,
+          "nearest": [
+            "x"
+          ],
           "category": "input",
           "retryable": false,
           "next_step": "Send one of the names the message lists, or leave `sources` out."
@@ -1109,9 +1131,11 @@
           "code": "VALIDATION_FAILED",
           "message": "refused: reply_budget_too_small",
           "reason": "reply_budget_too_small",
-          "min_reply_chars": "x",
+          "min_reply_chars": 200,
           "bound_by": "x",
-          "narrow": "x",
+          "narrow": [
+            "x"
+          ],
           "category": "input",
           "retryable": false,
           "next_step": "Narrow the call with the fields in `narrow`."
@@ -1181,7 +1205,9 @@
           "code": "VALIDATION_FAILED",
           "message": "refused: items_with_source_uri",
           "reason": "items_with_source_uri",
-          "fields": "x",
+          "fields": [
+            "source_uri"
+          ],
           "category": "input",
           "retryable": false,
           "next_step": "Drop the single-document options from an items call, or read that document alone with `source_uri`."

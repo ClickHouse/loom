@@ -2,6 +2,7 @@
  * reason first, then its code, then its HTTP status. This runs the TypeScript side of it; the
  * Python, Ruby, Go and Rust SDKs read the same file. */
 import { readFileSync } from "node:fs";
+import { inspect } from "node:util";
 import { describe, expect, it } from "vitest";
 import {
   AuthError,
@@ -66,7 +67,11 @@ describe("each answer raises its class", () => {
     expect(err instanceof DelegationRequired ? err.consentLink : "").toBe(want.consent_link);
     expect(err instanceof LabelRefused ? [...err.namespaces] : []).toEqual(want.namespaces);
     const link = vector.body.detail?.consent_link;
-    if (typeof link === "string") expect(err.message).not.toContain(link);
+    if (typeof link !== "string") return;
+    // What a log of the error prints: a console, an uncaught error's report, a JSON logger.
+    const shown = [err.message, inspect(err), inspect(err, { showHidden: true, getters: true }), JSON.stringify(err)];
+    for (const text of shown) expect(text).not.toContain(link);
+    expect(err.detail).not.toHaveProperty("consent_link");
   });
 });
 

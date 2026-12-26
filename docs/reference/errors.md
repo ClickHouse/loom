@@ -290,14 +290,14 @@ is another refusal. Its body carries `next_step` unless the refusal set its own 
 budget's step depends on what bounded the budget), and a retry step reads the body's
 `retry_after_s`. Over MCP the refusal's text starts `CODE (reason)` and ends `Next:` and
 the step; an op that names its own step (`assistant.ask`) puts it on a line of its own in
-place of the row's, so the text names the one step the HTTP body carries. The SDK class
-column names the class the Python, TypeScript, Ruby, Go and Rust
-SDKs raise for the reason, a subclass of its code's class; `-` raises the code's class.
-The Java and .NET SDKs raise their one exception class, whose detail holds the reason. A
-`delegation_required` answer carries `consent_link`, the page to show the person the call
-acts for and no one else: no SDK puts it in an error's message, and no SDK renews its
-token or resends the call for it. Only the token exchange answers `delegation_required`,
-in its OAuth error body (400 `invalid_grant`,
+place of the row's, in the text and in a JSON-RPC error's message, so each names the one
+step the HTTP body carries. The SDK class column names the class the Python, TypeScript,
+Ruby, Go and Rust SDKs raise for the reason, a subclass of its code's class; `-` raises the
+code's class. The Java and .NET SDKs raise their one exception class, whose detail holds
+the reason. A `delegation_required` answer carries `consent_link`, the page to show the
+person the call acts for and no one else: no SDK puts it in an error's message, and no SDK
+renews its token or resends the call for it. Only the token exchange answers
+`delegation_required`, in its OAuth error body (400 `invalid_grant`,
 [token exchange](./http-api.md#mcp-sign-in-and-oauth)); the five SDKs that map reasons read
 it the same from a coded body. A `LabelRefused` answer carries `namespaces`, the
 namespaces the refused write read. The token exchange's other refusals, such as
@@ -314,7 +314,7 @@ namespaces the refused write read. The token exchange's other refusals, such as
 | `authorized_party` | 401 | `AUTH_INVALID` | no | Use a token minted for this client. | - |
 | `group_not_registered` | 403 | `AUTH_INSUFFICIENT` | no | None: the deployment's configuration refuses it, and no call repairs it. | - |
 | `grants_only` | 403 | `AUTH_INSUFFICIENT` | no | None: the deployment's configuration refuses it, and no call repairs it. | - |
-| `audience_unsupported` | 403 | `AUTH_INSUFFICIENT` | no | Name an audience only on an op that keeps its answer to one, over MCP in the tool call's `audience` argument, or name none. | - |
+| `audience_unsupported` | 403 | `AUTH_INSUFFICIENT` | no | Read through an op that keeps its answer to an audience (over MCP, the tool call's `audience` argument), or send no audience where none is required. | - |
 | `audience_required` | 400 | `VALIDATION_FAILED` | no | Send one `audience` as a field, header or token claim. | - |
 | `audience_conflict` | 400 | `VALIDATION_FAILED` | no | Send one `audience` as a field, header or token claim. | - |
 | `audience_unresolved` | 422 | `VALIDATION_FAILED` | no | Post nothing under this audience. | - |
@@ -337,7 +337,7 @@ namespaces the refused write read. The token exchange's other refusals, such as
 | `reads_as_person` | 422 | `VALIDATION_FAILED` | no | Read as a person only through their consented delegation; map a service identity, shared identity or group. | - |
 | `personal_mailbox` | 422 | `VALIDATION_FAILED` | no | Read a shared, group, list or resource mailbox that no person holds or held. | - |
 | `credential_too_wide` | 422 | `VALIDATION_FAILED` | no | Scope the credential to the named mailboxes, or a person admin acknowledges one whose reach cannot be checked. | - |
-| `mailbox_evidence_missing` | 422 | `VALIDATION_FAILED` | no | Map the mailbox's type, or a person admin attests its purpose. | - |
+| `mailbox_evidence_missing` | 422 | `VALIDATION_FAILED` | no | Map the mailbox's type, or a person admin attests its purpose and owner. | - |
 | `cadence_unmeetable` | 422 | `VALIDATION_FAILED` | no | Set the cadence or bound to at least `smallest_s` seconds. | - |
 | `bound_above_cap` | 422 | `BAD_CONFIG` | no | Send a bound of at most `limit` seconds, or a platform admin raises the setting. | - |
 | `run_label_unavailable` | 503 | `BACKEND_UNAVAILABLE` | yes | Retry after `retry_after_s` seconds, or shortly when the body names none. | - |

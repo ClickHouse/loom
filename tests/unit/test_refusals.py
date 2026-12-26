@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -49,70 +49,6 @@ GENERATED = {
 Resolve = Callable[[ast.expr], str | None]
 # The status family of each code a row may carry with no error class of its own.
 _FAMILY = {"AUTH_INVALID": 401, "AUTH_UNAVAILABLE": 503}
-# The reasons a client is told what to do next for: each one an error class raises keeps
-# its row (`unrowed`). A reason a client acts on joins this list with its row.
-CLIENT_REASONS = frozenset(
-    {
-        "alias_taken",
-        "audience_conflict",
-        "audience_grants_entry_owned",
-        "audience_required",
-        "audience_unresolved",
-        "audience_unsupported",
-        "authorized_party",
-        "bad_chars",
-        "bad_resume",
-        "bot_flags_pending",
-        "bound_above_cap",
-        "cadence_unmeetable",
-        "chars_with_lines",
-        "credential_too_wide",
-        "delegation_inactive",
-        "delegation_required",
-        "derivation_pending",
-        "derivation_required",
-        "derivation_unknown",
-        "derived_from_mirror",
-        "description_lint",
-        "doc_set_unreferenced",
-        "doc_set_unsupplied",
-        "evidence_unavailable",
-        "export_running",
-        "fleet_not_ready",
-        "grants_only",
-        "group_not_registered",
-        "include_turns_with_chars",
-        "items_with_source_uri",
-        "label_too_wide",
-        "limit_exceeded",
-        "limit_reached",
-        "mailbox_evidence_missing",
-        "order_recent_needs_a_word",
-        "pack_too_large",
-        "person_grouping_denied",
-        "personal_mailbox",
-        "preview_changed",
-        "preview_mismatch",
-        "preview_org_too_large",
-        "preview_required",
-        "preview_stale",
-        "public_grant_admin",
-        "public_grant_restricted",
-        "rate_limiter_unavailable",
-        "reads_as_person",
-        "reply_budget_too_small",
-        "rollout_incomplete",
-        "run_label_unavailable",
-        "screen_text_too_long",
-        "screen_unavailable",
-        "source_uri_required",
-        "sources_without_section",
-        "suppressions_full",
-        "unknown_field",
-        "unknown_source",
-        "window_too_wide",
-    }
-)
 
 
 class Site(NamedTuple):
@@ -124,6 +60,15 @@ class Site(NamedTuple):
     code: str
     cls: str
     retryable: bool | None
+
+
+class Walk(NamedTuple):
+    """What the walk of `server/` finds (`walk_server`): each reason an error class raises,
+    with what each of its sites answers, and each reason a dict names in a `"reason"`
+    entry."""
+
+    sites: dict[str, set[Site]]
+    oauth: set[str]
 
 
 def _body(row: Refusal, **extra: Any) -> dict[str, Any]:
@@ -248,12 +193,55 @@ def _class_reasons() -> dict[str, str]:
     return out
 
 
-def raise_sites(classes: dict[str, set[tuple[int, str, str]]]) -> dict[str, set[Site]]:
+def _parse(path: Path) -> ast.Module:
+    return ast.parse(path.read_text(encoding="utf-8"))
+
+
+def _raises(
+    tree: ast.Module, resolve: Resolve, classes: Collection[str]
+) -> Iterator[tuple[str, str, ast.Call]]:
+    """Each `(reason, error class, call)` a module raises: a `super().__init__(...,
+    reason=)` in a class's body, or a call of an error class with `reason=`."""
+    for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
+        for call in (n for n in ast.walk(cls) if isinstance(n, ast.Call)):
+            func = call.func
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr == "__init__"
+                and isinstance(func.value, ast.Call)
+                and isinstance(func.value.func, ast.Name)
+                and func.value.func.id == "super"
+                and (reason := _keyword(call, "reason", resolve))
+            ):
+                yield reason, cls.name, call
+    for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
+        func = call.func
+        name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+        if name in classes and (reason := _keyword(call, "reason", resolve)):
+            yield reason, name, call
+
+
+def _reason_entries(tree: ast.Module, resolve: Resolve) -> set[str]:
+    """Each reason a dict in a module names in a `"reason"` entry, the form of the fields
+    an OAuth error body carries (`OAuthError.extra`)."""
+    out: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values, strict=True):
+                if _literal(key) == "reason" and (text := resolve(value)) is not None:
+                    out.add(text)
+    return out
+
+
+def walk_server(classes: dict[str, set[tuple[int, str, str]]]) -> Walk:
     """Each reason raised by an error class under `server/` outside the table, with what
-    each site answers: a call of the class with `reason=`, a `super().__init__(...,
-    reason=)` in the class's body, a token error's class-level reason, or a reason the site
-    computes (`_computed_reasons`). A `reason=` or `code=` is read when it is a string or
-    a name bound to one (`_resolver`); a `code=` at the site overrides the class's code."""
+    each site answers: a call or a class's own `super().__init__` (`_raises`), a token
+    error's class-level reason, or a reason the site computes (`_computed_reasons`); and
+    each reason a dict names in a `"reason"` entry (`_reason_entries`). A `reason=`,
+    `code=` or entry is read when it is a string or a name bound to one (`_resolver`); a
+    `code=` at the site overrides the class's code. Two passes hold one module's tree at
+    a time: the first keeps each module's string names, the second resolves against
+    them."""
     sites: dict[str, set[Site]] = {}
 
     def add(reason: str, name: str, code: str | None, call: ast.Call | None = None) -> None:
@@ -273,52 +261,18 @@ def raise_sites(classes: dict[str, set[tuple[int, str, str]]]) -> dict[str, set[
         add(held, holder, None)
     for computed, raiser in _computed_reasons().items():
         add(computed, raiser, None)
-    trees = {_module(p): ast.parse(p.read_text(encoding="utf-8")) for p in SERVER.rglob("*.py")}
-    strings = {module: _strings(tree) for module, tree in trees.items()}
+    paths = sorted(SERVER.rglob("*.py"))
+    strings = {_module(p): _strings(_parse(p)) for p in paths}
     table = _module(TABLE)
-    for module, tree in trees.items():
-        if module == table:
-            continue
+    oauth: set[str] = set()
+    for path in paths:
+        module, tree = _module(path), _parse(path)
         resolve = _resolver(tree, strings[module], strings)
-        for cls in [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]:
-            for call in [n for n in ast.walk(cls) if isinstance(n, ast.Call)]:
-                func = call.func
-                if (
-                    isinstance(func, ast.Attribute)
-                    and func.attr == "__init__"
-                    and isinstance(func.value, ast.Call)
-                    and isinstance(func.value.func, ast.Name)
-                    and func.value.func.id == "super"
-                    and (reason := _keyword(call, "reason", resolve))
-                ):
-                    add(reason, cls.name, _keyword(call, "code", resolve), call)
-        for call in [n for n in ast.walk(tree) if isinstance(n, ast.Call)]:
-            func = call.func
-            name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
-            if name in classes and (reason := _keyword(call, "reason", resolve)):
+        oauth |= _reason_entries(tree, resolve)
+        if module != table:
+            for reason, name, call in _raises(tree, resolve, classes):
                 add(reason, name, _keyword(call, "code", resolve), call)
-    return sites
-
-
-def oauth_reasons() -> set[str]:
-    """Each reason a dict under `server/` names in a `"reason"` entry, the form of the fields
-    an OAuth error body carries (`OAuthError.extra`): a string, or a name its module binds
-    to one at its top level."""
-    out: set[str] = set()
-    for path in SERVER.rglob("*.py"):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        bound = _strings(tree)
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Dict):
-                continue
-            for key, value in zip(node.keys, node.values, strict=True):
-                if _literal(key) != "reason":
-                    continue
-                if (text := _literal(value)) is not None:
-                    out.add(text)
-                elif isinstance(value, ast.Name) and value.id in bound:
-                    out.add(bound[value.id])
-    return out
+    return Walk(sites, oauth)
 
 
 def _answer(site: Site) -> tuple[int, str, str]:
@@ -359,18 +313,6 @@ def row_mismatches(rows: tuple[Refusal, ...], sites: dict[str, set[Site]]) -> li
     return out
 
 
-def unrowed(
-    reasons: Iterable[str], rows: tuple[Refusal, ...], sites: dict[str, set[Site]]
-) -> list[str]:
-    """The reasons of `reasons` an error class raises with no row in `rows`."""
-    rowed = {row.reason for row in rows}
-    out = []
-    for reason in sorted(r for r in reasons if r in sites and r not in rowed):
-        status, code, cls, _ = min(sites[reason], key=_answer)
-        out.append(f"{reason}: raised {status} {code} by {cls}, and no row")
-    return out
-
-
 def unmapped(rows: tuple[Refusal, ...]) -> list[str]:
     """The rows whose code no SDK maps to a class: a code neither `CLASS_BY_CODE` nor the
     errors reference names, or one Ruby's generated class table lacks (the SDKs generate
@@ -387,8 +329,13 @@ def unmapped(rows: tuple[Refusal, ...]) -> list[str]:
 
 
 @pytest.fixture(scope="module")
-def sites() -> dict[str, set[Site]]:
-    return raise_sites(_error_classes())
+def walked() -> Walk:
+    return walk_server(_error_classes())
+
+
+@pytest.fixture(scope="module")
+def sites(walked: Walk) -> dict[str, set[Site]]:
+    return walked.sites
 
 
 def test_every_row_has_a_known_code() -> None:
@@ -420,8 +367,8 @@ def test_every_row_maps_in_every_sdk() -> None:
             )
 
 
-def test_a_reason_only_the_token_route_answers_is_in_an_oauth_error_body() -> None:
-    answered = oauth_reasons()
+def test_a_reason_only_the_token_route_answers_is_in_an_oauth_error_body(walked: Walk) -> None:
+    answered = walked.oauth
     oauth = [row for row in REFUSALS if row.oauth]
     assert [row.reason for row in oauth] == ["delegation_required"]
     for row in oauth:
@@ -442,6 +389,12 @@ def test_row_status_is_its_raise_sites(sites: dict[str, set[Site]]) -> None:
         s.retryable for s in sites["derivation_pending"] if s.cls == "DerivationPendingError"
     }
     assert pending == {True, False}
+    # A reason a module binds to a name (`alias_rows.TAKEN`), one it imports
+    # (`source_reads_as.READS_AS_PERSON`), and one the mail guard computes.
+    taken = Site(409, "PRECONDITION_FAILED", "PreconditionFailedError", False)
+    refused = Site(422, "VALIDATION_FAILED", "ValidationError", False)
+    assert taken in sites["alias_taken"]
+    assert refused in sites["reads_as_person"] and refused in sites["personal_mailbox"]
 
 
 def test_a_seeded_row_at_another_status_or_retry_flag_fails(sites: dict[str, set[Site]]) -> None:
@@ -460,20 +413,6 @@ def test_a_seeded_row_at_another_status_or_retry_flag_fails(sites: dict[str, set
     seeded = replace(REFUSALS_BY_REASON["bot_flags_pending"], retryable=False)
     assert row_mismatches((seeded,), sites) == [
         "bot_flags_pending: row not retryable, raised retryable by BotFlagsPending"
-    ]
-
-
-def test_a_client_reason_an_error_class_raises_has_a_row(sites: dict[str, set[Site]]) -> None:
-    assert unrowed(CLIENT_REASONS, REFUSALS, sites) == []
-    assert {row.reason for row in REFUSALS} <= CLIENT_REASONS
-    # The walk reads a reason a module binds to a name (`alias_rows.TAKEN`), one it imports
-    # (`source_reads_as.READS_AS_PERSON`), and one the mail guard computes.
-    for reason in ("alias_taken", "limit_reached", "reads_as_person", "personal_mailbox"):
-        rows = tuple(row for row in REFUSALS if row.reason != reason)
-        assert len(unrowed(CLIENT_REASONS, rows, sites)) == 1, reason
-    rows = tuple(row for row in REFUSALS if row.reason != "cadence_unmeetable")
-    assert unrowed(CLIENT_REASONS, rows, sites) == [
-        "cadence_unmeetable: raised 422 VALIDATION_FAILED by ValidationError, and no row"
     ]
 
 

@@ -97,8 +97,8 @@ REFUSALS: Final[tuple[Refusal, ...]] = (
         "audience_unsupported",
         status=403,
         code="AUTH_INSUFFICIENT",
-        next_step="Name an audience only on an op that keeps its answer to one, over MCP in "
-        "the tool call's `audience` argument, or name none.",
+        next_step="Read through an op that keeps its answer to an audience (over MCP, the "
+        "tool call's `audience` argument), or send no audience where none is required.",
     ),
     *_rows(
         "audience_required",
@@ -248,7 +248,7 @@ REFUSALS: Final[tuple[Refusal, ...]] = (
         "mailbox_evidence_missing",
         status=422,
         code="VALIDATION_FAILED",
-        next_step="Map the mailbox's type, or a person admin attests its purpose.",
+        next_step="Map the mailbox's type, or a person admin attests its purpose and owner.",
         carries=("mailboxes",),
     ),
     *_rows(

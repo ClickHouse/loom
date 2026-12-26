@@ -123,7 +123,7 @@ def classify_tool_errors(resp: dict[str, Any]) -> dict[str, Any]:
     A fault carries its code (`INTERNAL_ERROR` for one Loom does not name)."""
     from server.core.errors import classified
 
-    return _on_refusal(resp, classified, _class_text)
+    return _on_refusal(resp, classified, _class_text, message=False)
 
 
 def _class_text(text: str, _before: dict[str, Any], body: dict[str, Any]) -> str:
@@ -139,10 +139,10 @@ def with_error_detail(
     resp: dict[str, Any], annotate: Callable[[dict[str, Any], int], dict[str, Any]]
 ) -> dict[str, Any]:
     """`resp` with the op's own fields (`Operation.error_detail`) on its coded refusal
-    body, and its `next_step` as a line of each text block in place of the step the text
-    named (`_step_text`), or on its JSON-RPC error `data`, as HTTP's `detail` carries
-    them."""
-    return _on_refusal(resp, annotate, _step_text)
+    body or its JSON-RPC error `data`, as HTTP's `detail` carries them. The `next_step`
+    they set stands on a line of its own in place of the step each text block, or the
+    error's message, named (`_step_text`)."""
+    return _on_refusal(resp, annotate, _step_text, message=True)
 
 
 def _step_text(text: str, before: dict[str, Any], after: dict[str, Any]) -> str:
@@ -161,11 +161,14 @@ def _on_refusal(
     resp: dict[str, Any],
     change: Callable[[dict[str, Any], int], dict[str, Any]],
     rewrite: Callable[[str, dict[str, Any], dict[str, Any]], str],
+    *,
+    message: bool,
 ) -> dict[str, Any]:
     """`resp` with `change(body, status)` in place of its coded refusal body, and each text
     block rewritten from the body and the changed body (`rewrite(text, body, changed)`);
-    or `change(data, status)` in place of its coded JSON-RPC error `data`. Anything else
-    is returned unchanged."""
+    or `change(data, status)` in place of its coded JSON-RPC error `data`, and with
+    `message` the error's message rewritten the same way. Anything else is returned
+    unchanged."""
     result = resp.get("result")
     if isinstance(result, dict) and result.get("isError"):
         body = result.get("structuredContent")
@@ -180,7 +183,11 @@ def _on_refusal(
     error = resp.get("error")
     data = error.get("data") if isinstance(error, dict) else None
     if isinstance(error, dict) and isinstance(data, dict) and data.get("code"):
-        return {**resp, "error": {**error, "data": change(data, _status_of(data, 500))}}
+        changed = change(data, _status_of(data, 500))
+        out = {**error, "data": changed}
+        if message and isinstance(said := error.get("message"), str):
+            out["message"] = rewrite(said, data, changed)
+        return {**resp, "error": out}
     return resp
 
 

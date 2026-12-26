@@ -266,3 +266,17 @@ def test_an_ops_own_step_stands_in_for_its_reasons_row(error: LoomServerError) -
     assert step != row.next_step
     assert row.next_step not in text and "Next:" not in text
     assert text.count(step) == 1 and f"\n{step}\n" in text
+
+
+def test_an_ops_own_step_stands_in_for_its_reasons_row_in_an_error_message() -> None:
+    """Fails when the JSON-RPC error of an `assistant.ask` gate failure whose reason has a
+    row names the row's step in its message while its data carries the assistant's."""
+    from server.assistant.api.ops import assistant_ask
+
+    error = BackendUnavailableError("not read", retry_after_s=5, reason="rate_limiter_unavailable")
+    resp = mcp_call.gate_unavailable(1, assistant_ask.name, error)
+    assert "Next:" in resp["error"]["message"]
+    out = with_error_detail(resp, assistant_ask.error_detail)["error"]
+    message, step = out["message"], out["data"]["next_step"]
+    assert "Next:" not in message and message.count(step) == 1
+    assert message.endswith(f"\n{step}") and message.startswith("assistant.ask did not run. ")

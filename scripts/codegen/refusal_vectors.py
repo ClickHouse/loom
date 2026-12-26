@@ -4,8 +4,9 @@ answer by.
 `sdk/testdata/refusal_vectors.json` holds one `http` vector per row of the refusal table
 (`server.core.refusals.REFUSALS`): the error answer a server sends for that reason, built
 through `errors.classified` from the code and status as the server builds it, and what
-each SDK reads from it. Each row's carried keys are synthesized: a link on the reserved
-example domain, two namespaces, `"x"` for any other value. An `oauth` vector is the token
+each SDK reads from it. Each row's carried keys hold a value of the type the server sends
+(`SAMPLES`): a link on the reserved example domain, two namespaces, a list or a number
+where the server sends one, `"x"` for any other string. An `oauth` vector is the token
 route's OAuth error body of a row that names its OAuth `error` (`delegation_required`),
 read only by an SDK with a token-exchange helper.
 
@@ -46,12 +47,24 @@ DESCRIPTION = (
 )
 
 
+# A value of the type the server sends for each carried key that holds no plain string.
+SAMPLES: dict[str, Any] = {
+    "consent_link": CONSENT_LINK,
+    "fields": ["source_uri"],
+    "index": 0,
+    "limit": 3600,
+    "mailboxes": [{"address": "shared@example.com", "rule": "x", "text": "x"}],
+    "min_reply_chars": 200,
+    "namespaces": NAMESPACES,
+    "narrow": ["x"],
+    "nearest": ["x"],
+    "smallest_s": 60,
+    "targets": ["user:person@example.com"],
+}
+
+
 def _carried(key: str) -> Any:
-    if key == "consent_link":
-        return CONSENT_LINK
-    if key == "namespaces":
-        return NAMESPACES
-    return "x"
+    return SAMPLES.get(key, "x")
 
 
 def _expect(row: Refusal, code: str, classes: dict[str, str]) -> dict[str, Any]:

@@ -6,7 +6,7 @@ import { DEFAULT_RETRY_AFTER_S } from "./retry-after.js";
  *
  * Every failed call raises a `LoomError` carrying the HTTP status, the server's
  * `detail.code`, its message, the request id echoed by the server and the raw
- * `detail` object. Subclasses mirror the Python SDK's hierarchy so a caller can
+ * `detail` object, less a `consent_link` (`DelegationRequired.consentLink`). Subclasses mirror the Python SDK's hierarchy so a caller can
  * `catch (e) { if (e instanceof NotFound) … }` in either language.
  */
 
@@ -58,7 +58,10 @@ export class LoomError extends Error {
     this.status = opts.status ?? 0;
     this.code = opts.code ?? "";
     this.requestId = opts.requestId ?? "";
-    this.detail = opts.detail ?? {};
+    // A consent link goes to the person the call acts for alone, and a log of the error
+    // prints `detail`: only `DelegationRequired.consentLink` holds it.
+    const { consent_link: _consentLink, ...detail } = opts.detail ?? {};
+    this.detail = detail;
     this.op = opts.op ?? "";
   }
 
@@ -168,14 +171,28 @@ export class AuthError extends LoomError {}
 /**
  * The person has not approved the bot, or their consent ended: thrown by
  * `Delegation.tokenFor`, and for any answer whose `reason` is `delegation_required`. Show
- * them `consentLink`, to them alone; "" when the server signed none. The message never holds
- * the link, and no client renews a token or resends the call for it.
+ * them `consentLink`, to them alone; "" when the server signed none. Neither the message,
+ * `detail`, `JSON.stringify` nor `util.inspect` of the error holds the link, and no client
+ * renews a token or resends the call for it.
  */
 export class DelegationRequired extends AuthError {
-  readonly consentLink: string;
+  readonly #consentLink: string;
   constructor(message: string, consentLink: string, opts: LoomErrorOptions = {}) {
-    super(message, { ...opts, detail: { ...opts.detail, reason: "delegation_required", consent_link: consentLink } });
-    this.consentLink = consentLink;
+    super(message, { ...opts, detail: { ...opts.detail, reason: "delegation_required" } });
+    this.#consentLink = consentLink;
+  }
+
+  get consentLink(): string {
+    return this.#consentLink;
+  }
+
+  /** What `console.log` and `util.inspect` show, whatever their options: the error, with no getter read. */
+  [Symbol.for("nodejs.util.inspect.custom")](
+    _depth: number,
+    options: object,
+    inspect: (value: unknown, options: object) => string,
+  ): string {
+    return inspect(this, { ...options, getters: false, customInspect: false });
   }
 }
 /** 404: the memory, document or namespace is not there. */
