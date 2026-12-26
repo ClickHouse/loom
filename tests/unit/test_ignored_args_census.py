@@ -31,8 +31,9 @@ other raises `_Unread`, which names the function unless `UNREAD` lists it:
   membership or passed to a projection, where it stands or through every use of the one
   name it is assigned to.
 
-A value `v` is a string, None, a list, tuple or set of values, a conditional of two
-values, a `Field(default_factory=list, ...)`, or a name. A name is read when the writing
+A value `v` is a string, None, a list, tuple or set of strings, a conditional of two
+such values, a `Field(default_factory=list, ...)`, or a name standing as the whole value (a
+name inside a list, tuple, set or conditional is not read). A name is read when the writing
 function binds it, or when no function around the write binds it and the module does. Each
 binding must be one assignment with one target; no function inside the binding scope may
 store to the name; no parameter of the function or of one around it may have that name;
