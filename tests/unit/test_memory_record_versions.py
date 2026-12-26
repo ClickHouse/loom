@@ -8,7 +8,8 @@ that was active. The fake below applies that merge to the live table and keeps
 every inserted row in the mirror, the way memory_record_versions_mv does.
 
 Every version of a decision whose maker is the extractor is served with an empty maker,
-as every decision read serves it, at a record time as in the history.
+as every decision read serves it, at a record time as in the history, and a conflict read
+leaves out the maker rows that name it.
 
 The schema half pins the mirror to the table column for column (read from
 schemas/schema.sql, the canonical dump), like the loom.memory_versions test.
@@ -23,7 +24,7 @@ from datetime import datetime
 from typing import Any
 
 import server.memory.app.records as h
-from server.memory.api.models_records import MemoryRecordHistoryInput
+from server.memory.api.models_records import MemoryRecordConflictsInput, MemoryRecordHistoryInput
 from server.memory.app import past_time_records
 from server.memory.domain.decision_people import MINING_PROCESS
 from server.memory.domain.decision_schema import SCHEMA_NAME
@@ -189,6 +190,43 @@ def test_every_version_serves_the_extractor_as_maker_empty(monkeypatch) -> None:
     item = past_time_records._item(then, states, SCHEMA_NAME)
     assert item.record == {"outcome": "Weekly releases", "decision_maker": ""}
     assert item.field_states == {"outcome": "value", "decision_maker": "absent"}
+
+
+def test_a_conflict_read_leaves_out_the_extractor_as_maker(monkeypatch) -> None:
+    """Fails when memory.record.conflicts serves the extractor as a decision's maker: a
+    mined decision restated with a person as its maker records the extractor as the prior
+    maker, which every other record read serves as empty."""
+    stored = [
+        (SCHEMA_NAME, "decision_maker", MINING_PROCESS, "Dana"),
+        (SCHEMA_NAME, "decision_maker_basis", "self", "stated"),
+        (SCHEMA_NAME, "outcome", "Monthly releases", "Weekly releases"),
+        ("incident", "decision_maker", MINING_PROCESS, "Dana"),
+    ]
+    rows = [
+        {
+            "schema_name": schema,
+            "memory_key": "k",
+            "field_name": field,
+            "prior_value": json.dumps(prior),
+            "incoming_value": json.dumps(incoming),
+            "prid": f"prior-{schema}",
+            "irid": f"incoming-{schema}",
+        }
+        for schema, field, prior, incoming in stored
+    ]
+
+    class _Conflicts:
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
+            return rows
+
+    monkeypatch.setattr(h, "get_client", _Conflicts)
+    out = asyncio.run(
+        h.handle_memory_record_conflicts(MemoryRecordConflictsInput(org="o", namespace="n"))
+    )
+    assert [(r.schema_name, r.field_name, r.prior_value) for r in out.rows] == [
+        (SCHEMA_NAME, "outcome", "Monthly releases"),
+        ("incident", "decision_maker", MINING_PROCESS),
+    ]
 
 
 def test_current_reads_stay_on_the_live_table(monkeypatch) -> None:

@@ -79,7 +79,6 @@ async def maker_backfill_turn(
             keys.setdefault((r.namespace, r.memory_key), []).append(r.record_id)
     # The ids of the decisions' live rows, which name their review leases.
     live = await live_ids_by_identity_keys([(org, ns, *EXTRACTOR_WRITER, key) for ns, key in keys])
-    row_ids = {(k[1], k[5]): memory_id for k, memory_id in live.items()}
     at = {pair: i for i, pair in enumerate(page)}
     # first_left: the page index of the first key left's first record; len(page) for none.
     rewritten, first_left = 0, len(page)
@@ -89,7 +88,8 @@ async def maker_backfill_turn(
             first_left = min(first_left, at[(namespace, ids[0])])
             break
         try:
-            rewritten += await _rewrite(org, namespace, key, row_ids.get((namespace, key), ""), ids)
+            memory_id = live.get((org, namespace, *EXTRACTOR_WRITER, key), "")
+            rewritten += await _rewrite(org, namespace, key, memory_id, ids)
         except OverloadedError as e:
             first_left = min(first_left, at[(namespace, ids[0])])
             if not isinstance(e.__cause__, leases.LeaseBusy):
