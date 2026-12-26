@@ -805,9 +805,11 @@ async def _bind_context_and_policy(
     try:
         payload = gates.read_scope(op, auth, payload)
     except IdentityIncompleteError as e:
-        raise _refuse(op, call, 400, error_code="IDENTITY_INCOMPLETE", e=e) from e
+        raise _refuse(op, call, 400, error_code="IDENTITY_INCOMPLETE", e=e, detail=e.extra) from e
     except AuthInsufficientError as e:
-        raise _refuse(op, call, 403, error_code=gates.ROLE_REFUSAL_CODE, e=e) from e
+        # With the refusal's `reason` (`audience_user_rows`), as MCP answers it.
+        why = e.extra
+        raise _refuse(op, call, 403, error_code=gates.ROLE_REFUSAL_CODE, e=e, detail=why) from e
     # The client names its build and marks a read it makes on its own.
     gates.per_item(
         op,
