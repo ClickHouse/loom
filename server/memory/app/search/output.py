@@ -221,8 +221,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         score_explanation=verdict.score_explanation,
         type_check=checked,
     )
-    # A copy of its own, as a first page keeps (`_build_search_output`): a read after the
-    # pass adds to the answer's check in place.
+    # Kept apart from `type_check`, as a first page keeps it (`_build_search_output`).
     out._pass_type_check = None if checked is None else checked.model_copy(deep=True)
     # The page's own filters, which the call that reads it need not send again.
     out._page_filters = PageFilters(

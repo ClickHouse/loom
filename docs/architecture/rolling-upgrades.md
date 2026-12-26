@@ -21859,9 +21859,8 @@ in ClickHouse as before.
 
 897. **`memory.search` and `search.query` filter by entity type** (no migration;
      `entity_type` added to both inputs, `type_check` to the memory answer and to a page it
-     parks). N
-     serves only the memory rows naming an entity of the asked type or a subtype, and
-     `search.query` then searches no other corpus. N-1 does not know the field: it answers
+     parks). N serves only the memory rows naming an entity of the asked type or a
+     subtype, and `search.query` then searches no other corpus. N-1 does not know the field: it answers
      hits of every type and names `entity_type` in `ignored_args`, which the SDKs raise as
      `NotAppliedError`, `loom memory-search` and the Memories page show as not applied.
      A page N parked for a typed search holds typed rows only and names the type and its
