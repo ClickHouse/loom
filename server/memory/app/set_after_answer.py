@@ -364,7 +364,7 @@ async def _audit_verdict(
     w: _SetWrite, judged: str, *, verdict: str, status: str, peers: list[str]
 ) -> None:
     """The hash-only audit row of a verdict the step landed on the row holding the hash
-    `judged`, which it keeps as the row's receipt does (`receipt_hash`): the `status` it
+    `judged` (left out for a `high` row, as on its receipt: `receipt_hash`): the `status` it
     left and the `peers` it was reached against (the canonical row of a duplicate). The
     audit row carries the label of each row it names, so a reader the label scope keeps from
     any of them is not served it, and it leaves out a peer deleted or replaced since the

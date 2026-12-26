@@ -301,8 +301,7 @@ async def test_a_verdict_row_keeps_no_hash_of_a_row_tagged_high(monkeypatch) -> 
     `high`), and its verdict's audit row keeps no content hash, as its receipt keeps none."""
     ch, calls = _wire(monkeypatch, _duplicate("duplicate"))
     _heads(monkeypatch, ch, _existing_row())
-    _judged(monkeypatch, landed=True)
-    _reinforced(monkeypatch)
+    _judged(monkeypatch)
     out = await write_mod.handle_memory_set(_new(tags=["sensitivity:high"]))
     assert out.conflict_verdict == "pending"
     await _steps_ran()
