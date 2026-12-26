@@ -237,7 +237,19 @@ async def test_each_item_settles_on_its_own_at_the_reviewed_revisions(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "held",
-    ["loser_newer", "same_day", "outranked", "allow", "agreed", "units", "restated", "range"],
+    [
+        "loser_newer",
+        "same_day",
+        "outranked",
+        "allow",
+        "agreed",
+        "units",
+        "restated",
+        "range",
+        "inverted",
+        "location",
+        "coordinates",
+    ],
 )
 async def test_a_pair_the_resolver_would_not_retire_is_refused(
     monkeypatch, held: str, exceptions
@@ -261,6 +273,15 @@ async def test_a_pair_the_resolver_would_not_retire_is_refused(
     if held == "range":
         winner.value_text = '"The maximum storage temperature is 5 degrees."'
         loser.value_text = '"The minimum storage temperature is -5 degrees."'
+    if held == "inverted":
+        winner.value_text = '"The maximum storage temperature is 5 degrees."'
+        loser.value_text = '"The minimum storage temperature changed from 2 to 6 degrees."'
+    if held == "location":
+        winner.value_text = '"The temperature at latitude -45 changed from 10 to 15 degrees."'
+        loser.value_text = '"The temperature at latitude 45 is 15 degrees."'
+    if held == "coordinates":
+        winner.value_text = '{"latitude": -45, "temperature": 15}'
+        loser.value_text = '{"latitude": 45, "temperature": 15}'
     if held == "units":
         winner.value_text = '"The maximum retry count for batch import is 12 attempts."'
         loser.value_text = '"The wait between retries for batch import is 30 seconds."'

@@ -606,6 +606,7 @@ def opposite_signs(a: str, b: str) -> bool:
     return bool(_changed_signs(a, b))
 
 
+_BOUND_WORD = re.compile(r"\b(?:minimum|maximum)\b", re.I)
 _BOUND = re.compile(
     r"(?:the )?(?P<bound>minimum|maximum) (?P<property>[\w-]+(?: [\w-]+){0,10}) is "
     r"(?P<number>[+−-]?[0-9]{1,18}(?:\.[0-9]{1,12})?) (?P<unit>[a-z]+(?: per [\w-]+)?|°[cf]|%)\.?",
@@ -616,10 +617,13 @@ _BOUND = re.compile(
 def compatible_bounds(a: str, b: str) -> bool | None:
     """Whether the minimum permits the maximum. Compare a single pair of
     opposite bounds only when the property and unit match exactly."""
-    left = _BOUND.fullmatch(plain_claim(a).strip())
+    if not (_BOUND_WORD.search(a) and _BOUND_WORD.search(b)):
+        return None
+    a, b = current_claims(plain_claim(a), plain_claim(b))
+    left = _BOUND.fullmatch(a.strip())
     if not left:
         return None
-    right = _BOUND.fullmatch(plain_claim(b).strip())
+    right = _BOUND.fullmatch(b.strip())
     if (
         not right
         or left["bound"].lower() == right["bound"].lower()
@@ -635,7 +639,7 @@ _LOCATION = r"(?:latitude|longitude|station|sensor|probe)"
 _FIELD = r"(?:\b(?:is|are|was|were|equals)\s+(?:now\s+)?|[:=]\s*)"
 # “Probe reads −15” gives a measurement, while “probe: −15” can name the site.
 _VALUE_PREFIX = rf"(?:{_FIELD}|\breads\s+(?:now\s+)?)"
-_LOCATION_FIELD = re.compile(rf"\b{_LOCATION}\s*{_FIELD}", re.I)
+_LOCATION_FIELD = re.compile(rf'\b{_LOCATION}"?\s*{_FIELD}', re.I)
 _LOCATION_SIGN = re.compile(rf"(\bat\s+{_LOCATION}\s+|{_LOCATION_FIELD.pattern})-(?=\d)", re.I)
 _READING = re.compile(rf"{_VALUE_PREFIX}[-−]?[$€£]?\d", re.I)
 
@@ -643,7 +647,12 @@ _READING = re.compile(rf"{_VALUE_PREFIX}[-−]?[$€£]?\d", re.I)
 def different_locations(a: str, b: str) -> bool:
     """The same reading at two locations distinguished by a sign.
     A statement about a location itself can still be a dispute."""
-    left, right = plain_claim(a).replace("−", "-"), plain_claim(b).replace("−", "-")
+    a, b = plain_claim(a), plain_claim(b)
+    if not (_MINUS.search(a) or _MINUS.search(b)):
+        return False
+    # A change at one site can end at the value observed at another.
+    left, right = current_claims(a, b)
+    left, right = left.replace("−", "-"), right.replace("−", "-")
     if not (_LOCATION_SIGN.search(left) or _LOCATION_SIGN.search(right)):
         return False
     return (
@@ -670,8 +679,14 @@ def different_readings(a: str, b: str) -> bool:
     if compatible_bounds(a, b) is not None or not values_differ(a, b) or restates_current(a, b):
         return False
     if _MINUS.search(a) or _MINUS.search(b):
+        if different_locations(a, b):
+            return False
         left, right = current_claims(a, b)
         if opposite_signs(left, right):
+            # A minus in structured data can distinguish two record identifiers.
+            # The prose rule cannot tell which fields are measurements.
+            if any(text.lstrip().startswith(("{", "[")) for text in (a, b)):
+                return False
             return _reading_subject(left) == _reading_subject(right)
         return values_differ(_MINUS.sub("", a), _MINUS.sub("", b))
     return True

@@ -155,6 +155,36 @@ def test_a_sign_changes_a_reading_only_on_the_same_subject(
     assert bool(vu.decide_links("two", "after", f'"{after}"', "2023-05-24", [peer])) is links
 
 
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        ('{"latitude": -45, "temperature": 15}', '{"latitude": 45, "temperature": 15}'),
+        ('{"sensor":{"longitude":-30},"reading":8}', '{"sensor":{"longitude":30},"reading":8}'),
+        ('{"site": -45, "height": 15}', '{"site": 45, "height": 15}'),
+        (
+            "The temperature at latitude -45 changed from 10 to 15 degrees.",
+            "The temperature at latitude 45 is 15 degrees.",
+        ),
+        (
+            "The minimum storage temperature changed from 2 to 6 degrees.",
+            "The maximum storage temperature is 5 degrees.",
+        ),
+        (
+            "The minimum storage temperature is 2 degrees.",
+            "The maximum storage temperature changed from 7 to 5 degrees.",
+        ),
+    ],
+)
+def test_a_record_at_a_different_location_or_bound_is_not_an_update(
+    reverse: bool, left: str, right: str
+) -> None:
+    before, after = (right, left) if reverse else (left, right)
+    peer = _peer("one", "before", before, "2023-05-23") | {"cos": 0.93}
+    assert not vu.is_value_update(before, after)
+    assert not vu.decide_links("two", "after", after, "2023-05-24", [peer])
+
+
 @pytest.mark.parametrize("high", ["−6", "6"])
 def test_a_new_upper_bound_does_not_replace_the_lower_one(high: str) -> None:
     low = "The minimum storage temperature is −5 degrees."
