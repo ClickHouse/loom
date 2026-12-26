@@ -133,13 +133,17 @@ class MemoryLegPlan:
     fact_keys: tuple[FactKey, ...] | None = None
     # The graph gave every candidate asked for: more keys lie past them.
     full: bool = False
+    # The memory scope the leg reads, `private` or `shared`: every plan names it, so a
+    # private read is never counted as a shared one.
+    scope: str = dataclasses.field(kw_only=True)
 
     def fell(self) -> MemoryLegPlan:
         """The plan once the graph's page came back short: the scan, named with the
         reason the plan gave a short page, else `filtered`: the clock's terms and the
         heads' state filter what the graph proposes."""
         reason = self.leg.fallback or vi.SKIP_FILTERED
-        return MemoryLegPlan(LegPlan(self.leg.namespace, self.scan, reason), self.scan)
+        leg = LegPlan(self.leg.namespace, self.scan, reason, would_skip=reason)
+        return MemoryLegPlan(leg, self.scan, scope=self.scope)
 
 
 class FactRows(NamedTuple):
@@ -219,7 +223,7 @@ async def _scan(ch: _CHClient) -> Method:
 
 
 def _scanned(q: SearchQuery, scan: Method, reason: str | None = None) -> MemoryLegPlan:
-    return MemoryLegPlan(LegPlan(q.namespace, scan, reason), scan)
+    return MemoryLegPlan(LegPlan(q.namespace, scan, reason), scan, scope=q.scope)
 
 
 def _widened(q: SearchQuery) -> bool:
@@ -274,8 +278,27 @@ async def plan_leg(
     q: SearchQuery, where: Sequence[str], params: Mapping[str, Any], *, ch: _CHClient
 ) -> MemoryLegPlan:
     """How the fact statement whose WHERE is `where`, with its `params`, ranks the
-    request's scope. An unreadable state serves the scan."""
+    request's scope, with why a graph could not serve it whatever the scope's method
+    (`LegPlan.would_skip`): on a scope a scan serves, the request's own reason or what its
+    filters and label removals narrow; on one whose graph serves, only the filter that
+    sent the read to the scan. An unreadable state serves the scan."""
     state = await methods.method_for(q.org, q.namespace, "memory", q.scope, spec=MEMORY_INDEX)
+    plan = await _plan_leg(q, state, where, params, ch=ch)
+    would = ""
+    if budget.switched_off() or state.serving != "hnsw":
+        narrowing = _narrowing(q, where)
+        would = _request_reason(q) or (narrowing.reason() if narrowing.terms() else "")
+    return dataclasses.replace(plan, leg=vector_index_read.with_would_skip(plan.leg, would))
+
+
+async def _plan_leg(
+    q: SearchQuery,
+    state: methods.MethodState,
+    where: Sequence[str],
+    params: Mapping[str, Any],
+    *,
+    ch: _CHClient,
+) -> MemoryLegPlan:
     scan = await _scan(ch)
     if budget.switched_off() or "hnsw" not in (state.configured, state.serving):
         return _scanned(q, scan)
@@ -353,7 +376,7 @@ async def _graph(q: SearchQuery, count: int, fallback: str | None, scan: Method)
     )
     full = sum(int(r["n"]) for r in rows) >= count
     leg = LegPlan(q.namespace, "hnsw", count=count, fallback=fallback)
-    return MemoryLegPlan(leg, scan, keys, full)
+    return MemoryLegPlan(leg, scan, keys, full, scope=q.scope)
 
 
 def _bound(terms: Sequence[str], params: Mapping[str, Any]) -> dict[str, Any]:
@@ -500,4 +523,6 @@ def record(plan: MemoryLegPlan) -> None:
     replaces an earlier one, and a skip that is no part of how the method works is named
     in `degraded`. The statement of a supplemental leg, or of a pass merged into its
     parent's answer, records nothing (`SearchQuery.reports_vector_leg`)."""
-    vector_index_read.record(vector_index_read.Plan((plan.leg,)), op="memory.search")
+    vector_index_read.record(
+        vector_index_read.Plan((plan.leg,)), op="memory.search", cls="memory", scope=plan.scope
+    )

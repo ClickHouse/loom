@@ -21,6 +21,7 @@ import { oneOf } from "../lib/oneOf";
 import { isOpAbsent } from "../lib/opAbsent";
 import { useStore, viewHref } from "../lib/state";
 import { useOpReason } from "../lib/useOpReason";
+import { percent, size } from "../lib/vectorMethods";
 
 // The four methods, in the order the docs list them, and their names on the dashboard.
 const METHODS = ["exact", "codes_first", "hnsw", "ivf"] as const;
@@ -59,16 +60,6 @@ const COUNTED_BY: Record<string, string> = {
   block_capacity: " loaded (block model)",
 };
 
-/** A byte count as the server and the command line print it: `1.3 GiB`. */
-function size(bytes: number): string {
-  let value = bytes;
-  for (const unit of ["B", "KiB", "MiB", "GiB"]) {
-    if (value < 1024) return unit === "B" ? `${value} B` : `${value.toFixed(1)} ${unit}`;
-    value /= 1024;
-  }
-  return `${value.toFixed(1)} TiB`;
-}
-
 /** A duration in one unit, rounded, as the command line prints it: `45 s`, `12 min`,
  *  `4 h`, `7 days`. */
 export function durationText(seconds: number): string {
@@ -81,8 +72,6 @@ export function durationText(seconds: number): string {
   const days = Math.round(whole / 86400);
   return days === 1 ? "1 day" : `${days} days`;
 }
-
-const percent = (share: number) => `${Math.round(share * 100)}%`;
 
 /** A scope's state in words: its phase with its progress, the server's sentence, and for
  *  a graph that serves, its checked recall and its sizes. A scope that follows a default
@@ -247,9 +236,9 @@ export function dryRunLines(dry: VectorDryRun): string[] {
         : "";
     lines.push(`Search p95: ${fmtInt(Math.round(dry.p95_ms))} ms${cpu}`);
   }
-  if (typeof dry.org_share === "number") lines.push(`Organization share of loaded memory: ${percent(dry.org_share)}`);
+  if (typeof dry.org_share === "number") lines.push(`Organization share of loaded memory: ${percent(dry.org_share)}%`);
   if (typeof dry.deployment_share === "number") {
-    lines.push(`Deployment share of loaded memory: ${percent(dry.deployment_share)}`);
+    lines.push(`Deployment share of loaded memory: ${percent(dry.deployment_share)}%`);
   }
   if (typeof dry.clusters === "number") lines.push(`Clusters: ${fmtInt(dry.clusters)}`);
   for (const w of dry.warnings) lines.push(`Warning: ${w.text}${w.setting ? ` (${w.setting})` : ""}`);

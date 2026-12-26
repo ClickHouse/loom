@@ -751,6 +751,10 @@ _INSTEAD: dict[str, str] = {
         "their own coding sessions too",
         "the CLI's `loom call` with this operation",
     ),
+    "knowledge.vector_search_report": operator_read(
+        "on the Index methods tab of the dashboard's Health page",
+        "`loom knowledge vector-search report`",
+    ),
     "session.brief_close": (
         f"{OPERATIONS_BY_NAME['session.brief_close'].refused_instead} Nothing to call."
     ),

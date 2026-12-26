@@ -4042,34 +4042,71 @@ settings:
   # build's recall check raises it for the namespace. [live]
   # vector_ivf_codes_multiplier: 50
 
-  # The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past
-  # which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it;
-  # also the most rows of the coded copies one search reads whole. [live]
+  # The scan threshold of documents, 10,000 to 50,000,000: rows of one scope past which
+  # a codes-first scan of it no longer meets the search latency bar. An `ivf` coded copy
+  # past it is clustered and an `ivf` read's probes are cut to it, and it is the most
+  # rows of the coded copies one search reads whole. The threshold report measures each
+  # scope against it and never changes a method. [live]
   # vector_method_threshold_documents: 2200000
 
-  # The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it
-  # yet. [live]
+  # The scan threshold of a memory scope, 10,000 to 50,000,000. [live]
   # vector_method_threshold_memory: 1070000
 
   # The scan threshold of a code branch's chunks, summaries and answers, 10,000 to
-  # 50,000,000. Reserved: nothing reads it yet. [live]
+  # 50,000,000. [live]
   # vector_method_threshold_code: 1070000
 
   # The scan threshold of conversations and session summaries, 10,000 to 50,000,000.
-  # Reserved: nothing reads it yet. [live]
+  # [live]
   # vector_method_threshold_conversations: 1070000
 
-  # The scan threshold of entities, 10,000 to 50,000,000. Reserved: nothing reads it
-  # yet. [live]
+  # The scan threshold of entities, 10,000 to 50,000,000. [live]
   # vector_method_threshold_entities: 1070000
 
-  # The scan threshold of tracker items, 10,000 to 50,000,000. Reserved: nothing reads
-  # it yet. [live]
+  # The scan threshold of tracker items, 10,000 to 50,000,000. [live]
   # vector_method_threshold_tracker: 1070000
 
-  # The scan threshold of categories and query nodes, 10,000 to 50,000,000. Reserved:
-  # nothing reads it yet. [live]
+  # The scan threshold of categories and query nodes, 10,000 to 50,000,000. [live]
   # vector_method_threshold_other: 1070000
+
+  # The exact-scan threshold of documents, at least 1,000: rows of one scope past which
+  # a full-precision scan no longer meets the search latency bar. [live]
+  # vector_method_threshold_exact_documents: 300000
+
+  # The exact-scan threshold of a memory scope, at least 1,000. [live]
+  # vector_method_threshold_exact_memory: 160000
+
+  # The exact-scan threshold of a code branch's vectors, at least 1,000. [live]
+  # vector_method_threshold_exact_code: 160000
+
+  # The exact-scan threshold of conversations, at least 1,000. [live]
+  # vector_method_threshold_exact_conversations: 160000
+
+  # The exact-scan threshold of entities, at least 1,000. [live]
+  # vector_method_threshold_exact_entities: 160000
+
+  # The exact-scan threshold of tracker items, at least 1,000. [live]
+  # vector_method_threshold_exact_tracker: 160000
+
+  # The exact-scan threshold of categories and query nodes, at least 1,000. [live]
+  # vector_method_threshold_exact_other: 160000
+
+  # Share of its method threshold, 0.1 to 1.0, at which knowledge.vector_search_report
+  # lists a vector scope and an incident opens; it stays listed until the clear share.
+  # Above the clear share and at most the check share, a live change included. [live]
+  # vector_method_report_share: 0.8
+
+  # Share of its method threshold, 0.1 to 2.0, past which a scope reads `over` and `loom
+  # doctor --capacity --check` fails. [live]
+  # vector_method_check_share: 1.0
+
+  # Share of its method threshold, 0.1 to 1.0, below which a listed scope clears. [live]
+  # vector_method_clear_share: 0.5
+
+  # Share of a graph scope's vector reads, 0.1 to 1.0, that are filtered, key-range or
+  # version-resolved (at least 100 reads) past which the graph is reported as not
+  # helping its searches; a scope that never built its graph is never reported. [live]
+  # vector_method_not_helping_share: 0.5
 
   # Candidates an HNSW graph keeps while a search walks it, 16 to 10,000; a read that
   # asks for more candidates keeps that many. [live]

@@ -236,3 +236,54 @@ tests:
               summary: "ClickHouse replica unread has not loaded 4 vector indexes for 15 minutes"
               description: "Searches of those namespaces scan until every replica has loaded the index's graphs: correct, and slower. The replica restarted or dropped the graphs from its vector index cache, and the index worker's warm-up did not load them again there, or its read of the graphs failed; the replica unread is a replica list the index worker could not read."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorindexcold
+  - name: a scope past the report share fires for its class and method, and resolves below it
+    interval: 1m
+    input_series:
+      - series: loom_vector_threshold_share_ratio{job="loom/loom.loom",instance="loom-workers-0:7",class="memory",method="codes_first"}
+        values: 0.5x5 0.85x30 0.6x30
+      - series: loom_vector_threshold_share_ratio{job="loom/loom.loom",instance="loom-workers-0:7",class="documents",method="hnsw"}
+        values: 0.3x65
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoomVectorMethodThreshold
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: LoomVectorMethodThreshold
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              class: memory
+              method: codes_first
+            exp_annotations:
+              summary: "A memory scope on codes_first is at 85% of its method threshold"
+              description: "A vector scope's serving method is near or past the size its searches keep their latency target at. The method stays as it is: an admin changes it, from the report's recommended methods."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectormethodthreshold
+      - eval_time: 50m
+        alertname: LoomVectorMethodThreshold
+        exp_alerts: []
+  - name: a graph not helping fires after an hour, and resolves once none is
+    interval: 1m
+    input_series:
+      - series: loom_vector_not_helping_scopes{job="loom/loom.loom",instance="loom-workers-0:7",class="documents"}
+        values: 0x5 1x70 0x30
+      - series: loom_vector_not_helping_scopes{job="loom/loom.loom",instance="loom-workers-0:7",class="memory"}
+        values: 0x105
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: LoomVectorMethodNotHelping
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: LoomVectorMethodNotHelping
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              class: documents
+            exp_annotations:
+              summary: "A documents graph scope is not helping its searches"
+              description: "A scope's graph serves few of its reads, or holds fewer rows than half the graph minimum. Its reads scan either way; the class's scan serves them without the graph's memory and builds."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectormethodnothelping
+      - eval_time: 100m
+        alertname: LoomVectorMethodNotHelping
+        exp_alerts: []

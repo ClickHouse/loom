@@ -311,6 +311,23 @@ async def test_a_failed_read_is_scanned_and_the_scope_skipped_a_while(
     assert (await _plan(_q(scope="private", agent="*"))).leg.method == "hnsw"
 
 
+async def test_a_scan_counts_every_filter_and_a_serving_graph_only_its_own(
+    world: dict[str, Any],
+) -> None:
+    """A filtered read the plan takes from a serving graph inside its failure window is
+    one the graph would serve: no would-skip. On a scope a scan serves, a scan runs no
+    share count: a filter, or label removals the caller does not hold, name one."""
+    world["fail"] = TimeoutError("past the limit")
+    await _plan(_q())
+    plan = await _plan(_q(user_id="u1"))
+    assert (plan.leg.skipped, plan.leg.would_skip) == (vi.SKIP_FAILED, None)
+    world["values"] = {("team", "method"): "codes_first"}
+    plan = await _plan(_q(user_id="u1"))
+    assert (plan.leg.skipped, plan.leg.would_skip) == (None, vi.SKIP_FILTERED)
+    assert (await _plan(_q(label=REMOVALS))).leg.would_skip == vi.SKIP_PERMISSION
+    assert (await _plan(_q())).leg.would_skip is None
+
+
 async def test_filters_that_keep_a_small_share_are_scanned(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -466,6 +483,8 @@ async def test_filters_that_keep_enough_ask_for_more_candidates(
     assert (plan.leg.method, plan.leg.fallback) == ("hnsw", vi.SKIP_FILTERED)
     ceiling = settings.vector_index_candidate_ceiling
     assert world["reads"][0]["count"] == min(_asked(_q()) * 2, ceiling)
+    # The graph serves the filtered read: nothing would keep it from a graph.
+    assert plan.leg.would_skip is None
 
 
 @pytest.mark.parametrize(
@@ -562,7 +581,11 @@ async def test_the_keys_are_ranked_exactly_inside_the_identity_prewhere(
 
 def _plan_of(full: bool, fallback: str | None = None) -> leg.MemoryLegPlan:
     return leg.MemoryLegPlan(
-        LegPlan(NS, "hnsw", count=480, fallback=fallback), "codes_first", tuple(KEYS), full
+        LegPlan(NS, "hnsw", count=480, fallback=fallback),
+        "codes_first",
+        tuple(KEYS),
+        full,
+        scope="shared",
     )
 
 
@@ -602,6 +625,8 @@ async def test_a_short_page_of_a_graph_with_more_to_give_is_scanned(
         leg.record(got.plan)
     assert report.ranked == {NS: method}
     assert report.skipped == ({NS: skipped} if skipped else {})
+    # A page the filters left short is a read the graph does not serve.
+    assert got.plan.leg.would_skip == skipped
     assert [v.model_dump(exclude_none=True) for v in report.vector_legs()] == [
         {"namespace": NS, "method": method, **({"skipped": skipped} if skipped else {})}
     ]
@@ -618,7 +643,9 @@ async def test_a_scanned_scope_reads_the_scan_and_builds_no_keyed_statement() ->
     async def keyed_sql() -> str:
         raise AssertionError("a scanned scope builds no keyed statement")
 
-    plan = leg.MemoryLegPlan(LegPlan(NS, "codes_first", vi.SKIP_BUILDING), "codes_first")
+    plan = leg.MemoryLegPlan(
+        LegPlan(NS, "codes_first", vi.SKIP_BUILDING), "codes_first", scope="shared"
+    )
     got = await leg.fact_rows(plan, read, "scan", keyed_sql, limit=3)
     assert sent == [("scan", {})]
     assert got.plan is plan

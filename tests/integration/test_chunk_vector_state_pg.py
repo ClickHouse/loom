@@ -12,7 +12,9 @@ writes; a build-slot read that walks the postings rows; a state read that loses 
 model or the total a row's detail holds; a detail holding a NUL or a lone surrogate that
 Postgres refuses or reads back changed; a boot copy of the ClickHouse table that copies
 a row twice, loses its version or its detail, or fails on a name Postgres cannot store;
-and a build whose chunk keys hold a NUL that never reaches `ready`.
+a build whose chunk keys hold a NUL that never reaches `ready`; and a threshold watch's
+row that the report reads without its latest value or its class, or that the watch's
+statement writes over an index slot.
 """
 
 from __future__ import annotations
@@ -33,12 +35,14 @@ from server.core.datetimes import as_aware_utc
 from server.core.vectors.index import budget, methods, pg_state
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.domain import ReportSlot
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import steps_memory
 from server.knowledge.app import vector_state_boot
 from server.knowledge.domain import chunk_terms as terms
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunk_terms as terms_store
+from server.knowledge.store import vector_method_watch as watch_store
 from server.settings import settings
 from tests.integration import _copy_vectors, _vector_index
 from tests.integration._pg_database import own_database
@@ -725,6 +729,56 @@ async def test_a_name_postgres_cannot_store_has_no_state(dsn: str) -> None:
     assert (await pg_state.build_state(org, bad)).reset == 0
     assert await pg_state.fill_wait_seconds(org, [bad], slot=vi.BUILD, limit_s=120) == 0.0
     assert await pg_state.read_state("org\x00") == []
+
+
+async def test_the_threshold_slots_are_written_and_read_back(dsn: str, ch: Any) -> None:
+    """The threshold watch's rows: a document scope's in Postgres, upserted, a code or
+    memory scope's in its class's ClickHouse state table, each read back by the report's
+    reads with its latest value; the statement leaves out a row of any other slot."""
+    org = unique_org("cvs")
+
+    def row(ns: str, cls: Any, kind: str, scope: str, value: str, share: float) -> ReportSlot:
+        slot = watch_store.slot(kind, cls, scope)
+        return ReportSlot(org, ns, cls, slot, value, json.dumps({"share": share}))
+
+    await watch_store.write_slots(
+        [
+            row("docs", "documents", watch_store.THRESHOLD, "", "report", 0.9),
+            row("docs", "documents", watch_store.NOT_HELPING, "", "clear", 0.9),
+            row("api-main", "code", watch_store.THRESHOLD, "", "report", 0.85),
+            row("support", "memory", watch_store.THRESHOLD, "shared", "report", 0.8),
+        ]
+    )
+    await watch_store.write_slots(
+        [row("docs", "documents", watch_store.THRESHOLD, "", "over", 1.1)]
+    )
+    found = await watch_store.report_slots(org)
+    assert {(r.namespace, r.slot): (r.value, r.detail) for r in found} == {
+        ("docs", "threshold/documents/"): ("over", {"share": 1.1}),
+        ("docs", "not_helping/documents/"): ("clear", {"share": 0.9}),
+        ("api-main", "threshold/code/"): ("report", {"share": 0.85}),
+        ("support", "threshold/memory/shared"): ("report", {"share": 0.8}),
+    }
+    held = await pg.fetch(
+        "SELECT namespace, slot, vector_class, actor FROM loom.chunk_vector_state "
+        "WHERE org = $1 ORDER BY namespace, slot",
+        org,
+    )
+    assert [tuple(r.values()) for r in held] == [
+        ("docs", "not_helping/documents/", "documents", watch_store.WATCH_ACTOR),
+        ("docs", "threshold/documents/", "documents", watch_store.WATCH_ACTOR),
+    ]
+    one = await watch_store.namespace_slots(org, "docs", ["documents", "code"])
+    assert one["code"] == []
+    code = await watch_store.namespace_slots(org, "api-main", ["code"])
+    assert [(r.slot, r.value) for r in code["code"]] == [("threshold/code/", "report")]
+    assert sorted((r.slot, r.value) for r in one["documents"]) == [
+        ("not_helping/documents/", "clear"),
+        ("threshold/documents/", "over"),
+    ]
+    index_slot = ReportSlot(org, "docs", "documents", vi.METHOD, vi.HNSW, "{}")
+    await pg_state.write_report_slots([index_slot], actor="x")
+    assert ("docs", vi.METHOD) not in await _rows(org)
 
 
 async def test_booting_processes_copy_the_clickhouse_state_once(dsn: str, ch: Any) -> None:

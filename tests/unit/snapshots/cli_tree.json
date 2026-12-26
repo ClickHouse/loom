@@ -64629,11 +64629,234 @@
                "metavar": null
               }
              ]
+            },
+            "report": {
+             "prog": "loom knowledge vector-search report",
+             "usage": null,
+             "description": null,
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_vector_search:_cmd_report"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "org",
+                "every_org",
+                "vector_class",
+                "page_size",
+                "cursor",
+                "all",
+                "json",
+                "server_url",
+                "token",
+                "profile"
+               ]
+              }
+             ],
+             "mutually_exclusive": [
+              {
+               "required": false,
+               "dests": [
+                "org",
+                "every_org"
+               ]
+              }
+             ],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--every-org"
+               ],
+               "dest": "every_org",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Every org's scopes; a platform admin's read",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--class"
+               ],
+               "dest": "vector_class",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "documents",
+                "memory",
+                "code",
+                "conversations",
+                "entities",
+                "tracker",
+                "other"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Only this class's scopes",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--page-size"
+               ],
+               "dest": "page_size",
+               "action": "_StoreAction",
+               "default": 50,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "Scopes a page holds, 1 to 200 (default 50)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--cursor"
+               ],
+               "dest": "cursor",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The next_cursor of the page before",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--all"
+               ],
+               "dest": "all",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Read every page",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print the op's answer as JSON",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url",
+                "--server"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
+              }
+             ]
             }
            },
            "aliases_of": {
             "status": "loom knowledge vector-search status",
-            "set": "loom knowledge vector-search set"
+            "set": "loom knowledge vector-search set",
+            "report": "loom knowledge vector-search report"
            },
            "choices_help": [
             {
@@ -64645,6 +64868,11 @@
              "dest": "set",
              "help": "Set the method of one class and scope. It prints a dry run first, what the change costs; only --apply changes it (knowledge.vector_search_set).",
              "metavar": "set"
+            },
+            {
+             "dest": "report",
+             "help": "List the vector scopes past their method's report share, or whose graph is not helping their searches, ranked by their share of the scan CPU (knowledge.vector_search_report).",
+             "metavar": "report"
             }
            ]
           }
@@ -76953,6 +77181,7 @@
         "rollback_to",
         "quiet_s",
         "writers_window_s",
+        "check",
         "capacity_org",
         "capacity_namespace",
         "token",
@@ -77129,6 +77358,21 @@
        "type": "server.cli.doctor:_bounded_int.<locals>.parse",
        "required": false,
        "help": "Only with --rollback-to: seconds of bot writers to list (600-2592000, default 86400).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--check"
+       ],
+       "dest": "check",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "With --capacity: fail when a vector scope of --capacity-org (of every org without it) is past its method's threshold, or the vector method watch has not completed a pass in 15 minutes; warn when one is past its report share.",
        "metavar": null
       },
       {

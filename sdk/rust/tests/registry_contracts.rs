@@ -26480,6 +26480,31 @@ fn knowledge_vector_search_set() {
     );
 }
 #[test]
+fn knowledge_vector_search_report() {
+    let value: clickhouse_loom::VectorSearchReportInput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::VectorSearchReportOutput =
+        serde_json::from_str("{\"report_share\":1.0}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["entries"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.vector_search_report:entries"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_report:next_cursor"
+    );
+    assert_eq!(
+        encoded["last_pass_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_report:last_pass_at"
+    );
+}
+#[test]
 fn knowledge_grep() {
     let value: clickhouse_loom::KnowledgeGrepInput = serde_json::from_str(
         "{\"org\":\"sample\",\"namespace\":\"sample\",\"pattern\":\"sample\"}",

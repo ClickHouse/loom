@@ -3052,6 +3052,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.upsert", body, **options),
         )
 
+    async def vector_search_report(
+        self, body: _ops.KnowledgeVectorSearchReportBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeVectorSearchReportOutput:
+        """`knowledge.vector_search_report`."""
+        return cast(
+            "_ops.KnowledgeVectorSearchReportOutput",
+            await self._agent.call("knowledge.vector_search_report", body, **options),
+        )
+
     async def vector_search_set(
         self, body: _ops.KnowledgeVectorSearchSetBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeVectorSearchSetOutput:
