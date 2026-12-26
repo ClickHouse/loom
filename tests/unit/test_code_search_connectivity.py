@@ -613,3 +613,70 @@ async def test_mixed_callers_and_callees_share_a_stable_neighbor_sample() -> Non
     again = await _run(repo, _state())
     assert [u.symbol for u in again] == [u.symbol for u in units]
     assert repo.calls[6] == frontier
+
+
+class _DecoratedRepo(_Repo):
+    def __init__(self, first: int | None = 1) -> None:
+        super().__init__()
+        self.first = first
+        self.lookups: list[set[str]] = []
+
+    async def function_chunk_starts(self, org, ns, model, keys, *, revisions=None):
+        assert (org, ns, model) == ("org", "ns", "model")
+        assert revisions == {path: _HEAD for path, _, _ in keys}
+        self.lookups.append({s for _, s, _ in keys})
+        return {key: self.first for key in keys} if self.first else {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["support", "pagerank", "weighted"])
+async def test_decorated_seeds_share_one_lookup_at_the_file_revision(method):
+    repo, st = _DecoratedRepo(), _state()
+    repo.rows = {
+        name: _row(name) | {"start_line": line} for name, line in (("handler", 2), ("writer", 3))
+    }
+    units = await _run(repo, st, method=method)
+    assert [u.symbol for u in units] == ["handler", "writer", "check", "noise"]
+    assert repo.lookups == [{"handler", "writer"}]
+    assert not st.result.partial
+
+
+@pytest.mark.asyncio
+async def test_a_connector_can_start_at_its_own_verified_decorator():
+    repo, st = _DecoratedRepo(), _state()
+    repo.rows["check"] = _row("check") | {"start_line": 2}
+    units = await _run(repo, st)
+    assert [u.symbol for u in units] == ["handler", "writer", "check", "noise"]
+    assert units[2].via == "connectivity"
+    assert repo.lookups == [{"check"}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", [None, 2])
+async def test_unproved_or_shifted_decorator_preserves_the_baseline(first):
+    repo, st = _DecoratedRepo(first), _state()
+    repo.rows["handler"] = _row("handler") | {"start_line": 3}
+    units = await _run(repo, st)
+    assert [u.symbol for u in units] == _ORDER
+    assert st.result.partial_reason == "connectivity: stale seed"
+    assert repo.lookups == [{"handler"}]
+
+
+@pytest.mark.asyncio
+async def test_a_decorator_does_not_expand_the_range_of_call_sites():
+    repo, st = _DecoratedRepo(), _state()
+    repo.rows["handler"] = _row("handler") | {"start_line": 2}
+    repo.sites[0]["line"] = 1
+    assert [u.symbol for u in await _run(repo, st)] == _ORDER
+    assert not st.result.partial
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [{"path": "other.py"}, {"end_line": 3}])
+async def test_decorator_cannot_explain_a_different_owner_or_shorter_span(change):
+    repo, st = _DecoratedRepo(), _state()
+    row = _row("handler") | {"start_line": 2} | change
+    repo.rows["handler"] = row
+    assert [u.symbol for u in await _run(repo, st)] == _ORDER
+    assert st.result.partial_reason == "connectivity: stale seed"
+    assert repo.lookups == []

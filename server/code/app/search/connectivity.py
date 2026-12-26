@@ -6,7 +6,7 @@ import asyncio
 import re
 import time
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any, Literal
 
 from starlette.exceptions import HTTPException
@@ -265,9 +265,6 @@ async def _walk(
     )
     if compiler and await repo.scip_stale_paths(org, ns, compiler):
         raise _Gap("stale compiler index")
-    for sid, seed in seeds.items():
-        if sid not in nodes or not _owns(nodes[sid], seed):
-            raise _Gap("stale seed")
     if graph.partial:
         calls = {
             pair: tier for pair, tier in calls.items() if pair[1] in graph.adjacent.get(pair[0], {})
@@ -275,11 +272,55 @@ async def _walk(
     return nodes, calls, graph
 
 
-def _owns(node: _Row, unit: CodeUnit) -> bool:
+async def _decorated_starts(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    model: str,
+    nodes: dict[str, _Row],
+    units: Iterable[tuple[str, CodeUnit]],
+) -> None:
+    """Confirm an earlier chunk start without changing the parser's call-site extent."""
+    keys: dict[tuple[str, str, int], _Row] = {}
+    for sid, unit in units:
+        node = nodes.get(sid)
+        if (
+            node
+            and unit.kind == "function"
+            and unit.path.lower().endswith((".py", ".pyi", ".pyw"))
+            and node["path"] == unit.path
+            and node["qualified_name"] == unit.symbol
+            and 0 < unit.start_line < node["start_line"] <= unit.end_line <= node["end_line"]
+        ):
+            keys[unit.path, sid, node["start_line"]] = node
+    if keys:
+        # The chunker attaches decorators to the function by syntax. A matching name
+        # on the next line alone cannot distinguish a moved definition.
+        starts = await repo.function_chunk_starts(
+            org,
+            ns,
+            model,
+            list(keys),
+            revisions={
+                path: _indexed_commit(node["extent_commit"]) for (path, _, _), node in keys.items()
+            },
+        )
+        for key, node in keys.items():
+            if 0 < (start := starts.get(key, 0)) < node["start_line"]:
+                nodes[key[1]] = {**node, "decorated_start": start}
+
+
+def _owns(node: _Row, unit: CodeUnit, *, first: bool = False) -> bool:
+    start = node["start_line"]
     return bool(
         node["path"] == unit.path
         and node["qualified_name"] == unit.symbol
-        and node["start_line"] <= unit.start_line <= unit.end_line <= node["end_line"]
+        and (
+            unit.start_line == start
+            or (not first and unit.start_line > start)
+            or (unit.kind == "function" and unit.start_line == node.get("decorated_start"))
+        )
+        and max(start, unit.start_line) <= unit.end_line <= node["end_line"]
     )
 
 
@@ -306,13 +347,16 @@ async def _candidates(
         rows = await repo.definition_chunks(
             org, ns, model, [(nodes[s]["path"], nodes[s]["qualified_name"]) for s in missing]
         )
-        for row in rows:
-            symbols = row.get("symbol_ids") or []
-            if len(symbols) != 1 or symbols[0] not in missing or row["kind"] != "function":
-                continue
-            sid = symbols[0]
-            unit = unit_from_chunk(row)
-            if _owns(nodes[sid], unit) and unit.start_line == nodes[sid]["start_line"]:
+        candidates = [
+            (symbols[0], unit_from_chunk(row))
+            for row in rows
+            if len(symbols := row.get("symbol_ids") or []) == 1
+            and symbols[0] in missing
+            and row["kind"] == "function"
+        ]
+        await _decorated_starts(repo, org, ns, model, nodes, candidates)
+        for sid, unit in candidates:
+            if _owns(nodes[sid], unit, first=True):
                 unit.via = "connectivity"
                 known[sid] = unit
         added = {sid: known[sid] for sid in missing if sid in known}
@@ -368,6 +412,16 @@ async def rank_connected(
 
     async def build() -> _Order:
         nodes, calls, graph = await _walk(repo, org, ns, seeds, allowed)
+        await _decorated_starts(
+            repo,
+            org,
+            ns,
+            st.model,
+            nodes,
+            ((ids[u.unit_id], u) for u in ranked if u.unit_id in ids),
+        )
+        if any(sid not in nodes or not _owns(nodes[sid], seed) for sid, seed in seeds.items()):
+            raise _Gap("stale seed")
         if graph.partial:
             work["connectivity_sampled"] = 1
         work.update(
