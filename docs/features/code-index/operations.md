@@ -925,6 +925,19 @@ Small finite budgets prioritize result heads over optional risk annotations.
 For a Compose installation, put the variable in the `.env` file beside `compose.yaml`
 and recreate the server container after changing it.
 
+### Find files by path
+
+When you only need file names, pass `{"query":"where does the queue process jobs","bodies":"paths","top_k":8}`
+to `code.search`. Loom takes the first hit per file from the top eight hits in
+rank order, up to five files. Compact MCP returns a `path` per hit and keeps
+the search status and trace. HTTP and `explain: true` keep the hit locations.
+The token budget pays for the location cards. No source verification runs.
+
+Like a preview, the list takes one namespace and no cursor. History can
+contribute hits. The list omits the history section and risk annotations,
+and skips the shared reply cache. Request `include_lessons: true`
+for related lessons. Use `bodies: "auto"` to page the ranking.
+
 ### Preview files
 
 To locate implementation files in one namespace, call `code.search` with
@@ -959,8 +972,8 @@ results. Use `bodies: "auto"` for the regular page and its cursor.
 
 ### Search replies over MCP
 
-Over MCP a `code.search` reply lists places unless the call passes `bodies: "auto"`
-or `bodies: "preview"`.
+Over MCP a `code.search` reply lists places unless the call passes
+`bodies: "auto"`, `bodies: "paths"` or `bodies: "preview"`.
 A place has `path`, `start_line`, `end_line`, `symbol`, `kind`, a `reason` and up to
 two matching `lines` of at most 120 characters:
 

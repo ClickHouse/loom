@@ -693,6 +693,11 @@ async def test_search_answers_a_path_inside_the_scope_of_the_request(code_env) -
         (path, "run"),
         (path, "main"),
     ]
+    shortlist, hits = await search("app.py", bodies="paths")
+    assert hits == [("tools/app.py", "tool"), (path, "App")]
+    assert all(u.elided and not u.body for u in shortlist.results)
+    scoped, hits = await search("app.py", bodies="paths", path_prefix="src/")
+    assert hits == [(path, "App")] and not scoped.next_cursor
     assert (await search("app.py", path_prefix="tools/"))[1] == [("tools/app.py", "tool")]
     assert (await search(path, namespace=branch))[1] == [(path, "elsewhere")]
 
