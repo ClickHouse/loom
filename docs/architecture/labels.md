@@ -610,17 +610,16 @@ every row of a namespace, so a search reads it only while its scope leaves no ro
 namespace out (`LabelScope.narrows`); otherwise it counts the rows it may read.
 
 The agent list skips `FINAL` while the condition names the namespaces alone, which every
-version of a row matches alike; once it reads a label column (`LabelScope.reads_labels`) it
-merges versions first. A cache of a read's answer keys on the scope beside the read's
+version of a row matches alike; once it reads a label column (`LabelScope.reads_labels`)
+it merges versions first. A cache of a read's answer keys on the scope beside the read's
 arguments (`LabelScope.cache_key`): a grant change moves the scope and leaves the rows and
-their namespace version as they were, so one reader's `memory.list` counts, query spellings
-or code search directories are never served to another. The conflicts review counts are
-the exception: they key on the caller's credential and principal set
+their namespace version as they were, so one reader's `memory.list` counts, query
+spellings or code search directories are never served to another. The conflicts review
+counts are the exception: they key on the caller's credential and principal set
 (`context.principal_of`), not on the label scope (`LabelScope.cache_key`), so a grant
-change shows in them after at most `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. The mentor's
-read of an agent
-(`mentor._agent_read`) runs bound to no caller, so the scope of its caller, for the
-token's audience claim or, without one, the audience its request reads for, is
+change shows in them after at most `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. The mentor's read
+of an agent (`mentor._agent_read`) runs bound to no caller, so the scope of its caller,
+for the token's audience claim or, without one, the audience its request reads for, is
 resolved first and handed to its statements. The read keys on that scope's
 `cache_key`, every plain scope as one key, and a scope that cannot be resolved, or
 rests on removals, label sets or a grant that could not be read, counts no labelled

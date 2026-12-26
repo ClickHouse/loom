@@ -1967,7 +1967,7 @@ purge deletes the change's versions too, and the next catch-up that reads the re
 derives the change again rather than read an older version the merge would bring back.
 The deletes take only the versions at or below the newest one that read found, so a
 record either build writes after it stays: the residue counts the document's, and the
-next pass reads it as the newest and deletes it with the change's. Where a
+next pass deletes it, and the change's versions too while it is still the newest. Where a
 `github` source stores the change's own document in the same namespace, its derive,
 its record, a retraction and a purge of that document act on the document's address and
 never meet these rows, and the record's source name `code.closing` is no source's key,
