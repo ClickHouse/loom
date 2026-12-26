@@ -182,9 +182,8 @@ class TokenSource:
         included) keeps a token that has not expired, the next mint tried halfway to its
         expiry: the refresh margin is there so that a short outage of the token endpoint
         costs no turn, and one that does not answer leaves the call the other half. A
-        token that expires sooner leaves the mint the whole call, since a mint cut at the
-        half would end past its expiry, as a token endpoint slower than half a call
-        does."""
+        token that expires before the half leaves the mint the whole call: a mint cut at
+        the half would fail after the token expired, with no token left to keep."""
         held = bool(self._token) and self._now() < self._expires_at
         half = (deadline - loop_time()) / 2
         if held and self._expires_at - self._now() > half:
