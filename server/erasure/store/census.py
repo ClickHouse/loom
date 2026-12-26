@@ -1807,6 +1807,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "starter that set a term, and the entity kinds' specs: patterns and field names, "
         "no values."
     ),
+    "loom.ontology_files": (
+        "the last applied version per ontology file and namespace: the source label and "
+        "commit id an admin or CI sent, the plan digest, a count, and the applying "
+        "principal; the document is never stored."
+    ),
     "loom.namespace_snapshots": (
         "counts and the source namespace of each snapshot; the payload is returned "
         "to the caller and never stored."

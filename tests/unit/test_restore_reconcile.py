@@ -1560,6 +1560,32 @@ def test_a_clickhouse_restore_erases_then_republishes_then_redacts(
     assert sent == [point - pg.write_margin()]
 
 
+@pytest.mark.parametrize(("authority", "state"), [(True, "covered"), (False, "refused")])
+def test_a_head_a_replayed_redaction_refuses_after_a_clickhouse_restore(
+    monkeypatch: pytest.MonkeyPatch, authority: bool, state: str
+) -> None:
+    """Under the Postgres authority Postgres holds a refused head's version redacted
+    ("covered"); with none the refused head is the restored copy's own, which `loom
+    reconcile` lists for re-issue ("refused"). Fails when both answer one state."""
+    from types import SimpleNamespace
+
+    import server.memory.store as memory_repo
+    from server.memory.api.models_crud import MemoryRedactOutput
+    from server.memory.app import curation, restore_reconcile
+
+    async def find(*_: Any) -> Any:
+        return SimpleNamespace(namespace="team", user_id="ci", memory_key="k")
+
+    async def refused_head(*_: Any, **__: Any) -> MemoryRedactOutput:
+        return MemoryRedactOutput(redacted=False, refused_head=True)
+
+    monkeypatch.setattr(memory_repo, "find_history_target", find)
+    monkeypatch.setattr(curation, "redact_version", refused_head)
+    monkeypatch.setattr(pg, "enabled", lambda: authority)
+    entry = {"org": "org-a", "memory_id": "m1", "version": 7, "redaction_reason": "leak|ci"}
+    assert asyncio.run(restore_reconcile.replay_redaction(entry, "clickhouse")) == state
+
+
 def test_a_redaction_run_again_on_a_restored_head_records_then_scrubs_inside_memory_redact(
     monkeypatch: pytest.MonkeyPatch, census_guard: Any
 ) -> None:

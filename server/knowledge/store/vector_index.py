@@ -435,12 +435,12 @@ def _reads(staged: bool, days: int = 0) -> staging.BuildReads:
 
 
 # The namespaces that hold a row of the index table, read from the table's partition
-# metadata, and of those the ones that hold no `method` row.
+# metadata, and each with whether it holds a `method` row.
 INDEXED = "SELECT org, namespace FROM loom.chunk_vectors GROUP BY org, namespace"
-ORPHANS = (
-    f"SELECT org, namespace FROM ({INDEXED}) "
-    "WHERE (org, namespace) NOT IN (SELECT org, namespace FROM loom.chunk_vector_state FINAL "
-    f"WHERE slot = '{METHOD}') ORDER BY org, namespace"
+INDEXED_NAMED = (
+    "SELECT org, namespace, (org, namespace) IN (SELECT org, namespace FROM "
+    f"loom.chunk_vector_state FINAL WHERE slot = '{METHOD}') AS named FROM ({INDEXED}) "
+    "ORDER BY org, namespace"
 )
 
 
@@ -951,20 +951,21 @@ async def staging_exact_neighbours(
     return _distances(rows)
 
 
-async def orphans(*, ch: _CHClient | None = None) -> list[tuple[str, str]]:
-    """Every (org, namespace) that holds a row of the index table and no `method` row.
-    Under the Postgres authority the partitions are read first, then the method rows:
-    a method written before the second read keeps its namespace's partitions, as one
-    written before the joined statement does. A name Postgres cannot store holds no
+async def indexed(*, ch: _CHClient | None = None) -> dict[tuple[str, str], bool]:
+    """Every (org, namespace) that holds a row of the index table, in order, and whether
+    it holds a `method` row. Under the Postgres authority the partitions are read first,
+    then the method rows: a method written before the second read is found, as one
+    written before the joined statement is. A name Postgres cannot store holds no
     method row there."""
     client = ch or _default_client()
     if not pg.enabled():
-        rows = await client.query_all(ORPHANS)
-        return [(str(r["org"]), str(r["namespace"])) for r in rows]
-    indexed = await client.query_all(INDEXED)
+        rows = await client.query_all(INDEXED_NAMED)
+        return {(str(r["org"]), str(r["namespace"])): bool(r["named"]) for r in rows}
+    rows = await client.query_all(INDEXED)
     methods, _now_ms = await pg_state.read_slots((METHOD,))
     held = {(r["org"], r["namespace"]) for r in methods}
-    return sorted(key for r in indexed if (key := (str(r["org"]), str(r["namespace"]))) not in held)
+    keys = sorted((str(r["org"]), str(r["namespace"])) for r in rows)
+    return {key: key in held for key in keys}
 
 
 # --- The upgrade (`server/knowledge/app/vector_index_upgrade.py`) ---

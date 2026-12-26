@@ -46,6 +46,7 @@ WHOLE_ONLY = {
     "audit.reads": "its `next` resumes after the page's last row, past any row a cut left out",
     "erasure.speaker_preview": "a confirmation erases what the preview lists",
     "memory.chain": "its edges name its nodes, and its own boolean `cut` is the walk's",
+    "namespace.plan_ontology": "an apply sent its `expect` writes what the plan previewed",
 }
 # The write ops that take `reply_chars` and ignore it, each with why.
 WRITES_WITH_THE_FIELD = {
@@ -289,6 +290,7 @@ DECLARED = {
     "audit.reads": ("whole", (), ("limit",)),
     "erasure.speaker_preview": ("whole", (), ("namespaces",)),
     "memory.chain": ("whole", (), ("depth", "direction")),
+    "namespace.plan_ontology": ("whole", (), ("only",)),
 }
 
 

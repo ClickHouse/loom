@@ -98,14 +98,6 @@ RESERVED: Final = (
     "rows. It takes no graph or cluster index."
 )
 BUDGET_UNREAD: Final = "The vector index memory budget could not be read."
-# The namespace's state that refuses clusters (`not_eligible`): partitions that may hold
-# a graph's rows, which nothing drops once the method row names `ivf`, and a state that
-# could not be read.
-GRAPH_IN_PLACE: Final = (
-    "This namespace may still hold an HNSW graph, which IVF would not drop. IVF can be set "
-    "a few minutes after a scan method is set, once the index worker has dropped the graph."
-)
-INDEX_STATE_UNREAD: Final = "This namespace's vector index state could not be read."
 
 # The reasons a scope's status can carry besides the read path's skip words.
 REASON_ERASURE: Final = "erasure"
@@ -208,6 +200,10 @@ DETAIL: Final[Mapping[str, str]] = {
         "class default ({default}) to adopt it."
     ),
     "not_built": "The graph is not built; {serving} serves until it is.",
+    "moving": (
+        "The index worker checks the recall of {configured} on this namespace before "
+        "searches move to it; {serving} serves until it passes."
+    ),
     "failed": "The build failed; {serving} keeps serving.",
     "method_not_served": "This release cannot serve {configured} for this class; {serving} serves.",
     "unknown_method": ("The stored method is one this release does not know; {serving} serves."),
@@ -370,13 +366,13 @@ class Facts(NamedTuple):
     budget_read: bool
 
 
-def refusal(facts: Facts, method: Method, *, graph_in_place: bool | None) -> str:
+def refusal(facts: Facts, method: Method) -> str:
     """Why `method` may not be set for a namespace whatever its size, as one
     sentence; '' when it may. A scan is never refused. `hnsw`: the ClickHouse release,
-    a reserved name, an unread budget, in that order. `ivf`: a reserved
-    name, an unread budget, then a graph that may still be in place (`graph_in_place`,
-    None while the namespace's state could not be read). A budget or share the change
-    would pass depends on the change, so it is no refusal here: the set answers it."""
+    a reserved name, an unread budget, in that order. `ivf`: a reserved name, then an
+    unread budget. A graph in place is none: the move keeps it serving until its check
+    passes, and the index build drops it then. A budget or share the change would pass
+    depends on the change, so it is no refusal here: the set answers it."""
     if method == vi.HNSW:
         if facts.clickhouse_version is None:
             return VERSION_UNREAD
@@ -387,11 +383,6 @@ def refusal(facts: Facts, method: Method, *, graph_in_place: bool | None) -> str
             return RESERVED
         if not facts.budget_read:
             return BUDGET_UNREAD
-    if method == vi.IVF:
-        if graph_in_place is None:
-            return INDEX_STATE_UNREAD
-        if graph_in_place:
-            return GRAPH_IN_PLACE
     return ""
 
 

@@ -1657,6 +1657,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "mentor.guide": ("sdk_method",),
+    "namespace.apply_ontology": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
     "namespace.audit": (
         "sdk_method",
         "plugin_hook",
@@ -1747,6 +1752,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "namespace.ontology_verbs": (
         "sdk_method",
+        "dashboard",
+    ),
+    "namespace.plan_ontology": (
+        "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "namespace.register": (
