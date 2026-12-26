@@ -227,6 +227,12 @@ Then it writes from each build and reads from the other, and checks:
   `ignored_args` and not stored; while N-1 serves, N refuses it with a 503, a 30-second
   retry and reason `rollout_incomplete`, and registers an entry with no relation field
   (skipped where N-1 declares the field);
+- a writer's `entity_types` sent to `memory.set` on N-1, and `with_entity_types` sent to
+  `memory.get`, are named in `ignored_args`, the write stored; N serves the type of a type
+  row N-1 wrote (`typed_at` 0), then the type a write of the same value stores over it,
+  clears it for a write of that value with `{}`, and N-1 reads the type rows N wrote,
+  clears among them, taking a row's first type by name (skipped where N-1 declares the
+  field);
 - a record schema's `link` sent to `memory_schema.register` on N-1 is named in
   `ignored_args` and not stored; while N-1 serves, N refuses it with a 503, a 30-second
   retry and reason `rollout_incomplete`, and writes a record of a schema without `link`
@@ -1307,6 +1313,7 @@ class Scenario:
         self.answer_sets_across()
         self.workstream_briefs_across()
         self.relation_fields_across()
+        self.entity_types_across()
         self.vocabulary_fields_across()
         self.seed_layers_wait_for_the_fleet()
         self.branch_access_across()
@@ -4879,6 +4886,79 @@ class Scenario:
         self.check(
             self.refusal("N", "namespace.register_ontology", plain)[0] == 200,
             "N registers an entry with no relation field while N-1 serves",
+        )
+
+    def entity_types_across(self) -> None:
+        """A writer's entity types, in a namespace that accepts `service` and `team`. N-1
+        does not know `entity_types`: it stores the write and names the field in
+        `ignored_args`, as it names `with_entity_types` beside the read it serves. A type
+        row N-1 writes carries `typed_at` 0: N serves its type, then the type a write of the
+        same value stores, which outvotes it though N-1's sorts first, and clears it for a
+        write of that value with `{}`. N-1 then reads the type rows N wrote, `typed_at` and
+        the clears among them: it leaves the clears out and takes a row's first type by
+        name (rule 890). Skipped where N-1 declares the field. A namespace of its own: each
+        build caches a namespace's vocabulary for a minute, so one N-1 read before the
+        types are registered would serve none."""
+        tag = uuid.uuid4().hex[:8]
+        typed, other = f"billing {tag}", f"ledger {tag}"
+        scope = {"org": self.org, "namespace": f"mixed-types-{tag}"}
+        token = mint(self.org, scope["namespace"])
+        for name in ("service", "team"):
+            body = {**scope, "kind": "entity_type", "name": name}
+            self.call("N", "namespace.register_ontology", body, token)
+        ident = {**self.ident, **scope}
+        write = {
+            **ident,
+            "memory_key": "types",
+            "value": f"{typed} reads from {other}.",
+            "entities": [typed, other],
+            "entity_types": {typed: "team"},
+        }
+        read = {**ident, "memory_key": "types", "with_entity_types": True}
+        old = self.call("N-1", "memory.set", write, token)
+        if "entity_types" not in (old.get("ignored_args") or []):
+            print("  skip  a writer's entity types on N-1: N-1 declares the field")
+            return
+        self.check(bool(old.get("memory_id")), "N-1 stores a write whose entity_types it ignores")
+        got = self.call("N-1", "memory.get", read, token)
+        self.check(
+            "with_entity_types" in (got.get("ignored_args") or []) and "entity_types" not in got,
+            "N-1 names with_entity_types in ignored_args and answers no entity_types",
+        )
+        # The type row an N-1 extraction writes for the row: its named columns, no typed_at.
+        sql(
+            self.ch_port,
+            "INSERT INTO loom.entity_type_rows (org, namespace, memory_id, user_id,"
+            " content_sha256, agent, session_id, memory_key, entity, entity_type)"
+            " SELECT org, namespace, memory_id, user_id, content_sha256, agent, session_id,"
+            " memory_key, {entity:String}, 'service' FROM loom.memory FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}"
+            " AND tombstoned_at IS NULL",
+            {"org": self.org, "ns": scope["namespace"], "key": "types", "entity": typed},
+        )
+        got = self.call("N", "memory.get", read, token)
+        self.check(
+            got.get("entity_types") == {typed: "service"},
+            f"N serves the type of a row N-1 typed at typed_at 0 ({got.get('entity_types')})",
+        )
+        self.call("N", "memory.set", write, token)
+        got = self.call("N", "memory.get", read, token)
+        self.check(
+            got.get("entity_types") == {typed: "team"},
+            "N serves the type a write of the same value stores over N-1's earlier one"
+            f" ({got.get('entity_types')})",
+        )
+        self.call("N", "memory.set", {**write, "entity_types": {}}, token)
+        got = self.call("N", "memory.get", read, token)
+        self.check(
+            got.get("entity_types") == {},
+            f"N clears the type for the same value written with {{}} ({got.get('entity_types')})",
+        )
+        related = self.call("N-1", "facts.related", {**scope, "entity": typed}, token)
+        self.check(
+            related.get("entity_type") == "service",
+            "N-1 reads the type rows N wrote, clears among them, and takes the row's first"
+            f" type by name ({related.get('entity_type')!r})",
         )
 
     def branch_access_across(self) -> None:
@@ -8891,8 +8971,9 @@ class Scenario:
         subject = "Logs" if a == "N" else "Backups"
         key = f"retention/{a}"
         for days in (30, 90):
-            body = {**self.ident, "memory_key": f"{key}/{days}"}
-            out = self.call(a, "memory.set", {**body, "value": f"{subject} are kept {days} days."})
+            fact = {"memory_key": f"{key}/{days}", "value": f"{subject} are kept {days} days."}
+            # The second is judged against the first's vector, then read at once: both wait.
+            out = self.call(a, "memory.set", {**self.ident, **fact, "wait_for_verdict": True})
         verdict = self.get(a, f"{key}/90")
         self.check(verdict.get("status") == "conflicted", f"{a} judges the second fact conflicted")
         tags = {"org": self.org, "memory_id": out["memory_id"], "tags": ["touched"]}

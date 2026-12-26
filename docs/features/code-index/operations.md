@@ -835,9 +835,17 @@ PageRank on the same candidates with uniform or tier-weighted edges. Each uses
 25 iterations and a restart probability of 0.25. All three options bypass the
 response memo. Repeat the same option with a cursor. The walk requires two
 distinct query terms on separate definitions in one namespace. It chooses
-functions named in full before matching parts of other names. It preserves
-the original rank within each group of starting points. When blending ranks,
-exact hits take their slots before other candidates compete. The walk skips exact
+functions named in full before matching parts of other names. A common
+word such as `for` cannot by itself match a part of a function name. Each
+partial match must add a term that earlier partial matches did not cover.
+The walk preserves the original rank within each group of starting points. Explicitly resolved
+definitions and selected starting functions named in full take their slots
+before other candidates compete. Among the first eight hits, a definition
+indexed as a skeleton, such as a type, constant or macro, can also keep a slot
+when the question spells its compound name in full. For example, `packet reader`
+can match both `PacketReader` and `PACKET_READER`. Only one gets a slot.
+The literal spelling wins, then the original rank breaks ties. Skeletons do
+not start walks. The walk skips exact
 lookup routes, recognized file mentions, filtered searches other than `path_prefix`,
 fan-out, fan-in sorting or filtering, abstentions and results a reranker already
 ordered.
@@ -856,7 +864,10 @@ order. On the second hop, the walk can rank on a sample even when several
 sites call the same neighbor. Every sampled page reports `partial` with the
 sampling reason.
 The walk reads callers and callees concurrently only when both per-symbol
-limits fit its remaining site budget. It makes at most 16 read attempts through Loom's ClickHouse client,
+limits fit its remaining site budget. It looks up each symbol's source extent
+once per walk. Before scoring, it reads the live file records for both hops
+in one batch and checks each extent against its file's revision and line count.
+It makes at most 16 read attempts through Loom's ClickHouse client,
 including its retries. Each read can scan up to 250,000 rows and 32 MB.
 The walk gets 150 ms or the remaining request budget less 50 ms for the page,
 whichever is shorter. A truncated batch, exceeded budget, failed read, stale binding
@@ -914,9 +925,62 @@ Small finite budgets prioritize result heads over optional risk annotations.
 For a Compose installation, put the variable in the `.env` file beside `compose.yaml`
 and recreate the server container after changing it.
 
+### Find files by path
+
+When you only need file names, pass `{"query":"where does the queue process jobs","bodies":"paths","top_k":8}`
+to `code.search`. Loom takes the first hit per file from the top eight hits in
+rank order, up to five files. Compact MCP returns a `path` per hit and keeps
+the search status and trace. HTTP and `explain: true` keep the hit locations.
+The token budget pays for the location cards. No source verification runs.
+
+Like a preview, the list takes one namespace and no cursor. History can
+contribute hits. The list omits the history section and risk annotations,
+and skips the shared reply cache. Request `include_lessons: true`
+for related lessons. Use `bodies: "auto"` to page the ranking.
+
+### Preview files
+
+To locate implementation files in one namespace, call `code.search` with
+`{"query":"where does the queue process jobs","bodies":"preview","top_k":8}`.
+The reply takes the first hit per file from the ranked page, up to three
+files in rank order. For a plain question about an implementation, a Python
+function that forwards a call to an earlier method can give up its slot.
+Both must have the same name and matching documentation. The next distinct
+file on the page must contain a method on a class the question names, and
+its location must fit the budget. In that case `retrieval_work.preview_delegates`
+is 1. Explicit lookups and reranked results keep their order.
+
+Each hit keeps its original `path`, `start_line` and `end_line`.
+Use those fields with `code.read` for the full span. The `next` hint names
+the file's `expected_commit` when a preview was verified. An unchanged file
+can have an older revision than the index head in `as_of`. For an exact
+symbol match, the definition's revision must match the file's revision
+before Loom quotes source.
+
+When every file in a preview of two or more files has the same verified
+revision, the compact MCP reply gives the shared read hint once in
+`defaults.next`. Use a hit's own `next` when present. With different revisions
+or a missing preview, each hit keeps its own hint. HTTP and `explain: true`
+always keep the hint on each hit.
+
+Each `body` shows up to three lines from the start of the hit. A one-based
+file line number and a tab precede the original text. Loom skips lines
+longer than 144 characters. It checks the indexed blob in the local Git
+mirror and starts no clone. The checks share a two-million-byte limit and
+take at most half a second within the search deadline. If source cannot
+be verified or fit, the location remains with `elided: true`. The token
+budget pays for locations first, then one line per file at a time. A
+file's preview stops when the next line exceeds the remaining budget.
+
+Previews omit risk annotations, the history section and the shared reply
+cache. Pass `include_lessons: true` to request related lessons. A preview
+takes no cursor, namespace list or repository group. A note flags omitted
+results. Use `bodies: "auto"` for the regular page and its cursor.
+
 ### Search replies over MCP
 
-Over MCP a `code.search` reply lists places unless the call passes `bodies: "auto"`.
+Over MCP a `code.search` reply lists places unless the call passes
+`bodies: "auto"`, `bodies: "paths"` or `bodies: "preview"`.
 A place has `path`, `start_line`, `end_line`, `symbol`, `kind`, a `reason` and up to
 two matching `lines` of at most 120 characters:
 

@@ -20,22 +20,23 @@ nothing stored holds them in clear.
 Each page of a namespace block hands its rows of the preview record to one writer
 (`speaker_items.PreviewWriter`), which inserts them before the answer: what it listed,
 under the answer's `preview_id`, as addresses, revisions, name, turn and run hashes and
-decision keys, never text, and the hash of each upstream id S10 found. A confirmation
-reads the record, so its request carries only the admin's edits. Once every block has
-ended, each also lists the documents, memories and shadow rows built from its listed
-documents that quote or name the person (`speaker_derived`), and the record holds every
-one found, with the rows built from the person's copies behind its mirror lines and
-those copies themselves, under their mirrors (`_mirrored`). The audit row holds hashed
-identifiers. One deadline bounds the whole call: the upstream lookups take at most
-LOOKUP_S of it, no namespace block starts after it, and a namespace not searched is
-answered in `unchecked_namespaces`, never dropped. Blocks run PREVIEW_CONCURRENCY at a
-time, each over pages of PAGE documents. A block holds one page, the documents its answer
-lists (at most MAX_PREVIEW_DOCUMENTS live and as many deleted) and one entry per decision
-found, cut to MAX_DECISIONS_LISTED of each kind for the answer; the writer holds at most
-one insert. The call also holds one entry per derived row found, with the start of its
-text and its sources, from the page that finds it until `speaker_derived.finish_blocks`
-once every block has ended: whether a row is listed, past the cap, hidden or outside is
-known only then.
+decision keys, never text, the hash of each upstream id S10 found, and the person keys
+of the records the person's upstream ids name in their sources' identity streams, which
+match a decision's owner and decision maker. A confirmation reads the record, so its
+request carries only the admin's edits. Once every block has ended, each also lists the
+documents, memories and shadow rows built from its listed documents that quote or name
+the person (`speaker_derived`), and the record holds every one found, with the rows built
+from the person's copies behind its mirror lines and those copies themselves, under their
+mirrors (`_mirrored`). The audit row holds hashed identifiers. One deadline bounds the
+whole call: the upstream lookups take at most LOOKUP_S of it, no namespace block starts
+after it, and a namespace not searched is answered in `unchecked_namespaces`, never
+dropped. Blocks run PREVIEW_CONCURRENCY at a time, each over pages of PAGE documents. A
+block holds one page, the documents its answer lists (at most MAX_PREVIEW_DOCUMENTS live
+and as many deleted) and one entry per decision found, cut to MAX_DECISIONS_LISTED of
+each kind for the answer; the writer holds at most one insert. The call also holds one
+entry per derived row found, with the start of its text and its sources, from the page
+that finds it until `speaker_derived.finish_blocks` once every block has ended: whether a
+row is listed, past the cap, hidden or outside is known only then.
 """
 
 from __future__ import annotations
@@ -63,6 +64,7 @@ from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView, admits_org_wide, org_wide_view_read
 from server.code.app import person_rows
 from server.core.background import bounded_gather
+from server.core.ch import decision_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -111,15 +113,17 @@ from server.erasure.domain.scopes import (
 )
 from server.erasure.store import speaker_items
 from server.erasure.store.speaker_items import Item, dumps, key_text
-from server.knowledge.app import legal_holds, person_directory
+from server.knowledge.app import identity_stream, legal_holds, person_directory
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain import kinds as source_kinds
 from server.knowledge.domain.discussion import normalize_name
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, hold_label
 from server.knowledge.domain.sources import KnowledgeSource, json_object
 from server.memory.app import entity_key, speaker_decisions
+from server.memory.app.person_identity import linked_keys
 from server.memory.app.speaker_decisions import FoundDecision
 from server.memory.domain import person_identity
+from server.memory.domain.decision_verdicts import Judged, Judgement
 from server.memory.domain.lineage import MemoryKey, item_type_of
 from server.operations.base import Role
 from server.settings import settings
@@ -461,20 +465,49 @@ def _spelled(logins: Sequence[str], stored: Iterable[str]) -> tuple[str, ...]:
 
 async def _stored_ids(
     org: str, namespaces: Sequence[str], emails: Sequence[str]
-) -> tuple[list[docs.StoredId], docs.IdentifiedIds, frozenset[str]]:
+) -> tuple[list[docs.StoredId], docs.IdentifiedIds, frozenset[str], frozenset[str]]:
     """(the member ids the chat maps store beside one of `emails` (S8), each with its
     email; the upstream ids the maps hold on a participant whose stored identity holds an
-    email's person key (S10); the namespaces either read did not read in full).
+    email's person key (S10); the namespaces either read did not read in full; the emails'
+    person keys, which also match a decision's owner and decision maker).
     EntityKeyUnavailable, before either read, while the entity hash key cannot be loaded:
     S10 would miss every participant it finds only by identity."""
     if not emails:
-        return [], docs.IdentifiedIds(), frozenset()
+        return [], docs.IdentifiedIds(), frozenset(), frozenset()
     await entity_key.ensure()
-    keyed = {k: e for e in emails for k in person_identity.email_keys(org, [e])}
+    # each email's person key -> that email; a blank email has none
+    keyed = {k: e for e in emails if (k := person_identity.email_key(org, e)) is not None}
     (stored, cut), identified = await asyncio.gather(
         docs.stored_ids(org, namespaces, emails), docs.identified_ids(org, namespaces, keyed)
     )
-    return stored, identified, cut | identified.capped
+    return stored, identified, cut | identified.capped, frozenset(keyed)
+
+
+async def _upstream_keys(
+    org: str, srcs: docs.SpeakerSources, ids: _Ids, searched: Collection[str]
+) -> list[str]:
+    """The person keys of the records the person's chat member and item ids name in the
+    identity stream of each searched source of their kind, sorted and distinct: those a
+    participant of theirs is linked by (`person_identity.linked_keys`). A failed read
+    raises, since taken for no link it would leave the person's keys on a decision the
+    erasure keeps; only the preview holds the ids in clear. Decision statements: the keys
+    decide what the erasure clears, and the census counts by the same keys, so it cannot
+    see one a short answer left out."""
+    by_kind: dict[str, list[str]] = {}
+    for m in (*ids.chat, *ids.items):
+        by_kind.setdefault(m.kind, []).append(m.id)
+    reads = [
+        linked_keys(
+            org,
+            person_identity.IdentityScope(s.namespace, identity_stream.origin(s)),
+            by_kind[s.kind],
+        )
+        for s in srcs.active
+        if s.namespace in searched and s.kind in by_kind
+    ]
+    with decision_reads():
+        found = await bounded_gather(PREVIEW_CONCURRENCY, reads)
+    return sorted({k for linked in found for keys in linked.values() for k in keys})
 
 
 def _within_request(
@@ -653,6 +686,9 @@ class _Ctx:
     # where from): the logins given do not search it
     elsewhere: Mapping[str, tuple[str, str]]
     counts_mirrors: bool  # a platform admin: a mirror line carries the person's count there
+    # The person keys a decision's owner and decision maker are matched by: the emails'
+    # and those of the records the upstream ids name (`_upstream_keys`)
+    person_keys: frozenset[str] = frozenset()
 
     def sources_in(self, ns: str) -> _Sources:
         return self.by_namespace.get(ns, _NO_SOURCES)
@@ -698,7 +734,7 @@ async def speaker_preview(
     reach, authors = await _code_reach(org, reach, logins, repositories, elsewhere)
     namespaces, past_cap = reach.split()
     _check_named(input, namespaces)
-    stored, identified, cut = await _stored_ids(org, namespaces, emails)
+    stored, identified, cut, email_keys = await _stored_ids(org, namespaces, emails)
     # A namespace whose stored ids S8 or S10 did not read in full is left unsearched, and
     # none of its ids keys another; so is one whose ids would take the request past its
     # bound. More accounts than S10 reads holding the person's identity in one namespace is
@@ -737,6 +773,9 @@ async def speaker_preview(
     triage = await _triage(
         input, searched, person.with_slack(m.id for m in ids.chat).with_uids(ids.item_uids)
     )
+    upstream_keys = await _upstream_keys(org, srcs, ids, in_search)
+    # Always, [] included: a confirmation stores them, and refuses a record without the row.
+    await record.add([(speaker_items.PREVIEW_PERSON_KEYS, "", "", dumps({"keys": upstream_keys}))])
     ctx = _Ctx(
         input=input,
         person=person,
@@ -750,6 +789,7 @@ async def speaker_preview(
         ids=ids,
         elsewhere={ns: h for ns, h in elsewhere.items() if ns in in_search},
         counts_mirrors=caller is None or caller.has_role(Role.PLATFORM_ADMIN),
+        person_keys=email_keys.union(upstream_keys),
     )
 
     finders: dict[str, speaker_derived.PreviewFinder] = {}  # each block's derived rows
@@ -1069,7 +1109,7 @@ async def _recorded_block(
     person_ns = ids.person(ctx.person, ns)
     rows: list[Item] = []
     if ns not in ctx.triage.full:
-        block, finders[ns] = await _light_block(ctx, ns, person_ns, missed, resolved, matched)
+        block, rows, finders[ns] = await _light_block(ctx, ns, person_ns, missed, resolved, matched)
     else:
         try:
             held = await legal_holds.held_set(org, ns)
@@ -1213,15 +1253,25 @@ def _admin_check(org: str, authorized: Sequence[str]) -> Callable[[str], Awaitab
 
 @dataclass
 class _Derived:
-    """A decision the block found: its key, whether it quotes the person on any page, the
-    documents it was found from, whether its namespace is outside the caller's reach, and
-    per document the keyed hashes of its quotes of the person's turns there."""
+    """A decision the block found: its key, what the first page that found it answered,
+    the record and proposal ids any page found quoting the person, whether any page found
+    it quoting or naming them, the documents it was found from, whether its namespace is
+    outside the caller's reach, per document the keyed hashes of its quotes of the
+    person's turns there, and its judgement once the block's pages have all been read."""
 
     key: MemoryKey
-    quoting: bool
-    sources: set[str]
-    outside: bool
+    found: FoundDecision | None
+    quoted: set[str] = field(default_factory=set)
+    sources: set[str] = field(default_factory=set)
+    outside: bool = False
+    # What a decision with no record version is judged by: its pages' findings.
+    quoting: bool = False
+    named: bool = False
     quotes: dict[str, set[str]] = field(default_factory=dict)
+    judged: Judged | None = None
+    # A decision found by its people fields alone: its row's outcome and `copied_class`.
+    outcome_text: str = ""
+    source_class: str = ""
 
 
 @dataclass
@@ -1311,14 +1361,15 @@ async def _namespace_block(
     for deleted, uris in ((False, live), (True, gone)):
         for start in range(0, len(uris), PAGE):
             await _page(ctx, ns, person, held, block, uris[start : start + PAGE], deleted=deleted)
+    await _holding(ctx, block, ns)
+    await _judge_block(ctx, block)
     unchecked = _unchecked(
         ctx, ns, person, missed, matched, pending_cut=cut, unattributed=block.unattributed
     )
     suggestions = await _suggestions(ctx, ns, person, block.labels_seen, unchecked)
-    quoting = sorted(block.quoting.values(), key=lambda d: (d.namespace, d.memory_key))
-    naming = sorted(block.naming.values(), key=lambda d: (d.namespace, d.memory_id))
-    quoting, naming = quoting[:MAX_DECISIONS_LISTED], naming[:MAX_DECISIONS_LISTED]
-    titles = await _titles(ctx, ns, suggestions, {d.memory_id for d in block.quoting.values()})
+    quoting, naming = _listed(block)
+    purged = {d.memory_id for d in block.quoting.values() if not (d.scrub_only or d.kept)}
+    titles = await _titles(ctx, ns, suggestions, purged)
     beside = await _beside(ctx, ns, person, matched, block.labels_by_id, block.finder)
     block.finder.decisions.update(f.key for f in block.derived.values())
     answer = SpeakerPreviewNamespace(
@@ -1340,20 +1391,35 @@ async def _namespace_block(
         code_rows_more=beside.code_rows_more,
         mirrors=beside.mirrors,
     )
+    return answer, _derived_rows(ns, block, quoting, naming), block.finder
+
+
+def _listed(block: _Block) -> tuple[list[SpeakerQuotingDecision], list[SpeakerNamingDecision]]:
+    """The decisions the block's answer lists, each list to MAX_DECISIONS_LISTED."""
+    quoting = sorted(block.quoting.values(), key=lambda d: (d.namespace, d.memory_key))
+    naming = sorted(block.naming.values(), key=lambda d: (d.namespace, d.memory_id))
+    return quoting[:MAX_DECISIONS_LISTED], naming[:MAX_DECISIONS_LISTED]
+
+
+def _derived_rows(
+    ns: str,
+    block: _Block,
+    quoting: Sequence[SpeakerQuotingDecision],
+    naming: Sequence[SpeakerNamingDecision],
+) -> list[Item]:
+    """One preview_derived row per decision the block found: listed (`quoting`,
+    `naming`), counted past its cap, or counted outside the caller's reach, with the
+    documents it was found from and the keyed hashes of its quotes of the person's turns
+    in each."""
     listed = {d.memory_id for d in quoting} | {d.memory_id for d in naming}
-    return answer, _derived_rows(ns, block, listed), block.finder
-
-
-def _derived_rows(ns: str, block: _Block, listed: set[str]) -> list[Item]:
-    """One preview_derived row per decision the block found: listed, counted past its cap,
-    or counted outside the caller's reach, with the documents it was found from and the
-    keyed hashes of its quotes of the person's turns in each."""
     rows: list[Item] = []
     for mid, f in sorted(block.derived.items()):
+        if f.judged is None or not f.judged.judgement:
+            continue
         state = "outside" if f.outside else "listed" if mid in listed else "past_cap"
         value: dict[str, Any] = {
             "kind": "decision",
-            "basis": "quotes" if f.quoting else "names",
+            "basis": "names" if f.judged.judgement == "naming" else "quotes",
             "state": state,
             "namespace": f.key[0],
             "source_keys": sorted(f.sources),
@@ -1406,9 +1472,9 @@ async def _page(
             person_labels=facts.labels,
             person_turn_ids=facts.turn_ids,
             needles=ctx.needles,
-            include_naming=True,
+            person_keys=ctx.person_keys,
         )
-        await _keep_decisions(ctx, block, found)
+        _keep_decisions(ctx, block, found)
     await block.finder.page(facts.runs, facts.labels)
     await ctx.record.add(facts.rows)
 
@@ -1535,46 +1601,98 @@ def _document(
     )
 
 
-async def _keep_decisions(ctx: _Ctx, block: _Block, found: Sequence[FoundDecision]) -> None:
-    """List the decisions in namespaces the caller administers, one that quotes the person
-    on any page as quoting only; count the others."""
+def _keep_decisions(ctx: _Ctx, block: _Block, found: Sequence[FoundDecision]) -> None:
+    """Gather the decisions one page found, each with the ids it found quoting the person
+    and the keyed hashes of its quotes of the person's turns: a decision is judged once
+    the block's pages have all been read."""
     for f in found:
-        ns = f.key[0]
         seen = block.derived.get(f.memory_id)
         if seen is None:
-            seen = block.derived[f.memory_id] = _Derived(f.key, False, set(), False)
+            seen = block.derived[f.memory_id] = _Derived(f.key, f)
+        seen.found = seen.found or f
+        seen.quoted |= f.quoted
         seen.quoting |= f.quoting
+        seen.named |= f.naming
         if f.source_uri:
             seen.sources.add(f.source_uri)
         for uri, text in f.turn_quotes:
             seen.quotes.setdefault(uri, set()).update(sm.quote_hashes(ctx.input.org, [text]))
+
+
+async def _holding(ctx: _Ctx, block: _Block, ns: str) -> None:
+    """Gather the decisions of `ns` a stored record of which holds one of the person's keys
+    as owner or decision maker, whatever their sources, a page at a time."""
+    if not ctx.person_keys:
+        return
+    async for page in speaker_decisions.holding_pages(
+        ctx.input.org, ns, ctx.person_keys, limit=speaker_decisions.HOLDING_PAGE
+    ):
+        for k, (memory_id, outcome, source_class) in (
+            await speaker_decisions.served_outcomes(ctx.input.org, page)
+        ).items():
+            if memory_id not in block.derived:
+                block.derived[memory_id] = _Derived(
+                    k, None, outcome_text=outcome, source_class=source_class
+                )
+
+
+async def _judge_block(ctx: _Ctx, block: _Block) -> None:
+    """Each decision the block gathered judged over every version, pending proposal and
+    stored record it holds, then listed by its judgement where the caller administers its
+    namespace: `quoting` and `scrub_only` among the quoting decisions (the second marked
+    `scrub_only`), `naming` among the naming ones (`by_field` when a stored record or a
+    proposal links the person); counted outside otherwise. Each is listed once. Another
+    writer's than the extractor's, which an erasure never deletes, is marked `kept`."""
+    quoted = {d.key: d.quoted for d in block.derived.values()}
+    judged = await speaker_decisions.judge_keys(
+        ctx.input.org,
+        quoted,
+        speaker_decisions.quoted_in(quoted),
+        person_keys=ctx.person_keys,
+        needles=ctx.needles,
+    )
+    for mid, d in block.derived.items():
+        j = judged.get(d.key)
+        if d.found is not None and not d.found.versioned:
+            # No record version: the row's edges as the pages judged them, quoting when any
+            # page found them quoting, naming when any named the person; a stored record
+            # holding the person's keys still makes it a naming one.
+            held = j is not None and j.by_field
+            page: Judgement = "quoting" if d.quoting else "naming" if d.named or held else ""
+            j = Judged(page, by_field=held, versioned=False)
+        d.judged = j
+        if j is None or not j.judgement:
+            continue
+        ns = d.key[0]
         if not await ctx.may_admin(ns):
-            seen.outside = True
-            block.outside.add(f.memory_id)
-        elif f.quoting:
-            block.naming.pop(f.memory_id, None)
-            block.quoting.setdefault(
-                f.memory_id,
-                SpeakerQuotingDecision(
-                    memory_id=f.memory_id,
-                    namespace=ns,
-                    memory_key=f.key[4],
-                    outcome=f.outcome,
-                    frozen=bool(f.frozen_by),
-                    frozen_by=f.frozen_by,
-                    source_uri=f.source_uri,
-                    source_class=f.source_class,
-                ),
+            d.outside = True
+            block.outside.add(mid)
+            continue
+        outcome = d.found.outcome if d.found is not None else d.outcome_text
+        # Another writer's than the extractor's: an erasure changes it and never deletes it.
+        kept = not speaker_decisions.purgeable(d.key)
+        if j.judgement in ("quoting", "scrub_only"):
+            found = d.found
+            block.quoting[mid] = SpeakerQuotingDecision(
+                memory_id=mid,
+                namespace=ns,
+                memory_key=d.key[4],
+                outcome=outcome,
+                frozen=bool(found.frozen_by) if found is not None else False,
+                frozen_by=found.frozen_by if found is not None else "",
+                source_uri=found.source_uri if found is not None else "",
+                source_class=found.source_class if found is not None else d.source_class,
+                scrub_only=j.judgement == "scrub_only",
+                kept=kept,
             )
-        elif f.naming and f.memory_id not in block.quoting:
-            block.naming.setdefault(
-                f.memory_id,
-                SpeakerNamingDecision(
-                    memory_id=f.memory_id,
-                    namespace=ns,
-                    outcome=f.outcome,
-                    source_class=f.source_class,
-                ),
+        else:
+            block.naming[mid] = SpeakerNamingDecision(
+                memory_id=mid,
+                namespace=ns,
+                outcome=outcome,
+                source_class=d.found.source_class if d.found is not None else d.source_class,
+                by_field=j.by_field,
+                kept=kept,
             )
 
 
@@ -2116,15 +2234,21 @@ async def _light_block(
     missed: Sequence[docs.SlackMiss],
     resolved: list[SpeakerResolved],
     matched: Sequence[sm.MatchedId],
-) -> tuple[SpeakerPreviewNamespace, speaker_derived.PreviewFinder]:
+) -> tuple[SpeakerPreviewNamespace, list[Item], speaker_derived.PreviewFinder]:
     """A namespace no turn map of which names the person: what could not be checked,
-    suggestions when something could not, the titles that may name them, and what the
-    block answers beside documents, with the block's finder, which holds the rows found
-    from the person's items behind its mirror lines."""
+    suggestions when something could not, the titles that may name them, the decisions a
+    stored record of which holds the person's keys as owner or decision maker, which a
+    confirmation reads there as in a full block, and what the block answers beside
+    documents; with the decisions' rows of the preview record, and the block's finder,
+    which holds the rows found from the person's items behind its mirror lines."""
     unchecked = _unchecked(ctx, ns, ctx.person, missed, matched)
     suggestions = await _suggestions(ctx, ns, ctx.person, set(), unchecked) if unchecked else []
-    finder = speaker_derived.PreviewFinder(ctx.input.org, ns, ctx.needles)
-    beside = await _beside(ctx, ns, person, matched, {}, finder)
+    block = _Block(speaker_derived.PreviewFinder(ctx.input.org, ns, ctx.needles))
+    await _holding(ctx, block, ns)
+    await _judge_block(ctx, block)
+    quoting, naming = _listed(block)
+    beside = await _beside(ctx, ns, person, matched, {}, block.finder)
+    block.finder.decisions.update(f.key for f in block.derived.values())
     answer = SpeakerPreviewNamespace(
         namespace=ns,
         documents=[],
@@ -2133,8 +2257,9 @@ async def _light_block(
         name_suggestions=suggestions,
         titles_naming=await _titles(ctx, ns, suggestions, set()),
         held=[],
-        decisions_quoting=[],
-        decisions_naming=[],
+        decisions_quoting=quoting,
+        decisions_naming=naming,
+        decisions_outside_scope=len(block.outside),
         mentions=0,
         changes=[],
         matched_ids=beside.matched_ids,
@@ -2142,7 +2267,7 @@ async def _light_block(
         code_rows_more=beside.code_rows_more,
         mirrors=beside.mirrors,
     )
-    return answer, finder
+    return answer, _derived_rows(ns, block, quoting, naming), block.finder
 
 
 # ============================================================

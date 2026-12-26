@@ -3352,15 +3352,19 @@ their tables are empty: an erasure that build runs does not reach the index's ro
 `SELECT count() FROM loom.chunk_vectors` and `SELECT count() FROM loom.memory_vectors`
 until both answer 0; the index builds drop each index about 90 seconds after they read
 the setting, and need the `knowledge_vector_index` and `memory_vector_index` workers
-running. The chosen methods stay stored, and each index is built again once the newer
-build serves alone and the budget is unset
-([rolling upgrades](../architecture/rolling-upgrades.md), rules 141 and 173). A rollback
-to a build that has the indexes but not the memory budget needs no step: that build
-reads its own namespace caps, ignores the budget's settings, and begins every `queued`
-or `held` build again under its cache check (rule 507). A build held under the budget
-may then be built, or fail for the cache, there. Before rolling back to a build without
-`LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` while it is above 0, set it to 0 on every
-running process and wait until the table carries no TTL (rule 231):
+running. Before rolling back below migration 444, also wait until
+`SELECT count() FROM loom.chunk_vectors_staging` and
+`SELECT count() FROM loom.memory_vectors_staging` answer 0: the build before does not
+know the staging tables, and its erasure does not reach them (rule 886). The chosen
+methods stay stored, and each index is built again once the newer build serves alone
+and the budget is unset ([rolling upgrades](../architecture/rolling-upgrades.md),
+rules 141 and 173). A rollback to a build that has the indexes but not the memory budget
+needs no step: that build reads its own namespace caps, ignores the budget's settings,
+and begins every `queued` or `held` build again under its cache check (rule 507). A
+build held under the budget may then be built, or fail for the cache, there. Before
+rolling back to a build without `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` while it is
+above 0, set it to 0 on every running process and wait until the table carries no TTL
+(rule 231):
 
 ```sql
 SELECT position(engine_full, ' TTL ') > 0 AS has_ttl FROM system.tables

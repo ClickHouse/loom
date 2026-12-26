@@ -75,7 +75,8 @@ _WITHHOLD = (
 _OPERATOR = "called only by the CLI, an operator's tool"
 _PERSON_ERASURE = (
     "a person erasure's or an attribution opt-out's read of the documents it previews, "
-    "rewrites or deletes: it covers every row of its scope, whatever a reader may see"
+    "rewrites or deletes, or of the decisions it judges: it covers every row of its scope, "
+    "whatever a reader may see"
 )
 _REDACTION = (
     "a redaction's read of the version it scrubs and of the key's copies and derived rows: "
@@ -544,11 +545,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:touched_clusters",
             "server.knowledge.store.vector_copy:unheld_copies",
             "server.knowledge.store.vector_index:_counts",
+            "server.knowledge.store.vector_index:_fill",
+            "server.knowledge.store.vector_index:_missing_rows",
             "server.knowledge.store.vector_index:batch_end",
-            "server.knowledge.store.vector_index:exact_neighbours",
-            "server.knowledge.store.vector_index:fill",
             "server.knowledge.store.vector_index:fill_versions",
-            "server.knowledge.store.vector_index:missing",
+            "server.knowledge.store.vector_index:staging_exact_neighbours",
             "server.knowledge.store.vector_recentre:_held",
             "server.memory.app.edge_repair:close_overtaken_values",
             "server.memory.app.edge_repair:value_ended_at",
@@ -843,6 +844,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.knowledge.domain.docset:facet_sql": _FACET_TERM,
     "server.tracker.domain.store_loom:_render_bound": _BUILDER,
+    "server.tracker.store.source.items:located": (
+        "runs `store_loom.located_sql` under the label condition of the request's read scope "
+        "(`SourceBase.read_scope`), which the gate takes from `label_scope.namespaces_sql` "
+        "(`loom_gate.read_scope`)"
+    ),
     "server.knowledge.store.document_facets:facets_record": _ADMITTED,
     **dict.fromkeys(
         (
@@ -979,6 +985,15 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.speaker_matches:top_labels",
             "server.knowledge.store.speaker_matches:unchecked_counts",
             "server.knowledge.store.speaker_matches:versions_naming",
+            "server.memory.store.decision_purge:holding_of",
+            "server.memory.store.decision_purge:keys_holding",
+            "server.memory.store.decision_purge:people_left",
+            "server.memory.store.decision_purge:records_holding",
+            "server.memory.store.decision_purge:scrub_left",
+            "server.memory.store.decision_purge:tagged_heads",
+            "server.memory.store.decision_purge:version_ids",
+            "server.memory.store.pg_memory:tagged_left",
+            "server.memory.store.records:decision_namespaces",
         ),
         _PERSON_ERASURE,
     ),

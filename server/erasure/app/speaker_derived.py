@@ -1401,10 +1401,14 @@ STEP: Final = "speaker.derived"
 
 
 def line_counts(counts: Mapping[str, int]) -> dict[str, int]:
-    """mirror code -> the per-item rows a saga's `counts` count on its line."""
-    return {
-        k.removeprefix(LINE_COUNT): int(n) for k, n in counts.items() if k.startswith(LINE_COUNT)
-    }
+    """mirror code -> the per-item rows a saga's `counts` count on its line, with the
+    decisions stored behind it (`speaker_saga.DECISION_LINE`)."""
+    out: dict[str, int] = defaultdict(int)
+    for k, n in counts.items():
+        for prefix in (LINE_COUNT, saga.DECISION_LINE):
+            if k.startswith(prefix):
+                out[k.removeprefix(prefix)] += int(n)
+    return dict(out)
 
 
 def ran(steps_completed: Collection[str]) -> bool:
@@ -1419,7 +1423,8 @@ class DerivedFields:
     scrubbed: dict[str, int]
     outside: int
     held: list[tuple[str, str]]  # (namespace, address) still waiting, where readable
-    # mirror code -> the per-item rows counted on its line, released documents included
+    # mirror code -> the per-item rows counted on its line, released documents and the
+    # decisions stored behind it included
     lines: dict[str, int] = field(default_factory=dict)
 
     @classmethod

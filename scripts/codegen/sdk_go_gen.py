@@ -33,6 +33,7 @@ from scripts.codegen.common import (  # noqa: E402
     applied_fields,
     every_agent_ops,
     past_time_ops,
+    reason_classes,
     session_content_ops,
     stores_content_ops,
 )
@@ -474,6 +475,12 @@ def build_sources() -> tuple[str, str]:
         "// (empty when ignored_args alone tells). A field of each entries item is written\n"
         "// entries[].<name>.\n"
         "var appliedFieldOperations = map[string][]appliedField{\n" + applied + "\n}\n"
+    )
+    reasons = "\n".join(f"{json.dumps(r)}: {json.dumps(c)}," for r, c in reason_classes().items())
+    client += (
+        "\n// Each refusal reason with an error class of its own, by the class's name: an\n"
+        "// answer whose code is the class's code and whose reason is listed sets Error.Class.\n"
+        "var reasonClasses = map[string]string{\n" + reasons + "\n}\n"
     )
     return "\n\n".join(parts) + "\n", client
 

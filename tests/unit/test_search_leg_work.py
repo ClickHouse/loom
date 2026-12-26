@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from server.core import ch, ch_request_cost, diagnostics, leg_work, request_work, scan_slots
+from server.core.ch_statement_text import statement_digest
 from server.core.leg_work import LegWork, colder, search_leg
 from server.knowledge.app import search
 from server.knowledge.app.search import HybridSearchQuery
@@ -23,12 +24,15 @@ def _summary(read_bytes: Any = 0, ms: float = 0.0) -> dict[str, Any]:
 
 
 def test_a_leg_run_is_cold_once_a_statement_reached_the_threshold(settings_override) -> None:
-    """Fails when a run with no summary has a tier, when the threshold is compared on the
-    run's total time instead of its slowest statement, or when a summary missing a field
-    raises."""
+    """Fails when a run with no summary, or none that carries a server time, has a tier,
+    when the threshold is compared on the run's total time instead of its slowest
+    statement, or when a summary missing a field raises."""
     settings_override(vector_cold_read_ms=150)
     work = LegWork("knowledge_vector", search="ab12")
     assert work.tier() is None
+    untimed = LegWork("knowledge_vector", search="ab12")
+    untimed.note({"read_bytes": "64"})
+    assert (untimed.statements, untimed.read_bytes, untimed.tier()) == (1, 64, None)
 
     work.note(_summary(100, 100))
     work.note(_summary(50, 149))
@@ -56,12 +60,17 @@ def counted(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.usefixtures("counted")
+@pytest.mark.parametrize("digest", [False, True])
 def test_a_leg_statement_names_the_leg_after_the_request_and_before_the_mark(
-    settings_override,
+    settings_override, digest: bool
 ) -> None:
     """Fails when the word lands before the op and the request id the readers split off
-    by position, after the scan slot's mark, outside its leg, or under private work."""
-    settings_override(ch_log_comment_statement_digest=False, ch_log_comment_seq_site=False)
+    by position, before the statement digest that follows them, after the scan slot's
+    mark, outside its leg, or under private work."""
+    settings_override(ch_log_comment_statement_digest=digest, ch_log_comment_seq_site=False)
+    head = "knowledge.search r1"
+    if digest:
+        head += f" {statement_digest('SELECT 1')}"
     tag = ch.query_tag_var.set("knowledge.search r1")
     try:
         with request_work.bind(request_work.RequestWork(ch_nonce="ab12cd34")):
@@ -73,9 +82,9 @@ def test_a_leg_statement_names_the_leg_after_the_request_and_before_the_mark(
     finally:
         ch.query_tag_var.reset(tag)
     assert work.search == "ab12cd34"
-    assert comment == f"knowledge.search r1 leg:knowledge_vector:ab12cd34 {scan_slots.MARK}"
+    assert comment == f"{head} leg:knowledge_vector:ab12cd34 {scan_slots.MARK}"
     assert private == scan_slots.MARK
-    assert outside == f"knowledge.search r1 {scan_slots.MARK}"
+    assert outside == f"{head} {scan_slots.MARK}"
 
 
 def test_a_leg_outside_a_request_names_a_search_of_its_own() -> None:
@@ -211,6 +220,8 @@ async def test_a_memory_search_names_its_fact_and_lexical_legs(settings_override
         ("lexical_search", {}, "knowledge_lexical"),
         ("lexical_search", {"every_token": ["kiln"]}, "knowledge_literal"),
         ("literal_scan", {"literals": ("parseconfig",)}, "knowledge_literal"),
+        ("recent_page", {"recent": True}, "knowledge_lexical"),
+        ("recent_page", {"recent": True, "every_token": ["kiln"]}, "knowledge_literal"),
     ],
 )
 async def test_each_document_search_names_its_leg(

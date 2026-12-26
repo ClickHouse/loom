@@ -1750,9 +1750,13 @@ async def test_a_whole_purge_at_a_closing_owner_takes_a_changes_record_a_newer_o
     await links.insert(kept, "loom.item_derivations", [change(2)])
     world.heads = {owner: _head(1, "A", live=False)}
     removed = _removed({owner: {"A"}})
+    before = await document_purge.residue_by_uri(
+        ORG, NS, [owner], **removed, ch=_residue_client({}, links=tmp_path)
+    )
+    assert before[owner]["loom.item_derivations"] == 2  # the residue reads the newest too
     read = document_purge._closing_records
 
-    async def then_caught_up(*args: Any) -> dict[str, int] | None:
+    async def then_caught_up(*args: Any) -> Any:
         out = await read(*args)
         await links.insert(kept, "loom.item_derivations", [change(4)])
         return out
@@ -1779,6 +1783,66 @@ async def test_a_whole_purge_at_a_closing_owner_takes_a_changes_record_a_newer_o
         )
         == {}
     )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_whole_purge_at_a_closing_owner_keeps_a_record_written_after_its_read(
+    world: _World, tmp_path: Path
+) -> None:
+    """The change's record (version 2) is the newest when the purge reads the records, and
+    an earlier build's wave of the document writes the document's (version 3) before the
+    deletes. Fails when the purge deletes that record and keeps the change's older one,
+    which the merge would then serve and the closing catch-up would read as derived: it
+    stays, the residue counts both, and the next pass, which reads it as the newest,
+    deletes both."""
+    kept = _linked(tmp_path)
+    owner = pr_links.owner_of(pr_links.change_address("o/n", 5))
+    links = item_link_rows
+    await _seed_owned(kept, owner, revision=1)
+    await links.insert(
+        kept,
+        "loom.item_derivations",
+        [
+            links.derivation(
+                owner, ns=NS, revision=107, version=2, source_name=pr_links.CODE_SOURCE_KEY
+            )
+        ],
+    )
+    world.heads = {owner: _head(1, "A", live=False)}
+    removed = _removed({owner: {"A"}})
+    read = document_purge._closing_records
+
+    async def then_written(*args: Any) -> Any:
+        out = await read(*args)
+        await links.insert(
+            kept, "loom.item_derivations", [links.derivation(owner, ns=NS, version=3)]
+        )
+        return out
+
+    def purge() -> Any:
+        return document_purge.purge_documents(
+            ORG, NS, [owner], **removed, vectors="window", ch=_client(world, links=tmp_path)
+        )
+
+    def residue() -> Any:
+        return document_purge.residue_by_uri(
+            ORG, NS, [owner], **removed, ch=_residue_client({}, links=tmp_path)
+        )
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(document_purge, "_closing_records", then_written)
+        await purge()
+    records = await kept.query_all(
+        "SELECT source_name, version FROM loom.item_derivations ORDER BY version"
+    )
+    assert records == [
+        {"source_name": pr_links.CODE_SOURCE_KEY, "version": 2},
+        {"source_name": "", "version": 3},
+    ]
+    assert await residue() == {owner: {"loom.item_derivations": 2}}
+    await purge()
+    assert await kept.query_all("SELECT version FROM loom.item_derivations") == []
+    assert await residue() == {}
 
 
 async def _seed_retracted(kept: KeptCH) -> None:

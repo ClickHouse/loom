@@ -243,6 +243,36 @@ def test_a_help_pointer_on_one_line_with_no_end_mark_loads(
     assert load(write(tmp_path, data)).ui.help_pointer == pointer
 
 
+@pytest.mark.parametrize("key", ["docs_base_url", "dashboard_url"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "javascript:alert(1)",
+        "ftp://docs.example.com/loom",
+        "docs.example.com/loom",
+        "https://",
+        "https://reader@docs.example.com/loom",
+        "https://docs.example.com/loom?lang=en",
+        "https://docs.example.com/loom#top",
+        "https://docs.example.com/lo om",
+    ],
+)
+def test_a_link_base_that_is_no_plain_web_url_is_refused(
+    tmp_path: Path, files: dict[str, str], key: str, url: str
+) -> None:
+    error = refused(tmp_path, {**valid(files), "ui": {key: url}})
+    assert (error.code, error.path) == ("invalid_value", f"ui.{key}")
+    assert url not in str(error)
+
+
+@pytest.mark.parametrize("key", ["docs_base_url", "dashboard_url"])
+def test_a_link_base_loads_without_its_trailing_slash(
+    tmp_path: Path, files: dict[str, str], key: str
+) -> None:
+    data = {**valid(files), "ui": {key: "https://docs.example.com/loom/"}}
+    assert getattr(load(write(tmp_path, data)).ui, key) == "https://docs.example.com/loom"
+
+
 def test_the_platform_adapter_loads_with_both_credential_files(
     tmp_path: Path, files: dict[str, str]
 ) -> None:

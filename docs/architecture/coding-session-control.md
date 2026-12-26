@@ -868,7 +868,8 @@ so a token that reads the whole namespace decides it. The queue compares
 version + 1, which an epoch-nanosecond version read as a JSON number does not show.
 `memory.health` reports `conflicted` (`conflicts_ops.conflicted_count`): the count the
 session primer's conflicts line reads, and `total` beside the Review queue's
-`open_conflicts`, cached per read scope for `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`.
+`open_conflicts`, cached per read scope, credential and principal set for
+`LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`.
 
 **After the response.** The probe's reads run before the write answers; the mark and
 its audit row run in a task after it (`after_write.schedule`), at most

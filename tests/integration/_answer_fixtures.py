@@ -1,12 +1,12 @@
 """Assistant answer records for the answer feedback tests: an answer row seeded as a
-finished answer would leave it (`server.assistant.store.feedback.answer_row`), and a
-label sent over HTTP."""
+finished answer would leave it (`server.assistant.store.feedback.answer_row`), label and
+judge rows seeded beside it, a label sent over HTTP and a list read over HTTP."""
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -41,23 +41,63 @@ def finished_answer(
 
 
 def seed_answer(
-    ch_client: Any,
-    answer: FinishedAnswer,
-    *,
-    asker: str,
-    answered_at: datetime | None = None,
+    ch_client: Any, answer: FinishedAnswer, *, asker: str, ago: timedelta = timedelta(0)
 ) -> dict[str, Any]:
-    """Insert `answer`'s row as person `asker` (an email) asked it, at `answered_at` (now
-    by default); the row as built."""
-    row = feedback_store.answer_row(
+    """Insert `answer`'s row as person `asker` (an email) asked it `ago`; the row as
+    built."""
+    row = answer_row_of(answer, asker=asker, ago=ago)
+    seed_rows(ch_client, [row])
+    return row
+
+
+def answer_row_of(
+    answer: FinishedAnswer, *, asker: str, ago: timedelta = timedelta(0)
+) -> dict[str, Any]:
+    """`answer`'s row as person `asker` asked it `ago`, not inserted. The time is aware,
+    since the raw client would read a naive one in the host's zone."""
+    return feedback_store.answer_row(
         answer,
         user_id=asker,
         actor=actor_for(asker, is_service_account=False),
-        answered_at=answered_at or datetime.now(UTC).replace(tzinfo=None),
+        answered_at=datetime.now(UTC) - ago,
         retention_days=RETENTION_DAYS,
     )
-    ch_client.insert(feedback_store.TABLE, [list(row.values())], column_names=list(row))
-    return row
+
+
+def label_of(
+    answer_row: dict[str, Any],
+    labeler: str,
+    label: str,
+    *,
+    labeler_kind: str = "person",
+    note: str = "",
+    after: timedelta = timedelta(seconds=1),
+) -> dict[str, Any]:
+    """The row of `labeler`'s label of the answer `answer_row` stored `after` the answer, as
+    the submit and the online judge write theirs, not inserted."""
+    person = labeler_kind == "person"
+    return {
+        **answer_row,
+        "ts": answer_row["answered_at"] + after,
+        "kind": "judge" if labeler_kind == "judge" else "label",
+        "labeler": labeler,
+        "labeler_kind": labeler_kind,
+        "label": label,
+        "note": note,
+        "citations": [],
+        "audience": "",
+        "user_id": labeler if person else "-",
+        "actor": actor_for(labeler, is_service_account=not person),
+        "source_class": "asserted" if person else "derived",
+    }
+
+
+def seed_rows(ch_client: Any, rows: Sequence[dict[str, Any]]) -> None:
+    """Insert `rows` in one block; every row has the first row's columns."""
+    columns = list(rows[0])
+    ch_client.insert(
+        feedback_store.TABLE, [[r[c] for c in columns] for r in rows], column_names=columns
+    )
 
 
 async def submit_label(
@@ -103,3 +143,14 @@ def rows_of(ch_client: Any, org: str, run_id: str) -> list[dict[str, Any]]:
             tuple(c.values() if isinstance(c, dict) else c) for c in row["citations"]
         ]
     return rows
+
+
+async def list_answers(
+    client: httpx.AsyncClient, token: str, org: str, namespace: str, **body: Any
+) -> httpx.Response:
+    """`assistant.feedback.list` of `namespace`, as `token`."""
+    headers = {"Authorization": f"Bearer {token}"}
+    sent = {"org": org, "namespace": namespace, **body}
+    return await past_rate_limit(
+        lambda: client.post("/v1/assistant.feedback.list", json=sent, headers=headers)
+    )

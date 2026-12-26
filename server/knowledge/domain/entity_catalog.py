@@ -310,10 +310,10 @@ def classify(result: LegResult) -> str:
     """'' for a run that read the whole catalogue, else the failure code stored as
     `last_error`. A truncated run is a failure: one cut at the run's row bound of
     `PUT_ROWS_MAX` rows, or past it, is `row_cap`; one cut short of it at a bound of the
-    operation or its source (a mapped operation's `max_rows`, which its source worker
-    applies before Loom reads a row, a cell past its size, a series bound) is
-    `operation_cap`; one cut at a byte bound `too_large`; one cut at its deadline
-    `timeout`."""
+    operation or its source (a mapped operation's `max_rows` or the rows its source worker
+    trims to `max_result_bytes`, each applied before Loom reads a row, a cell past its
+    size, a series bound, the engine's own bound) is `operation_cap`; one whose answer was
+    past a byte bound as it was read, `too_large`; one cut at its deadline `timeout`."""
     match result.state:
         case "searched":
             table = result.table
@@ -323,13 +323,11 @@ def classify(result: LegResult) -> str:
                 return ""
             # Cut at the run's own row bound, else short of it at the operation's.
             return "row_cap" if len(table.rows) >= PUT_ROWS_MAX else "operation_cap"
-        case "partial":
-            return "row_cap"
         case "cut_off" if result.reason == "bytes":
             return "too_large"
         case "cut_off" if result.reason == "deadline":
             return "timeout"
-        case "cut_off":  # the source's own bound on the answer, such as its series
+        case "partial" | "cut_off":  # the engine's or the source's own bound, such as its series
             return "operation_cap"
         case "rate_limited" | "unavailable" | "refused" | "not_found":
             return result.state

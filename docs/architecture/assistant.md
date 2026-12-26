@@ -101,9 +101,10 @@ idempotency row of the org; an erased marker lets a retry run.
 
 A stream may open with `{"mirrored": true}`, then interleaves `loom.step` (live answers
 only), `loom.context`, `loom.tool`, `loom.wrap_up` ([wrap-up](#wrap-up)), `loom.model` and
-the text's chunks, then sends `loom.text_done`, `loom.citations`, `loom.done`
-([how an answer ran](#how-an-answer-ran)) and `[DONE]`; an `error` event can end it at any
-point. The Python, TypeScript, Rust and Go SDKs skip a `loom.*` event they do not know.
+the text's chunks, then sends `loom.text_done`, one `loom.chart` per chart
+([charts](#charts)), `loom.citations`, `loom.done` ([how an answer ran](#how-an-answer-ran))
+and `[DONE]`; an `error` event can end it at any point. The Python, TypeScript, Rust and
+Go SDKs skip a `loom.*` event they do not know.
 `tests/unit/test_assistant_contract.py` pins the wire shape of the op and the chat
 route in [`tests/unit/snapshots/assistant_contract.json`](../../tests/unit/snapshots/assistant_contract.json):
 the op's input and output schemas, the request fields and headers the route reads, the
@@ -323,6 +324,7 @@ same fields.
 | `date`, `date_kind`         | The modified date, else the created one, and which one it is. |
 | `synced_at`                 | When its source last confirmed the copy current.              |
 | `source`, `source_kind`     | The source that wrote the copy, and its kind.                 |
+| `discussion`, `topic`       | `chat` or `meeting` for a discussion, and its topic, if any.  |
 | `status`                    | Its lifecycle status, as its read served it.                  |
 | `authority`                 | How far readers may rely on its source, as graded.            |
 | `complete`                  | Whether the read covered the item whole.                      |
@@ -346,8 +348,14 @@ each prefix stripped and named once), each empty or false when not sent: `predic
 when it sent neither bound). From the answer it has `documents`, `truncated` and `cut`
 (the cut's reason).
 
+A citation of a discussion takes `discussion` and `topic`, such as a channel, from the
+hit's `discussion` block, so a client can show a chat citation as a conversation rather
+than a document. A server one release behind sends neither, and such a citation reads as
+a document.
+
 A document citation whose read carried no title, link or date, such as a
 `knowledge.grep` line, takes them from the document's live row, in one read per answer.
+The row also says whether the document is a discussion, but names no topic.
 That read runs only at addresses a verified receipt named and only in the answer's
 namespace, which is never a mirror's, so no mirror row is read. A failed read leaves the
 fields the receipt gave and notes the degradation; the citation stays verified. Nothing
@@ -493,17 +501,17 @@ An answer whose checks passed sends `loom.done` after `loom.citations` and befor
 `[DONE]`, and `assistant.ask` and the whole chat response carry the same object as
 `completion` (`server/assistant/app/completion.py`):
 
-| Field                           | Meaning                                                                                                                                                                                                                                |
-| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cost_usd`, `cost_status`       | what the answer cost, and how sure that is: `reported`, `estimated` or `unknown`; `cost_usd` is null when unknown                                                                                                                      |
-| `duration_ms`                   | from the answer's start, once its slot was taken, to its end                                                                                                                                                                           |
-| `queue_ms`                      | from the request's arrival to the answer's start                                                                                                                                                                                       |
-| `usage`                         | over its model turns: `input` read uncached, `output`, `cache_read`, `cache_write`, and `reasoning`, null unless every turn reported a count (the `anthropic` route reports none)                                                      |
-| `steps`, `tool_calls`           | its model turns, and the tool calls its tool budget counted, host context, each call of a live request and calls refused as the model can correct included; a repeat and a call refused after the wrap-up are not counted              |
-| `run_id`, `model`, `request_id` | the answer's run, the model it answered with, and the request's id                                                                                                                                                                     |
-| `turn_key_checked`              | with a [turn key](#turn-keys), whether its claim ran: false when the claim store could not answer and the answer ran unchecked; null without a key                                                                                     |
-| `effort_applied`                | whether a model turn was sent with a [reasoning effort](#reasoning-effort); false on a route that sends none                                                                                                                           |
-| `outcome`                       | `ok`, `ok_partial` when it [wrapped up](#wrap-up) before a hard budget, `ok_unsupported` when what it read does not back it, or `no_answer` when it claims nothing; the type also names `needs_choice`, which this build does not send |
+| Field                           | Meaning                                                                                                                                                                                                                                                                           |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cost_usd`, `cost_status`       | what the answer cost, and how sure that is: `reported`, `estimated` or `unknown`; `cost_usd` is null when unknown                                                                                                                                                                 |
+| `duration_ms`                   | from the answer's start, once its slot was taken, to its end                                                                                                                                                                                                                      |
+| `queue_ms`                      | from the request's arrival to the answer's start                                                                                                                                                                                                                                  |
+| `usage`                         | over its model turns: `input` read uncached, `output`, `cache_read`, `cache_write`, and `reasoning`, null unless every turn reported a count (the `anthropic` route reports none)                                                                                                 |
+| `steps`, `tool_calls`           | its model turns, and the tool calls its tool budget counted, host context, each call of a live request, chart declarations and calls refused as the model can correct included; a repeat, a call refused after the wrap-up and a declaration past the tool budget are not counted |
+| `run_id`, `model`, `request_id` | the answer's run, the model it answered with, and the request's id                                                                                                                                                                                                                |
+| `turn_key_checked`              | with a [turn key](#turn-keys), whether its claim ran: false when the claim store could not answer and the answer ran unchecked; null without a key                                                                                                                                |
+| `effort_applied`                | whether a model turn was sent with a [reasoning effort](#reasoning-effort); false on a route that sends none                                                                                                                                                                      |
+| `outcome`                       | `ok`, `ok_partial` when it [wrapped up](#wrap-up) before a hard budget, `ok_unsupported` when what it read does not back it, or `no_answer` when it claims nothing; the type also names `needs_choice`, which this build does not send                                            |
 
 The cost is the answer's model turns priced from their reported usage, plus the cost
 each tool call it sent observed, a call refused as the model can correct included, plus
@@ -659,14 +667,131 @@ a request holds at most `live_query_max_calls` calls. A live step names the titl
 calls within one line, such as `Running Ticket status`, or reads
 `Running a live operation` when a call carries none; a refused one reads
 `A live query failed` ([steps](#steps)). Live rows stay in the answer's receipts and
-leave only in the model's context; no table, log or ledger row holds them.
+leave only in the model's context and the charts the answer declares over them
+([charts](#charts)); no table, log or ledger row holds them.
+
+### Charts
+
+An answer may declare charts over the rows of its own query results with `loom_chart`, a
+tool the host runs itself (`server/assistant/app/charts.py`). It is no registry op, so no
+MCP listing names it, and it reads nothing. The answer offers it last, after the op tools,
+when the request's `charts` option is not `false` (`loom.charts` on the chat route),
+`assistant_charts_per_answer` is above 0, and the answer is offered `insights.query`,
+`knowledge.query` or `live.query`. Its descriptor is one constant holding no setting, so
+it is the same bytes at every turn of every answer and a settings change never moves the
+prefix the provider caches ([prompt caching](#prompt-caching)).
+
+A declaration takes `receipt`, `mark` (`bar`, `line`, `point` or `arc`), `x`, `y`, an
+optional `color` (not for an arc, whose slices are `x`) and `title`. `receipt` names one
+query result of the answer by its digest, whole or by a prefix of at least 12 hex digits
+that no other result shares, compared without a `sha256:` prefix or a `/<length>` suffix
+(`server/assistant/domain/receipts.py`):
+
+| Op                | The digest a chart names                                                                                                                                                                         |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `insights.query`  | its result's `sql_digest`                                                                                                                                                                        |
+| `live.query`      | each call's `receipt.digest`, the digest its citation marker starts with                                                                                                                         |
+| `knowledge.query` | `loom_receipt`: the result carries no digest, so the host takes the sha256 of the op, its arguments, the statement it ran, its columns and its rows, and shows it to the model beside the result |
+
+The receipt keeps a `knowledge.query` result as the op returned it, without
+`loom_receipt`; the model reads it with `loom_receipt`, and so does a [repeat](#repeats)
+that carries the result. The op calls of a turn run before its declarations, so a
+declaration may name the result of a query sent beside it, and the answer's calls, its
+steps and its `loom.tool` events list a turn's declarations after its op calls; the tool
+messages keep call order. Only the answer's own results count: another answer's digest
+names nothing.
+
+The host checks a declaration in this order, and the first check that fails refuses it:
+
+| Reason            | The declaration                                                                                                                |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `too_many_charts` | comes when the answer already holds `assistant_charts_per_answer` charts                                                       |
+| `unknown_receipt` | names no result of the answer, or a receipt outside its schema                                                                 |
+| `rows_cut`        | names a result whose rows were cut: truncated, cut to a page, a later page of a cut reply, or a live call that ended `cut_off` |
+| `missing_column`  | names an `x`, `y` or `color` that is not a column of the result, or one outside its schema                                     |
+| `non_numeric`     | plots a `y` column that holds a value that is no finite number or numeric text, only nulls, or for an arc a value below 0      |
+| `too_many_points` | plots more rows than `assistant_chart_max_points`                                                                              |
+| `too_many_series` | splits the rows on `color`, or an arc on `x`, into more series than `assistant_chart_max_series`                               |
+
+A live reduction's reply names the handle of the input it grouped, so a handle alone cuts
+no row: a reduction that returned every group is charted, and one capped at its group
+limit says `truncated`, as a page cut short does.
+
+A refusal is the declaration's result, `{"error": {"code": "VALIDATION_FAILED",
+"reason", "message"}}`, in fixed words that never quote the model or a limit, so the
+model can correct it. A declaration still refused when the answer ends is left out: the
+answer's `charts_dropped` lists its title and reason, the latest refusal of each title,
+case and spacing aside, at the place the title was first declared, and a later accepted
+declaration of the title clears it; a title an accepted chart holds is never listed. A
+declaration outside the tool's schema on any other field is refused as
+`invalid_declaration` and listed nowhere, except one that carries an address argument
+(`operation`, `spec`, `endpoint` or `url`), which ends the answer as `tool_outside_plan`,
+as such an op call does. The answer's text never changes. The same declaration again is
+one chart.
+
+An accepted chart carries its `title`, with " (lower bound)" added when a document set or
+a dataset read was cut, or a live call answered `partial`, so a count is at least the one
+shown (`lower_bound`), its `mark`, `x`, `y` and `color`, the `receipt` digest as the op
+returned it, `points`, the rows it plots, and `spec`, a Vega-Lite v5 spec. The spec's
+`data.values` hold one object per row of the result, in its order, under the fixed keys
+`x`, `y` and `color`, so a column name with a dot or a bracket is never read as a field
+path, and each value as the row holds it; a `y`, or an `x` on a number scale, written as
+text, as a decimal or a large integer is, is parsed by the spec (`format.parse`). It
+holds no URL, named dataset or transform, so a chart never adds, drops or changes a row.
+A bar's `x` is ordinal in the result's order; a line's or a point's is temporal over
+dates, quantitative over numbers and ordinal otherwise; an arc puts `y` on `theta` and
+`x` on `color`; bars of one `x` split by `color` stand side by side.
+
+A declaration counts as one tool call against `assistant_max_tool_calls` and
+[repeats](#repeats) as a call does: the same arguments again are answered with the first
+call's id and not counted. A refused declaration sent again repeats its refusal,
+uncounted, until the answer holds a new query result; after one, it is checked against
+what the answer then holds, and counted, because that result may be the one it names or
+change its rows. It spends nothing, so the [wrap-up](#wrap-up) never refuses it and the
+tool budget never ends the answer for it: past the budget it is refused unrun as
+`TOOL_BUDGET`, uncounted and listed in no `charts_dropped`. After the wrap-up a turn with
+a declaration that draws no chart counts toward switching the tools off. It leaves no
+receipt, so no citation, support, coverage or name check reads it. A declaration the host
+runs takes a step in the `charting` phase, "Drawing a chart", or "A chart was dropped" for
+a refusal, which never holds its title ([steps](#steps)).
+
+The charts go out once the answer passes its checks, after its text: a streamed answer
+sends one `loom.chart` event per chart, `{"object": "loom.chart", "id", "choices": [],
+"chart"}`, between `loom.text_done` and `loom.citations`, which carries
+`charts_dropped`; `assistant.ask` and the whole chat response carry `charts` and
+`charts_dropped`. An answer that fails its checks sends no chart. The answer's ledger row
+holds `out_charts`, each chart as `<12 hex of its receipt>:<mark>:<points>`, and
+`out_charts_dropped`, each reason and how often (`reason:n`), never a title, a column or
+a value, and `loom.assistant.charts_dropped` counts each dropped chart by reason
+([telemetry](../features/observability/telemetry.md)). The three settings are live and
+read once when an answer starts, so a change applies from the next answer.
+
+Ask AI draws each chart under the answer's text as SVG, with no chart library
+(`frontend/src/views/assistant/AnswerChart.tsx`). It checks the spec where it draws it, a
+chart kept in the browser's copy of a conversation included: a spec holding anything
+outside the shape above (a key the host does not write, a data URL, a named dataset, a
+transform, another schema, more than 10,000 values, or a `y` that is no number) reads
+"This chart could not be shown." and draws nothing, and a value is only ever drawn as
+text, a list or an object (an array, map or tuple column's value) as its JSON text.
+Categories keep the result's order, every line runs from left to right, and a pie starts
+at 12 o'clock. A time axis is labelled in UTC: by month or by day, or by the time of day
+when the times fall inside days, with the day as well when they span more than one. The
+chart is drawn in CSS pixels at the panel's width, so its labels keep the dashboard's type
+size. One series takes the accent; several take the dashboard's chart colours, and from
+the fourth series a line's or point's markers change shape, and from the eighth a bar or
+slice is drawn pale inside an outline, so colour is never the only cue. A chart is named
+for a screen reader as "Bar chart of escalations by month, by region, 6 points.", and
+**Show data** opens its values as a table. Each `charts_dropped` entry reads "A chart was
+left out:" and its reason in words. When a stored conversation is over its size, the
+oldest answers' charts go before any turn, and the answer says how many were not kept.
 
 ### Steps
 
-A streamed answer says what it is doing as steps: one per tool call, in call order, and
-one the host takes itself when the text starts. Each step carries `op` (`""` for a host
-step), `ok`, `origin` (`host_context` for a read the host planned, `model_tool` for a call
-the model chose, `host` for the host's own step), `duration_ms`, `phase` and `label`
+A streamed answer says what it is doing as steps: one per tool call, in call order (a
+turn's [chart declarations](#charts) after its op calls), and one the host takes itself
+when the text starts. Each step carries `op` (`""` for a host step), `ok`, `origin`
+(`host_context` for a read the host planned, `model_tool` for a call the model chose,
+`host` for the host's own step), `duration_ms`, `phase` and `label`
 (`server/assistant/domain/steps.py`). `loom.step` sends every step so far just before the
 `loom.context` or `loom.tool` event of the first call that was sent or refused as the
 model can correct among the calls sent together, listing the steps of all of them, and
@@ -930,11 +1055,13 @@ are refused unsent, and the wrap-up follows the turn's results.
 Once the answer is wrapping up, each call the model asks for is answered with
 `{"error": {"code": "WRAPPED_UP", "message": "This answer is wrapping up: answer from the
 evidence you hold."}}`, unsent and uncounted, unless it is outside the answer's plan,
-which still ends it with `tool_outside_plan`. After two turns of such calls the next turn
+which still ends it with `tool_outside_plan`. A [chart declaration](#charts) is never
+refused for the wrap-up, but one that draws no chart, a declaration past the tool budget
+included, makes its turn one of such calls. After two turns of such calls the next turn
 is sent with tools switched off where the route has a switch (`tool_choice` `none` on the
-Anthropic and OpenAI routes, function calling mode `NONE` on Vertex); the tool list is the
-same on every turn, so the provider's cached prefix stays warm. The hard budgets still end
-an answer that does not fit, with the reasons under
+Anthropic and OpenAI routes, function calling mode `NONE` on Vertex); the tool list is
+the same on every turn, so the provider's cached prefix stays warm. The hard budgets
+still end an answer that does not fit, with the reasons under
 [failures and next steps](#failures-and-next-steps).
 
 An answer that wrapped up completes with `outcome` `ok_partial` unless it claims nothing,
@@ -1044,14 +1171,15 @@ memory key and version, else its document address, section and chunk.
 
 ### Parallel tool calls
 
-The calls of one model turn pass the host's checks one at a time, in call order: the
+The op calls of one model turn pass the host's checks one at a time, in call order: the
 tool budget and its wrap-up share, the inputs and the repeat keys, so a call that repeats
-another of the same turn is caught before anything is sent. Those that pass are sent
-together, at most `assistant_parallel_tool_calls` at a time (4 by default, from 1 to 16,
-live; 1 sends them one after another), and the host plan's reads are sent the same way
-before the first model turn. The spend check runs once for the batch, which then draws on
-one share of the answer's cost allowance: each send reserves its upper bound from it with
-no wait between the check and the debit, so calls running together cannot spend past it.
+another of the same turn is caught before anything is sent; a turn's chart declarations
+run after its op calls ([charts](#charts)). The op calls that pass are sent together, at
+most `assistant_parallel_tool_calls` at a time (4 by default, from 1 to 16, live; 1 sends
+them one after another), and the host plan's reads are sent the same way before the
+first model turn. The spend check runs once for the batch, which then draws on one share
+of the answer's cost allowance: each send reserves its upper bound from it with no wait
+between the check and the debit, so calls running together cannot spend past it.
 
 An answer sends its `insights.query` calls one at a time, beside its other calls. The op
 refuses a statement past its org's slots on the replica
@@ -1061,15 +1189,17 @@ sent in turn answer. Its calls wait for each other without holding any of the ba
 slots.
 
 Results keep call order whatever order the calls end in: the receipts, the steps, the
-`loom.tool` and `loom.context` events and the tool messages the model reads next. A call
-refused as the model can correct comes back as its result while the others run on. A
-failure that ends the answer, such as a refused read or a send past the allowance,
-cancels the calls still running and waits for them to stop; the answer then ends with
-the first failure in call order among the calls that had ended. The calls that ended
-before it are kept, so the failed answer's ledger row counts what they searched and the
-codes they were refused with; the failed call and the cancelled ones are not. The
-answer's deadline cuts each call as it cuts one sent alone. Each batch logs its run id,
-its size, the limit and how long it ran.
+`loom.tool` and `loom.context` events and the tool messages the model reads next, except
+that a turn's chart declarations run after its op calls ([charts](#charts)), so their
+steps and `loom.tool` events follow the op calls'. A call refused as the model can
+correct comes back as its result while the others run on. A failure that ends the
+answer, such as a refused read or a send past the allowance, cancels the calls still
+running and waits for them to stop; the answer then ends with the first failure in call
+order among the calls that had ended. The calls that ended before it are kept, so the
+failed answer's ledger row counts what they searched and the codes they were refused
+with; the failed call and the cancelled ones are not. The answer's deadline cuts each
+call as it cuts one sent alone. Each batch logs its run id, its size, the limit and how
+long it ran.
 
 ### Corpus mode
 
@@ -1879,7 +2009,16 @@ cannot be probed this way: any other caller gets the 404 of a missing run. The l
 filed under the home namespace, holds only the labeler's verdict and own words, and the
 reply returns nothing of the row. So a person can still label an answer they asked
 after their role changes, and an answer read for an audience they belong to, which was
-served to them.
+served to them. The call's ledger row is filed under the home namespace, and that
+namespace's history rules judge the call before the label is stored, only once a viewer
+check of the caller on the home namespace passed. That check runs last, after the asker,
+audience or other-namespace checks admitted the caller: an asker or audience member it
+refuses still labels, and the call is filed under no namespace and judged by no
+namespace's rules. An asker or audience member whose check there cannot be verified,
+because a grant read failed, is refused with a retry (503): filed under no namespace,
+the label would skip the rules that may deny it there. Any other caller whose check
+cannot be verified gets the 404 of a missing run. So a team's ledger and rules see only
+the calls of callers its namespace admits.
 
 Each labeler keeps one label per run:
 a newer label replaces the earlier one, and `retracted` takes no note. The label copies
@@ -1895,6 +2034,46 @@ deletes the rows that name the user: their labels and the answers they asked, an
 answer whose audience is that user. A namespace erasure deletes every answer asked in the
 namespace or reading it, with its labels, so no row keeps an erased namespace's name or
 item keys. MCP does not serve the operation: an agent's label would read as a person's.
+
+### Listing answer labels
+
+An admin of a namespace pages its labelled answers with `assistant.feedback.list`, newest
+first, 50 a page by default and at most 200, with a cursor bound to the namespace. The
+window is the 30 days before `until` (default now) unless `since` is given; a list asked
+for one `run_id` opens on the whole retention, so a link to an older answer still finds
+it. Each answer gives:
+
+- the label it counts: among the labels not `retracted`, a person's outranks
+  automation's, which outranks the online judge's, and within each the latest counts.
+  `labels` and `labeler_kind` filter on that label, so an answer a person marked
+  `correct` is not listed under `wrong` because automation said so;
+- every labeler's latest label, newest first, with the labeler, its kind, when it was
+  stored, the judge fingerprint in force then and whether it is closed;
+- the memories and documents it cited, each version once in citation order, but only in
+  namespaces the caller reads now; the others are counted in `cited_hidden` and never
+  named;
+- how many namespaces it read, never their names, since an admin of the namespace may not
+  read them.
+
+Notes come only with `include_notes`, and a note shows only to a caller who reads every
+namespace the answer read, each checked as a viewer through the request's gate. Any other
+caller gets the label with an empty note and `note_withheld: true`; a label with no note
+is never marked withheld. A check that cannot be verified withholds the note or hides the
+item and adds `identity: answer_reach_unverified` to `degraded`. A list without
+`include_notes` returns no note.
+
+The [run's reads](../features/runs.md#run-reads-and-parent-runs) take every namespace the
+list serves from: the listed namespace, the namespace of each cited item shown and, for an
+answer whose note is shown, every namespace the answer read, since a note can repeat what
+the answer read there. A later write in the run is labelled for those namespaces, so a
+note's text does not reach a reader of the listed namespace alone.
+
+The list cannot keep people's notes to an audience or to a read scope below the
+namespace, so the gate refuses both before the handler runs, as it refuses the
+`knowledge.reports` operations. A call for an audience other than the caller, named in
+the body, the `X-Loom-Audience` header or the token's claim, gets 403
+`audience_unsupported`; a token whose read scope is below the whole namespace gets 403.
+MCP does not serve the operation: an admin reads answer labels outside the chat.
 
 ## Quality trail
 
@@ -2201,8 +2380,9 @@ table until every live replica runs that migration, since an older replica's era
 no step for it: until then an answer streams with no record (its completion's
 `feedback_recorded` false, counted in `loom.answer.record_failures`) and
 `assistant.feedback.submit` answers 503
-`rollout_incomplete` with a 30-second retry. A build N-1 answers the operation as unknown,
-and a label on a run it answered is missing, as that run has no record
+`rollout_incomplete` with a 30-second retry. A build N-1 answers both
+`assistant.feedback.submit` and `assistant.feedback.list` as unknown, and a label on a
+run it answered is missing, as that run has no record
 ([rule 882](rolling-upgrades.md#the-rules)). Historical additive migrations and retained
 metadata stay readable by an older build. Runtime replacement is a capability cutover,
 not proof that old and new assistant implementations can share every deployment setting.
@@ -2273,6 +2453,13 @@ Thinking changes no stored or wire shape. A replica of the build before it ignor
 and its `bedrock` route fails a turn whose model returns reasoning. An answer runs on one
 replica, so a reasoning block never crosses builds. Set `assistant_thinking` once every
 replica runs this build.
+
+Charts change no stored shape. A replica of the build before them offers no chart tool,
+sends no `loom.chart`, `charts` or `charts_dropped`, which the SDKs read as empty, and
+writes no chart facts; on `assistant.ask` it names `charts` in `ignored_args`, and on the
+chat route `loom.charts`. An SDK from before charts skips `loom.chart` as any `loom.*`
+event it does not know. An answer runs on one replica, so its declarations only name the
+results it read there.
 
 From version 11 on, the settings of each statement that writes the analyst's main profile
 start with `INHERIT` of the operator's profile. A build at version 10 never writes over it,

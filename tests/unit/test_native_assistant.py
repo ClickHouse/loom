@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from server.assistant.app import agent, evidence, runtime, service, tools
+from server.assistant.app.charts import CHART_TOOL
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import context, history
 from server.assistant.domain.answer_set import AnswerSet
@@ -415,11 +416,11 @@ def test_the_roster_is_the_same_whatever_the_question(
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
     run(question)
     # The tools lead the prefix the provider caches: only the host's first reads follow
-    # the question.
+    # the question. With a query op among them, the chart tool is offered last.
     (descriptors,) = sent
-    assert {t["function"]["name"] for t in descriptors} == {
-        OPERATIONS_BY_NAME[op].mcp_tool_name for op in context.ROSTER
-    }
+    names = [t["function"]["name"] for t in descriptors]
+    assert set(names[:-1]) == {OPERATIONS_BY_NAME[op].mcp_tool_name for op in context.ROSTER}
+    assert names[-1] == CHART_TOOL
     assert {"loom_insights_catalog", "loom_insights_query", "loom_namespace_worklist"} <= {
         t["function"]["name"] for t in descriptors
     }

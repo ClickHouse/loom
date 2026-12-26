@@ -23,7 +23,9 @@ from server.core.errors import BadConfigError
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import (
     discussion_hits,
+    extractors,
     ingest_jobs,
+    media_sources,
     source_probes,
     source_sync,
     source_sync_recording,
@@ -1845,6 +1847,52 @@ def test_a_meeting_whose_start_does_not_read_is_never_transcribed(
     stores.meeting_transcripts = {"rec1": NOT_READY}
     asyncio.run(source_sync.run_sync())
     assert jobs == [] and world.docs == {}
+
+
+# Fails when a read before the job (the transcriber's capabilities here) that fails waits
+# a meeting given up for a code never submitted again: the wait replaces the code, which
+# then no longer keeps a later listing from handing the same audio to a paid job.
+def test_a_meeting_given_up_for_good_stays_given_up_when_a_read_before_its_job_fails(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queued: list[Any] = []
+    down = False
+
+    async def media_route(fmt: str, media_type: str = "") -> object:
+        if down:
+            raise extractors.ExtractorUnavailable("no answer")
+        return object()
+
+    async def queue_item(
+        src: KnowledgeSource, ref: Any, *, f: dict[str, Any], turn: Any, **kw: Any
+    ) -> str:
+        """The job of the meeting's audio ended `no_speech`, a code never submitted again."""
+        queued.append(ref)
+        return source_sync.give_up(f, turn, media.transcription_failed("no_speech"))
+
+    async def open_items(org: str, namespace: str, source_id: str) -> int:
+        return 0
+
+    monkeypatch.setattr(extractors, "media_route", media_route)
+    monkeypatch.setattr(media_sources, "queue_item", queue_item)
+    monkeypatch.setattr(ingest_jobs, "open_media_items", open_items)
+    world.sources = [_meeting_transcripts(stores, transcribe=True)]
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(49)}]
+    stores.recordings["rec1"] = _audio_only()
+    stores.meeting_transcripts = {"rec1": NOT_READY}
+    asyncio.run(source_sync.run_sync())
+    assert len(queued) == 1
+    # Every later turn is a periodic full listing, which grants a given-up item a retry.
+    monkeypatch.setattr(source_sync, "full_due", lambda detail: True)
+    down = True
+    asyncio.run(source_sync.run_sync())
+    down = False
+    asyncio.run(source_sync.run_sync())
+    assert len(queued) == 1
+    reason = _detail(world, "calls")["file_waits"]["rec1"][2]
+    assert reason == "transcription_failed:no_speech"
 
 
 def test_a_copy_of_the_stores_transcript_is_never_replaced_by_a_machine_one(

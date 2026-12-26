@@ -970,13 +970,15 @@ still fall behind need a larger `LOOM_CODE_RECONCILE_HEAL_PER_PASS`.
 For 15 minutes a vector index build has been `held`, or the loaded bytes of the graphs
 already counted (`loom.vector_index.budget_used_bytes`) have passed the vector index
 memory budget (`loom.vector_index.budget_bytes`). A build is held once it has filled
-its index and its graphs would pass `vector_index_memory_budget_bytes` (unset: 80% of
-each replica's `vector_similarity_index_cache_size`) or, for its org,
+its staging table and its graphs would pass `vector_index_memory_budget_bytes` (unset:
+80% of each replica's `vector_similarity_index_cache_size`) or, for its org,
 `vector_index_memory_org_share_max` of it: a graph the cache cannot keep is loaded again
 by every read. The held namespace's searches rank by the exact scan meanwhile, correct
-and slower; writers keep copying into its index, and each pass checks it again, so the
-build goes on once there is room and a build slot is free. An index that has been ready
-keeps serving past the budget, and only new builds are held.
+and slower, except that a rebuild of a worn index keeps its previous graph serving for
+up to an hour from the build's start. Writers keep copying into its index, and each
+pass checks it again, so the build goes on once there is room and a build slot is free.
+An index that has been ready keeps serving past the budget, and only new builds are
+held.
 
 First step: the held builds' rows in the index's state table name the setting under
 `limit`, and every row its graph's `graph_bytes` and whether they were `observed` or
@@ -1008,26 +1010,37 @@ Raise the bound the queued rows name under `limit` once the builds in flight mov
 ## LoomVectorBuildFailed
 
 In the last hour a vector index build wrote `failed`, for the `reason` the alert names,
-under the table the build writes: `index` is the graph's table (`chunk_vectors`) for an
-`hnsw` build and the coded copy (`chunk_ivf`) for an `ivf` build.
-`recall_check_failed`: on 30 of its namespace's own chunks the build's read found fewer
-of the exact neighbours than its floor. An `hnsw` index stays unread, and its
-namespace's searches scan. An `ivf` namespace's build raised the codes multiplier and
-then the probes up to the scan threshold first. `deletes_unapplied`: an `ivf` build
-waited an hour for ClickHouse to apply the deletes of the rows its rewrite moved. A
-failed `ivf` build leaves the namespace's serving clusters as they were: its searches
-read the generation it served before, or the whole coded copy as one cluster when it
-served none.
+under the table the build writes: `index` is the graph's table (`chunk_vectors` or
+`memory_vectors`) for an `hnsw` build and the coded copy (`chunk_ivf`) for an `ivf` build.
+`recall_check_failed`: on 30 of its namespace's own vectors the build's read found fewer
+of the exact neighbours than its floor. An `ivf` namespace's build raised the codes
+multiplier and then the probes up to the scan threshold first. `materialize_failed`: the
+mutation that builds an `hnsw` build's graphs in its staging table
+(`chunk_vectors_staging` or `memory_vectors_staging`) was killed, or an attempt of it
+still failed an hour after the mutation was created. `deletes_unapplied`: an `ivf` build
+waited an hour for ClickHouse to apply the deletes of the rows its rewrite moved.
+
+A failed `hnsw` build moves nothing into the index table and drops its staging rows. A
+rebuild of a worn index whose stamp was fresh keeps that index's graph serving until an
+hour after the build began; after that, and at once for any other build, the
+namespace's searches scan. A failed `ivf` build leaves the namespace's serving clusters
+as they were: its searches read the generation it served before, or the whole coded
+copy as one cluster when it served none.
 
 First step: `loom knowledge vector-search status` for the namespaces of the index the
-alert names: the failed scope reports its phase and checked recall. Data whose vectors
-crowd together (many near-identical chunks) checks low. Setting an `hnsw` namespace's
-method to `hnsw` again builds it again. An `ivf` namespace's build begins again a day
-after it failed, on a new sample, or at its next reset, such as an erasure in it or an
-embedding model change; a higher `vector_method_threshold_documents` lets its check
-raise the probes further before it fails. For `deletes_unapplied`, the `loom.chunk_ivf`
-rows of `system.mutations` not yet done, and their `latest_fail_reason`, say what keeps
-them unapplied; the build begins again a day later.
+alert names: the failed scope reports its phase, its reason and its checked recall. Data
+whose vectors crowd together (many near-identical chunks) checks low. For
+`materialize_failed`, read the staging table's rows of `system.mutations` whose
+`command` names `MATERIALIZE INDEX embedding_hnsw`, newest first: `latest_fail_reason`
+says why an attempt failed, and the server logged it once at warning. A MergeTree table
+drops a killed mutation from `system.mutations`, and the log line then reads
+`the mutation was killed`. Setting an `hnsw` namespace's method to `hnsw` again is a
+reset, which builds it again. An `ivf` namespace's build begins again a day after it
+failed, on a new sample, or at its next reset, such as an erasure in it or an embedding
+model change; a higher `vector_method_threshold_documents` lets its check raise the
+probes further before it fails. For `deletes_unapplied`, the `loom.chunk_ivf` rows of
+`system.mutations` not yet done, and their `latest_fail_reason`, say what keeps them
+unapplied; the build begins again a day later.
 
 ## LoomDocumentIndexCacheMisses
 
@@ -1067,7 +1080,8 @@ SELECT extract(log_comment, 'leg:([a-z_]+):') AS leg,
        formatReadableSize(avg(read_bytes)) AS read_avg,
        count() AS statements
 FROM clusterAllReplicas('<cluster>', system.query_log)
-WHERE event_time > now() - INTERVAL 1 HOUR
+WHERE event_date >= toDate(now() - INTERVAL 1 HOUR)
+  AND event_time > now() - INTERVAL 1 HOUR
   AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
   AND position(log_comment, 'leg:') > 0
 GROUP BY leg, op ORDER BY cpu_s_p95 DESC

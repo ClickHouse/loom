@@ -694,8 +694,7 @@ async def _readable_code(auth: AuthInfo | None, org: str) -> tuple[list[str], in
     from server.code.domain.index.repos import configured_repos
 
     bound = reach.current()
-    # `_keyed_reach` answers None only for a reach already bound, so `_tell` reads under one.
-    assert bound is not None
+    assert bound is not None  # listed only for a resolved reach: `_under` bound it or it was bound
     with reach.bound(bound, metered=False):
         readable = await known_readable_namespaces(auth, org)
     if readable is None:
