@@ -983,6 +983,29 @@ async def test_one_owner_does_not_settle_two_location_questions(query: str) -> N
     assert tool_files(query, "code-lib", preview) == (None, ())
 
 
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("What normalizes a record and stores it in the current ledger?", ()),
+        ("What normalizes a record and updates the ledger?", ("pkg/ledger.py",)),
+        ("How does a ledger record values and link them to the ledger?", ("pkg/ledger.py",)),
+    ],
+)
+async def test_only_the_destination_matches_a_filename(
+    query: str, expected: tuple[str, ...]
+) -> None:
+    from loom.file_selection import tool_files
+
+    preview = _python_preview(
+        ("pkg/ledger.py", "pkg.ledger::apply", "def apply(entry):"),
+        ("pkg/storage.py", "pkg.storage::flush", "def flush(stream):"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert result.preview is preview
+    assert result.shortlist == expected
+    assert tool_files(query, "code-lib", preview) == (None, expected)
+
+
 async def test_distinct_named_owners_can_settle_two_location_questions() -> None:
     from loom.file_selection import tool_files
 
