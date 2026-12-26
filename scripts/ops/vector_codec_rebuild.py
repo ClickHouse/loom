@@ -99,8 +99,8 @@ other row is copied with an empty array, its `embedding_dim` kept. The copy runs
 partition a statement. The consistency gate hashes the source's vectors as the twin
 stores them, so it compares each kept vector bit for bit, and there is no recall gate:
 the twin holds no codes. Besides the preconditions above, the run refuses unless the
-migration ledger records `chunk_vectors_in_copy.sql`, whose check proved every copy
-complete, and every live server process of every deployment runs that release: an
+migration ledger records `chunk_vectors_in_copy.sql`, before which the runner completed
+every copy, and every live server process of every deployment runs that release: an
 older one reads the chunks' vectors. Without `--plain`, a rebuild of `chunks` exits 2.
 
 Exit codes (shared with table_rebuild): 0 done or nothing to do, 2 aborted,
@@ -928,8 +928,8 @@ class VectorRebuild:
 
     def plain_refusal(self) -> str:
         """Why `--plain` cannot empty the chunks' vectors yet, or ''. The migration ledger
-        records `chunk_vectors_in_copy.sql` only once its check found every document copy
-        complete, and every chunk write since stores its copy row first; an older server
+        records `chunk_vectors_in_copy.sql` only once its runner completed every document
+        copy, and every chunk write since stores its copy row first; an older server
         process still reads the chunks' vectors."""
         if not int(self.q(VECTORS_IN_COPY_RECORDED)[0][0]):
             return (

@@ -304,7 +304,15 @@ UNTRUSTED_EXACT_FIELDS: Final = frozenset(
 # (`SpeakerQuotingDecision`, `SpeakerNamingDecision`) serve less of it, under entries of
 # their own.
 _DECISION_TEXT: Final = frozenset(
-    {"scenario", "reasoning", "outcome", "alternatives", "realized_outcome", "decision_maker"}
+    {
+        "scenario",
+        "reasoning",
+        "outcome",
+        "alternatives",
+        "realized_outcome",
+        "decision_maker",
+        "owner",
+    }
 )
 # The fields fenced only on a record held under one key: the display name and email of a
 # meeting's or chat's participant, which its upstream or the uploader sets, an email being
@@ -356,6 +364,9 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
         {
             "scenario",
             "outcome",
+            # and the people a review queue's row names (`QueueRow`)
+            "decision_maker",
+            "owner",
             "excerpt",
             "group",
             "source_ref",
@@ -394,8 +405,18 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "lost": frozenset({"name"}),
     # an answer built from many records, which names the strictest class of them
     # (`MemoryAskOutput`, `MemoryBriefOutput`): its answer, the notes of its consistency and
-    # premise checks and the entity names it followed, held by no key
-    "": frozenset({"answer", "consistency_note", "premise_note", "entity_followed"}),
+    # premise checks and the entity names it followed, held by no key; and a copied
+    # decision's maker and owner a read of its row serves (`DecisionPeopleOptional`)
+    "": frozenset(
+        {
+            "answer",
+            "consistency_note",
+            "premise_note",
+            "entity_followed",
+            "decision_maker",
+            "owner",
+        }
+    ),
     # a merge's summary, written by a model over its members' text
     # (`MemoryConsolidateResult`)
     "consolidated": frozenset({"canonical_value"}),

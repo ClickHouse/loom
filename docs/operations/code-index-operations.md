@@ -3035,7 +3035,21 @@ that is held whole builds nothing and writes the hold's record the same way. A `
 record written beside a hold keeps the refusal's own line, so the next record's fix still
 names the cap.
 
-The record is read where each reader already looks:
+A commit whose dependents step finds its record full (`dependents_scans`) lands with the
+step owed, and the next commit waits for the drain to free room: its pass fails the ingest
+tier with kind `dependents_backlog`, whose fix names `LOOM_CODE_RECONCILE_HEAL_PER_PASS`
+(the files a drain re-extracts), and `code.index_status` warns that indexing waits. A first
+index waits the same way when a slice finds the record full: it runs that slice again on
+every pass, re-ingesting its files, and lands it once the drain has freed room. The tier's
+record clears once the drain makes room and the owed step runs. The pass's errors and the
+worker log name the lookup the step stopped at and how many it has
+(`dependents scan queue full at lookup 20 of 57`), so the step's progress can be followed
+from pass to pass. A drain whose own write would pass the record's limit fails, and the
+worker log names it: `dependents scan record write passes its size limit`. The drain then
+cannot write the record, no setting clears it and the entry stays stalled: report it as a
+defect with that log line.
+
+A tier's record is read where each reader already looks:
 
 - an agent's code answers carry it in `as_of.failing_tiers`
   ([freshness](../features/code-index/freshness.md#the-as_of-block));
