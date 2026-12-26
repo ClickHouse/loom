@@ -596,6 +596,13 @@ def _names_file(text: str, path: str) -> bool:
     return has(lone, r"\./" + re.escape(base)) or ("." in base and has(lone, re.escape(base)))
 
 
+def implementation_path(path: str) -> bool:
+    """Source candidates for a question that names no test or document."""
+    return not _TEST_PATH.search(path) and not any(
+        pattern.search(path) for pattern in (*_DOCUMENTS, *_NOT_SOURCE)
+    )
+
+
 def _is_place(unit: Mapping[str, Any], *, tests: bool, docs: bool, text: str) -> bool:
     """Whether a unit of a search answer passes the place test. A test passes when the
     query asks for tests, whatever it is, or when `text` names its file; a document
