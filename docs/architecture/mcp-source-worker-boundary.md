@@ -1071,8 +1071,9 @@ session.
 ### Replacing a selection
 
 The owner of a registration changes which resources it holds with the same two operations
-and one more field, `replaces`: the ID of the source, which `knowledge.source.list` and
-`knowledge.source.inspect` answer as `worker.source_id` to the owner alone, with
+and one more field, `replaces`: the ID of the source, which every reader of the namespace
+sees as the `knowledge.source.list` entry's `source_id`, and which `knowledge.source.list`
+and `knowledge.source.inspect` repeat as `worker.source_id` to the owner alone, with
 `worker.team_access`. The source keeps its ID, its owner and its creation time, so an owner
 erasure whose cutoff covered the registration still covers it, and the copies of the
 resources that stay are not read again. Only the selection changes: the worker, the profile,

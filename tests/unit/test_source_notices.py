@@ -27,6 +27,9 @@ def test_a_failing_status_is_its_own_notice_state(status: str) -> None:
 )
 def test_a_status_that_is_not_failing_reads_ok(status: str) -> None:
     assert notice_state({"status": status}) == "ok"
+
+
+def test_a_source_that_never_ran_reads_ok() -> None:
     assert notice_state({}) == "ok"
 
 

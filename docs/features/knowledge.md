@@ -1108,8 +1108,9 @@ the source: its id, its name and the stored copies of the resources that stay. O
 selection changes. Another worker, profile, account, mode, interval or team access is a
 removal and a new registration.
 
-The owner reads the source's id from `loom knowledge source list` (`worker.source_id`,
-answered to the owner alone), then previews and registers the new selection with it:
+The owner reads the source's id from `loom knowledge source list` (the entry's `source_id`,
+which `worker.source_id` repeats to the owner alone), then previews and registers the new
+selection with it:
 
 ```bash
 loom knowledge source worker-preview --namespace handbook --name wiki \
