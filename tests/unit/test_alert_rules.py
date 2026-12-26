@@ -74,6 +74,8 @@ CLOSED = {
     # An answer's support grade and whether a citation or a name failed its check.
     "grade",
     "check_failed",
+    # The decision stratum gauge's origin: meeting, chat, email, issue or document.
+    "origin",
     # An `after_write.schedule` step's name: a fixed one, or an op's name with a fixed
     # suffix, such as `<op>.follow` or `<op>.drop-undeclared`.
     "step",
@@ -171,6 +173,7 @@ def instruments(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, tuple[str
             replicas_probe=dict,
             search_leg_probe=dict,
             vector_parts_probe=dict,
+            decision_strata_probe=dict,
         )
         yield meter.made
     finally:

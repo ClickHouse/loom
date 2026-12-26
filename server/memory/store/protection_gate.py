@@ -132,18 +132,20 @@ async def left_to[R](heads: Sequence[R], action: Action) -> list[R]:
 
 
 async def skipper(
-    org: str, namespace: str, action: Action, *, ch: _CHClient | None = None
+    org: str, namespace: str, action: Action, *, counted: bool = True, ch: _CHClient | None = None
 ) -> Callable[[Any], bool]:
     """The test a bulk operation or a worker asks of each head before it does `action`:
     whether it leaves the row as it is, for the namespace's rule protects it. One read of
-    the rule a call: a row that turns protected later is refused at its commit."""
+    the rule a call: a row that turns protected later is refused at its commit. Without
+    `counted`, a caller that asks of one head more than once counts it (`count_skipped`)."""
     if not await of(org, namespace, ch=ch):
         return lambda _head: False
 
     def leaves(head: Any) -> bool:
         if not protection.is_protected(head):
             return False
-        count_skipped(action)
+        if counted:
+            count_skipped(action)
         return True
 
     return leaves

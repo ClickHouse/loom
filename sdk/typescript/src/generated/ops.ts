@@ -17907,7 +17907,7 @@ export interface SampleRuleIn {
 export interface KnowledgeSuitesDecisionSampleInput {
   org: string;
   namespace: string;
-  action: "draw" | "get" | "close";
+  action: "draw" | "get" | "report" | "close";
   task_id?: string;
   rule?: SampleRuleIn | null;
   include_items?: boolean;
@@ -17917,6 +17917,7 @@ export interface KnowledgeSuitesDecisionSampleInput {
 
 export interface OriginProgress {
   precision_drawn?: number;
+  precision_reviewed?: number;
   documents_drawn?: number;
   linked_drawn?: number;
   claimed?: number;
@@ -17939,6 +17940,31 @@ export interface SampledItemOut {
   memory_key?: string;
 }
 
+export interface OriginFigures {
+  decision_precision?: FigureOut;
+  maker_precision?: FigureOut;
+  owner_precision?: FigureOut;
+  due_precision?: FigureOut;
+  decision_recall?: FigureOut;
+  owner_recall?: FigureOut;
+  lineage_precision?: FigureOut;
+  lineage_recall?: FigureOut;
+}
+
+export interface FigureOut {
+  hits?: number;
+  n?: number;
+  value?: number | null;
+  ci_low?: number | null;
+  ci_high?: number | null;
+  state?: "pass" | "fail" | "too_few" | "not_measured";
+}
+
+export interface SourceFigures {
+  decision_precision?: FigureOut;
+  decision_recall?: FigureOut;
+}
+
 export interface KnowledgeSuitesDecisionSampleOutput {
   task_id?: string;
   state: "open" | "closed" | "none";
@@ -17949,6 +17975,11 @@ export interface KnowledgeSuitesDecisionSampleOutput {
   items?: SampledItemOut[];
   hidden_items?: number;
   next_cursor?: string;
+  figures?: Record<string, OriginFigures>;
+  by_source?: Record<string, SourceFigures>;
+  below_gate?: string[];
+  reported_at?: string | null;
+  public_default_origins?: string[];
 }
 
 export interface KnowledgeSuitesDismissDraftsInput {

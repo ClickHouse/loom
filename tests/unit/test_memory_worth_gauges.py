@@ -191,6 +191,7 @@ def test_state_gauge_probes_name_every_probe_once() -> None:
         "replicas_probe",
         "search_leg_probe",
         "vector_parts_probe",
+        "decision_strata_probe",
     }
     # The censuses are wrapped to run where the lease is held.
     assert probes["storage_probe"].__wrapped__ is otel_probes._probe_storage
